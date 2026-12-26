@@ -3109,6 +3109,27 @@ fn turns_under(
     }))
 }
 
+/// [`turns_under`] of the curve of the section `s` over all its pieces among `sections` at once: a seam
+/// cuts it in stage 4, and the edge may run on through the seam in the result.
+///
+/// # Errors
+///
+/// As [`turns_under`].
+pub(crate) fn whole_turns_under(
+    ops: Operands<'_>,
+    sections: &[Section],
+    s: &Section,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let over = (sections.iter())
+        .filter(|o| o.faces == s.faces && o.curve == s.curve)
+        .fold([s.t.min(), s.t.max()], |[lo, hi], o| {
+            [lo.min(o.t.min()), hi.max(o.t.max())]
+        });
+    turns_under(ops, s, over, budget, stop)
+}
+
 /// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
 fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
     let [a, b] = &q.on;
@@ -9502,15 +9523,7 @@ fn pairs<'o>(
         if out.sections.iter().take(n).any(|o| same(&o)) {
             continue;
         }
-        let over = out
-            .sections
-            .iter()
-            .skip(n)
-            .filter(same)
-            .fold([s.t.min(), s.t.max()], |[lo, hi], o| {
-                [lo.min(o.t.min()), hi.max(o.t.max())]
-            });
-        if turns_under(ops, s, over, budget, stop)? {
+        if whole_turns_under(ops, &out.sections, s, budget, stop)? {
             return Err(BooleanError::Refused(
                 BooleanRefusal::ThinnerThanResolution { faces: s.faces },
             ));

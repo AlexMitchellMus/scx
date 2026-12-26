@@ -173648,3 +173648,21 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - The seam records its certificate's bound (`turn::traced_rounds`), also where `exact_side_turn` calls it.
 - Left: where the axes pass within twice the approximation tolerance the turn is refused by name (`blend_near_straight`), as before. The fitted seam can hold a span as short as that gap, and the full check finds its bend. The pin builds these (row `PF10372`).
 - Against main: 3611 requests (leans, turns, folds, places, sizes, mirrored, NURBS twins), volumes from an integral of their own, the full check on each. No body of main's is lost or changed, none has a finding, and an end has one answer whatever stands at the far end.
+
+## PF9191 and PF9273 (its leaning pairs) as built (2026-12-26)
+
+- Near a touch the two surfaces lie within coincidence of each other over millimetres. A seam, or a line a face was split along, that crosses
+  that patch was read as lying on the other body and imprinted there as a contact: a loop that closes nowhere (`pcurve_loop_winds`), or a second pinch.
+- `seam_strip::beside_contact`: such an edge bounds nothing, so its lying pieces go where the pair's own answer is whole without them: one touch
+  and no section, the strip from the touch to the edge proved within coincidence (`strip_to`, cylinders alone), or sections that run on past the pieces. A piece that stands for a crossing itself stays. A touch on the edge cuts it there.
+  Each connected stretch of an edge on a face is read on its own evidence (`runs`, `run_on`); a piece along a boundary edge, or of a seam a section was joined into, is in none.
+- A seam's end on its rim goes only where the two rims touch at a point of the same pair's touch, the wall between proved within coincidence (`rim_end`, `joined`).
+- `one_crossing`: a section crossing such an edge at a small angle was cut at two points; they are joined up to the capture distance.
+- `apply` is the one renumbering of stage 4's points, for joined and left out ones: it moves the ends, the touches, `dips` and `shared_corners` by one map.
+- Not where a section of the pair turns tighter than its trace can show to be the walls' own (`Tight`, by `turns_under`): a lens 0.1 degrees and 2.5e-6 deep
+  ends on a radius of 2e-6, and a body bounded by that curve has a `CurveShape` finding. The pieces stay there, and the answer is what it was.
+- Planes, cylinders and tori only (`read_here`), and nets answered as one. Cones stay as they were: stage 3 has no point where a second cone's seam crosses the
+  first one's wall at a small angle, so without the first seam's pieces the union was built with the other seam across the section (`LoopsCross`).
+- Left: rods on nets that are not read as cylinders and cones leaning a hair (refused as before); near-coincident rods joined in turn with their seams on top (`Defect(Seeds)`); an edge exactly one zone beside the touch.
+- pin (d917cbe37f): two parallel rods with a seam 0.001 beside the touch are refused (status 1001); leaning 0.1 to 0.5 degrees, some unions fail its own check.
+- Tests: scx-boolean `seam_beside_touch`; `seam_strip` unit tests for the renumbering and the stretches.

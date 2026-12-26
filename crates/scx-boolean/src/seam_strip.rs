@@ -66,7 +66,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -82,8 +82,8 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::contact::On;
 use crate::error::{BooleanError, NurbsSite};
-use crate::faceface::{FaceFace, Lying, Section, curve_failed};
-use crate::geom::{Operands, Side, recorded};
+use crate::faceface::{FaceFace, Lying, Section, Touch, curve_failed, whole_turns_under};
+use crate::geom::{Operands, Side, edge_foot, recorded, surface_foot};
 use crate::points::Point;
 
 /// A section's end joined to a seam piece's end: the point `from` goes into `into`.
@@ -153,6 +153,8 @@ pub(crate) fn seam_strips(
 ) -> Result<(), BooleanError> {
     let mut joins: Vec<Join> = Vec::new();
     let mut dropped: Vec<usize> = Vec::new();
+    // The seams a section was joined into: each stands for that crossing.
+    let mut stood: BTreeSet<(Side, EdgeId, FaceId)> = BTreeSet::new();
     // The pieces of `ff.lying` inside a held touch (PF3445, PF3885, [`touch_strip`]).
     let mut inside: BTreeSet<usize> = BTreeSet::new();
     for (si, s) in ff.sections.iter().enumerate() {
@@ -222,6 +224,7 @@ pub(crate) fn seam_strips(
                 )? {
                     joins.extend(found);
                     dropped.push(si);
+                    stood.insert((l.side, l.edge, l.face));
                     break 'side;
                 }
             }
@@ -244,15 +247,653 @@ pub(crate) fn seam_strips(
         });
     }
     let gone = left_over(points, ff, &joins, &parted);
-    if joins.is_empty() && gone.is_empty() {
+    if !joins.is_empty() || !gone.is_empty() {
+        ff.left_over = gone
+            .iter()
+            .filter_map(|&i| points.get(i).cloned())
+            .collect();
+        apply(points, ff, &joins, &dropped, &gone);
+    }
+    beside_contact(ops, points, ff, &stood, budget, stop)
+}
+
+/// Drops the pieces of an edge that bounds nothing (a seam, or a line its surface was split along:
+/// [`crate::mouth::split_of`]) that lie on a face of the other side beside the place the two surfaces
+/// touch or cross, where the pair's own answer is whole without them (PF9273, PF9191).
+///
+/// Near a touch or a shallow crossing the two surfaces lie within coincidence of each other over a patch
+/// about it, millimetres long for two rods leaning a tenth of a degree. An edge of the operand crossing
+/// that patch lies on the other surface there (stage 2's span), but it bounds no material: where it runs
+/// says nothing of where the bodies meet. Read as a contact, it cuts the other wall along a line the
+/// bodies do not meet at, a loop that closes nowhere (`pcurve_loop_winds`), or it cuts a strip off
+/// between itself and the true section, narrower than the resolution.
+///
+/// The pair's own answer is whole without the piece where it is
+/// - a touch at a point inside both faces and no section, the strip from it to the edge proved within
+///   coincidence ([`strip_to`]); or
+/// - sections that run on past the run of pieces: an even number of the pair's section ends meet at each
+///   of its ends, or none where the run ends only for such an edge of the other side, and at one some do
+///   ([`run_on`]). A run standing for a crossing itself (the section on the edge) leaves one section ending
+///   where it joins the others, and stays.
+///
+/// Each connected stretch of an edge on a face is read on its own evidence ([`runs`]).
+///
+/// Where the one touch stands on such an edge the edge is cut there all the same: the two bodies meet at
+/// that point, which stage 3 made none of, as the edge lay on the face through it.
+///
+/// The pieces stay where the pair has a wall of another kind than [`read_here`] names, or a section that
+/// turns tighter than its trace can show ([`Tight`]).
+///
+/// A pair held at its line, opened, or sharing a region is not read here: [`touch_strip`], [`seam_lines`]
+/// and the mouth say what stands inside those.
+///
+/// The point two such edges meet at beside a pair's one touch goes too: the crossing of two seams inside
+/// the patch is no contact, and would be a second pinch of the union beside the true one. A point one
+/// such edge has on the other side's face goes only where a piece went.
+///
+/// So does the end of such an edge on its rim (a cylinder's seam vertex) where the rim touches the other
+/// wall's rim at a point of its own beside it, of the pair's own touch ([`rim_end`]): that point is the two
+/// rims' contact, and the vertex cuts the other rim beside it into a piece within the resolution of this one.
+///
+/// perf: a pass over the lying pieces, and for each of an edge that bounds nothing, one over the sections,
+/// the touches and the lying pieces.
+fn beside_contact(
+    ops: Operands<'_>,
+    points: &mut Vec<Point>,
+    ff: &mut FaceFace,
+    stood: &BTreeSet<(Side, EdgeId, FaceId)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    if ff.lying.is_empty() && ff.touches.is_empty() {
         return Ok(());
     }
-    ff.left_over = gone
-        .iter()
-        .filter_map(|&i| points.get(i).cloned())
-        .collect();
-    apply(points, ff, &joins, &dropped, &gone);
+    let mut tight = Tight::default();
+    one_crossing(ops, points, ff, stood, &mut tight, budget, stop)?;
+    let beside = |side: Side, e: EdgeId| beside(ops, side, e);
+    let pair = |side: Side, own: FaceId, other: FaceId| match side {
+        Side::A => [own, other],
+        Side::B => [other, own],
+    };
+    let settled = |p: &[FaceId; 2]| {
+        read_here(ops, &ff.readings, *p)
+            && !ff.touching.contains(p)
+            && !ff.opened.contains(p)
+            && !ff.coincident.iter().any(|c| c.faces == *p)
+            && !ff.welds.iter().chain(&ff.held).any(|w| w.faces == *p)
+    };
+    // The two walls' own touch, inside both: at a rim or a pole the edge or the vertex is what touches,
+    // and says nothing of the walls about it.
+    let inner = |t: &Touch| matches!(t.on, [Entity::Face(_), Entity::Face(_)]);
+    let mut gone: BTreeSet<usize> = BTreeSet::new();
+    // The pairs a piece went from.
+    let mut freed: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    for run in runs(&ff.lying, stood) {
+        let Some(l) = run.first().and_then(|&i| ff.lying.get(i)) else {
+            continue;
+        };
+        let Some(own) = beside(l.side, l.edge)? else {
+            continue;
+        };
+        let pairs: BTreeSet<[FaceId; 2]> = own.iter().map(|&f| pair(l.side, f, l.face)).collect();
+        if !pairs.iter().all(settled) {
+            continue;
+        }
+        let sections: Vec<Option<[usize; 2]>> = (ff.sections.iter())
+            .filter(|s| pairs.contains(&s.faces))
+            .map(|s| s.ends)
+            .collect();
+        let whole = if sections.is_empty() {
+            let mut near = false;
+            for t in ff.touches.iter().filter(|t| inner(t)) {
+                for l in run.iter().filter_map(|&k| ff.lying.get(k)) {
+                    near =
+                        near || pairs.contains(&t.faces) && strip_to(ops, ff, t, l, budget, stop)?;
+                }
+            }
+            near
+        } else {
+            run_on(&ff.lying, &run, &sections, |e| {
+                split_there(ops, points, e, l.side.other())
+            })?
+        };
+        if whole && !tight.any(ops, &ff.sections, &pairs, budget, stop)? {
+            gone.extend(run);
+            freed.extend(pairs);
+        }
+    }
+    // The touch on an edge left out: a point there, on the edge.
+    let mut made: Vec<(usize, Point)> = Vec::new();
+    let mut feet: BTreeSet<(Side, EdgeId)> = BTreeSet::new();
+    for (ti, t) in ff.touches.iter().enumerate() {
+        if t.point.is_some() || !inner(t) || !settled(&t.faces) {
+            continue;
+        }
+        let mut on: [Vec<On>; 2] = Default::default();
+        let mut gap = 0.0_f64;
+        for (side, slot) in Side::BOTH.into_iter().zip(&mut on) {
+            let Some(&of) = t.faces.get(idx(side)) else {
+                continue;
+            };
+            for l in gone.iter().filter_map(|&k| ff.lying.get(k)) {
+                if l.side != side
+                    || slot
+                        .iter()
+                        .any(|o| matches!(o, On::Edge { edge, .. } if *edge == l.edge))
+                {
+                    continue;
+                }
+                let Some(edge) = ops
+                    .of(side)
+                    .edge(l.edge)
+                    .filter(|e| e.fins().any(|f| f.face == of))
+                else {
+                    continue;
+                };
+                let reach = ops.coincidence(recorded(edge.accuracy()), None);
+                if let Some(f) = edge_foot(edge, side, t.at, reach, budget, stop)?
+                    && f.distance <= reach
+                    && f.t > l.t.min()
+                    && f.t < l.t.max()
+                    && !points.iter().any(|p| p.at.distance(t.at) <= reach + p.gap)
+                {
+                    if f.owed.is_some() {
+                        feet.insert((side, l.edge));
+                    }
+                    gap = gap.max(f.distance);
+                    slot.push(On::Edge {
+                        edge: l.edge,
+                        t: f.t,
+                    });
+                }
+            }
+        }
+        if on.iter().all(Vec::is_empty) {
+            continue;
+        }
+        for (side, slot) in Side::BOTH.into_iter().zip(&mut on) {
+            let face = (t.faces.get(idx(side))).and_then(|&f| ops.of(side).face(f));
+            if let (true, Some(face)) = (slot.is_empty(), face) {
+                let (uv, _, by) = surface_foot(face, side, t.at, budget, stop)?;
+                gap = gap.max(by);
+                slot.push(On::Face {
+                    face: face.id(),
+                    uv,
+                });
+            }
+        }
+        made.push((
+            ti,
+            Point {
+                at: t.at,
+                anchor: None,
+                gap,
+                on,
+                tangent: true,
+                banded: false,
+                crossed: 0.0,
+            },
+        ));
+    }
+    ff.feet.extend(feet);
+    for (ti, p) in made {
+        if let Some(t) = ff.touches.get_mut(ti) {
+            t.point = Some(points.len());
+            points.push(p);
+        }
+    }
+    let mut i = 0;
+    ff.lying.retain(|_| {
+        let keep = !gone.contains(&i);
+        i += 1;
+        keep
+    });
+    let mut loose: BTreeSet<usize> = BTreeSet::new();
+    for t in &ff.touches {
+        if !inner(t) || !settled(&t.faces) || ff.sections.iter().any(|s| s.faces == t.faces) {
+            continue;
+        }
+        for (i, p) in points.iter().enumerate() {
+            if t.point == Some(i) || holds(ff, i) {
+                continue;
+            }
+            if rim_end(ops, points, ff, t, i)? {
+                loose.insert(i);
+                continue;
+            }
+            let crossing = (p.on.iter()).all(|on| on.iter().any(|o| matches!(o, On::Edge { .. })));
+            if !crossing && !freed.contains(&t.faces) {
+                continue;
+            }
+            let mut inside = true;
+            for side in Side::BOTH {
+                let k = idx(side);
+                let (Some(&of), Some(on)) = (t.faces.get(k), p.on.get(k)) else {
+                    inside = false;
+                    break;
+                };
+                for o in on {
+                    inside &= match *o {
+                        On::Edge { edge, .. } => {
+                            beside(side, edge)?.is_some_and(|f| f.iter().all(|&f| f == of))
+                        }
+                        On::Face { face, .. } => face == of,
+                        On::Vertex(_) => false,
+                    };
+                }
+                inside &= !on.is_empty();
+            }
+            if inside {
+                loose.insert(i);
+            }
+        }
+    }
+    if !loose.is_empty() {
+        apply(points, ff, &[], &[], &loose);
+    }
     Ok(())
+}
+
+/// [`FaceFace::readings`].
+type Readings = BTreeMap<[FaceId; 2], ([Surface; 2], [f64; 2])>;
+
+/// Whether [`beside_contact`] reads the pair `p`: two walls each a plane, a cylinder or a torus, or a net
+/// answered as one ([`FaceFace::readings`]). Not a cone: where a second cone's seam crosses the first one's
+/// wall at a small angle stage 3 may have no point (two cones leaning 2 degrees, `9e-6` deep), so what is left
+/// without the first one's seam is a section the other seam runs across, and stage 6 has no strip
+/// bound for a cone's wall to tell the sides of a thin lens by.
+fn read_here(ops: Operands<'_>, readings: &Readings, p: [FaceId; 2]) -> bool {
+    let known = |s: &Surface| {
+        matches!(
+            s,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Torus(_)
+        )
+    };
+    if let Some((read, _)) = readings.get(&p) {
+        return read.iter().all(known);
+    }
+    let [a, b] = p;
+    [ops.a.face(a), ops.b.face(b)]
+        .iter()
+        .all(|f| f.is_some_and(|f| known(f.surface())))
+}
+
+/// The face pairs asked so far whether a section of theirs turns tighter than its trace shows to be the
+/// walls' own ([`whole_turns_under`]): the pointed ends of a long thin lens, a tenth of a degree and
+/// `2.5e-6` deep, turn on `2e-6`, and a body bounded by such a curve fails its check. [`beside_contact`]
+/// takes nothing away there: what stands without it is that curve alone.
+///
+/// perf: one proved curve search a traced section, only for pairs a piece would go from or a crossing be joined on.
+#[derive(Default)]
+struct Tight(BTreeMap<[FaceId; 2], bool>);
+
+impl Tight {
+    /// Whether one of `pairs` has such a section among `sections`.
+    fn any<'p>(
+        &mut self,
+        ops: Operands<'_>,
+        sections: &[Section],
+        pairs: impl IntoIterator<Item = &'p [FaceId; 2]>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        for p in pairs {
+            let known = if let Some(&known) = self.0.get(p) {
+                known
+            } else {
+                let mut found = false;
+                for (n, s) in sections.iter().enumerate().filter(|(_, s)| s.faces == *p) {
+                    let asked =
+                        (sections.iter().take(n)).any(|o| o.faces == s.faces && o.curve == s.curve);
+                    if !asked && whole_turns_under(ops, sections, s, budget, stop)? {
+                        found = true;
+                        break;
+                    }
+                }
+                self.0.insert(*p, found);
+                found
+            };
+            if known {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Whether the point `i` is the end of a seam of one of the touch `t`'s two walls on that wall's closed rim,
+/// lying on a rim of the other wall, where those two rims touch at a point of their own that is of the same
+/// touch: the wall from `t` to it is proved within coincidence of the other ([`joined`]). The other rim is a
+/// line or a circle: from where it touches a circle the two part steadily for half a turn, so all between
+/// that point and this one is within what this one is. Rims of any other pair, or a touch of this one
+/// elsewhere, say nothing of the point.
+fn rim_end(
+    ops: Operands<'_>,
+    points: &[Point],
+    ff: &FaceFace,
+    t: &Touch,
+    i: usize,
+) -> Result<bool, BooleanError> {
+    let Some(p) = points.get(i) else {
+        return Ok(false);
+    };
+    let [a, b] = &p.on;
+    let (side, v, other) = match (a.as_slice(), b.as_slice()) {
+        ([On::Vertex(v)], [On::Edge { edge, .. }]) => (Side::A, *v, *edge),
+        ([On::Edge { edge, .. }], [On::Vertex(v)]) => (Side::B, *v, *edge),
+        _ => return Ok(false),
+    };
+    let k = idx(side);
+    let (Some(&own), Some(&far)) = (t.faces.get(k), t.faces.get(1 - k)) else {
+        return Ok(false);
+    };
+    let bounds = |side: Side, e: EdgeId, of: FaceId| {
+        (ops.of(side).edge(e)).is_some_and(|e| e.fins().any(|f| f.face == of))
+    };
+    let Some(vertex) = ops.of(side).vertex(v) else {
+        return Ok(false);
+    };
+    let even = matches!(
+        ops.of(side.other()).edge(other).map(scx_brep::Edge::shape),
+        Some(EdgeShape::Curve {
+            curve: Curve::Line(_) | Curve::Circle(_),
+            ..
+        })
+    );
+    if !even || !bounds(side.other(), other, far) {
+        return Ok(false);
+    }
+    // the vertex's edges: one closed rim of the wall, and seams of the wall
+    let mut rim = None;
+    for e in vertex.edges() {
+        if let Some(faces) = beside(ops, side, e.id())? {
+            if faces.iter().any(|&f| f != own) {
+                return Ok(false);
+            }
+            continue;
+        }
+        let [x, y] = e.ends();
+        if x != y || !bounds(side, e.id(), own) || rim.is_some_and(|r| r != e.id()) {
+            return Ok(false);
+        }
+        rim = Some(e.id());
+    }
+    let Some(rim) = rim else {
+        return Ok(false);
+    };
+    let on = |q: &Point, k: usize, r: EdgeId| {
+        q.on.get(k)
+            .is_some_and(|on| matches!(on.as_slice(), [On::Edge { edge, .. }] if *edge == r))
+    };
+    Ok(points.iter().enumerate().any(|(j, q)| {
+        j != i
+            && q.tangent
+            && on(q, k, rim)
+            && on(q, 1 - k, other)
+            && joined(ops, ff, side, t, q.at)
+    }))
+}
+
+/// The faces beside the edge `e` of `side` where it bounds nothing ([`crate::mouth::split_of`]); `None`
+/// for every other edge.
+fn beside(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+) -> Result<Option<BTreeSet<FaceId>>, BooleanError> {
+    let body = ops.of(side);
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let Some(face) = edge.fins().next().and_then(|f| body.face(f.face)) else {
+        return Ok(None);
+    };
+    if !crate::mouth::split_of(body, edge, face)? {
+        return Ok(None);
+    }
+    Ok(Some(edge.fins().map(|f| f.face).collect()))
+}
+
+/// Joins the two points a section crossing an edge that bounds nothing was cut at, one on each side of
+/// it: the section of one face beside the edge ends at one, that of the other face at the other, with a
+/// piece of the edge lying between them. A section that crosses at a small angle is fixed along the edge
+/// only to the reach over that angle, so the two readings of one crossing stand apart by more than the
+/// reach (a ring 2.5e-6 over a plate split 0.001 inside its circle: 3.5e-5). One place holds images no
+/// further apart than the capture distance ([`Operands::capture`]); past it they stay two.
+fn one_crossing(
+    ops: Operands<'_>,
+    points: &mut Vec<Point>,
+    ff: &mut FaceFace,
+    stood: &BTreeSet<(Side, EdgeId, FaceId)>,
+    tight: &mut Tight,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let mut joins: Vec<Join> = Vec::new();
+    for l in &ff.lying {
+        let [p, q] = l.ends;
+        if p == q
+            || l.along.is_some()
+            || stood.contains(&(l.side, l.edge, l.face))
+            || joins
+                .iter()
+                .any(|j| [j.from, j.into].iter().any(|i| l.ends.contains(i)))
+            || ff.dips.iter().any(|d| l.ends.contains(&d.point))
+            || ff.shared_corners.iter().any(|(_, i)| l.ends.contains(i))
+        {
+            continue;
+        }
+        let (Some(a), Some(b)) = (points.get(p), points.get(q)) else {
+            continue;
+        };
+        if !covered(ops, a, b) || a.at.distance(b.at) > ops.capture() {
+            continue;
+        }
+        let Some(own) = beside(ops, l.side, l.edge)?.filter(|f| f.len() == 2) else {
+            continue;
+        };
+        // the one face beside the edge whose section ends at the point, if one does
+        let at = |i: usize| {
+            let k = idx(l.side);
+            let mut on = ff.sections.iter().filter(|s| {
+                s.ends.is_some_and(|e| e.contains(&i))
+                    && s.faces.get(1 - k) == Some(&l.face)
+                    && s.faces.get(k).is_some_and(|f| own.contains(f))
+            });
+            match (on.next(), on.next()) {
+                (Some(s), None) => s.faces.get(k).copied(),
+                _ => None,
+            }
+        };
+        let pair = |f: FaceId| match l.side {
+            Side::A => [f, l.face],
+            Side::B => [l.face, f],
+        };
+        if let (Some(f), Some(g)) = (at(p), at(q))
+            && f != g
+            && [f, g]
+                .iter()
+                .all(|&f| read_here(ops, &ff.readings, pair(f)))
+            && !tight.any(ops, &ff.sections, &[f, g].map(pair), budget, stop)?
+        {
+            joins.push(Join { from: p, into: q });
+        }
+    }
+    if !joins.is_empty() {
+        apply(points, ff, &joins, &[], &BTreeSet::new());
+    }
+    Ok(())
+}
+
+/// Whether the strip of the cylinder beside the lying piece `l`'s edge, from the touch `t` to the edge, is
+/// proved within coincidence of the other wall ([`crate::classify::strip_gap`]): the edge then lies there
+/// for the touch's sake. An edge that lies on the other wall away from the touch is a crossing of its own
+/// (a horn torus's equator in a box's top, the pole touching it 10 off). A net is read as the cylinder it
+/// was answered as ([`FaceFace::readings`]); `false` for every other wall.
+fn strip_to(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    t: &Touch,
+    l: &Lying,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let k = idx(l.side);
+    let (Some(&own), Some(&other)) = (t.faces.get(k), t.faces.get(1 - k)) else {
+        return Ok(false);
+    };
+    let (Some(fo), Some(fx), Some(edge)) = (
+        ops.of(l.side).face(own),
+        ops.of(l.side.other()).face(other),
+        ops.of(l.side).edge(l.edge),
+    ) else {
+        return Ok(false);
+    };
+    let read = ff.readings.get(&t.faces);
+    let (so, sx) = match read.map(|(s, _)| (s.get(k), s.get(1 - k))) {
+        Some((Some(a), Some(b))) => (a, b),
+        _ => (fo.surface(), fx.surface()),
+    };
+    let off = read.map_or(0.0, |(_, by)| by.iter().sum::<f64>());
+    let (EdgeShape::Curve { curve, .. }, Surface::Cylinder(c)) = (edge.shape(), so) else {
+        return Ok(false);
+    };
+    let foot = curve
+        .invert_within(t.at, Some(&l.t), budget, stop)
+        .map_err(|e| curve_failed(e, l.edge, l.side))?
+        .foot()
+        .point;
+    let uv = |p: Point3| match c.closest(p) {
+        scx_surface::Closest::One(f) => Some(f.at),
+        _ => None,
+    };
+    let (Some(a), Some(b)) = (uv(t.at), uv(foot)) else {
+        return Ok(false);
+    };
+    let period = 2.0 * PI * c.radius().mm();
+    let du = b.x - a.x;
+    let b = Point2::new(a.x + du - period * (du / period).round(), b.y);
+    let Some(over) = Extent2d::hull([a, b]) else {
+        return Ok(false);
+    };
+    Ok(crate::classify::strip_gap(c, &over, sx)
+        .is_some_and(|(gap, _)| gap + off <= ops.coincidence(fo.accuracy(), fx.accuracy())))
+}
+
+/// Whether `side`'s wall of the touch `t`, a cylinder, is proved within coincidence of the other wall all the
+/// way from the touch to the place `to` on it, along the straight line of its parameters. The line is read in
+/// [`BOXES`] boxes: two leaning rods lie close along a slanted line, and one box over all of it reaches far
+/// to either side.
+fn joined(ops: Operands<'_>, ff: &FaceFace, side: Side, t: &Touch, to: Point3) -> bool {
+    /// A box is off the line by its own width, so the bound's excess falls with their number.
+    const BOXES: u32 = 16;
+    let held = || {
+        let k = idx(side);
+        let fo = ops.of(side).face(*t.faces.get(k)?)?;
+        let fx = ops.of(side.other()).face(*t.faces.get(1 - k)?)?;
+        let (own, other, off) = match ff.readings.get(&t.faces) {
+            Some((s, by)) => (s.get(k)?, s.get(1 - k)?, by.iter().sum::<f64>()),
+            None => (fo.surface(), fx.surface(), 0.0),
+        };
+        let Surface::Cylinder(c) = own else {
+            return None;
+        };
+        let uv = |p: Point3| match c.closest(p) {
+            scx_surface::Closest::One(f) => Some(f.at),
+            _ => None,
+        };
+        let (a, b) = (uv(t.at)?, uv(to)?);
+        // the short way round
+        let period = 2.0 * PI * c.radius().mm();
+        let du = b.x - a.x;
+        let (du, dv) = (du - period * (du / period).round(), b.y - a.y);
+        let at = |i: u32| {
+            let s = f64::from(i) / f64::from(BOXES);
+            Point2::new(a.x + du * s, a.y + dv * s)
+        };
+        let band = ops.coincidence(fo.accuracy(), fx.accuracy());
+        Some((0..BOXES).all(|i| {
+            Extent2d::hull([at(i), at(i + 1)])
+                .and_then(|over| crate::classify::strip_gap(c, &over, other))
+                .is_some_and(|(gap, _)| gap + off <= band)
+        }))
+    };
+    held().unwrap_or(false)
+}
+
+/// Whether the point `i` is one `side`'s surface runs on through: inside an edge that bounds nothing
+/// ([`beside`]), so what ends there ends for that edge alone.
+fn split_there(
+    ops: Operands<'_>,
+    points: &[Point],
+    i: usize,
+    side: Side,
+) -> Result<bool, BooleanError> {
+    let on = points.get(i).and_then(|p| p.on.get(idx(side)));
+    match on.map(Vec::as_slice) {
+        Some([On::Edge { edge, .. }]) => Ok(beside(ops, side, *edge)?.is_some()),
+        _ => Ok(false),
+    }
+}
+
+/// The pieces of `lying` that [`beside_contact`] may take away, by the connected stretch of one edge on one
+/// face they make up: pieces that share an end. A piece along a boundary edge of the face is that contact,
+/// and one of an edge a section was joined into stands for that crossing (`stood`): neither is in a run,
+/// nor joins two.
+fn runs(lying: &[Lying], stood: &BTreeSet<(Side, EdgeId, FaceId)>) -> Vec<Vec<usize>> {
+    let key = |l: &Lying| (l.side, l.edge, l.face);
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for (i, l) in lying.iter().enumerate() {
+        if l.along.is_some() || stood.contains(&key(l)) {
+            continue;
+        }
+        let meets = |run: &Vec<usize>| {
+            (run.iter().filter_map(|&k| lying.get(k)))
+                .any(|x| key(x) == key(l) && x.ends.iter().any(|e| l.ends.contains(e)))
+        };
+        // it may close the gap between two stretches
+        let (met, mut rest): (Vec<_>, Vec<_>) = out.into_iter().partition(meets);
+        let mut run: Vec<usize> = met.into_iter().flatten().collect();
+        run.push(i);
+        rest.push(run);
+        out = rest;
+    }
+    out
+}
+
+/// Whether the pair's sections, given by their ends, run on past the `run` of `lying`: an even number end
+/// at each of its ends, or none where the other side's surface runs on there (`split`), and at one of them
+/// some do. The ends of the run are the points an odd number of its pieces end at.
+fn run_on(
+    lying: &[Lying],
+    run: &[usize],
+    sections: &[Option<[usize; 2]>],
+    split: impl Fn(usize) -> Result<bool, BooleanError>,
+) -> Result<bool, BooleanError> {
+    let mut ends: BTreeSet<usize> = BTreeSet::new();
+    for e in (run.iter().filter_map(|&k| lying.get(k))).flat_map(|x| x.ends) {
+        if !ends.remove(&e) {
+            ends.insert(e);
+        }
+    }
+    let (mut some, mut whole) = (false, true);
+    for &e in &ends {
+        let n = (sections.iter().flatten().flatten())
+            .filter(|&&x| x == e)
+            .count();
+        some |= n > 0;
+        whole &= if n == 0 { split(e)? } else { n % 2 == 0 };
+    }
+    Ok(some && whole)
+}
+
+/// Whether anything of `ff` ends at, stands on or records the point `i`.
+fn holds(ff: &FaceFace, i: usize) -> bool {
+    (ff.sections.iter().filter_map(|s| s.ends)).any(|e| e.contains(&i))
+        || ff.lying.iter().any(|l| l.ends.contains(&i))
+        || ff.touches.iter().any(|t| t.point == Some(i))
+        || ff.dips.iter().any(|d| d.point == i)
+        || ff.shared_corners.iter().any(|&(_, p)| p == i)
 }
 
 /// The joins of the section `s` (ends `r`) into the seam piece `l` of `side`'s face `own`,
@@ -1042,14 +1683,7 @@ fn left_over(
             };
             let crossed = mine.is_some_and(|on| crosses(on, Some(edge)))
                 && theirs.is_some_and(|on| crosses(on, None));
-            let used = joins.iter().any(|j| j.from == i || j.into == i)
-                || ff.lying.iter().any(|l| l.ends.contains(&i))
-                || ff
-                    .sections
-                    .iter()
-                    .any(|s| s.ends.is_some_and(|e| e.contains(&i)))
-                || ff.touches.iter().any(|t| t.point == Some(i))
-                || ff.dips.iter().any(|d| d.point == i);
+            let used = joins.iter().any(|j| j.from == i || j.into == i) || holds(ff, i);
             if crossed && !used {
                 out.insert(i);
             }
@@ -1122,9 +1756,11 @@ fn apply(
     for t in &mut ff.touches {
         t.point = t.point.and_then(to);
     }
-    for d in &mut ff.dips {
-        if let Some(i) = to(d.point) {
-            d.point = i;
+    for i in (ff.dips.iter_mut().map(|d| &mut d.point))
+        .chain(ff.shared_corners.iter_mut().map(|(_, i)| i))
+    {
+        if let Some(n) = to(*i) {
+            *i = n;
         }
     }
     let mut i = 0;
@@ -1292,5 +1928,105 @@ mod tests {
         assert!(bx.x_min() > 0.25 && bx.x_max() < 0.5, "{bx:?}");
         let bx = read(&bad).map(|(bx, _)| bx);
         assert!(bx.is_none(), "{bx:?}");
+    }
+
+    fn piece(edge: u32, face: u32, ends: [usize; 2]) -> Lying {
+        Lying {
+            side: Side::A,
+            edge: EdgeId::from_raw(edge),
+            face: FaceId::from_raw(face),
+            t: Extent1d::new(0.0, 1.0).unwrap(),
+            along: None,
+            ends,
+        }
+    }
+
+    /// Every index moves by one map at a compaction, whether a point is joined or left out: a dip and a
+    /// shared corner at a later point stay at that point, and those at a joined one go where it goes (t2
+    /// 1320W).
+    #[test]
+    fn a_later_dip_and_corner_move_with_their_point() {
+        let point = |x: f64| Point {
+            at: Point3::new(x, 0.0, 0.0),
+            anchor: None,
+            gap: 0.0,
+            on: [Vec::new(), Vec::new()],
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+        };
+        let faces = [FaceId::from_raw(0); 2];
+        let dip = |point: usize| crate::faceface::DipLens {
+            point,
+            faces,
+            at: Point3::ORIGIN,
+            gap: 0.0,
+        };
+        let wall = crate::points::SharedWall {
+            corner: Side::A,
+            walls: faces,
+            edges: Vec::new(),
+        };
+        let before: Vec<Point> = [0.0, 1.0, 2.0, 3.0].map(point).to_vec();
+        let ff = FaceFace {
+            lying: vec![piece(0, 0, [2, 3])],
+            dips: vec![dip(1), dip(3)],
+            shared_corners: vec![(wall.clone(), 1), (wall, 3)],
+            ..FaceFace::default()
+        };
+        let at = |ps: &[Point], i: usize| ps.get(i).map(|p| p.at.x);
+        // 1 joined into 0
+        let (mut ps, mut joined) = (before.clone(), ff.clone());
+        let joins = [Join { from: 1, into: 0 }];
+        apply(&mut ps, &mut joined, &joins, &[], &BTreeSet::new());
+        assert_eq!(ps.len(), 3);
+        let dips: Vec<_> = joined.dips.iter().map(|d| at(&ps, d.point)).collect();
+        assert_eq!(dips, [Some(0.0), Some(3.0)]);
+        let corners = joined.shared_corners.iter().map(|&(_, i)| at(&ps, i));
+        assert_eq!(corners.collect::<Vec<_>>(), [Some(0.0), Some(3.0)]);
+        assert_eq!(joined.lying[0].ends, [1, 2]);
+        // 0 left out
+        let (mut ps, mut left) = (before, ff);
+        assert!(!holds(&left, 0) && holds(&left, 1) && holds(&left, 3));
+        apply(&mut ps, &mut left, &[], &[], &BTreeSet::from([0]));
+        let dips: Vec<_> = left.dips.iter().map(|d| at(&ps, d.point)).collect();
+        assert_eq!(dips, [Some(1.0), Some(3.0)]);
+        let corners = left.shared_corners.iter().map(|&(_, i)| at(&ps, i));
+        assert_eq!(corners.collect::<Vec<_>>(), [Some(1.0), Some(3.0)]);
+    }
+
+    /// Two stretches of one edge on one face are read each on its own sections, whichever comes first, and
+    /// a piece along a boundary edge is in neither and joins nothing (t2 1320W).
+    #[test]
+    fn a_stretch_without_its_own_evidence_stays() {
+        // sections run on through 0 and 1, the ends of the first stretch, and none ends at the second's
+        let sections = [Some([0, 8]), Some([0, 9]), Some([1, 8]), Some([1, 9])];
+        let bound = Lying {
+            along: Some(EdgeId::from_raw(7)),
+            ..piece(0, 0, [1, 3])
+        };
+        let first = [piece(0, 0, [0, 2]), piece(0, 0, [2, 1])];
+        let second = [piece(0, 0, [3, 4]), piece(0, 0, [4, 5])];
+        let other = piece(1, 0, [2, 4]);
+        for swap in [false, true] {
+            let (x, y) = if swap {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            let lying = [x[0], y[0], bound, x[1], other, y[1]];
+            let runs = runs(&lying, &BTreeSet::new());
+            let whole: Vec<Vec<usize>> = (runs.into_iter())
+                .filter(|r| run_on(&lying, r, &sections, |_| Ok(false)).unwrap())
+                .collect();
+            let want = if swap { [1, 5] } else { [0, 3] };
+            assert_eq!(whole, [want.to_vec()], "swapped {swap}");
+        }
+        // a piece that closes the gap makes them one stretch
+        let lying = [first[0], second[0], piece(0, 0, [2, 3])];
+        assert_eq!(runs(&lying, &BTreeSet::new()), [vec![0, 1, 2]]);
+        // the edge of a section joined into it stands for that crossing
+        let key = (Side::A, EdgeId::from_raw(0), FaceId::from_raw(0));
+        assert!(runs(&lying, &BTreeSet::from([key])).is_empty());
     }
 }
