@@ -964,17 +964,15 @@ fn leave_read(
     }
     let forms: Vec<(usize, Gauge<'_>)> = owned.iter().map(|(k, f)| (*k, Gauge::Form(f))).collect();
     if !forms.is_empty() {
-        let grazed = match lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop) {
-            Ok(_) => None,
-            Err(e @ TraceError::Grazing { .. }) => Some(e),
-            Err(e) => return Err(e),
-        };
-        if best.is_none() {
-            lv.at_touch(&candidates, &flat, bracket, end, &mut best, budget, stop)?;
-        }
-        if let Some(e) = grazed.filter(|_| best.is_none()) {
-            return Err(e);
-        }
+        lv.analytic(
+            &candidates,
+            (&forms, &flat),
+            bracket,
+            end,
+            &mut best,
+            budget,
+            stop,
+        )?;
     }
 
     // the NURBS faces across, each by its own certified system; those it finds no sign
@@ -1530,6 +1528,27 @@ pub(crate) fn near_vertex(c: &Candidate<'_>, point: Point3, reach: f64) -> Optio
 }
 
 impl<'l> Leaver<'_, 'l> {
+    /// The crossings with the analytic faces across, and with the nets `flat`, by their `forms`;
+    /// where every one was read and none crosses, by the edges' fences ([`Leaver::at_touch`]). A
+    /// reading that stops partway at a form the rail only grazes is no answer, whatever it had
+    /// found or was found before: a crossing not yet read may come first.
+    fn analytic(
+        &self,
+        candidates: &[Candidate<'_>],
+        (forms, flat): (&[(usize, Gauge<'_>)], &[usize]),
+        bracket: [f64; 2],
+        end: usize,
+        best: &mut Option<Best>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), TraceError> {
+        self.by_forms(candidates, forms, bracket, end, best, budget, stop)?;
+        if best.is_none() {
+            self.at_touch(candidates, flat, bracket, end, best, budget, stop)?;
+        }
+        Ok(())
+    }
+
     /// Row `PF9482`: the crossing of an edge where an analytic face across only grazes the
     /// curved support, as a bore that touches the box's bottom opens along two rulings a hair
     /// apart: the edge is within its accuracy of both surfaces, but the rail meets the face
@@ -1538,7 +1557,8 @@ impl<'l> Leaver<'_, 'l> {
     /// fence ([`fence::fence`]), which holds whatever the angle there. A flat net across and an
     /// extrusion's net as support are read as the plane and the cylinder are. As a NURBS face's
     /// undecided crossing is read ([`Leaver::undecided`]), and like it not taken as smooth: a
-    /// smooth seam is left to the pass that reads seams.
+    /// smooth seam is left to the pass that reads seams. A fence the rail only grazes leaves the
+    /// others' order open, so nothing is kept then and the leave stays as the forms left it.
     // perf: PF9482: only where no analytic face across is crossed: per edge of the face with a
     // fence, the faces' sides at its middle and the fence's sign at the bracket's ends
     fn at_touch(
@@ -1554,6 +1574,7 @@ impl<'l> Leaver<'_, 'l> {
         if matches!(self.surface, Surface::Plane(_)) {
             return Ok(());
         }
+        let mut found = None;
         for (k, c) in candidates.iter().enumerate() {
             if !(matches!(c.across, Across::Analytic(_)) || flat.contains(&k)) {
                 continue;
@@ -1575,11 +1596,13 @@ impl<'l> Leaver<'_, 'l> {
                 Err(_) => continue,
             }
             let gauge = [(k, Gauge::Form(&form))];
-            match self.by_forms(candidates, &gauge, bracket, end, best, budget, stop) {
-                Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
+            match self.by_forms(candidates, &gauge, bracket, end, &mut found, budget, stop) {
+                Ok(_) => {}
+                Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => return Ok(()),
                 Err(e) => return Err(e),
             }
         }
+        *best = found;
         Ok(())
     }
 
@@ -2956,6 +2979,158 @@ mod tests {
         }
         let (touches, _) = notched(0.0);
         assert!(touches.is_err(), "{touches:?}");
+    }
+
+    /// Row `PF9482`: a rail along `x`, read over `x` from 3 to 7, with crossings at 4 and at 6
+    /// and a cylinder whose first line is at 5, the window's middle, and whose second is past 7:
+    /// signs that differ and no slope, so its reading stops there. Whatever the order of the
+    /// edges, and with a crossing at 6 already found, that is no answer: before, the crossing at
+    /// 6 was taken where the one at 4 stood behind the cylinder in the list. Without the cylinder
+    /// the first crossing is taken in every order.
+    #[test]
+    fn a_reading_stopped_at_a_grazed_face_is_no_answer_in_any_order() {
+        use super::{Across, Approach, Best, Candidate, Gauge, Leaver, Root, TraceError};
+        use scx_curve::{Curve, Line};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_ssi::general::Implicit;
+        use scx_surface::{Cylinder, Plane, Surface};
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [mm(10.0), mm(8.0), mm(8.0)], &doc)
+                .unwrap()
+                .body;
+        let edge = body
+            .edges()
+            .find(|e| {
+                e.ends().iter().all(|&v| {
+                    let at = body.vertex(v).unwrap().point();
+                    at.y.abs() < 1e-9 && (at.z - 8.0).abs() < 1e-9
+                })
+            })
+            .unwrap()
+            .id();
+        let (mut budget, stop) = (Budget::new(10_000_000), scx_num::budget::Stop::new());
+        let traced = crate::trace(
+            &body,
+            &crate::Chain::new(&body, &[edge]).unwrap(),
+            &crate::Size::Radius(mm(2.0)),
+            scx_surface::blend::Section::Circle,
+            mm(1e-4),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let run = &traced.runs()[0];
+        let top = |f| match body.face(f).unwrap().surface() {
+            Surface::Plane(p) => p.frame().z().as_vec().z.abs() > 0.5,
+            _ => false,
+        };
+        let j = usize::from(!top(run.faces()[0]));
+        let spine = run.blend().spine();
+        let (x0, x1) = (spine.point(0.0).x, spine.point(1.0).x);
+        let t = |x: f64| (x - x0) / (x1 - x0);
+        // out along `x` towards 7
+        let end = usize::from(x1 > x0);
+        let lv = Leaver {
+            body: &body,
+            end_vertex: None,
+            run,
+            blend: run.blend(),
+            j,
+            face: run.faces()[j],
+            surface: run.blend().supports()[j].surface(),
+            inward: if end == 0 {
+                Approach::Above
+            } else {
+                Approach::Below
+            },
+            licence: None,
+        };
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let x_axis = Vec3::new(1.0, 0.0, 0.0);
+        let plane = |x: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), x_axis, z).unwrap();
+            Surface::Plane(Plane::new(f))
+        };
+        // through the rail's line `y = 2` at `x` 5 and 8
+        let high = 2.0 + (25.0_f64 - 1.5 * 1.5).sqrt();
+        let round = Frame::new(Point3::new(6.5, high, 0.0), z, x_axis).unwrap();
+        let surfaces = [
+            (4.0, plane(4.0)),
+            (
+                5.0,
+                Surface::Cylinder(
+                    Cylinder::new(round, mm(5.0), scx_num::frame::Sense::Forward).unwrap(),
+                ),
+            ),
+            (6.0, plane(6.0)),
+        ];
+        let lines = surfaces.each_ref().map(|(x, _)| {
+            Curve::Line(Line::new(Point3::new(*x, 0.0, 8.0), Vec3::new(0.0, 1.0, 0.0)).unwrap())
+        });
+        let forms = surfaces.each_ref().map(|(_, s)| Implicit::of(s).unwrap());
+        let ends = body.edge(edge).unwrap().ends();
+        let candidate = |i: usize| Candidate {
+            edge,
+            onto: run.faces()[j],
+            across: Across::Analytic(&surfaces[i].1),
+            curve: &lines[i],
+            interval: [0.0, 8.0],
+            accuracy: 1e-9,
+            ends: [
+                (ends[0], lines[i].point(0.0)),
+                (ends[1], lines[i].point(8.0)),
+            ],
+        };
+        let mut read = |order: &[usize], found: Option<f64>| {
+            let candidates: Vec<Candidate<'_>> = order.iter().map(|&i| candidate(i)).collect();
+            let gauges: Vec<(usize, Gauge<'_>)> = order
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| (k, Gauge::Form(&forms[i])))
+                .collect();
+            // a crossing found before the forms are read, as on an iso line
+            let mut best = found.map(|x| {
+                let point = Point3::new(x, 2.0, 8.0);
+                Best {
+                    k: 0,
+                    onto: run.faces()[j],
+                    vertex: None,
+                    root: Root::at(Ivl::from(t(x)), point, 1e-9),
+                    point,
+                    bound: 1e-9,
+                    at: 2.0,
+                    on_edge: point,
+                    gap: 0.0,
+                }
+            });
+            lv.analytic(
+                &candidates,
+                (&gauges, &[]),
+                [t(3.0), t(7.0)],
+                end,
+                &mut best,
+                &mut budget,
+                &stop,
+            )
+            .map(|()| best.map(|b| b.point.x))
+        };
+        for found in [None, Some(6.0)] {
+            for order in [[2, 1, 0], [0, 1, 2], [2, 0, 1], [1, 0, 2]] {
+                let got = read(&order, found);
+                assert!(
+                    matches!(got, Err(TraceError::Grazing { .. })),
+                    "{order:?} after {found:?}: {got:?}"
+                );
+            }
+            for order in [[0, 2], [2, 0]] {
+                let got = read(&order, found).unwrap().unwrap();
+                assert!((got - 4.0).abs() < 1e-6, "{order:?} after {found:?}: {got}");
+            }
+        }
     }
 
     /// A cubic pcurve `(u, v)` over `[0, 1]`, `v` its parameter, `u` from its controls.

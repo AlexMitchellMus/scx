@@ -265,7 +265,7 @@ fn chamfers_crossing_near_free_ends_not_past_them_build_in_turns() {
 /// Past the size at which the chain's chamfer takes the whole wall `PQ` and some of the V's edge
 /// (over 0.5; 0.6 to 1.59 build), the one feature is still the chain then the V. The pin refuses
 /// it: its turns would cut into each other's edges. Refused here too until row `PF9482`: the arc's
-/// rail leaves across the V's edge before it meets the end plane.
+/// rail runs on past `P` and leaves across the V's edge, picked too, before it meets the end plane.
 ///
 /// The volumes are the block's less an integral over its outline of the deeper of the two
 /// chamfers' depths, `d` less the distance to the chamfered wall, each chamfer cut at its far end
@@ -301,6 +301,32 @@ fn chamfers_past_the_short_wall_build_as_two_features_do() {
         .done
         .body;
     assert!((vol(&two) - 240.436_945_84).abs() < 1e-7, "{}", vol(&two));
+}
+
+/// Rounds past the short wall, the one feature: as the chamfers, refused until row `PF9482`. The
+/// volumes are the same integral with each round's depth, `d - sqrt(d^2 - (d - w)^2)` at `w` from
+/// the wall, taken to 2e-6.
+#[test]
+fn rounds_past_the_short_wall_take_what_each_alone_takes() {
+    let part = notched_arc_block();
+    let (mut all, v) = picks(&part);
+    all.push(v);
+    for (d, want) in [(0.6, 245.873_169_10), (1.2, 243.849_664_60)] {
+        let ask = BlendAsk {
+            edges: all.clone(),
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        };
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let one = blend_with(&part, &[ask], &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&one), Class::Solid, "{d}");
+        assert!((vol(&one) - want).abs() < 5e-6, "{d}: {}", vol(&one));
+    }
 }
 
 /// Rounds 0.4 there: the pin refuses them (`TooLarge`, bands overlapping); scx builds them,

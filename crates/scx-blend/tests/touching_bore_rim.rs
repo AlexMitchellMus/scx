@@ -7,8 +7,9 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_brep::op::WarningKind;
 use scx_brep::{Brep, EdgeId, EdgeShape};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_surface::blend::Section;
 
@@ -204,5 +205,29 @@ fn a_touching_bores_net_is_not_refused_for_its_size() {
             matches!(out, Err(InsertError::Unrolled { .. })),
             "{s}: {out:?}"
         );
+    }
+}
+
+/// The rim is let past the end face by the wall rail's leave. At the touch Sample finds that leave
+/// at samples, and the body says that it rests on it; Prove certifies it. The slot's leave is a
+/// closed form in either mode, so nothing is owed for it.
+#[test]
+fn a_rim_let_past_its_end_says_when_the_leave_was_sampled() {
+    for (z, proofs, owes) in [
+        (BORE, Proofs::Sample, true),
+        (BORE, Proofs::Prove, false),
+        (BORE - 0.01, Proofs::Sample, false),
+    ] {
+        let b = bored(z);
+        let ask = asked(&b, z, 8.0, false);
+        let made = crate::sc_taper_spline_pick::with_proofs(proofs, |cx| blend(&b, &[ask], cx));
+        let warnings = made.unwrap().done.report.warnings;
+        let said = warnings.iter().any(|w| {
+            w.kind
+                == WarningKind::Decided {
+                    owed: Owed::LeaveCross,
+                }
+        });
+        assert_eq!(said, owes, "axis at {z}, {proofs:?}: {warnings:?}");
     }
 }
