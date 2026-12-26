@@ -1,9 +1,9 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point joined
-  note The acid test's stage 5: overlaps of 2e-5, a cut 2e-5 deep, four rounds. Derived volume 153772.111.
+  note The acid test's stage 5: overlaps of 2e-5, a cut 2e-5 deep, four rounds. Derived volume 153772.111. The pin's body on operands read back fails its own check (docs/12 grazing-union-invalid-on-operands-read-back).
   mode sample
   param nurbs off
-  pin {"area":21121.21836172369,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":33,"volume":153772.11099940477}
-  expect match
+  pin {"area":21121.21836172369,"edges":47,"faces":18,"outcome":"invalid","rank":1,"vertices":33,"volume":153772.1109994048}
+  expect ahead

@@ -1,5 +1,5 @@
 points 1
-pin d917cbe37f
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point drilled
   note The acid test's stage 4 without its thread: pads, a bore and eight more, two of them through a pad's edge. Derived volume 143330.577.
@@ -9,7 +9,7 @@ point drilled
   param nurbs off
   param rounds no
   param wall 0.0
-  pin {"area":19083.69039568915,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504884}
+  pin {"area":19083.690395689155,"edges":123,"faces":56,"outcome":"valid","rank":4,"vertices":82,"volume":143330.57702504887}
   expect match
 
 point drilled_shell
@@ -44,7 +44,7 @@ point pads_shell_rounds
   param nurbs off
   param rounds yes
   param wall 1.2
-  pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.329806607733}
+  pin {"area":34515.12989309771,"edges":176,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":20723.32980660774}
   expect match
 
 point notch_1e_5
