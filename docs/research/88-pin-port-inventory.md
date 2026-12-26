@@ -171107,3 +171107,15 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9960 as built (12-26, #696)
+
+A flat end slid along its wall keeps the trims at the wall's other end (`direct/slide.rs`).
+
+- **On main**: every use of the wall was written anew. A standing edge that no exact pcurve describes, a traced section or one with a recorded bound, was then refused, `Pcurve(NeedsFit)`, though nothing about it had moved.
+- **The rule** (PR #696): if the wall has such an edge and neither of its ends moves, the wall's uses are kept as they are, except those of every edge with a moving end, in both senses. Those are lines and the moved end's own rims, and are written anew. It is read from the motion before anything is built, not after a failure.
+- **Why a kept use stays true**: the wall's surface, the edge and its pcurve are the same as before, so its stated distance is too, wherever the part stands. A wall whose uses the exact writer has all of gets the same records as before.
+- **Where it shows**: a cylinder of 10 whose wall stands 0.20001 off the axis of a cone that is 9.8 wide at the bottom, 0.00001 past the first contact, the bar cut from a longer one. Main builds the same slide with the wall 0.2 or 0.2001 off.
+- solidcore (pin e5dbdcde30, every fix on): builds it, each volume the slid length times the section.
+- Test: `direct::rim::the_other_end_can_slide_above_a_traced_conical_cut` (the author's).
+- sampled: none. retries: none. slow-downs: none known.
