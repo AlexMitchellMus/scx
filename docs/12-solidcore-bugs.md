@@ -4904,7 +4904,7 @@ Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`;
 
 - Input: the case lab's `acid_2_spline_tray`, `round_bosses_draft`: the walls drafted 3 degrees after the round and the bosses.
 - Truth: the drafted body exists; its derived volume is 23112.094, allowance 0.05.
-- solidcore d917cbe37f: 23112.094234, 23 faces, valid, on the native body; `BlendsNotFollowed` on the body read back, and again without the added crossings, as SolidCraft tries it (`settling_crossings`). On the NURBS twin, native throughout, it builds 23112.094092. Without the bosses (`round_draft`) it builds either way. With a bore through each boss (`round_bosses_draft_vented`, 22816.784) it is the same: 22816.784524 on the native body, refused on the one read back.
+- solidcore d917cbe37f: 23112.094234, 23 faces, valid, on the native body; `BlendsNotFollowed` on the body read back, and again without the added crossings, as SolidCraft tries it (`settling_crossings`). On the NURBS twin, native throughout, it builds 23112.094092. Without the bosses (`round_draft`) it builds either way. With a bore through each boss (`round_bosses_draft_vented`, 22816.784) it is the same: 22816.784524 on the native body, refused on the one read back. The whole test (`final`, 47982.191), which drafts the same body, is refused on the body read back too (0b976da3bc).
 - scx: builds it, within the allowance.
 - Cause not traced. Row: none (scx right). Seen: pin d917cbe37f.
 
@@ -4956,9 +4956,9 @@ Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`;
 
 **solidcore joins the acid test's near-touching parts into a valid body as it built them, and into one that fails its own check once each operand has been written to its record and read back.**
 
-- Input: the case lab's `acid_10_grazing_union`, `joined`: overlaps of 2e-5, a cut 2e-5 deep and four rounds.
+- Input: the case lab's `acid_10_grazing_union` before its last step, the move by (1e6, 1e6, 0): overlaps of 2e-5, a cut 2e-5 deep and four rounds. It was the point `joined`; the case now keeps `final` alone.
 - Truth: derived volume 153772.111.
-- solidcore d917cbe37f: 153772.110999, 18 faces, 47 edges both ways; valid on the native bodies, invalid on those read back. Which finding was not looked at.
+- solidcore d917cbe37f: 153772.110999, 18 faces, 47 edges both ways; valid on the native bodies, invalid on those read back. Which finding was not looked at. The moved body, `final`, is valid by the same route at 0b976da3bc (153772.110999).
 - scx: builds it, valid, at the derived volume.
 - Cause not traced. Row: none (scx right). Seen: pin d917cbe37f.
 

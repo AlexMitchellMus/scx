@@ -10,7 +10,7 @@ point final
   param rounds yes
   param seams outside
   param wall 2.0
-  pin {"area":290199.2360826853,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076789}
+  pin {"area":290199.2360130899,"edges":118,"faces":46,"outcome":"valid","rank":4,"vertices":78,"volume":288338.0502076784}
   expect match
 
 point rounds

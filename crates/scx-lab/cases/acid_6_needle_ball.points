@@ -7,7 +7,7 @@ point final
   param body both
   param nurbs off
   param wall 0.06
-  pin {"area":3158669.33889923,"edges":18,"faces":12,"outcome":"valid","rank":4,"vertices":12,"volume":523599634.23313653}
+  pin {"area":3158669.3388992306,"edges":18,"faces":12,"outcome":"valid","rank":4,"vertices":12,"volume":523599634.2331363}
   expect match
 
 point ball

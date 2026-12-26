@@ -10,7 +10,7 @@ point final
   param holes five_rings
   param nurbs off
   param wall 2.0
-  pin {"area":320026.97872782144,"edges":2816,"faces":1003,"outcome":"valid","rank":4,"vertices":1752,"volume":323837.4160302986}
+  pin {"area":320026.9787046651,"edges":2816,"faces":1003,"outcome":"valid","rank":4,"vertices":1752,"volume":323837.416030301}
   expect match
 
 point one

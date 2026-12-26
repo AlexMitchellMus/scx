@@ -10,7 +10,7 @@ point final
   param nurbs off
   param rounds yes
   param wall 0.6
-  pin {"area":15055.411619915112,"edges":128,"faces":50,"outcome":"valid","rank":4,"vertices":85,"volume":4343.710317417887}
+  pin {"area":15055.411619656847,"edges":128,"faces":50,"outcome":"valid","rank":4,"vertices":85,"volume":4343.710317417994}
   expect match
 
 point boss_notch_rounds
