@@ -14,7 +14,9 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, Faces, Membership, Rule, boolean, combine};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanUnsupported, Faces, Membership, Rule, boolean, combine,
+};
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -256,21 +258,27 @@ fn a_rod_as_deep_as_the_resolution_and_its_rounding_joins_the_block() {
 
 /// A round bar of radius 7 and the depth, standing in a ring torus (10, 3) on its axis: their
 /// meridians are a line and a circle. Unturned and at the resolution itself the pair is refused by
-/// name (`Unsupported(Nurbs)`, before this rule as after it): only the turned copy is asked there.
+/// name (`Unsupported(Nurbs)`, before this rule as after it): only the turned copy is asked for its
+/// body there. The ring's cut, a circle of the tube that dips into the bar as deep as the walls do, is
+/// turned a quarter away from the bar's, on it, and 1e-3 beside it: no answer hangs on it.
 #[test]
 fn a_bar_driven_into_a_ring_joins_it_from_the_resolution_on() {
     let doc = Document::default();
     let (big, small, h) = (10.0, 3.0, 10.0);
-    for place in [Place::Home, Place::Away] {
+    for (place, cut) in [Place::Home, Place::Away]
+        .into_iter()
+        .flat_map(|p| [0.5 * PI, 0.0, 1e-3].map(|cut| (p, cut)))
+    {
         for (zones, solids) in DEPTHS {
-            if matches!(place, Place::Home) && (zones - 1.0_f64).abs() < 1e-9 {
-                continue;
-            }
             let d = zones * ZONE;
             let r = big - small + d;
             let bar = place.frame([0.0, 0.0, -0.5 * h], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
             let bar = made::cylinder(&bar, mm(r), mm(h), &doc).unwrap().body;
-            let ring = place.frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let ring = place.frame(
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                [fmath::sin(cut), fmath::cos(cut), 0.0],
+            );
             let ring = made::torus(&ring, mm(big), mm(small), &doc).unwrap().body;
             // The segment of the tube's section inside the bar, turned about the axis (Pappus): its
             // centroid stands `(2 half)^3 / (12 area)` from the tube's centre.
@@ -286,8 +294,59 @@ fn a_bar_driven_into_a_ring_joins_it_from_the_resolution_on() {
                 PI * r * r * h + 2.0 * PI * PI * big * small * small,
                 2.0 * PI * r * (r + h) + 4.0 * PI * PI * big * small,
             ];
-            let what = format!("bar {zones} zones, {place:?}");
+            let what = format!("bar {zones} zones, {place:?}, the ring cut {cut} from the bar's");
+            if matches!(place, Place::Home) && (zones - 1.0_f64).abs() < 1e-9 {
+                for (x, y) in [(&ring, &bar), (&bar, &ring)] {
+                    let told = boolean(x, y, BooleanOp::Union, &mut PlainCx::new().cx(&doc));
+                    assert!(
+                        matches!(
+                            told,
+                            Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. }))
+                        ),
+                        "{what}: {told:?}"
+                    );
+                }
+                continue;
+            }
             hold_union([&ring, &bar], solids, apart, shared, doc, &what);
+        }
+    }
+}
+
+/// A round rod of radius 4 standing beside a ring torus (10, 3), sunk into its outside. The lens is
+/// a small oval about one point: the walls part there with radii 3 up the tube and `1 / (1/13 + 1/4)`
+/// round it, so either wall inside the other is `2 pi d sqrt` of their product. The ring's cut runs
+/// through the middle of it, 1e-3 beside, or a quarter away, and no answer hangs on it.
+#[test]
+fn a_rod_beside_a_ring_joins_it_wherever_the_ring_is_cut() {
+    let doc = Document::default();
+    let (big, small, r, h) = (10.0, 3.0, 4.0, 10.0);
+    let round = 1.0 / (1.0 / (big + small) + 1.0 / r);
+    let apart = 2.0 * PI * r * (r + h) + 4.0 * PI * PI * big * small;
+    for place in [Place::Home, Place::Away] {
+        for zones in [1.0, 1.1] {
+            for cut in [0.0, 1e-3, 0.5 * PI] {
+                let d = zones * ZONE;
+                let up = [0.0, 0.0, 1.0];
+                let x = [fmath::cos(cut), fmath::sin(cut), 0.0];
+                let ring = place.frame([0.0; 3], up, x);
+                let ring = made::torus(&ring, mm(big), mm(small), &doc).unwrap().body;
+                let foot = [big + small + r - d, 0.0, -0.5 * h];
+                let rod = place.frame(foot, up, [0.0, 1.0, 0.0]);
+                let rod = made::cylinder(&rod, mm(r), mm(h), &doc).unwrap().body;
+                let want = apart - 4.0 * PI * d * (small * round).sqrt();
+                for (a, b, order) in [(&ring, &rod, "ring first"), (&rod, &ring, "rod first")] {
+                    let what = format!("{zones} zones, {place:?}, cut {cut} off, {order}");
+                    let body = boolean(a, b, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .body;
+                    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+                    let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full);
+                    assert!(found.as_ref().unwrap().is_clean(), "{what}: {found:?}");
+                    let [_, area] = measure(&body);
+                    assert!((area - want).abs() <= 1e-8, "{what}: {area}, want {want}");
+                }
+            }
         }
     }
 }
