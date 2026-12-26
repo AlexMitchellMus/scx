@@ -170097,3 +170097,17 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   The loft cut to a sphere with its sixteen edges rounded is refused still, now as `offset_local`: its rounds come off together and the step after that fails. Not looked into.
 - **Tests**: `scx-paths` `ended_sweep_shell` (four, both modes); `scx-brep` `a_nurbs_end_moved_along_the_whole_use_leaves_no_stub_at_the_far_end`.
 - sampled: `GateLiftSampled`, `MitreTrace` (existing). retries: none. pin-shape: none.
+
+## PF9010 as built (2026-12-26): a leaned spline wall's chamfer, shelled inward
+
+- **What was wrong.** A block with a spline side leaned in 5 degrees, its top rim chamfered 1.5, shelled inward 1 or 2:
+  refused as a topology change. At a corner the two chamfers end at heights 0.006 apart, joined by an edge 0.009
+  long. The offset puts the heights in the other order, so the edge has to flip, and only an edge between four planes
+  did.
+- **Now** the curved flip of `PF9058` (`scx-local` `replace/flip.rs`) takes it, unchanged; this row adds the tests.
+- **solidcore** flips between four planes alone too (`step_gaps::edge_flip`). It builds the open bodies and refuses the
+  closed ones, which come right here.
+- **Left.** On some of these bodies the full check under Prove leaves one question open: read on one of them, the march between the spline wall
+  and its chamfer stalls beside the edge they share. Sample decides it. A chamfer
+  much narrower than the wall (0.5, wall 1) is still refused (`offset_local`), as before this row.
+- retries: none. sampled: none new (the flip's own, `PF9058`).

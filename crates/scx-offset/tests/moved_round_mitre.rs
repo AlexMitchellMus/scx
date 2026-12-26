@@ -13,9 +13,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
+use scx_check::{Class, Scope, check};
 use scx_make::{Span, extrude_joined};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
@@ -36,6 +37,11 @@ fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 /// The block, its spline side leaned in by `deg` about the bottom, its top rim rounded `r`.
 fn block(h: f64, deg: f64, r: f64, proofs: Proofs) -> Brep {
+    rimmed(h, deg, Size::Radius(mm(r)), Section::Circle, proofs)
+}
+
+/// The block of [`block`] with its top rim blended by `size` and `section`.
+fn rimmed(h: f64, deg: f64, size: Size, section: Section, proofs: Proofs) -> Brep {
     let through = [[20.0, 10.0], [15.0, 10.0 + h], [5.0, 10.0 + h], [0.0, 10.0]];
     let through: Vec<_> = through.iter().map(|p| p2(p[0], p[1])).collect();
     let spans = fit_beziers(&through, Closure::Open).unwrap();
@@ -71,8 +77,8 @@ fn block(h: f64, deg: f64, r: f64, proofs: Proofs) -> Brep {
         assert_eq!(rim.len(), 4);
         let ask = BlendAsk {
             edges: rim,
-            size: Size::Radius(mm(r)),
-            section: Section::Circle,
+            size,
+            section,
         };
         blend(&b, &[ask], cx).unwrap().done.body
     })
@@ -172,6 +178,53 @@ fn an_outward_leaning_wall_s_round_thinner_than_the_wall_drops() {
                     "{case}: {got}, want {want}"
                 );
             }
+        }
+    }
+}
+
+/// A side leaned in, the rim chamfered 1.5 (row PF9010). At the corner the leaned wall's chamfer
+/// ends 0.006 above the straight side's, and an edge 0.009 long between that chamfer and the
+/// spline wall joins them. Moved in, the two heights change order: the edge goes, and one
+/// between the spline's chamfer and the end wall takes its place. solidcore builds the two open
+/// bodies (723.3843 and 1298.3879) and refuses the closed ones.
+///
+/// Every wall, chamfer and offset of them has one slope, so a section at any height is the
+/// outline with each side moved in by one distance; the volumes integrate those sections.
+#[test]
+fn a_leaning_spline_wall_s_chamfer_turns_its_corner_edge() {
+    let both = &[Proofs::Prove, Proofs::Sample][..];
+    // Each is checked in the mode it is made in: a proof of the spline wall and its chamfer
+    // apart stalls on some of them, on the edge they share. Under Prove the last one is built
+    // too, with that one question undecided.
+    let cases = [
+        (1.0, true, 723.384_322, both),
+        (1.0, false, 924.721_417, both),
+        (2.0, true, 1_298.387_930, both),
+        (2.0, false, 1_596.295_929, &[Proofs::Sample][..]),
+    ];
+    for (t, opened, want, modes) in cases {
+        for &proofs in modes {
+            let case = format!("wall {t}, open {opened}, {proofs:?}");
+            let size = Size::Chamfer(Chamfer::Equal(mm(1.5)));
+            let b = rimmed(3.5, 5.0, size, Section::Chord, proofs);
+            let open = if opened {
+                vec![face_at(&b, [10.0, 5.0, 0.0])]
+            } else {
+                vec![]
+            };
+            let made = under(proofs, |cx| shell(&b, &open, mm(-t), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .body;
+            let report = under(proofs, |cx| check(&made, cx, Scope::Full)).unwrap();
+            assert!(
+                report.is_clean() && report.class == Class::Solid,
+                "{case}: {report:?}"
+            );
+            let got = vol(&made);
+            assert!(
+                (got - want).abs() <= 4e-7 * want,
+                "{case}: {got}, want {want}"
+            );
         }
     }
 }
