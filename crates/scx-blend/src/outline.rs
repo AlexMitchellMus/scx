@@ -3112,7 +3112,7 @@ pub(crate) fn keep(
 /// The lone blend of `asks` as wide as the bar it goes round, to the resolution, with a boss's foot on
 /// the bar's axis as the far edge of the end's flat (row `PF9277`): the ball touching the wall stands
 /// still on the axis, so no plan has a station of it, and none is needed to read that it keeps the
-/// foot ([`touch`]).  `None` where the blend is no such one.
+/// foot ([`touch`]). A chamfer as wide is the same. `None` where the blend is no such one.
 ///
 /// # Errors
 ///
@@ -3130,6 +3130,7 @@ pub(crate) fn still(
     };
     let cut = match (&ask.size, ask.section) {
         (crate::Size::Radius(r), Section::Circle) => Cut::Ball(r.mm()),
+        (crate::Size::Chamfer(c @ Chamfer::Equal(_)), Section::Chord) => Cut::Chord(*c),
         _ => return Ok(None),
     };
     let zone = body.resolution().zone().mm();

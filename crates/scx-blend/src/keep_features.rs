@@ -179,7 +179,7 @@ use crate::flat::line_of;
 use crate::insert::{blend_step, reported};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
-use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
+use crate::{BlendAsk, Blended, Chamfer, InsertError, MadeFace, Size, TraceError};
 
 /// Why a feature kept in a band was not built.
 #[derive(Debug, Clone, PartialEq)]
@@ -1269,7 +1269,8 @@ fn goes_round(
 
 /// The feet, on `faces` in turn, of the ball of a convex rim's round as wide as
 /// the bar it goes round, to `tol`: its centre stands still on the bar's axis, so the trace has no
-/// station of it (row `PF9074`). On the flat it touches the axis's point alone, and the band is
+/// station of it (row `PF9074`), and so of an equal chamfer as wide, a cone with its apex on the axis
+/// (row `PF9444`). On the flat it touches the axis's point alone, and the band is
 /// all of the flat; on the wall it touches the circle its size along the bar from the flat. `a`
 /// is on `edge`. `None` for any other rim or size, a hole's among them: the flat's other loops
 /// cross no edge, so one point of each says that it lies inside the rim.
@@ -1285,7 +1286,7 @@ fn still_feet(
     let Along::Ring { centre, axis } = along else {
         return None;
     };
-    let Size::Radius(r) = size else {
+    let (Size::Radius(r) | Size::Chamfer(Chamfer::Equal(r))) = size else {
         return None;
     };
     let r = r.mm();
