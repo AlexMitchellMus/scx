@@ -74,13 +74,14 @@ use scx_surface::{Procedural, SideMargins, Surface};
 
 use crate::breakthrough::Read;
 use crate::error::{
-    KindWhy, NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
-    TopologyCause, WallContact, something_left,
+    KindWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
+    OffsetUnsupported, TopologyCause, WallContact, something_left,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
 use crate::meets::{
-    Meet, MeetFits, continued_ruled, folds_first, folds_past, meet_revolved, meet_surface,
+    Meet, MeetFits, continued_ruled, cut_past_folds, folds_first, folds_past, meet_revolved,
+    meet_surface,
 };
 use crate::moved_round;
 use crate::planar::{BETWEEN, Planar, planar_offset};
@@ -1588,6 +1589,11 @@ fn replaced_on_nets(
                     kind: scx_brep::op::WarningKind::AccuracyRaised,
                 });
             }
+        }
+        if let Some(cut) = cut_past_folds((&done.body, &done.changes.faces), &with, cx)
+            .map_err(|cause| OffsetError::Defect(OffsetDefect::Finish(cause)))?
+        {
+            done.body = cut;
         }
     }
     Ok(made)

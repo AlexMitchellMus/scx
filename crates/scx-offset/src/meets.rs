@@ -45,7 +45,8 @@
 //!   proved to exist there before the fit (its base's normal, row PF3139: a Ruled
 //!   continuation that turns back on itself is refused `Unbounded` up front). What the built
 //!   face takes of it is asked again once the join is made ([`folds_past`], row PF9117; the pin
-//!   does not ask), and a crease that could not be made there is named for the fold
+//!   does not ask), a net that folds past the face is then cut to it ([`cut_past_folds`], row
+//!   PF9058), and a crease that could not be made there is named for the fold
 //!   ([`fold_behind`]). Within the box the fold is proved over
 //!   the face's own part of it only (#20961, the pin's `TrimmedFace`, [`OnFace`]): a fill's
 //!   patch runs past its trimmed loop, where nothing holds its curvature.
@@ -84,7 +85,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Face, FaceId, UvSide};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, Face, FaceId, FinishCause, UvSide};
 use scx_local::Fit;
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
@@ -95,7 +97,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    ApproximateError, ContinueAs, Definition, FaceRegion, FoldProof, Offset,
+    ApproximateError, ContinueAs, Definition, FaceRegion, Flaw, FoldProof, Offset,
     OffsetError as SurfaceOffsetError, Place, Procedural, ProceduralError, SideMargins, Surface,
     SurfaceError,
 };
@@ -514,6 +516,56 @@ pub(crate) fn folds_past(
         }
     }
     Ok(open)
+}
+
+/// `made`, a join's result (`changes` its faces'), with each face on one of `nets` whose net folds
+/// past the face cut to the part the face uses ([`scx_surface::cut_to_trims`]); `None` where none
+/// does. A net is made over the face's margin, folded there or not ("Folds on the face", module
+/// docs), and what the face takes of it was asked of [`folds_past`]: the rest is no part of the
+/// body, but the check reads the whole surface, and so does whoever offsets the face again. (A
+/// chamfer 3 on a side leaned in by 10 degrees, moved in by 4: its margin of 7 past the face
+/// reaches the place where the lines across its bent rim cross.) The pin cuts such faces after its
+/// booleans alone (`shrink_folded_faces`).
+///
+/// A net that closes has no side to cut at, and is left as it is.
+// perf: one pass over each net's control points; the surface health of those that turn back alone
+pub(crate) fn cut_past_folds(
+    (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
+    nets: &[(FaceId, Surface)],
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, FinishCause> {
+    let mut cuts = Vec::new();
+    for (source, net) in nets {
+        let Surface::Nurbs(n) = net else { continue };
+        let closes = [ParamAxis::U, ParamAxis::V]
+            .iter()
+            .any(|&a| n.period(a).is_some());
+        if closes
+            || !scx_surface::net_turns_back(n)
+            || !scx_surface::nurbs_health(n).flaws.contains(&Flaw::Folds)
+        {
+            continue;
+        }
+        for id in changes.kept(*source) {
+            let cut = made
+                .face(id)
+                .filter(|f| f.surface() == net)
+                .and_then(Face::uv_extent)
+                .and_then(|uv| scx_surface::cut_to_trims(n, uv));
+            if let Some(cut) = cut {
+                cuts.push((id, cut));
+            }
+        }
+    }
+    if cuts.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = made.edit();
+    for (id, cut) in cuts {
+        draft.edit_face(id, |f| f.surface = Surface::Nurbs(Arc::new(cut)));
+    }
+    let (body, _) = draft.finish(cx.doc).map_err(|un| un.cause)?;
+    Ok(Some(body))
 }
 
 /// The box holding all of `face` ([`Face::uv_cover`]: what runs past a closed net's cut too,
