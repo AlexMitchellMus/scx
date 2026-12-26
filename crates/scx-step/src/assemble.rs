@@ -3037,6 +3037,11 @@ impl<'a> Assembler<'a> {
             .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
+        let premised: BTreeSet<usize> = self
+            .neighbours
+            .premises()
+            .filter_map(|fi| self.faces.get(fi).map(|f| f.shell))
+            .collect();
         let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
@@ -3049,7 +3054,8 @@ impl<'a> Assembler<'a> {
             // as the file wrote it keeps its sides as the pin's `solid_faces_out` keeps them
             // (an estimate, then a capped sign, and a sign left undecided keeps the sides);
             // a turned shell, and every shell under Prove and Defer, is certified.
-            let read = !self.reoriented.contains(&k);
+            // So is one that must bear out how a file that contradicts itself was read.
+            let read = !(self.reoriented.contains(&k) || premised.contains(&k));
             let at = body
                 .shell(shell)
                 .and_then(|s| s.faces().next())
@@ -3080,21 +3086,14 @@ impl<'a> Assembler<'a> {
             }
         }
         // Which of two faces that contradict each other is wrong was told by the faces beside
-        // them: a shell that comes out the other way round says otherwise.
+        // them: a shell that comes out the other way round, or has no sign, does not bear it out.
         let unsettled = self.neighbours.unsettled(|fi| {
             let shell = self.faces.get(fi)?.shell;
             shells.get(shell)?.signed?;
             Some(self.against.contains(&fi) != turn.contains(&shell))
         });
-        if let Some((rim, beside)) = unsettled
-            && let Some(f) = self.faces.get(rim)
-        {
-            return Err(BuildError::Pending {
-                entity: f.entity,
-                waits: Waits::Contradicted {
-                    beside: self.faces.get(beside).map(|g| g.entity),
-                },
-            });
+        if let Some((rim, beside)) = unsettled {
+            return Err(self.contradicted(rim, beside));
         }
         if turn.is_empty() {
             return Ok(body);

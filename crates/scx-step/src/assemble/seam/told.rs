@@ -24,6 +24,7 @@ use scx_num::frame::Sense;
 use scx_surface::Surface;
 
 use super::beside::{has_seam, one_surface};
+use super::borne::Doubt;
 use super::slit::Ring;
 use super::spline_outside::ball_like;
 use super::{Lifted, Work, co, poles};
@@ -36,9 +37,13 @@ struct Reached {
     /// What the right faces met say of the first's loops: that they are right, that they are wrong.
     said: [bool; 2],
     /// Whether two of them, or one and a right face, run an edge the same way: one of the two has
-    /// its loops wrong. And whether two ways to one face say different things of it.
+    /// its loops wrong.
     contradicted: bool,
+    /// Whether two ways to one face say different things of it, or a right face met may as well be
+    /// turned over as a whole itself.
     torn: bool,
+    /// What the right faces met rest on though the file contradicts them.
+    doubts: Vec<Doubt>,
 }
 
 /// What [`Assembler::told_from_afar`] finds.
@@ -47,6 +52,8 @@ pub(super) struct Told {
     pub(super) wrong: BTreeMap<usize, bool>,
     /// The faces the file contradicts itself about, with nothing to say which side they are.
     pub(super) open: BTreeSet<usize>,
+    /// What each face told rests on though the file contradicts it.
+    pub(super) doubts: BTreeMap<usize, Vec<Doubt>>,
 }
 
 /// The share of its torus the band left of the two rims `lifted` goes round, by the rims' middles
@@ -95,6 +102,7 @@ impl Assembler<'_> {
             .filter_map(|(fi, f)| Some((fi, self.band_share(f, work)?)))
             .collect();
         let (mut wrong, mut open) = (BTreeMap::new(), BTreeSet::new());
+        let mut doubts = BTreeMap::new();
         let (contradicted, mut seen) = (self.contradicted_shells(), BTreeSet::new());
         // A shell of bands alone may have every one wrong and none contradict another.
         let mixed: BTreeSet<usize> = self
@@ -132,12 +140,19 @@ impl Assembler<'_> {
                 }
                 if let Some(right) = right {
                     wrong.insert(gi, right != same);
+                    if !reached.doubts.is_empty() {
+                        doubts.insert(gi, reached.doubts.clone());
+                    }
                 } else if bands.contains_key(&gi) || self.one_circle(g) {
                     open.insert(gi);
                 }
             }
         }
-        Ok(Told { wrong, open })
+        Ok(Told {
+            wrong,
+            open,
+            doubts,
+        })
     }
 
     /// The shells with an edge that two faces run the same way, so that one has its loops wrong.
@@ -164,7 +179,7 @@ impl Assembler<'_> {
     }
 
     /// Whether face `f`, number `fi`, is on a ball ([`ball_like`]) with one rim, its side not settled yet.
-    fn capped(&self, fi: usize, f: &FaceIn) -> bool {
+    pub(super) fn capped(&self, fi: usize, f: &FaceIn) -> bool {
         ball_like(&f.surface)
             && f.loops.len() == 1
             && self.sided(f)
@@ -175,7 +190,7 @@ impl Assembler<'_> {
     /// Whether the one loop of `f` is a single edge or arcs of one circle: a rim, with as good a face
     /// on either side. A patch with corners is taken as the inside of its loop, and named where
     /// that turns it.
-    fn one_circle(&self, f: &FaceIn) -> bool {
+    pub(super) fn one_circle(&self, f: &FaceIn) -> bool {
         let mut edges = f.loops.iter().flatten();
         let Some(first) = edges.next().and_then(|&(e, _)| self.edge_in(e)) else {
             return false;
@@ -226,7 +241,7 @@ impl Assembler<'_> {
     fn told_through(&self, start: usize, work: &mut Work<'_>) -> Result<Option<Reached>> {
         let mut faces = BTreeMap::from([(start, true)]);
         let mut said = [false; 2];
-        let (mut contradicted, mut torn) = (false, false);
+        let (mut contradicted, mut torn, mut doubts) = (false, false, Vec::new());
         let mut next = vec![start];
         while let Some(k) = next.pop() {
             let (Some(&same), Some(face)) = (faces.get(&k), self.neighbours.face(k)) else {
@@ -247,7 +262,22 @@ impl Assembler<'_> {
                 }
                 let edges = g.loops.iter().flatten().map(|&(e, _): &(_, Sense)| e);
                 if self.may_turn(g) && self.runs_right(gi, &edges.collect(), work)? == Some(true) {
-                    let right = same != self.neighbours.wrong_itself(gi, theirs != way);
+                    let weighed = if k == start {
+                        self.weigh_beside(k, gi, theirs != way, work)?
+                    } else {
+                        self.neighbours.weigh(gi, theirs != way)
+                    };
+                    let Some(turned) = weighed.turned else {
+                        torn = true;
+                        continue;
+                    };
+                    if weighed.doubted {
+                        doubts.push(Doubt {
+                            beside: gi,
+                            turned: Some(turned),
+                        });
+                    }
+                    let right = same != turned;
                     let [bears, denies] = &mut said;
                     *(if right { bears } else { denies }) = true;
                 } else {
@@ -261,6 +291,7 @@ impl Assembler<'_> {
             said,
             contradicted,
             torn,
+            doubts,
         }))
     }
 

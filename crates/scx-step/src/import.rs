@@ -595,6 +595,18 @@ pub enum Note {
         /// The face.
         face: u64,
     },
+    /// The file contradicts itself about which side of its rim the face is, a face on a ball or a
+    /// torus, and either fits it with some mistakes in it. The reading with the fewer was taken: it
+    /// is not certain to be what was meant, and the other patch of the surface was possible, with
+    /// the material on its other side. Both are closed and sound, so no check finds it. A face the
+    /// rest of the file settles has no such note; one with as many mistakes either way is refused
+    /// ([`Waits::Contradicted`]).
+    SideByFewestChanges {
+        /// The face.
+        face: u64,
+        /// The flat, cylinder or cone beside it, or further on, that other faces contradict.
+        beside: u64,
+    },
     /// Loops of the face that touch at one vertex, written as bounds of their own, are one
     /// loop through the vertex twice (ISO 10303-42's form of such a face, and the kernel's).
     LoopsJoined {

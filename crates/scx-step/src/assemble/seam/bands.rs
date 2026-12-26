@@ -838,7 +838,16 @@ mod tests {
         let apart = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
             let budget = &mut budget;
-            asm.rims_apart(0, [0, 1], &mut Work { budget, stop })
+            let crossed = std::collections::BTreeMap::new();
+            asm.rims_apart(
+                0,
+                [0, 1],
+                &mut Work {
+                    budget,
+                    stop,
+                    crossed,
+                },
+            )
         };
         assert!(matches!(apart(1, &Stop::new()), Ok(true)));
         let short = apart(0, &Stop::new());

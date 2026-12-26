@@ -892,6 +892,7 @@ mod tests {
         let mut work = super::super::Work {
             budget: &mut budget,
             stop: &stop,
+            crossed: std::collections::BTreeMap::new(),
         };
         asm.seam_slit_outer(0, &mut work);
         let f = &asm.faces[0];

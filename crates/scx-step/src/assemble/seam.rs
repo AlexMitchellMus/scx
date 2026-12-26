@@ -29,6 +29,8 @@
 //!   ([`Assembler::through_pole`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use std::collections::BTreeMap;
+
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
 use scx_curve::arcs::Arcs;
 use scx_curve::{ChartKind, Circle, Curve, Curve2, Ellipse, Line, OnChart};
@@ -64,8 +66,8 @@ mod about;
 pub(crate) mod apple;
 mod bands;
 mod beside;
-mod folded;
 mod borne;
+mod folded;
 mod inside_out;
 mod joined;
 mod lunes;
@@ -505,6 +507,8 @@ fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Exten
 pub(super) struct Work<'w> {
     budget: &'w mut Budget,
     stop: &'w Stop,
+    /// What [`Assembler::crossing`] found of the pairs of faces it was asked about.
+    crossed: BTreeMap<(usize, usize), [bool; 2]>,
 }
 
 impl Work<'_> {
@@ -1423,7 +1427,11 @@ impl Assembler<'_> {
     /// Gives each face on a periodic surface the file leaves without a seam its seam, and
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
-        let mut work = Work { budget, stop };
+        let mut work = Work {
+            budget,
+            stop,
+            crossed: BTreeMap::new(),
+        };
         let bands = self.turn_band_rims(&mut work)?;
         self.read_neighbours(bands, &mut work)?;
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
@@ -1663,7 +1671,12 @@ impl Assembler<'_> {
                 }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
-                if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
+                let said = self.rim_said(fi, work)?;
+                if let Some(gi) = said.refused {
+                    return Err(self.contradicted(fi, gi));
+                }
+                if said.wrong == Some(true) && self.turn_rim(fi) {
+                    self.doubt(fi, &said.doubts)?;
                     return self.seam_face(fi, work);
                 }
                 // A face on a spindle torus's part that is the outside of its loops.

@@ -1630,18 +1630,24 @@ fn under_the_bulge(bulge: f64) -> f64 {
 
 /// A drilled ball whose flat is written with the wrong sense is the drilled ball: both loops of the
 /// flat run against its sense, so that is what is wrong, not the rim. Where the ball's axis lay
-/// along the flat it came in as the cap with a peg where the hole is.
+/// along the flat it came in as the cap with a peg where the hole is. So it is with a spline
+/// floor in the hole, and where the import heals.
 #[test]
 fn a_drilled_ball_whose_flat_has_the_wrong_sense_is_the_drilled_ball() {
-    let want = 448.0 * PI / 3.0 - 2.0 * PI;
+    let k = 0.1;
     for (name, z, x) in AXES {
-        let (text, _) = ball_with_a_wrong_cut((vec(z), vec(x)), Some(Floor::Flat), 0.0);
-        let b = read_with(name, &text, &ReadOptions::default());
-        let (v, _) = measured(&b.body);
-        assert!((v - want).abs() < millionth(want), "axis {name}: {v}");
-        assert!(b.findings.list.is_empty(), "{name}: {:?}", b.findings.list);
-        let said = |n: &Note| matches!(n, Note::FaceAndShellTurned { .. });
-        assert!(!b.notes.iter().any(said), "axis {name}: {:?}", b.notes);
+        for (floor, hole) in [(Floor::Flat, 2.0), (Floor::Spline(k), 2.0 - k / 2.0)] {
+            let want = 448.0 * PI / 3.0 - hole * PI;
+            let (text, _) = ball_with_a_wrong_cut((vec(z), vec(x)), Some(floor), 0.0);
+            for opts in [ReadOptions::default(), ReadOptions::default().healing()] {
+                let b = read_with(name, &text, &opts);
+                let (v, _) = measured(&b.body);
+                assert!((v - want).abs() < millionth(want), "axis {name}: {v}");
+                assert!(b.findings.list.is_empty(), "{name}: {:?}", b.findings.list);
+                let said = |n: &Note| matches!(n, Note::FaceAndShellTurned { .. });
+                assert!(!b.notes.iter().any(said), "axis {name}: {:?}", b.notes);
+            }
+        }
     }
 }
 
@@ -2717,20 +2723,7 @@ fn a_wall_that_nothing_bears_out_is_refused() {
         let both = face_turned(&post, 0, (false, true));
         let both = face_turned(&both, 2, (true, true));
         wants(&format!("a post, axis {name}"), &both);
-        let mut p = Part::new();
-        let rims = [4.0, 11.0].map(|h| p.circle(UP * h, UP, ACROSS, 3.0));
-        for (i, h) in [0.0, 15.0].into_iter().enumerate() {
-            let a = p.axes(UP * h, vec(z), vec(x));
-            let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},5.)"));
-            let b = p.marked(rims[i], i == 1, true);
-            p.face(&[b], ball, true);
-        }
-        let a = p.axes(UP * 4.0, UP, ACROSS);
-        let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},3.)"));
-        let bounds = [p.bound(rims[0], true), p.bound(rims[1], false)];
-        p.face(&bounds, wall, true);
-        let text = p.file(1e-5);
-        let want = 1000.0 * PI / 3.0 - 2.0 * cap(5.0, 1.0) + 63.0 * PI;
+        let (text, want) = balls_on_a_bar((vec(z), vec(x)));
         assert_eq!(fault(&text, want, millionth(want)), None, "axis {name}");
         wants(
             &format!("two balls, axis {name}"),
@@ -2739,32 +2732,61 @@ fn a_wall_that_nothing_bears_out_is_refused() {
     }
 }
 
+/// A ball standing on a round plate, and its volume. The faces are the ball, the flat round its rim,
+/// the plate's wall and its top.
+fn ball_on_a_plate((z, x): (Vec3, Vec3)) -> (String, f64) {
+    let mut p = Part::new();
+    let rim = p.circle(UP * 4.0, UP, ACROSS, 3.0);
+    let [low, high] = [4.0, 6.0].map(|h| p.circle(UP * h, UP, ACROSS, 7.0));
+    let sphere = p.sphere(z, x, 5.0);
+    let b = p.marked(rim, false, true);
+    p.face(&[b], sphere, true);
+    let plane = p.plane(UP * 4.0, UP * -1.0, ACROSS);
+    let bounds = [p.marked(low, false, true), p.bound(rim, true)];
+    p.face(&bounds, plane, true);
+    let a = p.axes(UP * 4.0, UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},7.)"));
+    let bounds = [p.bound(low, true), p.bound(high, false)];
+    p.face(&bounds, wall, true);
+    let plane = p.plane(UP * 6.0, UP, ACROSS);
+    let b = p.marked(high, true, true);
+    p.face(&[b], plane, true);
+    let want = 500.0 * PI / 3.0 - cap(5.0, 1.0) + 98.0 * PI;
+    (p.file(1e-5), want)
+}
+
+/// Two balls of radii 5 and 3.25 joined by a cylinder, and their volume. The faces are the two balls
+/// and the wall.
+fn balls_on_a_bar((z, x): (Vec3, Vec3)) -> (String, f64) {
+    let mut p = Part::new();
+    let rims = [4.0, 11.0].map(|h| p.circle(UP * h, UP, ACROSS, 3.0));
+    for (i, (h, r)) in [(0.0, 5.0), (12.25, 3.25)].into_iter().enumerate() {
+        let a = p.axes(UP * h, z, x);
+        let ball = p.add(&format!("SPHERICAL_SURFACE('',#{a},{r:?})"));
+        let b = p.marked(rims[i], i == 1, true);
+        p.face(&[b], ball, true);
+    }
+    let a = p.axes(UP * 4.0, UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},3.)"));
+    let bounds = [p.bound(rims[0], true), p.bound(rims[1], false)];
+    p.face(&bounds, wall, true);
+    let want = whole_ball(5.0) - cap(5.0, 1.0) + whole_ball(3.25) - cap(3.25, 2.0) + 63.0 * PI;
+    (p.file(1e-5), want)
+}
+
+fn whole_ball(r: f64) -> f64 {
+    4.0 * PI * r * r * r / 3.0
+}
+
 /// A ball standing on a round plate, one face of the plate with its sense, its loops or both wrong:
 /// it is the ball and the plate whichever way the sphere's axes point. With the wrong sense on the
 /// flat round the ball's rim it came in as its cap where they lay along the plate, 293.215 for
 /// 816.814, closed and with no finding.
 #[test]
 fn a_ball_on_a_plate_with_a_wrong_face_is_the_ball_and_the_plate() {
-    let want = 500.0 * PI / 3.0 - cap(5.0, 1.0) + 98.0 * PI;
     let mut faults = Vec::new();
     for (name, z, x) in AXES {
-        let mut p = Part::new();
-        let rim = p.circle(UP * 4.0, UP, ACROSS, 3.0);
-        let [low, high] = [4.0, 6.0].map(|h| p.circle(UP * h, UP, ACROSS, 7.0));
-        let sphere = p.sphere(vec(z), vec(x), 5.0);
-        let b = p.marked(rim, false, true);
-        p.face(&[b], sphere, true);
-        let plane = p.plane(UP * 4.0, UP * -1.0, ACROSS);
-        let bounds = [p.marked(low, false, true), p.bound(rim, true)];
-        p.face(&bounds, plane, true);
-        let a = p.axes(UP * 4.0, UP, ACROSS);
-        let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},7.)"));
-        let bounds = [p.bound(low, true), p.bound(high, false)];
-        p.face(&bounds, wall, true);
-        let plane = p.plane(UP * 6.0, UP, ACROSS);
-        let b = p.marked(high, true, true);
-        p.face(&[b], plane, true);
-        let text = p.file(1e-5);
+        let (text, want) = ball_on_a_plate((vec(z), vec(x)));
         for k in 1..4 {
             for how in [(true, false), (false, true), (true, true)] {
                 // A wall that contradicts itself is refused, as without a ball.
@@ -2779,6 +2801,227 @@ fn a_ball_on_a_plate_with_a_wrong_face_is_the_ball_and_the_plate() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The faces the read says may be the other side of their rims, a count having settled them.
+fn disputed(b: &Built) -> Vec<u64> {
+    let faces = b.notes.iter().filter_map(|n| match n {
+        Note::SideByFewestChanges { face, .. } => Some(*face),
+        _ => None,
+    });
+    faces.collect()
+}
+
+/// `text` read: its volume and its [`disputed`] faces, or `None` refused.
+fn outcome(text: &str) -> Option<(f64, Vec<u64>)> {
+    let b = try_read(text).ok()?;
+    let mut faces = disputed(&b);
+    faces.sort_unstable();
+    Some((measured(&b.body).0, faces))
+}
+
+/// What is wrong with the read of a file of balls and what they stand on, `count` of its faces
+/// turned over in their sense, their loops or both. `text` is the file with none turned and `want`
+/// its volume; its first faces are the balls, of the radii `balls`, the others exact.
+///
+/// Two readings are tried of each ball: the side of its rim that was meant, and the other, which
+/// takes the whole ball from the volume. Both are closed and sound. A flat, a cylinder or a cone whose
+/// sense and loops agree, both written right or both wrong, supports one: with the rim run against
+/// it, the ball's sense says which side the face is. The body meant may come in unsaid. Another
+/// may only where no such face supports a side that was not taken; else the ball's face is to be
+/// named, or the file refused. And that is so whichever way the shell lists its faces.
+fn unsaid(what: &str, text: &str, want: f64, balls: &[f64], count: u32) -> Vec<String> {
+    const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    let entities: Vec<u64> = text
+        .lines()
+        .filter(|l| l.contains("=ADVANCED_FACE("))
+        .map(|l| l[1..].split('=').next().unwrap().parse().unwrap())
+        .collect();
+    let faces = entities.len();
+    let mut faults = Vec::new();
+    for code in 0..4usize.pow(u32::try_from(faces).unwrap()) {
+        let wrong: Vec<_> = (0..faces).map(|k| HOW[(code >> (2 * k)) & 3]).collect();
+        let turned = wrong.iter().filter(|&&how| how != HOW[0]).count();
+        if u32::try_from(turned).unwrap() != count {
+            continue;
+        }
+        let mut t = text.to_owned();
+        for (k, &how) in wrong.iter().enumerate() {
+            t = face_turned(&t, k, how);
+        }
+        let got = outcome(&t);
+        let back = outcome(&listed_backwards(&t));
+        let alike = match (&got, &back) {
+            (Some((v, w)), Some((u, x))) => (v - u).abs() < millionth(want) && w == x,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !alike {
+            faults.push(format!(
+                "{what}, {wrong:?}: {got:?}, listed backwards {back:?}"
+            ));
+        }
+        let Some((v, named)) = got else { continue };
+        // Which balls have the other side: bit by bit, the volumes all apart.
+        let other = |set: usize, i: usize| (set >> i) & 1 == 1;
+        let taken = (0..1usize << balls.len()).find(|&set| {
+            let gone = balls.iter().enumerate().filter(|&(i, _)| other(set, i));
+            let volume = want - gone.map(|(_, &r)| whole_ball(r)).sum::<f64>();
+            (volume.abs() - v).abs() < millionth(want)
+        });
+        let Some(taken) = taken else {
+            faults.push(format!("{what}, {wrong:?}: {v} is no reading"));
+            continue;
+        };
+        if taken == 0 {
+            continue;
+        }
+        for i in 0..balls.len() {
+            let sense = wrong[i].0;
+            let supported = wrong[balls.len()..]
+                .iter()
+                .any(|&(s, l)| s == l && (sense != s) != other(taken, i));
+            if supported && !named.contains(&entities[i]) {
+                faults.push(format!("{what}, {wrong:?}: {v} for {want}, unsaid"));
+            }
+        }
+    }
+    faults
+}
+
+/// The files with any two faces of a ball and what it stands on written wrong come in as the body
+/// meant, or with a warning where another is taken against a face that supports it, or not at all
+/// ([`unsaid`]).
+#[test]
+fn a_ball_with_two_wrong_faces_beside_it_is_never_another_body_unsaid() {
+    let mut faults = Vec::new();
+    for (name, z, x) in [AXES[0], AXES[2]] {
+        let axes = (vec(z), vec(x));
+        for (what, text, want) in balls_on_walls(axes) {
+            faults.extend(unsaid(
+                &format!("{what}, axis {name}"),
+                &text,
+                want,
+                &[5.0],
+                2,
+            ));
+        }
+        let (text, want) = balls_on_a_bar(axes);
+        faults.extend(unsaid(
+            &format!("a bar, axis {name}"),
+            &text,
+            want,
+            &[5.0, 3.25],
+            2,
+        ));
+        let (text, want) = ball_on_a_plate(axes);
+        faults.extend(unsaid(
+            &format!("a plate, axis {name}"),
+            &text,
+            want,
+            &[5.0],
+            2,
+        ));
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// So do those with three wrong faces of a ball on a plate.
+#[test]
+fn a_ball_on_a_plate_with_three_wrong_faces_is_never_another_body_unsaid() {
+    let mut faults = Vec::new();
+    for (name, z, x) in [AXES[0], AXES[2]] {
+        let (text, want) = ball_on_a_plate((vec(z), vec(x)));
+        faults.extend(unsaid(&format!("axis {name}"), &text, want, &[5.0], 3));
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The post of [`balls_on_walls`] with its foot in one piece or in two halves on one plane, both
+/// turned over as `foot` says, the ball and the wall as `turned` does.
+fn post_on_halves(halves: bool, turned: [(bool, bool); 2], foot: (bool, bool)) -> String {
+    let mut p = Part::new();
+    let rim = p.circle(UP * -4.0, UP, ACROSS, 3.0);
+    let sphere = p.sphere(ACROSS, UP, 5.0);
+    let b = p.marked(rim, true, true);
+    p.face(&[b], sphere, true);
+    let at = UP * -11.0;
+    let ends = [1.0, -1.0].map(|s| p.vertex(at + ACROSS * (3.0 * s)));
+    let arcs = [[0, 1], [1, 0]].map(|[a, b]| p.arc([ends[a], ends[b]], (at, UP, ACROSS), 3.0));
+    let a = p.axes(at, UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},3.)"));
+    let low = p.round(&[(arcs[0], true), (arcs[1], true)], false);
+    let bounds = [low, p.bound(rim, false)];
+    p.face(&bounds, wall, true);
+    let across = p.line(ends, at + ACROSS * 3.0, at - ACROSS * 3.0);
+    let pieces: &[&[(u32, bool)]] = if halves {
+        &[
+            &[(arcs[0], false), (across, true)],
+            &[(across, false), (arcs[1], false)],
+        ]
+    } else {
+        &[&[(arcs[1], false), (arcs[0], false)]]
+    };
+    for l in pieces {
+        let plane = p.plane(at, UP * -1.0, ACROSS);
+        let b = p.round(l, true);
+        p.face(&[b], plane, true);
+    }
+    let mut text = p.file(1e-5);
+    for (k, how) in turned.into_iter().enumerate() {
+        text = face_turned(&text, k, how);
+    }
+    for k in 0..pieces.len() {
+        text = face_turned(&text, 2 + k, foot);
+    }
+    text
+}
+
+/// A flat in two halves says what it says in one piece: the halves are not counted as two.
+#[test]
+fn a_flat_in_two_halves_counts_as_one() {
+    const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    let want = 500.0 * PI / 3.0 - cap(5.0, 1.0) + 63.0 * PI;
+    for ball in HOW {
+        for wall in [(false, false), (true, true)] {
+            for foot in [(false, false), (true, true)] {
+                let what = format!("ball {ball:?}, wall {wall:?}, foot {foot:?}");
+                let [whole, halves] =
+                    [false, true].map(|h| outcome(&post_on_halves(h, [ball, wall], foot)));
+                match (whole, halves) {
+                    (Some((v, w)), Some((u, x))) => {
+                        assert!((v - u).abs() < millionth(want), "{what}: {v}, {u}");
+                        assert_eq!(w, x, "{what}");
+                    }
+                    (a, b) => assert_eq!(a, b, "{what}"),
+                }
+            }
+        }
+    }
+}
+
+/// A post whose wall is turned over reads as the ball and the post by a count of the faces beside
+/// the wall, and the dimpled post was possible: the read says so, also where the import heals.
+#[test]
+fn a_side_read_by_a_count_is_warned_of() {
+    let [(_, text, want), ..] = balls_on_walls((ACROSS, UP));
+    let faces: Vec<u64> = text
+        .lines()
+        .filter(|l| l.contains("=ADVANCED_FACE("))
+        .map(|l| l[1..].split('=').next().unwrap().parse().unwrap())
+        .collect();
+    let note = Note::SideByFewestChanges {
+        face: faces[0],
+        beside: faces[1],
+    };
+    let turned = face_turned(&text, 1, (true, true));
+    for opts in [ReadOptions::default(), ReadOptions::default().healing()] {
+        let b = read_with("a post", &turned, &opts);
+        let (v, _) = measured(&b.body);
+        assert!((v - want).abs() < millionth(want), "{v}");
+        assert!(b.notes.contains(&note), "{:?}", b.notes);
+        let b = read_with("a post", &text, &opts);
+        assert!(disputed(&b).is_empty(), "{:?}", b.notes);
+    }
 }
 
 /// A rod with a domed end and a flat one, the dome's rim and the flat both written wrong, or the
