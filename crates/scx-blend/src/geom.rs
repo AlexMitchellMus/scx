@@ -3571,6 +3571,37 @@ fn lift_over(
     }
 }
 
+/// `over`, a traced cut's between its rails' feet, with an end that stands beside a knot of
+/// `curve`, inside it, moved onto the knot. A foot falls where it falls: where the intersector
+/// has a vertex of its curve there too, the two stand a rounding apart, and the span between
+/// them, its points one place to the curve check ([`scx_curve::INNER_POLE_ZONE`]), reads as
+/// two poles that coincide or a trim turning on itself (row PF4051). The end moves by no more
+/// than that zone, as the intersector's own cuts drop a vertex so near; `over` as it is where
+/// no knot is so near, or nothing would be left between the ends.
+fn onto_knots(curve: &Curve, over: Extent1d) -> Extent1d {
+    let Curve::Nurbs(n) = curve else {
+        return over;
+    };
+    let (lo, hi) = (over.min(), over.max());
+    let kv = n.knot_vector();
+    let near = |end: f64, k: f64| {
+        (curve.point(k) - curve.point(end)).length() <= scx_curve::INNER_POLE_ZONE
+    };
+    let inside = |k: &f64| *k > lo && *k < hi;
+    let up = kv.breakpoints_from(lo).map(|(k, _)| k).find(|&k| k > lo);
+    let down = kv
+        .breakpoints_down_from(hi)
+        .map(|(k, _)| k)
+        .find(|&k| k < hi);
+    let start = up.filter(inside).filter(|&k| near(lo, k)).unwrap_or(lo);
+    let end = down.filter(inside).filter(|&k| near(hi, k)).unwrap_or(hi);
+    if start < end {
+        Extent1d::new(start, end).unwrap_or(over)
+    } else {
+        over
+    }
+}
+
 /// Pieces a certified length takes for an end's travel ([`ends_meet`]): a reach's run of a
 /// curve settles in a few; where it does not, the end stays.
 const TRAVEL_PIECES: usize = 64;
@@ -11270,6 +11301,10 @@ impl Ctx<'_> {
                     .closed_at(over, [surface, fs], self.tol, self.res, budget, self.stop)
                     .map_err(|e| self.off(f, self.tol, e))?
                     .ok_or(general)?,
+            };
+            let over = match piece.traced {
+                Some(_) => onto_knots(&piece.curve, over),
+                None => over,
             };
             if piece.loose {
                 let at = piece.curve.point(over.min());

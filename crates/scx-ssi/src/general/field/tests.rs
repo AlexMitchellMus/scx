@@ -722,7 +722,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
         }
         let end = vs[4].p;
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
-        let got = super::branch(&o, vs, ends, false, &c, claim, &nodes);
+        let got = super::branch(&o, (vs, Vec::new()), ends, false, &c, claim, &nodes);
         let past = x > 1001.2;
         match got {
             Ok(Some(b)) => {
@@ -2378,4 +2378,137 @@ fn a_point_no_branch_holds_stands_or_is_proved_off_the_face() {
             Err(SsiError::Unresolved { .. })
         ));
     }
+}
+
+/// A run of the plane `z = 0`'s curve on `fs` through `vs`, its chain's sag `sag`, put through
+/// [`super::bent_through`]; with the units of the budget it took.
+fn bent(fs: &Surface, fe: &Extent2d, vs: &[Placed], sag: f64) -> (Vec<Placed>, u64) {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let o = out(&ns, &e, fs, fe);
+    let chain = Chain {
+        verts: Vec::new(),
+        ends: None,
+        sag,
+        net: f64::INFINITY,
+        d2: 0.0,
+    };
+    let mut budget = Budget::unlimited();
+    let (got, halves) =
+        super::bent_through(&o, vs.to_vec(), false, &chain, &mut budget, &Stop::new()).unwrap();
+    // the spans told apart: every one that is not a half joins two neighbours of the run
+    let traced = |a: &Placed, b: &Placed| {
+        vs.windows(2)
+            .any(|w| matches!(w, [x, y] if x.p == a.p && y.p == b.p))
+    };
+    let spans: Vec<bool> = got.windows(2).map(|w| !traced(&w[0], &w[1])).collect();
+    if got.len() == vs.len() {
+        assert!(halves.is_empty());
+    } else {
+        assert_eq!(halves, spans);
+    }
+    (got, budget.used())
+}
+
+/// Row PF4051: a run whose vertices stand 40 degrees apart round a bend of radius `2e-5` is
+/// given points of the curve there, each on both surfaces and its bound no less than its way
+/// from the bend, until no chord is left where the run turns; the vertices it had stay. One
+/// that turns by less than a degree takes no work.
+#[test]
+fn a_tight_bend_s_chords_are_halved_on_the_curve() {
+    let r = 2e-5;
+    let fs =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let fe = Extent2d::from_bounds(0.0, -1.0, core::f64::consts::TAU * r, 1.0).unwrap();
+    let run = |step: f64, n: u32| -> Vec<Placed> {
+        (0..n)
+            .map(|i| {
+                let q = Point2::new((0.5 + step * f64::from(i)) * r, 0.0);
+                let p = fs.point(q);
+                Placed {
+                    uv: Point2::new(p.x, p.y),
+                    p,
+                    q,
+                    inside: true,
+                    past: 0,
+                    err: 0.0,
+                    residual: 0.0,
+                    apart: 0.0,
+                }
+            })
+            .collect()
+    };
+    let vs = run(40_f64.to_radians(), 5);
+    let (got, work) = bent(&fs, &fe, &vs, 1e-8);
+    assert!(got.len() > vs.len(), "{} vertices", got.len());
+    assert!(
+        work <= 2 * vs.len() as u64 * super::BEND_ROUNDS as u64,
+        "{work}"
+    );
+    let mut old = vs.iter().peekable();
+    for v in &got {
+        if old.next_if(|o| o.p == v.p).is_none() {
+            // solved to the march's coincidence, an eighth of the bar, and no farther from the
+            // field side than its residual says
+            let off = (scx_num::fmath::hypot(v.p.x, v.p.y) - r).abs();
+            assert!(off <= 1e-6 / super::PROVED_SHARE, "{off}");
+            assert!(off <= v.residual + 1e-15, "{off} {v:?}");
+            assert!(v.p.z == 0.0 && v.err > 0.0, "{v:?}");
+        }
+    }
+    assert!(old.next().is_none());
+    // a vertex known no nearer than its chord is long gives no turn to follow
+    let mut wide = run(40_f64.to_radians(), 3);
+    wide[2].err = 2.0 * r;
+    let (kept, work) = bent(&fs, &fe, &wide, 1e-8);
+    assert_eq!((kept.len(), work), (wide.len(), 0));
+    let (same, work) = bent(&fs, &fe, &run(0.9_f64.to_radians(), 9), 1e-8);
+    assert_eq!((same.len(), work), (9, 0));
+}
+
+/// A vertex where the surface itself turns by a right angle is no bend: its spans are solved
+/// once each and the run is left as it was (row PF4051).
+#[test]
+fn a_crease_s_vertex_is_left() {
+    let wall = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(
+            3,
+            2,
+            vec![
+                [-0.5, 0.0, -0.5],
+                [-0.5, 0.0, 0.5],
+                [0.0, 0.0, -0.5],
+                [0.0, 0.0, 0.5],
+                [0.0, 0.5, -0.5],
+                [0.0, 0.5, 0.5],
+            ],
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let fs = Surface::Nurbs(Arc::new(wall));
+    let fe = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+    let vs: Vec<Placed> = [0.9, 0.95, 1.0, 1.05, 1.1]
+        .iter()
+        .map(|&u| {
+            let q = Point2::new(u, 0.5);
+            let p = fs.point(q);
+            Placed {
+                uv: Point2::new(p.x, p.y),
+                p,
+                q,
+                inside: true,
+                past: 0,
+                err: 0.0,
+                residual: 0.0,
+                apart: 0.0,
+            }
+        })
+        .collect();
+    let (got, work) = bent(&fs, &fe, &vs, 1e-8);
+    assert_eq!(got.len(), vs.len());
+    assert_eq!(work, 2);
 }

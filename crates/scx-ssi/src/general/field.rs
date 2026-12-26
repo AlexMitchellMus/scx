@@ -80,13 +80,15 @@
 //!
 //! The certificate stays the chord's: with `e1, e2` the offsets of a span's inner control
 //! points from its chord's thirds, the span is `3 t (1-t) ((1-t) e1 + t e2)` from the chord
-//! at the same parameter, so within `0.75 max(|e1|, |e2|)` of it (in space, and in L1 for
-//! each pcurve, scaled by its side's first-derivative bound). That adds to the chord's bound
-//! to the intersection and to each surface. A span is cubic only when this offset is within
+//! at the same parameter, so within `0.75 max(|e1|, |e2|)` of it (in space, and along each
+//! axis of each pcurve, scaled by its side's bound of that axis's first partial). That adds to
+//! the chord's bound to the intersection and to each surface, span by span ([`spans_off`]). A span is cubic only when this offset is within
 //! twice the chord's sag and the span's ends' error, and within what the bar leaves, and its
 //! pcurve controls lie in both extents; otherwise it stays a chord (a triple knot). Between
 //! two cubic spans the vertex is a double knot (the curve is C1 there). If the bounds still
 //! pass the bar, the branch is rebuilt all chords, the degree-1 bound as before.
+//! A crossing run is first given points of the curve where a span would stay a chord at a
+//! vertex the run turns at past the curve check's degree ([`bent_through`], row PF4051).
 //!
 //! # Critical cells
 //!
@@ -196,6 +198,7 @@
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -4495,9 +4498,9 @@ fn seam_cut(
     Ok((end, start, NodeKind::Seam))
 }
 
-/// The first- and second-partial bounds of `fs` over the uv box of `qs`: the largest first
-/// partial's length, and the lengths of `S_uu`, `S_uv` and `S_vv` each.
-fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<(f64, [f64; 3])> {
+/// The first- and second-partial bounds of `n` over the uv box `b`: the lengths of `S_u` and
+/// `S_v` each, and of `S_uu`, `S_uv` and `S_vv` each.
+fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<([f64; 2], [f64; 3])> {
     let b = b?;
     let jet = n
         .partials_over::<2>(
@@ -4510,13 +4513,14 @@ fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<(f64, [f64; 3]
         )
         .ok()?;
     let norm = |v: Option<[Ivl; 3]>| v.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
-    let j1 = norm(jet.get(1, 0))?.max(norm(jet.get(0, 1))?);
+    let d1 = [norm(jet.get(1, 0))?, norm(jet.get(0, 1))?];
     let d2 = [
         norm(jet.get(2, 0))?,
         norm(jet.get(1, 1))?,
         norm(jet.get(0, 2))?,
     ];
-    (j1.is_finite() && d2.iter().all(|x| x.is_finite())).then_some((up(j1), d2.map(up)))
+    let finite = d1.iter().chain(&d2).all(|x| x.is_finite());
+    finite.then_some((d1.map(up), d2.map(up)))
 }
 
 /// A bound of the second derivative of a surface along the uv step `d`, with `k` the bounds
@@ -4530,47 +4534,110 @@ fn along(d: Vec2, k: [f64; 3]) -> f64 {
     up(uu * u * u + 2.0 * uv * u * v + vv * v * v)
 }
 
-/// A bound of one side's chords' second derivative ([`along`]) over the spans of `vs`, on
-/// the surface `s` over `e` with each vertex's uv on it `at`, from `k`, the second-partial
-/// bounds over a box holding them. Where `1/8` of it
-/// passes `need`, the run is halved at its middle vertex and each half is bounded over the
-/// box of its own vertices (a chord lies in the box of its ends), `depth` times at most.
+/// How far a cubic span of a branch swerves from its chord ([`Cubic`]): 0 for a chord.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Swerve {
+    /// In space.
+    p: f64,
+    /// Along each of the net side's axes, in its uv.
+    uv: [f64; 2],
+    /// The same on the field side.
+    q: [f64; 2],
+}
+
+/// The way on a surface across a uv step of at most `d` along each axis, with `j` the bounds
+/// of its first partials `|S_u|, |S_v|` ([`jet_bounds`]). Each axis is weighed by its own
+/// partial, as [`along`]'s steps are: a thin round's `u` runs a hundred times as fast in
+/// space as its `v`, across which its curves turn (row PF4051).
+fn across(d: [f64; 2], j: [f64; 2]) -> f64 {
+    let ([u, v], [su, sv]) = (d, j);
+    up(su * u + sv * v)
+}
+
+/// One side of a branch's spans, for [`spans_off`].
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    /// The surface's NURBS form.
+    n: &'a NurbsSurface<3>,
+    /// A vertex's uv on it.
+    at: fn(&Placed) -> Point2,
+    /// A span's swerve on it.
+    swerve: fn(&Swerve) -> [f64; 2],
+    /// The box of the whole pcurve's control points on it.
+    whole: Option<Extent2d>,
+    /// Bounds of the chords' own distances from it known beforehand, one a span; empty where
+    /// none is.
+    known: &'a [f64],
+}
+
+/// The farthest a span of `vs` stands from the surface of `side`, but for its vertices' own
+/// distance: its chord's (an eighth of [`along`]) and its swerve's from the chord, `spans`
+/// one for each, in space and on the surface ([`across`]), each span's own two added. `d1`
+/// and `d2` are the partials' bounds over a box holding the spans' pcurves. Where that passes
+/// `need`, the run is halved at its middle vertex and each half is bounded over its own box,
+/// `depth` times at most: its vertices' box (a chord lies in the box of its ends) grown by
+/// the farthest a control point stands from its chord, `4/3` of the swerve.
 /// One box over a long branch (a helix about a cylinder's whole period) bounds a rational
 /// form's second partials loosely; a short box bounds them nearly exactly (`BO32b`). Each
 /// half's bound holds over its spans, so the larger of the two bounds the whole run, and
 /// the smaller of that and the run's own bound is kept.
-fn bend_over(
-    n: &NurbsSurface<3>,
-    at: fn(&Placed) -> Point2,
+fn spans_off(
+    side: &Side<'_>,
     vs: &[Placed],
-    k: [f64; 3],
+    spans: &[Swerve],
+    (d1, d2): ([f64; 2], [f64; 3]),
     need: f64,
     depth: u32,
 ) -> f64 {
-    let whole = vs.windows(2).fold(0.0_f64, |m, w| match w {
-        [a, b] => m.max(along(at(b) - at(a), k)),
+    let at = side.at;
+    let known = side
+        .known
+        .iter()
+        .copied()
+        .chain(iter::repeat(f64::INFINITY));
+    let spanned = vs.windows(2).zip(spans).zip(known);
+    let run = spanned.fold(0.0_f64, |m, ((w, s), known)| match w {
+        [a, b] => {
+            let chord = (0.125 * along(at(b) - at(a), d2)).min(known);
+            m.max(up(chord + up(s.p + across((side.swerve)(s), d1))))
+        }
         _ => m,
     });
-    if 0.125 * whole <= need || depth == 0 || vs.len() < 3 {
-        return whole;
+    if run <= need || depth == 0 || vs.len() < 3 {
+        return run;
     }
     let m = vs.len() / 2;
-    let half = |part: Option<&[Placed]>| -> Option<f64> {
-        let part = part?;
+    let half = |part: Option<&[Placed]>, spans: Option<&[Swerve]>, known| -> Option<f64> {
+        let (part, spans) = (part?, spans?);
         let mut c = Corners::default();
         for v in part {
             c.add(at(v));
         }
-        let (_, kp) = jet_bounds(n, c.extent())?;
-        Some(bend_over(n, at, part, kp, need, depth - 1))
+        let grow = spans.iter().fold([0.0_f64; 2], |g, s| {
+            let ([gu, gv], [u, v]) = (g, (side.swerve)(s));
+            [gu.max(u), gv.max(v)]
+        });
+        let own = jet_bounds(
+            side.n,
+            c.grown(grow.map(|g| up(g * (4.0 / 3.0))), side.whole),
+        )?;
+        let known: Option<&[f64]> = known;
+        let side = Side {
+            known: known.unwrap_or_default(),
+            ..*side
+        };
+        Some(spans_off(&side, part, spans, own, need, depth - 1))
     };
-    match (half(vs.get(..=m)), half(vs.get(m..))) {
-        (Some(a), Some(b)) => whole.min(a.max(b)),
-        _ => whole,
+    match (
+        half(vs.get(..=m), spans.get(..m), side.known.get(..m)),
+        half(vs.get(m..), spans.get(m..), side.known.get(m..)),
+    ) {
+        (Some(a), Some(b)) => run.min(a.max(b)),
+        _ => run,
     }
 }
 
-/// How many times [`bend_over`] halves a run at most.
+/// How many times [`spans_off`] halves a run at most.
 const BEND_DEPTH: u32 = 10;
 
 /// A running box of uv points.
@@ -4590,6 +4657,17 @@ impl Corners {
 
     fn extent(self) -> Option<Extent2d> {
         self.0.and_then(|(lo, hi)| Extent2d::hull([lo, hi]))
+    }
+
+    /// The box grown by `by` along each axis, inside `within`, which holds the box.
+    fn grown(self, by: [f64; 2], within: Option<Extent2d>) -> Option<Extent2d> {
+        let ((lo, hi), [u, v], w) = (self.0?, by, within?);
+        Extent2d::from_bounds(
+            (lo.x - u).next_down().max(w.x_min()),
+            (lo.y - v).next_down().max(w.y_min()),
+            (hi.x + u).next_up().min(w.x_max()),
+            (hi.y + v).next_up().min(w.y_max()),
+        )
     }
 }
 
@@ -4721,16 +4799,17 @@ where
 }
 
 /// A branch's cubic Hermite spans (module docs, "Cubic branches"): the knots and the control
-/// points of the curve in space and of its two pcurves, each span's distance from its chord
-/// (largest over the spans; uv lengths in the L1 norm), and the pcurves' control points.
+/// points of the curve in space and of its two pcurves, each span's distance from its chord,
+/// and the boxes of the pcurves' control points.
 struct Cubic {
     knots: Vec<f64>,
     p3: Vec<[f64; 3]>,
     pn: Vec<[f64; 2]>,
     pf: Vec<[f64; 2]>,
+    /// Each span's distance from its chord, on every side.
+    spans: Vec<Swerve>,
+    /// The largest of them in space.
     dev3: f64,
-    dev_n: f64,
-    dev_f: f64,
     /// The largest of each span's ends' distance bound plus its distance from its chord.
     reach_err: f64,
     /// The box of the near side's pcurve's control points and the run's vertices on it.
@@ -4789,9 +4868,8 @@ impl Cubic {
             p3: Vec::with_capacity(3 * n + 1),
             pn: Vec::with_capacity(3 * n + 1),
             pf: Vec::with_capacity(3 * n + 1),
+            spans: Vec::with_capacity(n),
             dev3: 0.0,
-            dev_n: 0.0,
-            dev_f: 0.0,
             reach_err: 0.0,
             box_n: Corners::default(),
             box_f: Corners::default(),
@@ -4826,26 +4904,34 @@ impl Cubic {
                             * (s3[0] - (a.p + chord * (1.0 / 3.0)))
                                 .length()
                                 .max((s3[1] - (a.p + chord * (2.0 / 3.0))).length());
-                        let l1 = |s: [Point2; 2], p0: Point2, p1: Point2| {
+                        let off = |s: [Point2; 2], p0: Point2, p1: Point2| {
                             let d = p1 - p0;
                             let e0 = s[0] - (p0 + d * (1.0 / 3.0));
                             let e1 = s[1] - (p0 + d * (2.0 / 3.0));
-                            0.75 * (e0.x.abs() + e0.y.abs()).max(e1.x.abs() + e1.y.abs())
+                            [
+                                0.75 * e0.x.abs().max(e1.x.abs()),
+                                0.75 * e0.y.abs().max(e1.y.abs()),
+                            ]
                         };
                         let inside = sn.iter().all(|&p| out.ne.contains_point(p, 0.0))
                             && sf.iter().all(|&p| out.fe.contains_point(p, 0.0));
-                        (inside && dev3 <= limit(a.err.max(b.err)) && d.is_finite())
-                            .then(|| (d, s3, sn, sf, dev3, l1(sn, a.uv, b.uv), l1(sf, a.q, b.q)))
+                        (inside && dev3 <= limit(a.err.max(b.err)) && d.is_finite()).then(|| {
+                            let swerve = Swerve {
+                                p: dev3,
+                                uv: off(sn, a.uv, b.uv),
+                                q: off(sf, a.q, b.q),
+                            };
+                            (d, s3, sn, sf, swerve)
+                        })
                     }
                     _ => None,
                 },
                 _ => None,
             };
-            let (d, s3, sn, sf) = if let Some((d, s3, sn, sf, dev3, dn, df)) = hermite {
-                c.dev3 = c.dev3.max(dev3);
-                c.reach_err = c.reach_err.max(up(a.err.max(b.err) + dev3));
-                c.dev_n = c.dev_n.max(dn);
-                c.dev_f = c.dev_f.max(df);
+            let (d, s3, sn, sf) = if let Some((d, s3, sn, sf, swerve)) = hermite {
+                c.dev3 = c.dev3.max(swerve.p);
+                c.reach_err = c.reach_err.max(up(a.err.max(b.err) + swerve.p));
+                c.spans.push(swerve);
                 (d, s3, sn, sf)
             } else {
                 let third = |p0: Point2, p1: Point2| {
@@ -4853,6 +4939,7 @@ impl Cubic {
                     [p0 + d * (1.0 / 3.0), p0 + d * (2.0 / 3.0)]
                 };
                 c.reach_err = c.reach_err.max(a.err.max(b.err));
+                c.spans.push(Swerve::default());
                 let s3 = [a.p + chord * (1.0 / 3.0), a.p + chord * (2.0 / 3.0)];
                 (chord.length(), s3, third(a.uv, b.uv), third(a.q, b.q))
             };
@@ -4882,6 +4969,171 @@ impl Cubic {
         c
     }
 }
+
+/// How far a cubic may stand from its chord on a branch of `chain`'s, as a function of the
+/// larger distance bound of its ends: no more than the chord may from the intersection, and
+/// within what the bar leaves (module docs, "Cubic branches"); `round` the run's rounding.
+fn swerve_limit<'a>(out: &'a Out<'_>, chain: &'a Chain, round: f64) -> impl Fn(f64) -> f64 + 'a {
+    move |e| (2.0 * (chain.sag + e)).min(out.bar - (e + chain.sag + 4.0 * round))
+}
+
+/// The rounding of a point of a run `vs`: [`gamma`] over its farthest coordinate.
+fn run_rounding(vs: &[Placed]) -> f64 {
+    let reach = (vs.iter()).fold(0.0_f64, |r, v| r.max(v.p.max_dimension()));
+    up(gamma(64) * reach)
+}
+
+/// The cosine of the turn from the chord `a` to `m` to the chord `m` to `b`.
+fn chords_cosine(a: Point3, m: Point3, b: Point3) -> f64 {
+    let (x, y) = (m - a, b - m);
+    x.dot(y) / (x.length() * y.length())
+}
+
+/// A crossing run's vertices with points of the curve added where [`branch`] would turn it at
+/// a knot by more than the curve check allows (its test 8, one degree: [`COSINE_TOL`]): at a
+/// vertex beside a span left a chord, its cubic farther from it than [`swerve_limit`] lets it
+/// be, as where the curve turns by a radius of a few chords (row PF4051: a round run on past
+/// a wall kinked by `1e-4` turns by `5e-6`, a vertex to each half radian). Both spans at such a
+/// vertex are halved at the point the corrector solves on both surfaces
+/// ([`super::march::middle_point`]), and the run is read again; a halved chord's cubic stands a
+/// quarter as far off it, so a smooth bend's spans come within the limit.
+///
+/// A vertex whose turn does not fall by a quarter when its spans are halved turns there in
+/// truth (a surface's own crease) and is left; nor is a span halved whose halves would be one
+/// place to the check ([`INNER_POLE_ZONE`]).
+///
+/// Nor is a turn read off a chord no longer than its ends' distance bounds: the ends' places give
+/// it no direction (a node a run ends at, known to `8e-6`, `3e-6` past the last vertex before it),
+/// and the point added would only carry the wider bound to the whole curve.
+///
+/// The point added lies `d` from the middle of the chord it halves. A place of either half
+/// lies within `d` of that chord, as [`prepared`]'s dropped vertex, so the point takes the
+/// larger of the chord's ends' bounds plus `d`, and the chain's sag is added to it as to any.
+///
+/// Beside the vertices, whether each span is such a half, for [`branch`]; empty where none is.
+///
+/// Work: nothing but a pass over the run where no two chords turn so far. Otherwise a
+/// unit of the budget a point solved (and a net's copies where its extent is off its own knots,
+/// [`super::march::middle_point`]), two at most a vertex so turned in each round, and
+/// [`BEND_ROUNDS`] rounds at most.
+fn bent_through(
+    out: &Out<'_>,
+    mut vs: Vec<Placed>,
+    closed: bool,
+    chain: &Chain,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Placed>, Vec<bool>), SsiError> {
+    let (surfaces, extents) = if out.nside == 0 {
+        ([out.ns, out.fs], [out.ne, out.fe])
+    } else {
+        ([out.fs, out.ns], [out.fe, out.ne])
+    };
+    let placed = |a: &Placed, b: &Placed| (b.p - a.p).length() > a.err.max(b.err);
+    let turned = |vs: &[Placed]| -> Vec<usize> {
+        (vs.windows(3).enumerate())
+            .filter(|(_, w)| {
+                matches!(w, [a, m, b] if chords_cosine(a.p, m.p, b.p) < scx_curve::COSINE_TOL
+                    && placed(a, m) && placed(m, b))
+            })
+            .map(|(i, _)| i + 1)
+            .collect()
+    };
+    // The point halving the chord from `a` to `b`, with its bound (above).
+    let mut halved = |a: &Placed, b: &Placed| -> Result<Option<Placed>, SsiError> {
+        if (b.p - a.p).length() <= 2.0 * INNER_POLE_ZONE {
+            return Ok(None);
+        }
+        let end = |v: &Placed| {
+            let uv = if out.nside == 0 {
+                [v.uv, v.q]
+            } else {
+                [v.q, v.uv]
+            };
+            (uv, v.p)
+        };
+        let tol = out.bar / PROVED_SHARE;
+        let ends = [end(a), end(b)];
+        let got =
+            super::march::middle_point(surfaces, extents, ends, tol, out.floor, budget, stop)?;
+        Ok(got.map(|[x, y]| {
+            let (uv, q) = if out.nside == 0 { (x, y) } else { (y, x) };
+            let p = out.ns.point(uv);
+            let d = up((p - (a.p + (b.p - a.p) * 0.5)).length());
+            Placed {
+                uv,
+                p,
+                q,
+                err: up(a.err.max(b.err) + d),
+                residual: (out.fs.point(q) - p).length(),
+                apart: 0.0,
+                ..*a
+            }
+        }))
+    };
+    let mut halves: Vec<bool> = Vec::new();
+    // The vertices found to turn in truth, by their places.
+    let mut creases: Vec<Point3> = Vec::new();
+    for _ in 0..BEND_ROUNDS {
+        let mut at = turned(&vs);
+        at.retain(|&i| vs.get(i).is_some_and(|v| !creases.contains(&v.p)));
+        if at.is_empty() {
+            break;
+        }
+        let limit = swerve_limit(out, chain, run_rounding(&vs));
+        let spans = Cubic::new(out, &vs, closed, &limit).spans;
+        let chord = |k: usize| spans.get(k) == Some(&Swerve::default());
+        // By the span it halves.
+        let mut add: BTreeMap<usize, Placed> = BTreeMap::new();
+        for i in at.into_iter().filter(|&i| chord(i - 1) || chord(i)) {
+            let (Some(a), Some(m), Some(b)) = (vs.get(i - 1), vs.get(i), vs.get(i + 1)) else {
+                continue;
+            };
+            let mut near = [a.p, b.p];
+            let mut new = [None, None];
+            for (k, (x, y)) in [(a, m), (m, b)].into_iter().enumerate() {
+                let span = i - 1 + k;
+                let got = match add.get(&span) {
+                    Some(v) => Some(*v),
+                    None => halved(x, y)?,
+                };
+                if let (Some(v), Some(p), Some(slot)) = (got, near.get_mut(k), new.get_mut(k)) {
+                    (*p, *slot) = (v.p, Some((span, v)));
+                }
+            }
+            let angle =
+                |[a, b]: [Point3; 2]| fmath::acos(chords_cosine(a, m.p, b).clamp(-1.0, 1.0));
+            if angle(near) <= 0.75 * angle([a.p, b.p]) {
+                add.extend(new.into_iter().flatten());
+            } else {
+                creases.push(m.p);
+            }
+        }
+        if add.is_empty() {
+            break;
+        }
+        halves.resize(vs.len().saturating_sub(1), false);
+        let mut next = Vec::with_capacity(vs.len() + add.len());
+        let mut marks = Vec::with_capacity(vs.len() + add.len());
+        let mut was = halves.into_iter();
+        for (k, v) in vs.into_iter().enumerate() {
+            next.push(v);
+            let half = was.next();
+            if let Some(v) = add.remove(&k) {
+                next.push(v);
+                marks.extend([true, true]);
+            } else {
+                marks.extend(half);
+            }
+        }
+        (vs, halves) = (next, marks);
+    }
+    Ok((vs, halves))
+}
+
+/// The rounds [`bent_through`] halves spans in at most: from the field's own step to the
+/// check's place in halvings, `log2(1e-2 / 1e-6)`.
+const BEND_ROUNDS: usize = 14;
 
 /// What [`proved`] made of a crossing run.
 enum Proof {
@@ -5458,7 +5710,7 @@ fn knots_missed(ns: &Surface, vs: &[Placed]) -> Option<f64> {
 #[allow(clippy::needless_pass_by_value)] // Built for its own run, as `prepared` hands it on.
 fn branch(
     out: &Out<'_>,
-    vs: Vec<Placed>,
+    (vs, halves): (Vec<Placed>, Vec<bool>),
     ends: [End; 2],
     closed: bool,
     chain: &Chain,
@@ -5467,10 +5719,7 @@ fn branch(
 ) -> Result<Option<Branch>, SsiError> {
     let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
     let bad = |_| unresolved_at(at, 0.0);
-    let reach = vs.iter().fold(0.0_f64, |r, v| {
-        r.max(v.p.x.abs()).max(v.p.y.abs()).max(v.p.z.abs())
-    });
-    let round = up(gamma(64) * reach);
+    let round = run_rounding(&vs);
     let step = |f: &dyn Fn(&Placed) -> Point2| {
         vs.windows(2).fold(0.0_f64, |m, w| match w {
             [a, b] => {
@@ -5496,7 +5745,7 @@ fn branch(
     // over the box of its control points. A span is cubic only where its certificate still
     // meets the bar and the cubic strays from its chord no more than the chord may from the
     // intersection; a branch whose pcurves' bounds would then pass the bar is all chords.
-    let cubic_limit = |e: f64| (2.0 * (chain.sag + e)).min(out.bar - (e + chain.sag + 4.0 * round));
+    let cubic_limit = swerve_limit(out, chain, round);
     let chords = |_: f64| -1.0;
     // The sides' NURBS forms over their extents, which the bounds below enclose over boxes.
     // The net side's only where a bound below needs it.
@@ -5506,50 +5755,93 @@ fn branch(
         .fs
         .to_nurbs(out.fe)
         .map_err(|_| unresolved_at(at, 0.0))?;
+    // The net side's chords' distances the arcs bound, span by span: along the chords they were
+    // traced by, so not along the halves [`bent_through`] made.
+    let mut known = Vec::new();
+    if halves.contains(&true) {
+        known.extend(vs.windows(2).zip(&halves).map(|(w, half)| match w {
+            [a, b] if !half => up(0.125 * along(b.uv - a.uv, [chain.d2; 3])).min(chain.net),
+            _ => f64::INFINITY,
+        }));
+    }
     let mut built = None;
     for limit in [&cubic_limit as &dyn Fn(f64) -> f64, &chords] {
         let cubic = Cubic::new(out, &vs, closed, limit);
         // The net side's chords: the arcs' spacing bounds their bend too (the chain's `net`).
         let mut on_n = up(up(0.125 * hn * hn * chain.d2).min(chain.net) + missed);
-        let (mut on_n_dev, mut on_f_dev) = (0.0, 0.0);
-        let (j1f, d2f) =
-            jet_bounds(&nf, cubic.box_f.extent()).ok_or_else(|| unresolved_at(at, 0.0))?;
-        let curved = cubic.dev3 > 0.0 || cubic.dev_n > 0.0 || cubic.dev_f > 0.0;
+        let (box_n, box_f) = (cubic.box_n.extent(), cubic.box_f.extent());
+        if !known.is_empty() {
+            // The halves over the run's box, the others as known.
+            let (_, d2) = nn()
+                .and_then(|n| jet_bounds(n, box_n))
+                .ok_or_else(|| unresolved_at(at, 0.0))?;
+            let far = (vs.windows(2).zip(&known)).fold(0.0_f64, |m, (w, known)| match w {
+                [a, b] => m.max(up(0.125 * along(b.uv - a.uv, d2)).min(*known)),
+                _ => m,
+            });
+            on_n = up(far + missed);
+        }
+        let jet_f = jet_bounds(&nf, box_f).ok_or_else(|| unresolved_at(at, 0.0))?;
+        let curved = (cubic.spans.iter()).any(|s| *s != Swerve::default());
+        // What the cubics' swerves add to a chord's bound, the largest of each apart.
+        let swerve = |j: [f64; 2], on: fn(&Swerve) -> [f64; 2]| {
+            let most = (cubic.spans.iter()).fold(0.0_f64, |m, s| m.max(across(on(s), j)));
+            up(up(cubic.dev3 + most) + round)
+        };
+        let mut on_f = up(residual + 0.125 * bend_f(jet_f.1) + round);
         if curved {
             let (j1n, _) = nn()
-                .and_then(|n| jet_bounds(n, cubic.box_n.extent()))
+                .and_then(|n| jet_bounds(n, box_n))
                 .ok_or_else(|| unresolved_at(at, 0.0))?;
-            on_n_dev = cubic.dev3 + j1n * cubic.dev_n + round;
-            on_n = up(on_n + on_n_dev);
-            on_f_dev = up(cubic.dev3 + j1f * cubic.dev_f + round);
+            on_n = up(on_n + swerve(j1n, |s| s.uv));
+            on_f = up(on_f + swerve(jet_f.0, |s| s.q));
         }
-        // The net side's chords over the bar: their bend bounded again over the box of the
-        // run's uv, then over halves of the run, each over its own box (as the field side's
-        // below), as the arcs' spacing bounded it square by square (research 87 "QK3a as
-        // built"). The cell's bound and the run box's both hold for every partial there, so
-        // the smaller of each starts the halving.
-        // Where the cubics' own deviation leaves nothing of the bar, no bend can meet it.
-        let need = out.bar - up(missed + on_n_dev);
+        // A side over the bar: each span's chord and swerve bounded together, over the box of
+        // the run's uv, then over halves of the run, each over its own box ([`spans_off`]). The
+        // net side's chords, as the arcs' spacing bounded them square by square (research 87
+        // "QK3a as built"): the cell's bound and the run box's both hold for every partial
+        // there, so the smaller of each starts the halving. Where the vertices' own part
+        // leaves nothing of the bar, no span can meet it.
+        // perf: up to `2^BEND_DEPTH` boxes a side, only for a run over the bar.
+        let own = up(missed + if curved { round } else { 0.0 });
+        let need = out.bar - own;
         if on_n > out.bar && need > 0.0 {
-            let mut c = Corners::default();
-            for v in &vs {
-                c.add(v.uv);
+            if known.is_empty() {
+                known = vec![chain.net; vs.len().saturating_sub(1)];
             }
-            let k = nn()
-                .and_then(|n| jet_bounds(n, c.extent()))
-                .map_or([chain.d2; 3], |(_, kb)| kb.map(|x| x.min(chain.d2)));
-            let bend = nn().map_or(f64::INFINITY, |n| {
-                bend_over(n, |v| v.uv, &vs, k, need, BEND_DEPTH)
+            // No arc's cell need hold a half.
+            let cell = if halves.contains(&true) {
+                f64::INFINITY
+            } else {
+                chain.d2
+            };
+            let far = nn().map_or(f64::INFINITY, |n| {
+                let side = Side {
+                    n,
+                    at: |v| v.uv,
+                    swerve: |s| s.uv,
+                    whole: box_n,
+                    known: &known,
+                };
+                jet_bounds(n, box_n).map_or(f64::INFINITY, |(d1, d2)| {
+                    let d2 = d2.map(|x| x.min(cell));
+                    spans_off(&side, &vs, &cubic.spans, (d1, d2), need, BEND_DEPTH)
+                })
             });
-            on_n = on_n.min(up(up(0.125 * bend + missed) + on_n_dev));
+            on_n = on_n.min(up(far + own));
         }
-        let mut on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
-        // The last pass over the bar: the bend bounded again over halves of the run, each
-        // over its own box (BO32b, [`bend_over`]), before the branch is handed on as loose.
-        let need = out.bar - (residual + on_f_dev + round);
-        if on_f > out.bar && !curved && need > 0.0 {
-            let bend = bend_over(&nf, |v| v.q, &vs, d2f, need, BEND_DEPTH);
-            on_f = on_f.min(up(residual + 0.125 * bend + on_f_dev + round));
+        let own = up(residual + if curved { 2.0 * round } else { round });
+        let need = out.bar - own;
+        if on_f > out.bar && need > 0.0 {
+            let side = Side {
+                n: &nf,
+                at: |v| v.q,
+                swerve: |s| s.q,
+                whole: box_f,
+                known: &[],
+            };
+            let far = spans_off(&side, &vs, &cubic.spans, jet_f, need, BEND_DEPTH);
+            on_f = on_f.min(up(far + own));
         }
         let dist = up(cubic.reach_err + chain.sag + 2.0 * round);
         let over = on_n.max(on_f) > out.bar;
@@ -7446,7 +7738,7 @@ fn knot_fork(
         }
         let net = out
             .windows(2)
-            .chain(std::iter::once(&[*out.last()?, *rest.first()?][..]))
+            .chain(iter::once(&[*out.last()?, *rest.first()?][..]))
             .filter_map(|w| match w {
                 [a, b] => Some(chord_net(a.0, b.0, d2)),
                 _ => None,
@@ -8631,6 +8923,7 @@ pub(super) fn traced(
             // there the same way, so the arcs either side of a seam node meet.
             let mut vs = on_seams(&out, vs, ends, &traced.nodes, &mut seam_at, budget, stop)?;
             collapse_pole_spans(&mut vs, out.bar, chain.sag);
+            let (vs, halves) = bent_through(&out, vs, closed, chain, budget, stop)?;
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
             // The crossing nodes the run ends at, proved once each (row PF2498).
             let mut nodes = [None, None];
@@ -8672,7 +8965,7 @@ pub(super) fn traced(
             let kept = refuted.as_ref().map(|_| form_run(&vs, nside, closed, true));
             let written = branch(
                 &out,
-                vs,
+                (vs, halves),
                 ends,
                 closed,
                 chain,
@@ -8731,7 +9024,7 @@ pub(super) fn traced(
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
                     branch(
                         &out,
-                        vs,
+                        (vs, Vec::new()),
                         ends,
                         closed,
                         chain,
