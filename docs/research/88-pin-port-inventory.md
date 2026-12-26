@@ -170788,3 +170788,18 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+### PF9790 as built (12-26, PR #663)
+
+**A chamfer whose end section crosses an earlier round's twice splits the flat step between them in three.** Half the outer lip of a tilted groove rounded by 0.4, the rest chamfered: both blends stop at one plane, and the step between their sections is a flat face. From a chamfer of
+0.20682 the straight section cuts through the round one and the step changes sides between the crossings. The step was left whole: refused (`Unrolled`, `NotLine`), or, just past the tangent size, returned with loops that cross and nothing said.
+
+- `insert/end_panel.rs` (voki6): the two bounded sections are met directly; two proved crossings of opposite sign, clear of every end, split both edges. The outer regions keep the face's normal, the middle one is a two-edge face the other way; all three come from the old face in the changes.
+- **Which side.** The split holds only where the earlier blend stands in front of the end's plane and the new one behind it. The two strips then meet on the plane alone. This is read at both crossings (`stands_in_front`). A hollow round behind the end, in the material, is
+  broken through by the chamfer and keeps its refusal (`BreaksThrough`); split, it would be a solid whose strips cross.
+- **No test of the pair of strips.** With the side known it can find nothing, and just past the plane the two surfaces run so close that the intersector stalls: in the PR it refused right bodies (chamfers of 0.22 to 0.245 and 0.29). A Full check under Prove still says `SsiRefused` of that pair there, undecided, with no finding; under Sample it is clean.
+- **The crossings are asked at the resolution**, not at the insert's vertex reach (twice that), within which two crossings are one point and the sliver between them was left as it was.
+- Truth: an integral of the lip less the rolled ball, and of the lip less the bevel, each on its own side of the plane.
+- Not taken: a chamfer whose foot comes near the round's, or past it, so that a crossing lies at an end or on the step's side; one end cut by several faces; sections that are not nets. Each is refused as before.
+- solidcore refuses the round and the chamfer on this groove each by itself (`CornerNotBuilt`, `NoRoom`). sampled: none. retries: none.
+- Tests: scx-blend `chamfer_on_arc.rs`, the last three.
