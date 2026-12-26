@@ -201,7 +201,7 @@ fn arcs(b: &Brep) -> Arcs {
         if !matches!(f.surface(), Surface::Cylinder(_)) {
             continue;
         }
-        for e in f.uses().map(|u| u.edge()) {
+        for e in f.uses().map(scx_brep::Use::edge) {
             let level = |z: f64| {
                 [e.start().point(), e.middle().unwrap(), e.end().point()]
                     .iter()
