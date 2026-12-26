@@ -1017,18 +1017,19 @@ fn unequal_cylinders_leaning_across_read_alike_in_either_order() {
     }
 }
 
-/// Row PF9413: two cylinders of radius 10 leaning 4e-7, the one 0.01 tall and 10 up along the other,
-/// overlapping by 3.2e-5 there and by 3.6e-5 at the other's foot. Their walls cross 0.0179 either side of
-/// the line of centres where both are, and 0.0190 at the foot, where the lines stood when the pair
-/// was read at the long one's origin: 1.1e-3 off. Whichever comes first and wherever along its axis
-/// the long one is made from, a line is given only where it is the crossing (the other's section an
-/// ellipse) at both heights, and else none: read where both are it is, over a height of 10 nowhere.
+/// Row PF9413: two cylinders of radius 10 leaning 4e-7, the one 0.01 or 10 tall and 10 up along the
+/// other, overlapping by 3.2e-5 at its foot and by 3.6e-5 at the other's. Their walls cross 0.0179
+/// either side of the line of centres 10 up, and 0.0190 at the long one's foot, where the lines stood
+/// when the pair was read there: 1.1e-3 off. Whichever comes first and wherever along its axis the long
+/// one is made from, what is given is the crossing (the other's section an ellipse) all along: a ruling
+/// of the first where it stands for it, else the two axes' own section, one radius and axes that
+/// meet.
 #[test]
-fn a_leaning_pairs_lines_stand_where_its_walls_cross_however_it_is_read() {
+fn a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read() {
     let (r, lean, foot, tol) = (10.0, 4e-7_f64, 19.999_964, 1e-5);
     let (sin, cos) = (fmath::sin(lean), fmath::cos(lean));
     let (za, zb, x) = (v(0.0, 0.0, 1.0), v(sin, 0.0, cos), v(1.0, 0.0, 0.0));
-    for (tall, lines) in [(0.01, true), (10.0, false)] {
+    for tall in [0.01, 10.0] {
         let up = [10.0, 10.0 + tall];
         let a = |from: f64| {
             let f = frame(p(0.0, 0.0, from), za, x);
@@ -1039,19 +1040,15 @@ fn a_leaning_pairs_lines_stand_where_its_walls_cross_however_it_is_read() {
             cylinder(f, r, Sense::Forward, TURN, [-from, 30.0 - from])
         };
         let readings = [
-            ("a, b", a(10.0), b(0.0), false),
-            ("b, a", b(0.0), a(10.0), true),
-            ("a, b from 10", a(10.0), b(10.0), true),
-            ("b from 10, a", b(10.0), a(10.0), true),
-            ("a from 0, b from 30", a(0.0), b(30.0), false),
+            ("a, b", a(10.0), b(0.0)),
+            ("b, a", b(0.0), a(10.0)),
+            ("a, b from 10", a(10.0), b(10.0)),
+            ("b from 10, a", b(10.0), a(10.0)),
+            ("a from 0, b from 30", a(0.0), b(30.0)),
         ];
-        for (name, first, second, there) in readings {
-            let ans = solve_at(&first, &second, tol);
-            if !(lines && there) {
-                assert!(matches!(ans, Closed::General), "{name}, {tall}: {ans:?}");
-                continue;
-            }
-            let (curves, _) = pieces(name, ans);
+        for (name, first, second) in readings {
+            let name = format!("{name}, {tall} tall");
+            let (curves, _) = pieces(&name, solve_at(&first, &second, tol));
             assert_eq!(curves.len(), 2, "{name}: {curves:?}");
             for c in &curves {
                 assert_eq!(c.contact, Contact::Transversal, "{name}");
@@ -1065,6 +1062,33 @@ fn a_leaning_pairs_lines_stand_where_its_walls_cross_however_it_is_read() {
                 }
             }
         }
+    }
+}
+
+/// The pair above, the second of radius 6: no closed form is left where a ruling does not stand, and
+/// none is given that does not.
+#[test]
+fn a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands() {
+    let (r1, r2, lean, tol) = (10.0, 6.0, 4e-7_f64, 1e-5);
+    let foot = r1 + r2 - 3.6e-5;
+    let (sin, cos) = (fmath::sin(lean), fmath::cos(lean));
+    let (za, zb, x) = (v(0.0, 0.0, 1.0), v(sin, 0.0, cos), v(1.0, 0.0, 0.0));
+    for (tall, from, stands) in [(0.01, 10.0, true), (0.01, 0.0, false), (10.0, 10.0, false)] {
+        let a = cylinder(
+            frame(p(0.0, 0.0, 10.0), za, x),
+            r1,
+            Sense::Forward,
+            TURN,
+            [0.0, tall],
+        );
+        let f = frame(p(foot, 0.0, 0.0) + zb * from, zb, x);
+        let b = cylinder(f, r2, Sense::Forward, TURN, [-from, 25.0 - from]);
+        let ans = solve_at(&a, &b, tol);
+        assert_eq!(
+            matches!(ans, Closed::Solved(_)),
+            stands,
+            "{tall} tall, b from {from}: {ans:?}"
+        );
     }
 }
 
