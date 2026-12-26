@@ -167888,3 +167888,22 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Not cured: nets not read as planes** past about 5.000005 are refused (`TooLarge` naming 5, or crossing rails), as in b5333a66c7: `ridges` reads planes.
 - Tests: scx-blend `half_width.rs`. sampled: none new. retries: none.
 - slow-downs: none; the cut meets the same material with fewer faces lying on each other (not measured).
+
+## PF9562 as built (12-26): a second chamfer a hair wider than the flat the first left
+
+- A box 10 wide, both long edges of its top chamfered by 5.00001, one call each: the second was refused, `Crease { Boolean(Defect(Piece)) }`; the same between about 5.000007 and 5.00003, with walls that lean, with
+  unlike sizes that together pass the width by as much, and where two fills meet over a groove's floor.
+- Cause: the second chamfer is wider than what is left of the flat, so the crease trim takes its region away. The region stood on the two supports, its chord's foot an edge in the flat's own plane a resolution or two
+  past the flat's end. The one call of both cuts prisms that pass clear of the faces (PF9472); this is the same fault in the other route, not one the second call could have read off the first.
+- Cure, `crease::Clear`: a chamfer's region between two planes carries its chord on past both feet and moves its corner out from the edge, a tenth of the shorter foot, so no side of it lies on a face of the body. It
+  takes the same material: a face that stands (or, under a fill, a hollow that opens) where the region passes over a support is looked for first, and with one there the region keeps its sides on the supports. The
+  shape is chosen once, before any Boolean, at every size. The pin's route is alike: it sections the body's faces by the chamfer's sheet and lays no solid on them.
+- Not so for a round (its arc is tangent to the supports), an end that a neighbour's region, a wall or a curved end face trims, or a fill kept behind walls.
+- Measured, base against this, two calls: seven pairs of walls, three places, first sizes 5, 3, 6.5 and 8 and the second from 4e-6 short to 1 past in 41 steps, both orders, Prove and Sample, 13,776 bodies: 2790
+  refused before, none now, none wrong, every volume within 4e-10 of the clipped section. A groove at 13 hairs, both orders, six placements: refusals near 1.3e-5 and 2e-5 gone.
+- **Left as they were** (base alike): a groove tilted in space, exactly 1e-5 past its floor, is refused naming a smaller size (the plan reads it before the crease trim does). A body of nets read as planes, chamfered
+  in two calls whose sizes together reach the flat's width, is refused at every size (`Flatten`: the first chamfer's face is procedural); one of nets not read as planes is refused at the sizes where the second rail
+  lies on the first's within the resolution, and builds past them. A chamfer beside something that stands within a tenth of its size of the rail keeps the refusal in the narrow band.
+- pin (0b976da3bc): builds the box in two calls at 5.000005, 5.00001, 5.0001 and 6 with these volumes; refuses one call from 5.00001 on.
+- Tests: scx-blend `two_calls.rs`. sampled: none. retries: none.
+- slow-downs: one walk over the body's faces for each chamfer the crease trim makes (not measured).

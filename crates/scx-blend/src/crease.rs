@@ -10076,8 +10076,13 @@ fn region(
     let Some(bulge) = bulge(r) else {
         return Ok(Err(RollWhy::Section));
     };
+    // a chamfer's region passes clear of its supports where nothing stands there ([`Clear`])
+    // perf: PF9562: one walk of the body's faces and their edges' ends a chamfer
+    let tol = doc.resolution().approx().mm();
+    let wide = Clear::of(r, cuts)
+        .filter(|c| walls.is_empty() && foot.is_none() && c.holds_nothing(body, r, cuts, tol));
     // a parallelogram about the section, a little wider: the slab's lines along the edge
-    let eps = 0.05 * size + bulge;
+    let eps = 0.05 * size + bulge + if wide.is_some() { CLEAR * size } else { 0.0 };
     let (sa, sb) = (fa.length(), fb.length());
     let quad = [
         ua * -eps + ub * -eps,
@@ -10175,7 +10180,17 @@ fn region(
         }
         None => Segment::line(from, to),
     };
-    let segs = vec![side(0, p, a), mid, side(1, b, p)];
+    let segs = match &wide {
+        Some(c) => {
+            let [p, a, b] = c.section.map(local);
+            vec![
+                Segment::line(p, a),
+                Segment::line(a, b),
+                Segment::line(b, p),
+            ]
+        }
+        None => vec![side(0, p, a), mid, side(1, b, p)],
+    };
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
     let (lo, hi) = ts
@@ -10245,6 +10260,131 @@ fn region(
     };
     let id = round.id();
     Ok(Ok((w, id)))
+}
+
+/// How far a chamfer's region passes over its supports, in its shorter foot ([`Clear`]).
+const CLEAR: f64 = 0.1;
+
+/// The section of a chamfer's region passed clear of the two planes it stands on (row `PF9562`):
+/// its chord carried on past both feet and its corner moved out from the edge, so no side of the
+/// region lies on a face of the body. With sides on the supports the chord's foot is an edge in a
+/// face's own plane, and where the face ends within a resolution or two of it (what a chamfer
+/// before this one left of a flat, `carry_on::cutter` in one call) the Boolean cannot tell the two
+/// lines apart. The chord's plane crosses every face, as the pin sections the body's faces by the
+/// chamfer's sheet.
+struct Clear {
+    /// The corner and the chord's ends, from the edge.
+    section: [Vec3; 3],
+    /// For each support what the region passes over: the direction off the support away from the
+    /// region's own side, how far the region goes that way, the direction of the foot, and the
+    /// region's reach along it there.
+    over: [(Vec3, f64, Vec3, [f64; 2]); 2],
+}
+
+impl Clear {
+    /// `r`'s, where it is a chamfer of one size between two planes along a line, each end cut by a
+    /// plane alone or run on through one. `None` for any other: the region stands on its supports.
+    fn of(r: &Round, cuts: &[Cut; 2]) -> Option<Self> {
+        let chord = r.circle.is_none()
+            && r.turned.is_none()
+            && r.taper.is_none()
+            && r.walls.iter().all(Option::is_none);
+        let ends = cuts.iter().all(|c| {
+            c.gap.is_none() && c.crossing.is_none() && c.wall.is_none() && c.end_wall.is_none()
+        });
+        if !(chord && ends) {
+            return None;
+        }
+        let [fa, fb] = r.feet;
+        let (ua, ub) = (unit(fa)?, unit(fb)?);
+        let (la, lb) = (fa.length(), fb.length());
+        // over both supports by the same height
+        let by = CLEAR * la.min(lb);
+        let section = [
+            (ua + ub) * -by,
+            fa + (fa - fb) * (by / lb),
+            fb + (fb - fa) * (by / la),
+        ];
+        let over = |(f, u): (Vec3, Vec3), other: Vec3, [own, far]: [Vec3; 2]| {
+            let n = unit(u * other.dot(u) - other)?;
+            let [p, h] = [section[0], far].map(|q| (q.dot(u), q.dot(n)));
+            // where the side from the corner to the other end comes through the support
+            let through = p.0 + (h.0 - p.0) * (p.1 / (p.1 - h.1));
+            let reach = [p.0.min(through), own.dot(u).max(f.dot(u))];
+            reach
+                .iter()
+                .all(|x| x.is_finite())
+                .then_some((n, p.1, u, reach))
+        };
+        let [_, a, b] = section;
+        Some(Self {
+            section,
+            over: [over((fa, ua), fb, [a, b])?, over((fb, ub), fa, [b, a])?],
+        })
+    }
+
+    /// Whether no face of `body` stands where the region passes over a support, by more than the
+    /// tolerance: what is there is all air at a convex edge and all material at a concave one, so
+    /// the region takes, or adds, what it does with its sides on the supports. Each face is held
+    /// in the hull of its edges' ends and its boxes.
+    fn holds_nothing(&self, body: &Brep, r: &Round, cuts: &[Cut; 2], tol: f64) -> bool {
+        body.faces().all(|f| {
+            let Some(points) = hull_of(f, tol) else {
+                return false;
+            };
+            let reach = |from: Point3, d: Vec3| {
+                points
+                    .iter()
+                    .map(|q| (*q - from).dot(d))
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                        [lo.min(x), hi.max(x)]
+                    })
+            };
+            // past the plane that ends the region on either side
+            let [c, d] = cuts;
+            let past = |c: &Cut, other: &Cut| {
+                let n = c.normal * (other.at - c.at).dot(c.normal).signum();
+                reach(c.at, n)[1] <= tol
+            };
+            past(c, d)
+                || past(d, c)
+                || self.over.iter().all(|&(n, height, u, [from, to])| {
+                    let [low, top] = reach(r.start, n);
+                    let [lo, hi] = reach(r.start, u);
+                    top <= tol || low >= height || lo >= to || hi <= from
+                })
+        })
+    }
+}
+
+/// Points whose hull holds the face `f`: a plane's edges' ends (a bent edge's box), a net's control
+/// points, any other surface's box.
+fn hull_of(f: scx_brep::Face<'_>, tol: f64) -> Option<Vec<Point3>> {
+    match f.surface() {
+        Surface::Plane(_) => {
+            let mut out = Vec::new();
+            for e in f.uses().map(scx_brep::Use::edge) {
+                match e.shape() {
+                    EdgeShape::Curve { curve, interval }
+                        if line_of(curve, *interval, tol).is_some() =>
+                    {
+                        out.extend([curve.point(interval.min()), curve.point(interval.max())]);
+                    }
+                    EdgeShape::Curve { .. } => out.extend(e.bounding_box()?.corners()),
+                    EdgeShape::Collapsed => {}
+                }
+            }
+            Some(out)
+        }
+        Surface::Nurbs(n) => Some(
+            n.points()
+                .points()
+                .iter()
+                .map(|q| Point3::new(q[0], q[1], q[2]))
+                .collect(),
+        ),
+        _ => Some(f.bounding_box()?.corners().to_vec()),
+    }
 }
 
 /// The apex of `c`, the unit axis from it along the nappe that holds `c`'s circle, and the
