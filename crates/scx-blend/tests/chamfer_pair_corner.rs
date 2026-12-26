@@ -22,11 +22,12 @@ use core::f64::consts::FRAC_PI_2;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, MixedChamfers, Size, blend_with};
 use scx_brep::op::{Cx, NoFlatCorner, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, Entity};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_testkit::bodies::made::cylinder;
 
 use crate::sc::{
     arc, block, cut, edge_at, extrude_in, extrude_xy, frame, line, mm, polygon, sound, union, vol,
@@ -791,6 +792,55 @@ fn a_cut_along_an_arc_takes_the_flat_face_where_its_rail_runs_off_past_the_corne
             "{d}"
         );
         sound(&format!("{d}"), &o);
+    }
+}
+
+/// A disc of radius 20 and 20 high with a bar across the upper half of its back, on the disc's
+/// seam at `turn` degrees: the wall goes the whole way round under the bar, so its seam ends on
+/// the disc's top arc and parts it (row `PF7118`), but for a seam under the bar itself. The two
+/// pieces are one edge to the chamfer, and the flat face at the arc's end is that of the arc in
+/// one piece, the seam near the corner, far from it, or beside the arc's other end.
+#[test]
+fn a_flat_face_closes_the_end_of_an_arc_a_seam_parts() {
+    let upper = block([0.0, -10.0, 10.0], [40.0, 10.0, 10.0]);
+    let bracket = |turn: f64| {
+        let t = turn.to_radians();
+        let at = frame(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [fmath::cos(t), fmath::sin(t), 0.0],
+        );
+        let disc = cylinder(&at, mm(20.0), mm(20.0), &Document::default()).unwrap();
+        union(&disc.body, &upper)
+    };
+    let filled = |b: &Brep, d: f64| {
+        let arc: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let m = curve.point(interval.mid());
+                    (m.z - 20.0).abs() < 1e-9 && (fmath::hypot(m.x, m.y) - 20.0).abs() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let pieces = arc.len();
+        let mut cut = chamfer(arc[0], d);
+        cut.edges = arc;
+        let up = chamfer(edge_at(b, [20.0, 0.0, 15.0]), d);
+        let (o, left) = made(b, &[up, cut], MixedChamfers::Flat).unwrap();
+        sound(&format!("{d}"), &o);
+        (pieces, vol(&o), o.faces().len(), left)
+    };
+    for d in [2.0, 4.0] {
+        let (one, want, faces, left) = filled(&bracket(345.0), d);
+        assert_eq!((one, left), (1, vec![]), "{d}");
+        for turn in [3.0, 40.0, 200.0, 325.0] {
+            let (pieces, got, n, left) = filled(&bracket(turn), d);
+            assert_eq!((pieces, n, left), (2, faces, vec![]), "{d}, {turn}");
+            assert!((got - want).abs() < 1e-7, "{d}, {turn}: {got}, not {want}");
+        }
     }
 }
 
