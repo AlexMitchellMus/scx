@@ -170854,6 +170854,8 @@ The waist of a tapered bore rounded after uprights whose rounds are sampled (cub
   at 1; on a net folded back over the crease it lands on 0.1, past 0.01 on the fold. Every distance passes at both.
 - Not proved, so left as it was: a face whose partials are not enclosed (an offset, a sweep), and a net that
   closes without repeating, where the box runs over its end.
+- Cost: up to two comparisons of a net's end rows for each direction it repeats in, on each solve, also where the box is inside the net
+  (`Part::round` asks before it looks at the box, `Part::nothing_beside` asks again; one answer could serve both). Not measured.
 - Volumes: 6011.491625 (the pin 6011.491626). Tests: scx-blend `waisted_bore_side::the_waist_is_rounded_after_sampled_uprights`,
   `common_foot::tests`.
 
