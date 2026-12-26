@@ -50,6 +50,8 @@
 //! goes on along the cylinder behind it, short of its far rim (`rim`).
 //! The end of a blend round a cylinder, standing at the corner of a wall
 //! and moved along the blend, stops on the cylinder (`blend_end`).
+//! On a cylindrical bar with one or two conical bevels, a lateral
+//! translation can take part of a bevel off the cap and back again.
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -79,6 +81,7 @@ use crate::error::something_left;
 
 pub(crate) mod along;
 pub(crate) mod blend_end;
+mod eccentric;
 mod end;
 mod feature;
 mod lip;
@@ -1556,6 +1559,10 @@ fn without_corners(
         if let Some(made) = cx.metered(remaining, |cx| end::resize(body, with, cx))? {
             return Ok(include(own(made), prior));
         }
+    }
+    let prior = remaining.used();
+    if let Some(made) = cx.metered(remaining, |cx| eccentric::trim(body, faces, request, cx))? {
+        return Ok(include(made, prior));
     }
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
