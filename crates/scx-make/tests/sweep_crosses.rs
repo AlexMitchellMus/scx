@@ -15,11 +15,12 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, deferred};
+use scx_brep::{Brep, Document, FaceId, Located, Locus};
 use scx_make::{Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sweep};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -397,36 +398,99 @@ fn a_leg_beside_the_first_and_into_it_is_united() {
     }
 }
 
-/// A round tube's crossing is refused, as one leg's wall would stand in the other's bore: legs 0
-/// and 3, at a place on a skin of each, its own or its bore's. The error says where, in its words and as a locus.
+/// Tubes, round (radii 1 and 0.5) and square (2 and 1 across), whose last leg crosses the first
+/// square: each leg's wall stands in the other's bore, and what the two walls share is in the body
+/// once. Of the bars' shared part `I(a, b)`, `a` and `b` the two legs' reaches, the walls share
+/// `I(1, 1) - 2 I(1, 1/2) + I(1/2, 1/2)`: square `8 - 4 + 1`; round `16/3 - 2 I(1, 1/2) + 2/3`,
+/// `I(1, 1/2)` the integral of `4 sqrt(1 - z^2) sqrt(1/4 - z^2)` over the heights the thin one holds,
+/// with `z = sin(u) / 2` smooth and periodic.
 #[test]
-fn a_tube_that_crosses_itself_is_refused_with_the_place() {
-    use scx_brep::{Located, Locus};
-    let circle = |r, sense| vec![Segment::circle(Point2::new(0.0, 0.0), r, sense)];
-    let tube = Region::new(
-        circle(1.0, Sense::Forward),
-        vec![circle(0.5, Sense::Forward)],
-        doc().resolution(),
-    )
-    .unwrap();
-    for placed in &placements() {
-        let got = || swept(&tube, &legs(&CROSSES, placed), placed);
-        let (first, second, [x, y, z]) = meeting(got(), placed, placed.name);
-        assert_eq!((first, second), (0, 3), "{}", placed.name);
-        for across in [y, x - 10.0] {
-            let r = fmath::hypot(across, z);
-            assert!((r - 1.0).abs().min((r - 0.5).abs()) <= 1e-5, "{r}");
+fn a_tube_that_crosses_itself_is_united() {
+    let ring = |r| vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+    let frame = |r: f64| -> Vec<Segment> {
+        let at = [[-r, -r], [r, -r], [r, r], [-r, r]].map(Point2::from);
+        (0..4)
+            .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+            .collect()
+    };
+    let n = 200;
+    let step = PI / f64::from(n);
+    let thick_and_thin: f64 = (0..n)
+        .map(|i| {
+            let (sin, cos) = fmath::sin_cos(step * (f64::from(i) + 0.5) - FRAC_PI_2);
+            (1.0 - 0.25 * sin * sin).sqrt() * cos * cos * step
+        })
+        .sum();
+    let round = 16.0 / 3.0 - 2.0 * thick_and_thin + 2.0 / 3.0;
+    for (name, outer, hole, area, shared) in [
+        ("round tube", ring(1.0), ring(0.5), 0.75 * PI, round),
+        ("square tube", frame(1.0), frame(0.5), 3.0, 5.0),
+    ] {
+        let tube = Region::new(outer, vec![hole], doc().resolution()).unwrap();
+        for placed in &placements() {
+            let what = format!("{name}, {}", placed.name);
+            let pieces = legs(&CROSSES, placed);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let made = made(&tube, &pieces, placed, proofs)
+                    .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e:?}"));
+                let found = under(proofs, |cx| {
+                    scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap()
+                });
+                assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                let (v, want) = (measured(&made.body), 60.0 * area - shared);
+                assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
+            }
         }
-        let e = got().unwrap_err();
-        let MakeError::Refused(Refusal::PiecesMeet { at, .. }) = e else {
-            panic!("{e:?}");
-        };
-        assert_eq!(e.name(), "pieces_meet");
-        assert_eq!(e.loci(), vec![Locus::Point(at)]);
-        let said = e.to_string();
+    }
+}
+
+/// Flat walls that lie on each other, the corners between them far apart: a square bar that comes
+/// back and runs along beside its first leg, wall on wall, is one block there, with no wall left
+/// between the two, as where the corners are close. The same where its last leg ends on the first.
+#[test]
+fn flat_legs_that_touch_are_one_block() {
+    let [_, (_, square, _)] = sections();
+    let back = [
+        [0.0; 3],
+        [20.0, 0.0, 0.0],
+        [20.0, 10.0, 0.0],
+        [10.0, 10.0, 0.0],
+    ];
+    let beside = [&back[..], &[[10.0, 2.0, 0.0], [0.0, 2.0, 0.0]]].concat();
+    let onto = [&back[..], &[[10.0, 1.0, 0.0]]].concat();
+    for placed in &placements() {
+        for (name, at, length) in [
+            ("beside", beside.clone(), 58.0),
+            ("onto", onto.clone(), 49.0),
+        ] {
+            assert_builds(
+                &square,
+                &legs(&at, placed),
+                placed,
+                4.0 * length,
+                &format!("{name}, {}", placed.name),
+            );
+        }
+    }
+}
+
+/// Whether two legs cross is never passed over: where the work given does not decide it, the body
+/// is built in one piece and its walls owe the proof, in either mode.
+#[test]
+fn a_crossing_not_decided_is_owed() {
+    let [(_, disc, _), _] = sections();
+    let placed = &placements()[0];
+    let path = Path::new(&legs(&CROSSES, placed), doc().resolution()).unwrap();
+    let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (doc, settings) = (doc(), Settings::new().with_proofs(proofs).with_budget(1));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = sweep(&disc, &plane, &path, &PLAIN, &mut cx).unwrap();
+        let owed = deferred(&made.body);
         assert!(
-            said.contains("path piece 0") && said.contains("path piece 3"),
-            "{said}"
+            owed.iter().any(|(_, owed)| *owed == Owed::CrossPairs),
+            "{proofs:?}: {owed:?}"
         );
     }
 }
@@ -472,9 +536,10 @@ fn legs_a_thousandth_apart_build() {
     }
 }
 
-/// Out, across and back with the legs' walls touching. The round bar's touch along a line, which
-/// no solid holds: refused at a point of that line, `y = 1, z = 0`, and not as a defect. The
-/// square bar's touch along a face and are one block, 21 by 4 by 2.
+/// Out, across and back with the legs' walls touching. The round bar's touch along a line. Their
+/// union is a solid of volume `42 pi`, but the Boolean cannot make it of whole circles yet:
+/// refused at a point of that line, `y = 1, z = 0`, and not as a defect. The square bar's touch
+/// along a face and are one block, 21 by 4 by 2.
 #[test]
 fn legs_that_touch_are_refused_with_the_place_or_build() {
     let [(_, disc, _), (_, square, _)] = sections();
@@ -615,6 +680,20 @@ fn a_loop_after_a_corner_is_refused_where_it_crosses() {
                 pieces
             };
             let got = swept(section, &at(-20.0), placed);
+            // the error says where, in its words and as a locus
+            let e = got.as_ref().unwrap_err();
+            let MakeError::Refused(Refusal::PiecesMeet { at: place, .. }) = e else {
+                panic!("{what}: {e:?}");
+            };
+            assert_eq!(
+                (e.name(), e.loci()),
+                ("pieces_meet", vec![Locus::Point(*place)])
+            );
+            let said = e.to_string();
+            assert!(
+                said.contains("path piece 1") && said.contains("path piece 3"),
+                "{said}"
+            );
             let (first, second, [x, y, z]) = meeting(got, placed, &what);
             assert_eq!((first, second), (1, 3), "{what}");
             assert_on_skin(name, y, z, &what);

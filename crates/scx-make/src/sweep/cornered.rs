@@ -130,13 +130,14 @@
 //! two mitre planes of one run meeting inside its section (a run shorter than its mitres),
 //! which SolidCraft does not check either.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, boolean_with, trim};
 use scx_brep::op::MergeFaces;
 use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
 use scx_num::budget::Stopped;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -2291,31 +2292,6 @@ fn joined(e: BooleanError) -> MakeError {
     }
 }
 
-/// `e`, met uniting two parts of a sweep, `sides` the path pieces of each: where the union failed
-/// as a defect and a piece of the one touches a piece of the other, the refusal that names the
-/// two and the place. Legs that touch along a line and share no volume have no union that is a
-/// solid (issue 638, [`crossing::Back::touching`] on the whole path's `back`).
-fn touched<'s>(
-    e: MakeError,
-    sides: &[Vec<usize>; 2],
-    back: impl FnOnce() -> Result<crossing::Back<'s>, MakeError>,
-) -> MakeError {
-    if !matches!(
-        e,
-        MakeError::Unsupported(Unsupported::CornerJoin(BooleanError::Defect(_)))
-    ) {
-        return e;
-    }
-    let [a, b] = sides;
-    let between = |i: usize, j: usize| {
-        (a.contains(&i) && b.contains(&j)) || (a.contains(&j) && b.contains(&i))
-    };
-    match back() {
-        Ok(back) => back.touching(between).map_or(e, MakeError::Refused),
-        Err(_) => e,
-    }
-}
-
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes
 /// (module docs).
 pub(super) fn plain(
@@ -2336,9 +2312,10 @@ pub(super) fn plain(
 /// # Errors
 ///
 /// `refused` where the runs are not united: a run crosses itself (a loop of lines and arcs with
-/// no corner in it), the section has a hole (one bar's wall would stand in the other's bore), a
-/// corner is not cut by its mitre on a path with an arc ([`Taken::IfMitred`]), or a run or the
-/// union is refused. [`MakeError::Stopped`] when the caller stopped.
+/// no corner in it), the section has a hole and an arc of the path meets another piece, a corner
+/// is not cut by its mitre on a path with an arc
+/// ([`Taken::IfMitred`]), or a run or the union is refused or not supported. A [`Defect`], a
+/// spent budget and [`MakeError::Stopped`] come back as they are.
 pub(super) fn parted(
     profile: &Region,
     joins: &[Vec<bool>],
@@ -2347,11 +2324,23 @@ pub(super) fn parted(
     refused: MakeError,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    if !profile.holes().is_empty() || path.corners().next().is_none() {
+    if path.corners().next().is_none() {
         return Err(refused);
     }
+    // the Boolean leaves curves whose end poles coincide where a tube's arc runs through another
+    // leg and its bore (the right volume, `CurveShape` in the full check)
+    if !profile.holes().is_empty() {
+        let res = cx.doc.resolution();
+        let axes = (plane.x().as_vec(), plane.y().as_vec());
+        let path = (path, path.is_closed(res));
+        let outer = profile.outer().segments();
+        if crossing::Back::of(outer, axes, path, [None; 2], res.zone().mm())?.arc_near() {
+            return Err(refused);
+        }
+    }
     match swept(Profile::Region(profile), joins, plane, path, true, cx) {
-        Err(e) if !matches!(e, MakeError::Stopped(_)) => Err(refused),
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Err(refused),
+        // a defect, a spent budget and a stop come back as they are
         made => made,
     }
 }
@@ -3609,7 +3598,7 @@ fn swept(
         };
         let clear = |body: &Brep, walls: &[PieceWalls], cx: &mut Cx<'_>| {
             let Some(back) = &back else {
-                return Ok(());
+                return Ok(BTreeSet::new());
             };
             let of = |k: usize| {
                 let piece = run.pieces.get(k);
@@ -3893,7 +3882,7 @@ fn swept(
             meet.get(piece).copied().unwrap_or(false) || behind_at(piece, l, g)
         })?;
         walls.sort_by_key(|(piece, _)| *piece);
-        clear(&body, &walls, cx)?;
+        let open = clear(&body, &walls, cx)?;
         parts.push(Part {
             loose: Vec::new(),
             at_corners,
@@ -3909,7 +3898,7 @@ fn swept(
             } else {
                 Vec::new()
             },
-            body,
+            body: crossing::owing(body, open, cx),
         });
         parts.extend(alone_parts);
     }
@@ -3938,24 +3927,23 @@ fn swept(
     };
     let whole = match profile {
         Profile::Region(_) => {
+            // legs round a whole circle that touch along a line, each in a run of its own, are
+            // refused before any union: the Boolean fails on such runs (`crossing::Back::touching`)
+            if parts.len() > 1 {
+                let run_of = |i: usize| {
+                    let holds = |part: &Part| part.walls.iter().any(|(piece, _)| *piece == i);
+                    parts.iter().position(holds)
+                };
+                crossing::Back::of(outer, (x, y), (path, closed), [None; 2], zone)?
+                    .touching(|i, j| run_of(i) != run_of(j))?;
+            }
             // neighbours first, in a balanced tree
             while parts.len() > 1 {
                 let mut next = Vec::with_capacity(parts.len().div_ceil(2));
                 let mut it = parts.into_iter();
                 while let Some(a) = it.next() {
                     match it.next() {
-                        Some(b) => {
-                            let sides = [&a, &b].map(|part| -> Vec<usize> {
-                                part.walls.iter().map(|(piece, _)| *piece).collect()
-                            });
-                            let back = || {
-                                let path = (path, closed);
-                                crossing::Back::of(outer, (x, y), path, [None; 2], zone)
-                            };
-                            next.push(
-                                unite(a, b, &bury, cx).map_err(|e| touched(e, &sides, back))?,
-                            );
-                        }
+                        Some(b) => next.push(unite(a, b, &bury, cx)?),
                         None => next.push(a),
                     }
                 }

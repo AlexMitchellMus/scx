@@ -14,29 +14,37 @@
 //!   arc, cut so that no part turns more than a quarter turn, also where the tangents at the
 //!   part's two ends meet. Two pieces whose boxes are apart, or whose hulls are apart along one
 //!   of a few directions ([`Stretch::apart`]), do not meet; an arc's parts are halved until they
-//!   are shown apart or [`HALVINGS`] is reached. An overlap within the resolution counts as
-//!   apart, as it does for a closed path's lines (`cornered`, PF4042), so legs that only touch
-//!   are not asked. Most paths end here, having paid for a box per piece.
+//!   are shown apart or [`HALVINGS`] is reached. Two that touch, or are apart by no more than
+//!   the resolution, are asked: flat walls that lie on each other are one block, united. Most
+//!   paths end here, having paid for a box per piece.
 //! - **What decides** ([`Back::crossed`]). The walls of the pieces left are asked by the body
-//!   check's own test ([`scx_check::faces_cross_pairs`]) whether they cross. So a sweep that
-//!   built is united or refused only where the full check finds its walls faulty, and by a
-//!   proof: a pair of walls the test leaves undecided, or runs out of [`PAIR_WORK`] on, counts
-//!   as clear.
+//!   check's own test ([`scx_check::faces_cross_pairs`]) whether they cross. This picks the
+//!   sweep's route, from its geometry: the walls in one piece, or the runs between corners
+//!   united. Only a proved crossing takes the second, so a sweep the full check finds sound
+//!   keeps its body. A pair of walls the test leaves undecided, or runs out of [`PAIR_WORK`]
+//!   on, is not taken as clear: the body is built in one piece and its walls owe the proof
+//!   ([`Owed::CrossPairs`], as a blend's room check owes it).
 //!
 //! It reads the finished walls, so it holds for each way a run's walls are made: a corner's
 //! mitre, a vertex turned in place on an axis, a run cut back to its mitre planes (`cornered`).
 //!
-//! **Legs that touch** ([`Back::touching`]). Where two corners stand closer than their mitres,
-//! `cornered` unites the runs, and what two runs share is one volume of the union. Two legs that
-//! touch along a line and share none have no union that is a solid, and the Boolean fails there.
-//! The two pieces and the place are then named in its stead.
+//! **Round legs that touch** ([`Back::touching`]). Where two corners stand closer than their
+//! mitres, `cornered` unites the runs. Two bars round a whole circle that touch there along a
+//! line make a solid (two unit bars 2 apart: 42 pi), its touch an edge of four fins, but the
+//! Boolean's union of such runs fails (`Defect(Piece)`), wherever the circle's seam lies; the
+//! same circle given as arcs that end on the touch builds. The whole circle is refused before
+//! the union, by the pieces and the place, until the Boolean is mended; any other section is
+//! left to it.
+
+use std::collections::BTreeSet;
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::{line_line_closest_point, segment_point_distance};
-use scx_brep::Brep;
-use scx_brep::op::Cx;
-use scx_check::{CheckError, Finding};
+use scx_brep::op::{Cx, record_owed};
+use scx_brep::{Brep, Entity};
+use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::{Budget, Stopped};
+use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 
 use super::super::SweepFaces;
@@ -56,13 +64,13 @@ pub(in crate::sweep) fn meet((a, b): (usize, usize), at: Point3) -> Refusal {
 }
 
 /// `made`, the walls' plain sweep of `profile` from `plane` along the whole of `path`, where no
-/// two of its pieces are proved to cross.
+/// two of its pieces are proved to cross; its walls owe the proof where that is not decided.
 ///
 /// # Errors
 ///
 /// [`Refusal::PiecesMeet`] ([`Back::crossed`]); a [`Defect`] when a station does not place.
 pub(in crate::sweep) fn clear(
-    made: Made<SweepFaces>,
+    mut made: Made<SweepFaces>,
     profile: &Region,
     plane: &Frame,
     path: &Path,
@@ -87,8 +95,24 @@ pub(in crate::sweep) fn clear(
         }
         of
     };
-    back.crossed(&made.body, of, cx)?;
+    let open = back.crossed(&made.body, of, cx)?;
+    made.body = owing(made.body, open, cx);
     Ok(made)
+}
+
+/// `body` with the proof that its walls `open` cross no other noted as owed on each
+/// ([`Owed::CrossPairs`]).
+pub(in crate::sweep) fn owing(mut body: Brep, open: BTreeSet<FaceId>, cx: &mut Cx<'_>) -> Brep {
+    if open.is_empty() {
+        return body;
+    }
+    let mark = cx.scratch.owed_mark();
+    for face in open {
+        cx.defer_at(Owed::CrossPairs, Some(Entity::Face(face)));
+    }
+    // the body has edges, so each note finds one: nothing is left unplaced
+    let _ = record_owed(&mut body, cx.scratch, mark);
+    body
 }
 
 /// The faces of a piece's walls.
@@ -112,7 +136,7 @@ const HALVINGS: usize = 4096;
 
 /// The most work the crossing test spends on one pair of walls on average, under a second or so:
 /// the check's own bound is minutes, which two walls that all but touch along an arc could take.
-/// A pair it runs out on is undecided. Two cylinders crossing at an angle, one through the other
+/// A pair it runs out on is undecided, and owed. Two cylinders crossing at an angle, one through the other
 /// by 2e-5 to 0.5 mm, take up to a tenth of it, the most of any crossing measured.
 const PAIR_WORK: u64 = 1 << 18;
 
@@ -492,17 +516,28 @@ impl<'s> Back<'s> {
         })
     }
 
-    /// The pairs whose hulls are not shown apart by at least `gap`, in path order.
-    fn near(&self, gap: f64) -> impl Iterator<Item = (&Stretch, &Stretch)> {
+    /// The pairs whose boxes meet, in path order.
+    fn pairs(&self) -> impl Iterator<Item = (&Stretch, &Stretch)> {
         self.pairs
             .iter()
             .filter_map(|&(i, j)| Some((self.stretches.get(i)?, self.stretches.get(j)?)))
-            .filter(move |(a, b)| !parted(a, b, &self.drawn, gap))
+    }
+
+    /// Whether an arc piece comes near a piece that is not next to it.
+    pub(in crate::sweep) fn arc_near(&self) -> bool {
+        self.pairs()
+            .any(|(a, b)| (a.turn.is_some() || b.turn.is_some()) && self.near(a, b))
+    }
+
+    /// Whether the hulls of `a` and `b` are not shown apart by more than the resolution.
+    fn near(&self, a: &Stretch, b: &Stretch) -> bool {
+        !parted(a, b, &self.drawn, self.zone)
     }
 
     /// [`Refusal::PiecesMeet`] where the faces of two pieces are proved to cross in `body`: the
     /// first such two along the path, at the point of their crossing deepest inside the faces.
-    /// `faces` gives a piece's walls, and at the path's end its end face too.
+    /// `faces` gives a piece's walls, and at the path's end its end face too. A pair of walls the
+    /// test does not decide is given back by a wall of it, for [`owing`].
     ///
     /// # Errors
     ///
@@ -512,15 +547,21 @@ impl<'s> Back<'s> {
         body: &Brep,
         faces: impl Fn(usize) -> Vec<FaceId>,
         cx: &mut Cx<'_>,
-    ) -> Result<(), MakeError> {
+    ) -> Result<BTreeSet<FaceId>, MakeError> {
         let mut budget = cx.budget();
         let mut last = None;
-        for (a, b) in self.near(-self.zone) {
+        let mut open: BTreeSet<FaceId> = BTreeSet::new();
+        for (a, b) in self.pairs() {
             let pieces = (a.piece, b.piece);
             // two arcs come near with several of their parts
-            if last.replace(pieces) == Some(pieces) {
+            if last == Some(pieces) {
                 continue;
             }
+            cx.stop.check()?;
+            if !self.near(a, b) {
+                continue;
+            }
+            last = Some(pieces);
             let (of_a, of_b) = (faces(a.piece), faces(b.piece));
             // collinear pieces swept as one line name the same walls
             let asked: Vec<(FaceId, FaceId)> = of_a
@@ -535,10 +576,21 @@ impl<'s> Back<'s> {
             budget.record(spent);
             cx.scratch.note_charged(spent);
             let found = match found {
-                Ok((found, _)) => found,
+                Ok((found, undecided)) => {
+                    open.extend(undecided.iter().filter_map(|u| match u {
+                        Undecided::FacesCross { a, .. }
+                        | Undecided::SsiRefused { a, .. }
+                        | Undecided::FacesTangent { a, .. } => Some(*a),
+                        _ => None,
+                    }));
+                    found
+                }
                 Err(CheckError::Cancelled) => return Err(MakeError::Stopped(Stopped)),
-                // the budget ran out: undecided, as a pair of walls the test cannot settle is
-                Err(_) => continue,
+                // the work ran out: which of the walls it had come to is not told
+                Err(_) => {
+                    open.extend(asked.iter().map(|&(f, _)| f));
+                    continue;
+                }
             };
             let deepest = found
                 .iter()
@@ -551,40 +603,54 @@ impl<'s> Back<'s> {
                 return Err(MakeError::Refused(meet(pieces, at)));
             }
         }
-        Ok(())
+        Ok(open)
     }
 
-    /// The first two pieces `between` takes whose hulls touch: apart by no more than the
-    /// resolution along the direction that parts them most, and overlapping by no more. As
-    /// [`Refusal::PiecesMeet`], its place between the two where they touch; `None` where no two
-    /// do.
+    /// [`Refusal::PiecesMeet`] for the first two parallel lines `between` takes whose walls touch
+    /// along a line, the section's outer loop one whole circle: their hulls apart by no more than
+    /// the resolution along the direction that parts them most, and overlapping by no more. Its
+    /// place is on the touch, beside the middle of the stretch the two share.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::PiecesMeet`].
     pub(in crate::sweep) fn touching(
         &self,
         between: impl Fn(usize, usize) -> bool,
-    ) -> Option<Refusal> {
-        self.near(self.zone)
-            .filter(|(a, b)| between(a.piece, b.piece))
-            .find_map(|(a, b)| {
-                let along = |s: &Stretch, d: Vec3| s.span(|p| self.drawn.along(p, d));
-                let (gap, d) = a
-                    .directions(b)
-                    .map(|d| (a.gap(b, |p| self.drawn.along(p, d)), d))
-                    .max_by(|p, q| p.0.total_cmp(&q.0))?;
-                if gap.abs() > self.zone {
-                    return None;
-                }
-                // the plane between the two hulls, and on it the point beside the middle of
-                // the two centre lines' nearest points
-                let [p, q] = nearest(a.chord(), b.chord());
-                let middle = p + (q - p) * 0.5;
-                let (of_a, of_b) = (along(a, d), along(b, d));
-                let level = if of_b.0 - of_a.1 >= of_a.0 - of_b.1 {
-                    0.5 * (of_a.1 + of_b.0)
-                } else {
-                    0.5 * (of_a.0 + of_b.1)
-                };
-                let at = middle + d * (level - (middle - Point3::ORIGIN).dot(d));
-                Some(meet((a.piece, b.piece), at))
-            })
+    ) -> Result<(), MakeError> {
+        if !matches!(self.drawn.segments, [Segment::Circle { .. }]) {
+            return Ok(());
+        }
+        for (a, b) in self.pairs() {
+            let [va, vb] = [a, b].map(|s| s.end.at - s.start.at);
+            let parallel = va.cross(vb).length() <= G1_TANGENTS * va.length() * vb.length();
+            let straight = a.turn.is_none() && b.turn.is_none();
+            if !(straight && parallel && between(a.piece, b.piece) && self.near(a, b)) {
+                continue;
+            }
+            let Some((gap, d)) = a
+                .directions(b)
+                .map(|d| (a.gap(b, |p| self.drawn.along(p, d)), d))
+                .max_by(|p, q| p.0.total_cmp(&q.0))
+            else {
+                continue;
+            };
+            // from `a` to `b`
+            let along = |s: &Stretch, d: Vec3| s.span(|p| self.drawn.along(p, d));
+            let d = if along(b, d).0 - along(a, d).1 >= along(a, d).0 - along(b, d).1 {
+                d
+            } else {
+                -d
+            };
+            if gap.abs() > self.zone {
+                continue;
+            }
+            let [p, q] = nearest(a.chord(), b.chord());
+            let middle = p + (q - p) * 0.5;
+            let level = 0.5 * (along(a, d).1 + along(b, d).0);
+            let at = middle + d * (level - (middle - Point3::ORIGIN).dot(d));
+            return Err(MakeError::Refused(meet((a.piece, b.piece), at)));
+        }
+        Ok(())
     }
 }

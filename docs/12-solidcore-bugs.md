@@ -5545,8 +5545,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (22ba5d37ce, release probe of `kernel-solidcore::sweep`): builds without a refusal, record and SMLib checks pass, volume the plain Pappus sum: 87.1239 and 72.9867 for the hook, 2747.97, 1596.68 and 391.33 for the fuzz cases (the overlap counted twice).
 - scx: on main built Full-unclean (`FacesCross`); now sweeps the path in halves and unites them where the self-clearance guard does not prove the sections apart, Full clean at the truth (the hook to 1e-9, the fuzz cases within the sampler's error).
   A path with a corner, or a closed one with an arc, is not swept in halves: there two pieces that
-  cross are cut at the corners and united, and where they cannot be (no corner between them, a
-  section with a hole) refused with the two and the place (`Refusal::PiecesMeet`, issue 638).
+  cross are cut at the corners and united, a section with a hole too, and where they cannot be (no
+  corner between them, an arc of a tube) refused with the two and the place (`Refusal::PiecesMeet`, issue 638).
 - Evidence: research 88, "PF4127 as built (area-bend-axis-1)"; `crates/scx-make/tests/sweep_crosses.rs`.
 - Seen: pin 22ba5d37ce.
 

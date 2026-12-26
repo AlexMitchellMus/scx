@@ -276,7 +276,7 @@ pub enum Refusal {
     },
     /// A plain sweep runs into itself and is not one solid: its path comes back, and the walls of
     /// two of its pieces that are not next to each other cross at `at` where the pieces cannot be
-    /// united (a loop with no corner between the two, a section with a hole), or touch there
+    /// united (a loop with no corner between the two, an arc of a tube), or, round a whole circle, touch there
     /// along a line (issue 638, `sweep::walls::crossing`).
     PiecesMeet {
         /// The earlier path piece.
