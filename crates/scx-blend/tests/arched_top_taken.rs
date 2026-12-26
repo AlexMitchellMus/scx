@@ -276,16 +276,18 @@ fn a_lens_blended_past_half_its_thickness() {
     }
 }
 
-/// The lens turned out of its axes, beside the origin and 370 mm off. So far off the rounds'
-/// intersection finds no section at the bound today: then the size named is short of it by the
-/// margin, and builds.
+/// The lens turned out of its axes, at the origin, beside it and 370 mm off. The chamfer builds at
+/// the bound everywhere. The rounds' intersection finds no place for an end of the ridge at some
+/// places, a rounding deciding which: then the size named is short of the bound by the margin, and
+/// builds.
 #[test]
 fn a_lens_turned_and_far_off() {
     let z = Vec3::new(1.0, 2.0, 2.0) / 3.0;
     let (sides, left) = lens(10.0, THICK);
-    for (at, far) in [
-        (Point3::new(30.0, -20.0, 10.0), false),
-        (Point3::new(300.0, -200.0, 100.0), true),
+    for at in [
+        Point3::ORIGIN,
+        Point3::new(30.0, -20.0, 10.0),
+        Point3::new(300.0, -200.0, 100.0),
     ] {
         let place = Frame::new(at, z, Vec3::X).unwrap();
         for round in [true, false] {
@@ -296,8 +298,8 @@ fn a_lens_turned_and_far_off() {
                 made(&b, &edges, ask).map(|b| (b, ask))
             };
             let (b, ask) = match build(1.0) {
-                Err(e) if far => {
-                    let fit = fits("far off", Err(e));
+                Err(e) if round => {
+                    let fit = fits("turned", Err(e));
                     assert!((fit - 0.99).abs() < 1e-9, "{fit}");
                     build(fit).unwrap()
                 }
@@ -392,6 +394,10 @@ fn other_tops_used_up() {
             sound(&tag, &b);
             let (got, want) = (vol(&b), volume_of(left, HIGH, ask));
             assert!(rel(got, want) < 1e-6, "{tag}: {got} vs {want}");
+            if round && *name == "bowed ends" {
+                // its long rounds roll past the top (`a_bowed_plate_rounded_past_half_its_width`)
+                continue;
+            }
             let over = Blend {
                 size: best * 1.01,
                 round,
@@ -472,4 +478,141 @@ fn a_spent_budget_is_no_refusal_of_the_size() {
         }
     }
     assert!(short > 1, "{short}");
+}
+
+/// Two rounded lenses in one body, the second moved: where their rounds' level tubes go through each
+/// other the full check names two of them, under either kind of proof, whether the tubes cross all
+/// along or only at the lenses' tips; and a lens beside the other is clean.
+#[test]
+fn rounds_that_cross_another_lens_are_found() {
+    let (sides, _) = lens(10.0, THICK);
+    let lone = |size: f64, by: [f64; 2]| {
+        let place = Frame::new(Point3::new(by[0], by[1], 0.0), Vec3::Z, Vec3::X).unwrap();
+        let b = part(&place, &sides, HIGH, 37.0);
+        let edges = rim(&b, Point3::new(0.0, 0.0, HIGH), Vec3::Z);
+        made(&b, &edges, Blend { size, round: true }).unwrap()
+    };
+    for (size, moves) in [
+        (0.9, [([0.0, 0.5], true), ([0.0, 9.0], false)]),
+        (1.0, [([0.0, 8.0], true), ([0.5, 0.0], true)]),
+    ] {
+        let still = lone(size, [0.0; 2]);
+        for (by, cross) in moves {
+            let (both, _) =
+                scx_brep::compound(&[&still, &lone(size, by)], &Document::default()).unwrap();
+            for proofs in BOTH {
+                let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+                let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let found = scx_check::check(&both, &mut cx, scx_check::Scope::Full).unwrap();
+                let tag = format!("{size}, {by:?}, {proofs:?}");
+                let torus = |f| {
+                    let f = both.face(f).unwrap();
+                    matches!(f.surface(), scx_surface::Surface::Torus(_))
+                };
+                let named = found.list.iter().any(|x| match *x {
+                    scx_check::Finding::FacesCross { a, b, .. } => torus(a) && torus(b),
+                    _ => false,
+                });
+                assert_eq!(named, cross, "{tag}: {found:?}");
+                assert!(cross || found.is_clean(), "{tag}: {found:?}");
+            }
+        }
+    }
+}
+
+/// The volume past the bound `best`: the blends each alone, in common.
+fn volume_past(left: impl Fn(f64) -> f64, high: f64, best: f64, r: f64) -> f64 {
+    let (n, end) = (2000_u32, fmath::acos(1.0 - best / r));
+    let over: f64 = (0..=n)
+        .map(|i| {
+            let c = fmath::cos(end * f64::from(i) / f64::from(n));
+            let k = match i {
+                0 => 1.0,
+                i if i == n => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            k * end / (3.0 * f64::from(n)) * r * c * left((r * (1.0 - c)).min(best))
+        })
+        .sum();
+    (high - r) * left(0.0) + over
+}
+
+/// A plate with bowed ends rounded by more than half its width: the long rounds meet in a ridge
+/// under the top, and the bows' roll past it with them.
+#[test]
+fn a_bowed_plate_rounded_past_half_its_width() {
+    for (half, sizes) in [(2.0, [2.03, 2.1, 3.5]), (1.0, [1.05, 1.2, 1.8])] {
+        let sides = [
+            Side::Post([0.0; 2], 10.0),
+            Side::Half(90.0, half),
+            Side::Half(270.0, half),
+        ];
+        let left = |w: f64| {
+            let (r, h): (f64, f64) = (10.0 - w, (half - w).max(0.0));
+            2.0 * (h * (r * r - h * h).sqrt() + r * r * fmath::asin(h / r))
+        };
+        for (size, proofs) in sizes.into_iter().flat_map(|s| BOTH.map(|p| (s, p))) {
+            let tag = format!("{half} half, r {size}, {proofs:?}");
+            let ask = Blend { size, round: true };
+            let b =
+                topped_by(proofs, &sides, 8.0, 37.0, ask).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            sound(&tag, &b);
+            let (got, want) = (vol(&b), volume_past(left, 8.0, half, size));
+            assert!(rel(got, want) < 1e-6, "{tag}: {got} vs {want}");
+        }
+    }
+}
+
+/// The lens with a post in its top. At half the thickness the outline's blends leave nothing of the
+/// top but what bears the post: one off the middle is refused there, naming no size, one in the
+/// middle builds up to a hair short of it. With a hole in place of the post nothing builds there.
+#[test]
+fn a_lens_with_a_post_or_a_hole_in_it() {
+    let (sides, _) = lens(10.0, THICK);
+    let base = part(&Frame::WORLD, &sides, HIGH, 0.0);
+    let pin = |y: f64, r: f64, z: f64, high: f64| {
+        let f = Frame::new(Point3::new(9.0, y, z), Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(high), cx).unwrap().body)
+    };
+    let join = |tool: &Brep| {
+        with_cx(|cx| {
+            let done = scx_boolean::boolean(&base, tool, scx_boolean::BooleanOp::Union, cx);
+            done.unwrap().body
+        })
+    };
+    for (y, r) in [(2.5, 0.2), (0.0, 0.3)] {
+        for (post, b) in [
+            (true, join(&pin(y, r, 4.0, 4.0))),
+            (false, cut(&base, &pin(y, r, -1.0, 7.0))),
+        ] {
+            let edges: Vec<EdgeId> = rim(&b, Point3::new(0.0, 0.0, HIGH), Vec3::Z)
+                .into_iter()
+                .filter(|&e| {
+                    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+                        return false;
+                    };
+                    let p = curve.point(interval.mid());
+                    p.distance(Point3::new(9.0, y, HIGH)) > 0.5
+                })
+                .collect();
+            assert_eq!(edges.len(), 2);
+            for round in [true, false] {
+                let tag = format!("post {post} at {y}, round {round}");
+                let ask = |size| Blend { size, round };
+                sound(&tag, &made(&b, &edges, ask(0.3)).unwrap());
+                let e = crate::sc::refused(made(&b, &edges, ask(1.0)));
+                if post {
+                    assert!(
+                        matches!(e, InsertError::TooLarge { fits: 0.0, .. }),
+                        "{tag}: {e}"
+                    );
+                }
+                if post && y == 0.0 {
+                    sound(&tag, &made(&b, &edges, ask(1.0 - 1e-6)).unwrap());
+                }
+            }
+        }
+    }
 }

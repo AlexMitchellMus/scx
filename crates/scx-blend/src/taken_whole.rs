@@ -53,7 +53,10 @@
 //! bowed ends. Where every wall is square to it its bound is the radius of its largest circle
 //! ([`crate::arched_top`]), the same rule decides how near the size asked is, and at the bound the
 //! blends are built each alone and intersected. A size past it is refused naming the bound where
-//! that builds, else the bound less the margin.
+//! that builds, else the bound less the margin. Two things are left to the blends as they are. The
+//! rounds of two lines that run along one another, past their half way: they meet under the top and
+//! build (a plate with bowed ends 4 wide, rounded by 2.1). And a top with a hole or a post in it,
+//! but at its outline's very bound: there a face of no width was left, and it is refused.
 //!
 //! Chamfers are judged in setbacks, not in their balls' radii: equal setbacks between unequal
 //! walls have unequal balls, and the bound of a common ball is no common setback.
@@ -62,7 +65,8 @@
 //! the fork's `sm_CornerTakesPerRadius`, the pin's `corner_takes_per_radius`).
 //!
 //! **Differs from the pin.** The pin reads any plane face whose edges are all blended; here
-//! only a convex face of one loop is read, of lines or of lines and arcs between square walls.
+//! only a convex face of one loop is read, of lines or of lines and arcs between square walls (and
+//! the outline alone of such a one with holes, at its bound).
 //! Of a face with a hole or a reflex corner the half planes of its edges do not bound the face
 //! (the pin's "toward the middle" normal can point out of it), so the programme's answer is not
 //! the face's deepest point; those keep the blend as it was. A chamfer's fit is named in its
@@ -281,16 +285,28 @@ pub(crate) fn taken_whole(
         let Surface::Plane(plane) = face.surface() else {
             continue;
         };
-        let mut loops = face.loops();
-        let (Some(l), None) = (loops.next(), loops.next()) else {
-            continue;
+        // Of a face with holes or bosses the outline alone is read, and only one of arcs: the loop
+        // that runs round the others.
+        let pierced = face.loops().len() > 1;
+        let others = |k: usize| -> Vec<Point3> {
+            let all = face.loops().enumerate().filter(|&(i, _)| i != k);
+            all.filter_map(|(_, l)| Some(l.uses().next()?.start().point()))
+                .collect()
         };
+        let outline = face.loops().enumerate().find(|&(k, l)| {
+            !pierced
+                || l.uses().all(|u| of(u.edge().id()).is_some()) && {
+                    let uses: Vec<_> = l.uses().collect();
+                    arched_top::Top::of(body, f, plane, &uses, &others(k)).is_some()
+                }
+        });
+        let Some((_, l)) = outline else { continue };
         let edges: Vec<EdgeId> = l.uses().map(|u| u.edge().id()).collect();
         if edges.iter().any(|&e| of(e).is_none()) {
             continue;
         }
         let uses: Vec<_> = l.uses().collect();
-        if let Some(top) = arched_top::Top::of(body, f, plane, &uses) {
+        if let Some(top) = arched_top::Top::of(body, f, plane, &uses, &[]) {
             budget.charge(edges.len() as u64)?;
             let asked = |e: &EdgeId| of(*e).map(|a| a.size.scale().mm());
             let size = edges.iter().filter_map(asked).fold(f64::INFINITY, f64::min);
@@ -298,15 +314,30 @@ pub(crate) fn taken_whole(
             let Some(&first) = edges.first() else {
                 continue;
             };
-            if fit != Fit::Short {
+            let rounds = edges
+                .iter()
+                .any(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Radius(_))));
+            // Past the bound the rounds of two edges that run along one another roll past the top
+            // and meet under it, as anywhere (row `PF2798`). A post in a top may stand where the
+            // strip left is narrowest, so its blends build as near the bound as may be.
+            let on = if pierced {
+                !top.closes(size)
+            } else {
+                fit == Fit::Short || (fit == Fit::Past && rounds && top.strip)
+            };
+            if !on {
                 arched.extend(&edges);
-                let rounds = edges
-                    .iter()
-                    .any(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Radius(_))));
                 let builds = mitres
+                    && ruled
+                    && !pierced
                     && top.builds(rounds)
                     && mitred(body, asks, &arched, &mut budget, cx.stop)?.is_some();
-                let open = (top.best - FIT_MARGIN * top.accuracy).max(0.0);
+                // what stands in a pierced top may bound it lower: no size is named
+                let open = if pierced {
+                    0.0
+                } else {
+                    (top.best - FIT_MARGIN * top.accuracy).max(0.0)
+                };
                 if short.is_none_or(|(l, _)| open < l) {
                     short = Some((open, first));
                 }
@@ -334,7 +365,7 @@ pub(crate) fn taken_whole(
             }
             continue;
         }
-        if edges.len() < 3 {
+        if pierced || edges.len() < 3 {
             continue;
         }
         let frame = plane.frame();

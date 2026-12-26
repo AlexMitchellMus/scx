@@ -3,7 +3,7 @@
 //! #636): the lens two round posts have in common, a D, a plate with bowed ends. The polygon's
 //! rule ([`crate::taken_whole`]) for the shapes its linear programme does not read.
 //!
-//! Read is a face of one loop, each edge a line or a circle's arc bowed out of the face, the face
+//! Read is a loop, a face's only one or its outline, each edge a line or a circle's arc bowed out of the face, the face
 //! within every one of their half planes and discs, so it is what these have in common; and each
 //! edge's wall a plane or a cylinder square to the face. Beside such a wall a round of `r` and a
 //! chamfer of setback `r` both stand `r` in from the edge, so what a blend of `s` all round leaves
@@ -94,6 +94,8 @@ pub(crate) struct Top {
     round: f64,
     /// The least radius of its arcs.
     bow: f64,
+    /// Whether two lines that run along one another hold its largest circle.
+    pub(crate) strip: bool,
 }
 
 /// Where a size stands against the face's bound.
@@ -115,12 +117,14 @@ pub(crate) enum Fit {
 
 impl Top {
     /// The face `f` of `body` on `plane` with the loop `uses`; `None` for any face the module does
-    /// not read, a polygon and a disc with a split rim among them.
+    /// not read, a polygon and a disc with a split rim among them, and where the loop does not run
+    /// round `round_all`.
     pub(crate) fn of<'b>(
         body: &'b Brep,
         f: FaceId,
         plane: &Plane,
         uses: &[Use<'b>],
+        round_all: &[Point3],
     ) -> Option<Self> {
         if uses.len() < 2 {
             return None;
@@ -209,7 +213,10 @@ impl Top {
         }
         let holds = sides
             .iter()
-            .all(|s| seen.iter().all(|&q| s.within(q) >= -accuracy));
+            .all(|s| seen.iter().all(|&q| s.within(q) >= -accuracy))
+            && round_all
+                .iter()
+                .all(|&p| sides.iter().all(|s| s.within(local(p)) > 0.0));
         if one || !holds {
             return None;
         }
@@ -218,6 +225,15 @@ impl Top {
             .filter_map(arcs)
             .fold(f64::INFINITY, |m, (_, r)| m.min(r));
         let deepest = deepest(&sides, middle)?;
+        let lines = |s: &Side| match *s {
+            Side::Line(l) => Some(l),
+            Side::Arc(..) => None,
+        };
+        let strip = sides.iter().filter_map(lines).enumerate().any(|(i, l)| {
+            sides.iter().filter_map(lines).skip(i + 1).any(|m| {
+                strip(l, m).is_some_and(|(half, ..)| half <= deepest.best * (1.0 + gamma(1024)))
+            })
+        });
         Some(Self {
             best: deepest.best,
             accuracy,
@@ -225,6 +241,7 @@ impl Top {
             deepest,
             round,
             bow,
+            strip,
         })
     }
 
@@ -248,6 +265,13 @@ impl Top {
         };
         let area = left * round * (1.0 + gamma(1024)) + gamma(1024) * self.round * self.best;
         Fit::At { width, area }
+    }
+
+    /// Whether `size` is the bound but for the roundings of the rails that meet there: the blends of
+    /// an outline then leave a face of no width between them, unseen where a post stands in the top.
+    /// A post in the way of the strip bears bodies as near as `1e-11` of the bound.
+    pub(crate) fn closes(&self, size: f64) -> bool {
+        (self.best - size).abs() <= gamma(1 << 18) * self.best
     }
 
     /// The way round what `pair` leaves at `size`, `left` short of the bound: within a box over the
