@@ -446,6 +446,9 @@ fn a_tilted_ball_pocket_s_chamfer_runs_past_the_side_across_its_seam() {
 /// The ball's seam is cut back at the rail and read again on the net, as its other end, at the pole, may
 /// lie a rounding past the net's domain; at these turns both its uses were read at one side of the
 /// net's cut, and the face's loop stood open by the whole turn (refused `AtSeam`).
+///
+/// Row `PF9581`: the last is built whether a section beside a line of the net is followed by its slopes or
+/// by its stretches; with the slopes it comes to the net's cut, as the two before it do.
 #[test]
 fn a_turned_ball_pocket_s_rim_is_chamfered_across_its_seam_on_a_net() {
     let r = 3.0;
@@ -487,6 +490,25 @@ fn a_turned_ball_pocket_s_rim_is_chamfered_across_its_seam_on_a_net() {
                 -0.401_651_490_349_930_2,
             ],
             0.434_425_469_598_404_33,
+        ),
+        (
+            [
+                29.097_427_791_976_06,
+                28.197_501_325_964_208,
+                11.952_144_756_607_238,
+            ],
+            [12.095_575_674_765_84, 15.911_911_070_880_567],
+            [
+                -0.934_489_941_235_637_6,
+                -0.078_313_763_074_644,
+                0.660_205_215_994_703_4,
+            ],
+            [
+                0.736_121_225_502_632_8,
+                0.891_964_041_383_272_6,
+                0.805_735_199_906_563,
+            ],
+            1.946_908_970_388_869_8,
         ),
     ] {
         let case = format!("chamfer {d}");
