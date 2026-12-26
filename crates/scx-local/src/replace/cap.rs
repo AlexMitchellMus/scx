@@ -434,7 +434,7 @@ impl Work<'_, '_> {
                     continue;
                 }
                 match self.held_between(e, [f, g], ends) {
-                    Ok(Held::One(c, i)) => return Ok(Bridge::One(c, i)),
+                    Ok(Held::One(c, i, _)) => return Ok(Bridge::One(c, i)),
                     Ok(Held::Two) | Err(LocalError::Unsupported(_)) => {
                         return Ok(Bridge::NotEstablished);
                     }

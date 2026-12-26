@@ -89,8 +89,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 
 use super::{NewCurve, Taken, Work, absent, nearest_piece};
 use crate::error::{LocalDefect, LocalError};
@@ -509,7 +510,7 @@ impl Work<'_, '_> {
                 {
                     continue;
                 }
-                if let Held::One(link, run) = self.held_between(e.id(), [f, g], [a, p])? {
+                if let Held::One(link, run, _) = self.held_between(e.id(), [f, g], [a, p])? {
                     found = Some((p, link, run));
                     break 'cuts;
                 }
@@ -546,8 +547,8 @@ impl Work<'_, '_> {
 
     /// The new edge's curve where a ridge face is curved: the piece of the two faces'
     /// section (replace's own, [`Work::section`], over the corners' box) through both corners within the
-    /// tolerance, run from `a` to `b` between them, and what the section's pieces taken by
-    /// samples record, if any; `None` where no piece holds both.
+    /// tolerance, run from `a` to `b` between them, and its record where a sampled trace made
+    /// it; `None` where no piece holds both.
     #[allow(clippy::type_complexity)]
     pub(super) fn ridge_curve(
         &mut self,
@@ -555,15 +556,8 @@ impl Work<'_, '_> {
         faces: [FaceId; 2],
         ends: [Point3; 2],
     ) -> Result<Option<((Curve, Extent1d), Option<Taken>)>, LocalError> {
-        let before = self.sampled.as_ref().map_or(0, |s| s.curves.len());
-        let held = self.held_between(e, faces, ends)?;
-        let taken = self
-            .sampled
-            .as_ref()
-            .and_then(|s| s.curves.get(before..))
-            .and_then(|new| new.iter().map(|&(_, t)| t).reduce(Taken::join));
-        Ok(match held {
-            Held::One(c, i) => Some(((c, i), taken)),
+        Ok(match self.held_between(e, faces, ends)? {
+            Held::One(c, i, taken) => Some(((c, i), taken)),
             Held::None | Held::Two => None,
         })
     }
@@ -597,6 +591,7 @@ impl Work<'_, '_> {
         };
         held_piece(
             &ps,
+            self.sampled.as_ref().map_or(&[], |s| s.curves.as_slice()),
             [a, b],
             self.tol,
             &mut self.feet,
@@ -1127,7 +1122,8 @@ pub(super) enum Held {
     /// No open piece holds both corners.
     None,
     /// The one piece holding both, run from the first corner to the second over the interval.
-    One(Curve, Extent1d),
+    /// The run, and the piece's record where a sampled trace made it.
+    One(Curve, Extent1d, Option<Taken>),
     /// Two pieces or more hold both: the new edge is ambiguous.
     Two,
 }
@@ -1141,13 +1137,14 @@ pub(super) enum Held {
 /// the two faces' own section, on both surfaces by its construction.
 fn held_piece(
     ps: &[IntersectionCurve],
+    taken: &[(Arc<NurbsCurve<3>>, Taken)],
     [a, b]: [Point3; 2],
     tol: f64,
     feet: &mut Feet,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Held, LocalError> {
-    let mut found: Option<(Curve, Extent1d)> = None;
+    let mut found: Option<(Curve, Extent1d, Option<Taken>)> = None;
     for pc in ps {
         let c = &pc.curve;
         if c.point(pc.span.min()).distance(c.point(pc.span.max())) <= tol {
@@ -1173,9 +1170,13 @@ fn held_piece(
         if found.is_some() {
             return Ok(Held::Two);
         }
-        found = Some(piece);
+        let record = match c {
+            Curve::Nurbs(n) => taken.iter().find(|(t, _)| Arc::ptr_eq(t, n)).map(|t| t.1),
+            _ => None,
+        };
+        found = Some((piece.0, piece.1, record));
     }
-    Ok(found.map_or(Held::None, |(c, i)| Held::One(c, i)))
+    Ok(found.map_or(Held::None, |(c, i, t)| Held::One(c, i, t)))
 }
 
 pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> {
@@ -1414,6 +1415,7 @@ mod tests {
     fn held(ps: &[IntersectionCurve], ends: [Point3; 2]) -> Held {
         held_piece(
             ps,
+            &[],
             ends,
             TOL,
             &mut Feet::default(),
@@ -1431,7 +1433,7 @@ mod tests {
         let a = Point3::new(2.0, 0.0, 98.0);
         let b = Point3::new(0.0, 2.0, 98.0);
         for (ends, from, to) in [([a, b], a, b), ([b, a], b, a)] {
-            let Held::One(c, i) = held(&[arc(-half, 2.0 * half)], ends) else {
+            let Held::One(c, i, _) = held(&[arc(-half, 2.0 * half)], ends) else {
                 panic!("one piece");
             };
             assert!(c.point(i.min()).distance(from) < 1e-9);
@@ -1573,7 +1575,7 @@ mod tests {
             NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap(),
         );
         let spline = |lift: f64| {
-            Curve::Nurbs(std::sync::Arc::new(
+            Curve::Nurbs(Arc::new(
                 NurbsCurve::new(
                     KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
                     vec![[0.0, 0.0, lift], [0.5, 0.5, lift], [1.0, 1.0, 1.0 + lift]],

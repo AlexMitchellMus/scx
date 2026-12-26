@@ -46,6 +46,9 @@
 //!   the blend is made again on the supports' new edge at its recorded size and section
 //!   ([`scx_blend::blend`]): a G2 round stays G2, a conic keeps its `ρ`.
 //!
+//! Rounds that meet each other in mitres, one of them a stored blend, are made again
+//! together, at one radius, and not moved in place ([`mitred`]).
+//!
 //! A blend face asked with a distance other than both its supports' is
 //! [`BlendWhy::Distance`]: its offset alone is no blend of its supports. Except, where faces
 //! of a body are offset and the rest kept (the pin's `OffsetFacesExecutive`), a clean round
@@ -57,7 +60,6 @@
 //! analytic round adds `LO6`'s tangency proofs only when one of its rulings' (or circles')
 //! faces is asked.
 //! A body with neither does no more work than before.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -195,6 +197,12 @@ fn found(
     // follow them (the pin's mitred groups, row `PF1381`): read again once linked.
     let mut todo: Vec<FaceId> = near.into_iter().collect();
     let mut again: BTreeSet<FaceId> = BTreeSet::new();
+    // A body offset whole: rounds that meet in mitres on a curved wall come off together.
+    let mut mitred = if moves == Moves::Offset && picks == Picks::Not {
+        mitred::groups(body, &asked, cx)?
+    } else {
+        BTreeMap::new()
+    };
     let mut next = 0;
     loop {
         for &g in &linked {
@@ -211,6 +219,11 @@ fn found(
         }
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
+            continue;
+        }
+        if let Some(c) = mitred.remove(&f) {
+            linked.insert(f);
+            out.push(c);
             continue;
         }
         // a link's round ends stay where they are when a side of it moves (row PF8061); one asked
@@ -2510,6 +2523,7 @@ fn follow<K>(
 
 mod behind;
 mod link;
+mod mitred;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, heal, prepare_turn};

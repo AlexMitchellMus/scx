@@ -244,11 +244,14 @@ impl Lifts {
 /// [`Lifts::sampled`] a [`costly`]
 /// use's lift is the pin's trim samples' largest distance, doubled ([`sampled_use`]'s reading,
 /// the pin's `sampled_trim_gap`), where that is within the allowance; a use not seen, or seen
-/// past it, is searched as under [`Lifts::SEARCHED`]. The samples pick the route before any
-/// search runs; nothing runs twice.
+/// past it, is searched as under [`Lifts::SEARCHED`]. One seen within it but past [`SEEN_SHARE`]
+/// of it is searched too, and the smaller of the two taken: both hold, and the doubled reading
+/// alone would leave no band where the search leaves one (row PF9058: the mitre of two rounds,
+/// traced 3.65e-6 off, was undecided under Sample and proved apart under Prove). The samples
+/// pick the route before any search runs; nothing runs twice.
 // perf: the pin's trim samples (point evaluations, no foot search) in place of the certified
 // search under the sampled arm only (row PF4905: seam pin alone -0.2, the gate's two lifts
-// 0.75 s of the op's 1.15 s).
+// 0.75 s of the op's 1.15 s). perf: a use seen past the share is searched as well (PF9058).
 pub(crate) fn trim_bound_by<'r>(
     u: Use<'_>,
     records: impl IntoIterator<Item = Option<&'r Recorded>>,
@@ -257,8 +260,11 @@ pub(crate) fn trim_bound_by<'r>(
     kept: &KeptLifts,
 ) -> Option<f64> {
     raised(u, records, zone, |allowed| {
-        let seen = lifts.samples().then(|| seen_lift(u, allowed)).flatten();
-        seen.or_else(|| kept.lift(u, zone))
+        match lifts.samples().then(|| seen_lift(u, allowed)).flatten() {
+            Some(seen) if seen < SEEN_SHARE * allowed => Some(seen),
+            Some(seen) => Some(kept.lift(u, zone).map_or(seen, |g| g.min(seen))),
+            None => kept.lift(u, zone),
+        }
     })
 }
 
@@ -328,6 +334,11 @@ fn raised<'r>(
     };
     Some(b).filter(|b| b.is_finite())
 }
+
+/// The share of a use's allowance its doubled samples must be under to stand alone for its lift
+/// ([`trim_bound_by`]): a band through an edge holds at least `2 acc + acc'` for its two sides'
+/// bounds, so two sides at a third of the allowance each leave none.
+const SEEN_SHARE: f64 = 1.0 / 3.0;
 
 /// A [`costly`] use's lift as the pin's trim samples read it, doubled, where within `allowed`
 /// ([`sampled_use`]'s reading); `None` for any other use, one not seen, or one seen past it.
