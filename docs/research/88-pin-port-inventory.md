@@ -170851,19 +170851,23 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
   (`Curve::hull_points`, so a bent edge counts by its bend) and a net's certified hulls over the spans it covers (`visit_hulls_over`: enclosed homogeneous points over positive weights), all projected in intervals,
   with the rim's records and a zone of margin. A net run on past an open end, a net read by another's formula, a weight not shown positive, any other surface past its box: not shown clear, and the region keeps its sides
   on the supports.
+- **A stored box may leave a piece of its face out** (review 1324M): it is made over `Face::uv_box`, cut to a net's open ends and, at a closed net's cut, by up to four roundings of the parameter (`cut_rounding`), so a
+  node's box over it may too. `outruns_its_box` tells such faces (`net_reach` is not the uv box; a procedural face with a loop past its ends) and they are read whole before the descent. The review's net, closed with period 1
+  from 2^34, hung a point 0.037 into what the region passes over and was cleared by the root's box. Since PF9314 its strip of 1 / 128 is in the box; one three roundings wide is not. A wide and a narrow one are pinned at 0 and +-2^34, each beside a flat one.
+- One edge can hold any number of spline spans: they are found by halving among the knots, and each is charged, the stop polled and its hull taken before the next, so no list of them is made.
 - The first build read `NurbsSurface::points()`. They need not be the surface: with a middle weight of 5 and the rest 2, scaled from the smallest numbers there are, nine points at 0.5 give a middle at 5 / 11. A block on
   such a net over the rail lost 0.16697 mm3 to a complete chamfer, the Full check clean; never on main. Pinned beside a flat net.
 - The walk charges a unit for each node, face, edge and span and polls the stop. `CreaseError::Exhausted` is new; it and `Stopped` leave a crease trim as the insert's own, not as a refusal.
-- Measured on the final code against main (12eae4ae33), two calls: seven pairs of walls, three places, first sizes 5, 3, 6.5 and 8 and the second from 4e-6 short to 1 past in 41 steps, both orders, Prove and Sample,
+- Measured against main (12eae4ae33), and again on the code after review 1324M with the same counts, two calls: seven pairs of walls, three places, first sizes 5, 3, 6.5 and 8 and the second from 4e-6 short to 1 past in 41 steps, both orders, Prove and Sample,
   13,776 bodies: 2790 refused before, none now, so none of the cured falls back to a refusal; none wrong, every volume within 4e-10 of the clipped section. A groove at 13 hairs, both orders, six placements (first build):
   refusals near 1.3e-5 and 2e-5 gone.
 - Six things near the rails (under the rail, a ledge along the whole wall, over the top, beside the wall, over the corner, past the end) at 14 gaps from 1e-6 to 2, ten second sizes, two first ones, both orders, Prove and
   Sample, 6720 bodies: against main 524 more build, none is lost and none is wrong. 32 that the first build made are refused again as on main: 14 with a gap of
-  1e-5 and 18 with one of 0.5 or 0.50001, where the thing stands within the new margin of what the region passes over.
+  1e-5 and 18 with one of 0.5 or 0.50001, where the thing stands within the new margin of what the region passes over. Against main 653fe2ecb3 the same: 524 more build, none is lost.
 - **Left as they were** (base alike): a groove tilted in space, exactly 1e-5 past its floor, is refused naming a smaller size (the plan reads it before the crease trim does). A body of nets read as planes, chamfered
   in two calls whose sizes together reach the flat's width, is refused at every size (`Flatten`: the first chamfer's face is procedural); one of nets not read as planes is refused at the sizes where the second rail
   lies on the first's within the resolution, and builds past them. A chamfer beside something that stands within a tenth of its size of the rail, and a zone more, keeps the refusal in the narrow band.
 - pin (0b976da3bc): builds the box in two calls at 5.000005, 5.00001, 5.0001 and 6 with these volumes; refuses one call from 5.00001 on.
 - Tests: scx-blend `two_calls.rs`, `crease/tests/over_supports.rs`. sampled: none. retries: none.
-- slow-downs: the walk (`// perf:`). Optimised dev build: 0.44M instructions on 25 faces, 30M on 2,005, 149M on 10,005 (the first build's own walk 0.09M, 8M, 41M). Nearly all of it is the edges of the two end faces,
+- slow-downs: the walk (`// perf:`). Optimised dev build: 0.6M instructions on 25 faces, 36M on 2,005, 173M on 10,005 (the first build's own walk 0.09M, 8M, 41M). Nearly all of it is the edges of the two end faces,
   one of which has as many as the body has teeth; the other faces go by their boxes. On the 2,005 faces, timed once each: region 7.3 ms (base 5.1), the Boolean after it 100 ms (base 294).

@@ -176,6 +176,7 @@ use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -10561,12 +10562,14 @@ impl Clear {
     /// Whether no face of `body` is where the region passes over a support: what is there is all
     /// air at a convex edge and all material at a concave one, so the region takes, or adds, what
     /// it does with its sides on the supports. Each face is held in its box, then in
-    /// [`Clear::reach_of`]; one not shown outside so is one in the way.
+    /// [`Clear::reach_of`]; one not shown outside so is one in the way. A face its box may not
+    /// hold ([`outruns_its_box`]) is read by itself first, since neither its box nor a node's over
+    /// it can clear it.
     ///
     /// # Errors
     ///
-    /// [`CreaseError::Exhausted`] and [`CreaseError::Stopped`]: a unit for each node, face, edge and
-    /// span of a net read.
+    /// [`CreaseError::Exhausted`] and [`CreaseError::Stopped`]: a unit for each node, face, and span
+    /// of an edge or a net read.
     fn holds_nothing(
         &self,
         body: &Brep,
@@ -10583,6 +10586,12 @@ impl Clear {
         let tree = body.face_tree();
         if !tree.unboxed().is_empty() {
             return Ok(false);
+        }
+        for f in body.faces() {
+            step(budget, stop)?;
+            if outruns_its_box(f) && !self.is_clear_of(f, res, budget, stop)? {
+                return Ok(false);
+            }
         }
         let mut stack: Vec<_> = tree.root().into_iter().collect();
         while let Some(node) = stack.pop() {
@@ -10602,14 +10611,25 @@ impl Clear {
                 let Some(f) = body.face(*id) else {
                     return Ok(false);
                 };
-                let gap = f.rim_accuracy().map_or(0.0, |a| a.length().mm());
-                let reach = self.reach_of(f, budget, stop)?;
-                if !reach.is_some_and(|x| self.is_outside(&x, gap, res)) {
+                if !self.is_clear_of(f, res, budget, stop)? {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
+    }
+
+    /// Whether the face `f` is shown outside by [`Clear::reach_of`], its rim's records included.
+    fn is_clear_of(
+        &self,
+        f: scx_brep::Face<'_>,
+        res: Resolution,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CreaseError> {
+        let gap = f.rim_accuracy().map_or(0.0, |a| a.length().mm());
+        let reach = self.reach_of(f, budget, stop)?;
+        Ok(reach.is_some_and(|x| self.is_outside(&x, gap, res)))
     }
 
     /// How far the bounded face `f` reaches, to within its records: a plane's in the hull of its
@@ -10639,14 +10659,40 @@ impl Clear {
                     let EdgeShape::Curve { curve, interval } = e.shape() else {
                         continue;
                     };
-                    let hull = curve.hull_points(interval.min(), interval.max());
-                    let (points, by) = match (hull, e.curve_box()) {
-                        (Some(hull), _) => hull,
-                        (None, Some(b)) => (b.corners().to_vec(), 0.0),
-                        (None, None) => return Ok(None),
+                    let (lo, hi) = (interval.min(), interval.max());
+                    let inner = match curve {
+                        Curve::Nurbs(n) => {
+                            let ks = n.knots();
+                            let ends = [
+                                ks.partition_point(|k| *k <= lo),
+                                ks.partition_point(|k| *k < hi),
+                            ];
+                            ks.get(ends[0]..ends[1]).unwrap_or_default()
+                        }
+                        _ => &[],
                     };
-                    for p in points {
-                        take([p.x, p.y, p.z].map(|x| Ivl::from(x) + Ivl::new(-by, by)));
+                    // span by span, since one edge can have any number of them
+                    let mut from = lo;
+                    for &to in inner.iter().chain([&hi]) {
+                        step(budget, stop)?;
+                        if to == from && from > lo {
+                            continue;
+                        }
+                        let Some((points, by)) = curve.hull_points(from, to) else {
+                            let Some(b) = e.curve_box() else {
+                                return Ok(None);
+                            };
+                            let (lo, hi) = (b.min(), b.max());
+                            take(
+                                [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)]
+                                    .map(|(lo, hi)| Ivl::new(lo, hi)),
+                            );
+                            break;
+                        };
+                        for p in points {
+                            take([p.x, p.y, p.z].map(|x| Ivl::from(x) + Ivl::new(-by, by)));
+                        }
+                        from = to;
                     }
                 }
             }
@@ -10683,6 +10729,32 @@ impl Clear {
             _ => return Ok(None),
         }
         Ok(all)
+    }
+}
+
+/// Whether `f` may run on past the box it is stored with, which holds the surface over
+/// [`scx_brep::Face::uv_box`] alone: that is cut to the open ends of the surface's domain, and at a
+/// net's period by a few roundings of its parameters, however wide those are (rows `PF7782`, `PF9314`).
+///
+/// perf: the loops' stored numbers read once for a side that was cut.
+fn outruns_its_box(f: scx_brep::Face<'_>) -> bool {
+    match f.surface() {
+        Surface::Nurbs(_) => f.net_reach() != f.uv_box(),
+        Surface::Procedural(p) => {
+            let d = p.domain();
+            [(ParamAxis::U, d.u), (ParamAxis::V, d.v)]
+                .into_iter()
+                .any(|(axis, d)| {
+                    let ParamDomain::Bounded(d) = d else {
+                        return false;
+                    };
+                    !f.uses().all(|u| {
+                        u.geom().stays(axis, d.min(), true) && u.geom().stays(axis, d.max(), false)
+                    })
+                })
+        }
+        // an analytic surface's box is not cut
+        _ => false,
     }
 }
 

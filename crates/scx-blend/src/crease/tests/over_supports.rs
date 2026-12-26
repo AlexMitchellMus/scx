@@ -64,13 +64,37 @@ fn rounded_net() -> NurbsSurface<3> {
     n
 }
 
-/// A block over the part's top, up to z = 2, its under side on `under`, whose edges along x are
-/// the net's own where `bent` and else, like the rest, lines; each edge with the record `rec`.
+/// What stands over the part's top: x 3 to 7 and up to z = 2, on a net along x and then y.
+struct Lump<'a> {
+    under: &'a NurbsSurface<3>,
+    /// Where it stands along y, and the net's second parameters there.
+    y: [f64; 2],
+    v: [f64; 2],
+    /// The curves of its lower edges along x, at the first y and at the second; else lines.
+    along: [Option<Curve>; 2],
+    /// The record of each edge.
+    rec: Option<f64>,
+}
+
+/// A block over y 1 to 5, its under side on `under`, whose edges along x are the net's own where
+/// `bent` and else, like the rest, lines; each edge with the record `rec`.
 fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
-    let z = under.points().points()[0][2];
+    let own = |v| bent.then(|| Curve::Nurbs(Arc::new(under.iso(ParamAxis::V, v).unwrap())));
+    standing(&Lump {
+        under,
+        y: [1.0, 5.0],
+        v: [0.0, 1.0],
+        along: [own(0.0), own(1.0)],
+        rec,
+    })
+}
+
+fn standing(l: &Lump<'_>) -> Brep {
+    let ([y0, y1], [v0, v1]) = (l.y, l.v);
+    let z = l.under.points().points()[0][2];
     let corners: Vec<Point3> = [z, 2.0]
         .iter()
-        .flat_map(|&z| [[3.0, 1.0], [7.0, 1.0], [7.0, 5.0], [3.0, 5.0]].map(|[x, y]| (x, y, z)))
+        .flat_map(|&z| [[3.0, y0], [7.0, y0], [7.0, y1], [3.0, y1]].map(|[x, y]| (x, y, z)))
         .map(|(x, y, z)| Point3::new(x, y, z))
         .collect();
     let ends = [
@@ -88,7 +112,7 @@ fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
         [3, 7],
     ];
     let unit = Extent1d::new(0.0, 1.0).unwrap();
-    let accuracy = rec.map(|mm| {
+    let accuracy = l.rec.map(|mm| {
         Arc::new(Recorded {
             acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
             basis: Basis::Measured,
@@ -98,13 +122,13 @@ fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
         .iter()
         .enumerate()
         .map(|(k, &[a, b])| {
-            let curve = match k {
-                0 | 2 if bent => {
-                    let v = if k == 0 { 0.0 } else { 1.0 };
-                    Curve::Nurbs(Arc::new(under.iso(ParamAxis::V, v).unwrap()))
-                }
-                _ => Curve::Line(Line::new(corners[a], corners[b] - corners[a]).unwrap()),
+            let own = match k {
+                0 => l.along[0].clone(),
+                2 => l.along[1].clone(),
+                _ => None,
             };
+            let line = || Curve::Line(Line::new(corners[a], corners[b] - corners[a]).unwrap());
+            let curve = own.unwrap_or_else(line);
             RegionEdge {
                 curve,
                 over: unit,
@@ -127,10 +151,10 @@ fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
                     Curve2::Line(Line2::new(o, d - Point2::ORIGIN).unwrap())
                 };
                 let pcurve = matches!(surface, Surface::Nurbs(_)).then(|| match edge {
-                    0 => uv([0.0, 0.0], [1.0, 0.0]),
-                    1 => uv([1.0, 0.0], [0.0, 1.0]),
-                    2 => uv([0.0, 1.0], [1.0, 0.0]),
-                    _ => uv([0.0, 0.0], [0.0, 1.0]),
+                    0 => uv([0.0, v0], [1.0, 0.0]),
+                    1 => uv([1.0, v0], [0.0, v1 - v0]),
+                    2 => uv([0.0, v1], [1.0, 0.0]),
+                    _ => uv([0.0, v0], [0.0, v1 - v0]),
                 });
                 RegionUse {
                     edge,
@@ -149,7 +173,7 @@ fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
     let (f, r) = (true, false);
     let faces = vec![
         on(
-            Surface::Nurbs(Arc::new(under.clone())),
+            Surface::Nurbs(Arc::new(l.under.clone())),
             [(0, f), (1, f), (2, r), (3, r)],
         ),
         on(flat(4, 5, 6), [(4, f), (5, f), (6, r), (7, r)]),
@@ -158,7 +182,7 @@ fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
         on(flat(3, 2, 6), [(2, f), (10, f), (6, r), (11, r)]),
         on(flat(0, 3, 7), [(3, f), (11, f), (7, r), (8, r)]),
     ];
-    let inside = Point3::new(5.0, 3.0, 1.5);
+    let inside = Point3::new(5.0, 0.5 * (y0 + y1), 1.5);
     closed_region(&corners, edges, faces, inside, Document::default())
         .unwrap()
         .0
@@ -228,6 +252,144 @@ fn a_bent_edge_and_a_record_count() {
     assert!(!front_is_outside(&bowed));
     let noted = lump(&net(at, 0.0, None), false, Some(0.5 * tol));
     assert!(!front_is_outside(&noted));
+}
+
+/// After t2's net of 1324M: straight between its points, closed along y with period 1 from `h`, and
+/// flat at 33 / 64 but for a row on its far side and one point, at x = 5 and two steps before the
+/// cut, `low`.
+fn closed_net(h: f64, step: f64, low: f64) -> NurbsSurface<3> {
+    let at = |steps: f64| 1.0 - steps * step;
+    let rows = [
+        (0.0, 1.0),
+        (0.25, 1.25),
+        (0.5, 3.0),
+        (0.75, 0.75),
+        (at(3.0), at(3.0)),
+        (at(2.0), at(2.0)),
+        (at(1.0), at(1.0)),
+        (1.0, 1.0),
+    ];
+    let knots = |at: Vec<f64>| {
+        let (first, last) = (at[0], at[at.len() - 1]);
+        KnotVector::new(1, [vec![first], at, vec![last]].concat()).unwrap()
+    };
+    let points = [3.0, 5.0, 7.0]
+        .iter()
+        .flat_map(|&x| {
+            rows.iter().map(move |&(v, y)| {
+                let z = match (v, x) {
+                    (0.5, _) => 3.0,
+                    (_, 5.0) if v == at(2.0) => low,
+                    _ => 33.0 / 64.0,
+                };
+                [x, y, z]
+            })
+        })
+        .collect();
+    NurbsSurface::new(
+        knots(vec![0.0, 0.5, 1.0]),
+        knots(rows.iter().map(|(v, _)| h + v).collect()),
+        Net::new(3, rows.len(), points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::V)
+    .unwrap()
+}
+
+/// Row PF9562 (t2 1324M): a face that runs past the cut of its closed net, where one point hangs
+/// into what the region passes over. The face's own box, and so every node's over it, is cut back by
+/// up to four roundings there ([`scx_num::domain::cut_rounding`]), so far out it does not hold the
+/// point of a strip of three.
+#[test]
+fn a_face_past_the_cut_of_its_net_is_read_whatever_its_box_says() {
+    let (part, far) = (part(), 17_179_869_184.0_f64);
+    let steps = [0.0, far, -far].map(|h| [(h, 1.0 / 256.0), (h, f64::EPSILON * far)]);
+    for (h, step) in steps.concat() {
+        let strip = 3.0 * step;
+        for (low, clear) in [(33.0 / 64.0, true), (29.0 / 64.0, false)] {
+            let body = standing(&Lump {
+                under: &closed_net(h, step, low),
+                y: [1.0 - strip, 1.125],
+                v: [h - strip, h + 0.125],
+                along: [None, None],
+                rec: None,
+            });
+            assert_eq!(free(&both(&part, &body)), clear, "{h} {step} {low}");
+        }
+    }
+}
+
+/// What a face past an open end of its net does there no span holds, and its box is cut to the end:
+/// the region stays on its supports, though all that can be read is clear.
+#[test]
+fn a_face_past_an_open_end_of_its_net_is_not_cleared_by_its_box() {
+    let (part, under) = (part(), net(1.0, 0.0, None));
+    for (past, clear) in [(0.0, true), (f64::EPSILON * 4096.0, false)] {
+        let body = standing(&Lump {
+            under: &under,
+            y: [1.0 - 4.0 * past, 5.0],
+            v: [-past, 1.0],
+            along: [None, None],
+            rec: None,
+        });
+        assert_eq!(free(&both(&part, &body)), clear, "{past}");
+    }
+}
+
+/// An edge of a thousand spans is read and charged span by span: the walk can end within it, and
+/// one point of it that hangs too low is seen.
+#[test]
+fn a_long_spline_edge_is_charged_by_its_spans() {
+    let part = part();
+    // clear by its edges, not by its box, which the zone widens
+    let (zone, tol) = (part.resolution().zone(), part.resolution().approx());
+    let z = OVER + zone.mm() + 0.2 * tol.mm();
+    let under = net(z, 0.0, None);
+    let with = |spans: u32, dip: f64| {
+        let at = |k: u32| f64::from(k) / f64::from(spans);
+        let knots = [vec![0.0], (0..=spans).map(at).collect(), vec![1.0]].concat();
+        let points = (0..=spans)
+            .map(|k| {
+                [
+                    3.0 + 4.0 * at(k),
+                    1.0,
+                    if 2 * k == spans { z - dip } else { z },
+                ]
+            })
+            .collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        let curve = NurbsCurve::new(knots, points, None).unwrap();
+        standing(&Lump {
+            under: &under,
+            y: [1.0, 5.0],
+            v: [0.0, 1.0],
+            along: [Some(Curve::Nurbs(Arc::new(curve))), None],
+            rec: None,
+        })
+    };
+    let walk = |body: &Brep, budget: &mut Budget| {
+        let (r, cuts) = round(&part);
+        let c = Clear::of(&r, &cuts).unwrap();
+        c.holds_nothing(body, budget, &Stop::new())
+    };
+    let spent = |body: &Brep| {
+        let mut budget = Budget::unlimited();
+        assert_eq!(walk(body, &mut budget), Ok(true));
+        budget.used()
+    };
+    let (one, long) = (with(1, 0.0), with(1000, 0.0));
+    let (few, many) = (spent(&one), spent(&long));
+    assert_eq!(many - few, 999);
+    for limit in [few, few + 500, many - 1] {
+        let halted = walk(&long, &mut Budget::new(limit));
+        assert!(
+            matches!(halted, Err(CreaseError::Exhausted(_))),
+            "{limit}: {halted:?}"
+        );
+    }
+    assert!(front_is_outside(&long));
+    assert!(!front_is_outside(&with(1000, 0.5 * tol.mm())));
 }
 
 /// The walk is charged and asks whether it is stopped; a halt is no answer about the body.
