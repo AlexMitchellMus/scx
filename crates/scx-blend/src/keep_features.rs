@@ -2487,9 +2487,9 @@ fn ring_of<'a>(body: &'a Brep, mouth: scx_brep::Loop<'a>, zone: f64) -> Option<R
     })
 }
 
-/// Whether the whole body lies on one side of the flat face `base`: no edge is stored more than the `zone` past it, and none of
-/// their records leaves room for more than two. An edge known less well than the zone ([`loose`]) must stand clear of the face
-/// by what it may be off, so one along the face itself, or by an obstruction, leaves the exit untold. Every
+/// Whether the whole body lies on one side of the flat face `base`: no edge known to the `zone` is stored more than the
+/// zone past it. One known less well ([`loose`]) must stand clear of the face by all it may be off, so
+/// one along the face itself, or by an obstruction, leaves the exit untold, however little looser it is. Every
 /// face must be flat, a cylinder's or a net's of straight rulings: each of its points lies between two of its
 /// edges' on such a line, so the edges tell.
 fn behind(body: &Brep, base: scx_brep::Face<'_>, zone: f64) -> bool {
@@ -2510,8 +2510,8 @@ fn behind(body: &Brep, base: scx_brep::Face<'_>, zone: f64) -> bool {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return false;
         };
-        // the zone for the place stored and the zone for its record, no more for a looser one
-        let spare = Ivl::from(2.0 * zone) - Ivl::from(loose(e, zone));
+        let off = loose(e, zone);
+        let spare = Ivl::from(if off > zone { -off } else { zone });
         let at = curve_span(curve, *interval, (n, o), false);
         all = all.zip(at).map(|(all, at)| {
             let (lo, hi) = (Ivl::from(at.lo) + spare, Ivl::from(at.hi) - spare);
@@ -5518,7 +5518,7 @@ mod tests {
 
     /// A flat face with a foot 0.01 past it beside it is no way out of the body, also where the foot's edges may be off by more than
     /// that. Without the foot it is one, unless an edge along it, its end or its pcurve on one face may be off by
-    /// more than the zone; an edge that stands clear of it all along may.
+    /// more than the zone, be it by half of it; an edge that stands clear of it all along may. The part as drawn and turned.
     #[test]
     fn a_face_with_a_loose_foot_beside_it_is_no_way_out() {
         let square = [[0.0, 0.0], [3.0, 0.0], [3.0, 1.0], [0.0, 1.0]];
@@ -5530,46 +5530,59 @@ mod tests {
             [3.0, 1.0],
             [0.0, 1.0],
         ];
-        // the drawing's x and y lie along -z and y
-        let stand = |p: &[[f64; 2]]| prism_of(p, Point3::ORIGIN, Vec3::X, 1.0);
-        let record = || {
-            Some(std::sync::Arc::new(scx_num::cert::Recorded {
-                acc: Accuracy::new(Length::from_mm(0.02)).unwrap(),
-                basis: scx_num::cert::Basis::Stated,
-            }))
-        };
-        let heights = |e: scx_brep::Edge<'_>| [e.start().point().y, e.end().point().y];
-        let told = |b: &Brep| {
-            let base = |f: &scx_brep::Face<'_>| f.uses().all(|u| heights(u.edge()) == [0.0; 2]);
-            behind(b, b.faces().find(base).unwrap(), 1e-5)
-        };
-        let with = |b: &Brep, at: f64, part: Part| {
-            let pick: Vec<_> = (b.edges().filter(|e| heights(*e) == [at; 2]))
-                .map(|e| (e.id(), e.start().id(), e.uses().next().unwrap().face().id()))
-                .collect();
-            assert!(!pick.is_empty());
-            let (doc, mut d) = (scx_brep::Document::default(), b.clone().into_draft());
-            for (edge, end, face) in pick {
-                match part {
-                    Part::Edge => d.edge_mut(edge).unwrap().accuracy = record(),
-                    Part::End => d.vertex_mut(end).unwrap().accuracy = record(),
-                    Part::Pcurve => {
-                        let loops = &mut d.face_mut(face).unwrap().loops;
-                        let mut uses = loops.iter_mut().flat_map(|l| &mut l.uses);
-                        uses.find(|u| u.edge == edge).unwrap().bound = record();
+        for (up, acc) in [Vec3::X, Vec3::new(1.0, 2.0, 3.0)]
+            .into_iter()
+            .flat_map(|up| [0.02, 1.5e-5].map(|acc| (up, acc)))
+        {
+            let stand = |p: &[[f64; 2]]| prism_of(p, Point3::ORIGIN, up, 1.0);
+            let record = || {
+                Some(std::sync::Arc::new(scx_num::cert::Recorded {
+                    acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+                    basis: scx_num::cert::Basis::Stated,
+                }))
+            };
+            // the way of the drawing's y
+            let y = up
+                .cross(Vec3::new(up.z, 0.0, -up.x))
+                .normalized()
+                .unwrap()
+                .as_vec();
+            let lies = |e: scx_brep::Edge<'_>, at: f64| {
+                let ends = [e.start(), e.end()].map(|v| v.point().to_vec().dot(y));
+                ends.iter().all(|h| (h - at).abs() < 1e-9)
+            };
+            let told = |b: &Brep| {
+                let base = |f: &scx_brep::Face<'_>| f.uses().all(|u| lies(u.edge(), 0.0));
+                behind(b, b.faces().find(base).unwrap(), 1e-5)
+            };
+            let with = |b: &Brep, at: f64, part: Part| {
+                let pick: Vec<_> = (b.edges().filter(|e| lies(*e, at)))
+                    .map(|e| (e.id(), e.start().id(), e.uses().next().unwrap().face().id()))
+                    .collect();
+                assert!(!pick.is_empty());
+                let (doc, mut d) = (scx_brep::Document::default(), b.clone().into_draft());
+                for (edge, end, face) in pick {
+                    match part {
+                        Part::Edge => d.edge_mut(edge).unwrap().accuracy = record(),
+                        Part::End => d.vertex_mut(end).unwrap().accuracy = record(),
+                        Part::Pcurve => {
+                            let loops = &mut d.face_mut(face).unwrap().loops;
+                            let mut uses = loops.iter_mut().flat_map(|l| &mut l.uses);
+                            uses.find(|u| u.edge == edge).unwrap().bound = record();
+                        }
                     }
                 }
+                d.finish(&doc).map_err(|u| u.cause).unwrap().0
+            };
+            let (plain, footed) = (stand(&square), stand(&foot));
+            assert!(told(&plain) && !told(&footed));
+            for part in [Part::Edge, Part::End, Part::Pcurve] {
+                assert!(!told(&with(&footed, -0.01, part)), "{up:?} {acc} {part:?}");
+                assert!(!told(&with(&plain, 0.0, part)), "{up:?} {acc} {part:?}");
+                // an end's record holds for the whole of each edge there, the ones up from the face too
+                let clear = told(&with(&plain, 1.0, part));
+                assert_eq!(clear, !matches!(part, Part::End), "{up:?} {acc} {part:?}");
             }
-            d.finish(&doc).map_err(|u| u.cause).unwrap().0
-        };
-        let (plain, footed) = (stand(&square), stand(&foot));
-        assert!(told(&plain) && !told(&footed));
-        for part in [Part::Edge, Part::End, Part::Pcurve] {
-            assert!(!told(&with(&footed, -0.01, part)), "{part:?}");
-            assert!(!told(&with(&plain, 0.0, part)), "{part:?}");
-            // an end's record holds for the whole of each edge there, the ones up from the face too
-            let clear = told(&with(&plain, 1.0, part));
-            assert_eq!(clear, !matches!(part, Part::End), "{part:?}");
         }
     }
 
