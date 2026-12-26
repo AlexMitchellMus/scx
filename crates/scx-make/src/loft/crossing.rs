@@ -53,6 +53,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::error::{Crossed, LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::{CapPlane, height};
+use super::passes::passes;
 use super::reverse::{narrowed, reversed};
 use super::scale::{Scale, scale};
 use super::slab::inside;
@@ -140,6 +141,7 @@ pub(super) fn crossing(
             apart: None,
         }));
     }
+    passes(skin, zone, stop)?;
     Ok(Necks::of(copies, neck))
 }
 
@@ -180,6 +182,7 @@ pub(super) fn crossing_alone(
     walls: &Walls<'_>,
     round: bool,
     zone: f64,
+    stop: &Stop,
 ) -> Result<Necks, LoftError> {
     let &Walls { skin, us, .. } = walls;
     if !round && flat(skin, 0, skin.points().nrows().saturating_sub(1), zone) {
@@ -189,14 +192,31 @@ pub(super) fn crossing_alone(
     let turned = round
         .then(|| reversed(skin, us, &rails(skin, us), zone))
         .flatten();
-    match turned {
-        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+    if let Some(at) = turned {
+        return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
             how: Crossed::Walls,
             apart: None,
-        })),
-        None => Ok(found),
+        }));
     }
+    passes(skin, zone, stop).map_err(|e| {
+        // A flat wall that turns round would be refused by its width when its face is made: that
+        // says what crosses.
+        let through = matches!(e, LoftError::Refused(LoftRefusal::PassesThrough { .. }));
+        let on = (through && !round).then(|| rails(skin, us));
+        let turned = on.and_then(|on| us.iter().find_map(|&u| narrowed(skin, us, &on, u, zone)));
+        turned.map_or(e, width)
+    })?;
+    Ok(found)
+}
+
+/// The refusal for a flat wall whose width goes through 0 at `at`.
+const fn width(at: [f64; 2]) -> LoftError {
+    LoftError::Refused(LoftRefusal::WallsCross {
+        at,
+        how: Crossed::Width,
+        apart: None,
+    })
 }
 
 /// What the scale of the slices of `walls` does between the sections, where they are copies of one
@@ -413,12 +433,7 @@ pub(super) fn named(e: MakeError, skin: &NurbsSurface<3>, us: &[f64], zone: f64)
         return e;
     };
     match narrowed(skin, us, &rails(skin, us), u, zone) {
-        Some(at) => LoftError::Refused(LoftRefusal::WallsCross {
-            at,
-            how: Crossed::Width,
-            apart: None,
-        })
-        .into(),
+        Some(at) => width(at).into(),
         None => e,
     }
 }

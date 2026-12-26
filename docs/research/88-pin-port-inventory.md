@@ -172980,3 +172980,13 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF10009, PF10010 and PF10040 as built (12-26): a loft whose skin passes through itself
+
+- **Before:** the lofts asked whether neighbouring walls change places along their rail, whether the whole wall runs through its centre and whether level slices turn over. Two walls that share no rail, a round wall that loops and a wall that folds over itself between sections were built without a word.
+- **Now** (`NurbsSurface::crosses_itself`, asked by `scx_make::loft::passes`): the walls are one surface, so one question covers them all. A mesh of the skin, finer where it turns, gives the pairs of cells that cross; at them it is proved in interval arithmetic that one sheet goes through a patch of the other and stands out on both sides by more than twice the zone. The refusal is `LoftRefusal::PassesThrough`, the place in space and a size it is proved to exceed. Asked once, before any body is made, of plain lofts, lofts to a point, curve by curve ones, sheets and lofts on rails.
+- Finding nothing is no claim. A crossing under twice the zone deep is not refused, and one a little over it may not be proved: of five circles whose loop closes as the last is raised, the loop 1e-4 deep is refused and the one 3.4e-5 deep is built. That one, and a loft circle, cubic outline, rectangle, circle whose own Full check finds a fold beside an edge, are left to PF10191. The Full check's own search for a face through itself (PF7188) is not part of this.
+- pin: `api_surfaces.rs` asks only about the walls beside a straight one (ported as `loft::reverse`); it builds these lofts (docs/12, `loft-walls-cross-between-sections`).
+- Set aside: PF7188's search, which clears a surface by proof: on 39 clean lofts of the random table it left 14 open.
+- Cost, instructions of the op alone: two level squares 1.31 M to 1.50 M, two circles 4.29 M to 4.72 M, two tilted squares 52.4 M to 52.6 M.
+- Tests: scx-make `loft_walls_through`, scx-nurbs-surface `self_cross`.
