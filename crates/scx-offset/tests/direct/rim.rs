@@ -100,6 +100,34 @@ fn both_bevels_touch_at_a_single_generator_before_the_wall_cuts_the_caps() {
     assert!(direct::move_faces(&b, &[side], motion, &mut short.cx(&doc)).is_err());
 }
 
+/// A foot flaring out under a neck and a spire on a ledge have one face on each support too, a
+/// wall, two caps and a cone, but an edge that turns inwards: they are not what the supports
+/// bound together. The neck moved past the foot's rim is refused by name, and the wall under the
+/// spire, whose foot then hangs over, takes no material with it.
+#[test]
+fn a_part_with_an_edge_that_turns_inwards_is_not_trimmed() {
+    use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let neck = core::f64::consts::PI * 25.;
+    let foot = turned(&[[0., 0.], [6.8, 0.], [5., 1.8], [5., 2.], [0., 2.]], cx);
+    assert!((valid(&foot, cx) - (frustum(6.8, 5., 1.8) + neck * 0.2)).abs() < 1e-9);
+    let by = Motion::Translate(Vec3::X * 0.3);
+    let out = direct::move_faces(&foot, &[wall(&foot)], by, cx);
+    let Err(scx_offset::OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+        ReplaceRefusal::LoopCrossesItself { .. },
+    )))) = out
+    else {
+        panic!("{:?}", out.map(|d| valid(&d.body, cx)));
+    };
+    let spire = turned(&[[0., 0.], [5., 0.], [5., 5.], [3., 5.], [0., 6.5]], cx);
+    let by = Motion::Translate(Vec3::X * 2.05);
+    let out = direct::move_faces(&spire, &[wall(&spire)], by, cx).unwrap();
+    let truth = neck * 5. + frustum(3., 0., 1.5);
+    assert!((valid(&out.body, cx) - truth).abs() < 1e-9);
+}
+
 #[test]
 fn a_cap_can_land_on_or_pass_the_parallel_and_move_again() {
     let doc = Document::default();
