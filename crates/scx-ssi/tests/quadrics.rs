@@ -1057,7 +1057,7 @@ fn a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read() {
                     let m = foot + q.z * sin / cos;
                     let at = m / (1.0 + 1.0 / cos);
                     let y = ((r - at) * (r + at)).sqrt();
-                    let off = (q.x - at).hypot(q.y.abs() - y);
+                    let off = fmath::hypot(q.x - at, q.y.abs() - y);
                     assert!(off <= tol, "{name}: {q:?} is {off:e} off the crossing");
                 }
             }

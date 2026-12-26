@@ -168,7 +168,7 @@ impl Shared {
     fn of(ra: &Revolution, rb: &Revolution, r2: f64) -> Option<Self> {
         let [x, y, hb] = ra.axes.local(rb.axes.o);
         let [dx, dy, cos] = ra.axes.local_vec(rb.axes.z);
-        let sin = dx.hypot(dy);
+        let sin = fmath::hypot(dx, dy);
         let [b0, b1] = rb.heights.map(|t| hb + t * cos);
         let low = ra.heights[0].max(b0.min(b1) - r2 * sin);
         let high = ra.heights[1].min(b0.max(b1) + r2 * sin);
