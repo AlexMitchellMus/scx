@@ -2,7 +2,8 @@
 //! A bar's rim blended under a boss that holds the bar's axis and hangs over the blend (row
 //! `PF9317`): the space under the overhang is filled down to the blend, or the blend is refused by
 //! name. It is never left open, which the body's volume shows. And the features of the bar's end under
-//! a chamfer as wide as the bar (row `PF9444`).
+//! a blend that reaches over them, near the wall (row `PF9445`) and under a chamfer as wide as the bar
+//! (row `PF9444`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::f64::consts::PI;
@@ -553,6 +554,19 @@ fn faults(features: &[(On, f64, f64)], sizes: &[(f64, bool)], nets: bool) -> Vec
         }
     }
     wrong
+}
+
+/// A hole whole in the band, near the wall, builds at every angle (row `PF9445`): whether the bar's
+/// wall is in its way is no matter of how the bar is turned.
+#[test]
+fn a_hole_near_the_wall_is_blended_over_at_every_angle() {
+    let features = [
+        (On::Hole, 1.2, 10.4),
+        (On::Hole, 1.2, 10.75),
+        (On::Bore, 1.2, 10.4),
+    ];
+    let wrong = faults(&features, &[(3.0, false), (3.0, true), (5.5, false)], true);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A chamfer as wide as the bar leaves a cone with its apex on the end's plane (row `PF9444`): a bore

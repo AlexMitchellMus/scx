@@ -115,7 +115,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Contact, IntersectionCurve};
-use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
+use scx_surface::{Cylinder, Plane, RecognizeKinds, Surface, SurfaceError};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
@@ -2434,9 +2434,14 @@ fn patch_meets(
 ///   (a hole's wall and floor), so the hull lies in that cylinder's tube over its box's reach
 ///   along the axis, and the tube's axis there keeps more than both radii from `f`'s axis.
 /// - a cylinder `f`, when every face of `gone` lies strictly inside its solid cylinder (a
-///   dimple sunk in a disc's top, near its wall: PF2060, [`in_tube`]).
+///   dimple sunk in a disc's top, near its wall: PF2060; a hole near a bar's wall, whichever way
+///   the bar is turned: PF9445, [`in_tube`]).
+/// - a plane `f`, when every face of `gone` lies strictly to one side of it (a hole near a wall that
+///   leans to the axes: PF9445, [`beside_plane`]).
 /// - a cone `f`, when `gone` is such a hole whose tube lies strictly inside one nappe of the
 ///   cone (a hole drilled in a frustum's top, near its wall: the pin's #24675), [`in_cone`].
+/// - a NURBS `f` proved to be a cylinder ([`read_as`]), as that cylinder when every face of `gone` lies
+///   strictly inside it (a bar's wall on a net: PF9445).
 /// - a NURBS `f`, when `gone` is such a hole and the whole of `f`, read past its net's cut,
 ///   keeps further from the hole's axis than its radius, both accuracies and `tol` (a bore up
 ///   the middle of a twisted tower, near its walls' waists: PF7689), [`net_off_tube`].
@@ -2452,20 +2457,40 @@ fn filled_clear(
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     if !matches!(
         face.surface(),
-        Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Nurbs(_)
+        Surface::Plane(_)
+            | Surface::Sphere(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Nurbs(_)
     ) {
         return Ok(false);
     }
     let is_gone = |g: FaceId| gone.contains(&g);
     let mut faces = Vec::with_capacity(gone.len());
+    // the deleted faces that may be flat, none of which holds another's rim
+    let flat: BTreeSet<FaceId> = (gone.iter().copied())
+        .filter(|&g| body.face(g).is_some_and(|x| may_be_flat(x.surface())))
+        .collect();
+    // how far a face may stand off the hull of its points read, and a flat stretch off the hull of its
+    // rim
+    let (mut pad, mut flats) = (0.0_f64, 0.0_f64);
     for &g in gone {
         let gf = body.face(g).ok_or_else(|| absent(g.into()))?;
         for u in gf.uses() {
             let e = u.edge();
             for x in e.fins().filter(|x| !is_gone(x.face)) {
                 let n = body.face(x.face).ok_or_else(|| absent(x.face.into()))?;
-                if !matches!(n.surface(), Surface::Plane(_)) {
-                    return Ok(false);
+                match n.surface() {
+                    Surface::Plane(_) => {
+                        flats = flats.max(n.accuracy().map_or(0.0, |a| a.length().mm()));
+                    }
+                    Surface::Nurbs(net) => {
+                        let Some(off) = off_rim(work, n, net)? else {
+                            return Ok(false);
+                        };
+                        flats = flats.max(off);
+                    }
+                    _ => return Ok(false),
                 }
                 let whole = n
                     .loops()
@@ -2479,19 +2504,223 @@ fn filled_clear(
         let Some(b) = held.face(gf, zone) else {
             return Ok(false);
         };
-        faces.push((gf, held.corners(&b)));
+        // a net's own points hold it closer than its box does (row PF9445)
+        let mut points = None;
+        if let Surface::Nurbs(net) = gf.surface() {
+            // a flat floor is held by its rim, which the walls' points hold: its net's own corners
+            // reach past it
+            if rimmed(gf, &|g| is_gone(g) && !flat.contains(&g))
+                && let Some(off) = off_rim(work, gf, net)?
+            {
+                flats = flats.max(off);
+                points = Some(Vec::new());
+            } else if let Some((own, off)) = net_points(work, gf, net)? {
+                pad = pad.max(off);
+                points = Some(own);
+            }
+        }
+        faces.push((gf, points.unwrap_or_else(|| held.corners_over(&b))));
     }
+    // (the ground beside the gap may have a flat floor's rim for its own)
+    let tol = (Ivl::from(tol) + Ivl::from(pad) + Ivl::from(2.0 * flats)).hi;
     match face.surface() {
-        Surface::Sphere(ball) => Ok(in_ball(
-            &faces,
-            ball.frame().origin(),
-            ball.radius().mm() - tol,
-        )),
-        Surface::Cylinder(other) => Ok(off_tube(&faces, other, tol) || in_tube(&faces, other, tol)),
+        Surface::Sphere(ball) => Ok(in_ball(&faces, ball, tol)),
+        Surface::Cylinder(other) => {
+            Ok(off_tube(&faces, other, tol) || in_tube(&faces, other, zone, tol))
+        }
+        Surface::Plane(plane) => Ok(beside_plane(&faces, plane, zone, tol)),
         Surface::Cone(cone) => Ok(in_cone(&faces, cone, tol)),
-        Surface::Nurbs(net) => net_off_tube(work, face, net, &faces),
+        Surface::Nurbs(net) => {
+            if net_off_tube(work, face, net, &faces)? {
+                return Ok(true);
+            }
+            // a bar's wall as a net: as the cylinder it is proved to be (row PF9445)
+            Ok(match read_as(work, face, net, RecognizeKinds::Cylinder)? {
+                Some(ReadAs {
+                    surface: Surface::Cylinder(c),
+                    off,
+                    ..
+                }) => in_tube(&faces, &c, zone, (Ivl::from(tol) + Ivl::from(off)).hi),
+                _ => false,
+            })
+        }
         _ => Ok(false),
     }
+}
+
+/// How many pieces each span of a net is read in along a curved direction ([`net_points`]): a quarter
+/// turn's control points then stand 0.5% of its radius off it.
+const NET_PIECES: u32 = 8;
+
+/// The most pieces of a net read for its points ([`net_points`]): a net of more is held by its box.
+const NET_MOST: usize = 1024;
+
+/// Points whose hull holds a face.
+type Holding = Vec<Vec3<Ivl>>;
+
+/// A face [`filled_clear`] holds, with the points that hold it (none for a flat floor held by its rim).
+type HeldFace<'a> = (scx_brep::Face<'a>, Holding);
+
+/// What of a net its face lies over ([`covered`]).
+struct Covered {
+    /// The parameters read, inside the net's domain.
+    over: Extent2d,
+    /// How far the face may stand off the net there: by its own accuracy, past the net's open ends, and
+    /// at the cut of a closed net.
+    off: f64,
+    /// Whether the face lies within the net: it runs past no open end and over no cut.
+    whole: bool,
+}
+
+/// The parameters of `net` that hold `face`, nothing of the face left out: not what its uv box takes off
+/// at the cut of a closed net ([`Face::uv_cover`](scx_brep::Face::uv_cover)), nor what runs on past an
+/// open end, which stands off the net by a share of its control points' extent
+/// ([`Face::net_cover_past`](scx_brep::Face::net_cover_past)). `None` where that is not bounded.
+fn covered(face: scx_brep::Face<'_>, net: &NurbsSurface<3>) -> Option<Covered> {
+    let (over, (_, past)) = (face.uv_cover()?, face.net_cover_past()?);
+    let all = Extent3d::hull(net.points().points().iter().map(|p| Point3::from_array(*p)))?;
+    let (ulo, uhi, ugap) = read_along(net, ParamAxis::U, over.x_min(), over.x_max())?;
+    let (vlo, vhi, vgap) = read_along(net, ParamAxis::V, over.y_min(), over.y_max())?;
+    let across = exact(all.max() - Point3::ORIGIN) - exact(all.min() - Point3::ORIGIN);
+    let own = face.accuracy().map_or(0.0, |a| a.length().mm());
+    let off = Ivl::from(own) + Ivl::from(past) * across.norm() + Ivl::from(ugap) + Ivl::from(vgap);
+    Some(Covered {
+        over: Extent2d::from_bounds(ulo, vlo, uhi, vhi)?,
+        off: off.hi,
+        whole: past == 0.0 && ugap == 0.0 && vgap == 0.0,
+    })
+}
+
+/// The analytic surface a net is proved to be over a face ([`read_as`]).
+struct ReadAs {
+    surface: Surface,
+    /// How far the face may stand off it.
+    off: f64,
+    /// Whether the net's side is proved the surface's own all over the face, which then folds nowhere
+    /// over it.
+    sided: bool,
+}
+
+/// The analytic surface of `kinds` that `net` is proved to be over all of `face` ([`covered`]). `None`
+/// where none is proved.
+fn read_as(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+    net: &NurbsSurface<3>,
+    kinds: RecognizeKinds,
+) -> Result<Option<ReadAs>, LocalError> {
+    let Some(cover) = covered(face, net) else {
+        return Ok(None);
+    };
+    let within = work.body.resolution().zone_accuracy();
+    let known = scx_surface::recognize_kinds(
+        face.surface(),
+        &cover.over,
+        within,
+        kinds,
+        work.budget,
+        work.stop,
+    )?;
+    Ok(known.map(|k| ReadAs {
+        off: (Ivl::from(k.deviation.mm()) + Ivl::from(cover.off)).hi,
+        sided: cover.whole && k.owed.is_empty() && k.side_reaches_ends(),
+        surface: k.surface,
+    }))
+}
+
+/// How far a stretch of `net` that `face`'s loops go round may stand off the hull of the loops' edges,
+/// where the net is proved flat ([`read_as`]) and folds nowhere: its shadow on the plane then lies in the
+/// shadow of its rim. The rim may be off the plane to one side and the stretch to the other, so the
+/// distance counts twice, and the rim's edges stand off the net by their records ([`rim_slack`]).
+/// `None` where it is not shown flat so.
+fn off_rim(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+    net: &NurbsSurface<3>,
+) -> Result<Option<f64>, LocalError> {
+    let zone = work.res.zone().mm();
+    let flat = read_as(work, face, net, RecognizeKinds::Plane)?.filter(|r| r.sided);
+    Ok(flat.map(|r| (Ivl::from(2.0 * r.off) + rim_slack(face, zone)).hi))
+}
+
+/// How far `face`'s region may reach past the curves of its edges, or short of their ends' points: the
+/// records of a use, its edge and an end of it, each at least the zone.
+fn rim_slack(face: scx_brep::Face<'_>, zone: f64) -> Ivl {
+    let most = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
+    Ivl::from(3.0) * Ivl::from(most.max(zone))
+}
+
+/// Whether `s` may be flat by its form: a plane, or a net that is no curved sweep (every way of it of
+/// degree 1).
+fn may_be_flat(s: &Surface) -> bool {
+    match s {
+        Surface::Plane(_) => true,
+        Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
+            .iter()
+            .all(|a| n.degree(*a) == 1),
+        _ => false,
+    }
+}
+
+/// Whether `face` may be flat ([`may_be_flat`]) and every edge of it is shared with a face `held` takes.
+fn rimmed(face: scx_brep::Face<'_>, held: &impl Fn(FaceId) -> bool) -> bool {
+    may_be_flat(face.surface())
+        && face.uses().all(|u| {
+            let mut others = u.edge().fins().filter(|x| x.face != face.id());
+            others.next().is_some_and(|x| held(x.face)) && others.next().is_none()
+        })
+}
+
+/// Points whose hull holds `face`, on the net `net`, and how far the face may stand off that hull: the
+/// control points of the net's pieces over the face ([`covered`]), each curved span cut in
+/// [`NET_PIECES`]. `None` where the net's reach is not read, a piece has no hull, or there are more than
+/// [`NET_MOST`]. Each piece charges one unit.
+fn net_points(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+    net: &NurbsSurface<3>,
+) -> Result<Option<(Holding, f64)>, LocalError> {
+    use scx_nurbs_surface::{bezier::patch_on, hull::Hull};
+    let Some(Covered { over, off, .. }) = covered(face, net) else {
+        return Ok(None);
+    };
+    let cells = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, f64, f64)> {
+        let parts = if net.degree(axis) > 1 { NET_PIECES } else { 1 };
+        let t = net.knots(axis);
+        let mut cells = Vec::new();
+        for (k, (a, b)) in t.iter().zip(t.iter().skip(1)).enumerate() {
+            let (a, b) = (a.max(lo), b.min(hi));
+            if a < b {
+                let at = |i: u32| {
+                    if i == parts {
+                        b
+                    } else {
+                        a + (b - a) * (f64::from(i) / f64::from(parts))
+                    }
+                };
+                cells.extend((0..parts).map(|i| (k, at(i), at(i + 1))));
+            }
+        }
+        cells
+    };
+    let us = cells(ParamAxis::U, over.x_min(), over.x_max());
+    let vs = cells(ParamAxis::V, over.y_min(), over.y_max());
+    if us.len().saturating_mul(vs.len()) > NET_MOST {
+        return Ok(None);
+    }
+    let mut points = Vec::new();
+    for &(su, u0, u1) in &us {
+        for &(sv, v0, v1) in &vs {
+            work.budget.charge(1).map_err(CurveError::Exhausted)?;
+            let Some(hull) = patch_on(net, su, sv, Point2::new(u0, v0), Point2::new(u1, v1))
+                .and_then(|p| Hull::of(&p, 0.0))
+            else {
+                return Ok(None);
+            };
+            points.extend(hull.points().iter().map(|&p| Vec3::from_array(p)));
+        }
+    }
+    Ok((!points.is_empty()).then_some((points, off)))
 }
 
 /// The boxes a band's heal is held to: each deleted face's box (`boxes`), alone and with each part
@@ -2578,27 +2807,46 @@ fn outside_bore(
     Ok(true)
 }
 
-/// Whether every face of `faces` (each with its box's corners) lies strictly within `reach`
-/// of `o` ([`filled_clear`]).
-fn in_ball(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], o: Point3, reach: f64) -> bool {
-    faces.iter().all(|(gf, corners)| {
-        let far = match gf.surface() {
-            Surface::Cylinder(c) => {
-                let a = c.frame().z().as_vec();
-                let w = o - c.frame().origin();
-                let off = (w - a * w.dot(a)).length();
-                let along = corners
-                    .iter()
-                    .map(|p| (*p - o).dot(a).abs())
-                    .fold(0.0, f64::max);
-                scx_num::fmath::hypot(off + c.radius().mm(), along)
-            }
-            _ => corners
+/// The clearance [`filled_clear`] asks of distances read from the origin and axis of `f`: `tol`, and as
+/// much as the surface's own points beside `faces` may stand off the ideal one by its axes' rounding, as
+/// in [`misses_boxes`]. `radius` is the surface's.
+fn clearance(f: &Frame, faces: &[HeldFace<'_>], radius: f64, tol: f64) -> f64 {
+    let o = exact(f.origin() - Point3::ORIGIN);
+    let far = (faces.iter().flat_map(|(_, points)| points))
+        .map(|p| *p - o)
+        .map(|q| norm3_upper([q.x.mag(), q.y.mag(), q.z.mag()]))
+        .fold(radius, f64::max);
+    (Ivl::from(tol) + Ivl::from(2.0 * skew(f)) * Ivl::from(far)).hi
+}
+
+/// The distance of `q`, less a point of the axis, from the axis along the unit vector `z`.
+fn off_axis(q: Vec3<Ivl>, z: Vec3<Ivl>) -> Ivl {
+    let h = q.dot(z);
+    (q - Vec3::new(z.x * h, z.y * h, z.z * h)).norm()
+}
+
+/// How far the points of a circle of `radius` in `f`'s x and y axes are from its centre at most.
+fn round_reach(f: &Frame, radius: f64) -> Ivl {
+    Ivl::from(radius) * (Ivl::from(1.0) + Ivl::from(skew(f)))
+}
+
+/// Whether every face of `faces` (each with its points) lies strictly inside `ball`, farther than `tol`
+/// from it ([`filled_clear`]), in intervals.
+fn in_ball(faces: &[HeldFace<'_>], ball: &scx_surface::Sphere, tol: f64) -> bool {
+    let radius = ball.radius().mm();
+    let o = exact(ball.frame().origin() - Point3::ORIGIN);
+    let clear = clearance(ball.frame(), faces, radius, tol);
+    let inside = |d: Ivl| (d - Ivl::from(radius)).hi < -clear;
+    faces.iter().all(|(gf, points)| match gf.surface() {
+        Surface::Cylinder(c) => {
+            let a = exact(c.frame().z().as_vec());
+            let w = o - exact(c.frame().origin() - Point3::ORIGIN);
+            let wide = off_axis(w, a) + round_reach(c.frame(), c.radius().mm());
+            points
                 .iter()
-                .map(|p| (*p - o).length())
-                .fold(0.0, f64::max),
-        };
-        far < reach
+                .all(|p| inside((wide.square() + (*p - o).dot(a).square()).sqrt()))
+        }
+        _ => points.iter().all(|p| inside((*p - o).norm())),
     })
 }
 
@@ -2607,7 +2855,7 @@ fn in_ball(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], o: Point3, reach: f64) -
 /// from `other`'s axis ([`filled_clear`]). A point of the tube is within its radius of the
 /// axis segment, and a point of `other`'s solid within its radius of its axis, so they share
 /// no point. The segment's nearest approach to a line is in closed form.
-fn off_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: f64) -> bool {
+fn off_tube(faces: &[HeldFace<'_>], other: &Cylinder, tol: f64) -> bool {
     let Some(Tube {
         o,
         a,
@@ -2644,7 +2892,7 @@ fn net_off_tube(
     work: &mut Work<'_, '_>,
     face: scx_brep::Face<'_>,
     net: &NurbsSurface<3>,
-    faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
+    faces: &[HeldFace<'_>],
 ) -> Result<bool, LocalError> {
     let (Some(tube), Some(over)) = (tube_of(faces), face.uv_cover()) else {
         return Ok(false);
@@ -2782,30 +3030,120 @@ fn net_keeps_off(
     Ok(true)
 }
 
-/// Whether every face of `faces` (each with its box's corners) lies strictly within `other`'s
+/// Whether every face of `faces` (each with its points) lies strictly within `other`'s
 /// radius less `tol` of its axis ([`filled_clear`]): the filled material is then inside the
 /// open solid cylinder and `other`'s surface keeps out of it. A face's farthest distance from
-/// the axis is bounded in closed form: a sphere's by its centre's distance plus its radius, a
-/// cylinder's along the same axis direction by its axis's distance plus its radius, and every
-/// face's by its box's corners (the distance from a line is convex), the least bound taken.
-fn in_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: f64) -> bool {
-    let o = other.frame().origin();
-    let b = other.frame().z().as_vec();
-    let off = |p: Point3| {
-        let w = p - o;
-        (w - b * w.dot(b)).length()
-    };
-    let reach = other.radius().mm() - tol;
-    faces.iter().all(|(gf, corners)| {
-        let boxed = corners.iter().map(|p| off(*p)).fold(0.0, f64::max);
-        let own = match gf.surface() {
-            Surface::Sphere(ball) => off(ball.frame().origin()) + ball.radius().mm(),
-            Surface::Cylinder(c) if c.frame().z().as_vec().cross(b).length() == 0.0 => {
-                off(c.frame().origin()) + c.radius().mm()
+/// the axis is bounded in closed form, in intervals, any one bound of these enough: a sphere's by its
+/// centre's distance plus its radius, a cylinder's along the same axis direction by its axis's distance
+/// plus its radius, a ruled face's by its edges ([`ruled_within`]), and every face's by its points (the
+/// distance from a line is convex).
+fn in_tube(faces: &[HeldFace<'_>], other: &Cylinder, zone: f64, tol: f64) -> bool {
+    let radius = other.radius().mm();
+    let at = |p: Point3| exact(p - Point3::ORIGIN);
+    let (o, z) = (
+        at(other.frame().origin()),
+        exact(other.frame().z().as_vec()),
+    );
+    let clear = clearance(other.frame(), faces, radius, tol);
+    let off = |p: Vec3<Ivl>| off_axis(p - o, z);
+    let inside = |d: Ivl| (d - Ivl::from(radius)).hi < -clear;
+    let round = |f: &Frame, r: f64| off(at(f.origin())) + round_reach(f, r);
+    faces.iter().all(|(gf, points)| {
+        let own = || match gf.surface() {
+            Surface::Sphere(ball) => inside(round(ball.frame(), ball.radius().mm())),
+            Surface::Cylinder(c) => {
+                let (c, r) = (c.frame(), c.radius().mm());
+                let turned = c.z().as_vec().cross(*other.frame().z());
+                // (as good as parallel: what the axes part over the face's length is counted)
+                turned.length() == 0.0 && {
+                    let part = exact(c.z().as_vec()).cross(z).norm();
+                    let from = at(c.origin());
+                    (points.iter()).all(|p| inside(round(c, r) + part * (*p - from).norm()))
+                }
             }
-            _ => f64::INFINITY,
+            _ => false,
         };
-        boxed.min(own) < reach
+        points.iter().all(|p| inside(off(*p)))
+            || own()
+            || ruled_within(
+                *gf,
+                zone,
+                |p, by| inside(off(p) + by),
+                |c, by| inside(round(c.frame(), c.radius().mm()) + by),
+            )
+    })
+}
+
+/// Whether every face of `faces` (each with its points) lies on one side of the plane `other`, farther
+/// from it than `tol` ([`filled_clear`]), in intervals: with the plane's origin far off, the rounding of
+/// the way to it is more than `tol`, and nothing is cleared. A ruled face's reach is read on its edges
+/// too ([`ruled_within`]).
+fn beside_plane(faces: &[HeldFace<'_>], other: &Plane, zone: f64, tol: f64) -> bool {
+    let at = |p: Point3| exact(p - Point3::ORIGIN);
+    let (o, n) = (
+        at(other.frame().origin()),
+        exact(other.frame().z().as_vec()),
+    );
+    let clear = clearance(other.frame(), faces, 0.0, tol);
+    [n, -n].into_iter().any(|n| {
+        // under the plane as `n` points
+        let under = |d: Ivl| d.hi < -clear;
+        let over = |p: Vec3<Ivl>| (p - o).dot(n);
+        faces.iter().all(|(gf, points)| {
+            points.iter().all(|p| under(over(*p)))
+                || ruled_within(
+                    *gf,
+                    zone,
+                    |p, by| under(over(p) + by),
+                    |c, by| {
+                        let [x, y] = [c.frame().x(), c.frame().y()].map(|a| exact(a.as_vec()));
+                        let lean = (x.dot(n).square() + y.dot(n).square()).sqrt();
+                        let up = Ivl::from(c.radius().mm()) * lean;
+                        under(over(at(c.frame().origin())) + up + by)
+                    },
+                )
+        })
+    })
+}
+
+/// Whether a convex function keeps under its bound on all of `face`, a plane, cylinder or cone: along a
+/// ruling it is most at an end, on an edge or at the cone's apex. `point` says it of a point and `round`
+/// of a circle, each with the allowance given, which is what the face's rim may stand off its edges
+/// ([`rim_slack`]). `false` for any other face, and for one with an edge neither straight nor on a
+/// circle.
+fn ruled_within(
+    face: scx_brep::Face<'_>,
+    zone: f64,
+    point: impl Fn(Vec3<Ivl>, Ivl) -> bool,
+    round: impl Fn(&scx_curve::Circle, Ivl) -> bool,
+) -> bool {
+    let at = |p: Point3| exact(p - Point3::ORIGIN);
+    let apex = match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => true,
+        Surface::Cone(c) => {
+            let down = Ivl::from(c.radius().mm()) / Ivl::from(c.slope());
+            let axis = exact(c.frame().z().as_vec()).map(|x| x * down);
+            point(at(c.frame().origin()) - axis, Ivl::from(0.0))
+        }
+        _ => false,
+    };
+    let by = rim_slack(face, zone);
+    apex && face.uses().all(|u| {
+        let e = u.edge();
+        match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => round(c, by),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+            | EdgeShape::Collapsed => {
+                point(at(e.start().point()), by) && point(at(e.end().point()), by)
+            }
+            EdgeShape::Curve { .. } => false,
+        }
     })
 }
 
@@ -2822,7 +3160,7 @@ struct Tube {
 /// The tube of `faces` when they are one cylinder face and planes whose edges all lie on it
 /// (a hole's wall and floor): the cylinder's tube over the faces' boxes' reach along its
 /// axis, which holds them and their hull.
-fn tube_of(faces: &[(scx_brep::Face<'_>, Vec<Point3>)]) -> Option<Tube> {
+fn tube_of(faces: &[HeldFace<'_>]) -> Option<Tube> {
     let mut tubes = faces.iter().filter_map(|(gf, _)| match gf.surface() {
         Surface::Cylinder(c) => Some((gf.id(), c)),
         _ => None,
@@ -2841,9 +3179,9 @@ fn tube_of(faces: &[(scx_brep::Face<'_>, Vec<Point3>)]) -> Option<Tube> {
     let (o, a) = (tube.frame().origin(), tube.frame().z().as_vec());
     let (mut t0, mut t1) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in faces.iter().flat_map(|(_, c)| c.iter()) {
-        let t = (*p - o).dot(a);
-        t0 = t0.min(t);
-        t1 = t1.max(t);
+        let t = (*p - exact(o - Point3::ORIGIN)).dot(exact(a));
+        t0 = t0.min(t.lo);
+        t1 = t1.max(t.hi);
     }
     if t0.is_nan() || t1.is_nan() || t0 > t1 {
         return None;
@@ -2867,11 +3205,7 @@ fn tube_of(faces: &[(scx_brep::Face<'_>, Vec<Point3>)]) -> Option<Tube> {
 /// `R(s) - rho >= g(t) = R(s(t)) - |k| r_t e - rho(t) - r_t`. `R(s(t))` is linear in `t` and
 /// `rho(t)` convex (a distance to a line), so `g` is concave and its least value over
 /// `[t0, t1]` is at an end: both ends with `g cos(half_angle) > tol` clear the tube.
-fn in_cone(
-    faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
-    cone: &scx_surface::Cone,
-    tol: f64,
-) -> bool {
+fn in_cone(faces: &[HeldFace<'_>], cone: &scx_surface::Cone, tol: f64) -> bool {
     let Some(Tube {
         o,
         a,
