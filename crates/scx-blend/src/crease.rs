@@ -10465,10 +10465,10 @@ impl Clear {
         let mut all: Option<Reach> = None;
         let mut take = |q: [Ivl; 3]| {
             let x = self.reach(q);
-            all = Some(match all {
-                None => x,
-                Some(y) => std::array::from_fn(|k| x[k].hull(y[k])),
-            });
+            match &mut all {
+                None => all = Some(x),
+                Some(all) => all.iter_mut().zip(x).for_each(|(a, x)| *a = a.hull(x)),
+            }
         };
         match f.surface() {
             Surface::Plane(_) => {

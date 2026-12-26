@@ -66,7 +66,7 @@ fn rounded_net() -> NurbsSurface<3> {
 
 /// A block over the part's top, up to z = 2, its under side on `under`, whose edges along x are
 /// the net's own where `bent` and else, like the rest, lines; each edge with the record `rec`.
-fn lump(under: NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
+fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
     let z = under.points().points()[0][2];
     let corners: Vec<Point3> = [z, 2.0]
         .iter()
@@ -200,8 +200,8 @@ fn front_is_outside(body: &Brep) -> bool {
 fn a_net_is_read_by_its_surface_and_not_by_its_points() {
     let part = part();
     assert!(free(&part));
-    assert!(free(&both(&part, &lump(net(0.5, 0.0, None), false, None))));
-    assert!(!free(&both(&part, &lump(rounded_net(), false, None))));
+    assert!(free(&both(&part, &lump(&net(0.5, 0.0, None), false, None))));
+    assert!(!free(&both(&part, &lump(&rounded_net(), false, None))));
 }
 
 /// A net written as a piece of another is read by that one's formula, so its own points show
@@ -212,8 +212,8 @@ fn a_piece_read_by_another_net_s_formula_shows_nothing() {
     // clear by its points, not by its box, which the zone widens
     let own = net(OVER + 1.1 * part.resolution().zone().mm(), 0.0, None);
     let piece = own.clone().as_piece_of(Arc::new(own.clone()));
-    assert!(free(&both(&part, &lump(own, false, None))));
-    assert!(!free(&both(&part, &lump(piece, false, None))));
+    assert!(free(&both(&part, &lump(&own, false, None))));
+    assert!(!free(&both(&part, &lump(&piece, false, None))));
 }
 
 /// A plane face is as far as its edges are: a bow of 0.4 of the tolerance counts, and so does what
@@ -223,17 +223,17 @@ fn a_bent_edge_and_a_record_count() {
     let res = part().resolution();
     let tol = res.approx().mm();
     let at = OVER + res.zone().mm() + 0.2 * tol;
-    assert!(front_is_outside(&lump(net(at, 0.0, None), false, None)));
-    let bowed = lump(net(at, 0.8 * tol, None), true, None);
+    assert!(front_is_outside(&lump(&net(at, 0.0, None), false, None)));
+    let bowed = lump(&net(at, 0.8 * tol, None), true, None);
     assert!(!front_is_outside(&bowed));
-    let noted = lump(net(at, 0.0, None), false, Some(0.5 * tol));
+    let noted = lump(&net(at, 0.0, None), false, Some(0.5 * tol));
     assert!(!front_is_outside(&noted));
 }
 
 /// The walk is charged and asks whether it is stopped; a halt is no answer about the body.
 #[test]
 fn the_walk_is_charged_and_stops() {
-    let body = both(&part(), &lump(net(0.5, 0.0, None), false, None));
+    let body = both(&part(), &lump(&net(0.5, 0.0, None), false, None));
     let (r, cuts) = round(&body);
     let c = Clear::of(&r, &cuts).unwrap();
     let mut budget = Budget::unlimited();
@@ -274,7 +274,7 @@ fn a_block_over_the_rail_is_left_whole_on_either_net() {
     };
     let want = 10.0 * (0.5 * 6.0 * 6.0 + 0.5 * 4.9 * 4.9 - 0.5 * 0.9 * 0.45);
     for (name, under) in [("flat", net(0.5, 0.0, None)), ("rounded", rounded_net())] {
-        let body = both(&part(), &lump(under, false, None));
+        let body = both(&part(), &lump(&under, false, None));
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let settings = Settings::new().with_proofs(proofs);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
