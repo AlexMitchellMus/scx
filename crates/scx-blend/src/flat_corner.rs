@@ -1315,8 +1315,8 @@ fn as_wide_as_its_face(
             .collect::<Option<Vec<_>>>();
         for (short, far) in ended.into_iter().flatten().filter(|_| !past) {
             both = both.or(Some(far));
-            // past the end on nets that cannot be set on planes, the blend could end on a shelf there
-            // how far past an edge may be made is another matter: on planes too it is loose by as much
+            // past the end on nets that cannot be set on planes, the blend could end on a shelf there.
+            // How far past an edge may be made is another matter: on planes too it is loose by as much
             // as the foot is past, and the check holds an edge to the zone. The two part only where the
             // rounding is a good part of the zone, some 1e8 out
             let too_loose = rounding - short >= zone;
