@@ -15,7 +15,7 @@
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope, Undecided, check};
+use scx_check::{Class, Findings, Scope, Undecided, check};
 use scx_make::{Span, extrude_joined};
 use scx_num::budget::Stop;
 use scx_num::vector3d::UnitVec3;
@@ -133,11 +133,38 @@ fn an_inward_leaning_walls_chamfer_finds_its_corners_outward() {
 /// before the corners of a chamfered rim could flip. At wall 3 the margin ends short of the fold.
 #[test]
 fn a_moved_chamfer_is_cut_where_its_net_folds_past_the_face() {
-    let sampled = &[Proofs::Sample][..];
+    let both = &[Proofs::Prove, Proofs::Sample][..];
     holds(&[
-        ([10.0, 3.0, 3.0, 1_847.796_707], sampled),
-        ([10.0, 3.0, 4.0, 2_079.322_105], sampled),
+        ([10.0, 3.0, 3.0, 1_847.796_707], both),
+        ([10.0, 3.0, 4.0, 2_079.322_105], both),
     ]);
+}
+
+/// `made`, a shell of `b` under Prove, is a solid with no finding, and `report` leaves nothing open but
+/// whether its two faces on nets, the leaned wall moved and its chamfer moved, meet away from their
+/// edge (row PF9515).
+pub(crate) fn moved_pair_alone(case: &str, (b, made): (&Brep, &Brep), report: &Findings) {
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "{case}: {report:?}"
+    );
+    let moved: Vec<_> = made
+        .faces()
+        .filter(|f| b.face(f.id()).is_none() && matches!(f.surface(), Surface::Nurbs(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let [wall, chamfer] = moved[..] else {
+        panic!("{case}: {moved:?}");
+    };
+    assert!(
+        report.undecided.iter().all(|u| matches!(
+            *u,
+            Undecided::SsiRefused { a, b, .. }
+                if [a, b] == [wall, chamfer] || [a, b] == [chamfer, wall]
+        )),
+        "{case}: {:?}",
+        report.undecided
+    );
 }
 
 /// Row PF9515: built under Prove at the integral's volume and with no finding, one question of the
@@ -151,6 +178,7 @@ fn only_the_moved_wall_and_its_chamfer_may_stay_undecided() {
         (-10.0, 1.5, -1.5, false, 2_071.369_468),
         (5.0, 3.0, 2.0, false, 1_490.637_624),
         (5.0, 1.5, 1.0, true, 723.384_322),
+        (5.0, 1.5, 2.0, false, 1_596.295_929),
         (10.0, 3.0, 2.0, true, 1_156.063_120),
     ] {
         let case = format!("{deg} deg, chamfer {c}, wall {t}, open {opened}");
@@ -165,28 +193,7 @@ fn only_the_moved_wall_and_its_chamfer_may_stay_undecided() {
             .unwrap_or_else(|e| panic!("{case}: {e:?}"))
             .body;
         let report = under(&settings, |cx| check(&made, cx, Scope::Full)).unwrap();
-        assert!(
-            report.list.is_empty() && report.class == Class::Solid,
-            "{case}: {report:?}"
-        );
-        // the shell's own faces on nets: the leaned wall moved and its chamfer moved
-        let moved: Vec<_> = made
-            .faces()
-            .filter(|f| b.face(f.id()).is_none() && matches!(f.surface(), Surface::Nurbs(_)))
-            .map(scx_brep::Face::id)
-            .collect();
-        let [wall, chamfer] = moved[..] else {
-            panic!("{case}: {moved:?}");
-        };
-        assert!(
-            report.undecided.iter().all(|u| matches!(
-                *u,
-                Undecided::SsiRefused { a, b, .. }
-                    if [a, b] == [wall, chamfer] || [a, b] == [chamfer, wall]
-            )),
-            "{case}: {:?}",
-            report.undecided
-        );
+        moved_pair_alone(&case, (&b, &made), &report);
         let got = vol(&made);
         assert!(
             (got - want).abs() <= 4e-7 * want,

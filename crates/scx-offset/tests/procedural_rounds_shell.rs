@@ -350,7 +350,7 @@ fn as_in_place(sharp: &Brep, rim: &[EdgeId], r: f64, (want, faces): (f64, usize)
                 "{how} {proofs:?}: the round was not moved"
             );
             // the shell opens no question of its own: a turned wall drawn twice the size is past
-            // what its net is proved to, so its own body's pairs stay undecided under Prove
+            // what its net is proved to, so its own body's pairs stay undecided, under Prove alone
             let full =
                 |b: &Brep| with_cx(proofs, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
             let (before, report) = (full(&b), full(&made));
@@ -360,7 +360,8 @@ fn as_in_place(sharp: &Brep, rim: &[EdgeId], r: f64, (want, faces): (f64, usize)
                         .undecided
                         .iter()
                         .all(|u| before.undecided.contains(u))
-                    && (*k > 1.0 || before.undecided.is_empty()),
+                    && ((*how == "doubled" && proofs == Proofs::Prove)
+                        || before.undecided.is_empty()),
                 "{how} {proofs:?}: {:?} {:?}, before {:?}",
                 report.list,
                 report.undecided,

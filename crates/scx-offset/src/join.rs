@@ -74,8 +74,8 @@ use scx_surface::{Procedural, SideMargins, Surface};
 
 use crate::breakthrough::Read;
 use crate::error::{
-    KindWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
-    OffsetUnsupported, TopologyCause, WallContact, something_left,
+    KindWhy, NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    TopologyCause, WallContact, something_left,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
@@ -1186,11 +1186,11 @@ fn replaced_on_nets(
     // the faces whose nets are fitted once their creases are met (row PF5792): each one's
     // place in `with`, which holds its implicit offset till then
     let mut asked: Vec<(usize, FaceId, crate::meets::Ask)> = Vec::new();
-    // the faces whose net, the face once replaced, lies past the body's aim (a fit run past its
-    // budget and fitted again, the pin's retry): with its bound, reported as the accuracy the
-    // face is raised to, as the pin raises the face's tolerance (no record of the body
-    // carries a net's distance from its exact offset)
-    let mut refitted: Vec<(FaceId, f64)> = Vec::new();
+    // each fitted face's bound. One past the body's aim once the face is replaced (a fit run past
+    // its budget and fitted again, the pin's retry; or a net cut) is reported as the accuracy the
+    // face is raised to, as the pin raises the face's tolerance (no record of the body carries a
+    // net's distance from its exact offset)
+    let mut fitted: Vec<(FaceId, f64)> = Vec::new();
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
@@ -1245,9 +1245,7 @@ fn replaced_on_nets(
                 ..
             } => {
                 nets = true;
-                if bound > aim {
-                    refitted.push((face, bound));
-                }
+                fitted.push((face, bound));
                 for o in owed {
                     cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
                 }
@@ -1395,9 +1393,7 @@ fn replaced_on_nets(
             }));
         };
         // noted as a net met with the rest is (above)
-        if bound > aim {
-            refitted.push((face, bound));
-        }
+        fitted.push((face, bound));
         for o in owed {
             cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
         }
@@ -1572,9 +1568,27 @@ fn replaced_on_nets(
                     .owe(Owed::CreaseStations, Some(scx_brep::Entity::Edge(e)));
             }
         }
+        // a net folded past its face is cut to it (row PF9058)
+        let cut = cut_past_folds((&done.body, &done.changes.faces), &with, budget, cx)?;
+        for (face, why) in cut.folding {
+            done.report.warnings.push(scx_brep::op::Warning {
+                entity: scx_brep::Entity::Face(face),
+                kind: scx_brep::op::WarningKind::MarginFolds { why },
+            });
+        }
+        if let Some(body) = cut.body {
+            done.body = body;
+        }
         // each replaced face whose net lies past the body's aim and is still the face
         let accuracy = |x: f64| scx_num::units::Accuracy::new(Length::from_mm(x));
-        for (face, bound) in refitted {
+        for (face, bound) in fitted {
+            let bound = match cut.moved.get(&face) {
+                Some(&moved) if moved > 0.0 => (bound + moved).next_up(),
+                _ => bound,
+            };
+            if bound <= aim {
+                continue;
+            }
             if done.body.face(face).is_some()
                 && let (Some(before), Some(after)) = (accuracy(aim), accuracy(bound))
             {
@@ -1589,11 +1603,6 @@ fn replaced_on_nets(
                     kind: scx_brep::op::WarningKind::AccuracyRaised,
                 });
             }
-        }
-        if let Some(cut) = cut_past_folds((&done.body, &done.changes.faces), &with, cx)
-            .map_err(|cause| OffsetError::Defect(OffsetDefect::Finish(cause)))?
-        {
-            done.body = cut;
         }
     }
     Ok(made)

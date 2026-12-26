@@ -26,6 +26,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Plane;
 use scx_surface::blend::Section;
 
+use crate::chamfer_run_on::moved_pair_alone;
 use crate::sc_b11::{at, face_at, mm, p2, sound, vol};
 
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -182,19 +183,17 @@ fn an_outward_leaning_wall_s_round_thinner_than_the_wall_drops() {
 /// outline with each side moved in by one distance; the volumes integrate those sections.
 #[test]
 fn a_leaning_spline_wall_s_chamfer_turns_its_corner_edge() {
-    let both = &[Proofs::Prove, Proofs::Sample][..];
-    let sampled = &[Proofs::Sample][..];
-    // Each is checked in the mode it is made in. Under Prove the first and the last are built
-    // too, at these volumes, with one question undecided: a proof that the spline wall and its
-    // chamfer meet nowhere but at the edge they share stalls beside it (row PF9515).
+    // Each is checked in the mode it is made in. Under Prove the first and the last may leave one
+    // question undecided: a proof that the spline wall and its chamfer meet nowhere but at the
+    // edge they share stalls beside it (row PF9515).
     let cases = [
-        (1.0, true, 723.384_322, sampled),
-        (1.0, false, 924.721_417, both),
-        (2.0, true, 1_298.387_930, both),
-        (2.0, false, 1_596.295_929, sampled),
+        (1.0, true, 723.384_322, true),
+        (1.0, false, 924.721_417, false),
+        (2.0, true, 1_298.387_930, false),
+        (2.0, false, 1_596.295_929, true),
     ];
-    for (t, opened, want, modes) in cases {
-        for &proofs in modes {
+    for (t, opened, want, owes) in cases {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
             let case = format!("wall {t}, open {opened}, {proofs:?}");
             let size = Size::Chamfer(Chamfer::Equal(mm(1.5)));
             let b = rimmed(3.5, 5.0, size, Section::Chord, proofs);
@@ -207,10 +206,14 @@ fn a_leaning_spline_wall_s_chamfer_turns_its_corner_edge() {
                 .unwrap_or_else(|e| panic!("{case}: {e:?}"))
                 .body;
             let report = under(proofs, |cx| check(&made, cx, Scope::Full)).unwrap();
-            assert!(
-                report.is_clean() && report.class == Class::Solid,
-                "{case}: {report:?}"
-            );
+            if owes && proofs == Proofs::Prove {
+                moved_pair_alone(&case, (&b, &made), &report);
+            } else {
+                assert!(
+                    report.is_clean() && report.class == Class::Solid,
+                    "{case}: {report:?}"
+                );
+            }
             let got = vol(&made);
             assert!(
                 (got - want).abs() <= 4e-7 * want,

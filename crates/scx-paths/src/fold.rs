@@ -30,9 +30,12 @@ use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId, Operand};
 use scx_make::Made;
+use scx_num::extent2d::Extent2d;
+use scx_num::math::EFF_ZERO_PARAM;
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::NurbsSurface;
-use scx_surface::{Flaw, Surface, cut_to_trims, nurbs_health};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Flaw, Surface, nurbs_health};
 
 use crate::path_sweep::{PathSweepCause, PathSwept};
 
@@ -64,6 +67,12 @@ pub struct Fold {
     /// fold on; `None` where the bend has no direction (a straight point).
     pub toward: Option<Vec3>,
 }
+
+/// The pin's snap of a shrunk face's domain onto its surface's: an end within this part of
+/// the new domain's diagonal of the surface's end is the surface's end (`face::p1::
+/// shrink_geometry`, "snapping to the surface domain within a thousandth of the new domain's
+/// diagonal").
+const SNAP: f64 = 1e-3;
 
 /// `body` combined by `op` with the sweep `tool` (module docs): the plain boolean when `tool`
 /// has no folds; for a marked sweep, a subtract whose result's folding faces are shrunk to
@@ -121,10 +130,13 @@ fn shrink_folded_faces(
         if !folds(n) {
             continue;
         }
-        let cut = face
+        let window = face
             .uv_extent()
-            .and_then(|uv| cut_to_trims(n, uv))
+            .and_then(|uv| snapped(uv, n))
             .ok_or_else(|| PathSweepCause::Shrink(face.id()))?;
+        let cut = n
+            .restrict(&window)
+            .map_err(|_| PathSweepCause::Shrink(face.id()))?;
         if folds(&cut) {
             still.push(face.id());
         }
@@ -145,4 +157,41 @@ fn shrink_folded_faces(
 /// Whether the surface's net doubles back, as the check's surface health reads it.
 fn folds(n: &NurbsSurface<3>) -> bool {
     nurbs_health(n).flaws.contains(&Flaw::Folds)
+}
+
+/// The face's uv extent `uv` within the surface `n`'s domain, each end within [`SNAP`] of
+/// the extent's diagonal of the domain's end taken as that end, and then each end within
+/// rounding of a knot (`EFF_ZERO_PARAM * (1 + |t|)`) taken as the knot: the pin's
+/// `TrimOptions::snap_roundoff_to_knots` (tangency-labs/solidcore#472), so a trim curve
+/// ending a few ulps past a knot cuts no sliver span, whose one-sided tangents the check
+/// reads as a crease. The pin's default shrink moves such an end away from the knot
+/// instead, leaving a wider sliver; the snap is the more correct of its two rules. `None`
+/// when nothing is left.
+fn snapped(uv: Extent2d, n: &NurbsSurface<3>) -> Option<Extent2d> {
+    let domain = n.domain();
+    let snap = SNAP * Vec2::new(uv.x_max() - uv.x_min(), uv.y_max() - uv.y_min()).length();
+    let end = |t: f64, axis: ParamAxis, lo: f64, hi: f64| {
+        let t = if t - lo <= snap {
+            lo
+        } else if hi - t <= snap {
+            hi
+        } else {
+            t
+        };
+        let zero = EFF_ZERO_PARAM * (1.0 + t.abs());
+        n.knot_vector(axis)
+            .knots()
+            .iter()
+            .copied()
+            .find(|k| (k - t).abs() <= zero)
+            .unwrap_or(t)
+    };
+    let (u0, u1) = (domain.x_min(), domain.x_max());
+    let (v0, v1) = (domain.y_min(), domain.y_max());
+    Extent2d::from_bounds(
+        end(uv.x_min().max(u0), ParamAxis::U, u0, u1),
+        end(uv.y_min().max(v0), ParamAxis::V, v0, v1),
+        end(uv.x_max().min(u1), ParamAxis::U, u0, u1),
+        end(uv.y_max().min(v1), ParamAxis::V, v0, v1),
+    )
 }

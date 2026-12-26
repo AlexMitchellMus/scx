@@ -3988,6 +3988,65 @@ fn a_restated_surface_widens_its_uses_by_its_bound() {
     }
 }
 
+/// A face's net cut where the face reads it: the uses and the edges that state a distance state it
+/// wider, an edge that states none stays, and with a use that states none nothing changes.
+#[test]
+fn a_recut_surface_widens_what_uses_and_edges_state() {
+    let made = generate(Kind::Block, 1, 1).unwrap();
+    let (body, _) = made.draft.finish(&doc()).unwrap();
+    let zone = body.resolution().zone();
+    let (f, s) = body
+        .faces()
+        .next()
+        .map(|f| (f.id(), f.surface().clone()))
+        .unwrap();
+    let mut d = body.edit();
+    assert_eq!(d.recut_surface(f, s.clone(), 1e-9, zone), None);
+    d.recut_surface(f, s.clone(), 0.0, zone).unwrap();
+    let stated = |mm: f64| {
+        Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        }))
+    };
+    let edges: Vec<_> = body
+        .face(f)
+        .unwrap()
+        .uses()
+        .map(|u| u.edge().id())
+        .collect();
+    let with = |mm: f64| {
+        let mut d = body.edit();
+        d.edit_face(f, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = stated(mm);
+            }
+        })
+        .unwrap();
+        d.edge_mut(edges[0]).unwrap().accuracy = stated(2e-7);
+        d
+    };
+    let mut d = with(1e-7);
+    d.recut_surface(f, s.clone(), 1e-9, zone).unwrap();
+    let (got, _) = d.finish(&doc()).unwrap();
+    let near = |r: Option<&Recorded>, want: f64| {
+        let mm = r.unwrap().acc.length().mm();
+        assert!(mm >= want && mm <= want * (1.0 + 1e-9), "{mm} {want}");
+    };
+    for u in got.face(f).unwrap().uses() {
+        near(u.bound(), 1.01e-7);
+        let edge = u.edge();
+        if edge.id() == edges[0] {
+            near(edge.accuracy(), 2.01e-7);
+        } else {
+            assert_eq!(edge.accuracy(), None);
+        }
+    }
+    // the edges that state none are within the resolution by their uses alone
+    let mut d = with(zone.mm());
+    assert_eq!(d.recut_surface(f, s, 1e-9, zone), None);
+}
+
 /// The debts [`owed_uses`] writes: how the use's face was made, and its pcurve's own gap.
 const MADE: Basis = Basis::Decided {
     owed: Owed::SampledTrace,

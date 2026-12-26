@@ -170104,11 +170104,19 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
   at the right volume (2079.322104) and read as folding (`Flaw::Folds`). The moved chamfer's net does fold, 7 mm past the face: a net is
   made over the face's margin, and there the straight lines across the bent rim cross. "Folds on the face" (`scx-offset` `meets`) takes such a
   net as it is, for the face does not reach the fold, but the check reads the whole surface.
-- **Now** the join ends by cutting such a net to its face (`meets::cut_past_folds`): the pin's `shrink_folded_faces`, which the pin runs
-  after its booleans alone. What decides it: the net of a face the join moved, open both ways, that the check's own fold test calls folded.
-  Nothing else is cut, and the cut is a knot insertion, so the points on the face, its trims and its edges stay. Whether the face
-  itself folds was asked before (`folds_past`, `PF9117`) and refuses.
-- **Shared.** The cut and its snap to the net's knots moved from `scx-paths` `fold` to `scx-surface` `cut_to_trims`; both use it.
+- **Now** the join ends by cutting such a net down towards its face (`meets::cut_past_folds`): the pin's `shrink_folded_faces`, which the
+  pin runs after its booleans alone. What decides it: the net of a face the join moved that the check's own fold test calls folded.
+  Whether the face itself folds was asked before (`folds_past`, `PF9117`) and refuses, or owes `FoldPast`.
+- **Where it is cut** (`scx-surface` `cut_margin`). The part kept is a box that holds every use, run on past the net's end or not
+  (`Face::uv_whole`; a side stands on a knot where every use is proved to stay before it), and no cut goes inside it. A side is cut at the nearest place that leaves every span the box meets with its own knots and
+  control points, bit for bit: the `p`-th knot from the span, repeats counted. Nothing proved of the face changes. The moved chamfer is
+  one span across and folds across, so it has no such place there: where the net folds still, the other sides are cut at the box itself, and how
+  far that moves the net over the box (`restriction_error`, proved; 1.8e-13 mm on this body) is added to the bounds of the face's uses, to what its
+  edges state (`Draft::recut_surface`) and to the net's fit. With a use that states no bound there is nothing to add to: not cut.
+- **Not cut, or folding still**: the net stays whole and the face is named, `WarningKind::MarginFolds` with `NotCut` or `StillFolds`.
+  The pin refuses the first and returns the second (`shrink_folded_faces`).
+- The first form of this (never on main) cut at the box of the trims snapped inward to a knot, which moved points of the face by up to 4e-5 on a
+  control net. `scx-paths` `fold` has that snap still: row `PF9695`.
 - **A side's step** (`scx-surface` `extend`): `PF8816` and `PF9008` had each made the pin's one direction a direction for every knot span. `PF9008`'s
   `stored_step` stands for both, on every side and not only where the pin's reads little.
 - **Tests that changed** (`PF9011`'s): the rounds of a rim come off together and are rolled again, so no mitre owes what a moved one
@@ -170117,7 +170125,9 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Left open under Prove** (`PF9515`): whether the moved leaned wall and its moved chamfer meet anywhere but at the edge they share. On a table of
   352 shells (leans -10, -5, 5, 10; chamfers 1.5, 3) 46 of the 176 under Prove are at the integral's volume with that one question; 9 were
   so before, 36 were refused, and one was proved clean: lean -5, chamfer 3, wall 4, closed. Under Sample none is open.
-- Test: `chamfer_run_on`. perf: one pass over the control points of each moved net. retries: none. sampled: none new.
+- Tests: `chamfer_run_on`; `margin_cut` (`scx-surface`: the cut's control nets); `a_fold_past_a_face_is_cut_off_or_named` (`scx-offset` `meets`);
+  `a_recut_surface_widens_what_uses_and_edges_state` (`scx-brep`). perf: one pass over the control points of each moved net, and for one
+  that folds its surface health up to three times. A second cut follows where the first leaves the fold. sampled: none new.
 
 ## PF9010 as built (2026-12-26): a leaned spline wall's chamfer, shelled inward
 

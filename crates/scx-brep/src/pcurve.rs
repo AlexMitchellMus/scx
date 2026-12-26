@@ -553,6 +553,44 @@ impl Draft {
         })
     }
 
+    /// [`Draft::restate_surface`] for a face whose pcurves need not be exact: what the face's edges
+    /// state of their distance from its surface grows by `by` too. A record of nothing says "within
+    /// the resolution", which leaves no room to grow, and to call it `by` would be less than the
+    /// truth. So every use must state its bound, and an edge that states no accuracy stays so only
+    /// where each of its uses here is still within `zone`, the body's resolution (row `PF9058`).
+    ///
+    /// `None`, with nothing changed, where that does not hold, and as [`Draft::restate_surface`].
+    #[must_use]
+    pub fn recut_surface(
+        &mut self,
+        face: FaceId,
+        surface: Surface,
+        by: f64,
+        zone: Length,
+    ) -> Option<()> {
+        let mut edges: BTreeMap<EdgeId, Option<Arc<Recorded>>> = BTreeMap::new();
+        if by > 0.0 {
+            for u in self.face(face)?.record().loops.iter().flat_map(|l| &l.uses) {
+                let stated = |r: Option<&Recorded>| r.and_then(Recorded::stated).is_some();
+                let bound = u.bound.as_deref().filter(|r| stated(Some(*r)))?;
+                let grown = widened(Some(bound), by)?;
+                let edge = self.edge(u.edge)?.accuracy();
+                if stated(edge) {
+                    edges.insert(u.edge, Some(widened(edge, by)?));
+                } else if grown.acc.length() > zone {
+                    return None;
+                }
+            }
+        }
+        self.restate_surface(face, surface, by)?;
+        for (id, accuracy) in edges {
+            if let Some(g) = self.edge_mut(id) {
+                g.accuracy = accuracy;
+            }
+        }
+        Some(())
+    }
+
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
     /// keeping those it resolves: the same records. A caller rewriting one face after each
     /// change to a few of its edges calls [`KeptUses::take`] on each edge it changed (its
