@@ -3748,6 +3748,8 @@ pub(crate) fn refine(
             let mut added = Vec::new();
             // Whether every failure is a fold to mend by inner bisection.
             let mut only_away = true;
+            // Whether a fold's inner side was halved.
+            let mut halved = false;
             let mut crease_sides = None;
             worst = 0.0;
             leaning.clear();
@@ -3888,6 +3890,7 @@ pub(crate) fn refine(
                                     !faces_at_corners(surface, &c, (q - p).cross(r - p))
                                 });
                             only_away &= away;
+                            halved |= away;
                             if away {
                                 let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
                                 c.rim = [(t0, t1), (t1, t2), (t2, t0)]
@@ -3914,7 +3917,7 @@ pub(crate) fn refine(
                 s.interior.checks = record;
             }
             // Two failing triangles on one side both put its middle: once.
-            if cap.is_some() || narrow || taper {
+            if cap.is_some() || narrow || halved {
                 added.sort_unstable_by_key(|g| (g.x.to_bits(), g.y.to_bits()));
                 added.dedup();
             }
