@@ -170053,3 +170053,16 @@ chamfered 1, on nets: refused `blend_unrolled` in both modes, promotion on or of
 - **Not cured: tilted nets not read as planes** at 10: refused (`CornerSolve`), as before; 9.9999 builds. A net counts as a plane here only where it is one to the last digit, and a tilted one is not.
 - pin (0b976da3bc): the same ball and capsule at the same sizes; it refuses 9.99999 naming 9.999 and 10.00001 naming 10.
 - Tests: `half_width.rs`, and the made faces of every case of `ball_filled.rs` and `ball_ends.rs`. sampled: none. retries: none. slow-downs: a look at each edge of a filled part, nothing elsewhere.
+## PF9417 as built (12-26): past its walls' own meeting a held chamfer runs on along the tangent line
+
+- PF8817 carries a held chamfer's spine past an open end along the curve its walls go on meeting in. Past that curve's end its last cubic was carried on. That cubic can be a sliver: on a block with a spline
+  side leaned out by 5 degrees and its rim chamfered 3, the walls stop after 2.37 of the 13.94 asked, the march ends in ever shorter steps, and the last cubic is 3.8e-5 long. The margin of the chamfer's
+  offset reached 0.92 past it, 24,000 times its length, and the offset turned over there: a fold 3 mm past the trimmed face (`Flaw::Folds`). The flaw was the surface's, not the check's reading.
+- The spine now goes on from the curve's end along its tangent line at its speed (`along_tangent`), as past a ruled wall (`straight_past`).
+- **Measured** in 352 shells (leans -10 to 10, chamfers 1.5 and 3, walls 1 to 4 and outward 1 to 3, both modes, promotion on and off), against an integral of the sections: 6 flawed rows are clean, 48 refused rows build,
+  all outward on sides leaned in, none is lost, and every volume is right to 2e-8 of it. Under Prove 6 of the 48 have one question of the full check undecided (PF9515).
+- With the bottom open, 144 shells: 7 flawed ones are clean, 20 refused ones build, none is lost, none has a finding, and the volumes are right. One of the 20 is undecided under Prove (PF9515).
+- **Owed, PF9515**: under Prove the full check cannot decide whether the moved leaned wall and the moved chamfer meet anywhere but at their shared edge. Block 20 x 10 x 10 with one spline side (poles 3.5 out), that side leaned in by 5 degrees, the top rim chamfered, walls outward:
+  closed with chamfer 1.5 and wall 3 (`Unresolved`), closed with chamfer 3 and walls 1.5 and 2 (`Stalled`), and open below with chamfer 1.5 and wall 1.5 (`Stalled`). All four are clean under Sample. They were refused before.
+- The blended faces are the same bits wherever they were read. Moved faces are fitted over the margin too, so their nets change: by 3.3e-6 mm at most on the leaned block at walls 1 to 4.
+- Tests: scx-offset `chamfer_run_on.rs` (2), and scx-blend's test of the stop. sampled: none new. retries: none. slow-downs: not measured.
