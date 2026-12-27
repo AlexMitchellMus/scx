@@ -174747,3 +174747,15 @@ Each repair is the author's commit, with ours after it where named.
 - 17 other bodies (cones near the tip, tori, sides leaning 1 and 5 degrees, rounds past a side, net twins), 2,412 offsets and shells: the same answer as main, to the bit.
 - pin: takes the crossing nearest the old corner (`trim_extended_edge_ends`); has the turn rule for a rounded thread only (`thread_land_end_on_original_turn`).
 - Tests: scx-offset `blunt_end.rs`; `moved_corner.rs`. sampled: none new. retries: none; a step of the path is halved until it is proved, bounded as above.
+
+## PF10568 as built (12-27): the dense and ordered solvers refuse what they cannot solve (PR #899)
+
+- **Ordered solve.** `Band` and `Normal` keep a flag for a value other than 0 outside the band or the matrix, and the solve is then `InvalidShape`; the dense form of `Normal::new` holds to the same band as the banded one. The pin loses the value. A band's pivot must be finite (`FitSingular`), where the pin solves with an infinite one and answers 0.
+- **`affine_solutions`** gives `None` for a solution not finite, and where its directions together do not fit `MAX_ALLOC_BYTES`: asked of the least number of free unknowns (`n` less the rows) before the elimination, and of the true one before the directions are made. The callers' budgets are charged as before.
+- **`least_squares`, `triangular_factor`** give `None` for a result not finite. Their reflections are as they were: products of entries must stay in the range. #899 also scaled each column by a power of two. That is left out here: with the scale on the column alone, a small later column or right side can still underflow in the projection, and the scale can erase an entry that counts (PF10665).
+- **`axis_lengths`** scales an image by a power of two where its sum of squares is not in `[2^-128, 2^128]`. The bits are the same on both sides of the switch: with three terms, an underflowed square cannot reach the last bit of a sum past `2^-914`.
+- slow-downs: some 8 instructions for each entry added to a `Band` or `Normal`, some 14 for each axis of `axis_lengths`. The dense solvers take 0.2 to 5% fewer instructions than before, but for `triangular_factor` 4x2 (2032 to 2039).
+- **Compared with main**, 300,000 random systems with columns to `2^±1020`: every finite answer has the same bits, and what is refused now had a value not finite.
+- **Callers.** None adds outside its band: `iso` takes the band from its own terms, and `matched` and `dome` add products of bases that reach 3 rows (`dome`: 5, and one more for its jumps), which is their band. A solver's error ends a fill as before.
+- solidcore bugs: `axis-lengths-leave-the-range`, `band-loses-an-entry`, `infinite-pivot-solved-as-zero` in docs/12. sampled: none. retries: none.
+- Tests: scx-num `ordered_solve`, `dense` and `math`; difftest `tr_row_lengths`, which holds scx to `hypot` where the squares leave the range and to the pin's bits elsewhere.

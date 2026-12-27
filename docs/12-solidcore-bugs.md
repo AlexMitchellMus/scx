@@ -342,6 +342,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
 - [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
+- [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
+- [`band-loses-an-entry`](#band-loses-an-entry): a banded system loses an entry outside its band and is solved as if it were not there.
+- [`infinite-pivot-solved-as-zero`](#infinite-pivot-solved-as-zero): a banded system with an infinite pivot gets the solution zero.
 - [`non-finite-input-answered`](#non-finite-input-answered): NaN and infinite inputs get an ordinary-looking answer.
 - [`nan-depends-on-argument-order`](#nan-depends-on-argument-order): whether a NaN survives a maximum, a minimum or a box depends on the order of the arguments.
 - [`interval-overflow-passes-exclusion`](#interval-overflow-passes-exclusion): an interval that overflows becomes NaN, so a test meant to rule something out passes wrongly.
@@ -3401,6 +3404,39 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: right, or refuses.
 - Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_two_planes`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`.
 - Seen: current pin.
+
+### `axis-lengths-leave-the-range`
+
+**The length of a very long or very short axis of a transform is infinite or zero.**
+
+- Input: a transform with an axis image of entries past about 1e154 or under about 1e-162, `(3e300, 0, 4e300)` for one.
+- Truth: the root of the sum of squares without overflow, 5e300 there.
+- solidcore (`Transform::row_lengths`): infinity, or 0 for the short one; between 1e-162 and about 1e-154 a length short of digits.
+- scx: within rounding of the truth (`Affine::axis_lengths`).
+- Evidence: `pin_defects::tr_row_lengths`; `axis_lengths_hold_at_any_scale` in scx-num.
+- Seen: pin 58b1877ee3.
+
+### `band-loses-an-entry`
+
+**A banded system loses an entry outside its band, and is solved as if it were not there.**
+
+- Input: `Normal::new(5, 1)` with 4 on the diagonal, and 1 at `(0, 2)`, or an entry outside the matrix. No caller found adds one.
+- Truth: the band form cannot hold that matrix, so it has no answer to give.
+- solidcore (`ordered_solve`, `Band::add`): `Ok`, the solution of the matrix without the entry. With 4 unknowns the same call is stored dense and the entry is used, unless it is outside the matrix. Its own test expects `Ok([1.])` after an entry at `(usize::MAX, usize::MAX)`.
+- scx: `InvalidShape` in both forms.
+- Evidence: `an_entry_outside_the_band_is_an_error_in_the_two_forms` and `refuses_hostile_dimensions_shapes_and_singular_systems` in scx-num.
+- Seen: pin 58b1877ee3, from its source.
+
+### `infinite-pivot-solved-as-zero`
+
+**A banded system with an infinite pivot gets the solution zero.**
+
+- Input: one unknown, half-bandwidth 0, an infinite entry.
+- Truth: none, the matrix is not finite. The dense form refuses it (`PatchSingular`).
+- solidcore (`ordered_solve`, `Band::factor_rows`): `Ok([0.])`.
+- scx: `FitSingular`.
+- Evidence: `an_infinite_pivot_is_an_error_in_each_form` in scx-num.
+- Seen: pin 58b1877ee3, from its source.
 
 ### `non-finite-input-answered`
 
