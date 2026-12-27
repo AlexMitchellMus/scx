@@ -293,6 +293,12 @@ fn quarried(corners: [[f64; 2]; 4], mirrored: bool, down: bool) -> Brep {
 /// moved out along their normals, its height summed over the disc beyond 6 - t (Simpson's rule).
 fn quarried_volume(corners: [[f64; 2]; 4], t: f64) -> f64 {
     let big = 10.0 - t;
+    PI * big * big * (50.0 - t) - quarried_away(corners, t, 50.0)
+}
+
+/// What the slot of [`quarried_volume`] takes away up to the height `top`.
+fn quarried_away(corners: [[f64; 2]; 4], t: f64, top: f64) -> f64 {
+    let big = 10.0 - t;
     // near side, floor and far side as lines `n . p = d`, outward normals, moved by `t`
     let line = |[a, b]: [f64; 2], [c, d]: [f64; 2]| {
         let long = fmath::hypot(c - a, d - b);
@@ -305,7 +311,7 @@ fn quarried_volume(corners: [[f64; 2]; 4], t: f64) -> f64 {
     let height = |y: f64| {
         let bottom = (floor.2 - floor.0 * y) / floor.1;
         // the near side leans: where it stands over the slot it bounds the height from above or below
-        let (mut lo, mut hi) = (bottom, 50.0_f64);
+        let (mut lo, mut hi) = (bottom, top);
         if left.1.abs() > 1e-12 {
             let z = (left.2 - left.0 * y) / left.1;
             if left.1 > 0.0 {
@@ -320,7 +326,7 @@ fn quarried_volume(corners: [[f64; 2]; 4], t: f64) -> f64 {
         let det = left.0 * floor.1 - floor.0 * left.1;
         (left.2 * floor.1 - floor.2 * left.1) / det
     };
-    let mut stops = [corner, across(left, 50.0), across(right, 40.0)];
+    let mut stops = [corner, across(left, top), across(right, 40.0)];
     stops.sort_by(f64::total_cmp);
     let mut cut = 0.0;
     for w in stops.windows(2) {
@@ -335,7 +341,7 @@ fn quarried_volume(corners: [[f64; 2]; 4], t: f64) -> f64 {
             cut += k * h / 3.0 * ((big * big - y * y).sqrt() - (6.0 - t)) * height(y);
         }
     }
-    PI * big * big * (50.0 - t) - cut
+    cut
 }
 
 /// A slot whose floor slants, whose near side leans, or whose near side stands on the seam, and
@@ -381,4 +387,127 @@ fn a_slot_of_any_shape_takes_the_seams_end_where_it_goes() {
         }
     }
     hold(&bodies, false);
+}
+
+/// The cylinder with a slot cut in from the rim to 6 from its axis, its outline across the seam's
+/// plane made of a disc of radius `r` about (1.5, 30), a box from it up to 44, whose near side
+/// stands 1.5 from that plane, and a wider one from 40 to the rim, whose near side stands 0.5
+/// from it.
+fn nosed(r: f64, down: bool) -> Brep {
+    let (sin, cos) = (fmath::sin(SEAM), fmath::cos(SEAM));
+    let f = frame([0.0; 3], [cos, sin, 0.0], [-sin, cos, 0.0]);
+    let slab = |[a, low, high]: [f64; 3]| {
+        let outline = polygon(&[[a, low], [4.0, low], [4.0, high], [a, high]]);
+        extrude_in(&f, outline, Vec::new(), 6.0, 12.0)
+    };
+    let foot = [6.0 * cos - 1.5 * sin, 6.0 * sin + 1.5 * cos, 30.0];
+    let about = frame(foot, [cos, sin, 0.0], [0.0, 0.0, 1.0]);
+    let nose = with_cx(|cx| scx_make::cylinder(&about, mm(r), mm(6.0), cx).unwrap().body);
+    let b = cut(&whole(down), &slab([0.5, 40.0, 52.0]));
+    cut(&cut(&b, &slab([1.5, 30.0, 44.0])), &nose)
+}
+
+/// The volume of [`nosed`] with every wall and the bottom moved in by `t`: the slot's height at
+/// each place across, summed over the disc beyond 6 - t (Simpson's rule).
+fn nosed_volume(r: f64, t: f64) -> f64 {
+    let (big, r) = (10.0 - t, r + t);
+    let deep = |y: f64| (big * big - y * y).sqrt() - (6.0 - t);
+    let sum = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
+        let (m, h) = (2000, (b - a) / 2000.0);
+        let k = |i: i32| match i {
+            0 | 2000 => 1.0,
+            _ => 2.0 + 2.0 * f64::from(i % 2),
+        };
+        (0..=m)
+            .map(|i| k(i) * h / 3.0 * f(a + h * f64::from(i)))
+            .sum::<f64>()
+    };
+    // the disc's half height at `y`, and where the box's floor cuts the disc
+    let half = |y: f64| (r * r - (y - 1.5) * (y - 1.5)).max(0.0).sqrt();
+    let far = 1.5 + (r * r - t * t).sqrt();
+    // the disc before the box's near side, about its axis: y = 1.5 - r cos a
+    let nose = sum(0.0, fmath::acos(t / r), &|a| {
+        let y = 1.5 - r * fmath::cos(a);
+        2.0 * half(y) * deep(y) * r * fmath::sin(a)
+    });
+    let under = sum(1.5 - t, far, &|y| (half(y) - t) * deep(y));
+    let boxes = sum(1.5 - t, 4.0 + t, &|y| (20.0 + t) * deep(y));
+    let wide = sum(0.5 - t, 1.5 - t, &|y| (10.0 + t) * deep(y));
+    PI * big * big * (50.0 - t) - nose - under - boxes - wide
+}
+
+/// The moved nose of a slot reaches `d` past the seam's line, whose next meeting is the wide
+/// part's floor at 39. Past it by 0.3 the line crosses the nose first, and the seam ends there.
+/// Where it only touches the nose, misses it by 5e-6 or crosses it by as much, the touch stands
+/// for two crossings up to 0.0039 either side of it: the seam's end is not moved on, neither to
+/// the touch nor to the floor beyond it, and the try with the seam turned builds the shell.
+#[test]
+fn a_nose_that_touches_the_seam_does_not_end_it() {
+    for (reach, retried) in [(&[0.3][..], false), (&[0.0, -5e-6, 5e-6][..], true)] {
+        let mut bodies = Vec::new();
+        for &d in reach {
+            let r = 0.5 + d;
+            let want = nosed_volume(r, 0.0) - nosed_volume(r, 1.0);
+            for down in [false, true] {
+                let b = nosed(r, down);
+                let (got, whole) = (vol(&b), nosed_volume(r, 0.0));
+                assert!((got - whole).abs() < 1e-5, "nose {d}: {got} for {whole}");
+                bodies.push((format!("nose {d:e} down {down}"), b, 1.0, want));
+            }
+        }
+        hold(&bodies, retried);
+    }
+}
+
+/// Below a slot whose floor the seam would end at, a window through the wall that the move brings
+/// across the seam: the seam meets the window's lip first, another boundary of the wall. It is
+/// not ended at the floor beyond, and the try with the seam turned builds the shell. A window
+/// that stays clear of the seam leaves the slot its end.
+#[test]
+fn a_window_below_the_slot_keeps_the_seam_from_its_floor() {
+    let (sin, cos) = (fmath::sin(SEAM), fmath::cos(SEAM));
+    let f = frame([0.0; 3], [cos, sin, 0.0], [-sin, cos, 0.0]);
+    for (near, retried) in [(0.5, true), (1.5, false)] {
+        // the window is as deep and wide as the slot, 3 high
+        let beyond = |big: f64, t: f64| {
+            let g =
+                |y: f64| 0.5 * (y * (big * big - y * y).sqrt() + big * big * fmath::asin(y / big));
+            g(4.0 + t) - g(near - t) - (6.0 - t) * (4.0 - near + 2.0 * t)
+        };
+        let window = |t: f64| (3.0 + 2.0 * t) * beyond(10.0 - t, t);
+        let volume = |t: f64| slotted_volume([0.5; 3], t) - window(t);
+        let mut bodies = Vec::new();
+        for down in [false, true] {
+            let outline = polygon(&[[near, 15.0], [4.0, 15.0], [4.0, 18.0], [near, 18.0]]);
+            let b = cut(
+                &slotted([0.5; 3], down),
+                &extrude_in(&f, outline, Vec::new(), 6.0, 12.0),
+            );
+            assert!((vol(&b) - volume(0.0)).abs() < 1e-6);
+            let want = volume(0.0) - volume(1.0);
+            bodies.push((format!("window {near} down {down}"), b, 1.0, want));
+        }
+        hold(&bodies, retried);
+    }
+}
+
+/// A slot at either end of the wall, each with its floor's corner alone brought past the seam:
+/// both ends of the one seam are asked for. Which goes first is not decided: the seam is left as
+/// it is, and the try with the seam turned builds the shell.
+#[test]
+fn a_seam_passed_at_both_its_ends_is_left_alone() {
+    let above = [[0.5, 35.0], [4.0, 36.0], [4.0, 52.0], [2.5, 52.0]];
+    let (sin, cos) = (fmath::sin(SEAM), fmath::cos(SEAM));
+    let f = frame([0.0; 3], [cos, sin, 0.0], [-sin, cos, 0.0]);
+    let outline: Vec<_> = above.iter().rev().map(|&[y, z]| [y, 50.0 - z]).collect();
+    let volume = |t: f64| quarried_volume(above, t) - quarried_away(above, t, 50.0 - t);
+    let mut bodies = Vec::new();
+    for down in [false, true] {
+        let below = extrude_in(&f, polygon(&outline), Vec::new(), 6.0, 12.0);
+        let b = cut(&quarried(above, false, down), &below);
+        assert!((vol(&b) - volume(0.0)).abs() < 1e-6);
+        let want = volume(0.0) - volume(1.0);
+        bodies.push((format!("both ends down {down}"), b, 1.0, want));
+    }
+    hold(&bodies, true);
 }
