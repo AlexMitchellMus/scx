@@ -172156,8 +172156,10 @@ on its rim, which the kernel's search has already read.
   with the rim's records and a zone of margin. A net run on past an open end, a net read by another's formula, a weight not shown positive, any other surface past its box: not shown clear, and the region keeps its sides
   on the supports.
 - **A stored box may leave a piece of its face out** (review 1324M): it is made over `Face::uv_box`, cut to a net's open ends and, at a closed net's cut, by up to four roundings of the parameter (`cut_rounding`), so a
-  node's box over it may too. `outruns_its_box` tells such faces (`net_reach` is not the uv box; a procedural face with a loop past its ends) and they are read whole before the descent. The review's net, closed with period 1
+  node's box over it may too. `past_its_box` tells such faces of nets and procedural surfaces (`Face::uv_reach_by` is not the uv box) and they are read whole before the descent, and once. The review's net, closed with period 1
   from 2^34, hung a point 0.037 into what the region passes over and was cleared by the root's box. Since PF9314 its strip of 1 / 128 is in the box; one three roundings wide is not. A wide and a narrow one are pinned at 0 and +-2^34, each beside a flat one.
+- **What tells so is charged too** (review 1337D): a side of the uv box that was not cut reads nothing. For each one that was, every use's weights, points or spans are read some hundreds at a time, each batch charged and the
+  stop polled before it. A face far clear of the chamfer whose trim is a spline of 65,536 spans costs 524,280 units more than with one span (weights and points, for four sides), on a net and on a surface kept as its definition.
 - One edge can hold any number of spline spans: they are found by halving among the knots, and each is charged, the stop polled and its hull taken before the next, so no list of them is made.
 - The first build read `NurbsSurface::points()`. They need not be the surface: with a middle weight of 5 and the rest 2, scaled from the smallest numbers there are, nine points at 0.5 give a middle at 5 / 11. A block on
   such a net over the rail lost 0.16697 mm3 to a complete chamfer, the Full check clean; never on main. Pinned beside a flat net.
@@ -172166,8 +172168,10 @@ on its rim, which the kernel's search has already read.
   13,776 bodies: 2790 refused before, none now, so none of the cured falls back to a refusal; none wrong, every volume within 4e-10 of the clipped section. A groove at 13 hairs, both orders, six placements (first build):
   refusals near 1.3e-5 and 2e-5 gone.
 - Six things near the rails (under the rail, a ledge along the whole wall, over the top, beside the wall, over the corner, past the end) at 14 gaps from 1e-6 to 2, ten second sizes, two first ones, both orders, Prove and
-  Sample, 6720 bodies: against main 524 more build, none is lost and none is wrong. 32 that the first build made are refused again as on main: 14 with a gap of
-  1e-5 and 18 with one of 0.5 or 0.50001, where the thing stands within the new margin of what the region passes over. Against main 653fe2ecb3 the same: 524 more build, none is lost.
+  Sample, 6720 bodies: against main 524 more build and none is lost. 32 that the first build made are refused again as on main: 14 with a gap of
+  1e-5 and 18 with one of 0.5 or 0.50001, where the thing stands within the new margin of what the region passes over. 188 of those that build, all at gaps of 1e-6 and
+  1e-5, where the weld can change the edge the second chamfer has, are not the simple expected volume: 108 are that of the shorter edge to 1e-7 mm3; 80 are off by no more than the gap's own volume, at most 2e-5 mm3,
+  with no exact volume known apart from that. All are Full clean.
 - **Left as they were** (base alike): a groove tilted in space, exactly 1e-5 past its floor, is refused naming a smaller size (the plan reads it before the crease trim does). A body of nets read as planes, chamfered
   in two calls whose sizes together reach the flat's width, is refused at every size (`Flatten`: the first chamfer's face is procedural); one of nets not read as planes is refused at the sizes where the second rail
   lies on the first's within the resolution, and builds past them. A chamfer beside something that stands within a tenth of its size of the rail, and a zone more, keeps the refusal in the narrow band.

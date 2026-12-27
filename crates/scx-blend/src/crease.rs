@@ -176,7 +176,6 @@ use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -10641,13 +10640,13 @@ impl Clear {
     /// air at a convex edge and all material at a concave one, so the region takes, or adds, what
     /// it does with its sides on the supports. Each face is held in its box, then in
     /// [`Clear::reach_of`]; one not shown outside so is one in the way. A face its box may not
-    /// hold ([`outruns_its_box`]) is read by itself first, since neither its box nor a node's over
-    /// it can clear it.
+    /// hold ([`past_its_box`]) is read by itself first, since neither its box nor a node's over it
+    /// can clear it, and not again in the descent.
     ///
     /// # Errors
     ///
-    /// [`CreaseError::Exhausted`] and [`CreaseError::Stopped`]: a unit for each node, face, and span
-    /// of an edge or a net read.
+    /// [`CreaseError::Exhausted`] and [`CreaseError::Stopped`]: a unit for each node, face, span
+    /// of an edge or a net, and use, weight and point of a pcurve read.
     fn holds_nothing(
         &self,
         body: &Brep,
@@ -10665,10 +10664,14 @@ impl Clear {
         if !tree.unboxed().is_empty() {
             return Ok(false);
         }
+        let mut read = BTreeSet::new();
         for f in body.faces() {
             step(budget, stop)?;
-            if outruns_its_box(f) && !self.is_clear_of(f, res, budget, stop)? {
-                return Ok(false);
+            if let Some(uv) = past_its_box(f, budget, stop)? {
+                if !self.is_clear_of(f, Some(uv), res, budget, stop)? {
+                    return Ok(false);
+                }
+                read.insert(f.id());
             }
         }
         let mut stack: Vec<_> = tree.root().into_iter().collect();
@@ -10683,13 +10686,13 @@ impl Clear {
             }
             for (id, b) in node.faces() {
                 step(budget, stop)?;
-                if boxed(b) {
+                if boxed(b) || read.contains(id) {
                     continue;
                 }
                 let Some(f) = body.face(*id) else {
                     return Ok(false);
                 };
-                if !self.is_clear_of(f, res, budget, stop)? {
+                if !self.is_clear_of(f, f.uv_box(), res, budget, stop)? {
                     return Ok(false);
                 }
             }
@@ -10697,20 +10700,22 @@ impl Clear {
         Ok(true)
     }
 
-    /// Whether the face `f` is shown outside by [`Clear::reach_of`], its rim's records included.
+    /// Whether the face `f`, held by `uv`, is shown outside by [`Clear::reach_of`], its rim's
+    /// records included.
     fn is_clear_of(
         &self,
         f: scx_brep::Face<'_>,
+        uv: Option<Extent2d>,
         res: Resolution,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, CreaseError> {
         let gap = f.rim_accuracy().map_or(0.0, |a| a.length().mm());
-        let reach = self.reach_of(f, budget, stop)?;
+        let reach = self.reach_of(f, uv, budget, stop)?;
         Ok(reach.is_some_and(|x| self.is_outside(&x, gap, res)))
     }
 
-    /// How far the bounded face `f` reaches, to within its records: a plane's in the hull of its
+    /// How far the bounded face `f`, held by `uv`, reaches, to within its records: a plane's in the hull of its
     /// edges, each in its own hull ([`Curve::hull_points`]) or its box; a net's in the certified
     /// hulls of the spans it lies over, its points divided by positive weights with their rounding.
     /// `None` for a face on another surface, one that runs on past an open end of its net, which
@@ -10719,6 +10724,7 @@ impl Clear {
     fn reach_of(
         &self,
         f: scx_brep::Face<'_>,
+        uv: Option<Extent2d>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Reaches>, CreaseError> {
@@ -10775,7 +10781,7 @@ impl Clear {
                 }
             }
             Surface::Nurbs(n) if core::ptr::eq(n.formula(), &raw const **n) => {
-                let Some(uv) = f.net_reach() else {
+                let Some(uv) = uv else {
                     return Ok(None);
                 };
                 let d = n.domain();
@@ -10810,36 +10816,36 @@ impl Clear {
     }
 }
 
-/// Whether `f` may run on past the box it is stored with, which holds the surface over
-/// [`scx_brep::Face::uv_box`] alone: that is cut to the open ends of the surface's domain, and at a
-/// net's period by a few roundings of its parameters, however wide those are (rows `PF7782`, `PF9314`).
+/// The parameters `f` reaches ([`scx_brep::Face::uv_reach_by`]) where it may run on past the box it is
+/// stored with, which holds the surface over [`scx_brep::Face::uv_box`] alone: that is cut to the open
+/// ends of the surface's domain, and at a net's period by a few roundings of its parameters, however
+/// wide those are (rows `PF7782`, `PF9314`). `None` where the stored box holds the face.
 ///
-/// perf: the loops' stored numbers read once for a side that was cut.
-fn outruns_its_box(f: scx_brep::Face<'_>) -> bool {
-    match f.surface() {
-        Surface::Nurbs(_) => f.net_reach() != f.uv_box(),
-        Surface::Procedural(p) => {
-            let d = p.domain();
-            [(ParamAxis::U, d.u), (ParamAxis::V, d.v)]
-                .into_iter()
-                .any(|(axis, d)| {
-                    let ParamDomain::Bounded(d) = d else {
-                        return false;
-                    };
-                    !f.uses().all(|u| {
-                        u.geom().stays(axis, d.min(), true) && u.geom().stays(axis, d.max(), false)
-                    })
-                })
-        }
-        // an analytic surface's box is not cut
-        _ => false,
+/// An analytic surface has no end but a sphere's poles. A face past one goes no farther from it than
+/// its records and the zone, which the stored box is grown by, and the pole is in the box.
+///
+/// perf: the loops' stored numbers read once for each side that was cut, and charged.
+fn past_its_box(
+    f: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CreaseError> {
+    if !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return Ok(None);
     }
+    let reach = f.uv_reach_by(|n| steps(n, budget, stop))?;
+    Ok(reach.filter(|_| reach != f.uv_box()))
 }
 
 /// One unit of the budget, and whether the call is stopped.
 fn step(budget: &mut Budget, stop: &Stop) -> Result<(), CreaseError> {
+    steps(1, budget, stop)
+}
+
+/// `n` units of the budget, and whether the call is stopped.
+fn steps(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), CreaseError> {
     stop.check().map_err(|_| CreaseError::Stopped)?;
-    budget.charge(1).map_err(CreaseError::Exhausted)
+    budget.charge(n).map_err(CreaseError::Exhausted)
 }
 
 /// The apex of `c`, the unit axis from it along the nappe that holds `c`'s circle, and the

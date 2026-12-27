@@ -4,7 +4,9 @@
 //! entity's accuracy and the body's resolution, so it holds every point of the exact entity
 //! and every place within the resolution of one.
 
-use scx_curve::{AngleAxis, Curve2, CurveError};
+use core::convert::Infallible;
+
+use scx_curve::{AngleAxis, Curve, Curve2, CurveError, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
@@ -178,6 +180,19 @@ impl UseGeom {
     /// on the knot can cross it.
     #[must_use]
     pub fn stays(&self, axis: ParamAxis, knot: f64, above: bool) -> bool {
+        let Ok(stays) = self.stays_by(axis, knot, above, &mut |_| Ok::<_, Infallible>(()));
+        stays
+    }
+
+    /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next,
+    /// at most [`READ_AT_ONCE`]; its error ends the read.
+    fn stays_by<E>(
+        &self,
+        axis: ParamAxis,
+        knot: f64,
+        above: bool,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let along = |x: f64, y: f64| match axis {
             ParamAxis::U => x,
             ParamAxis::V => y,
@@ -185,7 +200,7 @@ impl UseGeom {
         let side = |s: i32| if above { s >= 0 } else { s <= 0 };
         let near = |x: &Expansion| side(x.sub(&Expansion::of(knot)).sign());
         let (curve, over) = match self {
-            Self::Point(p) => return near(&Expansion::of(along(p.x, p.y))),
+            Self::Point(p) => return Ok(near(&Expansion::of(along(p.x, p.y)))),
             Self::Pcurve { curve, interval } => (curve, *interval),
         };
         match curve {
@@ -195,41 +210,82 @@ impl UseGeom {
                     Expansion::of(along(o.x, o.y)),
                     Expansion::of(along(d.x, d.y)),
                 );
-                [over.min(), over.max()]
+                return Ok([over.min(), over.max()]
                     .iter()
-                    .all(|t| near(&o.add(&d.mul(&Expansion::of(*t)))))
+                    .all(|t| near(&o.add(&d.mul(&Expansion::of(*t))))));
             }
             Curve2::Nurbs(c)
                 if c.domain().min() <= over.min()
                     && over.max() <= c.domain().max()
-                    && c.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0)) =>
+                    && match c.weights() {
+                        None => true,
+                        Some(w) => all_by(w, charge, |w| *w > 0.0)?,
+                    } =>
             {
-                match c.weighted_points().zip(c.weights()) {
-                    None => c
-                        .points()
-                        .iter()
-                        .all(|p| near(&Expansion::of(along(p[0], p[1])))),
-                    Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
-                        let on = Expansion::of(knot).mul(&Expansion::of(*w));
-                        side(Expansion::of(along(q[0], q[1])).sub(&on).sign())
+                return match c.weighted_points().zip(c.weights()) {
+                    None => all_by(c.points(), charge, |p| {
+                        near(&Expansion::of(along(p[0], p[1])))
                     }),
-                }
+                    Some((q, w)) => {
+                        for (q, w) in q.chunks(READ_AT_ONCE).zip(w.chunks(READ_AT_ONCE)) {
+                            charge(q.len() as u64)?;
+                            if !q.iter().zip(w).all(|(q, w)| {
+                                let on = Expansion::of(knot).mul(&Expansion::of(*w));
+                                side(Expansion::of(along(q[0], q[1])).sub(&on).sign())
+                            }) {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                };
             }
             Curve2::AngleLine(l) => {
                 let along = match axis {
                     ParamAxis::U => AngleAxis::U,
                     ParamAxis::V => AngleAxis::V,
                 };
-                l.stays(along, over, knot, above)
+                return Ok(l.stays(along, over, knot, above));
             }
-            _ => {
-                let p = curve.enclose_over(over.min(), over.max());
+            _ => {}
+        }
+        // by its enclosure, so many spans of a spline at once
+        let (knots, shift) = match curve {
+            Curve2::Nurbs(c) => (c.knots(), ParamShift::NONE),
+            Curve2::OnChart(c) => match c.curve() {
+                Curve::Nurbs(n) => (n.knots(), c.shift()),
+                _ => (&[][..], ParamShift::NONE),
+            },
+            _ => (&[][..], ParamShift::NONE),
+        };
+        let mut inner = knots
+            .get(
+                knots.partition_point(|&k| shift.apply(k) <= over.min())
+                    ..knots.partition_point(|&k| shift.apply(k) < over.max()),
+            )
+            .unwrap_or_default();
+        let mut from = over.min();
+        loop {
+            let (some, more) = inner.split_at(inner.len().min(READ_AT_ONCE));
+            let to = match some.last() {
+                Some(&k) if !more.is_empty() => shift.apply(k),
+                _ => over.max(),
+            };
+            charge(some.len() as u64 + 1)?;
+            if to > from || from == over.min() {
+                let p = curve.enclose_over(from, to);
                 let x = match axis {
                     ParamAxis::U => p.x,
                     ParamAxis::V => p.y,
                 };
-                if above { x.lo >= knot } else { x.hi <= knot }
+                if !(if above { x.lo >= knot } else { x.hi <= knot }) {
+                    return Ok(false);
+                }
             }
+            if more.is_empty() {
+                return Ok(true);
+            }
+            (inner, from) = (more, to);
         }
     }
 
@@ -281,6 +337,25 @@ impl UseGeom {
         }
         None
     }
+}
+
+/// How many of a pcurve's stored numbers or spans are read between two charges
+/// ([`Face::uv_reach_by`]).
+const READ_AT_ONCE: usize = 256;
+
+/// Whether `holds` holds of every one of `all`, each batch of them charged before it is read.
+fn all_by<T, E>(
+    all: &[T],
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+    holds: impl Fn(&T) -> bool,
+) -> Result<bool, E> {
+    for some in all.chunks(READ_AT_ONCE) {
+        charge(some.len() as u64)?;
+        if !some.iter().all(&holds) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// How far a side of [`FaceRecord::uv_extent`] may fall short of the true extreme: `1e-12`
@@ -437,26 +512,52 @@ impl<S: Stage> Face<'_, S> {
     /// perf: the loops' stored numbers read once for a side cut to an open end.
     #[must_use]
     pub fn net_reach(self) -> Option<Extent2d> {
-        let Surface::Nurbs(net) = self.surface() else {
+        let Surface::Nurbs(_) = self.surface() else {
             return None;
         };
-        let (c, whole) = (
-            self.uv_cover()?,
-            Boundary::of(self.rec).uncut_box(self.rec)?,
-        );
-        let side = |axis, cut: f64, whole: f64, above| {
-            let kept = cut == whole
-                || net.period(axis).is_some()
-                || self.uses().all(|u| u.geom().stays(axis, cut, above));
-            if kept { cut } else { whole }
+        let Ok(reach) = self.uv_reach_by(|_| Ok::<_, Infallible>(()));
+        reach
+    }
+
+    /// A box of uv that holds all of the face, on any surface: [`Face::uv_box`], but where that is cut
+    /// to an open end or at a net's period, a side stays on the cut only if every use is proved on the
+    /// near side of it ([`UseGeom::stays`]), and is the loops' own enclosure otherwise. The box that
+    /// the face is stored with is over the uv box, so where the two differ it may not hold the face.
+    /// `None` where the uv box is.
+    ///
+    /// `charge` is told before each read how much it is: 1 for each use at each side that was cut,
+    /// and the weights, control points and spans of its pcurve, some hundreds at once. A side that was
+    /// not cut costs nothing.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn uv_reach_by<E>(
+        self,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<Extent2d>, E> {
+        let (Some(cut), Some(whole)) = (self.uv_box(), self.uv_uncut()) else {
+            return Ok(None);
+        };
+        let mut side = |axis, cut: f64, whole: f64, above| {
+            if cut == whole {
+                return Ok(cut);
+            }
+            for u in self.uses() {
+                charge(1)?;
+                if !u.geom().stays_by(axis, cut, above, &mut charge)? {
+                    return Ok(whole);
+                }
+            }
+            Ok(cut)
         };
         let (u, v) = (ParamAxis::U, ParamAxis::V);
-        Extent2d::from_bounds(
-            side(u, c.x_min(), whole.x_min(), true),
-            side(v, c.y_min(), whole.y_min(), true),
-            side(u, c.x_max(), whole.x_max(), false),
-            side(v, c.y_max(), whole.y_max(), false),
-        )
+        Ok(Extent2d::from_bounds(
+            side(u, cut.x_min(), whole.x_min(), true)?,
+            side(v, cut.y_min(), whole.y_min(), true)?,
+            side(u, cut.x_max(), whole.x_max(), false)?,
+            side(v, cut.y_max(), whole.y_max(), false)?,
+        ))
     }
 
     /// A box holding the face's region in uv: the hull of its loops when it has an outer
@@ -812,6 +913,44 @@ mod tests {
     use super::*;
     use scx_curve::{AngleLine2, arcs::Arcs};
     use scx_num::{extent1d::Extent1d, frame::Sense};
+
+    /// A pcurve run on past its spline is read by its enclosure, some hundreds of spans at once,
+    /// each charged before it: one span past the knot is seen, wherever it is.
+    #[test]
+    fn a_long_spline_read_by_its_enclosure_is_charged_in_batches() {
+        let spans = 1000_u32;
+        let read = |low: Option<u32>, fail: Option<usize>| {
+            let at = |k: u32| f64::from(k) / f64::from(spans);
+            let knots = [vec![0.0], (0..=spans).map(at).collect(), vec![1.0]].concat();
+            let points = (0..=spans)
+                .map(|k| [at(k), if low == Some(k) { -1.0 } else { 0.0 }])
+                .collect();
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let curve = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                interval: Extent1d::new(0.0, 1.0 + 1e-9).unwrap(),
+            };
+            let mut told = Vec::new();
+            let stays = geom.stays_by(ParamAxis::V, -0.5, true, &mut |n| {
+                told.push(n);
+                if fail == Some(told.len()) {
+                    Err(())
+                } else {
+                    Ok(())
+                }
+            });
+            (stays, told)
+        };
+        let (stays, told) = read(None, None);
+        assert_eq!(stays, Ok(true));
+        assert!(told.iter().all(|n| *n <= 1 + READ_AT_ONCE as u64));
+        assert!(told.iter().sum::<u64>() >= u64::from(spans));
+        for low in [1, 256, 257, 600, 999] {
+            assert_eq!(read(Some(low), None).0, Ok(false), "{low}");
+        }
+        assert_eq!(read(None, Some(2)), (Err(()), told[..2].to_vec()));
+    }
 
     #[test]
     fn a_single_arc_inside_its_patch_and_one_reaching_beyond_it() {

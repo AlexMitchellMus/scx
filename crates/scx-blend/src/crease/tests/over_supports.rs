@@ -64,9 +64,12 @@ fn rounded_net() -> NurbsSurface<3> {
     n
 }
 
-/// What stands over the part's top: x 3 to 7 and up to z = 2, on a net along x and then y.
-struct Lump<'a> {
-    under: &'a NurbsSurface<3>,
+/// What stands over the part's top: x 3 to 7 and up to z = 2, on a flat surface along x, 0 to 1, and
+/// then y.
+struct Lump {
+    under: Surface,
+    /// How high the corners of `under` are.
+    z: f64,
     /// Where it stands along y, and the net's second parameters there.
     y: [f64; 2],
     v: [f64; 2],
@@ -74,6 +77,23 @@ struct Lump<'a> {
     along: [Option<Curve>; 2],
     /// The record of each edge.
     rec: Option<f64>,
+    /// The first edge's pcurve on `under`, else a line.
+    trim: Option<Curve2>,
+}
+
+impl Lump {
+    /// On the net `under` over y 1 to 5, each edge a line.
+    fn on(under: &NurbsSurface<3>) -> Self {
+        Self {
+            z: under.points().points()[0][2],
+            under: Surface::Nurbs(Arc::new(under.clone())),
+            y: [1.0, 5.0],
+            v: [0.0, 1.0],
+            along: [None, None],
+            rec: None,
+            trim: None,
+        }
+    }
 }
 
 /// A block over y 1 to 5, its under side on `under`, whose edges along x are the net's own where
@@ -81,18 +101,15 @@ struct Lump<'a> {
 fn lump(under: &NurbsSurface<3>, bent: bool, rec: Option<f64>) -> Brep {
     let own = |v| bent.then(|| Curve::Nurbs(Arc::new(under.iso(ParamAxis::V, v).unwrap())));
     standing(&Lump {
-        under,
-        y: [1.0, 5.0],
-        v: [0.0, 1.0],
         along: [own(0.0), own(1.0)],
         rec,
+        ..Lump::on(under)
     })
 }
 
-fn standing(l: &Lump<'_>) -> Brep {
+fn standing(l: &Lump) -> Brep {
     let ([y0, y1], [v0, v1]) = (l.y, l.v);
-    let z = l.under.points().points()[0][2];
-    let corners: Vec<Point3> = [z, 2.0]
+    let corners: Vec<Point3> = [l.z, 2.0]
         .iter()
         .flat_map(|&z| [[3.0, y0], [7.0, y0], [7.0, y1], [3.0, y1]].map(|[x, y]| (x, y, z)))
         .map(|(x, y, z)| Point3::new(x, y, z))
@@ -150,12 +167,15 @@ fn standing(l: &Lump<'_>) -> Brep {
                     let (o, d) = (Point2::new(o[0], o[1]), Point2::new(d[0], d[1]));
                     Curve2::Line(Line2::new(o, d - Point2::ORIGIN).unwrap())
                 };
-                let pcurve = matches!(surface, Surface::Nurbs(_)).then(|| match edge {
-                    0 => uv([0.0, v0], [1.0, 0.0]),
-                    1 => uv([1.0, v0], [0.0, v1 - v0]),
-                    2 => uv([0.0, v1], [1.0, 0.0]),
-                    _ => uv([0.0, v0], [0.0, v1 - v0]),
-                });
+                let pcurve = matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)).then(
+                    || match edge {
+                        0 if l.trim.is_some() => l.trim.clone().unwrap(),
+                        0 => uv([0.0, v0], [1.0, 0.0]),
+                        1 => uv([1.0, v0], [0.0, v1 - v0]),
+                        2 => uv([0.0, v1], [1.0, 0.0]),
+                        _ => uv([0.0, v0], [0.0, v1 - v0]),
+                    },
+                );
                 RegionUse {
                     edge,
                     sense: if forward {
@@ -172,10 +192,7 @@ fn standing(l: &Lump<'_>) -> Brep {
     };
     let (f, r) = (true, false);
     let faces = vec![
-        on(
-            Surface::Nurbs(Arc::new(l.under.clone())),
-            [(0, f), (1, f), (2, r), (3, r)],
-        ),
+        on(l.under.clone(), [(0, f), (1, f), (2, r), (3, r)]),
         on(flat(4, 5, 6), [(4, f), (5, f), (6, r), (7, r)]),
         on(flat(0, 1, 5), [(0, f), (9, f), (4, r), (8, r)]),
         on(flat(1, 2, 6), [(1, f), (10, f), (5, r), (9, r)]),
@@ -214,7 +231,7 @@ fn front_is_outside(body: &Brep) -> bool {
     let c = Clear::of(&r, &cuts).unwrap();
     let f = body.face(flat_at(body, 1, 1.0)).unwrap();
     let gap = f.rim_accuracy().map_or(0.0, |a| a.length().mm());
-    let reach = c.reach_of(f, &mut Budget::unlimited(), &Stop::new());
+    let reach = c.reach_of(f, f.uv_box(), &mut Budget::unlimited(), &Stop::new());
     c.is_outside(&reach.unwrap().unwrap(), gap, body.resolution())
 }
 
@@ -309,11 +326,9 @@ fn a_face_past_the_cut_of_its_net_is_read_whatever_its_box_says() {
         let strip = 3.0 * step;
         for (low, clear) in [(33.0 / 64.0, true), (29.0 / 64.0, false)] {
             let body = standing(&Lump {
-                under: &closed_net(h, step, low),
                 y: [1.0 - strip, 1.125],
                 v: [h - strip, h + 0.125],
-                along: [None, None],
-                rec: None,
+                ..Lump::on(&closed_net(h, step, low))
             });
             assert_eq!(free(&both(&part, &body)), clear, "{h} {step} {low}");
         }
@@ -327,11 +342,9 @@ fn a_face_past_an_open_end_of_its_net_is_not_cleared_by_its_box() {
     let (part, under) = (part(), net(1.0, 0.0, None));
     for (past, clear) in [(0.0, true), (f64::EPSILON * 4096.0, false)] {
         let body = standing(&Lump {
-            under: &under,
             y: [1.0 - 4.0 * past, 5.0],
             v: [-past, 1.0],
-            along: [None, None],
-            rec: None,
+            ..Lump::on(&under)
         });
         assert_eq!(free(&both(&part, &body)), clear, "{past}");
     }
@@ -361,11 +374,8 @@ fn a_long_spline_edge_is_charged_by_its_spans() {
         let knots = KnotVector::new(1, knots).unwrap();
         let curve = NurbsCurve::new(knots, points, None).unwrap();
         standing(&Lump {
-            under: &under,
-            y: [1.0, 5.0],
-            v: [0.0, 1.0],
             along: [Some(Curve::Nurbs(Arc::new(curve))), None],
-            rec: None,
+            ..Lump::on(&under)
         })
     };
     let walk = |body: &Brep, budget: &mut Budget| {
@@ -390,6 +400,80 @@ fn a_long_spline_edge_is_charged_by_its_spans() {
     }
     assert!(front_is_outside(&long));
     assert!(!front_is_outside(&with(1000, 0.5 * tol.mm())));
+}
+
+/// The straight pcurve of a lump's first edge as a rational spline of `spans` spans.
+fn long_trim(spans: u32) -> Curve2 {
+    let at = |k: u32| f64::from(k) / f64::from(spans);
+    let knots = [vec![0.0], (0..=spans).map(at).collect(), vec![1.0]].concat();
+    let points: Vec<_> = (0..=spans).map(|k| [at(k), 0.0]).collect();
+    let weights = vec![1.0; points.len()];
+    let knots = KnotVector::new(1, knots).unwrap();
+    Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+    ))
+}
+
+/// Row PF9562 (t2 1337D): whether a face goes past its box is read off its pcurves, and that work is
+/// charged and can be stopped, also for a face far clear of the chamfer: on a surface kept as its
+/// definition and on a net, the same edges in space with a trim of 1 span and of 65,536.
+#[test]
+fn a_long_pcurve_is_charged_by_what_is_read_of_it() {
+    const SPANS: u32 = 65_536;
+    let (part, z) = (part(), 1.0);
+    let extrusion = scx_surface::Extrusion::new(
+        &Curve::Line(Line::new(Point3::new(3.0, 1.0, z), Vec3::new(4.0, 0.0, 0.0)).unwrap()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Vec3::new(0.0, 4.0, 0.0),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+    .unwrap();
+    let kept = scx_surface::Procedural::new(extrusion).unwrap();
+    let on = net(z, 0.0, None);
+    let (r, cuts) = round(&part);
+    let clear = Clear::of(&r, &cuts).unwrap();
+    for under in [Surface::Procedural(Arc::new(kept)), Lump::on(&on).under] {
+        let [short, long] = [1, SPANS].map(|spans| {
+            standing(&Lump {
+                under: under.clone(),
+                trim: Some(long_trim(spans)),
+                ..Lump::on(&on)
+            })
+        });
+        let spent = |body: &Brep| {
+            let _ = body.face_tree();
+            let mut budget = Budget::unlimited();
+            assert_eq!(
+                clear.holds_nothing(body, &mut budget, &Stop::new()),
+                Ok(true)
+            );
+            budget.used()
+        };
+        let (few, many) = (spent(&short), spent(&long));
+        // its weights and its points, for each of the four sides: the face fills its domain, and every
+        // side of its loops' enclosure passes that by a rounding
+        assert_eq!(many - few, 8 * u64::from(SPANS - 1));
+        for limit in [few, few + 1000, many - 1] {
+            let halted = clear.holds_nothing(&long, &mut Budget::new(limit), &Stop::new());
+            assert!(
+                matches!(halted, Err(CreaseError::Exhausted(_))),
+                "{limit}: {halted:?}"
+            );
+        }
+        // stopped on the way, it ends within some hundreds more
+        let face = long.faces().find(|f| f.surface() == &under).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut told = 0;
+        let halted = face.uv_reach_by(|n| {
+            told += n;
+            if told > 1000 {
+                stop.set();
+            }
+            steps(n, &mut budget, &stop)
+        });
+        assert_eq!(halted, Err(CreaseError::Stopped));
+        assert!(told < 2000 && budget.used() <= 1000, "{told}");
+    }
 }
 
 /// The walk is charged and asks whether it is stopped; a halt is no answer about the body.
