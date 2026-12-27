@@ -172132,3 +172132,27 @@ on its rim, which the kernel's search has already read.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10206 as built (12-27): Surface Trim's keep points measure the faces near them (PR #779, donmahallem; issue #777)
+
+- **Before:** `picked_regions` asked for every face within reach of the whole body, so each keep point measured its exact distance to every face of the cut sheet: points times faces.
+- **Now:** the nearest vertex, found through one box tree over the vertices, says how far to look. The faces within that distance and four times the widest coincidence are measured. The point is settled only where the nearest face found lies inside that reach by twice the widest coincidence; otherwise every face is measured, as before.
+- **Why the answer is the same.** A face's box is grown by the widest record of its rim and the resolution, so it holds every point the face is measured to. A face left out has its box or its distance past the reach. It is then farther than the nearest by more than any two faces' coincidence, so it is neither nearer nor as near.
+  The nearest vertex is only where to look: one farther off its faces than it records, or on a wire, can cost a second search, never a wrong pick. A body with no vertex measures every face at once.
+- **The one difference:** a far face that can't be measured, or whose measuring runs past the work limit, no longer refuses the trim. That is right: its box alone shows it can't decide the point.
+- **Charged:** a unit for each 64 vertices put in the tree and for each 64 boxes looked at. The stop is asked before the tree is built.
+- **Compared, both ways side by side:** 364,176 picks on 218 cut sheets (planes, cylinders, cones, balls, tori, nets), as made, with wide edge and vertex records, and with vertices moved inside their records; points on, beside and between faces, and out to 1e10 mm. The same region or the same refusal every time. At 50,971 of them a work limit between the two costs was set: the old way ran out, the new one picked the same region as without a limit.
+- **Cost**, thousands of instructions for a whole trim (release, a strip of n unit squares cut along its middle):
+
+| squares | points | before | now |
+|---:|---:|---:|---:|
+| 1 | 1 | 707 | 714 |
+| 2 | 1 | 1,234 | 1,236 |
+| 8 | 8 | 4,988 | 4,659 |
+| 32 | 32 | 26,190 | 19,083 |
+| 128 | 128 | 205,793 | 86,220 |
+| 512 | 512 | 2,384,510 | 477,635 |
+
+- pin: `keep_picked` (`solidcore-ops/src/trim.rs`) measures every point to every face; the choice of region is the same.
+- sampled: none. slow-downs: up to 1% on a sheet of one or two faces, and two units of work. retries: none; the second, whole search is for a point the first can't settle, as written above.
+- Tests: `near_faces_pick_as_all_faces_do`, `the_nearest_vertex_is_the_nearest_of_all`, `a_region_within_the_nearest_vertexs_record_is_as_near`, `a_picks_work_does_not_grow_with_the_sheet`.
