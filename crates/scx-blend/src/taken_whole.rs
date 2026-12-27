@@ -774,9 +774,11 @@ fn over(
     Ok(false)
 }
 
-/// The length two edges on one wall along `n` have over one another, seen along `n`; negative the
-/// gap between them. Arcs about one axis are read in their turns, straight stretches between their
-/// ends: a rational one's middle parameter may stand anywhere on it.
+/// How far two edges on one wall along `n` stand over one another, seen along `n`; negative the gap
+/// between them. Of straight stretches it is the length they share, read between their ends: a rational
+/// one's middle parameter may stand anywhere on it. Of arcs about one axis it is an overlap margin, the
+/// half widths of both less the turn between their middles: more than the shared length where one is
+/// inside the other.
 fn shared([(c, s), (d, t)]: [(&Curve, Extent1d); 2], n: Vec3) -> f64 {
     let flat = |v: Vec3| v - n * v.dot(n);
     if let (Curve::Circle(a), Curve::Circle(b)) = (c, d) {
