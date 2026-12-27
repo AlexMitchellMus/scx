@@ -27,7 +27,7 @@ pub struct AffineSolutions {
 /// a largest entry of 1: `None` where the equations left without a pivot miss by more than
 /// `tolerance` (in those rows' scale), where `A` has no columns, where `b` is not as long as
 /// `A` has rows, where a value of `A`, `b` or the solutions is not finite, or where the
-/// directions are too large to store ([`crate::limits::MAX_ALLOC_BYTES`]).
+/// directions together are too large to store ([`crate::limits::MAX_ALLOC_BYTES`]).
 #[must_use]
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is refused
 pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineSolutions> {
@@ -35,7 +35,7 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
     if n == 0 || b.len() != a.num_rows() || !finite(a.as_slice()) || !finite(b) {
         return None;
     }
-    // at least `n` less the rows are free; a lower rank adds no more than `A` itself holds
+    // at least `n` less the rows are free; the rank tells the rest
     let free = n.saturating_sub(a.num_rows());
     if !n.checked_mul(free.max(1)).is_some_and(fits::<f64>) {
         return None;
@@ -101,6 +101,9 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
         Some(x)
     };
     let origin = solved(&|row| row.last().copied())?;
+    if !n.checked_mul(n - rank).is_some_and(fits::<f64>) {
+        return None;
+    }
     let mut directions = Vec::with_capacity(n - rank);
     for f in rank..n {
         let mut z = solved(&|row| row.get(f).map(|x| -x))?;
@@ -112,9 +115,10 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
 }
 
 /// The `x` at which `|A x - b|` is least, by Householder QR: `None` for fewer rows than
-/// columns, for a `b` not as long as `A` has rows, for a value not finite, and where `A`'s
-/// columns are dependent (a diagonal entry of the triangle at most `tolerance` of the
-/// largest).
+/// columns, for a `b` not as long as `A` has rows, where a value of `A`, `b` or `x` is not
+/// finite, and where `A`'s columns are dependent (a diagonal entry of the triangle at most
+/// `tolerance` of the largest). The squares of the entries, and their products with `b`, must
+/// stay in the range: past it the answer is `None` or wrong.
 #[must_use]
 pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> {
     let (m, n) = (a.num_rows(), a.num_columns());
@@ -144,7 +148,8 @@ pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> 
 
 /// The upper triangle `R` of `A`'s QR factors, square: `|R x| = |A x|` for every `x`, so a
 /// least squares over the rows of `A` is one over the rows of `R`. `None` for fewer rows than
-/// columns, and for a value not finite.
+/// columns, for no columns, and where a value of `A` or `R` is not finite. The products of the
+/// entries must stay in the range: a column whose squares underflow counts as zero.
 #[must_use]
 pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
     let (m, n) = (a.num_rows(), a.num_columns());
@@ -175,15 +180,15 @@ fn columns_of(a: &Matrix) -> Vec<Vec<f64>> {
 
 /// Householder's reflections that clear the first `count` columns below their diagonal,
 /// applied to every column after each: the triangle's diagonal, its rows above the diagonal
-/// left in the columns. A zero column is left as it is, its diagonal zero.
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is a zero column, its diagonal refused
+/// left in the columns. A zero column is left as it is, its diagonal zero; so is one whose
+/// squares are all under the range. One whose squares overflow leaves values not finite.
 fn reflect(columns: &mut [Vec<f64>], count: usize) -> Option<Vec<f64>> {
     let mut diagonal = Vec::with_capacity(count);
     for k in 0..count {
         let (done, rest) = columns.split_at_mut_checked(k + 1)?;
         let column = done.last_mut()?.get_mut(k..)?;
         let size = column.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if !(size > 0.0) {
+        if size == 0.0 {
             diagonal.push(0.0);
             continue;
         }
@@ -204,6 +209,14 @@ fn reflect(columns: &mut [Vec<f64>], count: usize) -> Option<Vec<f64>> {
     Some(diagonal)
 }
 
+/// Whether a sum of squares is in `[2^-128, 2^128]`, far from where a square leaves the range:
+/// its terms are finite, and those that underflow are too small to count. Not for 0 or a NaN.
+pub(crate) fn in_plain_range(squares: f64) -> bool {
+    const LEAST: f64 = f64::from_bits((1023 - 128) << 52);
+    const MOST: f64 = f64::from_bits((1023 + 128) << 52);
+    (LEAST..=MOST).contains(&squares)
+}
+
 /// A power of two that takes a finite `largest` above 0 into `[2^-51, 4)`, and into `[1, 2)`
 /// where it is normal and below `2^1023`: the squares of values up to `largest` then have a
 /// sum in the range. It is finite and above 0 for each `largest`.
@@ -212,8 +225,12 @@ pub(crate) fn unit_scale(largest: f64) -> f64 {
     f64::from_bits(2046_u64.saturating_sub(exponent).max(1) << 52)
 }
 
+/// Whether every value is finite.
 fn finite(x: &[f64]) -> bool {
-    x.iter().all(|x| x.is_finite())
+    // perf: no branch a value; a step past the largest finite value's bits sets the top bit
+    const STEP: u64 = 1 << 52;
+    let seen = x.iter().fold(0, |m, x| m | (x.abs().to_bits() + STEP));
+    seen >> 63 == 0
 }
 
 #[cfg(test)]
@@ -337,6 +354,21 @@ mod tests {
         assert_eq!(s.directions, [[1.0, 0.0], [0.0, 1.0]]);
         for n in [1 << 20, usize::MAX] {
             assert_eq!(affine_solutions(&matrix(0, n, &[]), &[], 1e-9), None);
+        }
+        // two rows of rank 0: `n (n - 2)` values fit the limit, and the `n n` directions do not
+        let n = 11_586;
+        let zeros = matrix(2, n, &vec![0.0; 2 * n]);
+        assert_eq!(affine_solutions(&zeros, &[0.0; 2], 1e-9), None);
+    }
+
+    /// A solution or a triangle past the range is refused.
+    #[test]
+    fn a_reduction_past_the_range_is_refused() {
+        let small = matrix(1, 1, &[1e-150]);
+        assert_eq!(least_squares(&small, &[1e200], 1e-12), None);
+        for a in [&[1e200][..], &[1.0, f64::MAX, 1.0, f64::MAX]] {
+            let n = a.len().isqrt();
+            assert_eq!(triangular_factor(&matrix(n, n, a)), None, "{a:?}");
         }
     }
 }

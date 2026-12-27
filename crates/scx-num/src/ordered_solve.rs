@@ -102,14 +102,13 @@ impl Band {
     /// cannot hold a `v` other than 0 outside the band or the matrix: the factorisation then
     /// refuses the matrix.
     pub fn add(&mut self, r: usize, s: usize, v: f64) {
-        match self.index(r, s) {
-            None => self.outside |= v != 0.0,
-            Some(i) if r <= s => {
-                if let Some(x) = self.a.get_mut(i) {
-                    *x += v;
-                }
-            }
-            Some(_) => {}
+        // perf: the test for a value outside costs some 8 instructions an entry
+        if r > s {
+            self.outside |= (r >= self.n || r - s > self.bw) && v != 0.0;
+        } else if let Some(x) = self.index(r, s).and_then(|i| self.a.get_mut(i)) {
+            *x += v;
+        } else {
+            self.outside |= v != 0.0;
         }
     }
 

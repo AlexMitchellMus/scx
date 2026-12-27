@@ -337,6 +337,11 @@ impl Affine {
     #[must_use]
     pub fn axis_lengths(&self) -> [f64; 3] {
         self.axes.map(|a| {
+            // perf: the test costs some 14 instructions an axis over the plain root
+            let squares = a.x * a.x + a.y * a.y + a.z * a.z;
+            if crate::dense::in_plain_range(squares) {
+                return squares.sqrt();
+            }
             // by a power of two, so that no square that counts leaves the range
             let scale = crate::dense::unit_scale(a.x.abs().max(a.y.abs()).max(a.z.abs()));
             let a = a * scale;
@@ -3293,6 +3298,13 @@ mod tests {
             let [x, y, z] = map.axis_lengths();
             assert!((x / s - 5.0).abs() <= 4e-15, "{s:e}: {x:e}");
             assert_eq!((y, z), (s, 0.0));
+        }
+        // the same bits on both sides of where the scale begins
+        let image = Vec3::new(0.3, -1.7, 0.9);
+        let length = |v: Vec3| Affine::from_axes(v, v, v, Point3::ORIGIN).axis_lengths()[0];
+        for e in -900..=900 {
+            let s = crate::fmath::powi(2.0, e);
+            assert_eq!(length(image * s), length(image) * s, "2^{e}");
         }
         let least = Affine::from_axes(Vec3::X * 5e-324, Vec3::Y, Vec3::Z, Point3::ORIGIN);
         assert_eq!(least.axis_lengths(), [5e-324, 1.0, 1.0]);
