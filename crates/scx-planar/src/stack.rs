@@ -68,9 +68,18 @@ struct Strand {
     /// The copies it is on the boundary of, as it is placed at step 0, each with whether
     /// the copy's own boundary runs the same way (its area is on the left).
     on: Vec<(StackSource, bool)>,
-    /// For copies `-span..=span`, the running counts of those with area on its left and on
-    /// its right, and of those undecided: entry `i` counts the first `i` copies.
+    /// Running counts of the copies with area on the left, on the right, and undecided.
+    /// Entry `i` counts the first `i` copies in [`Stack::counted`].
     counts: Vec<[u32; 3]>,
+}
+
+impl Strand {
+    /// The extremes of the sorted source copies, which always include copy zero.
+    fn sources(&self) -> (i64, i64) {
+        let first = self.on.first().map_or(0, |(o, _)| o.copy);
+        let last = self.on.last().map_or(0, |(o, _)| o.copy);
+        (first, last)
+    }
 }
 
 /// A region's boundary arranged against its copies moved along y by whole steps (module
@@ -78,7 +87,8 @@ struct Strand {
 #[derive(Debug, Clone)]
 pub struct Stack {
     step: f64,
-    span: i64,
+    reach: i64,
+    met: i64,
     points: Vec<Point2>,
     strands: Vec<Strand>,
 }
@@ -217,8 +227,8 @@ fn meets(
 /// whole steps up to `reach` (those beyond are apart), until no new point is carried.
 ///
 /// A strand is asked about the copies within `met` of a copy it lies on ([`Stack::sides`]),
-/// and is cut by those ([`meets`]). A strand on two copies, `0` and `k`, is asked also about
-/// the copies within `met` of `k`, up to `2 met` from `0`: a copy `m` there crosses the
+/// and is cut by those ([`meets`]). A strand also on copy `k` is asked about the copies
+/// within `met` of `k`, however far `k` is from `0`: a copy `m` there crosses the
 /// piece of segment `s` at `p` only where it crosses the piece of segment `u` it shares the
 /// stretch with, at `p - k step`, and `|m - k| <= met`, so `u` is cut there already, and the
 /// cut carried along the stretch cuts `s`. The same holds for an end of either segment
@@ -392,9 +402,6 @@ impl Stack {
         if met < 1 {
             return Ok(None);
         }
-        // A strand on two copies is placed by one of them, so the copies it is asked about
-        // lie up to twice as far from it.
-        let span = reach.min(2 * met);
         // Each segment is cut by the copies met; where it shares a stretch with another
         // copy's boundary, also where that copy's segment is cut (`carried`), so the two
         // pieces there end alike and are one strand (PF969, SD19).
@@ -424,7 +431,8 @@ impl Stack {
         }
         let mut stack = Self {
             step,
-            span,
+            reach,
+            met,
             points: points.places,
             strands: Vec::new(),
         };
@@ -487,6 +495,16 @@ impl Stack {
         }
     }
 
+    /// A strand can be placed by any of its sources. Each can be asked about neighbours
+    /// up to `met` steps away. The sources themselves can be farther apart: the bottom
+    /// and top of a rectangle three steps high share a strand even when only one step
+    /// is met. Beyond `reach` even the bounding boxes are apart.
+    fn counted(&self, strand: &Strand) -> RangeInclusive<i64> {
+        let (first, last) = strand.sources();
+        first.saturating_sub(self.met).max(-self.reach)
+            ..=last.saturating_add(self.met).min(self.reach)
+    }
+
     /// Counts, for each strand, the copies holding the area beside it.
     fn count(
         &mut self,
@@ -503,8 +521,13 @@ impl Stack {
             let m = middle(strand.geo, self.at(strand.from), self.at(strand.to));
             let mut sum = [0_u32; 3];
             let mut counts = vec![sum];
-            for copy in -self.span..=self.span {
-                let own = strand.on.iter().find(|(s, _)| s.copy == copy);
+            // Walk the sorted sources once, even when every step shares this strand.
+            let mut sources = strand.on.iter().peekable();
+            for copy in self.counted(strand) {
+                while sources.peek().is_some_and(|(s, _)| s.copy < copy) {
+                    sources.next();
+                }
+                let own = sources.peek().copied().filter(|(s, _)| s.copy == copy);
                 let p = moved(m, -(copy as f64) * self.step);
                 let beside = if let Some(&(_, same)) = own {
                     [same, !same, false]
@@ -554,8 +577,7 @@ impl Stack {
     pub fn strands(&self, copies: RangeInclusive<i64>) -> impl Iterator<Item = Directed> + '_ {
         let (lo, hi) = (*copies.start(), *copies.end());
         self.strands.iter().enumerate().flat_map(move |(i, s)| {
-            let first = s.on.first().map_or(0, |(o, _)| o.copy);
-            let last = s.on.last().map_or(0, |(o, _)| o.copy);
+            let (first, last) = s.sources();
             (lo - last..=hi - first)
                 .filter(move |q| s.on.iter().any(|(o, _)| (lo..=hi).contains(&(o.copy + q))))
                 .map(move |step| Directed {
@@ -582,13 +604,14 @@ impl Stack {
             .strands
             .get(d.strand)
             .ok_or(RegionBooleanError::Defect)?;
-        let lo = (copies.start() - d.step).max(-self.span);
-        let hi = (copies.end() - d.step).min(self.span);
+        let counted = self.counted(strand);
+        let lo = (copies.start() - d.step).max(*counted.start());
+        let hi = (copies.end() - d.step).min(*counted.end());
         if lo > hi {
             return Ok([false; 2]);
         }
         let upto = |shift: i64| {
-            usize::try_from(shift + self.span)
+            usize::try_from(shift - counted.start())
                 .ok()
                 .and_then(|i| strand.counts.get(i))
                 .ok_or(RegionBooleanError::Defect)
@@ -857,6 +880,33 @@ mod tests {
             let (pieces, a) = area(&s, 0..=n - 1);
             assert_eq!(pieces, 1);
             assert_near(a, n as f64 * one - (n - 1) as f64 * overlap);
+        }
+    }
+
+    /// The top and bottom share a strand in opposite directions, even when neither
+    /// reaches the other in the stack being built. Both must still bound a single copy.
+    #[test]
+    fn a_tall_rectangle_keeps_both_ends_of_each_copy() {
+        let r = polygon(&[(0.0, 20.0), (0.0, 21.0), (3.0, 21.0), (3.0, 20.0)]);
+        for step in [1.0, -1.0] {
+            let s = arrange(&r, step, 1).unwrap().unwrap();
+            for copy in [-1, 0, 1] {
+                let one = copy..=copy;
+                let edges = boundary(&s, one.clone());
+                assert_eq!(edges.len(), 8);
+                for d in edges {
+                    let [a, b] = s.ends(d).unwrap().map(|c| s.at(c));
+                    if a.y == b.y {
+                        // Only the edge at the far end of this copy lies inside the next.
+                        let next = copy + 1;
+                        let y = a.y - next as f64 * step;
+                        let inside = y > 0.0 && y < 3.0;
+                        assert_eq!(s.sides(d, next..=next).unwrap(), [inside; 2]);
+                    }
+                }
+                assert_eq!(area(&s, one), (1, 3.0));
+                assert_eq!(area(&s, copy..=copy + 1), (1, 4.0));
+            }
         }
     }
 

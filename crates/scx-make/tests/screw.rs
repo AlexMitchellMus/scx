@@ -1400,6 +1400,101 @@ fn every_trimmed_wall_is_listed_under_its_segment() {
     }
 }
 
+/// #805: for n overlapping copies a meridian sees height h + (n - 1) |pitch|.
+/// Averaging over a revolution replaces n by the (possibly fractional) turn count.
+/// The annulus times that height is independent of the flux through the built walls.
+#[test]
+fn a_profile_many_pitches_high_closes_even_in_one_and_a_half_turns() {
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let doc = Document::default();
+    let delta = 1.0 / 128.0;
+    for (r, w, h, pitch, turns) in [
+        (15.0, 2.0, 6.0, 3.0, 3.0),
+        (20.0, 1.0, 1.0, 1.0, 1.5),
+        (20.0, 1.0, 2.0 - delta, 1.0, 1.5),
+        (20.0, 1.0, 2.0, 1.0, 1.5),
+        (20.0, 1.0, 2.0 + delta, 1.0, 1.5),
+        (20.0, 1.0, 10.0, 5.0, 1.5),
+        (20.0, 1.0, 3.0 - delta, 1.0, 1.5),
+        (20.0, 1.0, 3.0, 1.0, 1.5),
+        (20.0, 1.0, 3.0 + delta, 1.0, 1.5),
+        (20.0, 1.0, 5.0, 1.0, 1.5),
+        (20.0, 1.0, 10.0, 1.0, 1.5),
+        (20.0, 1.0, 10.0, 1.0, 2.0 - delta),
+        (20.0, 1.0, 10.0, 1.0, 2.0),
+        (20.0, 1.0, 10.0, 1.0, 2.0 + delta),
+        (20.0, 1.0, 10.0, 1.0, 3.0),
+    ] {
+        let rect = polygon(&[[r, 0.0], [r + w, 0.0], [r + w, h], [r, h]]);
+        let want = PI * w * (2.0 * r + w) * (h + (turns - 1.0) * pitch);
+        for pitch in [pitch, -pitch] {
+            let what = format!("r={r}, w={w}, h={h}, pitch={pitch}, turns={turns}");
+            let b = make(
+                core::slice::from_ref(&rect),
+                &frame,
+                &motion(pitch, turns, &[]),
+            );
+            let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert_eq!(found.class, Class::Solid, "{what}");
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert_volume(&b, &frame, want, &what);
+            assert_on_screw(&b, &frame, 1.0, pitch, turns, &[], &rect, approx());
+        }
+    }
+}
+
+/// Reverse the turn about the same profile by reversing the axis. The turn count
+/// itself must stay positive, even for the other hand.
+#[test]
+fn a_tall_profile_can_turn_about_the_opposite_axis() {
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let axis = ScrewAxis {
+        origin: Point3::ORIGIN,
+        direction: -Vec3::Z,
+    };
+    let rect = [polygon(&[
+        [20.0, 0.0],
+        [21.0, 0.0],
+        [21.0, 10.0],
+        [20.0, 10.0],
+    ])];
+    let doc = Document::default();
+    for pitch in [1.0, -1.0] {
+        let b = screw(
+            &region(&rect),
+            &frame,
+            axis,
+            &motion(pitch, 1.5, &[]),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert_eq!(found.class, Class::Solid, "reversed axis, pitch {pitch}");
+        assert!(found.list.is_empty(), "pitch {pitch}: {:?}", found.list);
+        assert_volume(&b, &frame, PI * 41.0 * 10.5, "reversed axis");
+        assert_eq!(
+            refusal(&rect, &motion(pitch, -1.5, &[])),
+            ScrewFault::Turns { turns: -1.5 }
+        );
+    }
+}
+
+/// At 1.5 turns the second disc adds its area less the common lens over half a turn.
+/// With a pitch of one diameter the discs instead touch at just one point.
+#[test]
+fn a_round_wire_overlaps_or_just_touches_in_one_and_a_half_turns() {
+    let wire = [vec![Seg::Circle([20.0, 0.0], 2.0, true)]];
+    let lens = 8.0 * fmath::acos(0.25) - 0.5 * 15.0_f64.sqrt();
+    assert_union(&wire, 1.0, 1.0, 1.5, TAU * 20.0 * (6.0 * PI - 0.5 * lens));
+    for pitch in [4.0, -4.0] {
+        assert_eq!(
+            refusal(&wire, &motion(pitch, 1.5, &[])),
+            ScrewFault::Meeting(MeetingFault::Touch)
+        );
+    }
+}
+
 /// PF969 (the conformance coil `e3ff`, docs/12 `coil-overlapping-itself`): a 1 wide
 /// rectangle 1.6626 high screwed two turns at pitch 0.5489. Its height spans three pitches,
 /// while the arrangement meets only the two turns' copies. Each half-plane holds two copies
