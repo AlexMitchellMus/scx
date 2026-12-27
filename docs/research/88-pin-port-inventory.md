@@ -171433,3 +171433,14 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - Still refused by name, as on main: a bore leaning by 1e-13 to 0.05, by either sign, two bores in the bevel, a bore that crosses the bevel's end, one whose floor the bevel cuts, a boss, a second solid in the body, spline faces with promotion on or off, and a stop that leaves a width of 1e-7 or 1e-9 at the edge.
 - Not touched: two bores that overlap, whose web is lifted over the top (PF9669, 10 rows, the same on main and in solidcore); a ball touched in one point, which cannot be closed from there.
 - Tests: scx-offset `direct/vanish.rs`, four, and three beside the plan. sampled: none. retries: none. slow-downs: none; the corners of the bevel are looked at only where no recess was found on its edges.
+
+## PF10177 as built (12-27): a fit with no end direction skips the solve for the reaches
+
+- **Before:** `least_squares_along` solved two banded systems for every fit, one for the points and one for the two reach columns, also when neither end had a direction. The second then had the same rows, a zero right side and no reader.
+- **Now** (outside PR #768 by brett19): with neither direction the first and last point go straight to `lsq::fit_pinned`, the solver of `least_squares`, taken out of `fit`. All input checks come before that, in the order they had. With one or both directions nothing changed.
+- **It is not `least_squares` with `End::Point` everywhere.** That one asks for the end derivatives, which overflow on a span short enough, and refuses there; this one needs none and answers.
+- **Same results:** 317,154 answers and refusals of plain, weighted and directed fits in one, two and three dimensions, and 1,121 searches through `fit_within`, most of them on a cut budget or with the stop set, are the same in every bit as before, the work used included.
+- **Instructions a fit** (release, cubic, 4n + 1 data, 8, 32 and 256 controls, 2D and 3D): with no direction 44 to 45 percent fewer; with one or both between 0.08 percent fewer and 0.32 percent more; `least_squares` and `weighted_least_squares` 6 percent fewer. The test `a_fit_takes_few_rounds_however_many_knots_it_needs` takes 14 percent fewer.
+- pin: `approx_end_directions` calls `approx_knots` where both directions are absent, the same choice.
+- Tests: scx-nurbs `fit_tp`: the direction-free fit is the plain one in every bit, a line on the shortest span keeps its points, a missing pivot and an overflowing point are named.
+- sampled, retries, slow-downs, forgone: none.
