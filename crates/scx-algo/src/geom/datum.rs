@@ -47,6 +47,7 @@
 use core::fmt;
 
 use scx_num::certified::gamma;
+use scx_num::eft::two_sum;
 use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
@@ -884,12 +885,12 @@ impl FittedPlane {
             }
             largest = largest.max(d);
         }
-        let mut squares = 0.0;
-        if largest > 0.0 {
-            for d in points.iter().map(off) {
-                squares += (d / largest) * (d / largest);
-            }
-        }
+        let squares = if largest > 0.0 {
+            let shares = points.iter().map(|p| off(p) / largest);
+            sum_of(shares.map(|share| share * share))
+        } else {
+            0.0
+        };
         let rms = largest * sqrt(squares / count_of(points));
         Ok(Self {
             frame,
@@ -905,6 +906,17 @@ fn count_of<T>(points: &[T]) -> f64 {
     points.len() as f64
 }
 
+/// The sum of `terms` as if added in twice the precision and then rounded. A plain sum of many
+/// terms drifts by more than the rounding of one: many copies of a point then move the centroid
+/// off the line they lie on, and a set repeated is no longer as wide one way as another.
+fn sum_of(terms: impl Iterator<Item = f64>) -> f64 {
+    let (sum, lost) = terms.fold((0.0, 0.0), |(sum, lost), term| {
+        let (sum, error) = two_sum(sum, term);
+        (sum, lost + error)
+    });
+    sum + lost
+}
+
 /// One of three square directions, and how far along it each point of a set lies.
 struct Spread {
     direction: Vec3,
@@ -914,18 +926,15 @@ struct Spread {
 impl Spread {
     /// The root of the sum of the squares of `along`.
     fn size(&self) -> f64 {
-        sqrt(self.along.iter().map(|a| a * a).sum())
+        sqrt(sum_of(self.along.iter().map(|a| a * a)))
     }
 
     /// Turns the two directions in their plane until the points' places along them do not go
     /// together (their products sum to 0 but for rounding). Whether it had to.
     fn turn_apart(&mut self, other: &mut Self) -> bool {
-        let (mut here, mut there, mut both) = (0.0, 0.0, 0.0);
-        for (a, b) in self.along.iter().zip(&other.along) {
-            here += a * a;
-            there += b * b;
-            both += a * b;
-        }
+        let here = sum_of(self.along.iter().map(|a| a * a));
+        let there = sum_of(other.along.iter().map(|b| b * b));
+        let both = sum_of(self.along.iter().zip(&other.along).map(|(a, b)| a * b));
         if both.abs() <= 4.0 * f64::EPSILON * sqrt(here) * sqrt(there) {
             return false;
         }
@@ -1051,13 +1060,24 @@ pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<Fitte
     let exponent = i64::from((reach.to_bits() >> 52) as u32) - 1023;
     let scaled = |c: f64| scale_by_pow2(c, -exponent);
     let from_first: Vec<Vec3> = points.iter().map(|p| (*p - *first).map(scaled)).collect();
-    let centre = from_first.iter().fold(Vec3::ZERO, |sum, q| sum + *q) * (1.0 / count_of(points));
+    let sum = |of: fn(&Vec3) -> f64| sum_of(from_first.iter().map(of));
+    let centre = Vec3::new(sum(|q| q.x), sum(|q| q.y), sum(|q| q.z)) * (1.0 / count_of(points));
     let centred: Vec<Vec3> = from_first.iter().map(|q| *q - centre).collect();
     // the most that rounding to `f64` moves a coordinate, by axis: a set far off along one axis
-    // is as exact along the others as it was
-    let largest = |of: fn(&Point3) -> f64| points.iter().map(|p| of(p).abs()).fold(0.0, f64::max);
-    let rounding = Vec3::new(largest(|p| p.x), largest(|p| p.y), largest(|p| p.z))
-        .map(|c| (scaled(c) + 1.0) * f64::EPSILON + scaled(f64::from_bits(1)));
+    // is as exact along the others as it was. A coordinate all points share is no part of the
+    // differences. One they do not differs by a last bit at least, so its rounding is at most
+    // some 2 when scaled, however far off it is; scaled first, it could pass the range of `f64`
+    let rounding = |of: fn(Point3) -> f64| {
+        let shared = points.iter().all(|p| of(*p) == of(*first));
+        let sizes = points.iter().map(|p| of(*p).abs());
+        let largest = if shared {
+            0.0
+        } else {
+            sizes.fold(0.0, f64::max)
+        };
+        scaled(largest * f64::EPSILON) + f64::EPSILON + scaled(f64::from_bits(1))
+    };
+    let rounding = Vec3::new(rounding(|p| p.x), rounding(|p| p.y), rounding(|p| p.z));
     let rounding_along = |axis: Vec3| axis.map(f64::abs).dot(rounding);
 
     let [thin, middle, long] = spreads(&centred);

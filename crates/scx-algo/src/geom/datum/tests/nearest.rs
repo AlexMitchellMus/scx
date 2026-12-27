@@ -574,3 +574,190 @@ fn a_mirrored_set_has_the_mirrored_plane_facing_the_other_way() {
         }
     }
 }
+
+/// `points` in the same order, begun at each of `starts`.
+fn begun_at(points: &[Point3], starts: &[usize]) -> Vec<Vec<Point3>> {
+    let begun = |&at: &usize| {
+        let mut other = points.to_vec();
+        other.rotate_left(at);
+        other
+    };
+    starts.iter().map(begun).collect()
+}
+
+/// `copies` of a point 2^32 mm out along each axis (`across` of that along `z`), but for the
+/// first three: the origin and the points half and a quarter of the way, all exactly on one line.
+///
+/// The copies weigh the centroid down to where a plainly added sum has lost more than the
+/// rounding of a coordinate.
+fn many_copies_on_a_line(copies: usize, across: f64) -> Vec<Point3> {
+    let far = scale_by_pow2(1.0, 32);
+    let part = |s: f64| p(far * s, 0.2 * far * s, across * far * s);
+    let mut line = vec![part(1.0); copies];
+    (line[0], line[1], line[2]) = (part(0.0), part(0.5), part(0.25));
+    line
+}
+
+#[test]
+fn many_copies_of_one_point_make_no_plane_of_a_line() {
+    for across in [0.0, 0.7] {
+        for copies in [1_000, 100_000] {
+            let line = many_copies_on_a_line(copies, across);
+            // begun at a far point, at another of the line, and at a copy
+            for points in begun_at(&line, &[0, 1, 2, 3, copies / 2]) {
+                for linear in [0.0, 1e-5] {
+                    assert_refuses(
+                        plane_nearest_points(&points, &with_linear(linear)),
+                        DatumError::CollinearPoints,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn many_copies_of_one_point_do_not_move_the_plane_off_the_points() {
+    let far = scale_by_pow2(1.0, 32);
+    let normal = v(0.2, -1.0, 0.0) * (1.0 / 1.04_f64.sqrt());
+    for across in [0.0, 0.7] {
+        for copies in [1_000, 100_000] {
+            let mut level = many_copies_on_a_line(copies, across);
+            let above = level[3] + v(0.0, 0.0, far);
+            (level[3], level[copies / 2]) = (above, above);
+            for points in begun_at(&level, &[0, 1, 2, 3, copies / 2]) {
+                let fit = plane_nearest_points(&points, &with_linear(1e-5)).expect("a plane");
+                assert_holds(&fit, &points);
+                let z = *fit.frame.z();
+                assert_close(z * z.dot(normal).signum(), normal, 1e-14);
+                // the rounding of the farthest coordinate
+                assert!(fit.largest <= f64::EPSILON * far, "{fit:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_set_repeated_keeps_its_frame() {
+    let cube: Vec<Point3> = (0..8)
+        .map(|i| {
+            let side = |bit: i32| if i & bit == 0 { -1.0 } else { 1.0 };
+            let (a, b, c) = (side(1), side(2), side(4));
+            p((3.0 * a - 4.0 * b) / 5.0, (4.0 * a + 3.0 * b) / 5.0, c)
+        })
+        .collect();
+    let tetrahedron = [0, 3, 5, 6].map(|i| cube[i]);
+    let stretched = |s: f64| -> Vec<Point3> { cube.iter().map(|q| p(q.x, q.y, s * q.z)).collect() };
+    let (long, flat) = (stretched(5.0), stretched(0.2));
+    let mut rng = Rng::new(31);
+    for set in [&cube[..], &tetrahedron, &long, &flat] {
+        for (far, begin) in [(0.0, 0), (0.0, 1), (0.0, 3), (1e4, 0), (1e6, 2)] {
+            let motion = if far == 0.0 {
+                Affine::IDENTITY
+            } else {
+                Affine::translation(v(far, -0.3 * far, 0.7 * far)) * turn_any_way(&mut rng)
+            };
+            let mut once = moved_by(set, &motion);
+            once.rotate_left(begin);
+            let base = plane_nearest_points(&once, &with_linear(1e-5)).expect("one copy");
+            for copies in [2, 1_000, 10_000] {
+                let after_another = once.repeat(copies);
+                let each_in_turn: Vec<Point3> =
+                    once.iter().flat_map(|&q| vec![q; copies]).collect();
+                for points in [&after_another, &each_in_turn] {
+                    let got = plane_nearest_points(points, &with_linear(1e-5)).expect("copies");
+                    let rounding = 1e-15 * (far + 10.0);
+                    let still = Affine::IDENTITY;
+                    assert_moved(&got, &base, &still, 100.0 * rounding, 1000.0 * rounding);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_deviations_of_many_points_are_as_exact_as_those_of_a_few() {
+    // level but for four heights, whose squares do not add up exactly
+    let mut set = Vec::new();
+    for h in [1.0, 0.3] {
+        for (x, y) in [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)] {
+            set.extend([p(x, y, h), p(x, y, -h)]);
+        }
+    }
+    for copies in [1, 1_000, 20_000] {
+        let fit = plane_nearest_points(&set.repeat(copies), &tight()).expect("a level set");
+        assert_close(*fit.frame.z() * fit.frame.z().z.signum(), Z, 1e-15);
+        assert!((fit.largest - 1.0).abs() <= 1e-14, "{copies}: {fit:?}");
+        let rms = (1.09_f64 / 2.0).sqrt();
+        assert!(
+            (fit.rms - rms).abs() <= 4.0 * f64::EPSILON,
+            "{copies}: {fit:?}"
+        );
+    }
+}
+
+#[test]
+fn a_coordinate_that_all_points_share_does_not_blur_the_others() {
+    for shared in [0.0, 1.0, 1e300, 1e308, -1e308, f64::MAX] {
+        for (wide, narrow) in [
+            (0.01, 0.01),
+            (0.01, 0.003),
+            (1e-20, 1e-20),
+            (1e-200, 1e-203),
+        ] {
+            for turn in 0..3 {
+                let at = |a: f64, b: f64| {
+                    let mut c = [shared, a, b];
+                    c.rotate_right(turn);
+                    Point3::from_array(c)
+                };
+                let square = [
+                    at(0.0, 0.0),
+                    at(0.0, narrow),
+                    at(wide, narrow),
+                    at(wide, 0.0),
+                ];
+                let line = [0.0, 0.25, 0.5, 1.0].map(|t| at(wide * t, narrow * t));
+                for points in begun_at(&square, &[0, 1, 2, 3]) {
+                    let fit = plane_nearest_points(&points, &with_linear(0.0)).expect("a square");
+                    let normal = *fit.frame.z();
+                    let up = [X, Y, Z][turn];
+                    assert_close(normal * normal.dot(up).signum(), up, 0.0);
+                    assert_eq!((fit.rms, fit.largest), (0.0, 0.0));
+                }
+                for points in begun_at(&line, &[0, 1, 2, 3]) {
+                    assert_refuses(
+                        plane_nearest_points(&points, &with_linear(0.0)),
+                        DatumError::CollinearPoints,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_far_coordinate_that_differs_by_its_last_bit_is_all_rounding() {
+    let (far, next) = (1e308, 1e308_f64.next_down());
+    // over a width of 1e300 that bit, some 2e292, is nothing
+    let level = [
+        p(far, 0.0, 0.0),
+        p(next, 1e300, 0.0),
+        p(far, 1e300, 1e300),
+        p(next, 0.0, 1e300),
+    ];
+    for points in begun_at(&level, &[0, 1, 2, 3]) {
+        let fit = plane_nearest_points(&points, &with_linear(0.0)).expect("a level set");
+        let normal = *fit.frame.z();
+        assert_close(normal * normal.x.signum(), X, 1e-7);
+        assert!(fit.largest <= far - next, "{fit:?}");
+    }
+    // a width of 0.01 is nothing beside that bit
+    let line = level.map(|q| p(q.x, q.y * 1e-302, q.z * 1e-302));
+    for points in begun_at(&line, &[0, 1, 2, 3]) {
+        assert_refuses(
+            plane_nearest_points(&points, &with_linear(0.0)),
+            DatumError::CollinearPoints,
+        );
+    }
+}
