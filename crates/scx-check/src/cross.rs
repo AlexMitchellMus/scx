@@ -4134,14 +4134,25 @@ fn pair<'n, 'b: 'n>(
             // Two nets on either side of a plane through their shared edges, decided from their
             // heights over it (`band::crease::halves`): only where the bands leave an ask, and
             // before the first, so a pair they decide pays nothing.
-            // perf: every control point of the two nets read once for such a pair, and the
-            // cells' proof only where the plane parts them.
+            // perf: every pole of the two nets read once for such a pair. Where the plane parts
+            // them the cells' proof, 4096 cells at most on each net, reads the other net's poles up
+            // to 16 times a cell its heights leave open: a unit for a cell and one for every 64
+            // poles read, 65,536 units at most on each net. That is its own limit, past which the
+            // search is asked; a budget spent in it is the pair's answer.
             if !halved {
                 halved = true;
-                if on_share(budget, &mut out.asked, |own| {
-                    band::crease::halves::halves_clean([a, b], &shared, allowed, zone, spans, own)
-                }) {
-                    return Ok(());
+                match band::crease::halves::halves_clean(
+                    [a, b],
+                    &shared,
+                    allowed,
+                    zone,
+                    spans,
+                    budget,
+                    stop,
+                ) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(end) => return halt(end.into(), open, out),
                 }
             }
             let asked = match kept_as {
@@ -6794,6 +6805,15 @@ enum Halt {
     Exhausted,
     Cancelled,
     Enclosure,
+}
+
+impl From<band::crease::halves::HalvesEnd> for Halt {
+    fn from(e: band::crease::halves::HalvesEnd) -> Self {
+        match e {
+            band::crease::halves::HalvesEnd::Exhausted => Self::Exhausted,
+            band::crease::halves::HalvesEnd::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 impl From<BodyqError> for Halt {
