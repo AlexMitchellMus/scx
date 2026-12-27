@@ -732,9 +732,9 @@ cancelled or left no file, or a failed build or doctest is red, with the names. 
 it runs all the tests itself. After a lost machine, "Re-run failed jobs" repeats that quarter alone, within the day; once an artifact
 is gone the check is red, and all jobs are to be run again.
 
-**Run once** (off unless the repository variable `RUN_ONCE` is set: `on` for every branch, a branch's name for that one alone). A push to a branch of this repository that has an open pull request starts two runs for one commit, the
+**Run once** (off unless the repository variable `RUN_ONCE` is set: `on` for every branch, a branch's name for that one alone; `on`, in any case, is taken, so no trial branch may be called that). A push to a branch of this repository that has an open pull request starts two runs for one commit, the
 push's and the pull request's. After lint the push's run asks GitHub (`once`, `.github/scripts/ci_once.py`): if a pull request run
-of exactly this commit against main, made for this push, waits or goes on, `tests`, `difftest`, `rig`, `xplat` and the case lab's jobs are
+of exactly this commit against main waits or goes on and was made at most 30 s before the push's own (a later one counts too), `tests`, `difftest`, `rig`, `xplat` and the case lab's jobs are
 skipped here, and the run's summary links that run. No pull request, a finished run (a passed one may be of an earlier push or an older main), a pull request against another
 branch, or any answer that does not read: both run in full. Main, the queue's requests (`ci/*`, the gates and probes among
 them), names ending in `-full` or holding `form-twin`, `fast-mode` or `sample-census`, and a fork's own runs are never skipped.

@@ -151,7 +151,7 @@ jobs:
   # A push to a branch of this repository with an open pull request gets this run and the pull request's, for the same
   # commit. When that one waits or goes on, the suites below are left to it (`twin`): .github/scripts/ci_once.py.
   # THE SWITCH is the repository variable RUN_ONCE. Not set (the default): off, every run is full. `on`: for every branch.
-  # A branch's name: for that branch alone, to try it.
+  # A branch's name: for that branch alone, to try it; `on`, in any case, is taken, so a branch of that name cannot be tried alone.
   # Any doubt is no `twin`, and both run in full. It comes after lint because a pull request is as a rule opened some
   # seconds after its branch is pushed. Not asked on main, for the queue's requests (`ci/`) and probes, or in a fork.
   once:

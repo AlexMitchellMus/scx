@@ -87,6 +87,10 @@ class Twin(unittest.TestCase):
 
     def test_a_run_that_waits_or_goes_on_is_one(self):
         first = run(created_at="2026-12-27T11:58:55Z")  # made 3 s before the push's
+        # a freshness filter, no more: up to 30 s before passes, and much later too (here 59 minutes after the push's)
+        for made, yes in (("2026-12-27T11:58:28Z", True), ("2026-12-27T11:58:27Z", False), ("2026-12-27T12:57:58Z", True)):
+            r = run(created_at=made)
+            self.assertEqual(self.twin(r), 7 if yes else None, made)
         for r in (run(), run(status="queued"), first, run(path=".github/workflows/ci.yml@refs/pull/5/merge")):
             self.assertEqual(self.twin(r), 7, r)
 
@@ -126,7 +130,7 @@ class Twin(unittest.TestCase):
         self.assertIsNone(self.twin(run(), total=2))  # one is not listed
 
     def test_branches_that_run_for_themselves(self):
-        for name in ("main", "ci/gate-1300", "ci/area-x", "ci/probe-x", "a-form-twin-1", "Fast-Mode", "x-sample-census", "x-full"):
+        for name in ("main", "ci/gate-1300", "ci/area-x", "ci/probe-x", "a-form-twin-1", "Fast-Mode", "x-sample-census", "x-full", "fix-FULL", "Fix-Full"):
             self.assertIsNone(self.twin(run(head_branch=name), ref=f"refs/heads/{name}"), name)
         self.assertIsNone(self.twin(run(head_branch="refs/tags/v1"), ref="refs/tags/v1"))
 
@@ -159,6 +163,7 @@ class Jobs(unittest.TestCase):
         every = {"gate", "lint"} | SUITES | TESTS
         self.assertEqual(ran(twin="true", switch="", **self.FULL), every)
         self.assertEqual(ran(twin="true", switch="off", **self.FULL), every)
+        self.assertEqual(ran(twin="true", switch="ON", **self.FULL), {"gate", "lint", "once"})  # so `on` is no branch's name
         self.assertEqual(ran(twin="true", switch="another", **self.FULL), every)
         self.assertEqual(ran(twin="true", switch="fix", **self.FULL), {"gate", "lint", "once"})  # that branch alone
         self.assertEqual(workflow().count("vars.RUN_ONCE"), 2)

@@ -4,8 +4,9 @@
 
 A branch of this repository with an open pull request gets two runs of ci.yml for each push, one for the push and one
 for the pull request. The push's run then leaves its suites to the other one, but only while that one waits for a runner
-or goes on, and only if it was made for this push: made no earlier than the push's own run. A finished run never counts,
-a passed one neither: it may be of an earlier push of the same commit, of a closed pull request or against an older main.
+or goes on, and only if it is fresh: made at most EARLY seconds before the push's own run. That is a filter and does not
+say which push the run was made for: one of up to EARLY seconds before passes it, and so does any later one of the same
+commit (a push's run that is run again meets those). A finished run never counts, a passed one neither: it may be of an earlier push of the same commit, of a closed pull request or against an older main.
 The names below, a run that is not certainly this commit's, one that failed or was cancelled, and any answer that does
 not read as expected all give `twin=false`, and both run in full.
 
@@ -25,9 +26,9 @@ EARLY = 30  # seconds the pull request's run may be made before the push's: GitH
 
 def pushed_for_itself(ref):
     """A branch whose push run always runs in full: main, a request of the merge queue or a probe, a special lane."""
-    name = ref.removeprefix("refs/heads/")
-    return (name == ref or name == "main" or name.startswith("ci/") or name.endswith("-full")
-            or any(word in name.lower() for word in SPECIAL))
+    name = ref.removeprefix("refs/heads/").lower()  # ci_lane.py reads these names in any case too
+    return (not ref.startswith("refs/heads/") or name == "main" or name.startswith("ci/") or name.endswith("-full")
+            or any(word in name for word in SPECIAL))
 
 
 def when(text):
@@ -35,7 +36,7 @@ def when(text):
 
 
 def twin(answer, repo, ref, sha, pushed, now):
-    """The id of the live pull request run that tests `sha` against main for the push of the time `pushed`, or None."""
+    """The id of a live, fresh pull request run that tests `sha` against main, or None; the push's run was made at `pushed`."""
     if pushed_for_itself(ref):
         return None
     runs = answer["workflow_runs"]
