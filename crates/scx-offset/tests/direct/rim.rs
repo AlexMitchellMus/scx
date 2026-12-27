@@ -100,6 +100,38 @@ fn both_bevels_touch_at_a_single_generator_before_the_wall_cuts_the_caps() {
     assert!(direct::move_faces(&b, &[side], motion, &mut short.cx(&doc)).is_err());
 }
 
+/// The wall stops a hair short of a bevel's narrow end, exactly on the seams of both: it still
+/// leaves the end whole, and the part goes back to where it was. The volumes integrate the
+/// overlap of the two discs of each level.
+#[test]
+fn a_wall_a_hair_short_of_a_bevels_end_on_both_seams_is_trimmed() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let steep = [[0., 0.], [10., 0.], [10., 14.], [9.8, 17.], [0., 17.]];
+    let thin = [
+        [0., 0.],
+        [0.4, 0.],
+        [0.5, 0.1],
+        [0.5, 39.8],
+        [0.4, 40.],
+        [0., 40.],
+    ];
+    for (profile, by, want) in [
+        (&steep[..], 0.199_999, 5312.559_170_796_6),
+        (&thin[..], 0.099_991, 31.348_445_616_6),
+    ] {
+        let b = turned(profile, cx);
+        let by = Vec3::X * -by;
+        let out = direct::move_faces(&b, &[wall(&b)], Motion::Translate(by), cx).unwrap();
+        no_tool(&out.changes);
+        assert!((valid(&out.body, cx) - want).abs() < 1e-7);
+        let home = Motion::Translate(-by);
+        let back = direct::move_faces(&out.body, &[wall(&out.body)], home, cx).unwrap();
+        assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-7);
+    }
+}
+
 /// A foot flaring out under a neck and a spire on a ledge have one face on each support too, a
 /// wall, two caps and a cone, but an edge that turns inwards: they are not what the supports
 /// bound together. The neck moved past the foot's rim is refused by name, and the wall under the
