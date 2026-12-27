@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, FaceId, FaceRecord, RegionId, ShellId};
+use scx_brep::{EdgeId, Entity, FaceId, FaceRecord, RegionId, ShellId};
 
 use super::{Absorbed, Kept};
 use crate::classify::{Class, Classes, Joins};
@@ -68,13 +68,38 @@ fn same_loops(side: Side, was: &FaceRecord, now: &FaceRecord) -> bool {
         })
 }
 
-/// The operand faces a contact names, and those with a piece on a face of the other. One at a point of an edge or a corner names none, and is a
-/// merged point ([`Imprint::points`]).
-fn met(ops: Operands<'_>, ff: &FaceFace, cls: &Classes) -> BTreeSet<(Side, FaceId)> {
+/// The operand faces a contact names, and those with a piece on a face of the other.
+///
+/// Every record of a place where the operands meet counts, whatever the build makes of it: a lens or
+/// a sliver left out leaves no section and no point behind it. So do the faces round an edge or a
+/// corner that a contact names, and all of what a merged point was found on ([`Imprint::merged`]),
+/// its vertex kept or not. What names no contact does not count: a pair whose answer may be that the
+/// faces do not cross (`sampled`, `decided`, `nets`, `net_reads`, `readings`), an edge a foot was
+/// looked for on (`feet`), an operand's own crossings, and two flat faces in one plane
+/// (`coincident`), which the class of their pieces tells.
+fn met(ops: Operands<'_>, m: &Imprint, ff: &FaceFace, cls: &Classes) -> BTreeSet<(Side, FaceId)> {
     let pairs = (ff.sections.iter().map(|x| x.faces))
         .chain(ff.touches.iter().chain(&ff.edge_touches).map(|x| x.faces))
         .chain(ff.welds.iter().chain(&ff.held).map(|x| x.faces))
-        .chain(ff.near.iter().map(|x| x.faces));
+        .chain(ff.near.iter().map(|x| x.faces))
+        .chain(ff.clipped.iter().map(|x| x.0))
+        .chain(ff.dips.iter().map(|x| x.faces))
+        .chain(ff.strips.iter().map(|x| x.0))
+        .chain(ff.far_sides.iter().copied())
+        .chain(ff.shared_corners.iter().map(|x| x.0.walls))
+        .chain(ff.crescents.keys().copied())
+        .chain(
+            [&ff.opened, &ff.crevices, &ff.touching, &ff.held_crevices]
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
+        .chain(
+            [&ff.crossed, &ff.dropped_across]
+                .into_iter()
+                .flatten()
+                .copied(),
+        );
     let mut met: BTreeSet<_> = pairs
         .flat_map(|[a, b]| [(Side::A, a), (Side::B, b)])
         .collect();
@@ -84,13 +109,49 @@ fn met(ops: Operands<'_>, ff: &FaceFace, cls: &Classes) -> BTreeSet<(Side, FaceI
             met.extend(cls.hosts.get(p).map(|&g| (side.other(), g)));
         }
     }
+    // what a contact at an edge or a corner names, and the other side's faces it is on
+    let mut on = m.merged.clone();
+    on.extend(ff.left_over.iter().flat_map(crate::points::Point::entities));
     for l in &ff.lying {
         met.insert((l.side.other(), l.face));
-        let fins = ops.of(l.side).edge(l.edge).into_iter();
-        met.extend(
-            fins.flat_map(scx_brep::Edge::fins)
-                .map(|u| (l.side, u.face)),
-        );
+        on.insert((l.side, Entity::Edge(l.edge)));
+    }
+    for t in &ff.vertex_touches {
+        met.extend(t.faces.iter().map(|&f| (t.side.other(), f)));
+        on.insert((t.side, Entity::Edge(t.edge)));
+        on.insert((t.side, Entity::Vertex(t.vertex)));
+    }
+    for s in &ff.shortened {
+        met.extend(s.crossed.iter().map(|&f| (s.side.other(), f)));
+        on.insert((s.side, Entity::Edge(s.edge)));
+    }
+    let along = (ff
+        .ranged
+        .iter()
+        .chain(&ff.runs)
+        .chain(&ff.retried)
+        .chain(&ff.undecided))
+    .chain(ff.coincided.keys());
+    on.extend(along.map(|&(side, e)| (side, Entity::Edge(e))));
+    if on.is_empty() {
+        return met;
+    }
+    // perf: one pass over the operands' faces, whatever the number of contacts.
+    for side in Side::BOTH {
+        let body = ops.of(side);
+        for f in body.faces() {
+            let named = on.contains(&(side, Entity::Face(f.id())))
+                || (f.record().loops.iter().flat_map(|l| &l.uses)).any(|u| {
+                    on.contains(&(side, Entity::Edge(u.edge)))
+                        || body.edge(u.edge).is_some_and(|e| {
+                            (e.geometry().ends.iter())
+                                .any(|&v| on.contains(&(side, Entity::Vertex(v))))
+                        })
+                });
+            if named {
+                met.insert((side, f.id()));
+            }
+        }
     }
     met
 }
@@ -119,7 +180,7 @@ pub(super) fn faces(
         r.is_solid().then(|| r.id())
     });
     let survivors: BTreeSet<FaceId> = absorbed.values().map(|&(s, ..)| s).collect();
-    let met = met(ops, ff, cls);
+    let met = met(ops, m, ff, cls);
     let points: BTreeSet<_> = m.points.iter().copied().collect();
     let touched = |rec: &FaceRecord| {
         (rec.loops.iter().flat_map(|l| &l.uses))

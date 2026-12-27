@@ -2192,20 +2192,7 @@ fn selected(
         .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
         .map(|u| u.edge)
         .collect();
-    // what goes on the body alone, the others having no edge, is said here: no edge tells it
-    let had = m.draft.noted().len();
     m.record_sampled(&apart);
-    let on_body = m.draft.noted().get(had..).unwrap_or_default();
-    warnings.extend(on_body.iter().flat_map(|n| {
-        let debts = n.debts();
-        let sampled = debts.sampled().map(|owed| WarningKind::Sampled { owed });
-        let decided = debts.decided().map(|owed| WarningKind::Decided { owed });
-        let kinds: Vec<_> = sampled.chain(decided).collect();
-        kinds.into_iter().map(|kind| Warning {
-            entity: Entity::Region(RegionId::OUTSIDE),
-            kind,
-        })
-    }));
     // PF3270: a lump the build kept as faces of its own, proved thinner than the resolution,
     // is removed whole, named and recorded ([`crate::lump`]); a cellular build keeps its
     // regions.

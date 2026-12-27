@@ -11,12 +11,13 @@
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::nurbs_twin;
+use scx_bodyq::{nurbs_twin, nurbs_twin_of};
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Changes, Document, FaceId, Origin};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -243,6 +244,43 @@ fn a_cavity_takes_part_with_its_solid_and_an_island_in_it_does_not() {
             .collect::<BTreeSet<_>>();
         assert_eq!(far.len(), 18);
         assert_eq!(changed(&part, &far, &out, &changes), Vec::<String>::new());
+    }
+}
+
+/// A block a ring only grazes, by a lens under the resolution whose deepest point is off the face's
+/// rim: the lens is left out, nothing of the ring is in the result, and the block was touched all the
+/// same. So it is where the ring passes the rim within the resolution and cuts no lens off (its
+/// equator and the rim meet at a point that no edge of the result has). At 0.02 beside the touch the
+/// ring is 3.6e-5 off, clear of the block.
+#[test]
+fn a_block_a_ring_grazes_beside_its_rim_takes_part() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    for turn in [0.0_f64, 0.4] {
+        let x = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, x).unwrap();
+        let ring = made::torus(&f, mm(4.0), mm(1.5), &doc).unwrap().body;
+        for (off, d, left) in [
+            (1e-3, 1e-7, 0),
+            (4e-3, 3e-6, 0),
+            (2e-3, 1e-7, 0),
+            (1e-2, 3e-6, 0),
+            (2e-2, 1e-7, 1),
+        ] {
+            let b = block([5.5 - d, off, -0.3], [1.0, 0.6, 0.6]);
+            let far: Vec<FaceId> = (b.faces())
+                .filter(|f| f.bounding_box().unwrap().min().x > 6.0)
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(far.len(), 1);
+            let part = nurbs_twin_of(&b, &far).unwrap().body;
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let (out, _) = done(&part, &ring, BooleanOp::Subtract, proofs, true);
+                assert_eq!(out.faces().len(), 6);
+                let nets = out.faces().filter(|f| is_net(&out, f.id())).count();
+                assert_eq!(nets, left, "off {off}, {d} deep, {proofs:?}, turned {turn}");
+            }
+        }
     }
 }
 

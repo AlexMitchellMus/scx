@@ -2,7 +2,7 @@
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
 use scx_brep::op::{
-    Cx, Done, Marks, MergeFaces, Proofs, Report, decided_warnings, marked, note_owed, record_owed,
+    Cx, Done, Marks, MergeFaces, Proofs, Report, decided_warnings, note_owed, record_owed,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -561,8 +561,8 @@ pub(crate) struct Meet {
 ///
 /// A face of `apart`, of a solid that took no part (row `PF9998`), keeps its records: what a decision
 /// owes for it goes on the pieces of the other faces it names, and at body level where it names none.
-/// So does what names no face, where there is such a solid. The proof of its own net, a deferral no body
-/// keeps, goes on another solid's face.
+/// So does what names no face, where there is such a solid. The proof of a net, a deferral no body
+/// keeps, goes on a face of another solid, also where nothing is left of the net's own.
 pub(crate) fn record_sampled(
     body: &mut Brep,
     warnings: &mut Vec<scx_brep::op::Warning>,
@@ -575,6 +575,8 @@ pub(crate) fn record_sampled(
     }
     let mark = cx.scratch.owed_mark();
     let mut nets: BTreeSet<(Option<FaceId>, Owed)> = BTreeSet::new();
+    // where a net's debt goes that has no piece left on a solid that takes part
+    let mut spare: Option<Option<FaceId>> = None;
     for &(t, last) in taken {
         let mut pieces: Vec<FaceId> = if last {
             origins
@@ -587,14 +589,14 @@ pub(crate) fn record_sampled(
         };
         if let Rests::Net(owed) = t.what {
             if !net_said(body, &pieces, owed) {
-                if !pieces.is_empty() && pieces.iter().all(|f| apart.contains(f)) {
-                    let others = body
-                        .faces()
-                        .map(scx_brep::Face::id)
-                        .filter(|f| !apart.contains(f));
-                    let others: Vec<FaceId> = others.collect();
-                    if !others.is_empty() {
-                        pieces = others;
+                if !apart.is_empty() {
+                    pieces.retain(|f| !apart.contains(f));
+                    if pieces.is_empty() {
+                        pieces.extend(*spare.get_or_insert_with(|| {
+                            let others = body.faces().map(scx_brep::Face::id);
+                            let others: Vec<_> = others.filter(|f| !apart.contains(f)).collect();
+                            net_slot(body, &others)
+                        }));
                     }
                 }
                 nets.insert((net_slot(body, &pieces), owed));
@@ -611,6 +613,14 @@ pub(crate) fn record_sampled(
     }
     // the nets' last: each goes where nothing is owed yet, else into a warning (`Brep::owe`)
     for (at, owed) in nets {
+        if at.is_none() && !apart.is_empty() {
+            // nothing is left but solids that took no part
+            warnings.push(scx_brep::op::Warning {
+                entity: Entity::Region(scx_brep::RegionId::OUTSIDE),
+                kind: scx_brep::op::WarningKind::Deferred { owed },
+            });
+            continue;
+        }
         Rests::Net(owed).note(cx, at.map(Entity::Face));
     }
     let unplaced = if apart.is_empty() {
@@ -620,10 +630,6 @@ pub(crate) fn record_sampled(
     };
     warnings.extend(unplaced.unwrap_or_default());
     warnings.extend(decided_warnings(body));
-    if !apart.is_empty() {
-        // what is at body level alone is said too
-        *warnings = marked(core::mem::take(warnings), body);
-    }
     warnings.sort();
     warnings.dedup();
 }
