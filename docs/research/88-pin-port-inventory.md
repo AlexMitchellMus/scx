@@ -173205,7 +173205,7 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - Cure 4, scx-brep `pcurve::joints_laid`: a net ball's cut a hair past its poles (PF7719's test, radius 0.975, tilt `2e-5`) was 4767 chords and is now one smooth cubic, and the trim fitted to it
   failed (`Sharp`): the certificate that clears the small reading beside the pole refused a corner of `8.5e-13` at a joint both pieces leave in one direction. On the chords the same joint turns `5.5e-13`,
   just inside its rule. The trim was made at `u` near 1.18 and moved a period down to 0.18 (`pcurve::shifted`), its points keeping the rounding of 1.18, `6e-13` over that leg. Now a joint moved nearer 0
-  keeps its point, and the two points beside it are laid on a line through it, along the moved axis alone and each by no more than half an ulp of its own coordinate as stored before the move. Where no
+  keeps its point, and the two points beside it are laid on a line through it, along the moved axis alone and each by no more than half an ulp of its own coordinate as stored before the move. That such a line exists is proved first, with every difference and product enclosed. Where no
   line does that (a leg level with the axis, a turn of the curve's own) the points stay as moved. Unmoved coordinates are never written, and the check is untouched.
 - Table: arc radius 10 and 5, twelve kinks from `-5e-2` to `1e-3`, up to 15 radii from 0.05 to 1.9, plain and far tilted: 408 rounds in each mode, Full check.
 
@@ -173225,7 +173225,8 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - Tests: scx-blend `kinked_wall_past_arc`, scx-ssi `field::tests::{a_tight_bend_s_chords_are_halved_on_the_curve, a_crease_s_vertex_is_left,
   a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound, a_vertex_a_double_knot_implies_is_in_the_span_s_bound}`, scx-blend `geom::tests::{an_end_moves_onto_a_knot_only_along_a_short_way,
   an_end_moves_only_within_reach_of_its_own_rail}`, scx-brep
-  `pcurve::joints_laid_tests::{a_joint_moved_a_period_keeps_its_legs_in_line, a_turn_across_the_moved_axis_is_the_curves_own}`.
+  `pcurve::joints_laid_tests::{a_joint_moved_a_period_keeps_its_legs_in_line, a_turn_across_the_moved_axis_is_the_curves_own,
+  a_turn_no_line_undoes_is_left_though_the_rounded_points_fit}`.
 - sampled: none new. retries: none new (PF1216's fallback stays, better written).
 - slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
   Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.

@@ -4316,8 +4316,9 @@ fn joints_laid(was: &NurbsCurve<2>, mut to: Vec<[f64; 2]>, d: [f64; 2]) -> Vec<[
 
 /// The coordinate along a moved axis of the two points beside a joint that puts them on one line
 /// through it: `old` and `new` the three points' own before the move and after, `other` their
-/// coordinates across, which stay. `None` where the line would take either farther from `new`,
-/// as stored, than half an ulp of its `old`; where a leg does not go across, or the two turn back
+/// coordinates across, which stay. `None` where no line through the joint is proved to pass both
+/// within half an ulp of their `old` ([`one_line_fits`]; two points as rounded can both be that near
+/// where none does), or where the two as stored are farther from `new` than that; where a leg does not go across, or the two turn back
 /// (no move along the axis lines those up); where the joint is moved no nearer 0; and where the
 /// stored points would turn no less.
 fn leg_ends(old: [f64; 3], new: [f64; 3], other: [f64; 3]) -> Option<[f64; 2]> {
@@ -4330,6 +4331,9 @@ fn leg_ends(old: [f64; 3], new: [f64; 3], other: [f64; 3]) -> Option<[f64; 2]> {
     }
     let half = |x: f64| 0.5 * (x.abs().next_up() - x.abs());
     let [ha, _, hb] = old.map(half);
+    if !one_line_fits(new, other, [ha, hb]) {
+        return None;
+    }
     // each leg's slope, and how far its end's rounding lets it turn; the mean weighed by the other's
     // room is within both rooms wherever any slope is
     let (sa, sb) = ((m - a) / back, (b - m) / on);
@@ -4339,6 +4343,25 @@ fn leg_ends(old: [f64; 3], new: [f64; 3], other: [f64; 3]) -> Option<[f64; 2]> {
     let within = |x: f64, y: f64, h: f64| Ivl::difference(x, y).mag() <= h;
     let turn = |a: f64, b: f64| ((m - a) * on - (b - m) * back).abs();
     (within(a1, a, ha) && within(b1, b, hb) && turn(a1, b1) < turn(a, b)).then_some([a1, b1])
+}
+
+/// Whether a line through the middle one of three points passes the first within `rooms[0]` and the
+/// last within `rooms[1]`, each along the axis of their coordinates `at` with those `other` across
+/// fixed: `|(m - a) on - (b - m) back| <= rooms[0] |on| + rooms[1] |back|` for legs `back` and `on`
+/// that go across the same way. Every difference and product is enclosed; `false` where that does
+/// not settle it.
+fn one_line_fits([a, m, b]: [f64; 3], [x, y, z]: [f64; 3], rooms: [f64; 2]) -> bool {
+    let (back, on) = (Ivl::difference(y, x), Ivl::difference(z, y));
+    if !((back.lo > 0.0 && on.lo > 0.0) || (back.hi < 0.0 && on.hi < 0.0)) {
+        return false;
+    }
+    let size = |x: Ivl| Ivl::new(x.lo.abs().min(x.hi.abs()), x.mag());
+    let [ha, hb] = rooms.map(Ivl::from);
+    let (first, second) = (Ivl::difference(m, a), Ivl::difference(b, m));
+    let off = first.mul_ulp(on).sub_ulp(second.mul_ulp(back)).mag();
+    let room = ha.mul_ulp(size(on)).add_ulp(hb.mul_ulp(size(back))).lo;
+    // (written to refuse: a NaN fits nothing)
+    off <= room
 }
 
 /// The joint from `end` to `start` holds within `budget` (3-D) taken to uv by the
@@ -6885,6 +6908,50 @@ mod joints_laid_tests {
                 // the far place takes the points to its own spacing, and the move is exact
                 let stored = points.map(|q| place([(q[0] + far) - far, q[1]], 0.0));
                 assert_eq!(back.points(), stored, "{start} {axis}");
+            }
+        }
+    }
+    /// A turn no line through the joint undoes: beside it the points may move by `h`, so the first
+    /// leg's slope can be 5/4 at most and the second's 5/3.875 at least. Both can still be rounded to
+    /// `(5, 5) h`, each within its room, the turn a tenth of what it was. The points stay as moved,
+    /// at `2^35` turns and at one, along either axis.
+    #[test]
+    fn a_turn_no_line_undoes_is_left_though_the_rounded_points_fit() {
+        let units = [
+            [-12.0, -12.0],
+            [-8.0, -8.0],
+            [-4.0, -4.0],
+            [0.0, 0.0],
+            [6.0, 3.875],
+            [12.0, 7.75],
+            [18.0, 11.625],
+        ];
+        let far = 34_359_738_368.0;
+        for (period, h) in [
+            (2.0 * PI * far, 1.0 / 32768.0),
+            (2.0 * PI, 4.0 * f64::EPSILON),
+        ] {
+            let made = units.map(|[x, y]| [1.5 * period + x * h, y * h]);
+            let moved = made.map(|[u, v]| [u - period, v]);
+            // the points are stored as given, and the move is exact
+            let read = |c: [[f64; 2]; 7], off: f64| c.map(|[u, v]| [(u - off) / h, v / h]);
+            assert_eq!(read(made, 1.5 * period), units);
+            assert_eq!(read(moved, 0.5 * period), units);
+            for axis in [0, 1] {
+                let place = |[u, v]: [f64; 2]| if axis == 0 { [u, v] } else { [v, u] };
+                let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+                let kv = KnotVector::new(3, knots.to_vec()).unwrap();
+                let c = NurbsCurve::new(kv, made.map(place).to_vec(), None).unwrap();
+                let (m, periods) = if axis == 0 {
+                    ([-1.0, 0.0], [Some(period), None])
+                } else {
+                    ([0.0, -1.0], [None, Some(period)])
+                };
+                let Some(Curve2::Nurbs(back)) = shifted(&Curve2::Nurbs(Arc::new(c)), m, periods)
+                else {
+                    panic!("{period} {axis}");
+                };
+                assert_eq!(back.points(), moved.map(place), "{period} {axis}");
             }
         }
     }
