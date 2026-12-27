@@ -190,6 +190,18 @@
 //! has no pcurve, or the samples run on past a closed branch's end, the reach alone decides,
 //! as before; a closed-form curve has no pcurves and is cut by the reach alone.
 //!
+//! **A ball and its wall a rounding off** (row PF10201). A round and the corner ball of its own
+//! radius touch along the edge they share. A turn of the body leaves the ball's centre a rounding off
+//! the round's axis, and the closed form then reads two crossing circles, to either side of the
+//! edge: `sqrt(2 R g)` from it for a depth `g`, 1e-4 mm for 1e-12 at a radius of 5000, past the
+//! follow reach. Neither circle runs in both faces: the ball's face ends at the edge on the one side,
+//! the round's on the other. That is read from the faces themselves (module `beside`): how far
+//! the trims of each reach along the wall's axis, past the height the two surfaces touch near. The
+//! circle on a side that one of the two faces is proved not to reach into, by more than leaves its points
+//! within the allowance of its edges, is not scored. A face that comes back past that height anywhere
+//! keeps the circle, scored whole as before. How near the surfaces are to touching, and how the faces
+//! fold, decide nothing; a smooth joint only says where to ask.
+//!
 //! **Shared corners** (row PF1213). No point lies further inside a face than its distance
 //! from the end of one of the face's boundary edges, so a point within `d` of a vertex both
 //! faces use scores at most `d` plus the vertex's gap: the least distance from it of an end
@@ -822,6 +834,7 @@ use self::corner::Local;
 mod asks;
 mod balls;
 mod band;
+mod beside;
 mod conic_at;
 mod corner;
 #[cfg(test)]
@@ -4221,6 +4234,9 @@ fn pair<'n, 'b: 'n>(
     let mut coincident = false;
     match &closed {
         Some(Intersection::Pieces { curves, .. }) => {
+            // Which sides of a ball and its wall hold no crossing (module doc, "A ball and its
+            // wall a rounding off"), asked at the first circle left beside a smooth joint.
+            let mut sides: Option<Option<beside::Sides>> = None;
             for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
                 let claim = claim_of(c.near);
                 let spans = unshared(
@@ -4233,10 +4249,28 @@ fn pair<'n, 'b: 'n>(
                     budget,
                     stop,
                 );
-                for (s0, s1) in match spans {
+                let spans = match spans {
                     Ok(s) => s,
                     Err(h) => return halt(h, open, out),
-                } {
+                };
+                if spans.is_empty() {
+                    continue;
+                }
+                if smooth_joint && matches!(c.curve, Curve::Circle(_)) {
+                    let known = match sides.take() {
+                        Some(known) => known,
+                        None => match beside::sides([a, b], (allowed, zone, size), budget, stop) {
+                            Ok(read) => read,
+                            Err(h) => return halt(h, open, out),
+                        },
+                    };
+                    let clear = known.as_ref().is_some_and(|k| k.clears(&c.curve));
+                    sides = Some(known);
+                    if clear {
+                        continue;
+                    }
+                }
+                for (s0, s1) in spans {
                     items.push(Item {
                         claim,
                         ..Item::on(&c.curve, s0, s1)

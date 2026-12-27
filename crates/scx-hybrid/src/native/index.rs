@@ -1,28 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Immutable face broad phase. A box covers the trimmed face, its edges and
 //! their end vertices. No classification or inversion happens here.
-use super::{BrepSolid, Budget, Error, Face, FaceId, Point3, Stop, closest_to_point, query_error};
+use super::{BrepSolid, Budget, Error, FaceId, Point3, Stop, closest_to_point, query_error};
 use core::ops::ControlFlow::{Break, Continue};
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::Nearest;
 use scx_num::{extent3d::Extent3d, interval::Ivl};
-
-/// A box holding every place the nearest-point search can return for `face`, or `None` where
-/// one of its parts has no box.
-///
-/// The search returns points of the edges and the end vertices themselves. A finished body lets
-/// a vertex stand off a face by the face's, the edge's and its own reach added up, while
-/// [`Face::bounding_box`] is grown by the largest of them alone.
-pub(super) fn cover(face: Face<'_>) -> Option<Extent3d> {
-    let mut all = face.bounding_box()?;
-    for use_ in face.uses() {
-        let edge = use_.edge();
-        all = all.union(edge.bounding_box()?);
-        all = all.union(edge.start().bounding_box()?);
-        all = all.union(edge.end().bounding_box()?);
-    }
-    Some(all)
-}
 
 /// A bound on the rounding of one computed distance between places in `bx` and `p`.
 fn slack(bx: &Extent3d, p: Point3) -> f64 {

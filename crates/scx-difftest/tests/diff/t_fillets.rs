@@ -134,7 +134,8 @@ const HANGS: [(&str, &str); 0] = [];
 /// The pin's own known failure #33656 (a 3 mm chamfer along an open S-shaped edge whose wedge runs
 /// from 58 to 140 degrees) was listed here while both kernels held the 3 mm at one station and
 /// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
-/// is refused there: its rail finds no end (row PF8076).
+/// is refused there under Prove: its rail finds no end (row PF8076). Under Sample it is built and
+/// within that truth (row PF10048).
 const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
@@ -150,7 +151,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 59] = [
+const DIFFERS: [(&str, &str); 60] = [
     // the rim is kept (Brett D134, a round wider than the side beside it): its truth is in [`TRUTHS`]
     (
         "1080-fillet-sloped-basin-1-mm-rim-r4#3",
@@ -324,6 +325,12 @@ const DIFFERS: [(&str, &str); 59] = [
     ),
     (
         "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    // built under Sample only (row PF10048): V 696016.752, in the case's own bound for a setback of 3
+    // held all along, 695995.5 to 696059.5 (529.3 taken off by its 400 sections); the pin takes 442.6
+    (
+        "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
         "bug:equal-chamfer-distance-held-at-one-station",
     ),
 ];
