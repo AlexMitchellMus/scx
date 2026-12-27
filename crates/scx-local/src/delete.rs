@@ -11062,8 +11062,10 @@ enum Closing {
 /// none does, the refusal of one is the answer: past it a farther pair closes round the far side
 /// of a cylinder. Where a spoke shrinks to nothing at a pair, no farther one stands in for it, and
 /// one that closes as near is [`Closing::Tied`] with it.
-/// With `trimmed` false the spokes are trimmed later, with more moved: then a pair whose ends pass
-/// or that leaves a spoke no length stands unless one alike closes. Any other error is the answer.
+/// `prior` holds every other vertex known to move, so a length missing here is missing for good.
+/// With `trimmed` false the spokes are trimmed later, beside others: then a pair whose ends pass, or
+/// failing that one that leaves a spoke no length, is given for the caller's own trims to refuse,
+/// unless one alike closes. Any other error is the answer.
 fn closing(
     work: &mut Work<'_, '_>,
     found: &[IntersectionCurve],
@@ -11116,8 +11118,7 @@ fn closing(
             Ok(Some(_)) if kept.is_some() || (on && maybe) => return Ok(Closing::Tied),
             Ok(Some(_)) if !on => maybe = true,
             Ok(Some(trims)) => kept = Some((pair, trimmed.then_some(trims))),
-            Ok(None) if trimmed || !on => no_length = no_length.or_else(|| on.then_some(pair)),
-            Ok(None) => refused = refused.or(Some((pair, None))),
+            Ok(None) => no_length = no_length.or_else(|| on.then_some(pair)),
             Err(LocalError::Refused(LocalRefusal::Replace(
                 e @ (ReplaceRefusal::EndsPassed { .. } | ReplaceRefusal::SeamPassed { .. }),
             ))) => {
@@ -11135,7 +11136,10 @@ fn closing(
         (Some((pair, trims)), _) => Closing::One(pair, trims),
         (None, Some((_, Some(e)))) => return Err(e),
         (None, Some((pair, None))) => Closing::One(pair, None),
-        (None, None) => Closing::None,
+        (None, None) => match no_length {
+            Some(pair) if !trimmed => Closing::One(pair, None),
+            _ => Closing::None,
+        },
     })
 }
 
@@ -11174,6 +11178,8 @@ fn meet_edge(
             nth(runs, at(t + 3))?.junction,
         ],
     );
+    // Where the carried seams' own ends go turns on no pair, so each pair is asked with them moved.
+    let lifted = lift_seams(work, runs, carried, [t, at(t + 2)], corners);
     let mut prepared = None;
     let mut pieces = None;
     let (pa, pb) = if let ([pa], [pb]) = (&at_a[..], &at_b[..]) {
@@ -11192,7 +11198,11 @@ fn meet_edge(
         let [a0, a1, b0, b1] = old;
         let (old, j) = ([[a0, a1], [b0, b1]], [ja, jb]);
         let pairs = Ranked::new(work.budget, work.stop, old, j, [at_a, at_b], tol)?;
-        let kept = match closing(work, &found, spokes, prior, j, &pairs, carried.is_empty())? {
+        let mut known = prior.clone();
+        if let Ok(Some(lifted)) = &lifted {
+            known.extend(lifted.iter().map(|(q, c)| (c.vertex, *q)));
+        }
+        let kept = match closing(work, &found, spokes, &known, j, &pairs, carried.is_empty())? {
             Closing::None => return Ok(None),
             Closing::Tied => {
                 let faces = across_gap(body, runs)?;
@@ -11221,7 +11231,7 @@ fn meet_edge(
         return Ok(None);
     }
     let (va, vb) = (ja[0].min(ja[1]), jb[0].min(jb[1]));
-    let Some(lifted) = lift_seams(work, runs, carried, [t, at(t + 2)], corners)? else {
+    let Some(lifted) = lifted? else {
         return Ok(None);
     };
     let mut moved = BTreeMap::new();

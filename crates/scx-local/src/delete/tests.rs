@@ -3437,28 +3437,37 @@ fn no_farther_place_stands_in_where_a_spoke_shrinks_to_nothing() {
     let (none, half) = (c.point(), on(0.5));
     let found = [none, half].map(|q| straight(xyz(q), xyz(b.point()), Contact::Transversal));
     let ids = [[a.id(); 2], [b.id(); 2]];
-    for (from, want) in [(0.7, "half"), (0.75, "tied"), (0.8, "none")] {
-        let old = [[on(from); 2], [b.point(); 2]];
-        for at_a in [[none, half], [half, none]] {
-            for swap in [false, true] {
-                let (mut old, mut ids, at_b) = (old, ids, [b.point()]);
-                let mut places = [&at_a[..], &at_b[..]];
-                if swap {
-                    old.reverse();
-                    ids.reverse();
-                    places.reverse();
+    // With the spokes trimmed later, the place that leaves nothing is given for those trims to refuse.
+    // A carried vertex that moves the far end on gives it a length: it is a place like any other.
+    let on_further = BTreeMap::from([(c.id(), on(2.))]);
+    for (prior, trimmed, wants) in [
+        (BTreeMap::new(), true, ["half", "tied", "none"]),
+        (BTreeMap::new(), false, ["half", "tied", "the end"]),
+        (on_further.clone(), true, ["half", "tied", "the end"]),
+        (on_further, false, ["half", "tied", "the end"]),
+    ] {
+        for (from, want) in [0.7, 0.75, 0.8].into_iter().zip(wants) {
+            let old = [[on(from); 2], [b.point(); 2]];
+            for at_a in [[none, half], [half, none]] {
+                for swap in [false, true] {
+                    let (mut old, mut ids, at_b) = (old, ids, [b.point()]);
+                    let mut places = [&at_a[..], &at_b[..]];
+                    if swap {
+                        old.reverse();
+                        ids.reverse();
+                        places.reverse();
+                    }
+                    let mut own = Budget::unlimited();
+                    let pairs = Ranked::new(&mut own, &stop, old, ids, places, work.tol).unwrap();
+                    let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, trimmed);
+                    let is = match got.unwrap() {
+                        Closing::One(p, _) if [p.a, p.b].contains(&half) => "half",
+                        Closing::One(..) => "the end",
+                        Closing::Tied => "tied",
+                        Closing::None => "none",
+                    };
+                    assert_eq!(is, want, "from {from}, trimmed {trimmed}");
                 }
-                let mut own = Budget::unlimited();
-                let pairs = Ranked::new(&mut own, &stop, old, ids, places, work.tol).unwrap();
-                let prior = BTreeMap::new();
-                let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true).unwrap();
-                let is = match got {
-                    Closing::One(p, _) if [p.a, p.b].contains(&half) => "half",
-                    Closing::One(..) => "the end",
-                    Closing::Tied => "tied",
-                    Closing::None => "none",
-                };
-                assert_eq!(is, want, "from {from}");
             }
         }
     }
