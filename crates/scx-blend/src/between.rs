@@ -23,7 +23,9 @@
 //! beside a boss, not beside a flat wall.
 //! The ball then climbs along the walls, and where they draw apart upwards it can cross over
 //! the gap from in front to behind: the two rounds are one face with a saddle. Such a round is a
-//! [`Blend`] with its certified net. Walls with no taper are the straight ones above.
+//! [`Blend`] with its certified net. Where the two cross below that saddle they are cut off along
+//! the plane through both axes, in a sharp ridge that runs out in a point on each wall. Walls with
+//! no taper are the straight ones above.
 //!
 //! **Which rounds.** An ask without a point is for every round of its gap that no other ask
 //! names. An ask with a point is for the round on the point's side of the plane through both
@@ -101,8 +103,10 @@ use crate::keep_features::operand_origins;
 use crate::{MadeBlend, Size};
 
 mod apart;
+mod crest;
 mod error;
 mod lid;
+mod ridge;
 mod section;
 mod sheet;
 mod taper;
@@ -154,9 +158,10 @@ pub struct BlendedBetween {
     /// flat). Where the sides leave room for one round that runs all the way about, as between
     /// tapered bosses high enough for the ball to cross over the gap, there is no front and no
     /// behind: a point has nothing to choose, and two sizes are refused
-    /// ([`BetweenError::AskedTwice`]). Two straight boss walls, or one and a flat wall, always
-    /// have two separate rounds. Read each round by [`MadeBetween::ask`] and
-    /// [`MadeBetween::between`], not by its place.
+    /// ([`BetweenError::AskedTwice`]). That holds too where the round is cut off along a ridge
+    /// over the gap, which leaves it in several faces, each with the round's ask and names. Two
+    /// straight boss walls, or one and a flat wall, always have two separate rounds. Read each
+    /// round by [`MadeBetween::ask`] and [`MadeBetween::between`], not by its place.
     pub made: Vec<MadeBetween>,
 }
 
@@ -256,8 +261,8 @@ struct Asked {
 ///   straight one's axis, two flat sides, axes that lean to each other, an end on a face that is
 ///   none of those the module docs name or on two that cross in the gap, an end between tapered
 ///   walls that is not square to them, another size or section, an edge that parts a wall in the
-///   gap, such as a groove's, which leaves two stretches of height to choose from, rounds that
-///   cross in a sharp ridge over the filling;
+///   gap, such as a groove's, which leaves two stretches of height to choose from, a ridge
+///   over the gap that is not built ([`BetweenError::Ridge`]);
 /// - a spent budget, a stop, or a defect where the filling is not made or united.
 pub fn blend_between(
     body: &Brep,
