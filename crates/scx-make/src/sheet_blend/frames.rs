@@ -687,7 +687,7 @@ impl Walk {
         let (uv, along) = match u.geom() {
             UseGeom::Pcurve { curve, .. } => {
                 let uv = curve.point(s.t);
-                (uv, way(curve, s.t, run.inside(s.t), f.surface(), uv))
+                (uv, way(curve, s.t, run.inside(s.t), f.surface(), uv)?)
             }
             UseGeom::Point(p) => (*p, [0.0; 2]),
         };

@@ -32,6 +32,10 @@ pub enum SheetBlendRefusal {
     NoFace,
     /// No face round the chain has a tangent plane keeping any of the leave direction.
     NoSupport,
+    /// The chain ends, or passes, on a knot of its support face's surface past which that is
+    /// another, and which side of it the face lies on cannot be told there: the edge's curve in
+    /// the surface's parameters stands still.
+    NoWay,
     /// Fewer than two stations, or fewer than two points of a polyline.
     Stations {
         /// How many were asked for or given.
@@ -172,6 +176,7 @@ impl SheetBlendError {
                 SheetBlendRefusal::NotChained { .. } => "sheet_blend_not_chained",
                 SheetBlendRefusal::NoFace => "sheet_blend_no_face",
                 SheetBlendRefusal::NoSupport => "sheet_blend_no_support",
+                SheetBlendRefusal::NoWay => "sheet_blend_no_way",
                 SheetBlendRefusal::Stations { .. } => "sheet_blend_stations",
                 SheetBlendRefusal::NotFinite => "sheet_blend_not_finite",
                 SheetBlendRefusal::NotSheet { .. } => "sheet_blend_not_sheet",
@@ -218,6 +223,9 @@ impl fmt::Display for SheetBlendRefusal {
             Self::NoSupport => {
                 f.write_str("no face round the chain keeps any of the leave direction")
             }
+            Self::NoWay => f.write_str(
+                "an edge of the chain stands still in its face's parameters on a knot of the surface",
+            ),
             Self::Stations { count } => write!(f, "{count} stations or points; at least 2"),
             Self::NotFinite => f.write_str("a point or direction is not finite, or has no length"),
             Self::NotSheet { operand } => write!(f, "operand {operand} is not a sheet"),
@@ -356,6 +364,7 @@ impl scx_brep::Located for SheetBlendRefusal {
             | Self::NotChained { .. }
             | Self::NoFace
             | Self::NoSupport
+            | Self::NoWay
             | Self::Stations { .. }
             | Self::NotFinite
             | Self::NotSheet { .. }

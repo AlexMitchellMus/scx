@@ -1,141 +1,167 @@
 // Written for solidcorex. Apache-2.0.
 //! The way of an edge in its face's parameters, also where its pcurve is at rest.
 
-use scx_curve::{Curve2, bezier_controls};
-use scx_num::fmath;
+use scx_curve::Curve2;
 use scx_num::interval::Ivl;
+use scx_num::rational::Rational;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::Surface;
 
-use super::frames::PART;
+use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 
 /// The way `curve`, a pcurve on `surface`, runs at `t` (its point `uv`) in rising parameters, read
-/// on the span on the side `inside` of `t`: its derivative, however short, or where that is none
-/// (a curve at rest at its end) the first higher term that is some ([`way_of`]). None (zero)
-/// where rounding leaves it open.
+/// on the span on the side `inside` of `t`: its derivative, however short, or where that is zero
+/// (a curve at rest at its end) the first higher term that is not ([`way_of`]).
+///
+/// # Errors
+///
+/// As [`told`].
 pub(super) fn way(
     curve: &Curve2,
     t: f64,
     inside: Approach,
     surface: &Surface,
     uv: Point2,
-) -> [f64; 2] {
-    let Curve2::Nurbs(nurbs) = curve else {
-        return curve.jet::<1>(t, inside).d[0].to_array();
+) -> Result<[f64; 2], SheetBlendError> {
+    let way = match curve {
+        Curve2::Nurbs(nurbs) => way_of(nurbs, t, inside),
+        _ => Some(curve.jet::<1>(t, inside).d[0].to_array()).filter(|d| *d != [0.0; 2]),
     };
-    let first = surface.jet::<1>(uv, [Approach::Above; 2]);
-    let speed = [(1, 0), (0, 1)].map(|(i, k)| first.get(i, k).map_or(0.0, Vec3::length));
-    way_of(nurbs, t, inside, speed).unwrap_or([0.0; 2])
+    told(way, surface, uv)
 }
 
-/// A homogeneous point about a fixed one, enclosed.
-type Control = ([Ivl; 2], Ivl);
-
-/// [`way`] of a NURBS curve, `speed` the lengths of the surface's derivatives: the first term of
-/// its displacement from its point at `t` that is not zero.
+/// `way`, or where none is known no way, and that only where nothing hangs on it: the surface
+/// reads the same on every side of `uv`.
 ///
-/// With `H / w` the curve on that span, its displacement is `H(t + h) w(t) - H(t) w(t + h)` over
-/// two weights of one sign, so the first term of that polynomial gives the way whatever the
-/// weights are: the derivatives of the quotient mix the weights' own changes into it. The terms
-/// are read from the stored numerators, each coordinate enclosed with its cancellation:
+/// # Errors
 ///
-/// - a term some coordinate of which is not zero is the way, however short beside the later
-///   ones. A coordinate of it that may be zero is taken as zero;
-/// - a term both coordinates of which may be zero is passed over.
-///
-/// What was taken as zero has to be under [`PART`] of the way, as lengths in space (neither
-/// parameter's scale has a say). `None` where it is not, and for a curve that stands still.
-fn way_of(curve: &NurbsCurve<2>, t: f64, inside: Approach, speed: [f64; 2]) -> Option<[f64; 2]> {
-    let span = curve.knot_vector().span(t, inside).ok()?;
-    let (&a, &b) = (curve.knots().get(span)?, curve.knots().get(span + 1)?);
-    let near = if inside == Approach::Above {
-        span.checked_sub(curve.degree())?
-    } else {
-        span
+/// [`SheetBlendRefusal::NoWay`] where `uv` lies on a knot of the surface past which it is another:
+/// which side the face is on there cannot be told, and none is taken for it.
+fn told(way: Option<[f64; 2]>, surface: &Surface, uv: Point2) -> Result<[f64; 2], SheetBlendError> {
+    if let Some(way) = way {
+        return Ok(way);
+    }
+    let read = |sides: [Approach; 2]| {
+        let j = surface.jet::<3>(uv, sides);
+        let orders = (0..=3).flat_map(|i| (0..=3 - i).map(move |k| (i, k)));
+        orders.map(|(i, k)| j.get(i, k)).collect::<Vec<_>>()
     };
-    let mut points = bezier_controls(curve, span, *curve.points().get(near)?)?;
-    // the span's part from `t` to its further end, from `t` on
+    let (up, down) = (Approach::Above, Approach::Below);
+    let above = read([up, up]);
+    let same = [[up, down], [down, up], [down, down]]
+        .into_iter()
+        .all(|sides| read(sides) == above);
+    if same {
+        Ok([0.0; 2])
+    } else {
+        Err(refused(SheetBlendRefusal::NoWay))
+    }
+}
+
+/// [`way`] of a NURBS curve: the first term of its displacement from its point at `t` that is not
+/// zero, however short beside the later ones, as it outweighs them near enough to `t`.
+///
+/// With `H / w` the curve on that span, its displacement is `H(s) w(t) - H(t) w(s)` over two
+/// weights of one sign. The first of that polynomial's Bernstein coefficients from `t` on
+/// that is not zero is that term, but for a positive factor. They are read in exact rationals from
+/// the curve as stored (its numerators and weights, or its poles where it has no weights), so
+/// whether one is zero is not left to rounding. At a clamped end they are the end's control against the next
+/// ones in turn, as cross products with the weights.
+///
+/// `None` for a curve that stands still on the span, a weight of zero at `t`, and numbers past
+/// the rationals' size.
+fn way_of(curve: &NurbsCurve<2>, t: f64, inside: Approach) -> Option<[f64; 2]> {
+    // perf: a derivative no coordinate of which can be zero, proved in intervals, is the first
+    // term already
+    if !curve.is_rational() {
+        let (_, [d]) = curve.jet_over::<Ivl, 1>(Ivl::from(t), inside);
+        if d.iter().all(|x| x.lo > 0.0 || x.hi < 0.0) {
+            return Some(d.map(Ivl::mid));
+        }
+    }
+    let knots = curve.knots();
+    let span = curve.knot_vector().span(t, inside).ok()?;
+    let (&a, &b) = (knots.get(span)?, knots.get(span + 1)?);
+    let t = t.clamp(a, b);
+    // the terms run from `t` to the span's further end
     let onward = t - a <= b - t;
-    if !onward {
-        points.reverse();
+    let [near, far] = [t, if onward { b } else { a }].map(|x| Rational::from_f64(x).ok());
+    let (near, far) = (near?, far?);
+    // de Boor's points with 0, 1, ... of the arguments `t`
+    let mut levels = vec![stored(curve, span)?];
+    for _ in 0..curve.degree() {
+        levels.push(step(levels.last()?, knots, span, &near)?);
     }
-    let from = Ivl::from(if onward { a } else { b });
-    let part = (Ivl::from(t.clamp(a, b)) - from) / (Ivl::from(if onward { b } else { a }) - from);
-    if part.hi > 0.0 {
-        points = beyond(points, part);
-    }
-    let &(p0, w0) = points.first()?;
-    if w0.lo <= 0.0 && w0.hi >= 0.0 {
-        return None;
-    }
-    let degree = points.len() - 1;
-    let (mut passed, mut choose) = (0.0, 1.0);
-    for order in 1..=degree {
-        // the differences of this order: the first, as often as `order` can be chosen of the
-        // degree, is the term over the part
-        #[allow(clippy::cast_precision_loss)] // small counts
-        let grows = (degree + 1 - order) as f64 / order as f64;
-        choose *= grows;
-        points = points
-            .iter()
-            .zip(points.iter().skip(1))
-            .map(|(&(p, w), &(q, v))| ([q[0] - p[0], q[1] - p[1]], v - w))
-            .collect();
-        let &(p, w) = points.first()?;
-        let term = [p[0] - p0[0] * w / w0, p[1] - p0[1] * w / w0];
-        let open = term.map(|x| x.lo <= 0.0 && x.hi >= 0.0);
-        let size = |of: bool| {
-            let length = |i: usize| {
-                let some = open.get(i) == Some(&of);
-                let x = term.get(i).map_or(0.0, |x| x.mag());
-                if some {
-                    x * speed.get(i).copied().unwrap_or(0.0)
-                } else {
-                    0.0
-                }
-            };
-            fmath::hypot(length(0), length(1))
+    let [x0, y0, w0] = levels.pop()?.pop()?;
+    for order in 1..=curve.degree() {
+        // the blossom of `order` arguments at the far end and the others at `t`
+        let mut at = levels.pop()?;
+        for _ in 0..order {
+            at = step(&at, knots, span, &far)?;
+        }
+        let [x, y, w] = at.pop()?;
+        let cross = |p: &Rational, p0: &Rational| {
+            let c = p.checked_mul(&w0)?.checked_sub(&p0.checked_mul(&w)?)?;
+            // as a length in the parameters
+            c.checked_div(&w0)?.checked_div(&w0)
         };
-        passed = f64::max(passed, size(true) * choose);
-        if open == [true; 2] {
+        let term = [cross(&x, &x0)?, cross(&y, &y0)?];
+        if term.iter().all(Rational::is_zero) {
             continue;
         }
-        if passed > PART * size(false) * choose {
-            return None;
-        }
         // to rising parameters: back from `t` the even terms run against the parameter
-        let odd = order % 2 == 1;
-        let back = if odd {
+        let back = if order % 2 == 1 {
             !onward
         } else {
             inside == Approach::Below
         };
         let sign = if back { -1.0 } else { 1.0 };
-        let [x, y] = [0, 1].map(|i| match (open.get(i), term.get(i)) {
-            (Some(false), Some(x)) => sign * x.mid(),
-            _ => 0.0,
-        });
-        return Some([x, y]);
+        return Some(term.map(|c| sign * c.to_f64_approx())).filter(|d| *d != [0.0; 2]);
     }
     None
 }
 
-/// The Bezier points of a piece past `part` of it, from there on (de Casteljau).
-fn beyond(mut points: Vec<Control>, part: Ivl) -> Vec<Control> {
-    let rest = Ivl::from(1.0) - part;
-    for last in (1..points.len()).rev() {
-        for i in 0..last {
-            if let Some(&[(p, w), (q, v)]) = points.get(i..i + 2)
-                && let Some(x) = points.get_mut(i)
-            {
-                let on = |a: Ivl, b: Ivl| a * rest + b * part;
-                *x = ([on(p[0], q[0]), on(p[1], q[1])], on(w, v));
+/// A homogeneous point: the two weighted coordinates and the weight.
+type Exact = [Rational; 3];
+
+/// The controls of `curve`'s span `span`, as they are stored.
+fn stored(curve: &NurbsCurve<2>, span: usize) -> Option<Vec<Exact>> {
+    let over = span.checked_sub(curve.degree())?..=span;
+    let (points, weights) = match curve.weighted_points().zip(curve.weights()) {
+        Some((h, w)) => (h, Some(w)),
+        None => (curve.points(), None),
+    };
+    over.map(|k| {
+        let &[x, y] = points.get(k)?;
+        let w = weights.map_or(Some(1.0), |w| w.get(k).copied())?;
+        let [x, y, w] = [x, y, w].map(|c| Rational::from_f64(c).ok());
+        Some([x?, y?, w?])
+    })
+    .collect()
+}
+
+/// One step of de Boor's recurrence at `x` on the points `from` of the span `span`, one fewer
+/// each step.
+fn step(from: &[Exact], knots: &[f64], span: usize, x: &Rational) -> Option<Vec<Exact>> {
+    let knot = |i: usize| Rational::from_f64(*knots.get(i)?).ok();
+    let first = (span + 1).checked_sub(from.len())? + 1;
+    from.iter()
+        .zip(from.iter().skip(1))
+        .enumerate()
+        .map(|(i, (p, q))| {
+            let lo = knot(first + i)?;
+            let wide = knot(span + 1 + i)?.checked_sub(&lo)?;
+            let part = x.checked_sub(&lo)?.checked_div(&wide)?;
+            if part.is_zero() {
+                return Some(p.clone());
             }
-        }
-    }
-    points
+            let on =
+                |p: &Rational, q: &Rational| p.checked_add(&q.checked_sub(p)?.checked_mul(&part)?);
+            let ([a, b, c], [d, e, f]) = (p, q);
+            Some([on(a, d)?, on(b, e)?, on(c, f)?])
+        })
+        .collect()
 }
 
 #[cfg(test)]
