@@ -183,13 +183,13 @@ fn moved(kind: Kind, at: f64) -> Brep {
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
-/// scx's own integration retry (PF1222) is reported, not hidden: a sphere far out, whose first
-/// attempt gives up on the coordinates' rounding, measures owing `ScxRetry`; the same sphere at
-/// the origin converges on its first attempt and owes nothing.
+/// scx's own integration retry (PF1222) is reported, not hidden: a sphere asked at 1e-14, near
+/// rounding itself, whose first attempt gives up, measures owing `ScxRetry`. At 1e-10 it
+/// converges on its first attempt and owes nothing, at the origin and far out (PF10174).
 #[test]
 fn a_measure_made_by_the_retry_owes_scx_retry() {
-    let a = RelAccuracy::new(1e-10).unwrap();
-    let run = |b: &Brep| {
+    let run = |b: &Brep, a: f64| {
+        let a = RelAccuracy::new(a).unwrap();
         let budget = || Budget::new(20_000_000);
         let v = volume(b, a, &mut Scratch::new(), &mut budget(), &Stop::new());
         let m = mass(
@@ -201,7 +201,44 @@ fn a_measure_made_by_the_retry_owes_scx_retry() {
         );
         (v.unwrap().owed, m.unwrap().owed)
     };
-    assert_eq!(run(&moved(Kind::Sphere, 0.0)), (None, None));
+    for at in [0.0, 1e9] {
+        assert_eq!(run(&moved(Kind::Sphere, at), 1e-10), (None, None), "{at:e}");
+    }
+    let sphere = generate(Kind::Sphere, 1, 2).unwrap().draft;
+    let (b, _) = sphere
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap();
     let retried = Some(Owed::ScxRetry);
-    assert_eq!(run(&moved(Kind::Sphere, 1e9)), (retried, retried));
+    assert_eq!(run(&b, 1e-14), (retried, retried));
+}
+
+/// A curved body far out measures as it does at the origin, for the same work (PF10174): it
+/// is read about its own reference. The moves are powers of two and multiples of one, both
+/// sides of the 1,024 sizes from where a face is moved.
+#[test]
+fn a_far_curved_body_costs_and_states_what_it_does_in_place() {
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let run = |b: &Brep| {
+        let mut budget = Budget::new(20_000_000);
+        let m = mass(b, &spec, &mut Scratch::new(), &mut budget, &Stop::new()).unwrap();
+        (m, budget.used())
+    };
+    for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
+        let (near, work) = run(&moved(kind, 0.0));
+        for at in [1e3, 4e3, 5e3, 1e5, 1e6, 536_870_912.0] {
+            let (far, used) = run(&moved(kind, at));
+            let name = kind.name();
+            assert_eq!(far.owed, None, "{name} at {at:e}");
+            assert!(used <= 2 * work, "{name} at {at:e}: {used} against {work}");
+            // the stored origin rounds to its place, which moves a cap by as much
+            let placed = f64::EPSILON * at * near.area;
+            let miss = (far.volume - near.volume).abs();
+            assert!(
+                miss <= far.error.volume + near.error.volume + placed,
+                "{name} at {at:e}: miss {miss:e}, stated {:e}",
+                far.error.volume
+            );
+        }
+    }
 }
