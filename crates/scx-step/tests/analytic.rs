@@ -3479,7 +3479,7 @@ fn sewing_leaves_the_reference_on_its_open_edge_past_the_limit_or_between_two_pa
 fn an_undecided_join_names_both_edges_and_says_how_far_they_moved() {
     use scx_step::{EdgeReference, RepairStage};
     let mut w = W::default();
-    let mut arc = |r: f64, w: &mut W| {
+    let arc = |r: f64, w: &mut W| {
         let ends = [[r, 0.0, 0.0], [-r, 0.0, 0.0]].map(|p| (w.vertex(p), p));
         let c = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
         let e = w.add(format!(
