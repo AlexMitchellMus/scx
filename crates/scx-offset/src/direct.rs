@@ -273,7 +273,7 @@ fn edit(
                 let out = aside.back(body, scx_local::Offsetting::Faces, cx, |b, cx| {
                     edit(b, faces, request, &mut inner, cx).map(Some)
                 })?;
-                Relied::hold_noted(inner, noted, out, cx)
+                aside.hold(inner, noted, out, cx)
             });
         }
         let corner = crate::blends::named_corner(body, faces);
@@ -1266,7 +1266,7 @@ impl Prepared<'_> {
             let out = aside.back(self.body, scx_local::Offsetting::Faces, cx, |b, cx| {
                 self.moved(b, by, &mut noted, cx).map(Some)
             })?;
-            Relied::hold(&noted, out, cx)
+            aside.hold(noted, &mut Vec::new(), out, cx)
         })
         .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
         .map(|done| {

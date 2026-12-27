@@ -2385,7 +2385,7 @@ fn with_blends_noted(
                 None => extend_resolved(b, asks, &[], offsetting, cx).map(|g| Some(g.done)),
             }
         })?;
-        let done = Relied::hold_noted(inner, noted, done, cx)?;
+        let done = off.hold(inner, noted, done, cx)?;
         return Ok(Some(Gated::unpassed(done)));
     }
     flat_end::grown_at_round(body, asks, cx)?;
@@ -2821,7 +2821,7 @@ pub(crate) fn turned_with_blends<K>(
             let done = on(b, &carried, cx)?;
             Relied::hold_noted(relied, &mut noted, done, cx).map(Some)
         })?;
-        return Relied::hold(&noted, done, cx).map(Some);
+        return off.hold(noted, &mut Vec::new(), done, cx).map(Some);
     }
     let (carried, relied) = turned(body, faces, cx)?;
     if carried.is_empty() && relied.is_empty() {
@@ -2909,9 +2909,11 @@ mod mitre;
 mod mitred;
 mod nets;
 mod onward;
+mod relied;
 mod turn;
 pub(crate) use aside::Aside;
-pub(crate) use mitre::{Neighbour, Relied};
+pub(crate) use mitre::Neighbour;
+pub(crate) use relied::Relied;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{
     LeftBehind, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,

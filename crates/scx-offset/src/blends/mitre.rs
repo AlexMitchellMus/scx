@@ -32,10 +32,8 @@
 //! A round hole square to the axis is held by its whole width and the corner of the two planes the
 //! named round rolls on. What is read as none of these may reach the mitre, and the edit is refused.
 use super::onward::{self, Allowance, Ball};
-use super::turn::{Circle, clear_of};
-use super::{
-    AskSize, BlendWhy, Brep, Carried, Cx, Done, FaceId, OffsetError, Section, Surface, unsupported,
-};
+use super::relied::{Claim, Relied};
+use super::{AskSize, Brep, Carried, Cx, FaceId, OffsetError, Section, Surface};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
@@ -69,88 +67,6 @@ pub(crate) struct Neighbour {
     pub(crate) supports: [FaceId; 2],
     /// `None` where it is no constant circle.
     pub(crate) radius: Option<Length>,
-}
-
-/// What an answer given before the edit is built takes the face `on`, a net, to be once it is. An
-/// edit has more ways than one to continue a wall, and the answer is only as good as the one taken.
-#[derive(Debug, Clone)]
-pub(crate) struct Relied {
-    pub(super) round: FaceId,
-    pub(super) on: FaceId,
-    pub(super) claim: Claim,
-}
-
-/// See [`Relied`].
-#[derive(Debug, Clone)]
-pub(super) enum Claim {
-    /// No farther than this from the plane through a point with a normal: a cut was found clear of a
-    /// mitre with it.
-    Flat([Vec3; 2], f64),
-    /// It does not touch the ball of this section of the round within the resolution: it was ruled
-    /// out as the round's hidden side.
-    Apart(Circle, f64),
-}
-
-impl Relied {
-    /// `done`, where all that `relied` says is proved of the faces built, over all the parameters
-    /// each has; else the refusal by the name of the round. A wall that is gone touches nothing, but
-    /// a mitre read with it has lost what it was read on.
-    ///
-    /// perf: a walk over the knot spans of each such net, after the edit.
-    ///
-    /// # Errors
-    ///
-    /// [`BlendWhy::Unread`] on the round, [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
-    pub(crate) fn hold<K>(
-        relied: &[Self],
-        done: Done<K>,
-        cx: &mut Cx<'_>,
-    ) -> Result<Done<K>, OffsetError> {
-        let mut budget = cx.budget();
-        for r in relied {
-            let kept = done.changes.faces.kept(r.on);
-            let mut holds = !kept.is_empty() || matches!(r.claim, Claim::Apart(..));
-            for id in kept {
-                let face = done.body.face(id);
-                let Some((face, uv)) = face.and_then(|f| Some((f, f.uv_extent()?))) else {
-                    holds = false;
-                    break;
-                };
-                let left = &mut Allowance::new();
-                holds = holds
-                    && super::charged(cx, &mut budget, |budget, stop| match &r.claim {
-                        Claim::Flat(plane, off) => {
-                            onward::departs(face.surface(), uv, *plane, *off, left, budget, stop)
-                                .map(|off| off.is_some())
-                        }
-                        Claim::Apart(circle, zone) => {
-                            clear_of(face.surface(), uv, circle, *zone, left, budget, stop)
-                        }
-                    })?;
-            }
-            if !holds {
-                return Err(unsupported(r.round, BlendWhy::Unread));
-            }
-        }
-        Ok(done)
-    }
-
-    /// [`Relied::hold`], and `relied` left in `noted`: whoever does more to the body afterwards, such
-    /// as making blends again on it, holds the finished body to the same.
-    ///
-    /// # Errors
-    ///
-    /// As [`Relied::hold`].
-    pub(crate) fn hold_noted<K>(
-        relied: Vec<Self>,
-        noted: &mut Vec<Self>,
-        done: Done<K>,
-        cx: &mut Cx<'_>,
-    ) -> Result<Done<K>, OffsetError> {
-        let done = Self::hold(&relied, done, cx)?;
-        noted.extend(relied);
-        Ok(done)
-    }
 }
 
 impl Neighbour {
@@ -218,7 +134,7 @@ impl Mitred {
                 relied
                     .map(|(on, f)| Relied {
                         round: self.round,
-                        on,
+                        on: vec![on],
                         claim: Claim::Flat([f.at.to_vec(), f.n], f.off),
                     })
                     .collect(),

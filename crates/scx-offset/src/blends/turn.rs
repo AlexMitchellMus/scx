@@ -2,7 +2,7 @@
 //! Prepare one selection and require every carried blend on the new supports.
 use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
-    Picks, Section, Surface, flat_end, found, rebuild, unsupported,
+    Picks, Section, Surface, flat_end, found, identified, rebuild, unsupported,
 };
 use crate::read_nets::OwnSurfaces;
 use scx_blend::MixedPatch;
@@ -23,8 +23,9 @@ use std::collections::BTreeSet;
 mod end_bevel;
 pub(super) mod mixed;
 mod stop;
-use super::mitre::{Claim, Mitred, Neighbour, Relied, rounding, stored};
+use super::mitre::{Mitred, Neighbour, rounding, stored};
 use super::onward::{self, Allowance, Opened};
+use super::relied::{Claim, Relied};
 pub(crate) use stop::a_round_stops;
 
 /// A fixed selection during a drag. The original body stays borrowed by
@@ -267,9 +268,7 @@ pub(crate) fn cut_at_mitre(
         if rolls.is_empty() {
             continue;
         }
-        let read = cx
-            .metered(&mut budget, |cx| scx_local::blend::identify(body, id, cx))
-            .map_err(OffsetError::Local)?;
+        let read = cx.metered(&mut budget, |cx| identified(body, id, cx))?;
         if matches!(read, Recognised::Found(_)) {
             continue;
         }
@@ -571,7 +570,7 @@ fn covered(
                 Touch::Unknown => open.push(contact),
                 Touch::Past(circle) => relied.push(Relied {
                     round,
-                    on: other,
+                    on: vec![other],
                     claim: Claim::Apart(circle, zone),
                 }),
                 t if of(&t) => hidden.push(contact),

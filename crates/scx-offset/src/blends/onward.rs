@@ -11,6 +11,7 @@ use super::{OffsetError, Surface};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -63,7 +64,9 @@ impl Allowance {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Opened, OffsetError> {
-        let (spans, cut) = spans(surface, uv);
+        let Some((spans, cut)) = spans(surface, uv) else {
+            return Ok(Opened::Spent);
+        };
         let (work, opened) = match cut {
             Some(parts) if spans > BATCH => (1, Opened::Cut(parts)),
             _ => (spans, Opened::Whole(spans)),
@@ -82,32 +85,53 @@ pub(super) enum Opened {
     Whole(u64),
     /// To be asked for in these two parts.
     Cut([Extent2d; 2]),
-    /// The allowance is spent.
+    /// The allowance is spent, or what an enclosure would walk cannot be told.
     Spent,
 }
 
 /// How many knot spans of `surface` an enclosure over `uv` walks, and `uv` cut at the knot line in
-/// the middle of the direction with more of them.
-fn spans(surface: &Surface, uv: Extent2d) -> (u64, Option<[Extent2d; 2]>) {
+/// the middle of the direction with more of them. The spans are those of the parameters the net is
+/// read at ([`NurbsSurface::parts_read`]): one that closes is read on its own copy whatever copy `uv`
+/// is on. `None` where that cannot be told.
+fn spans(surface: &Surface, uv: Extent2d) -> Option<(u64, Option<[Extent2d; 2]>)> {
     let Some(net) = surface.exact_net() else {
-        return (1, None);
+        return Some((1, None));
     };
     let (lo, hi) = (uv.min(), uv.max());
-    let inner = |axis, lo: f64, hi: f64| {
+    let along = |axis, lo: f64, hi: f64| {
+        let parts = if net.read_in_place(axis, lo, hi) {
+            vec![Ivl::new(lo, hi)]
+        } else {
+            net.parts_read(axis, Ivl::new(lo, hi))?
+        };
         let knots = net.knots(axis);
-        let from = knots.partition_point(|k| *k <= lo);
-        let to = knots.partition_point(|k| *k < hi).max(from);
-        knots.get(from..to).unwrap_or(&[])
+        let (mut count, mut most, mut cut) = (0_u64, 0, None);
+        let mut at = lo;
+        for p in parts {
+            let from = knots.partition_point(|k| *k <= p.lo);
+            let to = knots.partition_point(|k| *k < p.hi).max(from);
+            let inner = knots.get(from..to).unwrap_or(&[]);
+            count += inner.len() as u64 + 1;
+            if inner.len() > most {
+                most = inner.len();
+                // the knot on the copy that `uv` is on
+                let lifted = |k: &f64| if at == p.lo { *k } else { at + (k - p.lo) };
+                cut = inner.get(inner.len() / 2).map(lifted);
+            }
+            at += p.hi - p.lo;
+        }
+        let inside = |x: &f64| lo < *x && *x < hi;
+        let cut = cut
+            .filter(inside)
+            .or_else(|| Some(0.5 * (lo + hi)).filter(inside));
+        Some((count, cut))
     };
-    let (u, v) = (
-        inner(ParamAxis::U, lo.x, hi.x),
-        inner(ParamAxis::V, lo.y, hi.y),
-    );
-    let middle = |knots: &[f64]| knots.get(knots.len() / 2).copied();
-    let cut = if u.len() >= v.len() {
-        middle(u).map(|x| [Point2::new(x, hi.y), Point2::new(x, lo.y)])
+    let (us, u) = along(ParamAxis::U, lo.x, hi.x)?;
+    let (vs, v) = along(ParamAxis::V, lo.y, hi.y)?;
+    let cut = if us >= vs {
+        u.map(|x| [Point2::new(x, hi.y), Point2::new(x, lo.y)])
     } else {
-        middle(v).map(|y| [Point2::new(hi.x, y), Point2::new(lo.x, y)])
+        v.map(|y| [Point2::new(hi.x, y), Point2::new(lo.x, y)])
     };
     let parts = cut.and_then(|[a, b]| {
         Some([
@@ -115,7 +139,7 @@ fn spans(surface: &Surface, uv: Extent2d) -> (u64, Option<[Extent2d; 2]>) {
             Extent2d::from_corners(b, hi)?,
         ])
     });
-    ((u.len() as u64 + 1) * (v.len() as u64 + 1), parts)
+    Some((us.saturating_mul(vs), parts))
 }
 
 /// The poles of a net, which every copy of it walks.
@@ -180,7 +204,7 @@ fn closed(surface: &Surface) -> [bool; 2] {
 ///
 /// This says where the net is by the ball as it first gets there, not that it is there nowhere else:
 /// it may come back past these parameters. Whoever builds on it proves that of what was built
-/// ([`super::mitre::Relied`]).
+/// ([`super::relied::Relied`]).
 pub(super) fn reach(
     surface: &Surface,
     ball: Ball,
@@ -408,5 +432,75 @@ pub(super) mod returning {
             .map(|k| k.iter().sum::<f64>() / 4.0);
         let points = x.zip(y).map(|(x, y)| [x, y]).collect();
         (knots, points)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_num::fmath;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    /// A net of period 1 on 512 equal spans, a ring 2 across and 1 high.
+    fn ring() -> Surface {
+        let mut knots = vec![0.0];
+        knots.extend((0..=512).map(|k| f64::from(k) / 512.0));
+        knots.push(1.0);
+        let turn = |k: u32| core::f64::consts::TAU * f64::from(k % 512) / 512.0;
+        let points = (0..=512).flat_map(|k| {
+            let at = turn(k);
+            [0.0, 1.0].map(|z| [fmath::cos(at), fmath::sin(at), z])
+        });
+        let points = Net::new(513, 2, points.collect()).unwrap();
+        let across = KnotVector::new(1, knots).unwrap();
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(across, along, points, None).unwrap();
+        Surface::Nurbs(net.with_period(ParamAxis::U).unwrap().into())
+    }
+
+    /// The rim of [`ring`] from `lo` to `hi`, held to its plane.
+    fn rim(net: &Surface, lo: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
+        let uv = Extent2d::from_bounds(lo, 0.0, lo + 0.75, 0.0).unwrap();
+        let plane = [Vec3::ZERO, Vec3::Z];
+        let off = departs(net, uv, plane, 1e-5, &mut Allowance::new(), budget, stop)?;
+        Ok(off.is_some())
+    }
+
+    /// A window on another copy of a closed net, or over its cut, is read on the stored knots: it is
+    /// cut and paid for as the window at home, and one unit too few or a stop ends it.
+    #[test]
+    fn a_window_on_another_copy_costs_what_it_does_at_home() {
+        let net = ring();
+        let mut home = None;
+        for lo in [0.125, 1.125, 3.125, -1.875] {
+            let budget = &mut Budget::unlimited();
+            assert!(rim(&net, lo, budget, &Stop::new()).unwrap(), "{lo}");
+            let used = budget.used();
+            assert!(used >= 384, "{lo}: {used}");
+            assert_eq!(*home.get_or_insert(used), used, "{lo}");
+            let short = rim(&net, lo, &mut Budget::new(used - 1), &Stop::new());
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{lo}");
+            let stop = Stop::new();
+            stop.set();
+            let stopped = rim(&net, lo, &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(OffsetError::Stopped)), "{lo}");
+        }
+        // over the cut, and every enclosure within a batch
+        for (lo, hi, least) in [(0.625, 1.375, 384), (1.1, 1.9, 409), (-0.3, 0.45, 384)] {
+            let uv = Extent2d::from_bounds(lo, 0.0, hi, 0.0).unwrap();
+            let (mut open, mut walked) = (vec![uv], 0);
+            while let Some(uv) = open.pop() {
+                match spans(&net, uv).unwrap() {
+                    (n, Some(parts)) if n > BATCH => open.extend(parts),
+                    (n, _) => {
+                        assert!(n <= BATCH, "{lo}: {n}");
+                        walked += n;
+                    }
+                }
+            }
+            assert!(walked >= least && walked <= least + 40, "{lo}: {walked}");
+        }
     }
 }

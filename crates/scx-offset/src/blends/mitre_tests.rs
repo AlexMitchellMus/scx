@@ -2,8 +2,7 @@
 //! The clearance of a cut from a mitre, against sections worked out by hand (row PF9819).
 #![allow(clippy::unwrap_used)]
 use super::{
-    Circle, Claim, Flat, Near, OffsetError, Read, Relied, Surface, Wedge, arc, axis_between, hole,
-    near_crossing, on_rail, way_out,
+    Flat, Near, Read, Surface, Wedge, arc, axis_between, hole, near_crossing, on_rail, way_out,
 };
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
@@ -390,61 +389,5 @@ fn a_net_that_comes_back_is_no_plane_where_it_does() {
         let flat = read.plane(&net).unwrap().unwrap();
         let on = read.gone_on(&net, flat).unwrap();
         assert_eq!(on.is_none(), dip.is_some(), "{k}: {:?}", on.map(|f| f.off));
-    }
-}
-
-/// What a clearance rests on is held to the faces built: a lid moved from 1 to 2 lies on the plane it
-/// was read on, and one said to be a hundredth of the resolution off it is refused by the round.
-#[test]
-fn a_built_face_is_held_to_the_plane_it_was_read_on() {
-    let doc = Document::default();
-    let cx = &mut PlainCx::new();
-    let side = [Length::from_mm(1.0); 3];
-    let made = scx_make::block(&Frame::WORLD, side, &mut cx.cx(&doc)).unwrap();
-    let lid = made.body.faces().find(|f| {
-        let Surface::Plane(p) = f.surface() else {
-            return false;
-        };
-        p.frame().z().as_vec().dot(Vec3::Z).abs() > 0.5 && p.frame().origin().z > 0.4
-    });
-    let lid = lid.unwrap().id();
-    let from = made.body.face(lid).unwrap().surface().clone();
-    let Surface::Plane(from) = from else {
-        panic!("no plane")
-    };
-    for (slip, holds) in [(0.0, true), (1e-7, false)] {
-        let by = scx_local::Motion::Translate(Vec3::Z);
-        let done = scx_local::move_faces(&made.body, &[lid], by, &mut cx.cx(&doc)).unwrap();
-        let relied = Relied {
-            round: lid,
-            on: lid,
-            claim: Claim::Flat(
-                [
-                    from.frame().origin().to_vec() + Vec3::Z * (1.0 + slip),
-                    Vec3::Z,
-                ],
-                1e-9,
-            ),
-        };
-        let held = Relied::hold(&[relied], done, &mut cx.cx(&doc));
-        assert_eq!(held.is_ok(), holds, "slip {slip}");
-        assert!(holds || !matches!(held, Err(OffsetError::Stopped | OffsetError::Exhausted)));
-    }
-    // the lid, a unit up now, beside a round of a tenth whose ball it touches, and one it does not:
-    // both were clear of it where it was
-    let top = from.frame().origin();
-    for (high, holds) in [(1.1, false), (1.2, true)] {
-        let by = scx_local::Motion::Translate(Vec3::Z);
-        let done = scx_local::move_faces(&made.body, &[lid], by, &mut cx.cx(&doc)).unwrap();
-        let frame = Frame::new(top + Vec3::Z * high, Vec3::X, Vec3::Y).unwrap();
-        let ball = Cylinder::new(frame, Length::from_mm(0.1), Sense::Reversed).unwrap();
-        let circle = Circle::of(&Surface::Cylinder(ball), top + Vec3::Z * high).unwrap();
-        let relied = Relied {
-            round: lid,
-            on: lid,
-            claim: Claim::Apart(circle, ZONE),
-        };
-        let held = Relied::hold(&[relied], done, &mut cx.cx(&doc));
-        assert_eq!(held.is_ok(), holds, "high {high}");
     }
 }
