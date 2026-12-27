@@ -4030,7 +4030,7 @@ fn a_wall_round_a_heal_is_clear_and_one_inside_it_is_not() {
 fn a_split_wall_far_out_needs_the_gap_its_rounding_could_make() {
     for turned in [false, true] {
         let mut first = None;
-        for out in [0., 1e5, 1_073_741_824.] {
+        for out in [0., 1e5, 5e6, 1_073_741_824.] {
             let doc = Document::default();
             let at = Point3::new(out, -out, 0.);
             let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
@@ -4053,6 +4053,14 @@ fn a_split_wall_far_out_needs_the_gap_its_rounding_could_make() {
                 &stop,
                 Distances::Automatic,
             );
+            if out > 1e9 {
+                // The axis is 2 mm from the wall, but a rail fitted there would fail the check.
+                let hull = held.hull([at + Vec3::Z * 2.]).unwrap();
+                let plan = (&[][..], &Plan::default());
+                let clear = super::split_wall_apart(&mut work, id, (held, &hull), plan);
+                assert!(!clear.unwrap(), "{turned}");
+                continue;
+            }
             // The least gap taken, a point inside the wall towards the frame's own x: halved to
             // far below the figures compared.
             let along = if turned { Vec3::new(c, s, 0.) } else { Vec3::X };

@@ -113,6 +113,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -3951,7 +3952,8 @@ fn rim_apart(
 /// A proof needs every part clear of the whole heal by more than the
 /// wall's rim accuracy, the new edges' records, the zone, the test's
 /// tolerance and the rounding of putting wall and heal into one frame
-/// ([`Held::drift`]). Stop at contact, missing bounds or the search
+/// ([`Held::drift`]), and a heal where a fitted curve can be told sound
+/// ([`poles_told_apart`]). Stop at contact, missing bounds or the search
 /// limit with no proof. The two limits bound stack depth and total
 /// work separately, even for long, almost touching walls.
 ///
@@ -3970,6 +3972,9 @@ fn split_wall_apart(
         Surface::Cone(s) => (s.frame().origin(), s.radius().mm()),
         _ => return Ok(false),
     };
+    if !poles_told_apart(held, hull, work.res) {
+        return Ok(false);
+    }
     // The rim's records and the hull of its loops are read over every use: polled and paid
     // before the first reading.
     for _ in face.uses() {
@@ -4021,6 +4026,20 @@ fn split_wall_apart(
         }
     }
     Ok(pending.is_empty())
+}
+
+/// Whether a curve fitted over the heal, whose box in the frame is `hull`, can still be told
+/// sound where it stands. A move that keeps a round's size heals the round and blends the edge
+/// again. The blend's rails are fitted, and the Full check takes a curve's last two control
+/// points for one where they stand within `EFF_ZERO (1 + |coordinate|)` of each other
+/// ([`scx_curve::shape_check::ShapeTest::EndPoles`]). Where that reaches the zone, points the
+/// resolution keeps apart count as one, and rails with the right place and volume fail the
+/// check (measured from `2^29` mm out, with or without a wall beside the round). Read before
+/// anything is healed, so such a place keeps the refusal it had.
+fn poles_told_apart(held: Held, hull: &Extent3d, res: Resolution) -> bool {
+    held.corners(hull)
+        .iter()
+        .all(|p| EFF_ZERO * (1.0 + p.max_dimension()) <= res.zone().mm())
 }
 
 /// What the heal's box in the frame can be off by, for [`split_wall_apart`].
