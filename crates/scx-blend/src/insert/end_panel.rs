@@ -20,10 +20,11 @@
 //! So the two strips are read again on the finished body ([`check`]).
 //! Each is known to keep to its side of the plane only to within what
 //! its boundary is known to, so the two could still meet in that thin
-//! band, anywhere. Where each strip only rises from its sections
-//! ([`keeps_side`]), the band holds nothing of it but the part beside
-//! its section, and where the sections come that near each other only
-//! at their crossings ([`meets_at`]) the strips meet nowhere else.
+//! band, anywhere. Where each strip only rises from its boundary there
+//! ([`keeps_side`]), a point of both lies close to the boundary of one
+//! of them, by a distance that is worked out ([`deepest`]). Within the
+//! resolution that is a contact and no crossing, by the rule the check
+//! of the body goes by too.
 //! Any other pair is asked of the intersector. That is not asked first:
 //! it can stall just past the plane, where the two surfaces run close
 //! together, on a body that is right (row `PF9790`: a round of 0.4 and a
@@ -32,21 +33,20 @@
 use super::Insert;
 use crate::{InsertError, Rib, TraceError};
 use scx_brep::{
-    Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId, FaceRecord, LoopRecord, Origin, VertexId,
+    Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId, FaceRecord, LoopRecord, Origin, UseGeom,
+    VertexId,
 };
 use scx_curve::{Curve, CurveError, HeightReach, Inversion, Meeting};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Plane, Surface};
-use std::sync::Arc;
+use scx_surface::{Aim, Definition, GapError, Plane, Short, Surface, pcurve_edge_gap};
 
 pub(crate) fn is_strip(surface: &Surface) -> bool {
     matches!(surface, Surface::Procedural(p) if matches!(p.definition(),Definition::Blend(_)))
@@ -228,49 +228,46 @@ enum Span {
     Falls(f64),
 }
 
-/// A strip that only rises from the plane ([`keeps_side`]).
+/// A strip that only rises from its boundary beside the plane ([`keeps_side`]).
 struct Kept {
-    /// The ends of the net it rises from, dropped square on the plane: one, or both where it comes
-    /// back to the plane.
-    sections: Vec<(Curve, Extent1d)>,
-    /// How far any of the face's boundary may lie below the plane.
+    /// How far any of the face's boundary on the net may lie below the plane.
     low: f64,
-    /// How far below the plane the ends lie, at most. The plane need not be square to the strip,
-    /// so its section runs across the net, whose end goes on past it.
-    depth: f64,
+    /// How far any of it may lie from the face's edges.
+    gap: f64,
     /// The least part of the way gone along the strip that it rises, wherever it does not clear
     /// the plane.
     rise: f64,
 }
 
-impl Kept {
-    /// How far a point of the face no higher than `low` may lie from a section, both seen square
-    /// on the plane. Back along `u` the height falls all the way to the net's end, by no more than
-    /// `low + depth`, and the way goes aside by no more than the slope `rise` leaves it; and the
-    /// face may pass the net by what its boundary is known to, no more than `low`.
-    fn reach(&self, low: f64) -> f64 {
-        let aside = scx_num::vector3d::sqrt((1.0 - self.rise * self.rise).max(0.0)) / self.rise;
-        scx_num::interval::round_up((low + self.depth) * aside + low)
-    }
+/// How far inside both of two faces, `a` on one side of a plane and `b` on the other, a point of
+/// both may lie: the lesser of its distances to the edges of each, at most.
+///
+/// Let it be at the height `h` over the plane to `a`'s side. Down along `a` the way leaves the
+/// face, through its boundary, no lower than `-a.low`: after `(h + a.low) / a.rise` at most. Down
+/// along `b`, whose heights are the other way, after `(b.low - h) / b.rise`. Whatever `h` is, the
+/// lesser of the two is no more than their numerators' sum over their denominators'. The edges lie
+/// within `gap` of the boundary.
+fn deepest(a: &Kept, b: &Kept) -> f64 {
+    scx_num::interval::round_up((a.low + b.low) / (a.rise + b.rise) + a.gap.max(b.gap))
 }
 
 /// Whether the face on `net` within `uv` keeps to the side `p` of the plane, to what its own
-/// boundary is known to, and only rises from its sections there. `edges` are its edges, each with
+/// boundary is known to, and only rises from it there. `edges` are its edges, each with
 /// how far the face's own boundary on the net may lie from it.
 ///
 /// Let `low` be how far below the plane the boundary on the net may lie, at most. That bound
 /// alone leaves a band on both sides of the plane where another strip, known no better, may cross
-/// this one far from the section. So over every span that does not clear the plane the height `h`
+/// this one far from any edge. So over every span that does not clear the plane the height `h`
 /// itself must rise or fall all the way along `u` ([`Beyond::span`]): from a point no higher than
 /// [`Beyond::most`], going the way `h` falls, it enters only spans that do not clear the plane
 /// (`h` is continuous across a knot), none of them steep the other way, and comes to an end of
-/// `uv`. That end is known, and so is how far aside the way there can have gone ([`Kept::reach`]).
+/// `uv`, so out of the face.
 ///
 /// `None` says only that this did not show it.
 fn keeps_side<'a>(
     net: &NurbsSurface<3>,
     uv: Extent2d,
-    edges: impl Iterator<Item = (&'a Curve, Extent1d, f64)>,
+    edges: impl Iterator<Item = Rim<'a>>,
     p: &Beyond,
     budget: &mut Budget,
     stop: &Stop,
@@ -279,12 +276,13 @@ fn keeps_side<'a>(
     if !(d.contains_point(uv.min(), 0.0) && d.contains_point(uv.max(), 0.0)) {
         return Ok(None);
     }
-    let mut low = 0.0_f64;
+    let (mut low, mut gap) = (0.0_f64, 0.0_f64);
     for (curve, over, off) in edges {
         let Some(h) = p.heights(curve, over, budget, stop)? else {
             return Ok(None);
         };
         low = low.max(scx_num::interval::round_up(off - h.least.lo));
+        gap = gap.max(off);
     }
     if low > p.most {
         return Ok(None);
@@ -320,76 +318,8 @@ fn keeps_side<'a>(
             last = Some(here);
         }
     }
-    let Some(over) = Extent1d::new(uv.y_min(), uv.y_max()) else {
-        return Ok(None);
-    };
-    let mut sections = Vec::with_capacity(2);
-    let mut depth = 0.0_f64;
-    for (rise, end) in [(up, uv.x_min()), (down, uv.x_max())] {
-        if !rise.is_finite() {
-            continue;
-        }
-        let Ok(section) = net.iso(ParamAxis::U, end) else {
-            return Ok(None);
-        };
-        let along = Curve::Nurbs(Arc::new(section.clone()));
-        let Some(h) = p.heights(&along, over, budget, stop)? else {
-            return Ok(None);
-        };
-        depth = depth.max(-h.least.lo);
-        let Some(section) = p.dropped(&section) else {
-            return Ok(None);
-        };
-        sections.push((section, over));
-    }
-    Ok((!sections.is_empty()).then_some(Kept {
-        sections,
-        low,
-        depth,
-        rise: up.min(down),
-    }))
-}
-
-/// Whether two strips, one on each side of a plane, can meet only beside `at`, the vertices
-/// they share.
-///
-/// A point of both is no higher over the plane, on either side, than the other strip may lie
-/// below it, so seen square on the plane it is beside a section of each ([`Kept::reach`]), and
-/// these are no further apart there than the two reaches together. The sections must be proved to come that near each other
-/// only in places that each hold one of those vertices: the crossings of their sections, at both
-/// ends of the strips where these cross at both. In a place they meet at most once, at an angle that
-/// keeps it within some 40 of that distance ([`Curve::proved_places`]): sections that run beside
-/// each other from a crossing on are not proved.
-fn meets_at(
-    [a, b]: [&Kept; 2],
-    at: &[Point3],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, InsertError> {
-    let low = a.low.max(b.low);
-    let near = a.reach(low) + b.reach(low);
-    for (c, on) in &a.sections {
-        for (d, over) in &b.sections {
-            let Some(places) = c.proved_places(*on, d, *over, near, stop)? else {
-                return Ok(false);
-            };
-            for place in places {
-                let mut held = false;
-                for &x in at {
-                    held |= match c.invert_within(x, Some(&place.at[0]), budget, stop) {
-                        Ok(Inversion::Inside(foot)) => foot.distance <= near,
-                        Err(CurveError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
-                        Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-                        _ => false,
-                    };
-                }
-                if !held {
-                    return Ok(false);
-                }
-            }
-        }
-    }
-    Ok(true)
+    let rise = up.min(down);
+    Ok(rise.is_finite().then_some(Kept { low, gap, rise }))
 }
 
 impl Beyond {
@@ -401,25 +331,12 @@ impl Beyond {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<HeightReach>, InsertError> {
-        match curve.heights_over(over, self.from, self.axis, 0.25 * self.zone, budget, stop) {
+        match curve.heights_over(over, self.from, self.axis, FINE * self.zone, budget, stop) {
             Ok(h) => Ok(h),
             Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
             Err(CurveError::Stopped) => Err(InsertError::Stopped),
             Err(_) => Ok(None),
         }
-    }
-
-    /// `curve` dropped square on the plane: each of its points is that of `curve`.
-    fn dropped(&self, curve: &NurbsCurve<3>) -> Option<Curve> {
-        let n = self.axis.as_vec();
-        let points = curve.points().iter().map(|&[x, y, z]| {
-            let q = Point3::new(x, y, z);
-            let q = q - n * (q - self.from).dot(n);
-            [q.x, q.y, q.z]
-        });
-        let weights = curve.weights().map(<[f64]>::to_vec);
-        let c = NurbsCurve::new(curve.knot_vector().clone(), points.collect(), weights).ok()?;
-        Some(Curve::Nurbs(Arc::new(c)))
     }
 
     /// How `net` stands over the knot span of the control points `is` and `js`; `None` where they
@@ -495,21 +412,76 @@ impl Beyond {
     }
 }
 
+/// An edge of a face, and how far the face's boundary on its surface may lie from it.
+type Rim<'a> = (&'a Curve, Extent1d, f64);
+
+/// How closely a boundary's place is asked for, in resolutions.
+const FINE: f64 = 1.0 / 64.0;
+
 /// The edges of a strip's face, each with how far the face's boundary on its surface may lie from
-/// it: what the use records of its pcurve, and at the edge's ends, where the next pcurve starts,
-/// what the vertices record, neither less than the resolution. `None` for a collapsed edge.
-fn boundary(face: Face<'_>, zone: f64) -> Option<Vec<(&Curve, Extent1d, f64)>> {
-    let at_least = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
-    face.uses()
-        .map(|u| {
-            let e = u.edge();
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return None;
+/// it, proved: along its pcurve, and between the end of that and the start of the next, where a
+/// way across the face may leave it too. `None` for a collapsed edge, and where no bound is had.
+fn boundary<'a>(
+    face: Face<'a>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Rim<'a>>>, InsertError> {
+    let mut all = Vec::new();
+    for lp in face.loops() {
+        let mut walk = Vec::new();
+        for u in lp.uses() {
+            let (
+                EdgeShape::Curve { curve, .. },
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ) = (u.edge().shape(), u.geom())
+            else {
+                return Ok(None);
             };
-            let ends = at_least(e.start().accuracy()).max(at_least(e.end().accuracy()));
-            Some((curve, *interval, at_least(u.bound()) + ends))
-        })
-        .collect()
+            let aim = Aim::Width(FINE * zone);
+            let gap = match pcurve_edge_gap(face.surface(), pc, curve, interval, aim, budget, stop)
+            {
+                Ok(b) => b,
+                Err(GapError::Undecided { reached, why }) => match why {
+                    Short::Exhausted(e) => return Err(InsertError::Exhausted(e)),
+                    Short::Stopped => return Err(InsertError::Stopped),
+                    _ => reached,
+                },
+                Err(_) => return Ok(None),
+            };
+            let (t0, t1) = match u.sense() {
+                Sense::Forward => (interval.min(), interval.max()),
+                Sense::Reversed => (interval.max(), interval.min()),
+            };
+            walk.push((
+                curve,
+                *interval,
+                gap.upper(),
+                [pc.point(t0), pc.point(t1)],
+                t1,
+            ));
+        }
+        for (k, (curve, over, gap, [_, out], t)) in walk.iter().enumerate() {
+            let Some((_, _, _, [into, _], _)) = walk.get((k + 1) % walk.len()) else {
+                return Ok(None);
+            };
+            let between = Extent2d::from_bounds(
+                out.x.min(into.x),
+                out.y.min(into.y),
+                out.x.max(into.x),
+                out.y.max(into.y),
+            );
+            let Some(held) = between.and_then(|uv| face.surface().box_over(uv)) else {
+                return Ok(None);
+            };
+            let join = scx_num::interval::round_up(held.max_distance_to_point(curve.point(*t)));
+            all.push((*curve, *over, gap.max(join)));
+        }
+    }
+    Ok(all.iter().all(|(_, _, off)| off.is_finite()).then_some(all))
 }
 
 /// [`keeps_side`] of a face of a blend's strip.
@@ -526,17 +498,18 @@ fn strip_keeps_side(
     if face.surface().domain().u.period().is_some() {
         return Ok(None);
     }
-    let (Some(net), Some(uv), Some(edges)) =
-        (s.exact_net(), face.uv_whole(), boundary(face, p.zone))
-    else {
+    let (Some(net), Some(uv)) = (s.exact_net(), face.uv_whole()) else {
+        return Ok(None);
+    };
+    let Some(edges) = boundary(face, p.zone, budget, stop)? else {
         return Ok(None);
     };
     keeps_side(net, uv, edges.into_iter(), p, budget, stop)
 }
 
 /// The two strips either side of the turned patch `middle`, read now, and whether its plane
-/// parts them: each rises from it to its own side, and they can meet only beside vertices they
-/// share.
+/// parts them: each rises from it to its own side, and no point of both is further inside both
+/// than the resolution ([`deepest`]).
 fn neighbours<'a>(
     out: &'a Brep,
     middle: FaceId,
@@ -563,15 +536,6 @@ fn neighbours<'a>(
         return Ok(None);
     }
     let from = u.edge().start().point();
-    let of = |f: Face<'a>| f.uses().flat_map(|u| u.edge().ends());
-    let theirs: Vec<VertexId> = of(b).collect();
-    let mut at: Vec<VertexId> = of(a).filter(|v| theirs.contains(v)).collect();
-    at.sort_unstable();
-    at.dedup();
-    let at: Vec<Point3> = at
-        .into_iter()
-        .filter_map(|v| out.vertex(v).map(scx_brep::Vertex::point))
-        .collect();
     let up = plane.frame().z();
     let half = |axis| Beyond {
         from,
@@ -584,15 +548,14 @@ fn neighbours<'a>(
             continue;
         };
         if let Some(y) = strip_keeps_side(b, &half(-up), budget, stop)? {
-            let apart = meets_at([&x, &y], &at, budget, stop)?;
-            return Ok(Some(([a, b], apart)));
+            return Ok(Some(([a, b], deepest(&x, &y) <= zone)));
         }
     }
     Ok(Some(([a, b], false)))
 }
 
 /// Whether the two strips either side of each turned patch (`middles`, each with the end it was
-/// split from) meet only beside vertices they share. The neighbours are read here, after the shared
+/// split from) meet nowhere inside both by more than the resolution. The neighbours are read here, after the shared
 /// nets have been joined: two strips at insertion may be parts of one face now.
 ///
 /// Each pair is parted by the plane ([`neighbours`]) or asked of the intersector, and refused
@@ -706,9 +669,7 @@ impl Insert<'_> {
         // face, even if a curve runs against its use. Rotate the
         // eight pieces to start at the old section.
         let pos = uses.iter().position(|u| u.edge == old).ok_or_else(bad)?;
-        let forward = uses
-            .get(pos)
-            .is_some_and(|u| u.sense == scx_num::frame::Sense::Forward);
+        let forward = uses.get(pos).is_some_and(|u| u.sense == Sense::Forward);
         if uses.len() != 8 {
             return Err(bad());
         }
@@ -741,13 +702,14 @@ mod tests {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_num::units::Length;
     use scx_num::vector3d::sqrt;
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::Net;
     use scx_surface::blend::Section;
+    use std::sync::Arc;
 
     const ZONE: f64 = 1e-5;
 
-    /// The least [`boundary`] gives an edge: the resolution for its pcurve, and for its ends.
+    /// The least a boundary may be known to that holds an unrecorded pcurve and its ends.
     const LEAST_OFF: f64 = 2.0 * ZONE;
 
     fn bezier_knots(degree: usize, end: f64) -> KnotVector {
@@ -810,7 +772,7 @@ mod tests {
         keeps_side(s, s.domain(), edges, &p, budget, &Stop::new()).unwrap()
     }
 
-    /// The same at the least a boundary is ever taken to be known to ([`boundary`]).
+    /// The same with the boundary known to twice the resolution.
     fn keeps(s: &NurbsSurface<3>, up: f64) -> bool {
         kept(s, Point3::new(0.0, 0.0, 0.0), up, LEAST_OFF).is_some()
     }
@@ -986,59 +948,87 @@ mod tests {
         );
     }
 
-    /// Two strips that rise from their sections meet beside them only: at the two crossings, if
-    /// nowhere else do the sections come within what the strips may lean over them.
+    /// Two strips that rise from the plane too slowly for that to say where they meet (review
+    /// 1337V): their sections cross at the two shared corners alone, and yet the surfaces cross
+    /// all along `u = v / 2`, 40 resolutions from the corner and 12 inside both trims.
     #[test]
-    fn sections_that_come_near_each_other_at_a_third_place_are_not_parted() {
-        let old = |third: f64| {
-            let c = poly(&[
-                [-4.0, 1.0],
-                [-2.0, -1.0],
-                [0.0, 1.0],
-                [2.0, third],
-                [4.0, 1.0],
-            ]);
-            kept_from(c, 1.0)
+    fn slow_strips_that_cross_inside_both_trims_are_not_parted() {
+        const W: f64 = 160_000.0;
+        let across = [0.0, 40.0, 80.0, W, 2.0 * W];
+        let net = |at: &dyn Fn(f64, usize) -> [f64; 3]| {
+            let row = |u: f64| {
+                (0..5)
+                    .map(|j| at(u, j).map(|x| x * ZONE))
+                    .collect::<Vec<_>>()
+            };
+            let line = |k: &[f64]| {
+                let ends = [&k[..1], k, &k[k.len() - 1..]].concat();
+                KnotVector::new(1, ends).unwrap()
+            };
+            let points = Net::new(2, 5, [row(0.0), row(80.0)].concat()).unwrap();
+            NurbsSurface::new(line(&[0.0, 1.0]), line(&across), points, None).unwrap()
         };
-        let kept_line = kept_from(line(), 0.5);
-        let asked = |old: &Kept, at: [f64; 2]| {
-            let at = at.map(|x| Point3::new(x, 0.0, 0.0));
+        let lift = [0.0, 0.6, 0.0, 0.0, 0.0];
+        let a = net(&|u, j| [u, across[j], 0.01 * u]);
+        let b = net(&|u, j| {
+            let v = across[j];
+            [v.min(2.0 * W - v) - u, v, lift[j] - 0.02 * u]
+        });
+        // one point of both, at v = 36: u = 18 on each
+        let on = |s: &NurbsSurface<3>| {
+            let c = Curve::Nurbs(Arc::new(s.iso(ParamAxis::V, 36.0).unwrap()));
+            c.point(18.0 / 80.0)
+        };
+        let common = Point3::new(18.0 * ZONE, 36.0 * ZONE, 0.18 * ZONE);
+        assert!(on(&a).distance(common) < 1e-9 * ZONE && on(&b).distance(common) < 1e-9 * ZONE);
+
+        let from = Point3::new(0.0, 0.0, 0.0);
+        let ask = |s: &NurbsSurface<3>, sides: &[(Curve, Extent1d)], up: f64, off: f64| {
+            let edges = sides.iter().map(|(c, over)| (c, *over, off));
             let budget = &mut Budget::new(1 << 16);
-            meets_at([old, &kept_line], &at, budget, &Stop::new()).unwrap()
+            keeps_side(
+                s,
+                s.domain(),
+                edges,
+                &beyond(from, up),
+                budget,
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap()
         };
-        // both known to 2 resolutions, on nets that end 2 below the plane: straight up a reach of
-        // 2, at a half 4 sqrt(3) + 2
-        let near = old(1.0).reach(LEAST_OFF) + kept_line.reach(LEAST_OFF);
-        assert!((near - (4.0 + 4.0 * sqrt(3.0)) * ZONE).abs() < 1e-12);
-        assert!(asked(&old(1.0), [-3.0, -1.0]));
-        assert!(asked(&old(1.0), [-1.0, -3.0]));
-        assert!(asked(&old(13.0 * ZONE), [-3.0, -1.0]));
-        assert!(!asked(&old(9.0 * ZONE), [-3.0, -1.0]));
-        // from the second crossing on beside the line, 5 resolutions off: no third place, but
-        // one with no end near the crossing
-        let c = poly(&[
-            [-4.0, 1.0],
-            [-2.0, -1.0],
-            [-1.0, 5.0 * ZONE],
-            [4.0, 5.0 * ZONE],
-        ]);
-        let second = -1.0 - 5.0 * ZONE / (1.0 + 5.0 * ZONE);
-        assert!(!asked(&kept_from(c, 1.0), [-3.0, second]));
-        // a crossing that is not one of the two asked for
-        assert!(!asked(&old(1.0), [-3.0, 2.0]));
+        let mut dropped = sides(&b);
+        let flat = across.map(|v| [v.min(2.0 * W - v) * ZONE, v * ZONE, 0.0]);
+        let ends = [&across[..1], &across[..], &across[4..]].concat();
+        let c = NurbsCurve::new(KnotVector::new(1, ends).unwrap(), flat.into(), None).unwrap();
+        dropped[0].0 = Curve::Nurbs(Arc::new(c));
+        for (theirs, off) in [
+            (sides(&b), 0.0),
+            (sides(&b), LEAST_OFF),
+            (dropped.clone(), 0.6 * ZONE),
+            (dropped, LEAST_OFF),
+        ] {
+            let (x, y) = (ask(&a, &sides(&a), 1.0, off), ask(&b, &theirs, -1.0, off));
+            // they do keep to their sides, to what the boundaries are known to
+            assert!(
+                x.low <= 2.1 * ZONE && y.low <= 2.7 * ZONE,
+                "{} {}",
+                x.low,
+                y.low
+            );
+            // and the point is no deeper than is said
+            assert!(deepest(&x, &y) > 12.0 * ZONE, "{off}: {}", deepest(&x, &y));
+        }
     }
 
-    fn kept_from(c: Curve, rise: f64) -> Kept {
-        let Curve::Nurbs(net) = &c else {
-            panic!("a net's curve")
-        };
-        let over = net.domain();
-        Kept {
-            sections: vec![(c, over)],
-            low: LEAST_OFF,
-            depth: LEAST_OFF,
-            rise,
-        }
+    /// The bound for two strips straight out of the plane, the one's boundary half a resolution
+    /// below it and the other's a quarter: `3 / 8`, and the wider gap.
+    #[test]
+    fn the_depth_of_a_common_point_is_shared_between_two_strips() {
+        let kept = |low: f64, gap: f64, rise: f64| Kept { low, gap, rise };
+        let two = |a: Kept, b: Kept| deepest(&a, &b);
+        assert!((two(kept(0.5, 0.0, 1.0), kept(0.25, 0.125, 1.0)) - 0.5).abs() < 1e-12);
+        assert!((two(kept(0.5, 0.0, 0.5), kept(0.25, 0.0, 0.25)) - 1.0).abs() < 1e-12);
     }
 
     /// The groove of `chamfer_on_arc.rs`, half its outer lip rounded by 0.4 and the next arc
@@ -1082,9 +1072,9 @@ mod tests {
     }
 
     /// A pair the plane is not shown to part is asked of the intersector, and refused where that
-    /// cannot tell. The plane parts the strips of these two bodies, their boundaries known to
-    /// twice the resolution; asked at a resolution of 20 mm, within which the sections run side by
-    /// side, it does not. The intersector then settles the pair
+    /// cannot tell. The plane parts the strips of these two bodies, their
+    /// boundaries proved to less than half the resolution; asked at a resolution of 20 mm, at which
+    /// no span of them clears it, not even the round's top, it does not. The intersector then settles the pair
     /// at 0.25, and may stall on it at 0.23 (row `PF9967`).
     #[test]
     fn a_pair_the_plane_does_not_part_is_asked_of_the_intersector() {
@@ -1102,8 +1092,9 @@ mod tests {
             assert!(read(ZONE).1, "{w}");
             let ([x, y], apart) = read(20.0);
             for f in [x, y] {
-                let offs = boundary(f, ZONE).unwrap();
-                assert!(offs.iter().all(|(_, _, off)| *off == LEAST_OFF), "{w}");
+                let offs = boundary(f, ZONE, &mut Budget::unlimited(), &stop);
+                let offs = offs.unwrap().unwrap();
+                assert!(offs.iter().all(|(_, _, off)| *off < 0.5 * ZONE), "{w}");
             }
             assert!(!apart, "{w}");
             let pair = (x.id().min(y.id()), x.id().max(y.id()));
