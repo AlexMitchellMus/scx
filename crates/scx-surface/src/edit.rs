@@ -13,13 +13,15 @@
 
 use std::sync::Arc;
 
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Curve2, Line2};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -109,6 +111,54 @@ impl UvMap {
             if k == 0.0 { s } else { s + k }
         };
         Point2::new(row(a, b, e), row(c, d, f))
+    }
+
+    /// The image of the pcurve `curve` under this map, where it keeps its kind and parameter: any
+    /// pcurve under the identity, a line under any map, and an angle line under a scaling of its
+    /// height alone or of its angle with the angle's period (a cylinder's `u`), as `scx_brep`'s
+    /// transform maps them. `None` for any other.
+    #[must_use]
+    pub fn carried(&self, curve: &Curve2) -> Option<Curve2> {
+        if *self == UvMap::IDENTITY {
+            return Some(curve.clone());
+        }
+        let [[p, q], [r, s]] = self.m;
+        match curve {
+            Curve2::Line(l) => {
+                let d = l.direction();
+                Line2::new(
+                    self.apply(l.origin()),
+                    Vec2::new(p * d.x + q * d.y, r * d.x + s * d.y),
+                )
+                .ok()
+                .map(Curve2::Line)
+            }
+            Curve2::AngleLine(l) if q == 0.0 && r == 0.0 && self.c == [0.0, 0.0] => {
+                let (scale, other) = match l.axis() {
+                    AngleAxis::U => (p, s),
+                    AngleAxis::V => (s, p),
+                };
+                let arcs = l.arcs();
+                let arcs = if scale == 1.0 {
+                    arcs
+                } else if arcs.is_turn() {
+                    Arcs::try_turn(scale * arcs.length()).ok()?
+                } else {
+                    return None;
+                };
+                AngleLine2::new(
+                    arcs,
+                    l.axis(),
+                    l.start(),
+                    l.sense(),
+                    other * l.other(),
+                    other * l.rate(),
+                )
+                .ok()
+                .map(Curve2::AngleLine)
+            }
+            _ => None,
+        }
     }
 }
 
