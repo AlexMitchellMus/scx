@@ -47,7 +47,7 @@
 //! the caller's sides instead of a pointer. `sm_MxRoots` recurses at most 61 deep (its own
 //! `depth > 60` stop, as the fork).
 
-use scx_algo::bernstein::binomial;
+use scx_algo::bernstein::{MAX_WIDE_DEGREE, binomial};
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -333,10 +333,15 @@ fn bez_deriv(b: &[V4], len: f64) -> Result<Bez> {
     Ok(d)
 }
 
-/// `sm_MxBezTimes`: the product of a scalar Bezier (its first coordinates) and a Bezier.
+/// `sm_MxBezTimes`: the product of a scalar Bezier (its first coordinates) and a Bezier;
+/// [`MixedStep::Table`] past degree `2 * MAX_WIDE_DEGREE`, where [`binomial`] is zero and the
+/// product would divide by it (no caller is near it).
 fn bez_times(s: &[V4], p: &[V4]) -> Result<Bez> {
     let m = s.len().checked_sub(1).ok_or_else(out_of_table)?;
     let n = p.len().checked_sub(1).ok_or_else(out_of_table)?;
+    if m + n > 2 * MAX_WIDE_DEGREE {
+        return Err(out_of_table());
+    }
     let mut r = vec![V4::default(); m + n + 1];
     for i in 0..=m {
         for j in 0..=n {
