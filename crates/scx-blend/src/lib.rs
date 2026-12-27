@@ -100,6 +100,7 @@ mod chamfer_section;
 mod cliff;
 mod closed;
 mod closed_turn;
+mod common_foot;
 mod cone_flat;
 mod cone_join;
 mod cone_wall;
@@ -154,6 +155,7 @@ mod law_split;
 mod law_turn;
 mod leave;
 mod link_edge;
+mod low_corner;
 mod low_step;
 mod made_corner;
 mod made_merge;
@@ -203,6 +205,7 @@ mod run_on;
 mod runout;
 mod saddle_mitre;
 mod seam_pieces;
+mod seam_through;
 mod set_aside;
 mod setback;
 mod short_box;
@@ -289,6 +292,7 @@ pub use mixed::{
 pub use one_face::OneFaceError;
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
+pub use past_opening::lone_piece::BesideWhy;
 pub use past_voids::Voids;
 pub use patched_corners::{
     BlendPatched, CornerPatch, CornerPatchSpec, JumpBasis, PatchedError, ReportedJump, ShortCorner,

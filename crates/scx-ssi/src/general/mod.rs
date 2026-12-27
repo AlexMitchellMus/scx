@@ -1379,7 +1379,7 @@ fn told_beside(
         let Some(t) = touch_end::stated_node(s, e, at, res, budget, stop)? else {
             return Ok(None);
         };
-        let through = t.held > res && march::crossed_through(s, e, &t, res, budget, stop);
+        let through = t.held > res && march::crossed_through(s, e, &t, res, budget, stop)?;
         Ok(through.then_some(t))
     };
     let mut told: Vec<TouchEnd> = Vec::new();
@@ -1444,10 +1444,10 @@ fn by_arms(
         let rims: Option<Vec<Vec<AtRim>>> = (t.branches.iter())
             .map(|b| b.crosses(end.point, end.held))
             .collect();
-        let whole = rims.is_some_and(|rims| {
-            all_ends(t, &end, &rims, zone)
-                && march::by_each_arm(s, e, &end, &rims.concat(), zone, budget, stop)
-        });
+        let whole = match rims.filter(|rims| all_ends(t, &end, rims, zone)) {
+            Some(rims) => march::by_each_arm(s, e, &end, &rims.concat(), zone, budget, stop)?,
+            None => false,
+        };
         if !whole {
             return Err(SsiError::NodeArms { at: end.point });
         }
