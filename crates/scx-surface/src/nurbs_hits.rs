@@ -5249,7 +5249,7 @@ impl<'a> Search<'a> {
                     (side(at_lo, false).is_some() || self.sign_past(bound, at_lo).is_some())
                         && self.this_side_of_cut(run, bound, at_lo)
                 };
-                if !whole && !(ends(true) && ends(false)) {
+                if !(whole || ends(true) && ends(false)) {
                     open.push(Ivl::new(lo, hi));
                 }
             }
@@ -6075,15 +6075,22 @@ impl<'a> Search<'a> {
         let short = |k: &[Ivl; 2]| {
             let axes = k.iter().zip(&self.clip).zip(&self.joined).zip(&ends);
             axes.into_iter().all(|(((x, c), joined), e)| {
-                joined.is_none()
-                    || (c.lo > e.min() || x.lo > c.lo) && (c.hi < e.max() || x.hi < c.hi)
+                let past = [
+                    c.lo <= e.min() && x.lo <= c.lo,
+                    c.hi >= e.max() && x.hi >= c.hi,
+                ];
+                joined.is_none() || past == [false; 2]
             })
         };
         run.iter()
             .filter(|s| if at_lo { s.lo <= bound } else { s.hi >= bound })
             .all(|s| {
-                let own = s.ends.as_ref().map(|[lo, hi]| if at_lo { lo } else { hi });
-                s.feet == Feet::Inside || own.or(s.foot.as_ref().map(|(_, k)| k)).is_some_and(short)
+                let own = match (&s.ends, &s.foot) {
+                    (Some([lo, hi]), _) => Some(if at_lo { lo } else { hi }),
+                    (None, Some((_, k))) => Some(k),
+                    (None, None) => None,
+                };
+                s.feet == Feet::Inside || own.is_some_and(short)
             })
     }
 
