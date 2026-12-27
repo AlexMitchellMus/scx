@@ -241,7 +241,7 @@ fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
     })
 }
 
-/// Whether a curve or a net of these points and weights is read to a rounding relative to its
+/// Whether a curve of these points and weights is read to a rounding relative to its
 /// largest coordinate: nothing its evaluation loses below the floating range counts beside that
 /// ([`LEAST_READ`]).
 fn reads<const D: usize>(points: &[[f64; D]], weights: &[f64]) -> bool {
@@ -727,37 +727,26 @@ mod tests {
         assert!(!reads(&points, &[1.0, 4.0 / least]));
     }
 
-    /// A net round in `u` whose first and last rows are one line, x = 0.5, with the weights
-    /// `first` and `last`.
-    fn round_with_weights(first: f64, last: f64) -> NurbsSurface<3> {
-        let corners = [(0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.0)];
-        let points = (corners.into_iter())
-            .flat_map(|(x, y)| [[x, y, 0.0], [x, y, 1.0]])
-            .collect();
-        let weights = [first, first, first, first, last];
-        let weights = weights.into_iter().flat_map(|w| [w, w]).collect();
-        let u = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
-        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let net = Net::new(5, 2, points).unwrap();
-        let weights = Net::new(5, 2, weights).unwrap();
-        let n = NurbsSurface::new(u, v, net, Some(weights)).unwrap();
-        n.with_period(ParamAxis::U).unwrap()
-    }
-
-    /// The two rows of the cut are one line, but the net is read 5e-5 apart on them.
+    /// The rows of a net are not asked by [`reads`]: with weights as small no step between two is
+    /// known, no period is proved, and what a row between knots or the strip may lose is too much.
     #[test]
     fn a_net_whose_weights_are_lost_in_its_reading_gives_no_line() {
-        let tiny = f64::from_bits;
-        for (first, last, apart) in [
-            (40_002.0, 40_006.0, 0.0),
-            (tiny(40_002), tiny(40_006), 5.0e-5),
-        ] {
-            let n = round_with_weights(first, last);
-            let rows = [0.0, 1.0].map(|u| n.iso(ParamAxis::U, u).unwrap());
-            assert!(distance(&rows[0], &rows[1]).unwrap() < 1.0e-12);
-            let [a, b] = rows.map(|r| r.point(0.5, Approach::Above).unwrap()[0]);
-            assert!((b - a - apart).abs() < 1.0e-8, "{a} {b}");
-            assert_eq!(taken(&n, &straight(1.0, 1.0), [0.0, 1.0]), apart == 0.0);
+        let corners = [(0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.0)];
+        let points: Vec<[f64; 3]> = (corners.into_iter())
+            .flat_map(|(x, y)| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        for (weight, good) in [(40_002.0, true), (f64::from_bits(40_002), false)] {
+            let u = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(5, 2, points.clone()).unwrap();
+            let weights = Net::new(5, 2, vec![weight; 10]).unwrap();
+            let n = NurbsSurface::new(u, v, net, Some(weights)).unwrap();
+            let [first, last] = [0.0, 1.0].map(|u| n.iso(ParamAxis::U, u).unwrap());
+            assert_eq!(distance(&first, &last).is_ok(), good);
+            assert_eq!(n.clone().with_period(ParamAxis::U).is_ok(), good);
+            for u in [0.0, 0.125, 1.0] {
+                assert_eq!(taken(&n, &straight(u, u), [0.0, 1.0]), good, "{u}");
+            }
         }
     }
 }
