@@ -554,29 +554,33 @@ fn one_surface(body: &Brep, o: EdgeId) -> bool {
 /// At least how far any point of the plane `q` inside the box `within` is from the plane `p`, in enclosed
 /// arithmetic. Told from the two planes as they are stored, by no vertex: those may stand off both.
 ///
-/// `p`'s normal is `a` times `q`'s and a rest `t`, and a point `x` of `q` has no height over `q`'s own origin
-/// along `q`'s normal: its height over `p` is `q`'s origin's and `(x - origin) . t`.
+/// `p`'s normal is some multiple of `q`'s and a rest, and a point of `q` has no height over `q`'s own origin
+/// along `q`'s normal: its height over `p` is that origin's, and its way from there along the rest.
 fn height_over(p: &Plane, q: &Plane, within: &Extent3d) -> f64 {
-    let of = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
     let dot = |a: [Ivl; 3], b: [Ivl; 3]| {
-        let [x, y, z] = [0, 1, 2].map(|i: usize| match (a.get(i), b.get(i)) {
-            (Some(&s), Some(&t)) => s.mul_ulp(t),
-            _ => Ivl::whole(),
-        });
-        x.add_ulp(y).add_ulp(z)
+        let [ax, ay, az] = a;
+        let [bx, by, bz] = b;
+        ax.mul_ulp(bx)
+            .add_ulp(ay.mul_ulp(by))
+            .add_ulp(az.mul_ulp(bz))
     };
-    let (n, m) = (Vec3::from(p.frame().z()), Vec3::from(q.frame().z()));
-    let (o, c) = (p.frame().origin(), q.frame().origin());
+    let (up, other) = (Vec3::from(p.frame().z()), Vec3::from(q.frame().z()));
+    let (base, origin) = (p.frame().origin(), q.frame().origin());
     let (lo, hi) = (within.min(), within.max());
-    let a = Ivl::from(n.dot(m));
-    let rest = [(n.x, m.x), (n.y, m.y), (n.z, m.z)]
-        .map(|(n, m)| Ivl::from(n).sub_ulp(a.mul_ulp(Ivl::from(m))));
-    let from = [(c.x, o.x), (c.y, o.y), (c.z, o.z)].map(|(c, o)| Ivl::difference(c, o));
-    let reach = [(lo.x, hi.x, c.x), (lo.y, hi.y, c.y), (lo.z, hi.z, c.z)]
-        .map(|(lo, hi, c)| Ivl::new(lo, hi).sub_ulp(Ivl::from(c)));
-    let n = of(n);
-    let high = dot(from, n).add_ulp(dot(reach, rest));
-    high.div_ulp(dot(n, n).sqrt_ulp()).mag()
+    let along = Ivl::from(up.dot(other));
+    let rest = [(up.x, other.x), (up.y, other.y), (up.z, other.z)]
+        .map(|(n, m)| Ivl::from(n).sub_ulp(along.mul_ulp(Ivl::from(m))));
+    let from = [(origin.x, base.x), (origin.y, base.y), (origin.z, base.z)]
+        .map(|(to, at)| Ivl::difference(to, at));
+    let reach = [
+        (lo.x, hi.x, origin.x),
+        (lo.y, hi.y, origin.y),
+        (lo.z, hi.z, origin.z),
+    ]
+    .map(|(lo, hi, at)| Ivl::new(lo, hi).sub_ulp(Ivl::from(at)));
+    let normal = [up.x, up.y, up.z].map(Ivl::from);
+    let high = dot(from, normal).add_ulp(dot(reach, rest));
+    high.div_ulp(dot(normal, normal).sqrt_ulp()).mag()
 }
 
 /// The walk from the piece `e` past its end `v`, on to the next piece where nothing parts the two but edges
