@@ -893,3 +893,71 @@ fn the_point_search_does_not_hold_a_curve_pair_above_its_decision_width() {
         }
     }
 }
+
+/// A line `l` long at each end beside a circle of radius `r` about `f`'s axis, `up` above its
+/// tangent at the angle zero, asked against `allowance` with `units` of work.
+fn line_over_circle(
+    f: &Frame,
+    [r, l, up]: [f64; 3],
+    aim: Aim,
+    units: u64,
+    stop: &Stop,
+) -> (Result<Bracket, GapError>, u64) {
+    let circle = Circle::new(*f, Length::from_mm(r), Sense::Forward).unwrap();
+    let from = f.origin() + *f.x() * r + *f.z() * up;
+    let line = scx_curve::Line::new(from, f.y().as_vec()).unwrap();
+    let mut budget = Budget::new(units);
+    let got = scx_surface::curve_curve_gap(
+        &Curve::Line(line),
+        &over(-l, 0.8 * l),
+        &Curve::Circle(circle),
+        &over(-0.5, 0.5),
+        aim,
+        &mut budget,
+        stop,
+    );
+    (got, budget.used())
+}
+
+fn leaning(at: f64) -> Frame {
+    Frame::new(
+        Point3::new(at, -at, 0.7 * at + 0.3),
+        Vec3::new(0.31, -0.22, 0.87),
+        Vec3::new(0.7, 0.4, 0.1),
+    )
+    .unwrap()
+}
+
+/// PF10652: reading a point finer never costs an answer the search had. A kilometre off, a gap
+/// past its allowance by 2e-8 is told from it by some point's lower end, though the points that
+/// straddle it cannot be read as narrow as asked: 1.3e-10 is a coordinate's own rounding there.
+#[test]
+fn a_gap_past_its_allowance_far_out_is_still_found_past_it() {
+    let f = leaning(1e6);
+    let allowance = 1e-5;
+    for width in [1e-8, 1e-12] {
+        let aim = Aim::Decide { allowance, width };
+        let (got, used) = line_over_circle(&f, [0.5, 1e-5, 1.002e-5], aim, 100_000, &Stop::new());
+        assert_eq!(got.unwrap().exceeds(allowance), Some(true), "{used}");
+    }
+}
+
+/// PF10652: where rounding keeps the points straddling the allowance the pair stays undecided,
+/// and says so for little more work than the search does by itself. A stop set before is a stop.
+#[test]
+fn a_gap_rounding_cannot_decide_ends_undecided_soon() {
+    let f = leaning(1e7);
+    let (allowance, width) = (1e-5, 1e-12);
+    let aim = Aim::Decide { allowance, width };
+    let (got, used) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &Stop::new());
+    let why = |g| match g {
+        Err(GapError::Undecided { why, .. }) => why,
+        g => panic!("{g:?}"),
+    };
+    assert_eq!(why(got), Short::Precision);
+    assert!(used < 20_000, "{used}");
+    let stop = Stop::new();
+    stop.set();
+    let (got, _) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &stop);
+    assert_eq!(why(got), Short::Stopped);
+}
