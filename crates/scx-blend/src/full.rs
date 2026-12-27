@@ -27,11 +27,18 @@
 //!
 //! **How far down.** The ball touches a wall `r tan(t / 2)` from the edge, too. Each run of
 //! the edge must have that much wall under it. A sloping end can trim the round, but a ledge
-//! nearer than the contact cuts it off ([`FullError::TooShort`]).
+//! nearer than the contact cuts it off ([`FullError::TooShort`]). A hole in the wall is
+//! [`blend`]'s to cut the round with.
 //!
 //! **Several asks** are blended together. A wall may serve two of them (the ribs and grooves of
-//! a comb). Where the two runs overlap, the wall must hold both setbacks. A face that one
-//! ask replaces can be in no other ([`FullError::AskedTwice`]).
+//! a comb). Each ball takes the strip of the wall from its edge to its line of contact, and
+//! what one takes is not there for another. Two ribs' rounds, or two grooves', may cut each other
+//! short, as they do at a corner between two middle faces, but each must keep a piece of its
+//! line. The piece may lie past the end of its edge: where the wall widens there, the ball rolls
+//! on along the same line. It counts only where the wall is, and no farther out than the line is
+//! deep. A rib's round and a groove's lie on two sides of the wall and meet in no edge:
+//! neither may take any of the other's line. The order of the asks does not matter. A face that
+//! one ask replaces can be in no other ([`FullError::AskedTwice`]).
 //!
 //! **Not built yet**, each refused by its own name: walls that run together along the round
 //! ([`FullError::Wedge`], a cone), the walls of a ring ([`FullError::Ring`], a torus), any
@@ -39,7 +46,6 @@
 //! ([`FullError::SeveralFaces`]).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Vertex};
@@ -69,6 +75,13 @@ const STRAY: f64 = 0.1;
 /// The share of the resolution within which a curved edge of a wall is read where it comes in under
 /// the middle face's edge ([`Under::curve_depths`]).
 const NEAR: f64 = 0.01;
+
+/// The share of the resolution that must be left, in one piece, of the line where a ball touches a
+/// wall it shares. The other balls' strips are measured one resolution short, so that lines that
+/// meet are not in each other's way. What a strip takes up to the very end of a line then
+/// leaves one resolution of it: half of that tells a line that is just reached, which builds, from
+/// one that is passed, wherever the part stands and whichever ask is read first.
+const KEEP: f64 = 0.5;
 
 /// The sine of the angle up to which a wall runs on smoothly from the middle face: half a
 /// degree, the blend's tangency angle.
@@ -244,13 +257,11 @@ fn rounded(
     cx: &mut Cx<'_>,
 ) -> Result<BlendedFull, FullError> {
     let mut rounds = Vec::with_capacity(named.len());
-    // Each picked edge belongs to one middle face and one wall. Record the step from the
-    // edge to the ball's line of contact on that wall for later asks on the same wall.
-    let mut setbacks = BTreeMap::new();
     for faces in named {
         cx.stop.check()?;
-        rounds.push(Full::read(body, *faces, &mut setbacks, budget, cx.stop)?);
+        rounds.push(Full::read(body, *faces, budget, cx.stop)?);
     }
+    shared_walls(body, &rounds, budget, cx.stop)?;
     let read = budget.used();
     cx.scratch.note_charged(read);
     let edges: Vec<BlendAsk> = rounds.iter().map(Full::ask).collect();
@@ -316,6 +327,8 @@ struct Full {
     faces: Named,
     edges: [Vec<EdgeId>; 2],
     radius: f64,
+    /// Where the ball touches each wall.
+    contacts: [Vec<Contact>; 2],
 }
 
 impl Full {
@@ -323,7 +336,6 @@ impl Full {
     fn read(
         body: &Brep,
         faces: Named,
-        setbacks: &mut BTreeMap<EdgeId, Vec3>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, FullError> {
@@ -375,10 +387,12 @@ impl Full {
                 radius: Length::from_mm(radius),
             });
         }
-        for (corner, wall) in [&a, &b].into_iter().zip(&walls) {
+        let mut contacts = [Vec::new(), Vec::new()];
+        for ((corner, wall), contacts) in [&a, &b].into_iter().zip(&walls).zip(&mut contacts) {
             let needed = radius * corner.lean;
-            let reaches =
-                corner.reach(body, (&top, wall), falls[0], needed, setbacks, budget, stop)?;
+            let reaches;
+            (reaches, *contacts) =
+                corner.reach(body, (&top, wall), falls[0], needed, budget, stop)?;
             if reaches < needed - zone {
                 return Err(FullError::TooShort {
                     face: wall.face,
@@ -392,6 +406,7 @@ impl Full {
             faces,
             edges: [a.edges, b.edges],
             radius,
+            contacts,
         })
     }
 
@@ -583,30 +598,29 @@ impl Corner {
         runs
     }
 
-    /// How far down the wall is available to this ball over each run of the corner.
-    /// A sloping end cuts the round short, but need not leave room for the ball at the
-    /// very end. Even then the wall must reach the ball somewhere under the run.
+    /// How far down the wall goes on under each run of the corner, at its shortest, and where
+    /// the ball touches it there, `needed` down. A sloping end cuts the round short, but need
+    /// not leave room for the ball at the very end. Even then the wall must reach the ball
+    /// somewhere under the run. `falls`: whether the walls fall away from the middle face.
+    // perf: every edge of the wall is read for every run on it
     fn reach(
         &self,
         body: &Brep,
         (top, wall): (&Flat, &Flat),
         falls: bool,
         needed: f64,
-        setbacks: &mut BTreeMap<EdgeId, Vec3>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<f64, FullError> {
+    ) -> Result<(f64, Vec<Contact>), FullError> {
         let zone = body.resolution().zone().mm();
         let up = top.out - wall.out * top.out.dot(wall.out);
         let down = match up.normalized() {
             Some(up) if falls => Vec3::from(up) * -1.0,
             Some(up) => up.into(),
-            None => return Ok(0.0),
+            None => return Ok((0.0, Vec::new())),
         };
-        for &id in &self.edges {
-            setbacks.insert(id, down * needed);
-        }
         let mut reaches = f64::INFINITY;
+        let mut contacts = Vec::new();
         for run in self.runs(body) {
             let [from, to] = run.map(|v| (v.point() - self.at).dot(self.along));
             let ends_of_run = run.map(Vertex::id);
@@ -618,16 +632,24 @@ impl Corner {
                 stretch: [from + inset, to - inset],
                 near: NEAR * zone,
             };
+            let sides = [
+                self.side(body, wall, &under, run[0], needed, budget, stop)?,
+                self.side(body, wall, &under, run[1], needed, budget, stop)?,
+            ];
             let mut deepest = 0.0_f64;
             let mut first = f64::INFINITY;
-            // Follow only the wall outline carrying this run.
+            // The wall's outer outline, and the one this run is on where that is a hole: the
+            // wall then goes on from the hole to the outer one.
             let outlines = body
                 .face(wall.face)
                 .into_iter()
                 .flat_map(scx_brep::Face::loops)
-                .filter(|l| l.uses().any(|u| u.edge().ends().contains(&ends_of_run[0])));
+                .enumerate()
+                .filter(|(i, l)| {
+                    *i == 0 || l.uses().any(|u| u.edge().ends().contains(&ends_of_run[0]))
+                });
             for e in outlines
-                .flat_map(scx_brep::Loop::uses)
+                .flat_map(|(_, l)| l.uses())
                 .map(scx_brep::Use::edge)
             {
                 budget.charge(1).map_err(FullError::Exhausted)?;
@@ -644,6 +666,10 @@ impl Corner {
                 } else {
                     under.curve_depths(curve, interval, budget, stop)?
                 };
+                // clear of the run, or on the side of it where the middle face is
+                if deep <= 0.0 {
+                    continue;
+                }
                 deepest = deepest.max(deep);
                 // The edges leaving the ends of the run trim the round. They count for
                 // the greatest depth above, but their zero depth at the corner is no limit.
@@ -651,19 +677,219 @@ impl Corner {
                     continue;
                 }
                 first = first.min(shallow);
-                // An earlier ball on the opposite edge has already taken its strip of
-                // this wall. Its contact line, clipped to this run, is the new boundary.
-                if let Some(&step) = setbacks.get(&e.id())
-                    && step.dot(down) < 0.0
-                {
-                    let [left, _] = under.depths(ends.map(|p| p + step));
-                    first = first.min(left.max(0.0));
-                }
             }
             reaches = reaches.min(deepest.min(first));
+            contacts.push(Contact {
+                under,
+                line: sides.map(|s| s[0]),
+                width: [from.min(sides[0][1]), to.max(sides[1][1])],
+                needed,
+                falls,
+            });
         }
-        Ok(reaches)
+        Ok((reaches, contacts))
     }
+
+    /// The side of the wall from `end` of a run on, down to the ball's line of contact, `needed`
+    /// below the run: the place where it passes the line, and the place farthest out on the way.
+    /// Neither is farther out from the run's end than `needed`.
+    /// The line is taken to end below the run's end where the side does not come so far down or
+    /// has a curved edge, which is not followed.
+    fn side(
+        &self,
+        body: &Brep,
+        wall: &Flat,
+        under: &Under,
+        end: Vertex<'_>,
+        needed: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[f64; 2], FullError> {
+        let here = under.place(end.point())[0];
+        // out from the middle of the run
+        let out = here - 0.5 * (under.stretch[0] + under.stretch[1]);
+        let farther = |a: f64, b: f64| if out < 0.0 { a.min(b) } else { a.max(b) };
+        let outline: Vec<Edge<'_>> = body
+            .face(wall.face)
+            .into_iter()
+            .flat_map(scx_brep::Face::loops)
+            .find(|l| l.uses().any(|u| u.edge().ends().contains(&end.id())))
+            .into_iter()
+            .flat_map(scx_brep::Loop::uses)
+            .map(scx_brep::Use::edge)
+            .collect();
+        let ours = |e: &Edge<'_>| self.edges.binary_search(&e.id()).is_ok();
+        // a side that goes on flatter than half a right angle is the wall's next stretch, not the
+        // end of this one: the strip goes no farther out than it is deep
+        let within = |place: f64| {
+            if out < 0.0 {
+                place.max(here - needed)
+            } else {
+                place.min(here + needed)
+            }
+        };
+        let mut far = here;
+        let (mut at, mut last) = (end.id(), None);
+        for _ in 0..outline.len() {
+            budget
+                .charge(u64::try_from(outline.len()).unwrap_or(u64::MAX))
+                .map_err(FullError::Exhausted)?;
+            stop.check()?;
+            let next = outline
+                .iter()
+                .find(|e| !ours(e) && Some(e.id()) != last && e.ends().contains(&at));
+            let Some(e) = next else { break };
+            let EdgeShape::Curve { curve, .. } = e.shape() else {
+                break;
+            };
+            if curve.as_line().is_none() {
+                break;
+            }
+            let (a, b) = if e.start().id() == at {
+                (e.start(), e.end())
+            } else {
+                (e.end(), e.start())
+            };
+            let ([s, y], [t, z]) = (under.place(a.point()), under.place(b.point()));
+            if z >= needed && y < needed {
+                let place = s + (t - s) * ((needed - y) / (z - y));
+                return Ok([within(place), within(farther(far, place))]);
+            }
+            far = farther(far, t);
+            (at, last) = (b.id(), Some(e.id()));
+        }
+        Ok([here, within(far)])
+    }
+}
+
+/// The line along which a ball touches a wall under one run of its corner, and so the strip of
+/// the wall it takes: from the run to that line.
+#[derive(Debug, Clone, Copy)]
+struct Contact {
+    under: Under,
+    /// The places where the line starts and ends, on the wall's two sides.
+    line: [f64; 2],
+    /// The places between which the strip lies, as far out as the wall's sides go.
+    width: [f64; 2],
+    /// How far down the line is.
+    needed: f64,
+    /// Whether the walls fall away from the middle face: a rib's round, not a groove's.
+    falls: bool,
+}
+
+impl Contact {
+    /// The point at `place` on the line.
+    fn point(&self, place: f64) -> Point3 {
+        self.under.at + self.under.along * place + self.under.down * self.needed
+    }
+
+    /// How far inside this strip `p` is, against each of its four sides. Two lines of contact
+    /// within `zone` of each other are one, and neither strip takes the other's.
+    fn inside(&self, p: Point3, zone: f64) -> [f64; 4] {
+        let [place, depth] = self.under.place(p);
+        let [from, to] = self.width;
+        [
+            depth + zone,
+            self.needed - zone - depth,
+            place - from + NEAR * zone,
+            to - place + NEAR * zone,
+        ]
+    }
+
+    /// The places of this line that `other`'s strip takes, or `None` where it takes none.
+    fn taken(&self, other: &Self, zone: f64) -> Option<[f64; 2]> {
+        let [s, t] = self.line;
+        let (mut from, mut to) = (s, t);
+        let [at_s, at_t] = [s, t].map(|x| other.inside(self.point(x), zone));
+        for (g, h) in at_s.into_iter().zip(at_t) {
+            if g < 0.0 && h < 0.0 {
+                return None;
+            }
+            if (g < 0.0) != (h < 0.0) {
+                let at = s + (t - s) * (g / (g - h));
+                if g < 0.0 {
+                    from = from.max(at);
+                } else {
+                    to = to.min(at);
+                }
+            }
+        }
+        (from < to).then_some([from, to])
+    }
+
+    /// Whether `taken` leaves a piece of this line at least `least` long.
+    fn keeps(&self, mut taken: Vec<[f64; 2]>, least: f64) -> bool {
+        taken.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let [mut clear, to] = self.line;
+        for [from, until] in taken {
+            if from - clear >= least {
+                return true;
+            }
+            clear = clear.max(until);
+        }
+        to - clear >= least
+    }
+
+    /// How much of the wall `other` leaves this ball: down to the other's line, at its nearest.
+    fn left(&self, other: &Self) -> f64 {
+        let [left, _] = self.under.depths(other.line.map(|s| other.point(s)));
+        if left.is_finite() {
+            left.clamp(0.0, self.needed)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Whether each of `rounds` still finds the walls it shares with others ([`FullError::TooShort`]):
+/// the module docs' several asks.
+fn shared_walls(
+    body: &Brep,
+    rounds: &[Full],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), FullError> {
+    let zone = body.resolution().zone().mm();
+    let mut on: Vec<(FaceId, usize, &Contact)> = Vec::new();
+    for (i, r) in rounds.iter().enumerate() {
+        for (wall, contacts) in r.faces.sides.iter().zip(&r.contacts) {
+            on.extend(contacts.iter().map(|c| (*wall, i, c)));
+        }
+    }
+    on.sort_by_key(|&(wall, i, _)| (wall, i));
+    for wall in on.chunk_by(|a, b| a.0 == b.0) {
+        for &(face, i, c) in wall {
+            let short = |reaches: f64| {
+                Err(FullError::TooShort {
+                    face,
+                    reaches: Length::from_mm(reaches),
+                    needed: Length::from_mm(c.needed),
+                    radius: Length::from_mm(rounds.get(i).map_or(0.0, |r| r.radius)),
+                })
+            };
+            let mut taken = Vec::new();
+            let mut least = c.needed;
+            for &(_, j, other) in wall {
+                budget.charge(1).map_err(FullError::Exhausted)?;
+                stop.check()?;
+                if i == j {
+                    continue;
+                }
+                let Some(part) = c.taken(other, zone) else {
+                    continue;
+                };
+                least = least.min(c.left(other));
+                if other.falls != c.falls {
+                    return short(least);
+                }
+                taken.push(part);
+            }
+            if !taken.is_empty() && !c.keeps(taken, KEEP * zone) {
+                return short(least);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The part of a wall under a run of the corner: the points whose place along the corner's
@@ -687,10 +913,7 @@ const NO_DEPTHS: [f64; 2] = [f64::INFINITY, f64::NEG_INFINITY];
 impl Under {
     /// Least and greatest depth of the straight segment under the run.
     fn depths(&self, ends: [Point3; 2]) -> [f64; 2] {
-        let [[s, y], [t, z]] = ends.map(|p| {
-            let v = p - self.at;
-            [v.dot(self.along), v.dot(self.down)]
-        });
+        let [[s, y], [t, z]] = ends.map(|p| self.place(p));
         let [from, to] = self.stretch;
         let (lo, hi) = (s.min(t).max(from), s.max(t).min(to));
         if lo > hi {
@@ -702,6 +925,12 @@ impl Under {
         let at = |x: f64| y + (z - y) * ((x - s) / (t - s));
         let (a, b) = (at(lo), at(hi));
         [a.min(b), a.max(b)]
+    }
+
+    /// The place and the depth of a point.
+    fn place(&self, p: Point3) -> [f64; 2] {
+        let v = p - self.at;
+        [v.dot(self.along), v.dot(self.down)]
     }
 
     /// Both extrema of a curve can lie past the ends. Halve a piece that crosses an end until

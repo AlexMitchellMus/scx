@@ -81,7 +81,8 @@ pub enum FullError {
     TooShort {
         /// The wall.
         face: FaceId,
-        /// How much wall remains from the middle face after any earlier rounds.
+        /// How much wall there is from the middle face on, or how much the other rounds asked
+        /// leave of it, at its shortest.
         reaches: Length,
         /// How far from the middle face the ball touches it.
         needed: Length,
