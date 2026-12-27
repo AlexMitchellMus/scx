@@ -171907,10 +171907,12 @@ PF9522 does for a ball that moves itself.
 - **A wall in pieces** (the ball has parted the top) is one wall of the healed stock. All its pieces picked and sent to one
   plane move it; one piece, or pieces sent a step apart, are left to the ordinary edit. Planes apart within the resolution,
   or on two frames, are one: the least face id's serves the cut and the chart, whatever the order of the picks.
+  A piece alone, or pieces a step apart, are told on the healed copy, before it is moved or the ball cut again. The ordinary edit's
+  own dependence on the order of the picks is as it was.
 - **Allowances.** A scaled body's straight edges carry `Measured` records, and the healed ridge needs plain ones.
   `measured_lines` takes a record off only where the stored line is within the zone of both walls and both vertices, by
   enclosures: rounding far from the origin counts against it. An edge that is really off keeps the body out of this route.
-- **Out of scope**, answered as before: contact, a corner in the ball, a ball in two faces (a tip cut loose), any other
+- **Out of scope**, answered as before: a ball stored as a net (the event and the new cut need its own centre and radius), contact, a corner in the ball, a ball in two faces (a tip cut loose), any other
   curved face, a stock that is not convex or loses a wall, one piece of a parted wall.
 - **Table:** 300 random blocks, a third with a slanted wall, 16 edits each, asked in both pick orders where they move more
   than one face: 8060 requests. Of the 3767 that part or join at a ridge main
