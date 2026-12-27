@@ -310,12 +310,13 @@ fn hypot_rare(x: f64, y: f64) -> f64 {
 ///   true components are `sign 1 / sqrt(1 + t^2)`, within `2^-121` below 1 (and 1 rounds
 ///   them: the half-gap below 1 is `2^-54`), and `sign t (1 - e)` with `0 <= e <= 2^-121`.
 ///   The second is `t` correctly rounded (one division) unless a midpoint lies in
-///   `(t (1 - e), t]`: for a normal result none can (a quotient of two 53-bit significands
-///   that is not a midpoint lies at least `2^-108` relative from one, and none is one, a
-///   midpoint having 54 significant bits); for a subnormal one the gap from a midpoint to
-///   any other such quotient is at least `2^-1128`, above `t e < 2^-1143`, so only `t`
-///   equal to a midpoint matters, decided exactly ([`accurate::is_midpoint_ratio`]), and
-///   rounds toward zero (the true value lies just below it).
+///   `(t (1 - e), t]`: for a result above the least normal none can (a quotient of two 53-bit
+///   significands that is not a midpoint lies at least `2^-108` relative from one, and none
+///   is one, a midpoint having 54 significant bits); for a subnormal one, or the least normal,
+///   the gap from a midpoint to any other such quotient is at least `2^-1128`, above
+///   `t e < 2^-1143`, so only a quotient equal to a midpoint matters, decided exactly
+///   ([`accurate::is_midpoint_ratio`]), and rounds toward zero (the true value lies just
+///   below it).
 /// - otherwise, scaled by `2^-exponent(mx)` (exact: both scaled values are normal), the
 ///   double-double root `(h, l)` of the sum of the exact squares (as [`hypot_rare`]), and each
 ///   component `c / (h + l)` in double-double, rounded once when its test ([`UNIT_ERR`])
@@ -328,7 +329,8 @@ pub(crate) fn unit2(x: f64, y: f64) -> (f64, f64) {
     let (mx, mn) = if x_larger { (a, b) } else { (b, a) };
     let (big, small) = if mn <= mx * dd::pow2(-60) {
         let t = mn / mx;
-        let small = if t < f64::MIN_POSITIVE && t > 0.0 && accurate::is_midpoint_ratio(mn, mx, t) {
+        // The midpoint below the least normal rounds up to it, so `t` can be that number too.
+        let small = if t <= f64::MIN_POSITIVE && t > 0.0 && accurate::is_midpoint_ratio(mn, mx, t) {
             // t is a midpoint, rounded to even; the true value lies just below it.
             accurate::below_midpoint(mn, mx, t)
         } else {
@@ -746,6 +748,27 @@ mod tests {
         ] {
             check(a, b);
             check(b, a);
+        }
+    }
+
+    /// The quotient is the midpoint `2^-1022 - 2^-1075`, which rounds to `f64::MIN_POSITIVE`. The
+    /// component lies just below it, so it is the largest subnormal.
+    #[test]
+    fn unit2_rounds_down_from_the_midpoint_below_the_least_normal() {
+        let largest = f64::from_bits(f64::MIN_POSITIVE.to_bits() - 1);
+        for k in 1..=1023 {
+            // (2^53 - 1) 2^(k - 1075), exact also where it is near the subnormals
+            let mx = dd::pow2(k);
+            let mn = f64::from_bits(((k as u64) << 52) | ((1 << 52) - 1));
+            assert_eq!(unit2(mx, mn), (1.0, largest), "k = {k}");
+            assert_eq!(unit2(-mn, mx), (-largest, 1.0), "k = {k}");
+            let want = scx_testkit::mp::unit_component(mn, mx, mn).unwrap();
+            assert_eq!(want.to_bits(), largest.to_bits(), "k = {k}");
+            // The two quotients beside the midpoint
+            for near in [mn.next_down(), mn.next_up()] {
+                let want = scx_testkit::mp::unit_component(near, mx, near).unwrap();
+                assert_eq!(unit2(mx, near).1.to_bits(), want.to_bits(), "k = {k}");
+            }
         }
     }
 

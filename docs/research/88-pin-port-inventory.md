@@ -174548,3 +174548,9 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - A ball whose circle ends short of the rim but passes over the rim by less than the resolution touches it there: the union says `Pinched` at that point of the rim, and rightly.
 - pin: solidcore (e5dbdcde30) joins at the zone, cuts nothing and shares nothing up to 1.5e-5; not followed (docs/12 `bodies-the-resolution-deep-in-each-other-left-apart`).
 - Tests: scx-boolean `ball_at_the_zone.rs`, `ball_ring/tests.rs`; scx-ssi `seam_circles.rs`; `thin_lens.rs` changes its answer for a ball on a block at the zone, from the weld to the circle. Acid test 4's `final` and `pair` are held to their truths. sampled: none. retries: none. slow-downs: three exact dot products for a ball's seam on a plane's face with no hit; closed forms only.
+
+## PF10532 as built (12-27, outside PR #873 by mattiasgronlund): the midpoint below the least normal in `fmath::unit2`
+
+- **The fault**: for components in the exact ratio `2^-1022 - 2^-1075` the quotient rounds up to `2^-1022`, and the check for a midpoint asked only below that number, so the small component came out one double too large. **Now** it asks at that number too (`t <= f64::MIN_POSITIVE`).
+- **By hand**: the ratio needs a larger side `2^k` and a smaller one `(2^53 - 1) 2^(k - 1075)`, `k` from 1 to 1023, all of them in the test; every midpoint above the least normal has 54 significant bits, so no quotient of two doubles is one. `is_midpoint_ratio` and `below_midpoint` already answer rightly at the least normal. No other result changes.
+- **The same limit elsewhere in `fmath`**: right as it is. `atan2` sends every quotient up to and including `2^-1022` to its exact phase, `exp` and `exp2` round `h <= 1` at `2^-1022` on the subnormal grid, and `dd::round_scaled` (for `hypot`, `sind`) tests for the half after rounding.
