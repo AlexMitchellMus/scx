@@ -6639,17 +6639,20 @@ fn curved_tangents(
 /// (rows `PF899`, `PF978`, `PF984`; module docs): `g`'s plane ([`plane_cap`]), as the pin caps a
 /// rail that runs out, in its second pass on the body the overflowing rounds left
 /// (`overflow_first`). What `r`'s section has past the plane is left standing; another round
-/// may take it or not. Refused ([`RollWhy::Corner`]) for a turned round or an edge along the
-/// plane.
+/// may take it or not. On a curved end face whose solid the edge runs outside of (a plug's
+/// cylinder standing on the edge's end, row `PF9077`) the cap is that surface continued
+/// ([`end_wall`]), as at an end where every rail meets the end face ([`curved_cap`]). Refused
+/// ([`RollWhy::Corner`]) for a turned round, an edge along the plane, or another surface.
 fn ran_out(body: &Brep, r: &Round, (v, at): (VertexId, Point3), g: FaceId) -> Check<Cut> {
     let refused = RollWhy::Corner { vertex: v };
-    let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface) else {
-        return Err(refused);
-    };
     if r.turned.is_some() {
         return Err(refused);
     }
-    plane_cap(r, v, at, g, p.frame().z().into()).ok_or(refused)
+    let cut = match body.face(g).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => plane_cap(r, v, at, g, p.frame().z().into()),
+        _ => end_wall(body, r, v, at, g, None).filter(|c| c.end_wall.is_some_and(|w| !w.inside)),
+    };
+    cut.ok_or(refused)
 }
 
 /// The straight round `r` capped at its end vertex `v` (at `at`) on the plane of end face

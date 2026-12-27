@@ -1538,6 +1538,12 @@ pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
             scx_surface::blend::SpindleRound::new(*view.frame(), view.major(), view.minor(), sense)
                 .map(ExactRound::Spindle)
         }
+        // the ball of a round as wide as the bar, its centre on the axis (row `PF9277`)
+        Surface::Sphere(ball) if t.sect.circle => {
+            let d = ball.frame().origin() - t.sect.lift(t.c);
+            (d.length() <= tol && (ball.radius().mm() - t.c.distance(t.f)).abs() <= tol)
+                .then_some(ExactRound::Sphere(ball))
+        }
         // the ball's: about C (a kept cylinder's arc sweeps a cylinder along it too)
         Surface::Cylinder(c) if !t.sect.circle => {
             let za: Vec3 = c.frame().z().into();
