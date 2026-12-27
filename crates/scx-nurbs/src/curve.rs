@@ -239,7 +239,7 @@ impl<const D: usize> NurbsCurve<D> {
     /// The curve moved by `by`. Along an axis with no move the points and the numerators `w P` stay
     /// as they are stored, to the bit: a numerator made again from its point can differ by a
     /// rounding, and where large numerators cancel that is any distance of the curve. Along the
-    /// others both are made from the moved point, each rounded by itself.
+    /// others each is moved as it is stored, `P` by `by` and `w P` by `w by`, and rounded by itself.
     ///
     /// # Errors
     ///
@@ -258,10 +258,10 @@ impl<const D: usize> NurbsCurve<D> {
             None => None,
             Some(r) => {
                 let mut weighted = r.weighted.clone();
-                for ((h, p), &w) in weighted.iter_mut().zip(&points).zip(&r.weights) {
-                    for ((h, &x), d) in h.iter_mut().zip(p).zip(by) {
+                for (h, &w) in weighted.iter_mut().zip(&r.weights) {
+                    for (h, d) in h.iter_mut().zip(by) {
                         if d != 0.0 {
-                            *h = x * w;
+                            *h += d * w;
                         }
                     }
                 }

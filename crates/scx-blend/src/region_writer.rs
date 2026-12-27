@@ -1087,20 +1087,22 @@ mod tests {
     }
 
     /// Review 1329J: a rational side is read from its numerators, so those have to be stored moved
-    /// too. With a middle weight of three times the smallest number the middle numerator rounds to
-    /// two thirds of a turn, and far out at 1.3 to a few roundings too many; weights and places as
-    /// they come are moved whole, both ways round.
+    /// too. They are moved as they are stored: with a middle weight of three times the smallest
+    /// number the numerator stands for 2/3, not 1/2, and goes a whole turn from there, as at any
+    /// weight, both ways round. Far out it takes a period with too many roundings, and is refused.
     #[test]
     fn a_weighted_side_has_to_have_its_numerators_moved_whole() {
         let one = [0.0, 1.0];
-        let round = |x: f64, w: Option<f64>, over: [f64; 2]| {
+        let spline = |x: f64, w: Option<f64>| {
             let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
             let points = vec![[0.0, 0.0], [x, 1.0], [0.0, 2.0]];
             let side = NurbsCurve::new(knots, points, w.map(|w| vec![1.0, w, 1.0])).unwrap();
-            let side = Curve2::Nurbs(Arc::new(side));
+            Curve2::Nurbs(Arc::new(side))
+        };
+        let round = |x: f64, w: Option<f64>, over: [f64; 2]| {
             let forward = [
                 (straight([0.75, 0.0], [1.0, 0.0]), one, Sense::Forward),
-                (side, over, Sense::Forward),
+                (spline(x, w), over, Sense::Forward),
                 (straight([1.0, 2.0], [0.75, 2.0]), one, Sense::Forward),
                 (straight([0.75, 2.0], [0.75, 0.0]), one, Sense::Forward),
             ];
@@ -1113,25 +1115,26 @@ mod tests {
         for (x, w) in [
             (0.5, None),
             (0.5, Some(3.0)),
+            (0.5, Some(f64::from_bits(3))),
             (0.3, Some(1.3)),
             (-0.7, Some(0.1)),
             (49.4375, None),
+            (49.4375, Some(1.3)),
         ] {
+            let was = spline(x, w).point(0.5);
             for got in round(x, w, one) {
                 let (got, open) = got.unwrap_or_else(|e| panic!("{x} {w:?}: {e:?}"));
                 assert_eq!(open, None);
-                let mid = got[1].point(0.5);
-                assert!(
-                    (mid.x - (x + 1.0)).abs() < 1e-14 && mid.y == 1.0,
-                    "{x} {w:?}"
-                );
+                let now = got[1].point(0.5);
+                let off = (now.x - was.x - 1.0).abs();
+                let read = 2.0 * f64::EPSILON * now.x.abs();
+                assert!(off <= MOVE_ROUNDINGS + read, "{x} {w:?}: {off:e}");
+                assert_eq!(was.y.to_bits(), now.y.to_bits(), "{x} {w:?}");
             }
         }
         let refused = Some(RegionError::Turns { face: 4, edge: 1 });
-        for (x, w) in [(0.5, f64::from_bits(3)), (49.4375, 1.3)] {
-            for got in round(x, Some(w), one) {
-                assert_eq!(got.err(), refused, "{x} {w}");
-            }
+        for got in round(1000.0, Some(1.3), one) {
+            assert_eq!(got.err(), refused);
         }
         // past its knots a side is no mean of its control points
         for got in round(0.5, None, [0.0, 1.0 + f64::EPSILON]) {
