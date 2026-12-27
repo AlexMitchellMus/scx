@@ -9,11 +9,10 @@
 //! In `sin`, `cos`, `sin_cos` and `tan`, an argument below `2^-27` in size, also 0, has its result at
 //! once. The proof covers this too.
 //!
-//! [`two_prod_err`] needs a product of 0 or of at least `2^-968` in size. Its first factor in
-//! `crest` is a cosine from the table, which is 0 or above `2^-6` in size. The second is `y`. It
-//! can be very small only for `k = 0`, where it is `x`. For `sin`, the factor from the table is
-//! then 1, so the result is below `2^-27` and is refused. For `cos`, it is 0. In [`quotient`], the
-//! product is near its first argument, which is at least `2^-27` in size in `tan`.
+//! Each product that [`two_prod_err`] takes is in its range. Its first factor in `crest` is a
+//! cosine from the table, which is 0 or above `2^-6` in size. The second is `y`, which is 0 or at
+//! least `2^-450` in size. In [`quotient`], the product is near its first argument, which is at
+//! least `2^-27` in size in `tan`. The proof covers this too.
 //!
 //! Speed: MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core pinned, random
 //! inputs in `[-10, 10]`, before and after: `sin` and `cos` 28 ns and 11 ns, `sin_cos` 36 ns and
@@ -26,10 +25,9 @@
 //!
 //! `sind`, `cosd` and `sincosd` use the same table and the same sum, for `|x| <= 2^17` degrees,
 //! and the functions in `degrees` take the arguments that they leave. The rest `r` of an argument
-//! in degrees is exact. For `k = 0` it is `x`, so it can be very small. Then an inexact low part of
-//! `r pi/180` has no effect: `sind` refuses the result, and `cosd` is 1. For other `k`, `r` is 0 or
-//! at least `2^-53` in size. 0 has its result at once, and any other argument below `2^-27` in size
-//! goes to the functions in `degrees` at once. The proof covers this too.
+//! in degrees is exact. 0 has its result at once, and any other argument below `2^-27` in size goes
+//! to the functions in `degrees` at once. So `r` is 0 or at least `2^-53` in size, and the product
+//! `r pi/180` is in the range of [`two_prod_err`]. The proof covers this too.
 //!
 //! Speed of these three, measured in the same way from -360 to 360: `sind` 32 ns and 13 ns, `cosd`
 //! 28 ns and 13 ns, `sincosd` 47 ns and 26 ns (wasm32: 45 ns and 18 ns, 40 ns and 19 ns, 71 ns and

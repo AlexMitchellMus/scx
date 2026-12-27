@@ -10,7 +10,7 @@
 //! [`two_prod_err`] has four uses here. In `q d`, `q` is above `2^-61` and at most 1, and `d` and the
 //! product are in `[2^-501, 2^501]`. In `off gh`, `gh` is in `[1/2, 1]`, and `off` is `+0` or its size
 //! is in `(2^-61, 2^-6)`. The two squares of [`other_leg`] have a factor in `[2^-53, 1]`. So all
-//! factors but a zero are in its range, and for `+0` both of its forms give `+0`.
+//! factors are in its range, which permits a zero. The proof covers this too.
 //!
 //! Speed: MEASURED 2026-12-26, off the repository, in the same way as for `exp` (the module docs of
 //! `fmath`), before and after: `atan` 34 ns and 17 ns, `atan2` 41 ns and 28 ns (wasm32: 45 ns and
