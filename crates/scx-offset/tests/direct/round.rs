@@ -604,3 +604,123 @@ fn a_round_comes_off_beside_a_ring_and_a_ball_almost_at_its_rails() {
         }
     });
 }
+
+/// The seam of a recess is no feature of the solid: wherever it ends on
+/// the rim, in the gap the round left, on the rim that is left or at
+/// the very point where the two part, the round goes and the rim closes.
+#[test]
+fn a_recess_across_a_rounds_rail_closes_wherever_its_seam_lies() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    let (r, depth, rail) = (2_f64, 1.25_f64, 9.1);
+    let open = (r * r - depth * depth).sqrt();
+    // what lies under the top: of the ball, and of the ring's circle
+    let ball = PI * (2. * r * r * r / 3. + r * r * depth - depth * depth * depth / 3.);
+    let under = r * r * (PI / 2. + scx_num::fmath::asin(depth / r)) + depth * open;
+    for (x, major, lean) in [
+        (0.95, 7., 0.),
+        (0.95, 7., 0.02),
+        (7.95, 0., 0.),
+        (7.95, 0., 0.4),
+        (7.95, 0., 1.4),
+    ] {
+        // the way from the axis to where the rim and the rail cross
+        let part = scx_num::fmath::acos((rail - x) / (major + open));
+        // a tilted ring's rim is traced, which takes its time
+        let some = if major > 0. && lean > 0. { 3 } else { 7 };
+        let turns = [
+            (0.1, 1.),
+            (part, 1.),
+            (2., 1.),
+            (-part, 1.),
+            (part + 1e-3, 1.),
+            (0.1, -1.),
+            (2., -1.),
+        ];
+        for (turn, up) in turns.into_iter().take(some) {
+            let (s, c) = scx_num::fmath::sin_cos(lean);
+            let (z, y) = (Vec3::new(0., -s, c), Vec3::new(0., c, s));
+            let (across, along) = scx_num::fmath::sin_cos(turn);
+            let to = Vec3::X * along + y * across;
+            let at = Frame::new(Point3::new(x, 0., 9.), z * up, to).unwrap();
+            let tool = if major > 0. {
+                scx_make::torus(&at, mm(major), mm(r), cx).unwrap().body
+            } else {
+                scx_make::sphere(&at, mm(r), cx).unwrap().body
+            };
+            let stock = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let on = |p: Point3| (p.x - 10.).abs() < 1e-9 && (p.z - 10.25).abs() < 1e-9;
+            let edge = stock
+                .edges()
+                .find(|e| on(e.start().point()) && on(e.end().point()))
+                .unwrap()
+                .id();
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(0.9)),
+                section: Section::Circle,
+            };
+            let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+            let pick = wall(&rounded);
+            let healed = direct::delete_faces(&rounded, &[pick], cx)
+                .unwrap_or_else(|e| panic!("{major} {lean} {turn} {up}: {e:?}"));
+            for f in rounded
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|f| *f != pick)
+            {
+                assert_eq!(healed.changes.faces.kept(f), vec![f]);
+            }
+            let made = &healed.body;
+            assert_eq!(made.edges().len(), stock.edges().len());
+            assert_eq!(made.vertices().len(), stock.vertices().len());
+            let volume = valid(made, cx);
+            assert!((volume - valid(&stock, cx)).abs() < 1e-6);
+            let cut = if major > 0. {
+                2. * PI * major * under
+            } else {
+                ball
+            };
+            if major == 0. || lean == 0. {
+                assert!((volume - (20. * 22. * 20.5 - cut)).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+/// The round took one pole of a lying ball, 0.2 under the top. The pole
+/// would have to come back with its edge: refused by name.
+#[test]
+fn a_recess_whose_pole_the_round_took_is_refused() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(6.2, 1.5, 10.05), Vec3::X, Vec3::Z).unwrap();
+    let ball = scx_make::sphere(&at, mm(3.), cx).unwrap().body;
+    let stock = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let on = |p: Point3| (p.x - 10.).abs() < 1e-9 && (p.z - 10.25).abs() < 1e-9;
+    let edge = stock
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(1.6)),
+        section: Section::Circle,
+    };
+    let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let why = direct::delete_faces(&rounded, &[wall(&rounded)], cx).unwrap_err();
+    assert!(format!("{why:?}").contains("NeighbourCount"), "{why:?}");
+}
