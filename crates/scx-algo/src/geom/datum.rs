@@ -36,14 +36,17 @@
 //! between them (the sine of the angle off parallel or off square), carried across the
 //! region the datum is used in, stays within the linear tolerance: no point of one leaves the
 //! other's tolerance band there. A fixed angle would refuse two planes that meet in a
-//! well-defined line.
+//! well-defined line. Two directions are also parallel when their cross product is not longer
+//! than its own rounding: it then has no direction that `f64` can tell (not in the pin).
 
 use core::fmt;
 
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Point3;
+use scx_num::rational::scale_by_pow2;
 use scx_num::tol::SmallTopoType;
 use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_num::{Length, Resolution};
@@ -259,15 +262,27 @@ impl Line {
 /// The plane with origin `origin`, x axis `x` (made unit) and normal `x × y` (made unit):
 /// the frame of two in-plane axes, in the caller's frame.
 ///
+/// The axes can have any length. The function refuses them only when the rounding of `x × y`
+/// can be all of its length. Let `s` be the sine of the angle between the axes. The rounding is
+/// at most 6.5e-16 for unit axes. Thus the function always accepts an `s` above 1.3e-15. It can
+/// also accept a smaller one, for example `X` and `(1, 1e-300, 0)`, which have no such rounding.
+/// It refuses an `s` below about 1e-308, where the numbers of `x × y` are below the normal range.
+///
+/// A small `s` gives a normal with a large error: at most `asin(6.5e-16 / s)`. This is
+/// 6.5e-7 rad at 1e-9, 6.5e-4 rad at 1e-12, and it can be a right angle near the limit. The
+/// frame's x is square to that normal, so it can be off `x` by the same angle. The rounding of
+/// the caller's own coordinates is not in these numbers. A caller that needs a better normal
+/// must refuse a small angle first.
+///
 /// # Errors
 ///
-/// [`DatumError::NoDirection`] when `x` or `x × y` has no length; [`DatumError::NotFinite`]
-/// for a coordinate not finite.
+/// [`DatumError::NoDirection`] when `x` or `y` has no length, or when `x × y` is not longer than
+/// its rounding (the axes are parallel); [`DatumError::NotFinite`] for a coordinate not finite.
 pub fn plane_from_axes(origin: Point3, x: Vec3, y: Vec3) -> Result<Frame> {
     check_finite(&[origin], &[x, y])?;
     let x = unit_or_no_direction(x)?;
-    let normal = unit_or_no_direction(x.cross(y))?;
-    frame(origin, normal, x)
+    let normal = crossed(*x, y, MADE_UNIT + CROSS).ok_or(DatumError::NoDirection)?;
+    frame(origin, unit_or_no_direction(normal)?, x)
 }
 
 /// The plane through `origin` with normal `normal` (made unit). Its x axis is the second
@@ -313,13 +328,22 @@ pub fn sketch_plane(origin: Point3, normal: Vec3) -> Result<Frame> {
 /// The plane through `origin` with normal `normal` and x axis `x` made square to it: `x` is
 /// projected off the normal, then made unit.
 ///
+/// The vectors can have any length. `x` lies along the normal when `normal × x` is not longer
+/// than its rounding, with the limits of [`plane_from_axes`]. Near that limit the x axis has the
+/// large error that [`plane_from_axes`] gives for its normal. The normal has no such error.
+///
 /// # Errors
 ///
-/// [`DatumError::NoDirection`] when `normal` has no length or `x` lies along it;
+/// [`DatumError::NoDirection`] when `normal` or `x` has no length or `x` lies along the normal;
 /// [`DatumError::NotFinite`] for a coordinate not finite.
 pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame> {
     check_finite(&[origin], &[normal, x])?;
     let normal = unit_or_no_direction(normal)?;
+    // The length of `normal × x` is that of the part of `x` square to the normal. The cross
+    // product decides, because its rounding is smaller: the rounding of `normal · x` and of the
+    // normal's length moves the part only along the normal, and `frame` removes that.
+    let x = near_one(x).ok_or(DatumError::NoDirection)?;
+    crossed(*normal, x, MADE_UNIT + CROSS).ok_or(DatumError::NoDirection)?;
     let x = unit_or_no_direction(x - *normal * normal.dot(x))?;
     frame(origin, normal, x)
 }
@@ -412,10 +436,74 @@ pub fn unit_or_no_direction(v: Vec3) -> Result<UnitVec3> {
         .ok_or(DatumError::NoDirection)
 }
 
-/// Whether two unit directions are parallel over `ext` ([`tilt_within`] of their cross
-/// product).
+/// The roundings of a coordinate of a vector that [`Vec3::length_and_unit`] makes unit: the
+/// division by the largest coordinate and the division by the length. The rounding of the length
+/// itself is the same factor for each coordinate, so it does not turn the vector.
+const MADE_UNIT: usize = 2;
+/// The roundings of a coordinate of a [`UnitVec3`] that a line or a frame holds: [`MADE_UNIT`],
+/// and the division when [`Frame::new`] makes it unit again.
+const HELD_UNIT: usize = MADE_UNIT + 1;
+/// The rounding of a coordinate of the difference of two points.
+const DIFFERENCE: usize = 1;
+/// The roundings of a cross product: the product, the difference of the products, and one for
+/// the rounding of the bound and of the lengths in [`crossed`].
+///
+/// The two products of a coordinate are nearly equal when the vectors are nearly parallel. Their
+/// difference is then exact, and its rounding pays for one rounding of the vector as given. Thus
+/// a vector and its multiple rounded to `f64` are parallel.
+const CROSS: usize = 3;
+
+/// The most that the rounding moves `u × v`, as a length. `roundings` is the count for one
+/// product: those of its two factors and [`CROSS`].
+///
+/// A coordinate of the cross product is `a b - c d`. Each of the two products has a relative
+/// error of at most `gamma(roundings)` ([`gamma`]), so the coordinate is off by at most
+/// `gamma(roundings) (|a b| + |c d|)`. The length of these three sums is at most
+/// `2 / sqrt(3) |u| |v|`. The vectors have coordinates below 2 ([`near_one`]).
+fn cross_rounding(u: Vec3, v: Vec3, roundings: usize) -> f64 {
+    // A number below the normal range has an absolute error in place of a relative one. For the
+    // factors and the product it is at most 13 of the least `f64` in a coordinate, thus below 32
+    // of them in the length.
+    let least = 32.0 * f64::from_bits(1);
+    let [a, b] = [u, v].map(|w| w.map(f64::abs));
+    let sums = Vec3::new(
+        a.y * b.z + a.z * b.y,
+        a.z * b.x + a.x * b.z,
+        a.x * b.y + a.y * b.x,
+    );
+    length_at_any_size(sums) * gamma(roundings) + least
+}
+
+/// `u × v` times a power of two, or `None` when it is not longer than its own rounding
+/// ([`cross_rounding`], which gives the count `roundings`): the vectors are then parallel as far
+/// as `f64` can tell, and the direction of the product is only rounding. This is no tolerance:
+/// it does not depend on the lengths of the vectors.
+fn crossed(u: Vec3, v: Vec3, roundings: usize) -> Option<Vec3> {
+    let (u, v) = (near_one(u)?, near_one(v)?);
+    let cross = u.cross(v);
+    (length_at_any_size(cross) > cross_rounding(u, v, roundings)).then_some(cross)
+}
+
+/// `v` times the power of two that brings its largest coordinate below 2 and, for a normal
+/// number, to at least 1: no product of two such vectors overflows, or is 0 because the vectors
+/// are short. The scale is exact but for a coordinate that falls below the normal range. `None`
+/// for the zero vector.
+fn near_one(v: Vec3) -> Option<Vec3> {
+    let largest = v.max_dimension();
+    let exponent = i64::from((largest.to_bits() >> 52) as u32) - 1023;
+    (largest > 0.0).then(|| v.map(|c| scale_by_pow2(c, -exponent)))
+}
+
+/// The length of `v`, also where its square is below the range of `f64`.
+fn length_at_any_size(v: Vec3) -> f64 {
+    v.length_and_unit().map_or(0.0, |(length, _)| length)
+}
+
+/// Whether two unit directions are parallel over `ext`: by [`tilt_within`] of their cross
+/// product, or because that product is not longer than its own rounding ([`crossed`]). The
+/// second decides where the tolerance over `ext` is finer than `f64` holds a direction.
 fn parallel(u: Vec3, v: Vec3, ext: f64, tol: &Tolerances) -> bool {
-    tilt_within(u.cross(v).length(), ext, tol)
+    tilt_within(u.cross(v).length(), ext, tol) || crossed(u, v, 2 * HELD_UNIT + CROSS).is_none()
 }
 
 /// The distance from `p` to the line through `origin` along `direction`.
@@ -570,7 +658,10 @@ pub fn plane_through_lines(a: &Line, b: &Line, tol: &Tolerances) -> Result<Frame
         if off_line(a.origin, *a.direction, b.origin)? <= tol.linear.mm() {
             return Err(DatumError::CollinearPoints);
         }
-        a.direction.cross(b.origin - a.origin)
+        // far along the line, the rounding of the distance can be more than the tolerance
+        let across = b.origin - a.origin;
+        crossed(*a.direction, across, HELD_UNIT + DIFFERENCE + CROSS)
+            .ok_or(DatumError::CollinearPoints)?
     } else {
         let (_, gap) = lines_closest(a, b, tol)?;
         if gap > tol.linear.mm() {
@@ -599,11 +690,9 @@ pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -
     if off_line(a, ab, c)? <= linear {
         return Err(DatumError::CollinearPoints);
     }
-    frame(
-        a,
-        unit_or_no_direction(ab.cross(c - a))?,
-        unit_or_no_direction(ab)?,
-    )
+    // far along the line, the rounding of the distance can be more than the tolerance
+    let normal = crossed(ab, c - a, 2 * DIFFERENCE + CROSS).ok_or(DatumError::CollinearPoints)?;
+    frame(a, unit_or_no_direction(normal)?, unit_or_no_direction(ab)?)
 }
 
 /// The plane through a line and a point, in the world frame: origin the line's origin, x
@@ -618,11 +707,10 @@ pub fn plane_through_line_and_point(l: &Line, p: Point3, tol: &Tolerances) -> Re
     if off_line(l.origin, *l.direction, p)? <= tol.linear.mm() {
         return Err(DatumError::PointOnAxis);
     }
-    frame(
-        l.origin,
-        unit_or_no_direction(l.direction.cross(p - l.origin))?,
-        l.direction,
-    )
+    // far along the line, the rounding of the distance can be more than the tolerance
+    let normal = crossed(*l.direction, p - l.origin, HELD_UNIT + DIFFERENCE + CROSS)
+        .ok_or(DatumError::PointOnAxis)?;
+    frame(l.origin, unit_or_no_direction(normal)?, l.direction)
 }
 
 /// The plane midway between two planes, in the world frame.
@@ -868,7 +956,15 @@ pub fn plane_along_path(
             sum + *c
         }
     });
-    if tilt_within(spanned.length(), ext, tol) {
+    // the turns of a straight path are only rounding, and so is their sum; equal directions in a
+    // row are one direction, so a long straight part does not hide a small turn after it
+    let rounding: f64 = directions
+        .iter()
+        .zip(directions.iter().skip(1))
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| cross_rounding(**a, **b, 2 * HELD_UNIT + CROSS))
+        .sum();
+    if tilt_within(spanned.length(), ext, tol) || spanned.length() <= rounding {
         return Err(DatumError::NoDirection);
     }
     let axis = unit_or_no_direction(spanned)?;
@@ -889,10 +985,10 @@ pub fn plane_along_path(
         total
     };
     let up = if sense < 0.0 { -*axis } else { *axis };
-    let out = tangent.cross(up);
-    if tilt_within(out.length(), ext, tol) {
+    if parallel(*tangent, up, ext, tol) {
         return Err(DatumError::LineSquareToPlane);
     }
+    let out = tangent.cross(up);
     let normal = unit_or_no_direction(out)?;
     let wall = walls
         .iter()
