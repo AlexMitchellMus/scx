@@ -240,8 +240,9 @@ pub enum RefinementCheck {
 }
 
 /// A failed triangle in the face's own parameter space, before chart scaling.
-/// Numeric failures rank by bound / limit, then by the lowest sorted triple
-/// of face-local point indices. Failures without a number rank after them.
+/// A triangle the surface gives no bound for ([`RefinementCheck::Unresolved`]) comes first, then
+/// numeric failures by bound / limit, then the other failures without a number. Of equals the
+/// lowest sorted triple of face-local point indices is named.
 #[derive(Clone, Copy, Debug)]
 pub struct RefinementCell {
     /// The three corners, in triangle order.
@@ -343,7 +344,7 @@ pub enum TessDefect {
     Refinement {
         /// The face.
         face: FaceIndex,
-        /// The largest relative miss in the last pass over this face.
+        /// The worst triangle of the last pass over this face ([`RefinementCell`]).
         cell: RefinementCell,
     },
     /// An edge's polyline segment is not a triangle side once on each of its two faces, the

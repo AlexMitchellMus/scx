@@ -1023,8 +1023,14 @@ impl Miss {
         }
     }
 
+    /// The bound over its limit. Where the surface gives no bound the miss may be any size, and
+    /// no point added mends it, so it comes first; the other failures without a number last.
     fn rank(self) -> f64 {
-        self.reading.map_or(0.0, |(bound, limit)| bound / limit)
+        match (self.reading, self.check) {
+            (Some((bound, limit)), _) => bound / limit,
+            (None, Check::Unresolved) => f64::INFINITY,
+            (None, _) => 0.0,
+        }
     }
 
     pub(crate) fn field((length, limit): (f64, f64)) -> Self {
@@ -7971,7 +7977,8 @@ mod tests {
             .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
             .unwrap();
         let surface = face.surface();
-        let run = |spec: &TessSpec, spans: [f64; 2]| {
+        // The patch starting at `blind` has no bound, as where the surface can't be evaluated.
+        let run_with = |spec: &TessSpec, spans: [f64; 2], blind: Option<f64>| {
             let rules = Rules::of(surface, spec).unwrap();
             let patch = |v, span| vec![[0., v], [rules.u.parameter(span), v], [0., v + 1.]];
             let mut s = gathered(&[patch(0., spans[0]), patch(2., spans[1])]);
@@ -7990,7 +7997,12 @@ mod tests {
                 &mut s,
                 &Chart::Scaled(1., 1.),
                 spec.chord(),
-                &|c| rules.bound_at(surface, c, &|sag| sag <= rules.chord * (1.0 + SLACK)),
+                &|c| {
+                    if blind.is_some_and(|v| c.uv.iter().any(|p| p.y == v)) {
+                        return Err(Miss::new(Check::Unresolved));
+                    }
+                    rules.bound_at(surface, c, &|sag| sag <= rules.chord * (1.0 + SLACK))
+                },
                 &|c, i, j| rules.side_fails(surface, c, i, j),
                 None,
                 false,
@@ -8003,6 +8015,7 @@ mod tests {
             )?;
             Ok::<_, TessError>(mesh.triangles.len())
         };
+        let run = |spec: &TessSpec, spans| run_with(spec, spans, None);
         let spec = |chord| TessSpec::new(mm(chord), doc.resolution()).unwrap();
         let miss = |spec: &TessSpec, spans, v: f64, check, bound: f64, limit, unit: &str| {
             let err = run(spec, spans).unwrap_err();
@@ -8076,6 +8089,18 @@ mod tests {
             run(&spec(0.04).with_angle(0.6).unwrap(), [0.25, 0.5]),
             Ok(2)
         );
+        // No number of points mends the patch without a bound: it is named, though the other
+        // misses its chord by six times, and even where the other passes.
+        for chord in [0.005, 0.04] {
+            for (blind, spans) in [(0., [0.25, 0.5]), (2., [0.5, 0.25])] {
+                let err = run_with(&spec(chord), spans, Some(blind)).unwrap_err();
+                let TessError::Defect(TessDefect::Refinement { cell, .. }) = err else {
+                    panic!("{err}");
+                };
+                assert_eq!((cell.check, cell.reading), (Check::Unresolved, None));
+                assert!(cell.uv.contains(&[0., blind]), "{err}");
+            }
+        }
     }
 
     /// The same rim samples on a unit cylinder at each chord, one run

@@ -45,12 +45,13 @@ impl Ask {
         (length > limit * (1.0 + slack)).then_some((length, limit))
     }
 
-    /// The side length and local limit of the largest relative field violation.
+    /// The side length and local limit of the largest relative field violation: of equal ones
+    /// the longer side's, whichever corner the triangle starts at.
     pub(crate) fn long_corners(&self, [a, b, c]: [Point3; 3], slack: f64) -> Option<(f64, f64)> {
         [(a, b), (b, c), (c, a)]
             .into_iter()
             .filter_map(|(p, q)| self.excess(p, q, slack))
-            .max_by(|&(a, x), &(b, y)| (a / x).total_cmp(&(b / y)))
+            .max_by(|&(a, x), &(b, y)| (a / x).total_cmp(&(b / y)).then(a.total_cmp(&b)))
     }
 
     /// Whether a field is set.
