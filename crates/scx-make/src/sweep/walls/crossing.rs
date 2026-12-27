@@ -230,6 +230,9 @@ struct Stretch {
     end: Place,
     /// An arc's: a point of its axis, the unit axis and the angle.
     turn: Option<(Point3, UnitVec3, f64)>,
+    /// How many turns, one after another, `end` was carried through from the section given
+    /// ([`Self::share`]).
+    turns: u32,
 }
 
 /// What two stretches are read by: the profile's outer loop (or chain), its box and its reach.
@@ -315,11 +318,17 @@ impl Stretch {
             start,
             end,
             turn: None,
+            turns: 0,
         }
     }
 
-    /// The arc from the section `start` turning `angle` about `axis` through `centre`.
-    fn arc(piece: usize, start: Place, centre: Point3, axis: UnitVec3, angle: f64) -> Self {
+    /// The arc from the section `start`, itself carried through `turns` turns, turning `angle`
+    /// about `axis` through `centre`.
+    fn arc(
+        piece: usize,
+        (start, turns): (Place, u32),
+        (centre, axis, angle): (Point3, UnitVec3, f64),
+    ) -> Self {
         let turn = Rotation::about(axis, angle);
         let end = Place {
             at: centre + turn.apply(start.at - centre),
@@ -332,14 +341,23 @@ impl Stretch {
             start,
             end,
             turn: Some((centre, axis, angle)),
+            turns: turns + 1,
         }
     }
 
     /// The two halves of an arc.
     fn halves(&self) -> Option<[Self; 2]> {
         let (centre, axis, angle) = self.turn?;
-        let first = Self::arc(self.piece, self.start, centre, axis, 0.5 * angle);
-        let second = Self::arc(self.piece, first.end, centre, axis, 0.5 * angle);
+        let first = Self::arc(
+            self.piece,
+            (self.start, self.turns.saturating_sub(1)),
+            (centre, axis, 0.5 * angle),
+        );
+        let second = Self::arc(
+            self.piece,
+            (first.end, first.turns),
+            (centre, axis, 0.5 * angle),
+        );
         Some([first, second])
     }
 
@@ -380,8 +398,14 @@ impl Stretch {
             })
     }
 
+    /// The box of the hull, grown by its [`Self::share`] of the rounding, so that two boxes apart
+    /// by more than a length hold hulls that are; none where it is not finite.
     fn bounds(&self, drawn: &Drawn<'_>) -> Option<Extent3d> {
-        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|d| self.span(|p| drawn.bound(p, d)));
+        let share = self.share(drawn);
+        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|d| {
+            let (lo, hi) = self.span(|p| drawn.bound(p, d));
+            ((lo - share).next_down(), (hi + share).next_up())
+        });
         Extent3d::from_corners(Point3::new(x.0, y.0, z.0), Point3::new(x.1, y.1, z.1))
     }
 
@@ -419,19 +443,25 @@ impl Stretch {
             .filter_map(|d| d.normalized().map(UnitVec3::as_vec))
     }
 
-    /// More than the rounding in a [`Self::gap`] of the two along a unit direction: a hull's end
-    /// is a sum of six products and what they are made of, each within a few units in the last
-    /// place of the farthest coordinate and the reach, the places turned at most a dozen times.
+    /// The stretch's own share of the rounding in a reading of its hull along a unit direction,
+    /// and more: the end read is a sum of six products and what they are made of, each within a
+    /// few units in the last place of the sections' coordinates and the reach. An arc's end was
+    /// carried round its centre, [`Self::turns`] times (each halving adds one, and their number
+    /// has no small bound, [`HALVINGS`]), each time off by a few units in the last place of the
+    /// coordinates and the centre's.
+    fn share(&self, drawn: &Drawn<'_>) -> f64 {
+        let sum = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
+        let size = self
+            .sections()
+            .map(|p| sum(p.at) + drawn.farthest * (p.ex.length() + p.ey.length()))
+            .fold(0.0, f64::max);
+        let centre = self.turn.map_or(0.0, |(centre, ..)| sum(centre));
+        (64.0 + 16.0 * f64::from(self.turns)) * f64::EPSILON * (size + centre)
+    }
+
+    /// More than the rounding in a [`Self::gap`] of the two along a unit direction.
     fn rounding(&self, other: &Self, drawn: &Drawn<'_>) -> f64 {
-        let size = |s: &Self| {
-            s.sections()
-                .map(|p| {
-                    let [x, y, z] = [p.at.x, p.at.y, p.at.z].map(f64::abs);
-                    x + y + z + drawn.farthest * (p.ex.length() + p.ey.length())
-                })
-                .fold(0.0, f64::max)
-        };
-        64.0 * f64::EPSILON * (size(self) + size(other))
+        self.share(drawn) + other.share(drawn)
     }
 
     /// Whether the hulls of `self` and `other` are apart by at least `gap` along one of
@@ -556,10 +586,10 @@ fn stretches(
                 while angle > PART_TURN * f64::from(parts) && parts < 4 {
                     parts += 1;
                 }
-                let mut at = start;
+                let mut at = (start, 0);
                 for _ in 0..parts {
-                    let part = Stretch::arc(k, at, centre, axis, angle / f64::from(parts));
-                    at = part.end;
+                    let part = Stretch::arc(k, at, (centre, axis, angle / f64::from(parts)));
+                    at = (part.end, part.turns);
                     out.push(part);
                 }
             }
@@ -918,19 +948,21 @@ mod tests {
             .collect()
     }
 
-    /// Two bars side by side, `gap` between them, as far from the origin as rounding takes the
-    /// gap: they are not said to be apart by more than they are.
+    /// A bar along x, its section's axes y and z, its centre line at `y`.
+    fn bar(y: f64) -> Stretch {
+        let place = |x: f64| Place {
+            at: Point3::new(x, y, 0.0),
+            ex: Vec3::Y,
+            ey: Vec3::Z,
+            rigid: true,
+        };
+        Stretch::straight(0, place(0.0), place(10.0))
+    }
+
+    /// Two bars side by side as far from the origin as rounding takes the gap between them: they
+    /// are not said to be apart by more than they are.
     #[test]
     fn hulls_far_from_the_origin_are_not_shown_apart_by_rounding() {
-        let bar = |y: f64| {
-            let place = |x: f64| Place {
-                at: Point3::new(x, y, 0.0),
-                ex: Vec3::Y,
-                ey: Vec3::Z,
-                rigid: true,
-            };
-            Stretch::straight(0, place(0.0), place(10.0))
-        };
         let far = f64::from(1_u32 << 31) * 8.0; // 2^34
         for (half, asked) in [(1.000_005_5, -1e-5), (0.999_998, 1e-5), (0.999_994, 1e-5)] {
             let segments = square(half);
@@ -940,6 +972,51 @@ mod tests {
             assert_eq!(near, gap >= asked, "{half}");
             let said = bar(far).apart(&bar(far + 2.0), &drawn, asked);
             assert!(!said, "{half}");
+        }
+    }
+
+    /// The same of the boxes, by which two stretches are looked up before their hulls are read:
+    /// bars apart by a little less than the resolution are found wherever they lie, one with no
+    /// box between them too, and bars farther apart than the rounding are not.
+    #[test]
+    fn boxes_far_from_the_origin_are_not_shown_apart_by_rounding() {
+        let zone = 1e-5;
+        let two_to_33 = f64::from(1_u32 << 31) * 4.0;
+        for (at, half) in [
+            (0.0, 0.999_995_1),
+            (16384.0, 0.999_995_000_000_01),
+            (two_to_33, 0.999_995_1),
+        ] {
+            let segments = square(half);
+            let drawn = Drawn::new(&segments);
+            let first = bar(at);
+            let found = |y: f64| {
+                let boxes = [first, bar(f64::INFINITY), bar(y)].map(|s| s.bounds(&drawn));
+                assert!(boxes[1].is_none(), "{at}");
+                Near::new(boxes.to_vec()).after(0, zone)
+            };
+            assert_eq!(found(at + 2.0), [1, 2], "{at}");
+            assert!(!first.apart(&bar(at + 2.0), &drawn, zone), "{at}");
+            let past = at + 2.0 + 2.0 * zone + 4.0 * first.rounding(&bar(at + 2.0), &drawn);
+            assert_eq!(found(past), [1], "{at}");
+            assert!(first.apart(&bar(past), &drawn, zone), "{at}");
+        }
+    }
+
+    /// An arc's share of the rounding grows with the turns its sections were carried through and
+    /// with its centre's distance, however often it is halved.
+    #[test]
+    fn a_halved_arc_carries_its_turns() {
+        let segments = square(1.0);
+        let drawn = Drawn::new(&segments);
+        let start = bar(0.0).start;
+        let axis = UnitVec3::Z;
+        let arc = |r: f64| Stretch::arc(0, (start, 0), (Point3::new(0.0, r, 0.0), axis, 1.0));
+        assert!(arc(1e6).share(&drawn) > 1e3 * arc(10.0).share(&drawn));
+        let mut last = arc(10.0);
+        for turns in 2..40 {
+            last = last.halves().unwrap()[1];
+            assert_eq!(last.turns, turns);
         }
     }
 
