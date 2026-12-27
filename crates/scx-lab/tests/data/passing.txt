@@ -560,11 +560,17 @@ scx two_cylinders round_17_pin_refuses
 scx two_cylinders round_17_pin_refuses_nurbs
 scx two_cylinders round_past_rod_end
 scx two_cylinders round_past_rod_end_both
+scx two_cylinders round_past_rod_end_both_nurbs
 scx two_cylinders round_past_rod_end_dip
 scx two_cylinders round_past_rod_end_dip_high
 scx two_cylinders round_past_rod_end_dip_low
+scx two_cylinders round_past_rod_end_dip_low_nurbs
+scx two_cylinders round_past_rod_end_dip_nurbs
 scx two_cylinders round_past_rod_end_low
+scx two_cylinders round_past_rod_end_low_nurbs
+scx two_cylinders round_past_rod_end_nurbs
 scx two_cylinders round_past_rod_end_rim
+scx two_cylinders round_past_rod_end_rim_nurbs
 scx two_rotated_boxes round_0_5
 scx two_rotated_boxes round_0_5_nurbs
 scx two_rotated_boxes round_1
