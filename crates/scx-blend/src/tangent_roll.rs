@@ -276,7 +276,11 @@ pub(crate) fn decide(
     };
     // a chamfer whose offsets belong to feet nearer the edge too says nothing by them of the faces
     // beyond (row PF9405): it is tried there by the distances it is held at, as the trace builds it
-    let held = size.held_law(section) && twinned(body, e, size, budget, stop)?;
+    // So is one whose exact section has a foot past its face (row PF9531): the offsets on the faces'
+    // own curves are not those on the faces beyond
+    let held = size.held_law(section)
+        && (twinned(body, e, size, budget, stop)?
+            || crate::angle_feet::past_faces(body, e, size, budget, stop)?);
     // the sides rolled here, for the joint trial below
     let mut here: Vec<RolledOver> = Vec::new();
     for (k, f) in contact.faces.iter().enumerate() {
@@ -427,7 +431,51 @@ pub(crate) fn decide(
             out.sampled.retain(|s| !here.contains(s));
         }
     }
+    // a distance and an angle past the faces beside the edge is asked by its two distances where
+    // its section is exact (row PF9530, `crate::angle_feet`); one that comes here is not known to
+    // be, and the offsets rolled on hold neither the distance nor the angle
+    if chamfer
+        && matches!(size, Size::Chamfer(crate::Chamfer::DistanceAngle { .. }))
+        && !one_surface_all(body, e, &out.rolled, budget, stop)?
+    {
+        return Err(PlanError::Read {
+            edge: e,
+            cause: TraceError::Size {
+                edge: e,
+                cause: crate::SizeError::AngleNotHeld { edge: e },
+            },
+        });
+    }
     Ok(out)
+}
+
+/// Whether every side rolled over goes on on the surface it was on: a face split in two, whose offsets
+/// hold there as before.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn one_surface_all(
+    body: &Brep,
+    e: EdgeId,
+    rolled: &[RolledOver],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let Ok((curve, [a, z])) = curve_of(body, e) else {
+        return Ok(rolled.is_empty());
+    };
+    let (p, tol) = (curve.point(0.5 * (a + z)), body.resolution().zone().mm());
+    for r in rolled {
+        let on = [r.off, r.onto];
+        match crate::angle_feet::one_surface(body, on, p, tol, budget, stop) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(crate::InsertError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(_) => return Err(PlanError::Stopped),
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the offsets of a chamfer of `size` at the middle of `e` belong to feet nearer the edge

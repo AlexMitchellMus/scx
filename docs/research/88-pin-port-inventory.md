@@ -174089,3 +174089,45 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - **Left as it was** (row PF10414): where the rounds that hang together with the odd one bend both ways, the corner keeps the setback fill, on main and here, without a word. An L-step's inner corner of 0.5, 0.5 and 0.3 whose odd edge ends at a corner of both bends (`t_blend_replay::a_three_two_corner_split_across_the_mixed_passes_builds`) is one; solidcore's volume there is scx's to 7e-4 mm3. On a step of its own, inner corner of 2, 2 and 0.8, the rounds add 8.7230 mm3; rolled they would add 8.3304 (a sum of two builds, the inner corner without the round at the far end plus that end alone, so no independent truth). At 0.5, 0.5 and 0.3: 0.6674 for 0.6622. It needs the mixed blend's own passes.
 - solidcore (d3f0f86edc), same rows: refuses 70 degrees with 3 and 1.5 (`CornerEdgesNotComputed`) and 45 (`NoRoom`); at 90 and 110 it builds a fill, 9.9331 mm3 for 8.9063 and 5.0269 for 3.7125.
 - Tests: scx-blend `upright_between_rims.rs`. sampled: none new. retries: none. slow-downs: none seen; two passes take the place of one pass and a fill, not timed apart.
+
+## PF9530 and PF9531 as built (2026-12-26): a chamfer of a distance and an angle past the faces beside its edge
+
+- **Case.** Two arcs r 2 about (2, 0.8) and (0.8, 2), each 0.694 long and tangent to a side of the square, chamfered 1 at 45 degrees: 426.617643
+  taken, with no warning and a clean Full check, where 5.433138 is right.
+- **Law.** In the plane square to the edge the foot stands the distance from the edge along the face the size is asked on (`along`), measured on over
+  its smooth far edges (D59); the line leaves it at the angle to the face there, back towards the edge, and ends where it first meets the other
+  face or one that follows it smoothly. The same numbers on the edge's other face are another chamfer: 6 at 40 degrees past an arc of 5 takes
+  196.017048 along the floor and 130.723526 along the arc.
+- **Cause.** A side that rolls over was measured on the straight section at the edge's wedge (`chamfer_section::link`), so the offsets rolled on were
+  those of another size.
+- **Cure.** `angle_feet::settled`, at the head of `blend_given`: where the section is lines and circles, the same all along the edge, the
+  second foot is as far from the edge at every station. It is found in closed form and the chamfer is asked by its two distances, which row
+  PF9405 holds on the faces beyond. A refusal's size is read back as the distance asked and built at the angle before it is named.
+- **The same all along the edge** (review 1315M) is told by one motion, a slide or a turn (`scx_surface::blend::SectionMotion`): it takes the
+  edge's two faces onto themselves and every face after them, not merely some family with one of the two. A cylinder that touches a plane
+  has exact sections with it whatever way its axis lies in it. The smooth edges crossed run under that motion as far as the edge does, and
+  no other smooth edge of the faces crossed comes between its ends (`Sides::steady`): a round that ends half way leaves a wall that goes on up.
+  Where a side's section leaves a face is solved on every edge of it (`Curve::property_zeros`); a touch, or an edge that ends on the plane,
+  leaves the side unknown. On any doubt the ask stays an angle, and where a side would roll it is refused (`AngleNotHeld`): nothing holds it
+  there (row PF5618).
+- **A foot known to be past its surface is never left to the offsets** (review 1319R). `Sides::steady` says no for a transition that stops short of
+  the cap, and the ask then went on as an angle with nothing said: 13.589522 for 12.054043 (1.1 at 45 beside a wall 1 high under a round r 2, the
+  cap `x = 10 - 0.2 z`; main too). Before an ask is left to the offsets of the edge's own two surfaces the strip between the edge and each foot
+  is looked at, all along a line or an arc and at the middle alone of any other edge (`angle_feet::strip`): a smooth edge onto *another* surface in it, or one that is not told, and the angle is refused
+  (`AngleNotHeld`) unless the section past it is proved. That holds for nets too, which have no exact section. A smooth edge between two faces
+  of one surface changes nothing, however short: `d^2 (10 - m d / 3) / 2` on a wall split at 1 under a top that slopes by `m`.
+- **An exit a few zones from the edge** counts (`Plane::leaves`); one at the start itself leaves the side unknown.
+- **A net is read as the analytic surface it stands for** only where the proof covers the whole face, past the cut of a closed net and at its
+  poles (`stand_in::stands_for_whole`, `Face::uv_cover`). **A turn** is a surface's own by how far it takes it off itself near the edge, not
+  by a share of the coordinates (`SectionMotion::holds`).
+- **Also at feet on the edge's own faces** where those bend so that no pair of offsets is the chamfer asked (`offsets_hold_angle`): the straight
+  section was built there, at another size, with a warning.
+- **Nets with promotion off** have no exact section. Built by offsets read on the faces' circles at the edge, an angle that has none of its own
+  there (they fold, they belong to nearer feet, or its line meets nothing) came out at another size with no word: 3.236598 for 0.886938, 1
+  at 20 degrees between two walls that bend one way, r 2. It is refused, with a smaller size (`chamfer_section::angle_folds`).
+- **PF9531.** `tangent_roll::decide` tried a chamfer of distances on the faces beyond by offsets read on the edge's own circles unless they belong to
+  nearer feet. It now tries it by its distances wherever the exact section says a foot is past its face (`angle_feet::past_faces`).
+- **Two distances past an arc** were refused `NotAlong` when the first distance's face rolled over: `trace::run` renames the reading's faces to those
+  rolled onto and read the size against them. The size's face goes with them now.
+- solidcore has no law there: docs/12 `chamfer-angle-past-tangent-arcs`.
+- **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`, closed forms, both face orders.

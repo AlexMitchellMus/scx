@@ -9507,3 +9507,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin e5dbdcde30, every fix on, run): 0.5 on the thick lens and 0.04 on the thin one are right. The rounds of 0.9999, 1 and 0.05 end in `corner_edges_not_computed`, the chamfers of 1, 1.0001 and 0.05 in a failed step of the fillet, the rounds of 1.0001, 1.5 and 0.06 in `TooLarge` with size 0.
 - scx: builds all four at the bound, Full clean, and past it names the bound.
 - Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9836.
+
+### `chamfer-angle-past-tangent-arcs`
+
+**A chamfer of a distance and an angle that runs past an arc beside its edge is cut at another size than asked, up to several times too large, with no word, or fails.**
+
+- Input: the prism 10 high on a 20 x 20 square whose corner at the origin is cut by an arc r 5 about (5, 3), from (0, 3) to the edge at (1, 0), and the one cut by two arcs r 2 about (2, 0.8) and (0.8, 2), each tangent to a side; the edge chamfered by a distance along one of its faces and an angle to that face.
+- Truth: the foot stands the distance from the edge along the face it is asked on and on over the side beyond (ruling D59), and the chamfer's line leaves it at the angle to the face there. Closed forms: 6 at 30 degrees along the floor of the first takes 131.888455, along the arc 86.962642; 4 at 45 degrees 115.437639 and 61.973960; 1 at 45 degrees on the second 5.433138.
+- solidcore (pin 0b976da3bc, `chamfer_sides`): 919.449803 for both faces at 6 and 30 degrees; 0.001984 and 37.080384 at 4 and 45; 3.285254 on the second at 1 and 45. Between two arcs 2 and 5 at 45 fail (status 1001), 3 at 30 is `TooLarge`. It turns the size into two offsets on the edge's own faces, or at their wedge, and rolls those over (`prepare_sized_offsets`, `tangent_rollover_supports`), which keeps neither the distance nor the angle.
+- scx: right (row PF9530; before, 1 at 45 on the second took 426.617643).
