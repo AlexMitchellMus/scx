@@ -331,6 +331,13 @@ pub enum BuildError {
         /// The document's zone, mm: the hole is to be wider.
         zone: f64,
     },
+    /// No disc is swept along the curve that a solid of the file (`SWEPT_DISK_SOLID`) names.
+    Directrix {
+        /// The curve, or the one of those it is made of that has the fault.
+        entity: u64,
+        /// Why.
+        cause: DirectrixFault,
+    },
     /// A node of the tree of a solid (`CSG_SOLID`) that no body is made of.
     Tree {
         /// The node: an operation, or a solid by faces it is done on.
@@ -393,6 +400,7 @@ impl BuildError {
             Self::Mass { cause, .. } => cause.kind(),
             Self::Solid { cause, .. } => cause.kind(),
             Self::Area { cause, .. } => cause.kind(),
+            Self::Directrix { cause, .. } => cause.kind(),
             Self::Tree { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
@@ -426,6 +434,7 @@ impl BuildError {
             Self::Solid { cause, .. } => cause.name(),
             Self::Area { cause, .. } => cause.name(),
             Self::RingCloses { .. } => "step_ring_closes",
+            Self::Directrix { cause, .. } => cause.name(),
             Self::Tree { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
             Self::TableFull(e) => e.name(),
@@ -538,6 +547,7 @@ impl fmt::Display for BuildError {
                 "solid #{entity} is a ring round a hole of radius {hole:e} mm, not over the \
                  {zone:e} mm the document tells apart"
             ),
+            Self::Directrix { entity, cause } => write!(f, "curve #{entity}: {cause}"),
             Self::Tree { entity, cause } => write!(f, "tree node #{entity}: {cause}"),
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
@@ -597,6 +607,67 @@ impl fmt::Display for AreaFault {
 }
 
 impl std::error::Error for AreaFault {}
+
+/// Why no disc is swept along a curve ([`BuildError::Directrix`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum DirectrixFault {
+    /// It is neither made of lines and circular arcs nor a spline that is such an arc; or the disc
+    /// is swept along a part of such a spline, whose parameter does not run evenly.
+    Kind,
+    /// It has a corner where this curve of it starts: its direction turns there by this angle, in
+    /// radians.
+    Corner(f64),
+    /// The disc reaches past the centre of this arc of it, of this radius (mm), or up to it in half
+    /// a turn or more: the solid would meet itself there.
+    Tight(f64),
+    /// The parameters that the disc is swept between are not all on it, or are more than a whole
+    /// turn of a circle apart.
+    Outside,
+}
+
+impl DirectrixFault {
+    /// The class of the error (01 §5).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Kind => ErrorKind::Unsupported,
+            Self::Corner(_) | Self::Tight(_) | Self::Outside => ErrorKind::Refused,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Kind => "step_directrix_kind",
+            Self::Corner(_) => "step_directrix_corner",
+            Self::Tight(_) => "step_directrix_tight",
+            Self::Outside => "step_directrix_outside",
+        }
+    }
+}
+
+impl fmt::Display for DirectrixFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kind => f.write_str("a disc is swept along lines and circular arcs only"),
+            Self::Corner(angle) => write!(
+                f,
+                "a disc is not swept round a corner, and it turns by {angle} rad there"
+            ),
+            Self::Tight(radius) => {
+                write!(
+                    f,
+                    "the disc reaches the centre of an arc of radius {radius} mm"
+                )
+            }
+            Self::Outside => f.write_str("the disc is swept past its end"),
+        }
+    }
+}
+
+impl std::error::Error for DirectrixFault {}
 
 /// Why no body is made of a node of a tree ([`BuildError::Tree`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -1113,6 +1184,16 @@ pub enum Note {
         /// How many checks were left so.
         checks: usize,
     },
+    /// What a disc (`SWEPT_DISK_SOLID`) is swept along is a little off what it can be, as rounded
+    /// numbers put it, and is moved there: a parameter to the end of the curve, or to where the
+    /// circle is whole; and what follows a joint to go on where, and the way, what is before it ends.
+    /// Said where that is farther than the document's zone.
+    DirectrixMoved {
+        /// The solid.
+        solid: u64,
+        /// No point of the solid is moved by more, mm.
+        by: f64,
+    },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
     /// within the zone of each other, made one edge, so the faces either side of it meet.
@@ -1528,6 +1609,7 @@ impl scx_brep::Located for BuildError {
             | Self::Solid { .. }
             | Self::Area { .. }
             | Self::RingCloses { .. }
+            | Self::Directrix { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)
