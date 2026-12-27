@@ -162,7 +162,7 @@ pub enum PmiCause {
     PatternTooSmall,
     /// A datum on a dimension that is not a size of one feature.
     DatumNotOnASize,
-    /// A datum system compartment with no datum, or one datum twice.
+    /// A compartment with no datum, a repeated datum or a modifier of its own on a single datum.
     Compartment,
     /// A datum target with no number, or a number the datum already has.
     TargetId {
@@ -401,7 +401,7 @@ impl fmt::Display for PmiCause {
             Self::NotAFit { class } => write!(f, "`{class}` is not an ISO 286 class"),
             Self::PatternTooSmall => f.write_str("a pattern needs two features or more"),
             Self::DatumNotOnASize => f.write_str("only a size's feature establishes a datum"),
-            Self::Compartment => f.write_str("a compartment needs its datums, each once"),
+            Self::Compartment => f.write_str("a compartment needs distinct datums and only a common datum takes separate modifiers"),
             Self::TargetId { datum, id } => write!(
                 f,
                 "datum target `{id}` of datum `{datum}` is empty or already written"

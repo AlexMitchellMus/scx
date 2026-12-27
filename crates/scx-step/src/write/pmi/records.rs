@@ -337,7 +337,7 @@ impl<'p> Held<'p> {
         lost.datums.extend(bare);
         let datums = |t: &Tolerance<On>| -> Check {
             let frames = t.frames().into_iter();
-            let mut datums = frames.flat_map(|t| t.datums.iter().flat_map(|c| &c.0));
+            let mut datums = frames.flat_map(|t| t.datums.iter().flat_map(|c| &c.references));
             datums.try_for_each(|d| lost.whole(&d.letters))
         };
         pass(
@@ -439,7 +439,7 @@ impl<'p> Held<'p> {
 
     /// The modifiers of the records that write which are not written with them: a dimension's past
     /// those the reader takes, and a tolerance's that no edition of AP242 has, with the letters of
-    /// the datum reference it is of.
+    /// the datum reference it is of (empty for a common datum's own modifier).
     pub fn modifiers_left_out(&self) -> impl Iterator<Item = (Record, Option<&'p str>, &'p str)> {
         let of_dimensions = self.records.dimensions.iter().flat_map(|&(k, d)| {
             let (_, left) = super::dimensions::written_modifiers(d);
