@@ -26,12 +26,19 @@
 //!
 //! **Fitted and proved** as two crossing cylinders' section is ([`super::crossing`]), with this `D`:
 //! its second derivative is at most twice the greater of 1 and `k`.
+//!
+//! **A seam of the ball** is a great circle of it, and one that passes the node comes within the
+//! tolerance of the post there, in one touch as an intersector reads it. The section still crosses
+//! it, on both sides of the node, so it is cut at those two places ([`seam_crossings`]).
 
 use core::f64::consts::PI;
 
+use scx_curve::Circle;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Closed;
+use scx_surface::{Closed, Cylinder, Sphere};
 
 use super::Intersection;
 use super::clip::Clip;
@@ -289,6 +296,94 @@ fn pieces(pair: &Pair, clip: &Clip<'_>, goal: f64, tol: f64) -> Option<Intersect
         }
     }
     Some(Intersection::pieces(curves, Vec::new()))
+}
+
+/// The share of the reach a crossing handed back may stand from its root.
+const PLACED: f64 = 0.5;
+
+/// Where the arc `interval` of the circle `c` on `ball` crosses the wall of `post` on either side
+/// of its touch at `at`, as parameters inside the interval, for a pair whose section is the one of
+/// this module; `None` for any other, and where the touch stands.
+///
+/// **Proved.** The square of the distance to the post's axis less `r^2` is a trigonometric
+/// polynomial of degree two in the circle's angle. Its second derivative is enclosed off zero over
+/// the stretch handed back, so it has two roots there at most, and it changes sign within
+/// [`PLACED`] of `reach` of each place, and the places stand farther apart than `reach`.
+// perf: once per touch of a ball's own circle on a post: arithmetic alone.
+#[must_use]
+pub fn seam_crossings(
+    (ball, post): (&Sphere, &Cylinder),
+    c: &Circle,
+    interval: Extent1d,
+    at: f64,
+    reach: f64,
+) -> Option<[f64; 2]> {
+    let (big, r) = (ball.radius().mm(), post.radius().mm());
+    let (o, z) = (post.frame().origin(), post.frame().z().as_vec());
+    let flat = |v: Vec3| v - z * v.dot(z);
+    let off = flat(ball.frame().origin() - o).length() - (big - r);
+    if big <= r || off == 0.0 || off.abs() > 2.0 * reach {
+        return None;
+    }
+    let wide = c.radius().mm();
+    let sign = c.sense().sign();
+    let w = flat(c.frame().origin() - o);
+    let x = flat(c.frame().x().as_vec()) * wide;
+    let y = flat(c.frame().y().as_vec()) * (wide * sign);
+    // `f = a + b cos + d sin + e cos 2 + g sin 2`, and the rounding of its value: some ten
+    // products no larger than `size^2`, and the places' own coordinates.
+    let size = w.length() + wide + r;
+    let far = (c.frame().origin() - o).length() + (o - Point3::ORIGIN).length();
+    let slack = 8.0 * f64::EPSILON * size * (size + far);
+    let a = (w.dot(w) - r * r) + 0.5 * (x.dot(x) + y.dot(y));
+    let (b, d) = (2.0 * w.dot(x), 2.0 * w.dot(y));
+    let (e, g) = (0.5 * (x.dot(x) - y.dot(y)), x.dot(y));
+    let value = |t: f64| {
+        let ((s1, c1), (s2, c2)) = (fmath::sin_cos(t), fmath::sin_cos(2.0 * t));
+        a + b * c1 + d * s1 + e * c2 + g * s2
+    };
+    let slope = |t: f64| {
+        let ((s1, c1), (s2, c2)) = (fmath::sin_cos(t), fmath::sin_cos(2.0 * t));
+        d * c1 - b * s1 + 2.0 * (g * c2 - e * s2)
+    };
+    let bend = |t: f64| {
+        let ((s1, c1), (s2, c2)) = (fmath::sin_cos(t), fmath::sin_cos(2.0 * t));
+        -(b * c1 + d * s1) - 4.0 * (e * c2 + g * s2)
+    };
+    // The deepest place, then the root on each side of it.
+    let mut mid = at;
+    for _ in 0..8 {
+        mid -= slope(mid) / bend(mid);
+    }
+    let half = (-2.0 * value(mid) / bend(mid)).sqrt();
+    if !(half > 0.0 && half < 0.5) || (mid - at).abs() >= half {
+        return None;
+    }
+    let ts = [-half, half].map(|h| {
+        let mut t = mid + h;
+        for _ in 0..8 {
+            t -= value(t) / slope(t);
+        }
+        t
+    });
+    let [t0, t1] = ts;
+    let within = PLACED * reach / wide;
+    let inside =
+        interval.min() + within < t0 && t1 + within < interval.max() && t0 < mid && mid < t1;
+    if !inside || (t1 - t0) * wide * fmath::cos(0.5 * (t1 - t0)) <= reach {
+        return None;
+    }
+    // Over the stretch the second derivative moves by no more than the third's bound allows.
+    let third = b.abs() + d.abs() + 8.0 * (e.abs() + g.abs());
+    let run = 0.5 * (t1 - t0) + within;
+    let turn = bend(0.5 * (t0 + t1));
+    let bent = Ivl::new(turn - third * run - slack, turn + third * run + slack);
+    if bent.lo <= 0.0 && bent.hi >= 0.0 {
+        return None;
+    }
+    let side = turn.signum();
+    let changes = |out: f64, inner: f64| side * value(out) > slack && side * value(inner) < -slack;
+    (changes(t0 - within, t0 + within) && changes(t1 + within, t1 - within)).then_some(ts)
 }
 
 #[cfg(test)]

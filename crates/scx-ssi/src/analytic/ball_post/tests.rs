@@ -2,8 +2,10 @@
 //! A ball and a post a hair off touching inside it, against the two walls' plain distances.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
+use scx_curve::Circle;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -12,7 +14,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cylinder, Sphere, Surface};
 
-use crate::analytic::{Intersection, IntersectionCurve, intersect};
+use crate::analytic::{Intersection, IntersectionCurve, intersect, seam_crossings};
 
 const TOL: f64 = 1e-5;
 
@@ -164,5 +166,47 @@ fn the_branches_pass_the_touch_where_the_walls_say() {
             (least - want).abs() < 1e-4 * want,
             "{gap:e}: {least:e} {want:e}"
         );
+    }
+}
+
+/// A great circle through the touch crosses the post at the two places the walls give, whichever
+/// way it leans from the post, where the section crosses it; and nowhere else beside the touch.
+#[test]
+fn a_seam_through_the_touch_is_cut_where_the_section_crosses_it() {
+    for (big, r) in [(10.0, 5.0), (10.0, 3.0), (0.1, 0.05), (1e4, 5e3)] {
+        for gap in [-1e-5_f64, 1e-5] {
+            let d = big - r + gap;
+            let ball = Sphere::new(Frame::WORLD, Length::from_mm(big), Sense::Forward).unwrap();
+            let post = Cylinder::new(
+                Frame::new(Point3::new(d, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+                Length::from_mm(r),
+                Sense::Forward,
+            )
+            .unwrap();
+            for lean in [0.0, 0.3, 1.2, 0.5 * PI] {
+                let (sin, cos) = fmath::sin_cos(lean);
+                // The circle starts opposite the touch and passes it half a turn on.
+                let normal = Vec3::new(0.0, cos, -sin);
+                let frame = Frame::new(Point3::ORIGIN, normal, -Vec3::X).unwrap();
+                let c = Circle::new(frame, Length::from_mm(big), Sense::Forward).unwrap();
+                let whole = Extent1d::new(0.0, 2.0 * PI).unwrap();
+                let found = seam_crossings((&ball, &post), &c, whole, PI, TOL);
+                // `(z / s)^2 - k (y / s)^2` along it, of the sign of `F` where it crosses.
+                let form = cos * cos - d / r * sin * sin;
+                let level = -gap * (big + d + r);
+                let tag = format!("R {big} r {r} gap {gap:e} lean {lean}");
+                if form * level <= 0.0 {
+                    assert_eq!(found, None, "{tag}");
+                    continue;
+                }
+                let want = (level / form).sqrt();
+                for t in found.unwrap_or_else(|| panic!("{tag}: none")) {
+                    let far = c.point(t).distance(Point3::new(big, 0.0, 0.0));
+                    assert!((far - want).abs() < TOL, "{tag}: {far:e} {want:e}");
+                }
+                let short = Extent1d::new(0.0, PI).unwrap();
+                assert_eq!(seam_crossings((&ball, &post), &c, short, PI, TOL), None);
+            }
+        }
     }
 }

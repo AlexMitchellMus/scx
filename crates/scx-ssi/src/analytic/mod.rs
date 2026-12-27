@@ -201,6 +201,7 @@ mod touch;
 mod turned;
 mod twin;
 
+pub use ball_post::seam_crossings;
 pub use nodal::tangent_tee;
 use screw::On;
 use section::Order;

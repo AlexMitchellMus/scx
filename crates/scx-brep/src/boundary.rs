@@ -660,9 +660,10 @@ impl Tree {
         for (at, (k, taylor)) in AREA_REFINE.into_iter().enumerate() {
             let a = self.area(rec, &undone, at, k, taylor, seed);
             let Some(a) = a else {
-                // Only whole refinements are kept.
+                // Only whole refinements are kept. A part this cut leaves without an enclosure (its
+                // end beside a pole) is halved alone below.
                 self.areas.truncate(at * self.runs.len());
-                return None;
+                break;
             };
             if a.lo > 0.0 {
                 return Some(Ordering::Greater);
