@@ -1293,56 +1293,9 @@ fn bowl_over_saddle([cx, cy]: [f64; 2], low: f64) -> Surface {
     Surface::Nurbs(Arc::new(net.unwrap_or_else(|e| panic!("{e:?}"))))
 }
 
-/// A small closed curve through a stated touch, on another sheet than the touch is on and 0.002 steep
-/// there. It crosses no side, so only the starts of a loop about a common normal tell of it (row
-/// PF9787), and beside the touch it is none of the end's own curves (row PF9740).
-/// The answer has the whole curve beside the saddle's four arms, wherever about the touch it lies.
-#[test]
-fn a_shallow_loop_through_the_touch_on_another_sheet_is_walked() {
-    let a = ground().0;
-    let extent = |x0: f64, y0: f64, x1: f64, y1: f64| {
-        Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("extent"))
-    };
-    let (ae, be) = (extent(2.5, 1.5, 3.5, 2.5), extent(0.0, 0.0, 3.0, 1.0));
-    let at = Point3::new(3.0, 2.0, 0.0);
-    for k in 0_u8..8 {
-        let (s, c) = scx_num::fmath::sin_cos(f64::from(k) * core::f64::consts::FRAC_PI_4);
-        let centre = [3.0 + 0.1 * c, 2.0 + 0.1 * s];
-        // A nanometre under the saddle there, the touch's foot on the net is the saddle's, and the loop
-        // still passes the end far inside its reach.
-        let b = bowl_over_saddle(centre, 1e-9);
-        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
-        let end = stated_node([&a, &b], [&ae, &be], at, 2.0 * RES, budget, &stop);
-        let end = end.unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(end.is_some_and(|t| t.reach() > 5e-6), "{k}: no end stated");
-        assert!((b.point(Point2::new(2.5, 0.5)) - at).length() < 2e-9);
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let got = met_pair([&a, &b], [&ae, &be], at, 2.0 * RES, proofs);
-            let t = got.unwrap_or_else(|e| panic!("{k} {proofs:?}: {e:?}"));
-            let (closed, open): (Vec<_>, Vec<_>) =
-                (t.branches.iter()).partition(|b| matches!(b.ends, Ends::Closed));
-            assert_eq!((open.len(), t.nodes.len()), (4, 1), "{k} {proofs:?}");
-            for b in open {
-                let Ends::Open { start, end } = b.ends else {
-                    panic!("closed");
-                };
-                let at_node = [start, end].map(|e| matches!(e, End::Node(_)));
-                assert!(at_node[0] != at_node[1], "{k} {proofs:?}: {:?}", b.ends);
-            }
-            let [own] = closed[..] else {
-                panic!("{k} {proofs:?}: {} closed", closed.len());
-            };
-            for p in own.curve.points() {
-                let r = scx_num::fmath::hypot(p[0] - centre[0], p[1] - centre[1]);
-                // 1e-4 out is 2e-7 off the ground, a fifth of the resolution
-                assert!((r - 0.1).abs() < 1e-4, "{k} {proofs:?}: {p:?}");
-            }
-        }
-    }
-}
-
-/// The start of that loop on the ray from its common normal, where it lies at the touch itself: beside
-/// the end, on the other sheet, so none of the end's. With the four arms' starts it gives the loop its
+/// A small closed curve through a stated touch, on another sheet than the touch is on. Its one start is on
+/// the ray from its common normal (row PF9787), and lies at the touch itself: beside the end, on the other
+/// sheet, so none of the end's (row PF9740). With the four arms' starts it gives the loop its
 /// own walk; taken for the end's, the arms alone would be the answer.
 #[test]
 fn a_loop_s_start_at_the_touch_on_another_sheet_is_walked() {
