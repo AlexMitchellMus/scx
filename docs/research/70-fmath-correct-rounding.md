@@ -550,6 +550,11 @@ same code. They take the arguments that the fast path leaves. The module docs th
 - **Exact results.** 0 has its results at once. Any other multiple of 90 degrees takes its result from a table of four entries. These are the only
   arguments with a result of 0. A zero of `sind` has the sign of `x`, and a zero of `cosd` is `+0`. The results
   of one half, such as `sind(30)`, pass the rounding test.
+- **The bound, by hand,** is that of `sin`, `2^-62.1`, and the test allows `2^-61.0`: the sum is the same, and here
+  the reduction adds nothing, since `r` is exact and its product is held to `2^-105` of itself. It takes only that
+  `two_prod_err` is exact, and for these factors it is, on wasm32 too. The largest error seen is `2^-63.7`, in 2,000
+  million inputs of each function. The constants and the four entries were computed again with integers of 400 bits,
+  with the same bits.
 - **What the fast path leaves.** The rounding test of `sind` fails for 7,813 of 1,000,000 random arguments in
   `[-360, 360]`. A result below `2^-27` that is not at a multiple of 90 also goes to the function from before.
   An argument above `2^17` in size, or below `2^-27` and not 0, goes there at once.

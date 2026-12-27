@@ -173656,3 +173656,11 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
 - slow-downs: an argument above 2,048 in size pays 2 to 10 cycles; one that the test leaves (1 in 127) pays for both paths.
 - pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `sind`, `cosd` and `sincosd`
+
+**`fmath`'s `sind`, `cosd` and `sincosd` have a fast path** (outside PR #755 by Mattias Grönlund): the table and the sum of `sin`, up to `2^17` degrees, with the multiples of 90 from a table of four entries. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.3, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: an argument below `2^-27` in size, but 0, pays 32 cycles, one above `2^17` degrees 8 to 12, `sincosd` of a multiple of 90 up to 9; one that the test leaves (1 in 128) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
