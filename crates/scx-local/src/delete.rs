@@ -680,7 +680,10 @@ fn counted<R>(budget: &mut Budget, cx: &mut Cx<'_>, f: impl FnOnce(&mut Budget, 
     read
 }
 
-/// The deletion of `faces` and of those of `ends` that close with them, which are said.
+/// The deletion of `faces` and of those of `ends` that close with them, which are said. Where a triangle
+/// of `ends` stays, as nothing is shown of it, there is no deletion, whatever closure could be found: the
+/// refusal is that end's, or the own one of another gap of the pick. An end with more to it has a
+/// place on the closed body, but it may not be gone from it ([`end_panels::lost`]).
 fn delete_ending(
     body: &Brep,
     faces: &[FaceId],
@@ -689,8 +692,29 @@ fn delete_ending(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     let gone = ends.with(faces);
+    // decided before anything is planned: with a triangle that is not shown to close no body is made
+    let left = ends.left();
+    if let Some(stays) = left
+        && counted(budget, cx, |b, stop| {
+            end_panels::alone(body, stays, &gone, b, stop)
+        })?
+    {
+        return Err(end_panels::stays(stays));
+    }
     match delete_named(body, &gone, &BTreeMap::new(), budget, cx) {
-        Ok(done) => Ok(ends.say(done, body, faces)),
+        Ok(done) => {
+            // the other gaps of the pick close, and have no cause of their own to tell
+            let lost = match left {
+                None => counted(budget, cx, |b, stop| {
+                    end_panels::lost(body, &gone, &done, b, stop)
+                })?,
+                left => left,
+            };
+            match lost {
+                Some(stays) => Err(end_panels::stays(stays)),
+                None => Ok(ends.say(done, body, faces)),
+            }
+        }
         Err(e) => Err(counted(budget, cx, |b, stop| {
             ends.named(body, &gone, e, b, stop)
         })),

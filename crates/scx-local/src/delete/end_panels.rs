@@ -6,8 +6,9 @@
 //! Such a triangle is not taken along to make a deletion work, it is gone once the chamfer's two
 //! supports meet again: nothing of it is left between its section and the vertex the supports
 //! run through. That is proved for each, before anything is built ([`closed_by`]). A face with a
-//! hole or a further edge, or one that reaches past the supports, is not deleted: the pick stays
-//! as it was, and its refusal names the face ([`EndPanels::named`]). The caller is told of each triangle
+//! hole or a further edge, or one that reaches past the supports, is not deleted, and neither is the
+//! chamfer where that face is a bare triangle: the refusal names the face ([`stays`]), or is another gap's own
+//! ([`EndPanels::named`]). One with more to it may stay on the closed body, but not go ([`lost`]). The caller is told of each triangle
 //! that closed ([`EndPanels::say`], PF9761).
 
 use super::{Brep, DeleteRefusal, DeleteUnsupported, Deleted, FaceId, Point3, Surface};
@@ -379,8 +380,10 @@ pub fn name_ends_left(
     refused: LocalError,
     cx: &mut Cx<'_>,
 ) -> LocalError {
-    let closing = BTreeMap::new();
-    let ends = EndPanels { closing, staying };
+    let ends = EndPanels {
+        staying,
+        ..EndPanels::default()
+    };
     let mut budget = cx.budget();
     super::counted(&mut budget, cx, |b, stop| {
         ends.named(body, gone, refused, b, stop)
@@ -439,6 +442,8 @@ pub(super) struct EndPanels {
     /// Those that stay, as nothing is shown of them, each with its chamfer: with a hole or an
     /// edge more of their own, or reaching past the supports.
     staying: BTreeMap<FaceId, FaceId>,
+    /// The bare triangles of those that stay: the supports leave them no place once they meet.
+    bare: BTreeSet<FaceId>,
 }
 
 impl EndPanels {
@@ -512,6 +517,9 @@ impl EndPanels {
                     ends.closing.insert(id, tip);
                     needs.push((id, need));
                 } else {
+                    if tip.is_some() {
+                        ends.bare.insert(id);
+                    }
                     ends.staying.insert(id, by);
                 }
             }
@@ -526,6 +534,12 @@ impl EndPanels {
         let closing = &ends.closing;
         ends.staying.retain(|f, _| !closing.contains_key(f));
         Ok(ends)
+    }
+
+    /// The first bare triangle that stays, with its chamfer.
+    pub(super) fn left(&self) -> Option<(FaceId, FaceId)> {
+        let mut staying = self.staying.iter().map(|(&face, &by)| (face, by));
+        staying.find(|(face, _)| self.bare.contains(face))
     }
 
     /// `faces` and the triangles that go with them.
@@ -587,6 +601,51 @@ impl EndPanels {
         }
         refused
     }
+}
+
+/// The refusal that names the end `face` that stays and its chamfer `by`.
+pub(super) fn stays((face, by): (FaceId, FaceId)) -> LocalError {
+    DeleteUnsupported::BevelEndStays { face, by }.into()
+}
+
+/// A face beside a chord chamfer of `gone`, not in `gone` itself, that `done` has no more, with the
+/// chamfer. An end that [`EndPanels::of`] does not judge (a face it needs goes too, or the chamfer runs
+/// beside a traced edge) is not shown to close either, so it may not go unasked.
+pub(super) fn lost(
+    body: &Brep,
+    gone: &[FaceId],
+    done: &Done<Deleted>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, FaceId)>, LocalError> {
+    for &by in gone {
+        let Some(face) = body.face(by).filter(|f| is_chord(*f)) else {
+            continue;
+        };
+        let mut lost = None;
+        beside(face, budget, stop, |f| {
+            if lost.is_none() && !gone.contains(&f) && done.changes.faces.kept(f).is_empty() {
+                lost = Some((f, by));
+            }
+        })?;
+        if lost.is_some() {
+            return Ok(lost);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `gone` is one piece, that of the chamfer `by` whose end stays: then no other gap can have a
+/// cause of its own.
+pub(super) fn alone(
+    body: &Brep,
+    (_, by): (FaceId, FaceId),
+    gone: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let gone: BTreeSet<FaceId> = gone.iter().copied().collect();
+    Ok(joined(body, BTreeSet::from([by]), &gone, budget, stop)? == gone)
 }
 
 /// Whether `refused` is about the gap of the chamfer `by`, whose end `face` stays: at a corner of
