@@ -1562,8 +1562,9 @@ pub enum WarningKind {
     /// result is made of it (row `PF7500`, Brett's D128). The part still ends where it was
     /// asked to; an end that was itself asked for and not reached is
     /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
-    /// that go at one distance and touch each other, naming the first by id; the changes
-    /// list every one as removed.
+    /// that go at one distance and touch each other, naming the first by id (the wall, where a
+    /// round one closes on its axis and takes its ends along); the changes list every one as
+    /// removed.
     ///
     /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
     /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, rows
@@ -2568,7 +2569,7 @@ pub struct UsedUp {
 /// it, once ([`Done::say_used_up`], row `PF7500`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Closure {
-    /// The faces, in id order.
+    /// The faces, in id order; a round wall that closes on its axis before the ends that go with it.
     pub faces: Vec<UsedUp>,
     /// How far the operation had gone. `None` where no closed form gives it.
     pub after: Option<Mm>,

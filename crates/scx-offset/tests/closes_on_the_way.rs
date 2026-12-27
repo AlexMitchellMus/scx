@@ -270,6 +270,104 @@ fn a_round_boss_can_lose_its_radius_or_its_height() {
     assert_eq!(parts(&low, &[(top, -2.)], 4000., 1, 0), [6; 2]);
 }
 
+/// The plate 20 x 20 x 10 with a wall of radius 2 at (10, 10): a hole through it, one 5 deep, and a
+/// boss 5 high; each with its wall, how the wall moves to close (1 out into the void, -1 into the
+/// material) and the end that goes with it.
+fn round_walls() -> [(Brep, FaceId, f64, Option<FaceId>); 3] {
+    let plate = block([0.; 3], [20., 20., 10.]);
+    let at = |z: f64, h: f64| post(Point3::new(10., 10., z), Vec3::Z, 2., h);
+    [
+        (at(-1., 12.), BooleanOp::Subtract, 1., None),
+        (at(5., 6.), BooleanOp::Subtract, 1., Some(5.)),
+        (at(10., 5.), BooleanOp::Union, -1., Some(15.)),
+    ]
+    .map(|(tool, op, way, end)| {
+        let b = all(&plate, &[tool], op);
+        let find = |is: &dyn Fn(&Surface) -> bool| {
+            let mut found = b.faces().filter(|f| is(f.surface()));
+            found.next().unwrap().id()
+        };
+        let wall = find(&|s| matches!(s, Surface::Cylinder(_)));
+        let end = end.map(|z: f64| {
+            find(&|s| matches!(s, Surface::Plane(p) if (p.frame().origin().z - z).abs() < 1e-9))
+        });
+        (b, wall, way, end)
+    })
+}
+
+/// A wall asked alone goes at its axis and past it, as the four walls of a square hole or boss do
+/// (Brett, D128), and one warning names it, with the end it takes along: every face that went is
+/// gone from the changes, so a later pick of it is told so. What is left thinner than the resolution
+/// goes the same way; just over it the wall stands.
+#[test]
+fn a_wall_alone_goes_past_its_axis_and_is_named() {
+    for (b, wall, way, end) in round_walls() {
+        let faces = b.faces().len();
+        for d in [1.999_995, 1.999_999, 2., 2.000_001, 2.000_1, 2.5, 30.] {
+            assert_eq!(parts(&b, &[(wall, way * d)], 4000., 1, 0), [6; 2]);
+            let done = run(Proofs::Prove, |cx| {
+                offset_faces(&b, &[(wall, mm(way * d))], Join::Extend, cx)
+            })
+            .unwrap();
+            let [warning] = done.report.warnings.as_slice() else {
+                panic!("{:?}", done.report.warnings);
+            };
+            assert_eq!(warning.entity, Entity::Face(wall));
+            let WarningKind::FaceUsedUp { after, others, .. } = warning.kind else {
+                panic!("{warning:?}");
+            };
+            assert_eq!(after, Some(scx_brep::op::Mm::new(d.min(2.))));
+            assert_eq!(others, usize::from(end.is_some()));
+            for f in core::iter::once(wall).chain(end) {
+                assert!(done.changes.faces.kept(f).is_empty(), "{f:?}");
+            }
+        }
+        let left = PI * 2e-5 * 2e-5 * if end.is_some() { 5. } else { 10. };
+        let volume = 4000. - way * left;
+        assert_eq!(
+            parts(&b, &[(wall, way * 1.999_98)], volume, 1, 0),
+            [faces; 2]
+        );
+    }
+}
+
+/// Every face out leaves the hole a radius under the resolution: it goes, the planes where asked.
+#[test]
+fn a_hole_left_under_the_resolution_goes_with_every_face_moved() {
+    for (b, _, _, _) in &round_walls()[..2] {
+        for d in [1.999_995, 1.999_999] {
+            let asks: Vec<_> = b.faces().map(|f| (f.id(), d)).collect();
+            let side = 20. + 2. * d;
+            assert_eq!(parts(b, &asks, side * side * (10. + 2. * d), 1, 0), [6; 2]);
+        }
+    }
+}
+
+/// What may reach into the space that closes is told only where the body is convex without the
+/// wall: a plate with a second hole, and one with a step, keep the refusal that names the wall.
+#[test]
+fn a_wall_on_a_body_not_convex_without_it_is_refused() {
+    let hole = post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.);
+    let second = post(Point3::new(4., 4., -1.), Vec3::Z, 1., 12.);
+    let step = block([15., -1., 5.], [21., 21., 11.]);
+    for other in [second, step] {
+        let b = all(
+            &block([0.; 3], [20., 20., 10.]),
+            &[hole.clone(), other],
+            BooleanOp::Subtract,
+        );
+        let is = |s: &Surface| matches!(s, Surface::Cylinder(c) if c.radius().mm() > 1.5);
+        let wall = b.faces().find(|f| is(f.surface())).unwrap().id();
+        let asks = [(wall, mm(2.5))];
+        let err = run(Proofs::Prove, |cx| {
+            offset_faces(&b, &asks, Join::Extend, cx)
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Refused, "{err:?}");
+        assert!(format!("{err:?}").contains(&format!("{wall:?}")), "{err:?}");
+    }
+}
+
 // A crossing R3 bore still has a millimetre of radius after the R2 bore closes.
 // The wall is interrupted, so keep the named refusal.
 #[test]

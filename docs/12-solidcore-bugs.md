@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`blind-hole-closed-by-growing-keeps-its-place-empty`](#blind-hole-closed-by-growing-keeps-its-place-empty): a plate grown on every side by its blind round hole's radius or more comes out as much as 94 mm3 of 9375 short, with no word.
 - [`ball-dish-film-loses-its-filling`](#ball-dish-film-loses-its-filling): a ball's dish filled again by a ball one resolution smaller loses the filling, and the body is called a solid.
 - [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
 - [`bar-resized-to-a-flat-s-chord-loses-the-flat`](#bar-resized-to-a-flat-s-chord-loses-the-flat): a round bar whose flat ends short of one end, given a smaller radius, comes out without the flat or too large.
@@ -353,6 +354,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Differences by choice**
 
+- [`round-hole-moved-to-its-axis-refused`](#round-hole-moved-to-its-axis-refused): a round hole's or boss's wall moved to its axis or past it is refused; scx takes the hole or the boss away and says so.
 - [`no-round-join`](#no-round-join): offset walls come back sharp.
 - [`mitred-round-turn`](#mitred-round-turn): a round turning a sharp corner is mitred by default.
 - [`closing-round-to-tolerance`](#closing-round-to-tolerance): a round that closes to a point at its end is good to the tolerance, not to rounding.
@@ -9555,3 +9557,25 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, run on the whole body; e5dbdcde30 on the pair): the three stay three solids, valid. The ball and the cylinder alone are joined at 1e-5; the cut leaves the cylinder whole and the common part is empty, up to 1.5e-5.
 - scx: one solid, the dent and the cap, from the resolution up (PF7694).
 - Evidence: crates/scx-lab/cases/acid_4_bored_cube.points (`final`, `pair`), crates/scx-boolean/tests/ball_at_the_zone.rs.
+
+### `blind-hole-closed-by-growing-keeps-its-place-empty`
+
+**A pin bug: a plate with a blind round hole, every face moved out by the hole's radius or more, comes out short by a hole that should have closed, with no word.**
+
+- Input: the block 20 x 20 x 10 with a hole of radius 2, 5 deep from the top; every face moved out by d.
+- Truth: from d = 2 the hole is gone: (20 + 2d)^2 (10 + 2d), 8064 at 2 and 9375 at 2.5, 6 faces. Under 2 the hole left has radius 2 - d and is 5 deep.
+- solidcore (58b1877ee3, SolidCraft's `kernel-solidcore` `offset_faces`, every fix on): 7976.035406 at 2, 7976.283752 at 2.0001 (8064.249602 is right) and 9280.752220 at 2.5, 8 faces, called valid. Already 7976.010571 at 1.99999 (8063.975040). Right at 1.9999. A through hole is refused at 2.
+- scx: 8064, 8064.249602 and 9375, 6 faces, and one warning that names the wall (PR #955, row PF9847).
+- Evidence: crates/scx-offset/tests/closes_on_the_way.rs `round_and_straight_openings_close`.
+- Seen: pin 58b1877ee3.
+
+### `round-hole-moved-to-its-axis-refused`
+
+**An answer that differs on purpose: a round hole's or boss's wall moved to its axis or past it is refused by the pin; scx takes the hole or the boss away with a warning.**
+
+- Input: the block 20 x 20 x 10 with a hole of radius 2 through it or 5 deep, or a boss of radius 2, 5 high. The wall alone moved 2 or more toward its axis; for the hole through it, every face out by 2 or more too.
+- Truth: the block without the hole or the boss, 4000, 6 faces; with every face out by d, (20 + 2d)^2 (10 + 2d).
+- solidcore (58b1877ee3, SolidCraft's `kernel-solidcore` `offset_faces`, every fix on): refused, "collapses onto its spine", and for the boss "no room", from 1.9999 on. One flat wall of a square hole 4 wide, moved 4, 4.0002 or 5, it builds: 4000, 6 faces.
+- scx: builds both alike, with `FaceUsedUp` naming the wall (Brett, D128; PR #955, row PF9847). A radius left under the resolution goes too.
+- Evidence: crates/scx-offset/tests/closes_on_the_way.rs `a_wall_alone_goes_past_its_axis_and_is_named`.
+- Seen: pin 58b1877ee3.

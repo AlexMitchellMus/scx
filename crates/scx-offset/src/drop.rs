@@ -407,9 +407,12 @@ fn everywhere(
 }
 
 /// A complete cylindrical hole closes when its wall moves out into
-/// the void by at least the radius. The same radial limit removes a
-/// boss moved in by its wall alone (#650). The plate keeps its outer
+/// the void by at least the radius, or leaves a radius under the resolution. The same radial
+/// limit removes a boss moved in by its wall alone (#650). The plate keeps its outer
 /// loops. A blind floor or a boss top belongs to the wall and goes too.
+///
+/// Past the axis too, and for the wall asked alone (Brett, D128, row `PF9847`): a round wall goes
+/// as the flat walls of a square hole or boss do, with a warning that names it. The pin refuses it.
 pub(crate) fn closed_wall(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -419,6 +422,7 @@ pub(crate) fn closed_wall(
     if (!single && asks.len() != body.faces().len()) || body.resolution() != cx.doc.resolution() {
         return Ok(None);
     }
+    let zone = body.resolution().zone().mm();
     let Some(&(id, by)) = asks.iter().find(|&&(id, by)| {
         let Some(face) = body.face(id) else {
             return false;
@@ -427,7 +431,7 @@ pub(crate) fn closed_wall(
             return false;
         };
         let radial = crate::margin::outward_sign(face) * c.sense().sign() * by.mm();
-        by.mm().is_finite() && radial <= -c.radius().mm()
+        by.mm().is_finite() && c.radius().mm() + radial < zone
     }) else {
         return Ok(None);
     };
@@ -488,10 +492,17 @@ fn isolated_wall(
     let mut ends = BTreeSet::new();
     let mut mouths = 0;
     // At closure the wall is the axis segment between the two rim
-    // centres. The end planes moved one radius, or stayed put when
-    // only the wall was picked.
-    let radius = cylinder.radius().mm();
+    // centres. The end planes moved one radius (or all the way, where what is left of it is under
+    // the resolution), or stayed put when only the wall was picked.
+    let after = cylinder.radius().mm().min(by.mm().abs());
     let mut middle = Vec3::ZERO;
+    let used = |face: FaceId, at: Vec3, asked: Option<Mm>| UsedUp {
+        face,
+        at: [at.x, at.y, at.z].map(Mm::new),
+        met: Vec::new(),
+        asked,
+    };
+    let mut caps = Vec::new();
     for u in wall.uses() {
         let edge = u.edge();
         let [a, b] = body.edge_face_pair(edge.id())?;
@@ -521,7 +532,7 @@ fn isolated_wall(
         }
         let mut centre = circle.frame().origin().to_vec();
         if !single {
-            centre += flat.outward_flat()?.1 * radius;
+            centre += flat.outward_flat()?.1 * after;
         }
         middle += centre * 0.5;
         let rim = flat.loops().find(|lp| {
@@ -537,8 +548,10 @@ fn isolated_wall(
             {
                 mouths += 1;
             }
+            // Nothing is said of how far a cap came: it goes with the wall, not for its own ask.
             true if flat.loops().len() == 1 => {
                 gone.insert(other);
+                caps.push(used(other, centre, None));
             }
             _ => return None,
         }
@@ -546,14 +559,12 @@ fn isolated_wall(
     if ends.len() != 2 || !(mouths == 1 || (by.mm() > 0. && mouths == 2)) {
         return None;
     }
+    // The wall first, which the warning names.
+    let mut faces = vec![used(id, middle, Some(Mm::new(by.mm())))];
+    faces.append(&mut caps);
     let event = Closure {
-        after: Some(Mm::new(radius)),
-        faces: vec![UsedUp {
-            face: id,
-            at: [middle.x, middle.y, middle.z].map(Mm::new),
-            met: Vec::new(),
-            asked: Some(Mm::new(by.mm())),
-        }],
+        after: Some(Mm::new(after)),
+        faces,
     };
     Some((gone, event))
 }

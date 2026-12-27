@@ -174658,3 +174658,11 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+## PR #955 (PF9847) as built (12-27)
+
+- A whole cylinder wall between two planes square to its axis, moved to its axis or past it, comes off with the loops at its ends, a blind hole's floor or a boss's top: `drop::closed_wall`, asked before the ring route in `offset_unsaid`. For the wall alone, and for every face out by one distance. The pin refuses both; Brett's D128 (build and warn) decides, as the flat walls of a square hole already do.
+- A radius left under the resolution goes the same way. One `FaceUsedUp` names the wall and counts the end that goes with it; the changes list both as removed.
+- Refused as before, by the wall's name: a body that is not convex without the wall, or has another curved face. Nothing may reach into the space that closes, and convexity is what tells it.
+- docs/12: `blind-hole-closed-by-growing-keeps-its-place-empty`, `round-hole-moved-to-its-axis-refused`.
+- sampled: none. retries: none. slow-downs: one look at the asked faces' kinds in every `Join::Extend` offset; the convexity read (12 edges for a block) only where a wall reaches its axis.
