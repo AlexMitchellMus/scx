@@ -171968,3 +171968,18 @@ touched.
 - Checked on 51,840 curves, 0.001 to 1,000,000 mm in size, up to 1,000,000 mm off, turned, in both directions. The exceptional ones, whose answer differed from what their construction says, were judged in exact fractions; the others were not. No loop past the resolution is let through but on a curve whose two ends are one point to the resolution, and no curve that main takes is refused unless it crosses itself. Of 77 plates with an overlong side main takes 62; now none.
 - As before: a small loop that comes as two cubics meeting in it, or as a curve of degree 4 and more (PF10141), and an end that stops short of its own curve by less than the resolution.
 - Tests: `tests/own_crossing.rs`. sampled: none. retries: none. slow-downs: some twenty exact products for a cubic that turns a half turn or more, not measured.
+
+## PF9952 as built (2026-12-27)
+
+PR #693 (voki6). One distance on several flat faces, where some close at their ridge on the way and the others go on (`direct::move_faces` and `prepare`; the face offset, `offset_faces`, already did this).
+
+- **Before**: only a selection that closed as a whole was taken; a mixed one was refused `GapDoesNotClose`.
+- **Now**: `vanish::separate` reads each picked plane alone, up front. Those that close are taken out together, then the others are moved the whole distance on the healed body. One history, one budget, no second try.
+- **Refused as before**: a selection where two picked faces share a vertex, and anything but planes.
+- **Table**, random picks on prisms and blocks with pockets, bosses, bores, rounds, voids and a loose lump, one to three bevels, the distance at, 1e-9, 1e-7 and more either side of a ridge, out and in; volumes from the drawn section or a fresh build, Full check:
+  - plain bodies at the origin, 9,492 moves with a known body: main refuses 6,211, now 853.
+  - turned, far (1e5 mm), scaled, nets, Prove and Sample, `prepare` too, picks that may meet, 16,358 moves: main refuses 13,004, now 10,534, mostly picks that meet.
+  - none that main builds right is lost, and no new wrong body. 258 new bodies where faces pass each other: 254 as the face offset builds them on the part without the bevel; the other four, which it refuses or gets wrong (row PF10139), were followed by hand.
+- **Left out**: letting the faces that go on share a vertex (row PF10186). Main turns a riser round that is used up beside a moving tread (row PF10121), and the wider rule reaches that; it waits for the cure.
+- solidcore (e5dbdcde30) refuses all of them past the ridge: docs/12, `flat-face-offset-past-its-ridge-refused`.
+- Tests: scx-offset `direct/vanish.rs`, two of the author's and one of ours. sampled: none. retries: none. slow-downs: each face of a mixed pick is read alone first.

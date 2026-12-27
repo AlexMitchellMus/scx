@@ -3721,3 +3721,187 @@ fn a_parted_wall_takes_one_plane_whatever_the_order_of_its_picks() {
         assert!(direct::replace_faces(&b, &ask, cx).is_err());
     }
 }
+
+/// The chamfer runs out before the opposite end stops. Both patches
+/// share walls, but none of their vertices, and either pick order must
+/// give the same sharp ridge and the full travel of the surviving end.
+#[test]
+fn one_bevel_closes_while_another_selected_plane_keeps_moving() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = cube(cx);
+    let edge = base
+        .face(top(&base))
+        .unwrap()
+        .uses()
+        .next()
+        .unwrap()
+        .edge()
+        .id();
+    let cut = scx_blend::blend(
+        &base,
+        &[BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(2.))),
+            section: Section::Chord,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let bevel = cut.faces().find(sloped).unwrap().id();
+    let bottom = cut.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.99 && (p.frame().origin().z + 10.).abs() < 1e-8)
+    }).unwrap().id();
+    let limit = 2_f64.sqrt();
+    for d in [-0.5, limit - 0.01, limit, limit + 0.01, 3.] {
+        let leg = (2. - d * limit).max(0.);
+        let expected = 400. * (20. + d) - 10. * leg * leg;
+        for ids in [[bevel, bottom], [bottom, bevel]] {
+            let out = direct::move_faces(&cut, &ids, Motion::Offset(mm(d)), cx).unwrap();
+            let b = &out.body;
+            assert!((valid(b, cx) - expected).abs() < 1e-7);
+            assert_eq!(b.faces().any(|f| sloped(&f)), d < limit);
+            assert_eq!(out.changes.faces.kept(bevel).is_empty(), d >= limit);
+            assert!(!out.changes.faces.kept(bottom).is_empty());
+            let floor = b
+                .vertices()
+                .map(|v| v.point().z)
+                .fold(f64::INFINITY, f64::min);
+            assert!((floor + 10. + d).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn different_bevels_close_in_order_with_the_other_end_selected() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = cube(cx);
+    let asks: Vec<_> = base
+        .face(top(&base))
+        .unwrap()
+        .uses()
+        .filter_map(|u| {
+            let edge = u.edge();
+            let y = edge.start().point().y;
+            if (edge.end().point().y - y).abs() > 1e-8 {
+                return None;
+            }
+            let width = if y < 0. { 1. } else { 3. };
+            Some(BlendAsk {
+                edges: vec![edge.id()],
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+                section: Section::Chord,
+            })
+        })
+        .collect();
+    assert_eq!(asks.len(), 2);
+    let cut = scx_blend::blend(&base, &asks, cx).unwrap().done.body;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    let bottom = cut.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.99 && (p.frame().origin().z + 10.).abs() < 1e-8)
+    }).unwrap().id();
+    ids.push(bottom);
+    for _ in 0..3 {
+        ids.rotate_left(1);
+        let plan = direct::prepare(&cut, &ids, cx).unwrap();
+        for d in [0.1, 1., 3.] {
+            let by = Motion::Offset(mm(d));
+            let mut full = PlainCx::new();
+            let out = plan.apply(by, &mut full.cx(&doc)).unwrap();
+            let loss: f64 = [1., 3.]
+                .into_iter()
+                .map(|width| {
+                    let side = (width - d * 2_f64.sqrt()).max(0.);
+                    10. * side * side
+                })
+                .sum();
+            assert!((valid(&out.body, cx) - (400. * (20. + d) - loss)).abs() < 1e-7);
+            assert_eq!(out.report.work, full.charged());
+            let mut short = PlainCx::with_budget(full.charged() - 1);
+            assert!(plan.apply(by, &mut short.cx(&doc)).is_err());
+        }
+    }
+}
+
+/// The face of `b` on the plane through (`x`, `z`), square to y, that looks along (`u`, `w`).
+fn looking(b: &Brep, [x, z]: [f64; 2], [u, w]: [f64; 2]) -> FaceId {
+    let n = Vec3::new(u, 0., w);
+    let n = n / n.length();
+    let on = |f: &scx_brep::Face<'_>| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        let f = p.frame();
+        f.z().as_vec().cross(n).length() < 1e-9
+            && (f.origin() - Point3::new(x, 0., z)).dot(n).abs() < 1e-7
+    };
+    let found: Vec<_> = b.faces().filter(on).map(scx_brep::Face::id).collect();
+    let [one] = found[..] else {
+        panic!("{found:?}");
+    };
+    one
+}
+
+/// Turned, and far out too, in both proof modes: the bevel is lost and said, the floor goes on and
+/// keeps its name, and any smaller allowance is refused, whichever step it runs out in. The floor
+/// and the back meet, and are not moved apart from the bevel: that is refused once it closes.
+#[test]
+fn a_bevel_closes_beside_a_floor_wherever_the_part_stands() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    // The cube's section, its edge at (10, 10) cut 2 wide.
+    let section = [[-10., -10.], [10., -10.], [10., 8.], [8., 10.], [-10., 10.]];
+    let at = |i: usize| scx_num::vector2d::Point2::new(section[i % 5][0], section[i % 5][1]);
+    let sides = (0..5).map(|i| scx_planar::Segment::line(at(i), at(i + 1)));
+    let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let along = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let span = scx_make::Span::new(mm(0.), mm(20.));
+    let part = scx_make::extrude(&region, &along, span, cx).unwrap().body;
+    let bevel = looking(&part, [9., 9.], [1., 1.]);
+    let floor = looking(&part, [0., -10.], [0., -1.]);
+    let back = looking(&part, [-10., 0.], [-1., 0.]);
+    let turn = Affine::rotation(Point3::new(1., 2., 3.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let far = Affine::translation(Vec3::new(1e3, -7e2, 4e2)) * turn;
+    let limit = 2_f64.sqrt();
+    for (place, near) in [(Affine::translation(Vec3::ZERO), 1e-8), (far, 1e-5)] {
+        let mut draft = part.edit();
+        draft.transform(&place, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        for proofs in [scx_brep::op::Proofs::Prove, scx_brep::op::Proofs::Sample] {
+            let settings = scx_brep::op::Settings::new().with_proofs(proofs);
+            for d in [-1., 1., limit, 1.5, 3.] {
+                let by = Motion::Offset(mm(d));
+                for ids in [[bevel, floor], [floor, bevel]] {
+                    let run = |settings: &scx_brep::op::Settings| {
+                        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                        let mut cx =
+                            Cx::new(&doc, settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+                        direct::move_faces(&body, &ids, by, &mut cx)
+                    };
+                    let out = run(&settings).unwrap();
+                    let leg = (2. - d * limit).max(0.);
+                    let want = 400. * (20. + d) - 10. * leg * leg;
+                    assert!((valid(&out.body, cx) - want).abs() < near, "{d}");
+                    assert_eq!(out.changes.faces.kept(floor).len(), 1);
+                    let kept = out.changes.faces.kept(bevel).len();
+                    assert_eq!(kept, usize::from(d < limit));
+                    assert_eq!(out.report.warnings.len(), usize::from(d >= limit), "{d}");
+                    assert_eq!(out.report.closed, []);
+                    let work = out.report.work;
+                    for few in [work / 4, work / 2, work * 3 / 4, work - 1] {
+                        run(&settings.with_budget(few)).unwrap_err();
+                    }
+                }
+                let meet = direct::move_faces(&body, &[floor, bevel, back], by, cx);
+                assert_eq!(meet.is_err(), d >= limit, "{d}");
+            }
+        }
+    }
+}
