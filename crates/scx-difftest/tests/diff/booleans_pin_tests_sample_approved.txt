@@ -576,7 +576,7 @@ pin_tests/pt-6acf7c1b5f79abed#0 built pin=built -
 pin_tests/pt-6b930b8f049e2a5a#0 built pin=built -
 pin_tests/pt-6bd30140c3b77d58#0 built pin=built owed=CoincidentRange
 pin_tests/pt-6c0eabf174902569#0 built pin=built -
-pin_tests/pt-6c290c44f1f2ed28#0 built pin=built owed=NurbsEdgeFoot
+pin_tests/pt-6c290c44f1f2ed28#0 built pin=refused owed=NurbsEdgeFoot
 pin_tests/pt-6c617c7e7e5d5218#0 built pin=built -
 pin_tests/pt-6c74a71ecc47cd9a#0 built pin=built -
 pin_tests/pt-6ca2424b22cd8ad5#0 built pin=built owed=NurbsEdgeFoot

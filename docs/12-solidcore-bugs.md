@@ -20,6 +20,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
+- [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
 - [`ball-dish-film-loses-its-filling`](#ball-dish-film-loses-its-filling): a ball's dish filled again by a ball one resolution smaller loses the filling, and the body is called a solid.
 - [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
 - [`bar-resized-to-a-flat-s-chord-loses-the-flat`](#bar-resized-to-a-flat-s-chord-loses-the-flat): a round bar whose flat ends short of one end, given a smaller radius, comes out without the flat or too large.
@@ -9656,3 +9658,24 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
 - scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
 - Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
+
+### `twisted-flute-on-the-bar-s-wall-refused-one-way-round`
+
+**A twisted flute cut from a bar whose wall it touches is refused for one direction of the twist, and built for the other.**
+
+- Input: a cylinder r 6, 10 high, less a tool: the section bounded by the lines from (4, 0) to the two points of the circle r 6 at 20 degrees either side of the x axis and by the arc between them, carried 10 up the cylinder's axis and turned by -343.8 degrees on the way.
+- Truth: a turn about the axis keeps the area of every section, so the volume is (36 pi - (4 pi - 24 sin 20)) 10 = 1087.394484, whichever way it turns.
+- solidcore (pin 1551075095, as SolidCraft runs it, recorded twice): refused, the result is not a closed solid. Turned by +343.8, +30 and -30 degrees it builds, 1087.394484 each. At pin 58b1877ee3 it built all four. Which change lost it was not traced.
+- scx: builds all four.
+- Evidence: the recorded booleans of scx-difftest (`booleans_pin_tests_pin.txt`, `pt-6c290c44f1f2ed28`; its mirror `pt-2140cdd3a4a96456`). Row: none (scx right).
+
+### `wall-at-a-fold-s-corner-moved-loses-a-wedge`
+
+**A wall moved beside an inside corner of two walls, where the top or the floor folds at that corner, comes out short of a small wedge there, with no word.**
+
+- Input: a block over x 0 to 40, its back at y 30, its front the wall y = 0 up to x = 20 and from there a wall falling away at a slope of 0.5, so that the two meet in an inside corner; the floor z = 0; the top 40 high at x = 20, falling 0.3 per mm to the left of it and rising 0.4 to the right, so that it folds in the line x = 20. The first wall moved out by 1.5 with Offset Face.
+- Truth: every face keeps its plane and is carried on to its neighbours. The two walls then meet beside x = 20, and the fold runs on over the piece between. By the areas across x, 58114.233333; moved by 0.3, 56994.940533.
+- solidcore (pin 1551075095, as SolidCraft runs it): 58112.658333, valid, 1.575 short; by 0.3, 0.0126 short, so the loss grows as the cube of the move. Of 32 such cases (four pairs of folds in the top and the floor, either wall, by -1.5, -0.3, 0.3 and 1.5) 16 are short by 0.009 to 2.36, 10 are refused and 6 right. A change that moved such faces right came in at pin 58b1877ee3 and is taken out again here.
+- Where the second wall leans back instead, so that the corner stands out, all 32 are right.
+- scx: refuses the 32 at the inside corner by name (`TopologyChange`, row `PF10432`), right on the other 32.
+- Row: PF10432.

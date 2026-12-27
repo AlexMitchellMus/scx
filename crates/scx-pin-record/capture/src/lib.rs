@@ -197,7 +197,7 @@ pub(crate) fn write_case(area: &str, op: &str, params: Value, records: &[&Value]
         "case": name,
         "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)",
         "from_pin_test": tests,
-        "sources": ["solidcore pin 58b1877ee3 tests"],
+        "sources": ["solidcore pin 1551075095 tests"],
         "bodies": names
             .iter()
             .map(|n| (n.clone(), json!({ "keeping_splines": false, "trusted": true })))
