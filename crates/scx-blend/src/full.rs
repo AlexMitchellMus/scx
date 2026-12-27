@@ -1448,6 +1448,43 @@ mod tests {
         }
     }
 
+    /// An edge that dips to `2^-16` short of 20 and crosses the three lines of contact twice,
+    /// near the origin and `2^35` from it: its least depth is never taken from the parameters
+    /// beside it, which are all deeper than the lines.
+    #[test]
+    fn a_small_dip_far_from_the_origin_is_not_passed_over() {
+        let h = 1.0 / 65_536.0;
+        let far = 34_359_738_368.0; // 2^35
+        let tight = 1.0 + 3.0 * f64::EPSILON;
+        for (out, a, b, is_read) in [
+            (0.0, 1.0, tight, false),
+            (far, 0.0, 1.0, true),
+            (far, 1.0, tight, false),
+        ] {
+            let under = Under {
+                at: Point3::new(0.0, out, 0.0),
+                along: Vec3::new(1.0, 0.0, 0.0),
+                down: Vec3::new(0.0, 1.0, 0.0),
+                stretch: [0.0, 10.0],
+                near: NEAR * ZONE,
+            };
+            let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+            let points = [(0.0, 1.0), (5.0, -11.0), (10.0, 49.0)]
+                .map(|(x, over)| [x, out + 20.0 + over * h, 0.0]);
+            let curve = Curve::from(NurbsCurve::<3>::new(knots, points.to_vec(), None).unwrap());
+            let over = Extent1d::new(a, b).unwrap();
+            let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+            let depths = under.curve_depths(&curve, &over, &mut budget, &stop);
+            let least = depths.unwrap().map(|[least, _]| least);
+            assert_eq!(least, is_read.then_some(20.0 - h), "{out} [{a}, {b}]");
+            for depth in [20.0 - ZONE, 20.0, 20.0 + ZONE] {
+                let level = under.curve_level(&curve, &over, depth, &mut budget, &stop);
+                let met = level.unwrap().map(|met| !met.is_empty());
+                assert_eq!(met, is_read.then_some(true), "{out} [{a}, {b}] at {depth}");
+            }
+        }
+    }
+
     /// Strips that overlap, lie in each other, or go on over several pieces.
     #[test]
     fn what_the_strips_leave_is_read_over_all_pieces() {
