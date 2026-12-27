@@ -16,10 +16,12 @@
 //! | the loop kept with the short segment, its starts not split as one point | the loop without it |
 //! | `region_loops_with_data`, `sheet_regions_with_data`, `planar_face_regions_with_data`: data per segment | the data of the piece a boundary came from is the arrangement's own (`Kept`, [`Profile::outer_pieces`](crate::Profile)) |
 
+use scx_num::certified::Verdict;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
+use crate::cert::{IP, Iv, greater};
 use crate::region::joint_closes;
 use crate::winding::arc_sweep;
 use crate::{PlanarError, Region, Segment};
@@ -271,7 +273,7 @@ struct Joined {
 /// How `last` and `first` are made to meet; `None` where [`Region::new`] closes them itself, where
 /// they are further apart than a sliver's two ends, and where neither can move:
 ///
-/// - two lines meet half way;
+/// - two lines meet half way (where that rounds to, which [`stays`] asks);
 /// - beside a curve a line alone moves, to the curve's end;
 /// - of an arc and the curve after it the arc's end moves, about its own centre;
 /// - any other curve before a curve stays: its end would move by more than `near`, and its end
@@ -322,49 +324,82 @@ fn stays(k: &Kept, start: Option<End>, end: Option<End>, reach: f64) -> bool {
     }
 }
 
-/// [`stays`] of the line `was`, put between `ends`. In the frame of `was`, its start the origin, the
-/// line is no further across than its two ends are. Where it runs on past an end of `was`, its points
-/// are within `reach` of that end if the new end is; else the new end has to be a point of the loop,
-/// and the point as far from the one as from the other is the furthest from both.
+/// [`stays`] of the line `was`, put between `ends`: proved in enclosures, so a doubt is a no.
+///
+/// Each new end is read by how far it is from its own old end, along `was` and across it: read from
+/// the other end of a long line, a move of the size of the zone is lost in the rounding. In that
+/// frame the new line is no further across than its two ends are. Where it runs on past an end of
+/// `was`, its points are within `reach` of that end if the new end is; else the new end has to be a
+/// point of the loop, and the point as far from the one as from the other is the furthest from both.
 fn line_stays(was: [Point2; 2], ends: [End; 2], reach: f64) -> bool {
-    let [origin, far] = was;
-    let along = far - origin;
-    let len = along.length();
-    if len <= 0.0 {
+    let along = IP::exact(was[1]).sub(IP::exact(was[0]));
+    let len2 = along.norm2();
+    if len2.pos() != Verdict::Yes {
         return false;
     }
-    let u = along * (1.0 / len);
-    let [a, b] = ends.map(|e| {
-        let d = e.at - origin;
-        Vec2::new(d.dot(u), u.cross(d))
+    let len = len2.sqrt();
+    let limit = Iv::exact(reach);
+    let within = |v: IP| greater(v.norm2(), limit.sq()) == Verdict::No;
+    // each move, as given and along and across the line
+    let [a, b] = [(was[0], ends[0]), (was[1], ends[1])].map(|(old, new)| {
+        let by = IP::exact(new.at).sub(IP::exact(old));
+        let framed = IP {
+            x: by.dot(along).div(len),
+            y: along.cross(by).div(len),
+        };
+        (by, framed)
     });
-    if a.y.abs() > reach || b.y.abs() > reach || a.x >= b.x || a.x > len || b.x < 0.0 {
+    if greater(a.1.y.sq(), limit.sq()) != Verdict::No
+        || greater(b.1.y.sq(), limit.sq()) != Verdict::No
+    {
         return false;
     }
-    let past = |old: Vec2, new: Vec2, other: Vec2, given: bool| {
-        let w = new - old;
-        if w.length() <= reach {
+    // it runs the way it did, and over some of the old line
+    let (start, end) = (a.1.x, len + b.1.x);
+    if greater(end, start) != Verdict::Yes
+        || greater(len, start) != Verdict::Yes
+        || end.pos() != Verdict::Yes
+    {
+        return false;
+    }
+    // `new` is the move of one end, `across` how far across the other end is, and `run` how far it is
+    // from here along the line, back over it
+    let past = |given: bool, by: IP, new: IP, across: Iv, run: Iv| {
+        if within(by) {
             return true;
         }
+        if !given {
+            return false;
+        }
         // where the line passes the old end
-        let q = new + (other - new) * ((new.x - old.x) / (new.x - other.x));
-        let (half, at) = (0.5 * w.dot(w), (q - old).dot(w));
-        given
-            && (at >= half
-                || (q - old + (new - q) * ((half - at) / (2.0 * half - at))).length() <= reach)
+        let q = IP {
+            x: Iv::exact(0.0),
+            y: new.y + (across - new.y) * new.x.div(new.x + run),
+        };
+        let w2 = by.norm2();
+        let half = Iv::exact(0.5) * w2;
+        let at = q.dot(new);
+        greater(half, at) == Verdict::No
+            || within(q.add(new.sub(q).scale((half - at).div(w2 - at))))
     };
-    let [ga, gb] = ends.map(|e| e.given);
-    (a.x >= 0.0 || past(Vec2::new(0.0, 0.0), a, b, ga))
-        && (b.x <= len || past(Vec2::new(len, 0.0), b, a, gb))
+    // outward from the line at each end
+    let back = IP {
+        x: -a.1.x,
+        y: a.1.y,
+    };
+    let no_further = |x: Iv| greater(x, Iv::exact(0.0)) == Verdict::No;
+    (no_further(back.x) || past(ends[0].given, a.0, back, b.1.y, end))
+        && (no_further(b.1.x) || past(ends[1].given, b.0, b.1, a.1.y, len - start))
 }
 
 /// [`stays`] of the arc `was`, its end put at `to`, a point of the loop: it turns about its centre
-/// the way it did, and neither loses its sweep nor gains a whole turn.
+/// the way it did, and neither loses its sweep nor gains a whole turn. Proved in enclosures.
 ///
 /// Over the angles it had, a point moves by no more than the radii differ. Past them the arc is in
 /// the box `[0, l] x [0, h]` of angle and radius that has its old end and `to` at opposite corners
 /// (`l` the angle at the greatest radius, so no distance is longer than it is in the box), and no
-/// point of a box is further than `(l^2 + h^2) / (2 max(l, h))` from the nearer of the two.
+/// point of a box is further than `(l^2 + h^2) / (2 max(l, h))` from the nearer of the two. The
+/// differences are read from the moves themselves, not from two radii or two angles.
 fn arc_stays(was: &Segment, to: Point2, reach: f64) -> bool {
     let Segment::Arc {
         centre,
@@ -375,7 +410,6 @@ fn arc_stays(was: &Segment, to: Point2, reach: f64) -> bool {
     else {
         return false;
     };
-    let [r0, r1, r2] = [start, from, to].map(|q| q.distance(centre));
     let (u, v) = (from - centre, to - centre);
     let turn = sense.sign() * scx_num::fmath::atan2(u.cross(v), u.dot(v));
     let sweep = |end| sense.sign() * arc_sweep(centre, start, end, sense);
@@ -383,14 +417,37 @@ fn arc_stays(was: &Segment, to: Point2, reach: f64) -> bool {
     if (sweep(to) - (sweep(from) + turn)).abs() > 1.0 {
         return false;
     }
-    let (l, h) = (r0.max(r1).max(r2) * turn.max(0.0), (r2 - r1).abs());
-    let past = if l > 0.0 {
-        (l * l + h * h) / (2.0 * l.max(h))
+    let [s, u, v] = [start, from, to].map(|q| IP::exact(q).sub(IP::exact(centre)));
+    let [r0, r1, r2] = [s, u, v].map(|q| q.norm2().sqrt());
+    // `|b| - |a|`, by `(b - a) . (a + b) / (|a| + |b|)`
+    let apart = |(p, a, ra): (Point2, IP, Iv), (q, b, rb): (Point2, IP, Iv)| {
+        let d = IP::exact(q).sub(IP::exact(p)).dot(a.add(b)).div(ra + rb).0;
+        d.hi.max(-d.lo)
+    };
+    let off = apart((start, s, r0), (from, u, r1));
+    let h = apart((from, u, r1), (to, v, r2));
+    let by = IP::exact(to).sub(IP::exact(from));
+    let (across, facing) = (Iv::exact(sense.sign()) * u.cross(by), u.dot(v));
+    let l = if greater(across, Iv::exact(0.0)) == Verdict::No {
+        0.0
+    } else if facing.pos() == Verdict::Yes {
+        // an angle under a quarter turn, no more than its tangent
+        let tan = across.div(facing).hi();
+        let angle = scx_num::fmath::atan(tan) * (1.0 + 8.0 * f64::EPSILON);
+        (Iv::exact(tan.min(angle)) * r0.hull(r1).hull(r2)).hi()
+    } else {
+        return false;
+    };
+    let (l, h) = (Iv::exact(l), Iv::exact(h));
+    let most = Iv::exact(l.hi().max(h.hi()));
+    let past = if l.hi() > 0.0 {
+        (l.sq() + h.sq()).div(Iv::exact(2.0) * most).hi()
     } else {
         0.0
     };
     // (an arc given with its ends on two circles is that much nearer neither)
-    past.max(h) + (r1 - r0).abs() <= reach
+    let all = Iv::exact(past.max(h.hi())) + Iv::exact(off);
+    greater(all, Iv::exact(reach)) == Verdict::No
 }
 
 /// What of two lines running back along each other is left.
@@ -943,5 +1000,73 @@ mod tests {
         let first = Segment::line(p(o - ulp, o + ulp), p(o - ulp, o + 10.0));
         assert!(last.end().distance(first.start()) > near);
         assert!(met(&last, &first, near).is_none());
+    }
+
+    /// A line from far off along the diagonal to a sliver at the origin, which an arc follows: the
+    /// move is a zone at the near end, and the far one is so far that a product with it rounds by
+    /// more. The first two loops go 1.00168 and 1.00000035 zones off inside the line; the third
+    /// 0.98 zones.
+    #[test]
+    fn a_long_line_s_end_is_read_from_where_it_was() {
+        let res = Resolution::DEFAULT;
+        let t = res.zone().mm();
+        for (o, x, y, read) in [
+            (9e8, 0.888, 0.530, false),
+            (1e5, 0.92, 0.494_214_2, false),
+            (9e8, 0.888, 0.50, true),
+        ] {
+            let (x, y) = (x * t, y * t);
+            let corners = [p(-o, -o), p(0.0, 0.0), p(10.0, 0.0), p(10.0, y), p(-x, y)];
+            let mut loop_: Vec<Segment> = corners
+                .windows(2)
+                .map(|c| Segment::line(c[0], c[1]))
+                .collect();
+            let top = p(-10.0 - x, 10.0 + y);
+            loop_.push(Segment::arc(
+                p(-10.0 - x, y),
+                corners[4],
+                top,
+                Sense::Forward,
+            ));
+            loop_.push(Segment::line(top, p(-o, 10.0 + y)));
+            loop_.push(Segment::line(p(-o, 10.0 + y), corners[0]));
+            let back: Vec<Segment> = loop_.iter().rev().map(Segment::reversed).collect();
+            for l in [loop_, back] {
+                for k in 0..l.len() {
+                    let mut l = l.clone();
+                    l.rotate_left(k);
+                    let got = Region::new_collapsing(l, Vec::new(), res);
+                    if read {
+                        assert_eq!(got.expect("closes").outer().segments().len(), 4);
+                    } else {
+                        assert!(matches!(got, Err(PlanarError::Open { .. })), "{k}: {got:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same of an arc of a radius of 1.3e9: its end goes off its circle by 1.0027 zones, or by
+    /// 0.98, and along it by a quarter of one.
+    #[test]
+    fn a_wide_arc_s_end_is_read_from_where_it_was() {
+        let t = 1e-5;
+        let o = 9e8;
+        let reach = t * (1.0 + 1e-9);
+        for (x, y, stays) in [(0.888, 0.530, false), (0.888, 0.498, true)] {
+            for sign in [1.0, -1.0] {
+                // about (-o, -o), from the far side of a quarter turn to the origin
+                let (start, sense) = if sign > 0.0 {
+                    (p(0.0, -2.0 * o), Sense::Forward)
+                } else {
+                    (p(-2.0 * o, 0.0), Sense::Reversed)
+                };
+                let was = Segment::arc(p(-o, -o), start, p(0.0, 0.0), sense);
+                for (x, y) in [(x, y), (y, x), (-x, -y), (-y, -x)] {
+                    let to = p(x * t, y * t);
+                    assert_eq!(arc_stays(&was, to, reach), stays, "{x} {y} {sign}");
+                }
+            }
+        }
     }
 }
