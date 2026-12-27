@@ -173664,3 +173664,11 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
 - slow-downs: an argument below `2^-27` in size, but 0, pays 32 cycles, one above `2^17` degrees 8 to 12, `sincosd` of a multiple of 90 up to 9; one that the test leaves (1 in 128) pays for both paths.
 - pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `asin` and `acos`
+
+**`fmath`'s `asin` and `acos` have a fast path** (outside PR #756 by Mattias Grönlund): the ratio of `|x|` and `sqrt(1 - x^2)`, then the table step of `atan`. The older fast path of `acos` is gone. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.4, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: `acos` is not faster everywhere: calls that wait for each other take 165 to 170 cycles on x86-64 and 135 to 143 on x86-64-v3, and a first call after 6 MB of other data 522 to 624. Independent calls go from 128 to 108 and from 76 to 68. `asin` of 0 or 1 pays 3 to 9 cycles.
+- pin: nothing to port. sampled: none. retries: none new.

@@ -667,6 +667,13 @@ That path had the same limit for its error (`2^-61.01`), so it would seldom deci
   below `2^-51`. It divides with `s`, and `m` then corrects the low part of the ratio.
 - **Near 1.** `1 - a^2` loses digits there. For `v = 1 - a`, which is exact from 1/2, it is `2 v - v^2`.
 - **`acos` near 0.** Below `2^-27` the fast path takes `pi/2 - x`, within `2^-82` of the result.
+- **The bound, by hand,** is `2^-61.12`, and the test allows `2^-61.00`. This is the smallest margin of all fast
+  paths here, a twelfth, and it is on paper only. The arctangent is that of `atan`, whose bound is `2^-61.29`. But
+  the low part of the ratio is larger: up to 3.6 units of `2^-53` of the ratio, with two roundings of the division
+  and `m`, where `atan` has 2.5. A part of it that the series leaves out grows with it. The worst place is a ratio
+  `c/a` just above `1/128`; for `a/c` it is `2^-61.24`. The bound adds the largest size of every rounding. It takes
+  only that `two_prod_err` is exact, and for these factors it is, on wasm32 too. The largest error seen is
+  `2^-64.4`, in 2,000 million inputs of each function.
 - **The limits.** `asin` takes the fast path for `2^-27 <= |x| < 1`, and `acos` for `|x| < 1`.
 - **The last phase does not change.** `accurate::asin` and `accurate::acos` evaluate at 128 bits, and then
   at 512. It is the same code as before.
