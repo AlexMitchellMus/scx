@@ -684,7 +684,8 @@ pub(crate) fn hollow_dropped(
         // proof takes the feature split, before any offset (rows `PF7690`, `PF7865`). So does a bore
         // that, grown, breaks out through a sunk wall (row `PF7689`).
         None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)?
-            || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)? =>
+            || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)?
+            || crate::features::turns_meet(&source.body, &open, thickness.mm(), cx)? =>
         {
             let made = crate::features::cavity(&source.body, &open, thickness, Join::Extend, cx)?;
             let other = made.ok_or(OffsetError::Unsupported(

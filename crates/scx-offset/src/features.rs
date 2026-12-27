@@ -162,6 +162,7 @@ use crate::join::{Join, Offset, offset_body_by, offset_faces_opened, plane_loops
 use crate::landing::Landed;
 use crate::shell::{Outer, Shelled, solid_boolean};
 use crate::thin::outward_plane;
+use crate::thread_bands::{Groove, Turns, band_of, turns};
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
 /// runs as a hole does (`is_outer` is `Some(false)`) and another loop of the face runs as the
@@ -698,12 +699,29 @@ fn split(
             .filter(|f| !stay.contains(f))
             .map(|f| (f, out))
             .collect();
-        let grown = offset_body_by(&b, &b_asks, join, cx)?;
-        let grown = crate::apex::capped(&b, &b_asks, join, grown, cx)?;
-        made.report.extend(grown.report);
-        let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
-            .map_err(OffsetError::Boolean)?;
-        made = made.then(less.kind());
+        // A thread whose grown turns run into each other is grown and taken off in bands.
+        // perf: an offset and a Boolean a band, for a thread whose turns meet; for any other lump
+        // with a thread the reading of its turns, and for the rest nothing.
+        let moved = |f| if stay.contains(&f) { 0.0 } else { out.mm() };
+        let read = match join {
+            Join::Extend => turns(&b, Groove::Material, moved, cx.stop)?,
+            // Rounded edges take one distance on all faces.
+            Join::Round => None,
+        };
+        let bands = match read {
+            Some(Turns::Meet { flanks, bands }) => (bands.into_iter())
+                .map(|band| band_of(&b_asks, flanks, band))
+                .collect(),
+            Some(Turns::Apart) | None => vec![b_asks],
+        };
+        for asks in bands {
+            let grown = offset_body_by(&b, &asks, join, cx)?;
+            let grown = crate::apex::capped(&b, &asks, join, grown, cx)?;
+            made.report.extend(grown.report);
+            let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
+                .map_err(OffsetError::Boolean)?;
+            made = made.then(less.kind());
+        }
     }
     for wall in walls {
         made.report.extend(wall.report);
@@ -1370,6 +1388,27 @@ pub(crate) fn bores_meet(
         return Ok(false);
     }
     convex_without(body, &of_bores, cx)
+}
+
+/// Whether the turns of a thread in `body` run into each other once its faces not in `opened` have
+/// moved in by `t` (negative), read from the thread's sweeps (`crate::thread_bands`): the split is
+/// then the route of the shell, chosen before any offset, and takes the thread off in bands.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+pub(crate) fn turns_meet(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    if t >= 0.0 {
+        return Ok(false);
+    }
+    let moved = |f| if opened.contains(&f) { 0.0 } else { t };
+    let read = turns(body, Groove::Space, moved, cx.stop)?;
+    Ok(matches!(read, Some(Turns::Meet { .. })))
 }
 
 /// Points tried across a face each way by [`breaks_out`], and the halvings of their spacing that

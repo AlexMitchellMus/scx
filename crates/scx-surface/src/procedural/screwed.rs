@@ -82,10 +82,12 @@ use super::revolved::{Halted, reach};
 use super::{Definition, Generator, Motion, Procedural, ProceduralError, Profile, Screw, Sweep};
 use crate::{SideMargins, Surface, extend_by_side_margins};
 
+mod groove;
 mod meridian;
 mod order;
 mod section;
 
+pub use groove::{OverRadii, ThreadGroove};
 pub use meridian::{MeridianError, Rail, Separator, controls_in_meridian, meridian_rail};
 
 use section::LineSection;
