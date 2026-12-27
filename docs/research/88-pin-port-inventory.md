@@ -175048,3 +175048,76 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - **`scx_record::Canonical`, `ParamError<F>`** (PF10650): one envelope (magic, tag, record) for the parameters of scx-gears and scx-prismatic, whose magics `SCXG` and `SCXF` stay their own. Records of all eight features have the same bytes. Cut short at every byte, changed, one byte too long or another feature's, they are refused with the same error, name, kind and words. No format version changes. Two things differ for a caller's source: `Canonical`'s `Debug` prints one more name, and `ParamError` of scx-gears and scx-prismatic is an alias now, so `use scx_gears::ParamError::Read` no longer compiles (E0432). The pattern `ParamError::Read(..)` does, and the variant can be had from `scx_record::ParamError`.
 - **`KnotVector::interior_breakpoints`, `span_indices`** (PF10651): inside the domain's ends, which on an unclamped vector are not the first and last knots. The copy in the patch solver asked between 0 and 1; its curves all run over [0, 1], ends exact. `span_count` keeps its own loop, which is ten to fifty times as fast.
 - Tests: scx-planar `loop_sample_matches_uniform_segment_points_and_handles_zero`; scx-check `featured_prove_and_prove_since_carry_changes_report_and_refuse_broken_bodies`; scx-record `canonical_params_round_trip_and_refuse_wrong_feature_magic_trailing_and_nan`; scx-nurbs `interior_breakpoints_and_span_indices_cover_clamped_and_unclamped`. sampled: none. retries: none. slow-downs: one listing of the inner knots of 1,000 spans takes 15.2 microseconds against 4.6 (10 spans: 500 ns against 478), measured by itself and not in an operation. Two callers list again and again, so it adds up there: `remove_knots` of scx-nurbs-surface for each axis after each knot removed, and scx-make `patch/iso.rs` for both axes of each patch at each refinement.
+
+## PF9843 as built (12-27): a ball and a post touching it inside, turned in space or far out
+
+- **The fault.** `scx-ssi`'s nodal closed forms asked for the class on the input doubles. A ball of 10 and a post of 5 through
+  its centre, turned, stand off it by a rounding; the pair went to the general path, which cannot tell a node from two
+  branches that pass each other within the tolerance, and was refused `SsiPair Unresolved`, at the origin too.
+- **The pin** reads branches as meeting where its field is zero to its rounding (`patches::trace2d`, `meets`). The same
+  question is asked of the closed form here (`nodal::Stands`), once, from the stored values and the operation.
+- **A common part or a join** (`Places::Rounded`) takes the touch wherever the walls are proved to touch by their radii
+  (`nodal::Touch`, PF10173): up to a gap of 1.8e-9 for a ball of 10 and a post of 5, 5.7e-11 for 10,000 and 5,000. Each edge
+  states its distance from both walls (`on_surfaces`), and never a distance to the section, which may be past the tolerance there.
+  The Boolean asks for it only where the stored faces allow it (`read_touch`), before anything is solved:
+  1. the whole opening, `sqrt(2 R g)` and more at a gap `g`, is within the tolerance, or no edge of either face, a seam among them,
+     comes into the ball about the touch past which the section stands within the tolerance of the curves (PF10173's proof). An
+     edge is cut with the other wall, not with the curves, so nearer the touch the two places would be too far apart to close the face's outline;
+  2. the touch lies in both faces, or on their boundary, where 1 has decided.
+
+  Where either is not shown the pair is asked for as stored. Without them two blocks cut through the touch, clean before, were
+  refused, and seven more had a check left open or unfinished.
+- **A cut** (`Places::AsStored`) takes it only where the gap is no more than the rounding of the ball's own radius
+  (`rounding_of_copies`, 32 roundings, 3.6e-14 for a ball of 10) and the section opens by no more than half the document's tolerance, whatever accuracy the faces record: a
+  trim needs the rest. The result touches itself at the node, and the operation warns of it (`Pinched`). Past that line a cut
+  keeps the branch it had: the same body, or the same refusal. A cut at a gap the stored numbers hold may be clean, and read as
+  touching it would be told of a pinch its faces do not have.
+- **The tangent tee** has no proof by radii. Past the near tee's reach a common part or a join takes it where the gap is no
+  more than the rounding of the numbers at the touch (`nodal::places_rounded`, `stored_tee`). That is a rule for reading a
+  touch, not a bound on the rounding. It is measured at the crossing's foot, not at the stored origins: sliding an origin along its
+  axis changes no answer. It takes in real gaps too, where the larger coordinate is square to the gap.
+- **Not taken**: a larger gap, up to about 1e-5, is refused as before, where the pin builds a body.
+- **Left open, cuts**: a pair stored farther off its touch than that line, as most turned pairs far out and large ones are, is
+  refused as before. It goes by the stored gap, not by the distance: the pair of issue #651 is stored 8e-15 off at 1e3, and is
+  cut, and 3.5e-12 off at 1e5, and is refused.
+- **Left open, a seam through the touch** (PF10462). The seam of a ball or of a post that runs through the touch is such an edge, and
+  where the opening is past the tolerance nothing is built. In the tables, whose balls have their seam there, that is common part and join
+  of 16 of the 30 turned pairs, 32 of 60 (radius of the ball, place, opening in mm):
+
+  | Ball | Place | Openings |
+  |---|---|---|
+  | 10 | 1e5 | 1.1e-5 (4 other turns are within) |
+  | 10,000 | origin | 4.1e-5, 4.7e-5, 1.1e-4, 1.6e-4, 1.3e-4 |
+  | 10,000 | 1e4 | 4.1e-5, 8.8e-5, 1.1e-4, 1.6e-4, 1.1e-4 |
+  | 10,000 | 1e5 | 8.2e-5, 8.4e-5, 1.5e-4, 2.8e-4, 4.2e-4 |
+
+  The same pairs with both seams elsewhere build. The cure is to compute where the seam crosses the other wall and to put a vertex
+  there, as for an edge farther off: in the edge and face contacts, before the pair is solved, with the touch's curves cut there.
+- **What the check is told** (`Places::Stated`, PF10397). The check cuts nothing, so it may know more than a cut: where the whole
+  section is proved within half the document's tolerance of the touch's curves, by the opening's enclosed bound and by no sample, it gets those
+  curves with that distance stated. Without it four clean joins of balls of 1 and 0.1 at 1e3 were left undecided.
+  The faces' recorded accuracy does not widen the half: read so, ten clean cuts of a ball of 10 at gaps of 5e-12 to 5e-10 were.
+- **Left open, the check** (PF10309). The Full check reads most of these bodies in the closed form too (PF10173). Among the tests one
+  is left, issue #651's own join at 1e5: right by volume, nothing found against it, and two items undecided under Prove, whether two
+  faces cross beside the touch.
+
+## PF9839 as built (12-27): two crossing bars, turned and 1e5 mm out
+
+- **The fault.** Bars of 5 whose axes cross stand 1e-11 apart as stored there, which parts the branches of their section by
+  3e-5 at each node. Past the tolerance the pair was given as two branches that pass each other (`crossing::section`), on a
+  way the rounding chose: a bar's seam through a node then met the wrong branch (`Defect(Loops, pcurve_loop_winds)`), or
+  the edges turned under the check's least radius (`TrimShape`, `CurveShape`).
+- **The rule** is the tangent tee's (PF9843, `crossing::Pair::stored`): one radius, and axes apart by no more than the
+  numbers round at the crossing, meet in the two ellipses, cut at both nodes, each stating its distance from both walls
+  (`conic_off_wall`). No seam is moved.
+- **Who asks.** A common part and a join. A cut, the check and every other caller get the walls as stored.
+- **Seams.** A seam is cut with the other wall, not with the ellipses. The pair keeps its two branches where the two places differ:
+  - beside a node, where the seam crosses the wall more than the tolerance from where it crosses the ellipse (`h^2 / y`, `h` the opening);
+  - on a node only if both its crossings with the ellipses are there within the tolerance, `|y| (1 + c) / s` along it at the farther, and
+    the branches cross it no farther from there than the operands' own capture distance, the seam's offset, the way across and the roundings
+    in that one distance (`(sqrt(y^2 + m) + c |y|) / s` along it);
+  - within the capture distance of a node and not on it. A Boolean takes such a crossing into the node and refuses the pair, at the
+    origin too, on nodes that are exact: a fault of its own, owed.
+- **Shallow leans**, a sine under 1/32, keep the two branches. The mesher does not refine a body cut at the nodes of bars that lean by
+  less than about 0.7 degrees, exact ones at the origin among them (`Refinement`), and it does the body of the two branches. Owed.
+- **Left open**: the cut far out keeps its branches, and with them the findings above (PF10301).

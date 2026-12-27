@@ -55,6 +55,7 @@ use scx_curve::Curve;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::split;
@@ -64,8 +65,11 @@ use scx_surface::Closed;
 use super::Contact::Transversal;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
-use super::nodal::{cross_e, dot_e, triple};
+use super::nodal::{cross_e, dot_e, places_rounded, triple};
 use super::{Intersection, IntersectionCurve};
+
+/// The least sine of the axes' angle at which bars a rounding apart are read as touching ([`Pair::stored`]).
+const SHALLOW: f64 = 1.0 / 32.0;
 
 /// The deepest halving of an arc: its parameter's last bit.
 const DEPTH: u32 = 52;
@@ -112,6 +116,8 @@ pub(super) struct Pair {
     /// How far a point of the bisecting planes' sections may be off by the roundings of the
     /// planes' normals and of the axes' nearest point, each over `s`.
     tilt: f64,
+    /// The gap up to which the walls are read as touching ([`places_rounded`]).
+    placed: f64,
 }
 
 /// One arc of the section (module docs): on `a`'s angle with the sign of `y'`, or on `b`'s
@@ -300,6 +306,7 @@ impl Pair {
             window,
             rounding: ROUND * size,
             tilt: ROUND * ((b.axes.o - a.axes.o).length() + a.reach + b.reach) / s,
+            placed: places_rounded(o, r[1]),
         })
     }
 
@@ -366,6 +373,77 @@ impl Pair {
             return None;
         }
         Some(if m > 0.0 { near } else { 0.0 })
+    }
+
+    /// Whether the walls are one radius on axes that meet as far as their stored places can say:
+    /// the axes stand apart by no more than the coordinates' rounding, and the branches that
+    /// opens stay near the ellipses beside the radius ([`Self::node`]'s `h`). Bars of 5 turned in
+    /// space `1e5` out stand `1e-11` apart as stored, which parts the branches by `3e-5`: the
+    /// numbers do not say whether they meet, or which way they pass (`super::nodal`, "Placed far
+    /// out"). Radii are stored as they are given, so theirs must agree to a rounding of their own.
+    ///
+    /// A ruling `y` from the node crosses the section up to `h^2 / y` from where it crosses the
+    /// ellipse ([`Self::node`]). A wall's own end in its angle, its seam, is such a ruling, and is
+    /// cut with the other wall, not with the ellipse: the two places may not be more than the
+    /// tolerance apart, unless the seam is on the node.
+    ///
+    /// On the node means where the seam crosses the ellipses, not how near its ruling passes. On
+    /// either wall the ruling at `y` meets them at `(+-1 - c) y / s` along it, so the farther
+    /// crossing is `|y| (1 + c) / s` from the node: at a sine of 0.001 a seam 8e-6 beside the
+    /// node crosses 0.016 mm along. That, with the chord across the wall and the roundings, is
+    /// within the tolerance, or the seam is beside the node.
+    ///
+    /// The branches themselves cross such a seam elsewhere: `y'^2 = y^2 + G`, `|G| <= m`
+    /// ([`Self::node`]), so at most `(sqrt(y^2 + m) + c |y|) / s` along it from the node. That is one
+    /// distance, the seam's own offset in it, and with the way across and the roundings it must be within
+    /// `capture`, the caller's: past it the pair is not taken either. The two are not bounded apart, as they
+    /// add up: with the branches 0.009998 off along a seam 1.9e-7 beside the node, the farther crossing is
+    /// 0.0100027 from it.
+    ///
+    /// Owed: the mesher does not refine a body cut at the nodes of bars that lean by less than about
+    /// 0.7 degrees, exact ones at the origin among them. Until it does, a lean under a sine of
+    /// [`SHALLOW`] leaves the pair to the two branches, whose body it meshes.
+    ///
+    /// Owed: a Boolean takes a seam's crossing within its capture distance of a node into the
+    /// node, and refuses the pair (bars of 5 crossing square at the origin, a seam 0.1 degrees
+    /// from a node). Until it does not, such a seam leaves the pair to the two branches.
+    pub(super) fn stored(&self, walls: [&Revolution; 2], tol: f64, capture: f64) -> bool {
+        if !self.a_rounding_apart() {
+            return false;
+        }
+        let [ra, rb] = self.r;
+        let m = (rb - ra) * (rb + ra) + self.d * (2.0 * rb + 3.0 * self.d);
+        let h2 = m / self.s;
+        // The node on one wall and on the other, and the roundings.
+        let slack = self.tilt + self.rounding + self.d + (rb - ra);
+        walls.iter().all(|w| {
+            let Form::Cylinder { r } = w.form else {
+                return false;
+            };
+            let across = self.axes[0].cross(w.axes.z);
+            w.around.iter().all(|&u| {
+                let out = w.axes.x * fmath::cos(u) + w.axes.y * fmath::sin(u);
+                let y = r * out.dot(across).abs();
+                let sagitta = y * y / (r + r * out.dot(self.axes[0]).abs());
+                // How far from the node the seam is at `along` the wall.
+                let off = |along: f64| (along * along + y * y + sagitta * sagitta).sqrt() + slack;
+                let ellipse = off(y * (1.0 + self.c) / self.s);
+                let branch = off(((y * y + m).sqrt() + self.c * y) / self.s);
+                (ellipse <= tol && branch <= capture)
+                    || (y - slack > capture && h2 / y + slack <= tol)
+            })
+        })
+    }
+
+    /// Whether [`Self::stored`] has to look at the seams at all, and so at the caller's capture
+    /// distance: one radius, axes a rounding apart that lean enough, and a small opening.
+    pub(super) fn a_rounding_apart(&self) -> bool {
+        let [ra, rb] = self.r;
+        let m = (rb - ra) * (rb + ra) + self.d * (2.0 * rb + 3.0 * self.d);
+        rb - ra <= rounding_of_copies(rb).mm()
+            && self.s >= SHALLOW
+            && self.d <= self.placed
+            && (m / self.s).sqrt() <= ra / 128.0
     }
 
     /// Whether the branches cross, within the tolerance, at one neck and pass each other at the

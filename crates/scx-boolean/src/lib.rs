@@ -100,6 +100,7 @@ mod points;
 mod pole_join;
 mod proof;
 mod quadric;
+mod read_touch;
 mod reading;
 mod rejoin;
 mod removed;

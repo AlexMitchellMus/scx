@@ -41,7 +41,7 @@ use scx_surface::{Closed, Surface};
 use super::Contact::{self, Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, step_bounds};
 use super::overlap::{Map1, Span1, apart_angle, lifts, rectangles, spans};
-use super::{Intersection, ThinLens};
+use super::{Intersection, Places, ThinLens};
 
 /// A surface of revolution's form, in its own axes (z times the sense).
 #[derive(Clone, Copy, Debug)]
@@ -1435,7 +1435,7 @@ pub(super) fn coaxial(
     tol: Length,
     zone: f64,
 ) -> Closed<Intersection> {
-    coaxial_lens(a, ae, b, be, tol, zone, ThinLens::Touch)
+    coaxial_lens(a, ae, b, be, tol, zone, (ThinLens::Touch, Places::AsStored))
 }
 
 /// [`coaxial`], a thin lens between two leaning cylinders read as `lens` says
@@ -1447,7 +1447,7 @@ pub(super) fn coaxial_lens(
     be: &Extent2d,
     tol: Length,
     zone: f64,
-    lens: ThinLens,
+    (lens, places): (ThinLens, Places),
 ) -> Closed<Intersection> {
     let tol = tol.mm();
     let (Some(pa), Some(pb), Some(ra), Some(rb)) = (
@@ -1471,7 +1471,7 @@ pub(super) fn coaxial_lens(
     }
     // Off one axis; a pair the quadrics leave open may still be told by its least distance.
     let off_axis = || {
-        let clip = Clip::new(pa, pb, tol);
+        let clip = Clip::new(pa, pb, tol).placed(places, zone);
         match super::quadric::pair((a, ae), b, [&ra, &rb], &clip, tol, zone, lens) {
             Closed::General => {
                 let tilt = (rb.axes.z - ra.axes.z * rb.axes.z.dot(ra.axes.z).signum()).length();
