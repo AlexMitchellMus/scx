@@ -205,6 +205,7 @@ mod foot_over_dome_seams;
 mod foot_over_drawn_lines;
 mod foot_past_top;
 mod foot_round_then_edge;
+mod full_faces;
 mod full_roll_over;
 mod full_round;
 mod full_round_on_floor;
