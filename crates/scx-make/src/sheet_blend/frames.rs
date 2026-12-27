@@ -470,6 +470,10 @@ const AT_END: f64 = 1e-9;
 /// of them all, and still cancel out: the chain then faces both ways alike.
 const EVEN: f64 = 1e-3;
 
+/// The angle off a chain (radians) that is only rounding: a direction no further to one side runs
+/// along the chain.
+const LEVEL: f64 = 1e-9;
+
 /// The least part of an edge's way in one parameter that says a side, as lengths in space (a
 /// parameter's own scale says nothing): below it the edge runs along the other parameter.
 pub(super) const PART: f64 = 1e-9;
@@ -718,7 +722,7 @@ impl Walk {
         faces: &[FaceId],
         toward: Vec3,
     ) -> Result<bool, SheetBlendError> {
-        let (mut sum, mut size) = (0.0, 0.0);
+        let (mut sum, mut size, mut length) = (0.0, 0.0, 0.0);
         for (run, (r, &face)) in self.runs.iter().zip(faces).enumerate() {
             for k in 0..PIECES {
                 let (a, b) = piece_ends(r.interval, r.backwards, k);
@@ -742,9 +746,10 @@ impl Walk {
                 let part = along.cross(n).dot(toward);
                 sum += part;
                 size += part.abs();
+                length += chord.length();
             }
         }
-        Ok(sum >= -EVEN * size)
+        Ok(sum >= -(EVEN * size).max(LEVEL * length * toward.length()))
     }
 
     /// The station `s` on `face`.
