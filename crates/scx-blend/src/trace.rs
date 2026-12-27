@@ -8577,6 +8577,12 @@ fn run<R: Reach>(
         && !R::SOLVED
         && (R::CENTRES || R::first_on().is_none())
         && !size.from_edge();
+    // Row PF10340: a radius that varies along the link is read at the edge's own parameter, as the
+    // pin reads its law at the edge's station. The centre curve runs by its own length and is made
+    // of the balls of the middle's radius, so a station's parameter on it is another place of the
+    // edge: 1 to 1.5 along a parabola 10.7 long was up to 0.068 mm off its law. Such a round is
+    // traced in the edge's planes, whose march refuses where they fold.
+    let varies = law.as_ref().is_some_and(Law::varies);
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
         // a length a turn left of a proof does not say the curve is a fit (row PF8011)
         && e.edges().into_iter().filter_map(|e| body.edge(e)).any(|x| {
@@ -8635,7 +8641,7 @@ fn run<R: Reach>(
                 // row PF1171: between two planes along a straight edge the centre curve is the
                 // edge's line moved, so the edge's own spine has the same normal planes and
                 // stations; on it the run is the exact cylinder, its face no net
-                if centre_is_edge_line(curve, tracer.blend.supports()) {
+                if varies || centre_is_edge_line(curve, tracer.blend.supports()) {
                     let (t, uv) = from;
                     budget.charge(1)?;
                     let first =
@@ -8745,9 +8751,10 @@ fn run<R: Reach>(
                             stop,
                         )?,
                     };
-                    fold_unproved = owed;
+                    // a varying radius stays on the edge's planes, and owes that they do not fold
+                    fold_unproved = owed || (folds && varies);
                     decided = Some((folds, owed));
-                    folds
+                    folds && !varies
                 } =>
             {
                 // past an open end the centre curve itself runs on, by the reach; a link joined
@@ -8765,7 +8772,7 @@ fn run<R: Reach>(
                 marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::FoldUnproved))
             }
             Ok(at_first) => marched(&tracer, at_first, lims, budget),
-            Err(none @ TraceError::Station { .. }) if centre_start => {
+            Err(none @ TraceError::Station { .. }) if centre_start && !varies => {
                 on_centre(None, None, false, budget).unwrap_or(Err(none))
             }
             Err(err) => Err(err),

@@ -902,7 +902,7 @@ impl fmt::Display for TraceError {
             Self::Folds { t, .. } => write!(
                 f,
                 "along the edge the stations' planes fold at t = {t}: the ball's centre \
-                 runs back along its path"
+                 runs back along its path; a smaller size there may build"
             ),
             Self::LeavesWedge { t, .. } => write!(
                 f,
