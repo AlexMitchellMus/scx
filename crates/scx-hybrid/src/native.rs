@@ -562,8 +562,9 @@ impl BrepSolid {
                 Surface::Plane(_) => {
                     support::plane(outward_plane(&self.body, id).map_err(query_error)?, p)
                 }
-                Surface::Cylinder(_) => {
-                    support::cylinder(cylinder_face(&self.body, id).map_err(query_error)?, p)
+                Surface::Cylinder(wall) => {
+                    let c = cylinder_face(&self.body, id).map_err(query_error)?;
+                    support::cylinder(c, wall.frame(), p)
                 }
                 Surface::Torus(t) if exterior || foot.side == Some(UvSide::Near) => {
                     support::torus(t, p, budget, stop)?
