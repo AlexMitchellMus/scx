@@ -1137,10 +1137,7 @@ fn a_law_on_an_edge_cut_just_past_a_knot_is_never_read_elsewhere() {
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let got = blend_with(&body, &[ask], &BlendOptions::default(), &mut cx);
-            assert!(
-                got.is_ok() || proofs != Proofs::Sample,
-                "{from:?}: refused"
-            );
+            assert!(got.is_ok() || proofs != Proofs::Sample, "{from:?}: refused");
             if let Ok(out) = got {
                 let v = vol(&out.done.body);
                 assert!(
