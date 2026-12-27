@@ -604,9 +604,11 @@ pub enum ShellWhy {
     /// rounds meet, asked open with them dropped), so the cavity would be sealed there. The
     /// pin's defect "sharpening the shell cavity removed a selected opening"
     /// (`offset_faces::sharpen_inside_rounds`, #33441), here a refusal. Also any shell whose
-    /// result still holds an open face as it was, whatever made it (row `PF7356`).
+    /// result still holds an open face as it was, whatever made it (row `PF7356`). Also a side a
+    /// pocket cuts in pieces, some open, where a closed piece is not flat or not square to a face
+    /// it meets at a concave edge, so that its own wall is not read (row `PF10232`).
     OpeningLost {
-        /// The open face lost.
+        /// The open face lost, or the closed piece.
         face: FaceId,
     },
     /// An inward shell with a slot or notch whose floor, moved in, lands on the wall behind it
