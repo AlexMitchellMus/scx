@@ -551,7 +551,8 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 ///
 /// Spans proved one by one, each along its own direction, say nothing of a line that comes round again
 /// and lies on itself. So the second case also asks the whole run: that every iso line goes on along one
-/// direction all the way ([`advances`]). Only rows whose points are equal as stored, and whose lines'
+/// direction all the way, or is no wider than the zone ([`advances`]). Only rows whose points are
+/// equal as stored, and whose lines'
 /// outer ends part, pass without it, as they did before rows apart by a rounding were let by; that
 /// such a net may lie on itself is row `PF9888`.
 ///
@@ -712,80 +713,83 @@ fn one_way(
     })
 }
 
-/// Whether every iso line of the span that `rows` make, homogeneous, the side's own row first and the
-/// first `m` of them a point each to a rounding, goes on along one direction from its first point to
-/// its last, farther than [`ZONE_DEFAULT`] from the pole: proved, from enclosures of the stored numbers.
-/// Such a line meets itself nowhere.
+/// Whether every iso line wider than [`ZONE_DEFAULT`] of the span that `rows` make, homogeneous, the
+/// side's own row first and the first `m` of them a point each to a rounding, goes on along one
+/// direction from its first point to its last: proved, from enclosures of the stored numbers. Such a
+/// line meets itself nowhere.
 ///
-/// With `h` the way of a homogeneous point from the pole along the direction, the iso line at `t` has
-/// the control points `sum B_k h_kj / sum B_k w_kj`. The step from `j` to the next has the sign of
-/// `sum B_k B_l (h_k(j+1) w_lj - h_kj w_l(j+1))`. With `G` the sum of `B_k` over the rows left it is at
-/// least `step G - error`, `step` the least of those terms with `k` a row left (a pair of rows left
-/// taken together) and `error` the largest with `k` a point row. So the control points climb where
+/// With `N` the homogeneous points taken from the side's own point and `h` their way along the
+/// direction, the iso line at `t` has the control points `sum B_k N_kj / sum B_k w_kj`. The step from
+/// `j` to the next has the sign of `sum B_k B_l (h_k(j+1) w_lj - h_kj w_l(j+1))`, `k` and `l` over all
+/// rows. A pair of rows is taken together, both ways round. Each pair with a row left in it is at
+/// least `step`, each pair of point rows at most `error` in size. With `G` the sum of `B_k` over the rows
+/// left, pairs of the first kind weigh between `G` and `2 G`. So the control points climb where
 /// `G > error / step`, and a curve with positive weights climbs with them (it crosses a level no
-/// more often than they do). Where `G` is no more, the surface stands within
-/// `(G far + near) / weight` of the pole, which has to be within the zone.
+/// more often than they do). Where `G` is no more, every control point of the line is within
+/// `(2 G wide + narrow) / weight^2` of its first, `wide` and `narrow` the sizes of the same terms
+/// between column 0 and `j` for `N`. That has to be within the zone: the whole line is a point there.
 fn advances(rows: &[Vec<([f64; 3], f64)>], m: usize) -> bool {
     let ends = rows.last().and_then(|r| Some((r.first()?, r.last()?)));
-    let (Some((&(a, v), &(b, w))), Some(&(pole, unit))) =
+    let (Some((&(a, v), &(b, w))), Some(&(side, unit))) =
         (ends, rows.first().and_then(|r| r.first()))
     else {
         return false;
     };
-    // any direction and any point serve, if they prove themselves
-    let along: [f64; 3] = core::array::from_fn(|i| part(&b, i) / w - part(&a, i) / v);
-    let pole = pole.map(|x| x / unit);
-    let from_pole = |(n, w): &([f64; 3], f64)| -> [Ivl; 3] {
-        core::array::from_fn(|i| Ivl::from(part(n, i)) - Ivl::from(*w) * Ivl::from(part(&pole, i)))
-    };
-    let (mut far, mut near, mut least) = (0.0_f64, 0.0_f64, f64::INFINITY);
-    let mut ways: Vec<Vec<(Ivl, Ivl)>> = Vec::with_capacity(rows.len());
-    for (k, row) in rows.iter().enumerate() {
-        let mut way = Vec::with_capacity(row.len());
-        for q in row {
-            let off = from_pole(q);
-            let size = off
-                .iter()
-                .fold(Ivl::from(0.0), |s, x| s + x.square())
-                .sqrt();
-            if !(size.is_finite() && q.1.is_finite() && q.1 > 0.0) {
-                return false;
-            }
-            let most = if k < m { &mut near } else { &mut far };
-            *most = most.max(size.hi);
-            least = least.min(q.1);
-            let h = off
-                .iter()
-                .zip(along)
-                .fold(Ivl::from(0.0), |s, (&x, d)| s + x * Ivl::from(d));
-            way.push((h, Ivl::from(q.1)));
-        }
-        ways.push(way);
-    }
-    let (mut step, mut error) = (f64::INFINITY, 0.0_f64);
-    for (k, one) in ways.iter().enumerate() {
-        for (l, other) in ways.iter().enumerate() {
-            for (x, y) in one.windows(2).zip(other.windows(2)) {
-                let ([(h0, w0), (h1, w1)], [(g0, v0), (g1, v1)]) = (x, y) else {
-                    return false;
-                };
-                let term = *h1 * *v0 - *h0 * *v1;
-                if k < m {
-                    error = error.max(term.mag());
-                } else if l < m {
-                    step = step.min(term.lo);
-                } else {
-                    let both = term + (*g1 * *w0 - *g0 * *w1);
-                    step = step.min(both.lo / 2.0);
-                }
-            }
-        }
-    }
-    if !(step > 0.0 && step.is_finite() && error.is_finite()) {
+    let sound =
+        |&(n, w): &([f64; 3], f64)| w > 0.0 && w.is_finite() && n.iter().all(|x| x.is_finite());
+    if !rows.iter().flatten().all(sound) {
         return false;
     }
-    let reach = Ivl::from(error) / Ivl::from(step) * Ivl::from(far) + Ivl::from(near);
-    (reach / Ivl::from(least)).hi <= ZONE_DEFAULT
+    // any direction and any point serve, if they prove themselves
+    let along: [f64; 3] = core::array::from_fn(|i| part(&b, i) / w - part(&a, i) / v);
+    let side = side.map(|x| x / unit);
+    // each control point from the side's, its way along the direction and its weight
+    let read = |(n, w): &([f64; 3], f64)| {
+        let w = Ivl::from(*w);
+        let off: [Ivl; 3] =
+            core::array::from_fn(|i| Ivl::from(part(n, i)) - w * Ivl::from(part(&side, i)));
+        let way = (off.iter().zip(along)).fold(Ivl::from(0.0), |s, (&x, d)| s + x * Ivl::from(d));
+        (off, way, w)
+    };
+    let net: Vec<Vec<_>> = rows.iter().map(|r| r.iter().map(read).collect()).collect();
+    let least = (rows.iter().flatten()).fold(f64::INFINITY, |s, &(_, w)| s.min(w));
+    let (mut step, mut error) = (f64::INFINITY, 0.0_f64);
+    let (mut wide, mut narrow) = (0.0_f64, 0.0_f64);
+    let half = Ivl::from(0.5);
+    for (l, y) in net.iter().enumerate() {
+        for x in net.iter().take(l + 1) {
+            for (x, y) in x.windows(2).zip(y.windows(2)) {
+                let ([(_, h0, w0), (_, h1, w1)], [(_, g0, v0), (_, g1, v1)]) = (x, y) else {
+                    return false;
+                };
+                let term = (*h1 * *v0 - *h0 * *v1 + *g1 * *w0 - *g0 * *w1) * half;
+                if l < m {
+                    error = error.max(term.mag());
+                } else if term.lo > 0.0 {
+                    step = step.min(term.lo);
+                } else {
+                    return false;
+                }
+            }
+            let (Some((n0, _, w0)), Some((o0, _, v0))) = (x.first(), y.first()) else {
+                return false;
+            };
+            for ((n, _, w), (o, _, v)) in x.iter().zip(y) {
+                let size = (n.iter().zip(n0).zip(o.iter().zip(o0)))
+                    .fold(Ivl::from(0.0), |s, ((&n, &n0), (&o, &o0))| {
+                        s + ((n * *v0 - n0 * *v + o * *w0 - o0 * *w) * half).square()
+                    })
+                    .sqrt();
+                let most = if l < m { &mut narrow } else { &mut wide };
+                *most = most.max(size.hi);
+            }
+        }
+    }
+    let spread =
+        Ivl::from(2.0) * Ivl::from(error) / Ivl::from(step) * Ivl::from(wide) + Ivl::from(narrow);
+    // a step or a size that is not finite leaves no bound
+    [step, error, wide, narrow].iter().all(|x| x.is_finite())
+        && (spread / Ivl::from(least).square()).hi <= ZONE_DEFAULT
 }
 
 fn part(p: &[f64; 3], i: usize) -> f64 {
