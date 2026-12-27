@@ -185,3 +185,107 @@ fn a_slanted_rim_meshes_at_other_tapers_scales_and_chords() {
         );
     }
 }
+
+/// The part of the frustum `[base, top, height]` (about z from the origin) the plane
+/// `z = c + k x` leaves under it, or over it.
+fn cut_part([base, top, height]: [f64; 3], [c, k]: [f64; 2], op: BooleanOp) -> Brep {
+    let mm = Length::from_mm;
+    let length = (1. + k * k).sqrt();
+    let x = Vec3::new(1. / length, 0., k / length);
+    let z = Vec3::new(-k / length, 0., 1. / length);
+    let origin = Point3::new(0., -100., c) - x * 100. - z * 200.;
+    let frame = Frame::new(origin, z, x).unwrap();
+    let doc = Document::default();
+    let tool = made::block(&frame, [mm(200.); 3], &doc).unwrap().body;
+    let stump = frustum(0., base, top, height);
+    with_cx(|cx| boolean(&stump, &tool, op, cx).unwrap().body)
+}
+
+/// The proved mesh of `b`, closed and of the volume `want` to its chord.
+fn meshed(b: &Brep, chord: f64, want: f64) -> scx_tess::Mesh {
+    use scx_tess::{TessSpec, tessellate};
+    let spec = TessSpec::new(Length::from_mm(chord), b.resolution()).unwrap();
+    let mesh = tessellate(b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    holds(&mesh, chord, want);
+    mesh
+}
+
+fn holds(mesh: &scx_tess::Mesh, chord: f64, want: f64) {
+    let skin = mesh.faceted();
+    assert!(skin.is_closed());
+    let got = skin.volume_mm3();
+    assert!(
+        (got - want).abs() <= chord * skin.area_mm2(),
+        "{got} vs {want}"
+    );
+}
+
+/// #740: planes that cut through a cap as well, whose slanted edge ends on the cap's rim. The
+/// volumes are Simpson sums over the levels `z` of the discs' exact segments.
+#[test]
+fn a_slanted_cut_through_a_cap_meshes() {
+    for (stump, cut, under, over) in [
+        ([5., 1., 8.], [4., 1.], 178.132715744, 81.572276953),
+        ([5., 2., 8.], [6., 1.], 276.166886052, 50.558749921),
+    ] {
+        for (op, want) in [(BooleanOp::Intersect, under), (BooleanOp::Subtract, over)] {
+            let part = cut_part(stump, cut, op);
+            let v = volume(&part);
+            assert!((v - want).abs() < 1e-6, "{stump:?} {op:?}: {v} vs {want}");
+            for chord in [0.01, 0.002] {
+                meshed(&part, chord, want);
+            }
+        }
+    }
+}
+
+/// #740: a rim off level by less than a row of the mesh leaves the cone its few rows: 1,040
+/// triangles at a chord of 0.002 for the level cut, not the 6,602 of rows all the way up.
+#[test]
+fn a_barely_slanted_rim_keeps_the_sparse_rows() {
+    let part = |k| cut_part([5., 1., 8.], [4., k], BooleanOp::Intersect);
+    let (level, tilted) = (part(0.), part(1e-3));
+    let count = |b: &Brep| meshed(b, 0.002, volume(b)).triangles.len();
+    let (a, b) = (count(&level), count(&tilted));
+    assert!(b <= a + a / 10, "{a} level, {b} tilted");
+}
+
+/// #740: a hole's edge lies between the cone's rows as a slanted rim does, also one far smaller
+/// than a row and nearer the foot than a row, where a rim would keep the few rows.
+#[test]
+fn a_small_hole_in_a_cone_meshes() {
+    let mm = Length::from_mm;
+    let stump = frustum(0., 5., 1., 8.);
+    for (z, r) in [(0.2465, 0.00986), (0.2465, 0.0493), (4., 0.2)] {
+        let frame = Frame::new(Point3::new(0., 0., z), Vec3::X, Vec3::Z).unwrap();
+        let tool = made::cylinder(&frame, mm(r), mm(20.), &Document::default())
+            .unwrap()
+            .body;
+        let part = with_cx(|cx| {
+            boolean(&stump, &tool, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        meshed(&part, 0.01, volume(&part));
+    }
+}
+
+/// The display mesh of the cut stump of #740, which never had the fault.
+#[test]
+fn a_slanted_cone_cut_has_a_display_mesh() {
+    use scx_num::cert::Proofs;
+    use scx_tess::{TessSpec, display_plan};
+    for (op, want) in [
+        (BooleanOp::Intersect, 199.502627336),
+        (BooleanOp::Subtract, 60.202365361),
+    ] {
+        let part = cut_part([5., 1., 8.], [4., 0.5], op);
+        for chord in [0.01, 0.002] {
+            let spec = TessSpec::new(Length::from_mm(chord), part.resolution()).unwrap();
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let (plan, _) = display_plan(&part, &spec, Proofs::Sample, budget, stop).unwrap();
+            assert!(plan.is_whole(), "{:?}", plan.unmeshed);
+            holds(plan.mesh(), chord, want);
+        }
+    }
+}

@@ -5732,16 +5732,18 @@ fn lattice(
             }
             let Some(e) = rules.spacing([lo.y, hi.y]) else {
                 cone_rows(rules, r0, slope, lo.y, hi.y, &mut rows);
-                // A cone shaped to a smallest angle or trimmed across its rows needs
-                // about isometric spacing ([`cylinder_rows`], at its wider rim).
-                // The cone's rows are far apart (a radius ratio between
-                // them), right for the chord alone, but a node shaping asks on its seam then
-                // lies between two of them and is fanned to many points of each by triangles
-                // over several steps in `u`, past the chord; each round's centroids run a front
-                // round the face, past its rounds (PF3167). Between rows a step apart a node
-                // is joined to its neighbours only. A slanted rim puts boundary nodes
-                // between the rows in the same way (#740).
-                if !rows.is_empty() && (s.shape.is_some() || slanted_rim(s, scale, rules.zone)) {
+                // A cone with rows of its own, shaped to a smallest angle or with a boundary
+                // across those rows ([`crosses_rows`]): rows about isometric instead
+                // ([`cylinder_rows`], at its wider rim). The cone's rows are far apart (a radius
+                // ratio between them), right for the chord alone, but a node shaping asks on its
+                // seam, or one of a slanted rim or a hole (#740), then lies between two of them
+                // and is fanned to many points of each by triangles over several steps in `u`,
+                // past the chord; each round's centroids run a front round the face, past its
+                // rounds (PF3167). Between rows a step apart a node is joined to its neighbours
+                // only.
+                if !rows.is_empty()
+                    && (s.shape.is_some() || crosses_rows(rules, s, scale, lo.y, hi.y))
+                {
                     return cylinder_rows(rules, surface, lo, hi, scale, s);
                 }
                 for row in &mut rows {
@@ -6291,14 +6293,51 @@ impl RoundRows {
     }
 }
 
-/// In the cone's scaled chart, a level rim changes only u and a ruling
-/// (including the seam) changes only v. Ignore noise within the resolution.
-fn slanted_rim(s: &Points, scale: (f64, f64), zone: f64) -> bool {
-    s.segments.iter().any(|&[a, b]| {
-        let (Some(a), Some(b)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
-            return false;
+/// How far apart in `v` a ruled face's rows about isometric lie ([`cylinder_rows`]): by the step
+/// the chord allows at the wider rim, so a triangle between two rows passes at its larger radius.
+/// The angle step and the row spacing.
+fn isometric_step(rules: &Rules, y0: f64, y1: f64) -> Option<(f64, f64)> {
+    let Kind::Ruled { r0, slope, slant } = rules.kind else {
+        return None;
+    };
+    let rho = (r0 + slope * y0).abs().max((r0 + slope * y1).abs());
+    let dphi = SIDE * rules.ruled_step(rho);
+    Some((dphi, ROW * dphi * rho / slant))
+}
+
+/// Whether a cone's boundary runs across its rows (#740): it has a side that is neither level nor
+/// a ruling, each to within the resolution (a level rim changes only `u` in the scaled chart, a
+/// ruling or the seam only `v`), and it is more than rims as good as level. Those lie within an
+/// isometric row of the face's end `y0` or `y1` with none of the face between: their nodes reach
+/// the first row as a level rim's do, and the cone keeps its few rows. A hole, however small and
+/// near an end, has the face all round it.
+fn crosses_rows(rules: &Rules, s: &Points, scale: (f64, f64), y0: f64, y1: f64) -> bool {
+    let Some((_, row)) = isometric_step(rules, y0, y1) else {
+        return false;
+    };
+    // The sides that are no ruling, and whether each is level.
+    let sides = || {
+        s.segments.iter().filter_map(|&[a, b]| {
+            let (a, b) = (*s.uv.get(a as usize)?, *s.uv.get(b as usize)?);
+            let level = (a.y - b.y).abs() * scale.1 <= rules.zone;
+            ((a.x - b.x).abs() * scale.0 > rules.zone).then_some((a, b, level))
+        })
+    };
+    if sides().all(|(.., level)| level) {
+        return false;
+    }
+    // Which way round the loops run: the outer one's area is more than its holes'.
+    let area: f64 = sides()
+        .map(|(a, b, _)| (a.x - b.x) * (a.y + b.y - 2.0 * y0))
+        .sum();
+    sides().any(|(a, b, _)| {
+        // Above the side, at the larger `v`, lies the face or what is outside it.
+        let past = if (b.x > a.x) == (area > 0.0) {
+            a.y.max(b.y) - y0
+        } else {
+            y1 - a.y.min(b.y)
         };
-        (a.x - b.x).abs() * scale.0 > zone && (a.y - b.y).abs() * scale.1 > zone
+        past > row
     })
 }
 
@@ -6312,7 +6351,7 @@ fn cylinder_rows(
     scale: (f64, f64),
     s: &mut Points,
 ) {
-    let Kind::Ruled { r0, slope, slant } = rules.kind else {
+    let Some((dphi, dv)) = isometric_step(rules, lo.y, hi.y) else {
         return;
     };
     let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
@@ -6321,10 +6360,6 @@ fn cylinder_rows(
         return;
     }
     let du_per_rad = (hi.x - lo.x) / span_u;
-    // A cone's at its wider rim, so a triangle between two rows passes at its larger radius.
-    let rho = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
-    let dphi = SIDE * rules.ruled_step(rho);
-    let dv = ROW * dphi * rho / slant;
     let n = ((hi.y - lo.y) / dv).ceil();
     if !(n.is_finite() && n >= 2.0 && n < f64::from(u32::MAX / 4)) {
         return;
@@ -7326,24 +7361,62 @@ mod tests {
     }
 
     #[test]
-    fn level_rims_and_split_rulings_keep_the_sparse_cone_rows() {
-        let chart = |rise| Points {
+    fn only_a_boundary_across_its_rows_gives_a_cone_isometric_ones() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let cone = scx_testkit::bodies::made::cone(&f, [mm(5.0), mm(1.0)], mm(8.0), &doc)
+            .unwrap()
+            .body;
+        let surface = cone
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .surface();
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let rules = Rules::of(surface, &spec).unwrap();
+        let (_, row) = isometric_step(&rules, 0.0, 8.0).unwrap();
+        assert!(row > 0.1 && row < 1.0, "{row}");
+        // A level foot, the seam cut in two, and a rim from 8 down to `8 - drop` and back.
+        let chart = |drop| Points {
             uv: vec![
                 Point2::new(0., 0.),
-                Point2::new(TAU, 0.),
-                Point2::new(TAU, 3.),
-                Point2::new(TAU, 8.),
-                Point2::new(PI, 8. + rise),
+                Point2::new(1., 0.),
+                Point2::new(1., 3.),
+                Point2::new(1., 8.),
+                Point2::new(0.5, 8. - drop),
                 Point2::new(0., 8.),
             ],
             segments: vec![[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]],
             ..Points::default()
         };
-        let zone = 1e-6;
         let scale = (5., 1.25);
-        assert!(!slanted_rim(&chart(0.), scale, zone));
-        assert!(!slanted_rim(&chart(0.5 * zone), scale, zone));
-        assert!(slanted_rim(&chart(-1.), scale, zone));
+        let across = |s: &Points| crosses_rows(&rules, s, scale, 0.0, 8.0);
+        for drop in [0.0, 1e-3, 0.9 * row] {
+            assert!(!across(&chart(drop)), "{drop}");
+        }
+        assert!(across(&chart(1.1 * row)));
+        // A hole far smaller than a row, half way up and nearer the rim or the foot than a row:
+        // the face is on its outer side, whichever way round the loops run.
+        for v in [4.0, 8.0 - 0.5 * row, 0.5 * row] {
+            let mut hole = chart(0.0);
+            let k = hole.uv.len() as u32;
+            hole.uv.extend(
+                [[0.5, 0.0], [0.499, 0.001], [0.5, 0.002]].map(|[u, d]| Point2::new(u, v + d)),
+            );
+            hole.segments
+                .extend([[k, k + 1], [k + 1, k + 2], [k + 2, k]]);
+            assert!(across(&hole), "{v}");
+            for s in &mut hole.segments {
+                s.reverse();
+            }
+            assert!(across(&hole), "{v}, the other way round");
+        }
+        let mut turned = chart(0.9 * row);
+        for s in &mut turned.segments {
+            s.reverse();
+        }
+        assert!(!across(&turned));
     }
 
     #[test]

@@ -174776,3 +174776,14 @@ Each repair is the author's commit, with ours after it where named.
 - The change at `R = 8r` is a step in the number of triangles (to 0.02 to 0.55 of before), not in what is proved.
 - Open: under a turning bound a proved mesh of such a ring is still laid by the tube's size (1,366,144 triangles at r 0.003); the display has 8,192, as the pin.
 - Tests: scx-offset `torus_shell::thin_ring`, scx-tess `the_seam_grid_is_only_for_thin_rings_at_chord_alone`, `a_thin_ring_far_from_the_origin_is_within_its_chord_as_stored`, `a_mirrored_thin_ring_takes_the_same_triangles`. sampled: none. retries: none. slow-downs: none.
+
+## PF10763 as built (12-27), #740: a cone whose edge runs across its rows takes close rows
+
+- A cone between rims of unlike radii gets few rows, a radius ratio apart. A slanted cut, a cross hole or a flat puts nodes between them, which are joined to far rows; the triangles past the chord were refined a front round the face, past the rounds (`Defect(Refinement)`).
+- **Now** such a cone gets the rows a chord step apart that a shaped one has (`curved::cylinder_rows`), all the way up. Only where the boundary does run across the rows (`crosses_rows`): not for a rim less than one of those rows off level, which reaches the first row as a level one does.
+  Without that a cut 0.001 off level took 6,602 triangles for 1,040. A hole counts however small and near a rim it is: the face lies on its outer side too.
+- **Table** (#740's two, rebuilt from plain values; proved, main and now): 14 parts by 24 seams by 6 chords, 201 of 2,016 meshes refused and none; 3,600 bodies by 3 chords, 648 of 10,800 and none. Triangles where both mesh: 1.0 of main's in the middle, 0.43 to 12 at the ends, more where main's few rows happened to do.
+- Close rows over the slanted heights alone, with the few rows past them, were tried and dropped: the step between the two sets makes the same fault.
+- A display mesh and a level cone are as before, to the bit. A cone within a ratio of 1.25 has no rows and gets the close ones once its first triangulation fails, as before.
+- pin: no proved mesh; its display grid is ours.
+- Tests: scx-boolean `cone_copies.rs` (the author's two; caps, a barely slanted rim, small holes, the display), scx-tess `only_a_boundary_across_its_rows_gives_a_cone_isometric_ones`. sampled: none. retries: none. slow-downs: more triangles on such cones, as above.
