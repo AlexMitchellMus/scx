@@ -37,7 +37,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Stop, Stopped};
-use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Recorded};
+use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -5213,9 +5213,10 @@ fn near_box(
     Ok(near.and_then(|(u, v)| Extent2d::from_intervals(u, v).intersect(d)))
 }
 
-/// [`traced_rounds`]'s rib: the curve, its run, its pcurves on the two rounds, and its
-/// record where it is taken on the sampled check.
-pub(crate) type Traced = (Curve, Extent1d, [Curve2; 2], Option<Arc<Recorded>>);
+/// [`traced_rounds`]'s rib: the curve, its run, its pcurves on the two rounds, its record (the
+/// certificate's bound, or the sampled check's) and how far the pcurves stand from it
+/// ([`Rib::stands`]).
+pub(crate) type Traced = (Curve, Extent1d, [Curve2; 2], Arc<Recorded>, Option<Length>);
 
 /// The rib of rounds `f` by the general intersector (the pin's second method in
 /// `srf_srf_intersection`, [`exact_side_turn`]'s retry): the branch of their surfaces'
@@ -5287,7 +5288,13 @@ pub(crate) fn traced_rounds(
                 .iter()
                 .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
         {
-            return Ok(Some((curve, over, branch.pcurves, None)));
+            // a fitted curve: recording no bound would claim it exact (row PF1568)
+            let rec = Arc::new(Recorded {
+                acc: Accuracy::new(cert.curve.to_surfaces()).ok_or(CornerError::Shape)?,
+                basis: Basis::Certified(cert.curve.cert(Reads::NONE)),
+            });
+            let stands = crate::geom::traced_stands([&fa.surface, &fb.surface], cert);
+            return Ok(Some((curve, over, branch.pcurves, rec, Some(stands))));
         }
         // a branch into a tangent end, where the rounds touch on their shared support, is
         // not certified to the tolerance there (its enclosure widens as the surfaces turn
@@ -5307,7 +5314,7 @@ pub(crate) fn traced_rounds(
                 owed: Owed::RibTangentEnd,
             },
         });
-        return Ok(Some((curve, over, branch.pcurves, Some(rec))));
+        return Ok(Some((curve, over, branch.pcurves, rec, None)));
     }
     Ok(None)
 }
@@ -6271,6 +6278,7 @@ fn exact_side_turn(
     stop: &Stop,
 ) -> Result<Option<Owed>, CornerError> {
     let mut retried = None;
+    let mut stands = None;
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let [xa, xb] = ends;
     let apart = CornerError::Apart {
@@ -6430,11 +6438,12 @@ fn exact_side_turn(
             // the intersector's branch from the side point to the crossing
             // ([`traced_rounds`]), with its pcurves on each round
             Err(CornerError::Trace(cause)) => {
-                let (curve, over, on, sampled) =
+                let (curve, over, on, record, off) =
                     traced_rounds([fs, fd], [fv, c], reach, res, budget, stop)?
                         .ok_or(CornerError::Trace(cause))?;
                 retried = Some(Owed::PinRetry);
-                (curve, over, on, sampled)
+                stands = off;
+                (curve, over, on, Some(record))
             }
             Err(e) => return Err(e),
         }
@@ -6480,7 +6489,7 @@ fn exact_side_turn(
         on_blend: on_s,
         on_face: None,
         sampled: sampled.clone(),
-        stands: None,
+        stands,
         standoff: None,
         corner: None,
     };
@@ -6513,7 +6522,7 @@ fn exact_side_turn(
         on_blend: on_d,
         on_face: None,
         sampled,
-        stands: None,
+        stands,
         standoff: None,
         corner: None,
     };

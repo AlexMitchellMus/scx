@@ -9650,7 +9650,7 @@ fn crossed_skew(
         return Err(CornerError::Faces);
     };
     let between = [s0.seam, s1.seam];
-    let Some((curve, over, on, sampled)) =
+    let Some((curve, over, on, record, stands)) =
         crate::turn::traced_rounds([&fa, &fb], between, reach, res, budget, stop)?
     else {
         return Ok(false);
@@ -9661,8 +9661,8 @@ fn crossed_skew(
         over,
         on_blend,
         on_face: None,
-        sampled: sampled.clone(),
-        stands: None,
+        sampled: Some(record.clone()),
+        stands,
         standoff: None,
         corner: None,
     });
