@@ -93,7 +93,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, FirstUses, RegionId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -1582,7 +1582,6 @@ fn break_through(
         owed: Vec::new(),
         traced: Vec::new(),
         feet: crate::feet::Feet::default(),
-        first: FirstUses::default(),
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),

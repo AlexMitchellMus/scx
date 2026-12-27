@@ -446,19 +446,16 @@ fn no_offset_reports_more_work_than_its_limit() {
         }
     }
     // The work, and how much more than that the least limit is: the check at the
-    // end shares what is left between pairs of faces. A replacement reports its
-    // intersections and not the other units it draws: here the 28 uses of the
-    // floor (4), the two walls (4 each) and the two ends (8 each), each face
-    // walked once for where its edges lie (PF9496).
+    // end shares what is left between pairs of faces.
     let pinned = [
         ("slot past a bore", "offset", 485, 14),
         ("slot past a bore", "move", 786, 6),
         ("pocket past a bore", "offset", 433, 20),
         ("pocket past a bore", "move", 674, 0),
         ("slot over a bore", "offset", 300, 0),
-        ("slot over a bore", "move", 401, 28),
+        ("slot over a bore", "move", 401, 0),
         ("slot", "offset", 428, 0),
-        ("slot", "move", 98, 28),
+        ("slot", "move", 98, 0),
     ];
     assert_eq!(costs, pinned);
 }
