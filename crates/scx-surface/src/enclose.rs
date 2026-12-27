@@ -434,8 +434,28 @@ impl Surface {
             Self::Cone(s) => normal!(s, (Some(cone::U), 1), (None, 1)),
             Self::Sphere(s) => normal!(s, (Some(sphere::U), 1), (Some(sphere::V), 1)),
             Self::Torus(s) => normal!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
-            Self::Nurbs(n) => nurbs_normal(n, uv),
+            Self::Nurbs(n) => nurbs_normal(n, uv, patch_normal),
             Self::Procedural(p) => procedural_normal(p, uv),
+        }
+    }
+
+    /// [`Surface::normal_over`], on a rational net with each partial met with its enclosure
+    /// less the surface's travel along the other parameter ([`Surface::partial_across`]'s):
+    /// inside that box, and on a long narrow part (a small round's, along its rim) far
+    /// narrower. Any other surface's is [`Surface::normal_over`]'s, the same bits.
+    ///
+    /// `None` as [`Surface::normal_over`].
+    // perf: two more Taylor sums and quotients a part of a rational net.
+    #[must_use]
+    pub fn normal_less_travel_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
+        let net = match self {
+            Self::Nurbs(n) => Some(&**n),
+            Self::Procedural(p) => p.exact_net(),
+            _ => None,
+        };
+        match net.filter(|n| n.is_rational()) {
+            Some(n) => nurbs_normal(n, uv, patch_normal_less_travel),
+            None => self.normal_over(uv),
         }
     }
 
@@ -953,7 +973,7 @@ fn normal_parts(
 ///   `S_u = G'(u)` and `S_v = along`.
 fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
     if let Some(n) = p.exact_net() {
-        return nurbs_normal(n, uv);
+        return nurbs_normal(n, uv, patch_normal);
     }
     if matches!(
         p.definition(),
@@ -1085,9 +1105,13 @@ fn generator_jet(g: &Generator, t: Ivl) -> (Point3<Ivl>, Vec3<Ivl>) {
 }
 
 /// The hull of `S_u x S_v` of a NURBS surface over its knot-span parts of `uv`.
-fn nurbs_normal(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec3<Ivl>> {
+fn nurbs_normal(
+    n: &NurbsSurface<3>,
+    uv: Extent2d,
+    patch: impl Fn(&NurbsSurface<3>, [usize; 2], [Ivl; 2], u32) -> Option<Vec3<Ivl>> + Copy,
+) -> Option<Vec3<Ivl>> {
     if let Some(at) = off_knots(n, uv) {
-        return over_parts(at, |e| nurbs_normal(n, e), vec_hull);
+        return over_parts(at, |e| nurbs_normal(n, e, patch), vec_hull);
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
@@ -1096,11 +1120,41 @@ fn nurbs_normal(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec3<Ivl>> {
     let mut out: Option<Vec3<Ivl>> = None;
     for &(u0, u1, su) in &us {
         for &(v0, v1, sv) in &vs {
-            let r = patch_normal(n, [su, sv], [Ivl::new(u0, u1), Ivl::new(v0, v1)], BISECT)?;
+            let r = patch(n, [su, sv], [Ivl::new(u0, u1), Ivl::new(v0, v1)], BISECT)?;
             out = Some(out.map_or(r, |o| vec_hull(o, r)));
         }
     }
     out
+}
+
+/// [`patch_normal`] from the partials less their travel ([`met`]).
+fn patch_normal_less_travel(
+    n: &NurbsSurface<3>,
+    span: [usize; 2],
+    uv: [Ivl; 2],
+    depth: u32,
+) -> Option<Vec3<Ivl>> {
+    let e = n.expansion::<1>(span, uv, About::Middle).ok()?;
+    let both = e.partials_over(uv).and_then(|j| {
+        let su = met(&e, &j, ParamAxis::U, uv)?;
+        Ok(su.zip(met(&e, &j, ParamAxis::V, uv)?))
+    });
+    match both {
+        Ok(d) => {
+            let (su, sv) = d?;
+            finite_vec(Vec3::from(su).cross(Vec3::from(sv)))
+        }
+        Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
+            if depth > 0 =>
+        {
+            let [a, b] = halves(n, span, uv);
+            Some(vec_hull(
+                patch_normal_less_travel(n, span, a, depth - 1)?,
+                patch_normal_less_travel(n, span, b, depth - 1)?,
+            ))
+        }
+        Err(_) => None,
+    }
 }
 
 /// `S_u x S_v` of the piece on `span` over `uv`, bisected where the form cannot prove its

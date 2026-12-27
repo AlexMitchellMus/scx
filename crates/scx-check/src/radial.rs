@@ -16,7 +16,7 @@
 //!
 //! **The certificate.** Over a piece `[a, b]` of the interval the pass encloses `T`
 //! ([`Curve::enclose_jet_over`]), each use's uv ([`Curve2::enclose_over`]) and the normal
-//! over that box ([`Surface::normal_over`]; an offset's direction from its base's,
+//! over that box ([`Surface::normal_less_travel_over`]; an offset's direction from its base's,
 //! [`Surface::normal_direction_over`]), and so `S` and `C`. A pair keeps its order over
 //! the piece when its angle stays out of `[-w, w]` (mod a turn), `w` the pair's spread:
 //! `C < 0` (the angle is past a quarter turn either way), or `S > m`, or `S < -m`, with
@@ -1206,7 +1206,9 @@ fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Normal> {
         Surface::Procedural(p) if matches!(p.definition(), Definition::Offset(_)) => {
             leg.surface.normal_direction_over(bx).map(Normal::Scaled)
         }
-        s => s.normal_over(bx).map(Normal::Chart),
+        // A long narrow round's normal along its rim, without the rim's own length in it (row
+        // `PF10743`).
+        s => s.normal_less_travel_over(bx).map(Normal::Chart),
     }
 }
 
@@ -2378,6 +2380,63 @@ mod tests {
         assert!(used < 1 << 30, "{used}");
         assert_eq!(ask(used), (Why::Ceiling, used));
         assert_eq!(ask(used / 2).0, Why::Exhausted);
+    }
+
+    /// A quarter round of radius 0.01 on the rim of a post of radius 10, 0.07 radians of it in
+    /// one span, read along the lid: its normal there is the lid's all along, and the box says
+    /// so whole. The normal of the net's own partials holds the rim's length across the round
+    /// and does not tell up from down.
+    #[test]
+    fn a_small_rounds_normal_is_told_along_its_whole_rim() {
+        use super::{Normal, leg_normal};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::extent2d::Extent2d;
+        use scx_num::fmath::{cos, sin};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+        let (post, r, a) = (10.0, 0.01, 0.035);
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        // The rim's arc about z, and the section from the post's wall up to the lid z = 0: the
+        // middle poles stand out where the end tangents meet.
+        let arc = [(-a, 1.0), (0.0, cos(a)), (a, 1.0)];
+        let section = [(post, -r, 1.0), (post, 0.0, h), (post - r, 0.0, 1.0)];
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (turn, wu) in arc {
+            for (out, z, wv) in section {
+                let out = out / wu;
+                points.push([out * cos(turn), out * sin(turn), z]);
+                weights.push(wu * wv);
+            }
+        }
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(
+            knots(),
+            knots(),
+            Net::new(3, 3, points).unwrap(),
+            Some(Net::new(3, 3, weights).unwrap()),
+        )
+        .unwrap();
+        let round: Surface = Arc::new(net).into();
+        let lid = Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap());
+        let body = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 2).unwrap();
+        let mut w = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+        w.legs[0].surface = &round;
+        w.legs[0].pc = &lid;
+        w.legs[0].stalled = false;
+        let Some(Normal::Chart(n)) = leg_normal(&w.legs[0], 0.0, 1.0) else {
+            panic!("no normal")
+        };
+        // |S_u x S_v| at the rim's middle: the arc's speed there, 4 (post - r) tan(a / 2),
+        // by the section's at its end, 2 h r.
+        let half = 0.5 * a;
+        let length = 4.0 * (post - r) * sin(half) / cos(half) * 2.0 * h * r;
+        assert!(n.z.lo > 0.0, "{n:?}");
+        assert!(n.z.lo < length && length < n.z.hi, "{length} {n:?}");
+        let rim = Extent2d::from_bounds(0.0, 1.0, 1.0, 1.0).unwrap();
+        let own = round.normal_over(rim).unwrap();
+        assert!(own.z.lo < 0.0 && own.z.hi > 0.0, "{own:?}");
     }
 
     #[test]
