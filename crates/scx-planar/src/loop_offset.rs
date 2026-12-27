@@ -125,8 +125,9 @@ pub enum LoopOffsetError {
         /// Why.
         cause: NurbsSegmentsError,
     },
-    /// The crossing of the two moved segments at a corner the offset goes into is not
-    /// decided.
+    /// The crossing of the two moved segments at a corner the offset goes into, which the offset
+    /// needs to cut them, is not decided. A last test of the moved loop that cannot tell whether it
+    /// crosses itself is not this: the segments are returned then.
     Undecided {
         /// The segment after the corner.
         at: usize,
@@ -223,17 +224,24 @@ impl LoopOffsetError {
 /// swallows (its neighbours then meet at one point). A zero distance gives every segment as
 /// it is.
 ///
+/// A successful offset can still touch or overlap itself. The fold test needs a point more than the
+/// resolution from every side and joint. It can miss folds up to twice the resolution wide, which is
+/// a limit of that point and no allowance, and wider folds away from its probes; a crossing its
+/// numbers do not settle is not refused either. Check the returned loop before relying on it as a
+/// simple boundary.
+///
 /// # Errors
 ///
 /// [`LoopOffsetError::Distance`] for a distance not finite; [`LoopOffsetError::Closes`] where
 /// the offset closes the loop, and for no segments; [`LoopOffsetError::Crosses`] where two
 /// segments of the moved loop are proved to cross, and [`LoopOffsetError::Folds`] where it is
-/// proved to lie folded over itself though no two are (sides that touch, or overlap by less than
-/// twice the resolution, may come back); [`LoopOffsetError::ArcAtCorner`] and
+/// proved to lie folded over itself though no two are; [`LoopOffsetError::ArcAtCorner`] and
 /// [`LoopOffsetError::ArcsPart`] for a corner of arcs it does not move;
 /// [`LoopOffsetError::Ellipse`] for an ellipse arc; [`LoopOffsetError::Offset`] and
 /// [`LoopOffsetError::Pieces`] for a free curve whose offset is refused;
-/// [`LoopOffsetError::Undecided`] for a crossing not decided; the budget's and the stop's.
+/// [`LoopOffsetError::Undecided`] for a corner whose cut is needed and not decided (never for the
+/// moved loop's own crossings: where that test cannot tell, the segments are returned); the budget's
+/// and the stop's.
 pub fn offset_loop(
     segs: &[Segment],
     distance: f64,
@@ -314,7 +322,8 @@ fn uncrossed(
 /// [`crate::winding::winding`] asks for: one beside a segment can lie on another. The loop is
 /// closed for it by the chords of its joints, each within the resolution. Its own sense is taken
 /// from its area only where that is more than its rounding; else only twice round is a proof. So
-/// a fold with no room for such a point, less than two resolutions wide, is not told from a touch.
+/// a fold with no room for such a point, up to two resolutions wide, is missed, and so is a wider one
+/// away from the points asked: a limit of this proof, not a fold that is allowed.
 fn folded(
     flat: Vec<Segment>,
     res: Resolution,
