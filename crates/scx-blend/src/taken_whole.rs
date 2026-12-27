@@ -365,8 +365,8 @@ pub(crate) fn taken_whole(
     let mut arched: BTreeSet<EdgeId> = BTreeSet::new();
     // those faces by the walls they stand on
     let mut stood: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    // (each face is charged once, where it is judged; the read of one with arcs charges its own)
     for &f in &faces {
-        budget.charge(1)?;
         let Some(face) = body.face(f) else { continue };
         let Surface::Plane(plane) = face.surface() else {
             continue;
