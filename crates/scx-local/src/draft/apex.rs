@@ -4,81 +4,122 @@
 //! on that rim before writing the new rulings. The remaining straight sides
 //! of the cap bound a smaller polygon, coincide along a ridge, or disappear.
 //!
-//! The route is chosen from the body and the draft before anything is built. The cones close
-//! at the cap where their poles stand on it to rounding. Where they do not, but the rim left
-//! on the cap is no wider than the resolution, or the poles are no further than the
-//! resolution short of the cap, the asked angle and the closing one cannot be told apart: the
-//! walls take the closing angle, and the sliver between is recorded and named by a
-//! [`WarningKind::FeatureRemoved`] warning on each cone.
+//! The route is chosen from the body and the draft before anything is built, and asks two
+//! lengths, each against the resolution: the rim left on the cap is no wider than it, and the
+//! poles are no further than it short of the cap, along the pull. Beyond either the ordinary
+//! replacement decides. Within them the asked angle and the closing one cannot be told apart,
+//! and the walls take the closing angle: the sliver between is recorded and named by a
+//! [`WarningKind::FeatureRemoved`] warning on each cone. Only where both lengths are nothing but
+//! rounding ([`NIL`]) is the asked angle kept, and nothing said.
+//!
+//! All of it is read from the body's own fixed rim. Where on the neutral plane its origin lies
+//! says nothing of the draft, and a coordinate square to the pull nothing of a height.
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Removal, Removed, Report, Warning, WarningKind};
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
-use scx_curve::{Curve, Line};
+use scx_curve::{Curve, CurveError, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Point3;
+use scx_num::union_find::{join, root};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::{Drafted, Move, Pull, made_each, stated_each};
 use crate::error::{LocalDefect, LocalError};
 
+/// The part of a zone a rim or a gap at the cap is under where it is rounding alone.
+const NIL: f64 = 1e-3;
+
+/// What the roundings of a coordinate's making come to, of its size.
+const GRAIN: f64 = 64.0 * f64::EPSILON;
+
+/// What the recognition reads, a unit a use or a wall, on the caller's budget.
+pub(super) struct Reading<'a> {
+    pub(super) budget: &'a mut Budget,
+    pub(super) stop: &'a Stop,
+}
+
+impl Reading<'_> {
+    fn pay(&mut self, units: usize) -> Result<(), LocalError> {
+        self.stop.check().map_err(|_| LocalError::Stopped)?;
+        let units = u64::try_from(units).unwrap_or(u64::MAX);
+        Ok(self.budget.charge(units).map_err(CurveError::Exhausted)?)
+    }
+}
+
 /// The draft that closes `body`'s cap, or `None` where none does: the one asked, or the one
 /// within the resolution of it (module docs).
+// perf: a draft with a cone among its walls reads their edges once, and one within the
+// resolution of closing once more, with its walls made again.
 pub(super) fn closing(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    moves: &[(FaceId, Move)],
     d: &Pull,
+    read: &mut Reading<'_>,
 ) -> Result<Option<Closing>, LocalError> {
+    if !with.iter().any(|(_, s)| matches!(s, Surface::Cone(_)))
+        || d.dir.cross(d.normal).length() > 1e-12
+    {
+        return Ok(None);
+    }
     let zone = body.resolution().zone().mm();
-    let Some(rims) = rims(body, with, d) else {
+    let Some(rims) = rims(body, with, d, read)? else {
         return Ok(None);
     };
     // The rim left at the cap, negative past the pole, and how far the pole is before it.
-    let left = rims.radius - fmath::tan(d.angle.abs()) * rims.height;
-    let before = rims.height - rims.radius / fmath::tan(d.angle.abs());
-    if left.abs() <= rims.round {
-        return Ok(arranged(body, with, d, &rims).map(|shape| Closing {
-            shape,
-            with: with.to_vec(),
-            moves: moves.to_vec(),
-            angle: d.angle,
-            sliver: None,
-        }));
-    }
-    // A wider top is the ordinary replacement's to build.
+    let slope = fmath::tan(d.angle.abs());
+    let left = rims.radius - slope * rims.height;
+    let before = rims.height - rims.radius / slope;
+    // A wider top, or a pole further short, is the ordinary replacement's.
     if 2.0 * left > zone || before > zone {
         return Ok(None);
     }
-    let angle = fmath::atan2(rims.radius, rims.height).copysign(d.angle);
-    let near = Pull { angle, ..*d };
+    let rounding = GRAIN * rims.radius + slope * rims.along;
+    let exact = left.abs() <= rounding.min(NIL * zone) && before.abs() <= NIL * zone;
+    let angle = if exact {
+        d.angle
+    } else {
+        fmath::atan2(rims.radius, rims.height).copysign(d.angle)
+    };
+    // About the fixed rim itself, so nothing of the neutral plane's origin is in the walls.
+    let near = Pull {
+        angle,
+        origin: rims.foot,
+        ..*d
+    };
+    read.pay(with.len())?;
     let faces: Vec<FaceId> = with.iter().map(|w| w.0).collect();
     let (stated, not) = stated_each(body, &faces, &near)?;
     if !not.is_empty() {
         return Ok(None);
     }
     let (with, moves, _, _) = made_each(body, stated, &near, &BTreeMap::new())?;
-    Ok(arranged(body, &with, &near, &rims).map(|shape| Closing {
+    let shape = arranged(body, &with, &near, &rims, read)?;
+    Ok(shape.map(|shape| Closing {
         shape,
         with,
         moves,
         angle,
-        sliver: Some(rims.sliver(left.abs())),
+        sliver: (!exact).then(|| rims.sliver(left.abs())),
     }))
 }
 
 /// The rims of the walls asked, read before any new surface is placed.
 struct Rims {
-    /// The closing arcs' radius, and the cap's height over the neutral plane.
+    /// A vertex of the fixed rim.
+    foot: Point3,
+    /// The closing arcs' radius, and the cap's height over the fixed rim along the pull.
     radius: f64,
     height: f64,
-    /// What rounding leaves of a coordinate here, mm.
-    round: f64,
+    /// What rounding leaves of a length along the pull here, and of one across it, mm.
+    along: f64,
+    across: f64,
     /// The length of the fixed rim, an upper bound.
     base: Ivl,
 }
@@ -98,58 +139,87 @@ impl Rims {
     }
 }
 
-/// `None` where the walls' arcs away from the fixed rim are not of one radius at one height.
-fn rims(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Option<Rims> {
+/// The size of `p` along unit `n`, each coordinate at its own share: one square to `n` has none.
+fn seen(p: Point3, n: Vec3) -> f64 {
+    (p.x * n.x).abs() + (p.y * n.y).abs() + (p.z * n.z).abs()
+}
+
+/// `None` where the walls' arcs away from the fixed rim are not of one radius at one height, or
+/// the fixed rim is not on the neutral plane.
+fn rims(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    d: &Pull,
+    read: &mut Reading<'_>,
+) -> Result<Option<Rims>, LocalError> {
     let zone = body.resolution().zone().mm();
-    let far = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
-    let mut top: Option<(f64, f64)> = None;
-    let mut size = far(d.origin);
+    let mut top: Option<(f64, Point3)> = None;
+    let mut foot = None;
+    let (mut along, mut across) = (0.0_f64, 0.0_f64);
     let mut base = Ivl::from(0.0);
     let mut low = 0.0_f64;
     for (id, surface) in with {
         let round = matches!(surface, Surface::Cone(_));
-        for u in body.face(*id)?.uses() {
+        for u in body.face(*id).ok_or_else(defect)?.uses() {
+            read.pay(1)?;
             let e = u.edge();
             let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return None;
+                return Ok(None);
             };
-            let h = [e.start(), e.end()].map(|v| (v.point() - d.origin).dot(d.dir).abs());
-            size = size.max(far(e.start().point()));
+            let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
+            let h = ends.map(|p| (p - d.origin).dot(d.normal).abs());
+            let far = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+            for p in ends {
+                along = along.max(seen(p, d.dir));
+                across = across.max(far(p));
+            }
             if h[0] <= zone && h[1] <= zone {
                 low = low.max(h[0]).max(h[1]);
+                foot.get_or_insert(ends[0]);
                 base = base
                     + match curve {
                         Curve::Circle(c) => {
+                            let Some(period) = c.domain().period() else {
+                                return Ok(None);
+                            };
                             let turn = (Ivl::from(interval.max()) - Ivl::from(interval.min()))
-                                / Ivl::from(c.domain().period()?);
+                                / Ivl::from(period);
                             // the double is below the number
                             let tau = Ivl::new(TAU, TAU.next_up());
                             turn * tau * Ivl::from(c.radius().mm())
                         }
-                        _ => Ivl::from((e.end().point() - e.start().point()).length()),
+                        _ => Ivl::from((ends[1] - ends[0]).length()),
                     };
                 continue;
             }
             if let (Curve::Circle(c), true) = (curve, round) {
-                let r = c.radius().mm();
-                size = size.max(r);
+                let (r, o) = (c.radius().mm(), c.frame().origin());
                 match top {
-                    None => top = Some((r, h[0])),
-                    Some((r0, h0)) if (r - r0).abs() <= zone && (h[0] - h0).abs() <= zone => {}
-                    Some(_) => return None,
+                    None => top = Some((r, o)),
+                    Some((r0, o0))
+                        if (r - r0).abs() <= zone && (o - o0).dot(d.dir).abs() <= zone => {}
+                    Some(_) => return Ok(None),
                 }
             }
         }
     }
-    let (radius, height) = top?;
-    let round = (64.0 * f64::EPSILON * size.max(height)).min(zone);
-    // The fixed rim keeps its curves, so it has to be the walls' line on the neutral plane.
-    (low <= round).then_some(Rims {
+    let (Some((radius, centre)), Some(foot)) = (top, foot) else {
+        return Ok(None);
+    };
+    let height = (centre - foot).dot(d.dir).abs();
+    let size = radius.max(height);
+    let (along, across) = (GRAIN * (along + size), GRAIN * (across + size));
+    // The fixed rim keeps its curves, so it has to be the walls' line on the neutral plane, as
+    // far as an origin away from the body tells where that is.
+    let off = along + 8.0 * f64::EPSILON * seen(d.origin, d.normal);
+    Ok((low <= off.min(zone)).then_some(Rims {
+        foot,
         radius,
         height,
-        round,
+        along,
+        across,
         base,
-    })
+    }))
 }
 
 /// Walls that meet at their cap, on the surfaces they take.
@@ -174,19 +244,67 @@ struct Shape {
 /// Only a whole loop of a plane cap, opposite the fixed rim. Every corner
 /// must belong to a closing arc, so no unrelated plane intersection moves.
 /// What the walls sweep over on the way is the caller's to look for.
-fn arranged(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> Option<Shape> {
-    if !with.iter().any(|(_, s)| matches!(s, Surface::Cone(_)))
-        || d.dir.cross(d.normal).length() > 1e-12
-    {
-        return None;
+fn arranged(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    d: &Pull,
+    rims: &Rims,
+    read: &mut Reading<'_>,
+) -> Result<Option<Shape>, LocalError> {
+    // The walls' uses, and at most as many again of the cap's rim and of the walls' corners.
+    let mut uses = 0;
+    for (id, _) in with {
+        read.pay(1)?;
+        uses += body.face(*id).ok_or_else(defect)?.uses().count();
     }
+    read.pay(uses.saturating_mul(2))?;
+    let Some(found) = walls(body, with, d, rims) else {
+        return Ok(None);
+    };
+    // The cap may have any number of other loops.
+    let Some(face) = body.face(found.cap) else {
+        return Ok(None);
+    };
+    let mut ring = None;
+    for l in face.loops() {
+        read.pay(1)?;
+        for u in l.uses() {
+            read.pay(1)?;
+            if found.arcs.contains(&u.edge().id()) {
+                ring = Some(l.index());
+                break;
+            }
+        }
+        if ring.is_some() {
+            break;
+        }
+    }
+    Ok(ring.and_then(|ring| found.closed(body, with, ring, zone_of(body))))
+}
+
+fn zone_of(body: &Brep) -> f64 {
+    body.resolution().zone().mm()
+}
+
+/// What the walls have at the cap.
+struct Found {
+    cap: FaceId,
+    arcs: BTreeSet<EdgeId>,
+    tips: BTreeMap<VertexId, (VertexId, Point3)>,
+    lines: BTreeSet<EdgeId>,
+    top: Vec<EdgeId>,
+}
+
+/// The walls one by one: each from the fixed rim to one cap, the pole of each cone on it.
+fn walls(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> Option<Found> {
     let zone = body.resolution().zone().mm();
     let height = |p: Point3| (p - d.origin).dot(d.dir);
-    // A radius off by the rounding moves the pole by that over the slope.
-    let slope = fmath::tan(d.angle.abs()).min(1.0);
+    // How far a pole made here may stand off its arc's centre, along the pull and across it.
+    let along = (NIL * zone + 2.0 * rims.along).min(zone);
+    let across = (NIL * zone + 2.0 * rims.across).min(zone);
     let mut cap = None;
     let mut arcs = BTreeSet::new();
-    let mut tips = BTreeMap::new();
+    let mut closed: Vec<([VertexId; 2], Point3)> = Vec::new();
     let mut lines = BTreeSet::new();
     let mut top = Vec::new();
     let mut base = None;
@@ -247,14 +365,12 @@ fn arranged(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> O
             has_top = true;
             match (curve, pole) {
                 (Curve::Circle(c), Some(point)) => {
-                    if (c.frame().origin() - point).length() > 2.0 * rims.round / slope {
+                    let off = point - c.frame().origin();
+                    let up = off.dot(d.dir);
+                    if up.abs() > along || (off - d.dir * up).length() > across {
                         return None;
                     }
-                    // Arcs that share an end close at one pole, whichever walls they are on.
-                    let [a, b] = e.ends().map(|v| *tips.entry(v).or_insert((v, point)));
-                    for tip in tips.values_mut().filter(|t| t.0 == b.0) {
-                        *tip = a;
-                    }
+                    closed.push((e.ends(), point));
                     arcs.insert(e.id());
                 }
                 (Curve::Line(_), None) => {
@@ -268,66 +384,121 @@ fn arranged(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> O
             return None;
         }
     }
-    let cap = cap?;
-    let face = body.face(cap)?;
-    let ring = face
-        .loops()
-        .find(|l| l.uses().any(|u| arcs.contains(&u.edge().id())))?;
-    if ring.uses().len() != arcs.len() + top.len()
-        || !ring.uses().all(|u| tips.contains_key(&u.start().id()))
-        || (ring.index() == 0 && face.loops().len() != 1)
-        || (ring.index() != 0 && !top.is_empty())
-    {
-        return None;
+    Some(Found {
+        cap: cap?,
+        arcs,
+        tips: tips(&closed, across + along)?,
+        lines,
+        top,
+    })
+}
+
+/// The one tip of each run of arcs that share an end, whichever walls they are on: the end first
+/// met, at its arc's pole. `None` where the poles of a run are not one point to `within`.
+fn tips(
+    arcs: &[([VertexId; 2], Point3)],
+    within: f64,
+) -> Option<BTreeMap<VertexId, (VertexId, Point3)>> {
+    let mut at = BTreeMap::new();
+    let mut first = Vec::new();
+    let mut sets = Vec::new();
+    for (ends, pole) in arcs {
+        let [a, b] = ends.map(|v| {
+            *at.entry(v).or_insert_with(|| {
+                first.push((v, *pole));
+                sets.push(sets.len());
+                sets.len() - 1
+            })
+        });
+        join(&mut sets, a, b);
     }
-    for (id, surface) in with {
-        if let Surface::Plane(p) = surface {
-            for u in body.face(*id)?.uses() {
-                let point = tips
-                    .get(&u.start().id())
-                    .map_or_else(|| u.start().point(), |v| v.1);
-                if (point - p.frame().origin()).dot(*p.frame().z()).abs() > zone {
-                    return None;
+    let mut out = BTreeMap::new();
+    for (&v, &i) in &at {
+        out.insert(v, *first.get(root(&mut sets, i))?);
+    }
+    arcs.iter()
+        .all(|(ends, pole)| {
+            let tip = out.get(&ends[0]);
+            tip.is_some_and(|(_, p)| (*pole - *p).length() <= within)
+        })
+        .then_some(out)
+}
+
+impl Found {
+    /// The shape left where loop `ring` of the cap is all the walls' own.
+    fn closed(
+        self,
+        body: &Brep,
+        with: &[(FaceId, Surface)],
+        ring: usize,
+        zone: f64,
+    ) -> Option<Shape> {
+        let Self {
+            cap,
+            arcs,
+            tips,
+            mut lines,
+            top,
+        } = self;
+        let face = body.face(cap)?;
+        let ring = face.loops().find(|l| l.index() == ring)?;
+        if ring.uses().len() != arcs.len() + top.len()
+            || !ring.uses().all(|u| tips.contains_key(&u.start().id()))
+            || (ring.index() == 0 && face.loops().len() != 1)
+            || (ring.index() != 0 && !top.is_empty())
+        {
+            return None;
+        }
+        for (id, surface) in with {
+            if let Surface::Plane(p) = surface {
+                for u in body.face(*id)?.uses() {
+                    let point = tips
+                        .get(&u.start().id())
+                        .map_or_else(|| u.start().point(), |v| v.1);
+                    if (point - p.frame().origin()).dot(*p.frame().z()).abs() > zone {
+                        return None;
+                    }
                 }
             }
         }
-    }
-    let ends = |e| {
-        let [a, b] = body.edge(e)?.ends();
-        Some([tips.get(&a)?.0, tips.get(&b)?.0])
-    };
-    // Every straight side must retain a positive length and direction.
-    // The ruled strip then cannot turn inside out before the limiting cap.
-    for &e in &top {
-        let edge = body.edge(e)?;
-        let [a, b] = ends(e)?;
-        let old = edge.end().point() - edge.start().point();
-        let new = tips.get(&b)?.1 - tips.get(&a)?.1;
-        if old.dot(new) <= zone * old.length() || old.cross(new).length() > zone * old.length() {
-            return None;
-        }
-    }
-    let ridge = match top.as_slice() {
-        [one, two] => {
-            let [a, b] = ends(*one)?;
-            let other = ends(*two)?;
-            if a == b || (other != [a, b] && other != [b, a]) {
+        let ends = |e| {
+            let [a, b] = body.edge(e)?.ends();
+            Some([tips.get(&a)?.0, tips.get(&b)?.0])
+        };
+        // Every straight side must retain a positive length and direction.
+        // The ruled strip then cannot turn inside out before the limiting cap.
+        for &e in &top {
+            let edge = body.edge(e)?;
+            let [a, b] = ends(e)?;
+            let old = edge.end().point() - edge.start().point();
+            let new = tips.get(&b)?.1 - tips.get(&a)?.1;
+            if old.dot(new) <= zone * old.length() || old.cross(new).length() > zone * old.length()
+            {
                 return None;
             }
-            lines.remove(two);
-            Some((*one, *two, other == [b, a]))
         }
-        [_] => return None,
-        _ => None,
-    };
-    Some(Shape {
-        cap,
-        hole: (ring.index() != 0).then_some(ring.index()),
-        arcs,
-        tips,
-        ridge,
-        lines,
-    })
+        let ridge = match top.as_slice() {
+            [one, two] => {
+                let [a, b] = ends(*one)?;
+                let other = ends(*two)?;
+                if a == b || (other != [a, b] && other != [b, a]) {
+                    return None;
+                }
+                lines.remove(two);
+                Some((*one, *two, other == [b, a]))
+            }
+            [_] => return None,
+            _ => None,
+        };
+        Some(Shape {
+            cap,
+            hole: (ring.index() != 0).then_some(ring.index()),
+            arcs,
+            tips,
+            ridge,
+            lines,
+        })
+    }
 }
 
 fn defect() -> LocalError {
@@ -483,5 +654,107 @@ impl Shape {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    /// A post of radius 5 and height 10, its wall in `n` pieces.
+    fn post(n: u32) -> Brep {
+        let doc = Document::default();
+        let on = |k: u32| {
+            let (s, c) = fmath::sin_cos(TAU * f64::from(k % n) / f64::from(n));
+            Point2::new(5.0 * c, 5.0 * s)
+        };
+        let arc = |k| Segment::arc(Point2::new(0.0, 0.0), on(k), on(k + 1), Sense::Forward);
+        let region = Region::new((0..n).map(arc).collect(), vec![], doc.resolution()).unwrap();
+        let mm = Length::from_mm;
+        let span = scx_make::Span::new(mm(0.0), mm(10.0));
+        scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// Whether the walls of `body` close at `slope` on a grant of `limit` units, and what the
+    /// reading spent.
+    fn asked(
+        body: &Brep,
+        slope: f64,
+        limit: u64,
+        halted: bool,
+    ) -> (Result<Option<usize>, LocalError>, u64) {
+        let pull = Pull {
+            normal: Vec3::Z,
+            origin: Point3::ORIGIN,
+            dir: Vec3::Z,
+            angle: fmath::atan(slope),
+            tol: body.resolution().xsect().mm(),
+        };
+        let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        let walls: Vec<_> = body.faces().filter(wall).map(scx_brep::Face::id).collect();
+        let (stated, not) = stated_each(body, &walls, &pull).unwrap();
+        assert!(not.is_empty());
+        let with = made_each(body, stated, &pull, &BTreeMap::new()).unwrap().0;
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        if halted {
+            stop.set();
+        }
+        let mut read = Reading {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let got = closing(body, &with, &pull, &mut read);
+        let tips = |c: Closing| {
+            c.shape
+                .tips
+                .values()
+                .map(|t| t.0)
+                .collect::<BTreeSet<_>>()
+                .len()
+        };
+        (got.map(|c| c.map(tips)), budget.used())
+    }
+
+    /// A rim in many pieces closes at one tip, for work that grows as the pieces do, charged
+    /// where it closes and where it does not. A unit short is an exhausted budget, and a stop
+    /// is a stop.
+    #[test]
+    fn a_rim_in_many_pieces_is_read_at_a_charge() {
+        let mut spent = Vec::new();
+        for n in [16, 64] {
+            let body = post(n);
+            let (got, used) = asked(&body, 0.5, u64::MAX, false);
+            assert_eq!(got.unwrap(), Some(1));
+            let (open, less) = asked(&body, 0.4, u64::MAX, false);
+            assert_eq!(open.unwrap(), None);
+            assert!(less >= 4 * u64::from(n) && less < used);
+            for (slope, all) in [(0.5, used), (0.4, less)] {
+                assert!(asked(&body, slope, all, false).0.is_ok());
+                let (short, _) = asked(&body, slope, all - 1, false);
+                let short = short.unwrap_err();
+                assert!(
+                    matches!(
+                        short,
+                        LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(_)))
+                    ),
+                    "{short:?}"
+                );
+                let (halted, _) = asked(&body, slope, all, true);
+                assert!(matches!(halted, Err(LocalError::Stopped)));
+            }
+            spent.push(used);
+        }
+        assert!(
+            matches!(spent.as_slice(), [a, b] if *b <= 4 * a),
+            "{spent:?}"
+        );
     }
 }

@@ -1977,25 +1977,34 @@ mod closing_arcs {
     }
 
     /// A solid in which the Full check finds nothing, and leaves nothing open but, under Prove,
-    /// two walls of one cone that share its tip and no edge (row PF10746).
+    /// two walls of one cone that share its tip and nothing else (row PF10746).
     fn sound(body: &Brep, proofs: Proofs) {
         let settings = Settings::new().with_proofs(proofs);
         let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let report = scx_check::check(body, &mut cx, Scope::Full).unwrap();
-        let edges = |id: FaceId| {
+        let cone = |id: FaceId| {
             let face = body.faces().find(|f| f.id() == id).unwrap();
-            assert!(matches!(face.surface(), Surface::Cone(_)), "{report:?}");
-            face.loops()
-                .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-                .collect::<Vec<_>>()
+            let Surface::Cone(c) = face.surface() else {
+                panic!("{report:?}");
+            };
+            let rim: BTreeSet<_> = face.uses().map(|u| u.edge().id()).collect();
+            let at: BTreeSet<_> = face.uses().map(|u| u.start().id()).collect();
+            (c.pole().point, *c.frame().z(), c.half_angle(), rim, at)
         };
         for open in &report.undecided {
             let scx_check::Undecided::SsiRefused { a, b, .. } = open else {
                 panic!("{report:?}");
             };
-            let (one, two) = (edges(*a), edges(*b));
-            assert!(proofs == Proofs::Prove && !one.iter().any(|e| two.contains(e)));
+            let (p, z, half, rim, at) = cone(*a);
+            let (q, y, other, rest, to) = cone(*b);
+            let one = (p - q).length() < 1e-9
+                && z.cross(y).length() < 1e-12
+                && (half - other).abs() < 1e-12;
+            let shared: Vec<_> = at.intersection(&to).collect();
+            let tip = matches!(shared.as_slice(), [v]
+                if (body.vertex(**v).unwrap().point() - p).length() < 1e-9);
+            assert!(proofs == Proofs::Prove && one && tip && rim.is_disjoint(&rest));
         }
         assert!(
             report.class == Class::Solid && report.list.is_empty(),
@@ -2221,6 +2230,78 @@ mod closing_arcs {
         assert_eq!(done.body.faces().len(), 5);
         assert!((vol(&done.body) - 1000.0 - cone).abs() < 1e-6);
         assert_eq!(collapsed(&done), 0);
+    }
+
+    /// A post of radius 5 and height 100 at `x`, drafted to leave a rim of `left` on its cap,
+    /// about the plane of its foot with its origin at `o`.
+    fn tall(x: f64, left: f64, o: [f64; 2], proofs: Proofs) -> Result<Done<Drafted>, LocalError> {
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let post = with_cx(|cx| scx_make::cylinder(&at, mm(5.0), mm(100.0), cx)).unwrap();
+        let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        let wall = post.body.faces().find(wall).unwrap().id();
+        let plane = neutral([o[0], o[1], 0.0], [0.0, 0.0, 1.0]);
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let angle = fmath::atan((5.0 - left) / 100.0);
+        draft_faces(&post.body, &[wall], &plane, up(), angle, &mut cx)
+    }
+
+    /// Where on the neutral plane its origin lies says nothing of the draft, nor does where the
+    /// part stands: a top wider than the resolution stays, a pole further short of the cap than
+    /// it is refused, and between the two the tip is on the cap and named.
+    #[test]
+    fn the_origin_of_the_neutral_plane_does_not_decide_what_closes() {
+        let far = f64::from(1_u32 << 30);
+        for x in [0.0, -65_536.0] {
+            for o in [[0.0, 0.0], [far, 0.0], [-far, far]] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let run = |left| tall(x, left, o, proofs);
+                    let peak = |b: &Brep| {
+                        let z = b.vertices().map(|v| v.point().z);
+                        z.fold(f64::NEG_INFINITY, f64::max)
+                    };
+                    for left in [0.0, 1e-6, 4e-6, -1e-7, -4e-7] {
+                        let done = run(left).unwrap();
+                        let faces = done.body.faces().len();
+                        assert_eq!(faces, 2, "{x} {o:?} {left}");
+                        assert!((peak(&done.body) - 100.0).abs() < 1e-9);
+                        assert_eq!(collapsed(&done), usize::from(left != 0.0));
+                        sound(&done.body, proofs);
+                    }
+                    for left in [5.1e-6, 7e-6] {
+                        let done = run(left).unwrap();
+                        assert_eq!(done.body.faces().len(), 3, "{x} {o:?} {left}");
+                        assert!((peak(&done.body) - 100.0).abs() < 1e-9);
+                        assert_eq!(collapsed(&done), 0);
+                    }
+                    for left in [-7e-6, -1e-6] {
+                        let got = run(left);
+                        assert!(
+                            matches!(got, Err(LocalError::Refused(LocalRefusal::Replace(_)))),
+                            "{x} {o:?} {left}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two arcs about different axes that share their ends do not close at one tip.
+    #[test]
+    fn a_lens_is_no_cone() {
+        let p = Point2::new;
+        let (a, b) = (p(0.0, -4.0), p(0.0, 4.0));
+        let outline = vec![
+            Segment::arc(p(-3.0, 0.0), a, b, Sense::Forward),
+            Segment::arc(p(3.0, 0.0), b, a, Sense::Forward),
+        ];
+        let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(10.0));
+        let lens = with_cx(|cx| scx_make::extrude(&region, &plain(), span, cx)).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            assert!(run(&lens.body, 0.0, 0.5, proofs).is_err());
+        }
     }
 
     /// A boss closes on its plate and a post round a void its cone clears; the walls of a hole

@@ -614,21 +614,60 @@ fn draft_made(
     if let Some(r) = rim::choose(body, &with)? {
         return rim::build(body, &r, cx);
     }
-    // Round walls that meet in a point at their cap (`apex`). On the way they may sweep over a
-    // face they do not touch: a pin in the hole they close, a void or a blind hole in the post.
-    if let Some(end) = apex::closing(body, &with, &moves, draft)? {
-        let mut done = end.build(body, cx)?;
-        let checked = break_through(
-            body,
-            &done.body,
-            &end.moves,
-            end.angle,
-            (&[], end.met()),
-            cx,
-        )?;
-        done.report.work = done.report.work.saturating_add(checked);
-        return Ok(done);
+    // Round walls that meet in a point at their cap (`apex`). The reading is charged whether or
+    // not they do, and what is built is built on what it left.
+    let mut budget = cx.budget();
+    let mut read = apex::Reading {
+        budget: &mut budget,
+        stop: cx.stop,
+    };
+    let end = apex::closing(body, &with, draft, &mut read);
+    let spent = budget.used();
+    cx.scratch.note_charged(spent);
+    let made = (with, moves, leans, fits);
+    let done = end.and_then(|end| {
+        cx.metered(&mut budget, |cx| match end {
+            Some(end) => draft_closed(body, &end, cx),
+            None => draft_open(body, faces, made, (neutral, pull, angle), draft, cx),
+        })
+    });
+    if done.is_err() {
+        cx.scratch.note_unreported(spent);
     }
+    let mut done = done?;
+    done.report.work = done.report.work.saturating_add(spent);
+    Ok(done)
+}
+
+/// The body closed as `end` says. On the way the walls may sweep over a face they do not touch: a
+/// pin in the hole they close, a void or a blind hole in the post.
+fn draft_closed(
+    body: &Brep,
+    end: &apex::Closing,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
+    let mut done = end.build(body, cx)?;
+    let checked = break_through(
+        body,
+        &done.body,
+        &end.moves,
+        end.angle,
+        (&[], end.met()),
+        cx,
+    )?;
+    done.report.work = done.report.work.saturating_add(checked);
+    Ok(done)
+}
+
+/// [`draft_made`] where the walls do not close the body at a cap.
+fn draft_open(
+    body: &Brep,
+    faces: &[FaceId],
+    (with, moves, leans, fits): Made,
+    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    draft: &Pull,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
     // A whole round wall contracting: the body less its radial sweep (`contract`).
     if let Some(c) = contract::choose(body, &with)? {
         return contract::build(body, &c, cx);
