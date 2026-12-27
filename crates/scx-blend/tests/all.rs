@@ -118,6 +118,7 @@ mod cone_rim_beside_seam;
 mod cone_wall;
 mod conic_root_round;
 mod consumed;
+mod contact_turns;
 mod convex_turn_walls;
 mod corner;
 mod corner_face_taken;
