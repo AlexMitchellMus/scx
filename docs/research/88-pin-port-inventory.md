@@ -173428,3 +173428,8 @@ PR #801 (donmahallem, issue #787): fifteen private binomials are `scx_algo::bern
 - **A flat wall that touches the boss** (within eight zones, apart or crossing) is refused as `WallsCross` or `SharedEdge`.
 - **Left:** between two parallel bosses the gap is read from the two stored origins with rounding: misread by at most 1.3e-10 mm for origins 2^21 mm apart along the axis, 4e-6 mm at 2^36 mm and 8e-5 mm at 2^40 mm (4,000 random directions each, on a copy of the formula).
 - Volumes agree with an integral of our own. Tests: scx-blend `between_flat.rs`, `between_lids.rs`. sampled: none new. retries: none.
+
+## PF10394 as built (12-27): the end of a round between two faces on a cone that runs against its frame
+- `Cone::slope()` counts along the cone's own axis, which runs against the frame's z for a reversed cone, as every mirrored body has. `between/lid.rs` used it along the frame's z in two places: `Form::of` (the apex of the quadric) and `leaves` (how a cone leaves the wall's rim). Both read `Cone::slope_along_z()` now. The third reading there is squared and doesn't change.
+- Before: chamfered feet in a mirrored body were filled 2 mm short of the plate, with nothing found by the Full check; chamfered rims were refused `EndNotSquare`, conical ends `InTheWay`. The unmirrored twins were refused, and built right. It came with #665 and was never on main.
+- Tests: scx-blend `between_lids.rs`: rims and conical ends mirrored, proved and sampled, as many faces and the volume worked out apart; the chamfered foot refused both ways. sampled: as before. retries: none. slow-downs: none expected, not measured.
