@@ -5,17 +5,27 @@
 //! The enclosure's integrand is `I(u, v) = -(S_z - z0) (S_u x S_v)_z` (`enclose`; `z` the
 //! field's axis in its turned frame, [`Flux`]), and a cell
 //! between two constant `v` over a trim along `u` is `integral of I` over a rectangle of the
-//! surface's own `(u, v)`. For these four kinds `I` is a polynomial in `A(u) = a cos u +
-//! b sin u` times trigonometric (a cylinder's and a cone's: polynomial) functions of `v`,
-//! where `a`, `b` and `c` are the world-`z` components of the surface's `x`, `y` and `z`
-//! axes (the last times the sense). So `I = g0(v) + g1(v) A + g2(v) A^2` and
+//! surface's own `(u, v)`. Each kind is `S = O + rho(v) (cos u X + sin u Y) + eta(v) Z`, `X`,
+//! `Y` and `Z` the stored axes (the last times the sense). With `a`, `b` and `c` their
+//! world-`z` components, `na`, `nb` and `nc` those of `Y x Z`, `Z x X` and `X x Y`, and
+//! `A(u) = a cos u + b sin u`, `N(u) = na cos u + nb sin u`,
 //!
-//! `P(u, v) = u G0(v) + A1(u) G1(v) + A2(u) G2(v)`,
+//! `I = nc (g0(v) + g1(v) A) + n1(v) N + g2(v) A N`
 //!
-//! with `A1 = a sin u - b cos u`, `A2 = (a^2 + b^2) u / 2 + (a^2 - b^2) sin(2u) / 4 + a b
-//! sin^2 u` the integrals of `A` and `A^2` and `G_i` those of `g_i`, has `P_uv = I`. The
-//! rectangle's integral is the four corners' sum, in [`Ivl`], with no remainder. The sense
-//! flips the world normal (`det = -1`), so it multiplies `P`.
+//! with `g0 = (h + c eta) rho rho'`, `g1 = rho^2 rho'`, `n1 = -(h + c eta) rho eta'` and `g2 =
+//! -rho^2 eta'`: trigonometric (a cylinder's and a cone's: polynomial) functions of `v`. So
+//!
+//! `P(u, v) = nc (u G0(v) + A1(u) G1(v)) + N1(u) H1(v) + A2(u) G2(v)`,
+//!
+//! with `A1 = a sin u - b cos u`, `N1 = na sin u - nb cos u` and `A2 = (a na + b nb) u / 2 +
+//! (a na - b nb) sin(2u) / 4 + (a nb + b na) sin^2(u) / 2` the integrals of `A`, `N` and `A N`
+//! and the capitals those of `g0`, `g1`, `n1` and `g2`, has `P_uv = I`. The rectangle's
+//! integral is the four corners' sum, in [`Ivl`], with no remainder.
+//!
+//! The cross products are taken from the stored axes, not read off them (`na = a` for an
+//! exact rotation): a frame's axes are unit and square within roundings only, and reading
+//! them off left out `h` times the area times those roundings, more than the enclosure's
+//! width where the field's zero is far from the surface.
 //!
 //! Each antiderivative below is tabulated by hand from the surface's parametrisation
 //! (`scx-surface`); the tests check them against a Gauss-Legendre quadrature of the same
@@ -101,8 +111,10 @@ struct Kind {
     a: Ivl,
     b: Ivl,
     c: Ivl,
-    /// `1` or `-1`: the sense's flip of the world normal.
-    det: f64,
+    /// The world `z` of the cross products `y x z`, `z x x` and `x x y` of those axes.
+    na: Ivl,
+    nb: Ivl,
+    nc: Ivl,
     /// The span of one quarter arc of `u` (`period / 4`).
     u_span: f64,
     /// What `v` is.
@@ -129,6 +141,11 @@ enum Shape {
 
 fn i(x: f64) -> Ivl {
     Ivl::from(x)
+}
+
+/// The last component of `p x q`.
+fn cross_last(p: [f64; 3], q: [f64; 3]) -> Ivl {
+    i(p[0]) * i(q[1]) - i(p[1]) * i(q[0])
 }
 
 impl Kind {
@@ -171,15 +188,19 @@ impl Kind {
             Shape::Cone { .. } => (0.25, VAxis::Height),
             Shape::Torus { .. } => (0.25, VAxis::Turn),
         };
-        let pick = |v: [f64; 3]| flux.turn(v)[2];
+        let x = flux.turn(frame.x().to_array());
+        let y = flux.turn(frame.y().to_array());
+        let z = flux.turn(frame.z().to_array());
         let h = i(flux.coord(frame.origin())) - i(flux.at);
         Some(Self {
             shape,
             h,
-            a: i(pick(frame.x().to_array())),
-            b: i(pick(frame.y().to_array())),
-            c: i(pick(frame.z().to_array())) * i(det),
-            det,
+            a: i(x[2]),
+            b: i(y[2]),
+            c: i(z[2]) * i(det),
+            na: cross_last(y, z) * i(det),
+            nb: cross_last(z, x) * i(det),
+            nc: cross_last(x, y),
             u_span,
             v,
         })
@@ -213,53 +234,53 @@ impl Kind {
     fn prim(&self, u: Ivl, v: Ivl) -> Ivl {
         let (su, cu) = u.sin_cos();
         let s2u = i(2.0) * su * cu;
-        let (a, b) = (self.a, self.b);
+        let (a, b, na, nb) = (self.a, self.b, self.na, self.nb);
         let a1 = a * su - b * cu;
-        let a2 = (a * a + b * b) * u * i(0.5) + (a * a - b * b) * s2u * i(0.25) + a * b * su * su;
-        let (g0, g1, g2) = self.g(v);
-        i(self.det) * (u * g0 + a1 * g1 + a2 * g2)
+        let m1 = na * su - nb * cu;
+        let a2 = (a * na + b * nb) * u * i(0.5)
+            + (a * na - b * nb) * s2u * i(0.25)
+            + (a * nb + b * na) * su * su * i(0.5);
+        let (g0, g1, h1, g2) = self.g(v);
+        self.nc * (u * g0 + a1 * g1) + m1 * h1 + a2 * g2
     }
 
-    /// `(G0, G1, G2)(v)`, the integrals of `g0, g1, g2`.
-    fn g(&self, v: Ivl) -> (Ivl, Ivl, Ivl) {
+    /// `(G0, G1, H1, G2)(v)`, the integrals of `g0, g1, n1, g2`.
+    fn g(&self, v: Ivl) -> (Ivl, Ivl, Ivl, Ivl) {
         let (h, c) = (self.h, self.c);
         match self.shape {
             Shape::Cylinder { r } => {
                 let r = i(r);
-                let g1 = -r * (h * v + c * v * v * i(0.5));
-                (i(0.0), g1, -r * r * v)
+                let h1 = -r * (h * v + c * v * v * i(0.5));
+                (i(0.0), i(0.0), h1, -r * r * v)
             }
             Shape::Cone { r0, k } => {
                 let (r0, k) = (i(r0), i(k));
                 let (v2, v3) = (v * v * i(0.5), v * v * v * (i(1.0) / i(3.0)));
-                let g0 = c * k * (r0 * h * v + (r0 * c + k * h) * v2 + k * c * v3);
-                let alpha = h - c * k * r0;
-                let beta = c * (i(1.0) - k * k);
-                let g1 = -(r0 * alpha * v + (r0 * beta + k * alpha) * v2 + k * beta * v3);
-                let g2 = -(r0 * r0 * v + r0 * k * (v * v) + k * k * v3);
-                (g0, g1, g2)
+                // `rho' = k eta'`, so `g0 = -k n1` and `g1 = -k g2`.
+                let p = r0 * h * v + (r0 * c + k * h) * v2 + k * c * v3;
+                let q = r0 * r0 * v + r0 * k * (v * v) + k * k * v3;
+                (k * p, k * q, -p, -q)
             }
             Shape::Sphere { r } => {
                 let r = i(r);
                 let t = Trigs::of(v);
                 let rr = -(r * r);
-                let g0 = rr * (h * c * t.s1 + r * c * c * t.m);
-                let g1 = rr * (h * t.c2 + i(2.0) * r * c * t.sc2);
+                let g0 = rr * (h * t.s1 + r * c * t.m);
+                let g1 = rr * (r * t.sc2);
+                let h1 = rr * (h * t.c2 + r * c * t.sc2);
                 let g2 = rr * (r * t.c3);
-                (g0, g1, g2)
+                (g0, g1, h1, g2)
             }
             Shape::Torus { big, small } => {
                 let (rb, r) = (i(big), i(small));
                 let t = Trigs::of(v);
-                let g0 = -(r * c)
-                    * (-(rb * h) * t.cos + rb * c * r * t.sin2 + r * h * t.s1 + c * r * r * t.m);
-                let g1 = -r
-                    * (rb * h * t.sin - rb * rb * c * t.cos
-                        + i(3.0) * rb * c * r * t.s1
-                        + r * h * t.c2
-                        + i(2.0) * c * r * r * t.sc2);
+                let g0 =
+                    -r * (-(rb * h) * t.cos + rb * c * r * t.sin2 + r * h * t.s1 + c * r * r * t.m);
+                let g1 = -r * (-(rb * rb) * t.cos + i(2.0) * rb * r * t.s1 + r * r * t.sc2);
+                let h1 =
+                    -r * (rb * h * t.sin + rb * c * r * t.s1 + r * h * t.c2 + c * r * r * t.sc2);
                 let g2 = -r * (rb * rb * t.sin + i(2.0) * rb * r * t.c2 + r * r * t.c3);
-                (g0, g1, g2)
+                (g0, g1, h1, g2)
             }
         }
     }
@@ -404,6 +425,34 @@ mod tests {
                 Surface::Torus(Torus::new(f, mm(5.0), mm(1.5), sense).unwrap()),
             ),
         ]
+    }
+
+    /// A frame's axes are square only within roundings. A cone to its apex on such a frame, the
+    /// field across its axis and its zero far off: with `X = e_x`, `Y = e_y` and `Z = (8 eps,
+    /// 0, 1)` the wall's flux over a full turn is `-pi/3` exactly, whatever the height `h` of
+    /// the origin, where reading the cross products off the axes added `pi h 8 eps`.
+    #[test]
+    fn a_frame_square_within_roundings_only_keeps_the_flux() {
+        let z = Vec3::new(8.0 * f64::EPSILON, 0.0, 1.0);
+        let f =
+            Frame::from_axes(Point3::new(1000.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), z).unwrap();
+        let mm = Length::from_mm;
+        let cone = Cone::new(f, mm(1.0), -PI / 4.0, Sense::Forward).unwrap();
+        let k = cone.slope();
+        let flux = Flux {
+            axis: Axis::X,
+            at: 0.0,
+        };
+        let turn = (i(0.0), Ivl::new(2.0 * PI, (2.0 * PI).next_up()));
+        let got = rect_on(&Surface::Cone(cone), &f, flux, turn, (i(0.0), i(1.0))).unwrap();
+        // `-pi (1 + k + k^2 / 3)`, `k` within an ulp of `-1`.
+        let want = -PI * (1.0 + k + k * k / 3.0);
+        let slack = 4.0 * f64::EPSILON;
+        assert!(
+            got.lo <= want + slack && got.hi >= want - slack,
+            "{got:?} vs {want}"
+        );
+        assert!(got.hi - got.lo <= 1e-11, "{got:?}");
     }
 
     /// The closed-form rectangle integral against Simpson's rule on the same integrand from
