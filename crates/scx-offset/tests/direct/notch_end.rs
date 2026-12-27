@@ -280,8 +280,8 @@ fn a_notch_end_costs_what_it_reports() {
         ("used up", "offset", 885, 6),
         ("stopped", "move", 1256, 10),
         ("stopped", "offset", 1357, 10),
-        ("with the wall", "move", 1779, 6),
-        ("with the wall", "offset", 1674, 6),
+        ("with the wall", "move", 1843, 6),
+        ("with the wall", "offset", 1706, 6),
     ];
     assert_eq!(costs, pinned);
 }

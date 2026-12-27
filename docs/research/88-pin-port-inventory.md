@@ -171743,7 +171743,7 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - **Where it is asked.** Before anything is built, by the direct move and by the face offset. `tip::road_of` reads from the body given whether the end closes, turns over, meets a face behind a corner or only
   loses a side, and whether the faces it draws back along reach over all of the space, their holes and outlines read edge by edge. A space chosen is the answer: a refused Boolean, a spent budget or a stop is the move's error, and no other route is tried. An end used up or
   stopped that no space is made for is not wound round either. Two shapes are left to the plain routes from the start: a dip in the roof beyond a corner of four faces, where the body goes on higher than the roof's plane, and a corner where the body touches itself along an edge. The face offset leaves two more to its other routes, also from the start: an end that only leaves a corner of four faces, which the replacement takes apart (`Way::corner`), and a body of planes all of whose faces move, which the winding route closes in turn (`planar::grows`, PF8509).
-- **Moved with other faces**, those go first and the end alone after them; the direct move does that only with the floor and walls of the same notch, since the bevels of a rim are such ends too and its own routes follow them. A face that the others close without its own move, the floor of a slot whose walls meet, stays with the winding route.
+- **Moved with other faces**, those go first and the end alone after them; the direct move does that only with the floor and walls of the same notch, since the bevels of a rim are such ends too and its own routes follow them. A face that the others close without its own move, the floor of a slot whose walls meet, stays with the winding route, and so does one that closes together with a moved face beside it (two short walls of a slot's corner, `tip::closes_with_another`).
 - **The winding route** takes a refusal of the replacement, and of its defects only a loop or a shell found turned over or a loop left open (`join::moved_past`): plane faces that passed each other. A stop, a spent budget and any other defect are the offset's error.
 - **The work** reported is what was spent, the search for the space and a route that was left included, and every step of the join runs in what the steps before it left: the sweep, the replacement, the rebuilt loops, the breakthrough, the winding's stages and the checks. No offset or direct edit succeeds with more work than its limit. A last check shares what is left between pairs of faces, so the least budget can be a few units above the work: 6 on 782, 10 on 1,256.
 - **What is said.** `EndedShort`, or the face closed in the report, as for a boss. An end used up on the block's side rather than in a corner of three faces says nothing.
@@ -171762,9 +171762,9 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   |---|---|
   | wrong without a word -> right | 1,492 |
   | wrong -> refused by name | 174 |
-  | refused -> right | 3,916 |
+  | refused -> right | 3,928 |
   | right -> right | 3,208 |
-  | refused -> refused | 1,578 |
+  | refused -> refused | 1,566 |
   | right -> anything else, or anything wrong | 0 |
 
   The strict local move: 286 wrong are refused by name, 862 right stay, 12 right are refused, 2,296 are refused as before. The volumes agree within 6.3e-8, all but three within 1e-8.

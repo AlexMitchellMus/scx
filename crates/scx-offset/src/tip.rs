@@ -472,7 +472,8 @@ fn parts(
 /// The end of a notch or a rib among several moved faces that is used up on its way or stops on a
 /// face behind its corner, alone or with the others, and how far it goes. The others are moved first
 /// then, and it alone after them: each stands at its target either way. Not a face that the others
-/// close without it, the floor of a slot whose walls meet.
+/// close without it, the floor of a slot whose walls meet, nor one that closes together with a moved
+/// face beside it: the winding route closes both at once.
 ///
 /// # Errors
 ///
@@ -514,13 +515,47 @@ pub(crate) fn end_among(
                 continue;
             }
             let alone = |road| matches!(road, Road::Space(way) if way.ends);
-            if closes(asks) || alone(way_of(body, face, d.mm(), &mut sides, meter)?) {
+            if (closes(asks) || alone(way_of(body, face, d.mm(), &mut sides, meter)?))
+                && !closes_with_another(body, face, asks, far, meter)?
+            {
                 return Ok(Some((id, d)));
             }
         }
         Ok(None)
     })
     .1
+}
+
+/// Whether a moved face beside `face` is used up by the same move: the two close with each other, and
+/// neither can stay while the other goes.
+fn closes_with_another(
+    body: &Brep,
+    face: Face<'_>,
+    asks: &[(FaceId, Length)],
+    far: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let beside: BTreeSet<FaceId> = face
+        .uses()
+        .flat_map(|u| u.edge().fins())
+        .map(|x| x.face)
+        .filter(|&f| f != face.id())
+        .collect();
+    for f in beside {
+        meter.spend(asks.len())?;
+        if !asks.iter().any(|a| a.0 == f && a.1.mm() != 0.0) {
+            continue;
+        }
+        let Some(other) = body.face(f) else {
+            continue;
+        };
+        let n = other.uses().count();
+        meter.spend(n.saturating_mul(n.saturating_add(asks.len())))?;
+        if crate::used_up::closing(body, other, asks, far, false).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// [`end_among`] for the direct move: only where all the others meet the end in a concave edge, as
