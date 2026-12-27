@@ -320,3 +320,29 @@ fn a_joint_on_one_of_the_points_is_no_biarc() {
     assert!(close(second.end(), end) && along(leaves, *y));
     assert!(along(joint, on) && along(arrives, *-y));
 }
+
+/// An arc to a point a hair off straight ahead bends to that point's side by the closed radius, and
+/// ends on it: `chord^2 / (2 off)`.
+#[test]
+fn an_arc_almost_straight_ends_on_its_point() {
+    for k in 1..400 {
+        let k = f64::from(k);
+        let t = unit(fmath::sin(k), fmath::cos(1.7 * k), fmath::sin(2.3 * k));
+        let side = t.cross(*unit(1.0, k, -3.0)).normalized().unwrap();
+        for lean in [3e-9, 1e-8, 1e-7, 1e-5] {
+            let end = O + *t * 10.0 + *side * (10.0 * lean);
+            let arc = arc_leaving(O, t, end);
+            let PathSeg::Arc { centre, angle, .. } = arc else {
+                panic!("{k} {lean}: {arc:?}")
+            };
+            let radius = 5.0 / lean;
+            assert!(
+                (angle / (2.0 * lean) - 1.0).abs() < 1e-6,
+                "{k} {lean}: {angle}"
+            );
+            let off = centre.distance(O + *side * radius);
+            assert!(off < 1e-6 * radius, "{k} {lean}: {centre:?} {off}");
+            assert!(arc.end().distance(end) < 1e-15 * radius, "{k} {lean}");
+        }
+    }
+}

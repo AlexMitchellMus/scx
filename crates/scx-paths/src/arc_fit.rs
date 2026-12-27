@@ -72,7 +72,10 @@ pub fn arc_leaving(a: Point3, t: UnitVec3, b: Point3) -> PathSeg {
     let line = PathSeg::Line { a, b };
     let chord = b - a;
     let ahead = t.dot(chord);
+    // Taken square to the tangent twice: once leaves a rounding of the chord along it, which for a
+    // point almost straight ahead is more than the side itself.
     let side = chord - t * ahead;
+    let side = side - t * t.dot(side);
     let off = side.length();
     // (the pin's share: a side no more than the rounding of the chord is straight on)
     if off <= 1e-9 * chord.length() && ahead >= 0.0 {
@@ -89,7 +92,7 @@ pub fn arc_leaving(a: Point3, t: UnitVec3, b: Point3) -> PathSeg {
     if angle.is_nan() || angle < MIN_ARC_TURN {
         return line;
     }
-    let radius = chord.dot(chord) / (2.0 * chord.dot(*normal));
+    let radius = chord.dot(chord) / (2.0 * off);
     PathSeg::Arc {
         a,
         centre: a + normal * radius,
