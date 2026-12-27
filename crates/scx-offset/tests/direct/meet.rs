@@ -919,7 +919,17 @@ fn strip_and_ends(b: &Brep) -> (FaceId, [FaceId; 2]) {
     (strip, ends)
 }
 
-/// The triangles that close with the chamfer are said, where they closed, unless they were picked.
+/// Whether `w` says that an end not picked went.
+fn end_said(w: &Warning) -> bool {
+    matches!(
+        w.kind,
+        WarningKind::FaceUsedUp { .. } | WarningKind::EndWentWithBlend { .. }
+    )
+}
+
+/// The triangles that close with the chamfer are said once each, unless they were picked: as the
+/// chamfer's own ends by `direct`, which reads those first, as used up by `scx_local`, where they
+/// closed.
 #[test]
 fn the_end_panels_that_close_with_a_chord_are_said() {
     bar::in_both(|cx| {
@@ -930,8 +940,15 @@ fn the_end_panels_that_close_with_a_chord_are_said() {
             for id in ends {
                 assert!(out.changes.faces.kept(id).is_empty());
             }
-            let used = |w: &Warning| matches!(w.kind, WarningKind::FaceUsedUp { .. });
-            out.report.warnings.into_iter().filter(used).collect()
+            let gone: Vec<_> = out.report.warnings.into_iter().filter(end_said).collect();
+            let own = WarningKind::EndWentWithBlend { blend: strip };
+            assert!(gone.iter().all(|w| w.kind == own), "{gone:?}");
+            let out = scx_local::delete_faces(&h, picks, cx).unwrap();
+            let used = out.report.warnings.into_iter().filter(end_said);
+            let used: Vec<_> = used.collect();
+            let of = |said: &[Warning]| said.iter().map(|w| w.entity).collect::<Vec<_>>();
+            assert_eq!(of(&gone), of(&used));
+            used
         };
         // Each closes where a rail of the round ends on the skew side: one on the wall, 0.35 up,
         // the other on the bottom, 0.35 in.
@@ -996,7 +1013,7 @@ fn an_end_panel_stays_where_a_face_it_closes_on_goes_too() {
             .faces()
             .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
         let round = round.unwrap().id();
-        let used = |w: &&Warning| matches!(w.kind, WarningKind::FaceUsedUp { .. });
+        let used = |w: &&Warning| end_said(w);
         let both: [Delete; 2] = [
             |b, f, cx| scx_local::delete_faces(b, f, cx).map_err(|e| format!("{e:?}")),
             |b, f, cx| direct::delete_faces(b, f, cx).map_err(|e| format!("{e:?}")),
@@ -1022,8 +1039,9 @@ fn an_end_panel_stays_where_a_face_it_closes_on_goes_too() {
                         continue;
                     };
                     for w in out.report.warnings.iter().filter(used) {
+                        // the chamfer's own end is said with no place
                         let WarningKind::FaceUsedUp { at, .. } = w.kind else {
-                            unreachable!()
+                            continue;
                         };
                         let [x, y, z] = at.map(Mm::mm);
                         let p = Point3::new(x, y, z);

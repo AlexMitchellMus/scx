@@ -99,7 +99,7 @@ pub fn with_flat_ends(
 }
 
 /// [`with_flat_ends`] of a person's pick: a chord chamfer's own end goes with it only where both faces
-/// beside the chamfer are proved to cover it whole ([`scx_local::chord_ends`], rows `PF9761` and
+/// beside the chamfer are proved to cover each face of it not picked ([`scx_local::chord_ends`], rows `PF9761` and
 /// `PF9234`). One that is not stays, and the deletion that then fails names it. A chord chamfer that
 /// is a plain net has no such proof, so its ends stay too ([`cut_straight`]).
 ///
@@ -115,7 +115,8 @@ pub fn with_flat_ends_covered(
     let tol = cx.doc.resolution().zone().mm();
     let goes = |end: &crate::SquareEnd| {
         let chord = chords.chamfers.contains(&end.blend) || cut_straight(body, end, tol);
-        !chord || end.faces().all(|f| chords.covered.contains(&f))
+        let held = |f: FaceId| faces.contains(&f) || chords.covered.contains(&f);
+        !chord || end.faces().all(held)
     };
     with_ends_that(body, faces, goes, cx)
 }
