@@ -109,17 +109,19 @@ mod thin_ring {
 
     #[test]
     fn fewer_triangles_as_the_tube_gets_thinner() {
+        // The display's counts are the pin's grid (11,264 triangles at 1 mm): a display mesh
+        // does not take the proved mesh's steps, which are finer there.
         let chord = 0.0057;
-        for (r, cap) in [
-            (1.0, 16_384),
-            (0.1, 4096),
-            (0.03, 4096),
-            (0.01, 2048),
-            (0.003, 1024),
-            (0.001, 1024),
+        for (r, proved, display) in [
+            (1.0, 16_384, 12_000),
+            (0.1, 4096, 4096),
+            (0.03, 4096, 2304),
+            (0.01, 2048, 1024),
+            (0.003, 1024, 1024),
+            (0.001, 1024, 1024),
         ] {
             let b = torus([0.0; 3], 10.0, r);
-            for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (proofs, cap) in [(Proofs::Sample, display), (Proofs::Prove, proved)] {
                 let m = mesh(&b, chord, proofs);
                 check_ring(&b, &m, 10.0, r, chord, cap);
             }

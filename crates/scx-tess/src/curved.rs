@@ -246,7 +246,8 @@ impl Rules {
         })
     }
 
-    /// Use the separate sag proof for the two directions of a thin ring, in displays too.
+    /// The rules of `face` in a proved mesh: on a whole thin ring ([`RingGrid`]) the two bends
+    /// are bounded apart. A display's face takes [`Rules::of`]: its grid has the pin's size.
     pub(crate) fn for_face(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let mut rules = Self::of(face.surface(), spec)?;
         if let Kind::Round { apart, .. } = &mut rules.kind
@@ -289,7 +290,8 @@ impl Rules {
         self
     }
 
-    /// Whether the two bends of this torus are bounded apart ([`apart_sag`]).
+    /// Whether these are a torus's whose hole is narrower than its tube, or a whole thin ring's
+    /// in a proved mesh ([`RingGrid`]): its two bends are bounded apart ([`apart_sag`]).
     pub(crate) const fn is_apart(&self) -> bool {
         matches!(self.kind, Kind::Round { apart: true, .. })
     }
@@ -941,8 +943,11 @@ pub(crate) struct RingGrid {
 }
 
 impl RingGrid {
-    /// Chord alone, on a complete ring. Use separate steps where the outer radius
-    /// calls for at least three times as many steps as the tube in the small-sag limit.
+    /// The steps of a complete ring at chord alone; `None` for any other face or ask, which
+    /// keeps the lattice of equilateral triangles. Only where the outer radius is nine times
+    /// the tube's or more (a circle's steps go with the root of its radius: three times as many
+    /// round the axis as round the tube). Both ways are proved triangle by triangle, on either
+    /// side of the nine: it says which grid is laid, never what a triangle may stand off.
     pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let Surface::Torus(t) = face.surface() else {
             return None;
@@ -985,18 +990,15 @@ impl RingGrid {
         if a.1 == b.1 || seam()? != a || seam()? != b || uses.next().is_some() {
             return None;
         }
-        // Both samplers halve quarters. On a rational quarter the fastest angle
-        // per unit parameter is 4 tan(pi/8) at the middle (differentiate the
-        // half-angle formula in edge::sampled). This also covers equal angles.
-        // Spend at most two thirds on the widest parallel, even for an inside
-        // seam. Give the tube all the room the last halving left.
+        // The proved sampler halves a circle's quarters ([`crate::edge`]), so the step round
+        // the axis is a quarter turn halved until the widest parallel sags two thirds of the
+        // chord at most, whichever parallel the seam is. The tube has all that this leaves.
         let chord = spec.chord().mm();
         let limit = ring_step(outer, chord * (2.0 / 3.0));
-        let mut along = 4.0 * tan(PI / 8.0);
-        while along.min(FRAC_PI_2) > limit {
+        let mut along = FRAC_PI_2;
+        while along > limit {
             along *= 0.5;
         }
-        let along = along.min(FRAC_PI_2);
         let s = sin(0.25 * along);
         let left = chord - 2.0 * outer * s * s;
         Some(Self {
@@ -1005,8 +1007,8 @@ impl RingGrid {
         })
     }
 
-    /// The arc step for the proved edge sampler and its chord for the display sampler.
-    pub(crate) fn lengths(self, curve: &Curve, trim: &UseGeom) -> Option<(f64, f64)> {
+    /// The longest arc of a segment of the seam `curve`, by the direction its pcurve runs in.
+    pub(crate) fn length(self, curve: &Curve, trim: &UseGeom) -> Option<f64> {
         let Curve::Circle(c) = curve else { return None };
         let UseGeom::Pcurve {
             curve: Curve2::AngleLine(line),
@@ -1019,8 +1021,10 @@ impl RingGrid {
             AngleAxis::U => self.along,
             AngleAxis::V => self.across,
         };
-        let radius = c.radius().mm();
-        Some((radius * step, 2.0 * radius * sin(step * 0.5)))
+        // A step of exactly a halved quarter must not round to one segment more, which the
+        // sampler would double: a billionth of room, no segment longer by it (they are whole
+        // parts of a turn), and every triangle is checked after.
+        Some(c.radius().mm() * step * (1.0 + 1e-9))
     }
 }
 
@@ -1387,6 +1391,11 @@ fn tube_sag(rho: f64, r2: f64) -> Option<f64> {
 /// the corners, so a circle of the same radius encloses them (Kirszbraun), and they lie on the
 /// tube's circle: the turned point is within [`tube_sag`] of it. Nothing here asks how wide the
 /// torus's hole is. A corner on the pole is on the axis and has no angle.
+///
+/// On a whole thin ring ([`RingGrid`]) that circle is far wider than the tube, as the triangle is
+/// long round the axis. There the turned corners are read on the tube's circle itself: they lie
+/// on one arc of less than half a turn, so their hull lies between the arc and its chord, no
+/// farther from the arc than its sag, `2 tube sin²(arc / 4)`.
 fn apart_sag(rules: &Rules, at: impl Iterator<Item = (Point2, bool)>, r2: f64) -> Option<f64> {
     let Kind::Round {
         centre, tube, v, ..
@@ -1415,9 +1424,6 @@ fn apart_sag(rules: &Rules, at: impl Iterator<Item = (Point2, bool)>, r2: f64) -
     }
     let s = sin(0.25 * span);
     let across = if rules.ring_grid {
-        // In the meridian half plane all the turned corners are on one tube arc.
-        // Their convex hull stays between that arc and its chord. The original
-        // triangle's enclosing circle can be much larger than the tube itself.
         let span = top - bottom;
         if !(0.0..PI).contains(&span) {
             return None;
@@ -5921,6 +5927,8 @@ fn ring_lattice(s: &mut Points, surface: &Surface, lo: Point2, hi: Point2) -> Op
     let q = quad(s, lo, hi)?;
     let mut us = aligned_lines(s, &q, 0, (lo.x, hi.x))?;
     let mut vs = aligned_lines(s, &q, 1, (lo.y, hi.y))?;
+    // A very fine grid starts from evenly chosen lines, so that it fits in memory. That is no
+    // cap on the mesh: a triangle past the chord is refined as any other, or the budget ends.
     let _ = crate::sampled::thin(&mut us, &mut vs);
     let su = (us.len() + 1) as f64 / (hi.x - lo.x);
     let sv = (vs.len() + 1) as f64 / (hi.y - lo.y);
