@@ -472,3 +472,38 @@ fn walls_written_past_the_last_turn_are_left_open() {
     rb.around = [1e17, 1e17 + 16.0];
     assert!(near(&rb).is_none());
 }
+
+/// PF10175: half a cone and the other half of a cylinder, their axes a hundredth apart both ways,
+/// cross in two arcs inside both trims, where the cone's radius passes the cylinder's halfway up.
+/// The radii at the foot, 0.5 apart, made that `Empty`. The general intersector may be asked.
+#[test]
+fn a_cone_and_a_cylinder_on_opposite_halves_keep_their_crossing() {
+    use core::f64::consts::PI;
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let k = Cone::new(up([0.0; 3]), mm(1.5), fmath::atan(-1.0), Sense::Forward).unwrap();
+    let c = Cylinder::new(up([0.01, 0.01, 0.0]), mm(1.0), Sense::Forward).unwrap();
+    let half = |s: &Surface, u: [f64; 2]| {
+        let at = |u: f64, v: f64| match s {
+            Surface::Cone(k) => k.from_step(Point2::new(u, v)),
+            Surface::Cylinder(k) => k.from_step(Point2::new(u, v)),
+            _ => panic!("a wall"),
+        };
+        let (p, q) = (at(u[0], 0.0), at(u[1], 1.0));
+        ext([p.x.min(q.x), p.x.max(q.x)], [p.y.min(q.y), p.y.max(q.y)])
+    };
+    // A place of the crossing on each side, by hand: on the cone at y > 0, on the cylinder below
+    // its own axis, and off every end.
+    for side in [-1.0, 1.0] {
+        let y = 0.005_f64;
+        let x = 0.01 + side * (1.0 - (y - 0.01) * (y - 0.01)).sqrt();
+        let z = 1.5 - fmath::hypot(x, y);
+        assert!(y > 0.0 && y < 0.01 && (z - 0.5).abs() < 0.02, "{x} {z}");
+    }
+    let (a, b) = (Surface::Cone(k), Surface::Cylinder(c));
+    let (ae, be) = (half(&a, [0.0, PI]), half(&b, [PI, 2.0 * PI]));
+    for (s, se, t, te) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+        let got = kind(&intersect(s, se, t, te, [Accuracy::ZERO; 2], res));
+        let kept = matches!(got, Kind::Pieces(1.., _) | Kind::General);
+        assert!(kept, "{got:?}");
+    }
+}

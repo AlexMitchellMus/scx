@@ -855,8 +855,8 @@ impl<'a> Sides<'a> {
     }
 
     /// A lower bound on the distance of two walls whose angles come together at `u` and whose
-    /// heights are nearest at `v` ([`Self::facing`]). `None` for cones apart in the angle, and
-    /// where the walls are not shown to lie on two sides of a height, a radius or an angle: they
+    /// heights are nearest at `v` ([`Self::facing`]). `None` for cones apart in the angle or
+    /// side by side in height, and where the walls are not shown to lie on two sides of a height, a radius or an angle: they
     /// may cross, as walls on axes square to each other do, however near one place of each is.
     ///
     /// The snap moves a cylinder's points less along the axis than across it ([`shared`]), so
@@ -877,6 +877,11 @@ impl<'a> Sides<'a> {
             let (across, up) = (fmath::hypot(r - s, chord) - wall, up - slide);
             return (across.max(up) > self.rounding)
                 .then(|| fmath::hypot(across.max(0.0), up.max(0.0)));
+        }
+        // Over heights both walls hold, a cone's radius runs: its gap to the other at one of them
+        // bounds nothing, and the two may cross between.
+        if v.width() > 0.0 {
+            return None;
         }
         let least = fmath::hypot(p[0] - q[0], up) - self.delta;
         (turn == 0.0 && least > self.rounding).then_some(least)
