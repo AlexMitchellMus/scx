@@ -174815,3 +174815,11 @@ Each repair is the author's commit, with ours after it where named.
 - A report number is an `xs:string`: white space round it is kept, unlike that of other texts.
 - The list of documents is bounded by the reader's limits on bytes and elements.
 - Left: the occurrence path of a nominal (issue #889). Solidcore has no QIF reader. sampled: none. retries: none.
+
+## PF10543 as built (12-27, PR #855 by maxwxyz, part of issue #423): offset, direction and runout of a tolerance zone
+
+- **Held now, read and written**: the signed offset of a projected zone beside its length; a directed or oriented zone with the datum system of its own; a runout zone's angles and the two features one may be measured from, in their order. Before, each was a listed loss. The records and rules are in research/100 ("Zone definitions and directions").
+- **Editions**, against the long forms of 1 to 4: offset and runout are in all four; directed and oriented zones from 2; `ANGULAR` and `SYMMETRICAL_TO` as directions from 4. A tolerance the asked edition has no record for is left out and listed, or the strict writer refuses.
+- **Ours on top**: the second end of a runout reference is no component of a group it starts from (for user attributes too); a reference is held only by a tolerance of its ends' part, every face they lead to included, also where two share a zone; a zone with more than 64 definitions, or planes, is not written (`step_pmi_too_many_zone_definitions`), as the reader would drop the rest; a reference by a relationship of one more kind is listed and not held. The product data seed of `scx-fuzz` has the new records.
+- `scx-qif` names a direction and a runout and leaves the tolerance out, as for a projected zone.
+- Tests: scx-step `tests/write/tolerances.rs`, scx-qif `tests/qif/requirements.rs`. sampled: none. retries: none. slow-downs: none measured. solidcore: not asked, file reading only.
