@@ -83,7 +83,7 @@ use scx_surface::{
     curve_surface_end_gaps, curve_surface_gap, one_period, read_as,
 };
 
-use crate::ball_ring::{SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
+use crate::ball_ring::{Ring, SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
 use crate::build::line_gap;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
@@ -13675,6 +13675,11 @@ fn inside_and_closed(
 /// Whether each face of `side`'s straight edge `ed`, which dips into `ball` between two crossings,
 /// makes a curve with it that closes the dip ([`inside_and_closed`]): `false` where one of them, a
 /// plane, is read as touching the ball or missing it, and the edge itself bounds the ball there.
+///
+/// PF7694: so it does where the plane's circle with the ball runs past the edge into that face by no
+/// more than the reach ([`Ring::ends_at`]): the arc there and the edge are one place, and the edge
+/// stands for both. A ball the zone deep in a block's top, over its rim, dips that little into the side.
+/// Not where the circle runs that little past the edge out of the face (PF2234).
 pub(crate) fn dip_closed(
     ops: Operands<'_>,
     (side, ed): (Side, Edge<'_>),
@@ -13702,6 +13707,14 @@ pub(crate) fn dip_closed(
             Side::B => [(ball, &theirs), (wall, &mine)],
         };
         let [p, q] = crate::contact::pair_accuracy(ops, pair, budget, stop)?;
+        if let (Surface::Sphere(k), Surface::Plane(plane), EdgeShape::Curve { curve, .. }) =
+            (ball.surface(), wall.surface(), ed.shape())
+            && let reach = ops.coincidence(p, q)
+            && Ring::on_plane(k, plane, reach, ops.a.resolution().zone().mm())
+                .is_some_and(|ring| ring.ends_at(plane, (curve, fin.sense), reach))
+        {
+            return Ok(false);
+        }
         let extents = match side {
             Side::A => [&we, &be],
             Side::B => [&be, &we],
@@ -13775,12 +13788,14 @@ fn passes_seam(
     let [p, q] = ends;
     let t1 = other.unwrap_or_else(|| about(if on_seam(p).is_some() { q } else { p }));
     let reach = ops.coincidence(recorded(ed.accuracy()), None);
+    let zone = ops.a.resolution().zone().mm();
     let slack = reach / c.radius().mm();
     faces.iter().filter(|o| o.side != side).any(|o| {
         let Surface::Plane(p) = o.face.surface() else {
             return false;
         };
-        let Some(SeamAtPlane::Crosses([lo, hi])) = seam_at_plane((k, 0.0), c, (p, 0.0), t0, reach)
+        let Some(SeamAtPlane::Crosses([lo, hi])) =
+            seam_at_plane((k, 0.0), c, (p, 0.0), t0, (reach, zone))
         else {
             return false;
         };
@@ -13802,6 +13817,7 @@ fn passes_seam(
 // form for a seam the touch is on.
 fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) -> bool {
     let [a, b] = faces;
+    let zone = ops.a.resolution().zone().mm();
     [(Side::A, a, b), (Side::B, b, a)]
         .into_iter()
         .any(|(side, own, other)| {
@@ -13837,7 +13853,7 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
                 let t = min + (t - min).rem_euclid(TAU);
                 let slack = reach / r;
                 (t <= max + slack || t >= min + TAU - slack)
-                    && seam_at_plane((k, 0.0), c, (plane, 0.0), t, reach).is_some()
+                    && seam_at_plane((k, 0.0), c, (plane, 0.0), t, (reach, zone)).is_some()
                     && passes_by((k, 0.0), o + flat * (r / out), plane, reach)
             })
         })
@@ -13861,13 +13877,11 @@ fn seam_inside(
     let Curve::Circle(c) = e else {
         return false;
     };
+    let read = (reach, ops.a.resolution().zone().mm());
     let dip = match s {
-        Surface::Sphere(k) => {
-            let read = (reach, ops.a.resolution().zone().mm());
-            seam_dip(ops.of(side), ed, c, k, t.mid(), read)
-        }
+        Surface::Sphere(k) => seam_dip(ops.of(side), ed, c, k, t.mid(), read),
         Surface::Plane(p) => seam_surface(ops.of(side), ed)
-            .and_then(|k| seam_at_plane((k, 0.0), c, (p, 0.0), t.mid(), reach))
+            .and_then(|k| seam_at_plane((k, 0.0), c, (p, 0.0), t.mid(), read))
             .and_then(|met| match met {
                 SeamAtPlane::Crosses(dip) => Some(dip),
                 SeamAtPlane::Apart => None,

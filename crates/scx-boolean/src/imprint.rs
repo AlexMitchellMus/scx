@@ -4166,7 +4166,7 @@ impl Build<'_> {
                     return false;
                 };
                 matches!(
-                    seam_at_plane((k, 0.0), c, (plane, 0.0), interval.mid(), reach),
+                    seam_at_plane((k, 0.0), c, (plane, 0.0), interval.mid(), (reach, zone)),
                     Some(SeamAtPlane::Crosses([lo, hi]))
                         if lo - slack <= interval.min()
                             && interval.max() <= hi + slack

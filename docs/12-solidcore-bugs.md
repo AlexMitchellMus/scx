@@ -9544,3 +9544,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, `chamfer_sides`): 919.449803 for both faces at 6 and 30 degrees; 0.001984 and 37.080384 at 4 and 45; 3.285254 on the second at 1 and 45. Between two arcs 2 and 5 at 45 fail (status 1001), 3 at 30 is `TooLarge`. It turns the size into two offsets on the edge's own faces, or at their wedge, and rolls those over (`prepare_sized_offsets`, `tangent_rollover_supports`), which keeps neither the distance nor the angle.
 - By its two distances past an arc in two faces that runs into a flat (pin d3f0f86edc, height 10): 2.303835 and 0.941490 beside an arc r 2 of 60 degrees, corner 150, takes 11.872146 for 13.810112, and 178.163749 on nets; 0.3 on the flat and 3.616770 beside r 4 of 40 degrees, corner 130, 77.597077 for 13.377343; 0.3 and 3.934065 beside the first, 305.896916 for 18.179373. By the angle it refuses the three. A ball of 3 beside the arc r 4 is right, nets too (11.710994); scx refuses it on nets (row PF10343).
 - scx: right (row PF9530; before, 1 at 45 on the second took 426.617643).
+
+### `bodies-the-resolution-deep-in-each-other-left-apart`
+
+**Bodies that overlap by exactly the resolution are left apart, or joined without their common part.**
+
+- Input: acid test 4's second body: two cylinders of radius 5 and 60 high, their axes 9.99999 apart, and a ball of radius 5 set 1e-5 into the end of the first; joined. And the ball and the cylinder alone, joined, cut and met.
+- Truth: one solid of 9948.377. The ball and the end cross in a circle of radius sqrt(h (2 R - h)) = 0.01 (h = 1e-5, R = 5); their common part is a cap of pi h^2 (R - h / 3) = 1.57e-9.
+- solidcore (0b976da3bc, run on the whole body; e5dbdcde30 on the pair): the three stay three solids, valid. The ball and the cylinder alone are joined at 1e-5; the cut leaves the cylinder whole and the common part is empty, up to 1.5e-5.
+- scx: one solid, the dent and the cap, from the resolution up (PF7694).
+- Evidence: crates/scx-lab/cases/acid_4_bored_cube.points (`final`, `pair`), crates/scx-boolean/tests/ball_at_the_zone.rs.
