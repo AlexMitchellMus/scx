@@ -172132,3 +172132,13 @@ on its rim, which the kernel's search has already read.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10234 as built (12-27): a long pcurve fit keeps the samples of the spans a round left alone
+
+- **Before** (outside PR #789 by brett19): each round of a pcurve fit read every span at 16 points. A halving often leaves most pieces of a long fit as they were, to the bit.
+- **Now** (scx-surface `fit_pcurve.rs`, `PreviousSamples`): with 64 spans or more, on a NURBS face with no pole to check, the round before is kept. A span takes its samples from there where both ends, the degree, the `p` knots on each side and the `p + 1` controls are the same bits. A sample rounded onto the upper knot reads the next piece, so such a span is read again. The stop is looked at and the samples charged before the look-up.
+- Same results and charges to the bit in 552 fits, at 345 small budgets and, with every reuse worked out again, in the progress suites.
+- Cost, instructions in release: `a_bow_past_a_cut_counts_with_the_wall_and_the_end` 5,101 to 2,946 G (with #768 1,870 G); long fits 3 to 44% fewer; fits under 64 spans the same.
+- Memory: 40 bytes a span and two rounds at once, 327 KB at 4,093 spans.
+- pin: nothing to port. sampled, retries: none. slow-downs: none measured; a span looked up and not found costs the look-up.
+- Not cured here: the fits of 8,187 rounds in that test. Their nets have knots from `2^34`, where one step of a double is 1.2e-4 mm on the face and the aim is 5e-6, so no pcurve can come within it.
