@@ -725,13 +725,15 @@ impl Affine {
     /// `-A⁻¹ t`. A mirror in a plane through the origin square to an axis is its own inverse
     /// exactly. `None` for an entry not finite, for a determinant [`Self::is_regular`] does not
     /// prove apart from 0 (nor where two axes are some 1e160 times shorter than the third), where
-    /// an entry of the inverse, or a product that its translation sums, is past the range of a
-    /// double, and where the axes are so near one plane that the determinant rounds to 0 here.
+    /// an entry of the inverse, or a product or a sum on the way to its translation, is past the
+    /// range of a double, and where the axes are so near one plane that the determinant rounds
+    /// to 0 here.
     ///
     /// The products of three entries leave that range long before the inverse does (at a
     /// uniform scale of 1e-103 or 1e103). So a map with an entry, other than 0, outside
     /// `[2^-128, 2^128]` is inverted in numbers whose exponent has no limit (`Wide`). The
-    /// switch changes no bit: inside it every number on the way is 0 or a normal double.
+    /// switch changes no bit: inside it every number on the way is 0 or a normal double. Outside
+    /// it an inverse whose products and sums plain doubles hold keeps their bits too.
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         if !self.is_regular(0.0).is_yes() {
