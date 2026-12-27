@@ -17,7 +17,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
     RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Curve2, Ellipse, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -423,6 +423,60 @@ pub fn tilted_sheet(tilt: f64, r: f64) -> (Brep, EdgeId) {
         })
         .map(scx_brep::Edge::id);
     (body, rim.unwrap())
+}
+
+/// A strip of floor and the round of radius `r` rising from its long edge, a rail at `at` along
+/// `axis`: the round's normal there is `off` radians from the floor's, `up`. Returns the sheet and the rail.
+pub fn railed_round(at: Point3, [axis, up]: [Vec3; 2], r: f64, off: f64) -> (Brep, EdgeId) {
+    let side = axis.cross(up);
+    let to = |x: f64, y: f64, z: f64| at + side * x + axis * y + up * z;
+    let (o, long) = (to(r * fmath::sin(off), 0.0, r * fmath::cos(off)), 0.4);
+    let round = Cylinder::new(
+        // the seam at the top, outside the patch; the normal towards the axis, as the floor's is
+        Frame::new(o, axis, up).unwrap(),
+        Length::from_mm(r),
+        Sense::Reversed,
+    );
+    let round = Surface::Cylinder(round.unwrap());
+    let floor = Surface::Plane(Plane::new(Frame::new(at, up, side).unwrap()));
+    // the round's quarter from the rail up to `(1, 0)` of its section
+    let arc = |y: f64| {
+        let x = side * -fmath::sin(off) - up * fmath::cos(off);
+        let f = Frame::new(o + axis * y, axis * -1.0, x).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let end = std::f64::consts::FRAC_PI_2 - off;
+    let body = first_finished(|ta, tb| {
+        let mut s = Sheet::new();
+        let near = [to(0.0, 0.0, 0.0), to(0.0, long, 0.0)].map(|p| s.vertex(p));
+        let far = [to(-0.1, 0.0, 0.0), to(-0.1, long, 0.0)].map(|p| s.vertex(p));
+        let up = [0.0, long].map(|y| s.vertex(arc(y).point(end)));
+        let rail = s.line(near[0], near[1]);
+        let floor_sides = [
+            (rail, Sense::Forward),
+            (s.line(near[1], far[1]), Sense::Forward),
+            (s.line(far[1], far[0]), Sense::Forward),
+            (s.line(far[0], near[0]), Sense::Forward),
+        ];
+        let arcs = [0, 1].map(|i| {
+            let y = [0.0, long][i];
+            s.edge(arc(y), 0.0, end, [near[i], up[i]])
+        });
+        let round_sides = [
+            (rail, Sense::Reversed),
+            (arcs[0], Sense::Forward),
+            (s.line(up[0], up[1]), Sense::Forward),
+            (arcs[1], Sense::Reversed),
+        ];
+        s.face(floor.clone(), &floor_sides, ta);
+        s.face(round.clone(), &round_sides, tb);
+        s
+    });
+    let rail = body
+        .edges()
+        .find(|e| e.fins().len() == 2)
+        .map(scx_brep::Edge::id);
+    (body, rail.unwrap())
 }
 
 fn nurbs_line() -> Curve {

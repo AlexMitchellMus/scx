@@ -11,7 +11,7 @@
 //!    line on either is a ruling), on a torus every circle coaxial with it (a parallel), unless
 //!    the face across is on the same surface (a split wall, transverse here). Each
 //!    rail's other face is a *support*, and the face is proved tangent to it all along the
-//!    rail (`scx_bodyq::tangent_all_along` within [`TANGENT_ANGLE`]; refuted is
+//!    rail (`scx_bodyq::tangent_as_stored` within [`TANGENT_ANGLE`]; refuted is
 //!    [`NotAFillet::NotTangent`], undecided [`NotAFillet::TangencyUndecided`]);
 //! 3. the rails sit at exactly two places across the section (the angle about the axis on a
 //!    cylinder or cone, the tube's angle on a torus): its two sides;
@@ -75,7 +75,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, Tangency, Turn, tangent_all_along};
+use scx_bodyq::{BodyqError, Tangency, Turn, tangent_as_stored};
 use scx_brep::op::{Cx, Done, StepBudget};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Line};
@@ -1218,7 +1218,7 @@ fn tangent_of(
         memo.insert(e, t.clone());
         return Ok(t);
     }
-    let t = match tangent_all_along(body, e, TANGENT_ANGLE, budget, stop) {
+    let t = match tangent_as_stored(body, e, TANGENT_ANGLE, budget, stop) {
         Ok(Tangency::Tangent { .. }) => Ok(()),
         Ok(Tangency::NotTangent { .. }) => Err(NotAFillet::NotTangent { edge: e }),
         Ok(_) | Err(BodyqError::Exhausted { .. }) => Err(NotAFillet::TangencyUndecided { edge: e }),

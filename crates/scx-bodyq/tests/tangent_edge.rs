@@ -15,16 +15,19 @@ use crate::common::nurbs_twin;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use along_common::{
-    between, deg, doc, extrude_polygon, seams, span_of, stadium, tangency, tilted_sheet,
+    between, deg, doc, extrude_polygon, railed_round, seams, span_of, stadium, tangency,
+    tilted_sheet,
 };
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Tangency, TubeRegularity, tangent_all_along, tube_regularity,
+    BodyqError, BodyqRefusal, Tangency, TubeRegularity, rounding_turn, tangent_all_along,
+    tangent_as_stored, tube_regularity,
 };
 use scx_brep::{EdgeId, Entity};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
 
 /// The pin's "smooth" angle: half a degree.
@@ -320,6 +323,47 @@ fn refusals() {
         Err(BodyqError::Refused(BodyqRefusal::OneSided { edge: open }))
     );
     assert!(run(&sheet, rim, SMOOTH).is_ok());
+}
+
+/// A round of 0.02 on its floor's rail, wherever the coordinates across it are large (row
+/// PF10281): tangent as stored, and a rail off by twice what is allowed is not. The coordinate
+/// along the rail allows nothing, however large, nor does storage too coarse for the round.
+#[test]
+fn a_rail_is_tangent_as_far_as_the_coordinates_across_it_say() {
+    let (within, r) = (1e-8, 0.02);
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    for axes in [[y, z], [z, x], [x, y], [y * -1.0, x], [z, y * -1.0]] {
+        let [axis, up] = axes;
+        let asked = |place: Vec3, off: f64| {
+            let (body, rail) = railed_round(Point3::ORIGIN + place, axes, r, off);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = tangent_as_stored(&body, rail, within, &mut budget, &stop).unwrap();
+            let raw = tangent_all_along(&body, rail, within, &mut budget, &stop).unwrap();
+            let told = [got, raw].map(|t| matches!(t, Tangency::Tangent { .. }));
+            (told, rounding_turn(&body, rail))
+        };
+        for far in [1e5, 1e6, 1e8, 1e9].into_iter().flat_map(|k| [k, -k]) {
+            // along the rail: the answers of the origin, a crease of each size a crease
+            for off in [1.5e-8, 1e-7, 1e-5, 1e-4].into_iter().flat_map(|k| [k, -k]) {
+                let (told, turn) = asked(axis * far, off);
+                assert_eq!(told, [false; 2], "{axes:?} {far} {off}");
+                assert!(turn.unwrap() < 1e-12, "{axes:?} {far}: {turn:?}");
+            }
+        }
+        // across it, the way that turns the round's normal
+        for far in [2e5, -2e5, 2e6, -2e6] {
+            let place = axis.cross(up) * far + axis * 0.3 * far;
+            let (told, turn) = asked(place, 0.0);
+            assert!(told[0], "{axes:?} {far}");
+            let turn = turn.unwrap();
+            assert!((turn * r / (16.0 * f64::EPSILON * far.abs()) - 1.0).abs() < 1e-4);
+            for off in [2.0, -2.0].map(|k| k * (within + turn)) {
+                assert!(!asked(place, off).0[0], "{axes:?} {far} {off}");
+            }
+        }
+        // a unit in the last place of 1e8 is 1.5e-8, near 1e-6 of this round
+        assert_eq!(asked(axis.cross(up) * 1e8, 0.0).1, None);
+    }
 }
 
 #[test]

@@ -51,7 +51,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
+use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_as_stored};
 use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
@@ -168,7 +168,7 @@ pub(crate) fn collapsing(
                 .edge(e)
                 .is_some_and(|x| rules(face.surface(), x.shape()))
                 || rules_net(face, e, tol);
-            match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
+            match tangent_as_stored(body, e, TANGENT_ANGLE, &mut budget, stop) {
                 Ok(Tangency::Tangent { .. }) => {
                     let to = body
                         .edge(e)

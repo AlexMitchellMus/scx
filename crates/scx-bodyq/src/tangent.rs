@@ -2,12 +2,15 @@
 //! [`tangent_all_along`]: whether the two faces across an edge meet within an angle at
 //! every point of it (research 74 §25).
 
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO_RAD;
+use scx_num::tol::rounding_of_copies;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::along::{Edge, Faces, Proof, angle_claim};
@@ -87,6 +90,125 @@ pub fn tangent_all_along(
         Faces::Uses { sides, net } => claim.along_uses(&e, sides, *net, budget, stop)?,
     };
     Ok(answer(&proof))
+}
+
+/// [`tangent_all_along`] within `max_angle` and what the rounding of the stored coordinates turns
+/// the normals by there ([`rounding_turn`]): whether a round's rail is tangent as far as the
+/// numbers it is stored in can say. A rail of a 0.02 round is read a few 1e-9 off tangent with the
+/// body 2e5 from the origin, where one unit in the last place is 2.9e-11 (row PF10281). Any edge
+/// but such a rail is read at `max_angle` itself.
+///
+/// # Errors
+///
+/// As [`tangent_all_along`].
+pub fn tangent_as_stored(
+    body: &Brep,
+    edge: EdgeId,
+    max_angle: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Tangency, BodyqError> {
+    let within = max_angle + rounding_turn(body, edge).unwrap_or(0.0);
+    tangent_all_along(body, edge, within, budget, stop)
+}
+
+/// How far the rounding of the stored places of a round and its rail turns the round's normal from
+/// the face beside it, radians. `None` for an edge that is no such rail, and where that is over
+/// [`EFF_ZERO_RAD`]: the storage is then too coarse for the round, and a crease could pass.
+///
+/// Each coordinate of a place counts for [`rounding_of_copies`] of its own size, and only as far as
+/// it moves the place the way that turns the normal, over the radius: a coordinate along a
+/// cylinder's axis turns nothing, however large.
+/// - A line between cylinders and planes: across the axis and along the face, `axis x n`.
+/// - A circle about a torus's axis, beside a plane square to it or a cylinder about it: from the
+///   torus's tube, outward beside the plane and along the axis beside the cylinder; and round the
+///   axis, over the circle's radius, for each of the two that turns with it.
+/// - A circle where a torus's tube goes on as a cylinder: across the circle's own axis for the two,
+///   and along it over the least radius of the torus about its axis.
+#[must_use]
+pub fn rounding_turn(body: &Brep, edge: EdgeId) -> Option<f64> {
+    let e = body.edge(edge)?;
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let faces: Vec<&Surface> = e
+        .fins()
+        .filter_map(|n| body.face(n.face).map(scx_brep::Face::surface))
+        .collect();
+    let &[a, b] = faces.as_slice() else {
+        return None;
+    };
+    // how far the rounding of the coordinates `at` moves a place along `way`, by its components
+    let moved = |way: [f64; 3], at: [f64; 3]| -> f64 {
+        way.iter()
+            .zip(at)
+            .map(|(w, x)| w.abs() * rounding_of_copies(x).mm())
+            .sum()
+    };
+    let larger = |p: Point3, o: Point3, by: f64| {
+        [(p.x, o.x), (p.y, o.y), (p.z, o.z)].map(|(p, o)| p.abs().max(o.abs()) + by)
+    };
+    let parallel = |u: Vec3, v: Vec3| u.cross(v).length() <= EFF_ZERO_RAD;
+    let turn = match curve {
+        Curve::Line(_) => {
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let one = |round: &Surface| match round {
+                Surface::Plane(_) => Some(0.0),
+                Surface::Cylinder(c) => {
+                    let (o, axis) = (c.frame().origin(), c.frame().z().as_vec());
+                    let turned = ends.map(|p| {
+                        // round the axis at `p`: a face tangent there runs along it
+                        let round = axis.cross(p - o);
+                        let way = round * round.length().recip();
+                        let r = c.radius().mm();
+                        moved([way.x, way.y, way.z], larger(p, o, 0.0)) / r
+                    });
+                    Some(turned[0].max(turned[1]))
+                }
+                _ => None,
+            };
+            one(a)? + one(b)?
+        }
+        Curve::Circle(c) => {
+            let ((Surface::Torus(tube), beside) | (beside, Surface::Torus(tube))) = (a, b) else {
+                return None;
+            };
+            let (z, r) = (c.frame().z().as_vec(), c.radius().mm());
+            let along = [z.x, z.y, z.z];
+            // the most a unit vector square to the circle's axis has of each coordinate
+            let across = along.map(|x| (1.0 - x * x).max(0.0).sqrt());
+            let at = larger(c.frame().origin(), tube.frame().origin(), r);
+            let (axis, minor) = (tube.frame().z().as_vec(), tube.minor().mm());
+            match beside {
+                Surface::Plane(p) if parallel(z, axis) && parallel(z, p.frame().z().as_vec()) => {
+                    moved(across, at) * (1.0 / minor + 1.0 / r)
+                }
+                Surface::Cylinder(w)
+                    if parallel(z, axis) && parallel(z, w.frame().z().as_vec()) =>
+                {
+                    let at_wall = larger(c.frame().origin(), w.frame().origin(), r);
+                    moved(along, at) / minor
+                        + moved(across, at) / r
+                        + moved(across, at_wall) / w.radius().mm()
+                }
+                Surface::Cylinder(w)
+                    if parallel(z, w.frame().z().as_vec()) && z.dot(axis).abs() <= EFF_ZERO_RAD =>
+                {
+                    let inside = tube.major().mm() - minor;
+                    if inside <= 0.0 {
+                        return None;
+                    }
+                    let at_rod = larger(c.frame().origin(), w.frame().origin(), r);
+                    moved(across, at) / minor
+                        + moved(along, at) / inside
+                        + moved(across, at_rod) / w.radius().mm()
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    (turn <= EFF_ZERO_RAD).then_some(turn)
 }
 
 /// A curve's image on a face's surface, at the curve's own parameter, and the sense in which
