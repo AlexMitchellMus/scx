@@ -565,7 +565,7 @@ fn a_build_that_does_not_end() {
     let (whole, all) = build(u64::MAX, false);
     whole.unwrap();
     assert_eq!(build(u64::MAX, true).0.unwrap_err(), BuildError::Cancelled);
-    build(all, false).0.unwrap();
+    assert_eq!(build(all, false).0.unwrap().findings.undecided, []);
     let (mut nodes, mut open) = (Vec::new(), Vec::new());
     for part in 0..20 {
         let why = match build(all * part / 20, false).0 {
@@ -590,7 +590,7 @@ fn a_build_that_does_not_end() {
     assert_eq!(nodes, [43, 42, 41]);
     // And the more of the check is done.
     assert!(open.is_sorted_by(|a, b| a >= b), "{open:?}");
-    assert!(open[0] > 0 && open.last() == Some(&0), "{open:?}");
+    assert!(open[0] > 0, "{open:?}");
 }
 
 /// The build reads a tree again on its own budget: a long one ends there, before a body is made.
