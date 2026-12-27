@@ -9519,3 +9519,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin e5dbdcde30, every fix on, run): 0.5 on the thick lens and 0.04 on the thin one are right. The rounds of 0.9999, 1 and 0.05 end in `corner_edges_not_computed`, the chamfers of 1, 1.0001 and 0.05 in a failed step of the fillet, the rounds of 1.0001, 1.5 and 0.06 in `TooLarge` with size 0.
 - scx: builds all four at the bound, Full clean, and past it names the bound.
 - Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9836.
+
+### `solution-order-band-below-minus-one`
+
+**The sorted lists of solutions do not take two equal parameters below -1 as equal, so the order of the list is the order added.**
+
+- Input: two solutions with the first parameter -2 and the second parameters 1 and 3, added by the first two or by all parameters.
+- Truth: the first parameters are equal, so the second ones decide: 1, then 3, in whatever order they are added.
+- solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
+- scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
+- Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
