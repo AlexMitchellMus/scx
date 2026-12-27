@@ -1033,14 +1033,8 @@ fn a_sheet_that_leaves_the_rim_between_its_ends_is_not_on_the_original() {
 fn a_stop_of_a_sewn_extension_sees_a_sheet_in_pieces() {
     use scx_boolean::stop::{StopCause, stop_extension};
     let s = square();
-    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-    let strip = flat(
-        p(10.0, 0.0, 0.0),
-        z,
-        x,
-        &[(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 10.0)],
-    );
-    let long = beside(&s, &strip);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let long = law(&s, &[edge_at(&s, p(10.0, 5.0, 0.0))], 0.0, 40.0).unwrap();
     let seeds: Vec<_> = long
         .faces()
         .filter(|f| {
@@ -1057,7 +1051,7 @@ fn a_stop_of_a_sewn_extension_sees_a_sheet_in_pieces() {
         let line: Vec<Point2> = (0..=n)
             .map(|i| {
                 let t = f64::from(i) / f64::from(n);
-                Point2::new(11.0 + 5.0 * t, 4.0 + t * 2.0_f64.powi(-14))
+                Point2::new(11.0 + 5.0 * t, 4.0 + t * fmath::powi(2.0, -14))
             })
             .collect();
         let line = line.windows(2).map(|w| Segment::line(w[0], w[1])).collect();
@@ -1075,6 +1069,85 @@ fn a_stop_of_a_sewn_extension_sees_a_sheet_in_pieces() {
                 matches!(&r, Err(e) if matches!(e.cause, StopCause::PartialShadow(_))),
                 "{n} {along:?}: {r:?}"
             );
+        }
+    }
+}
+
+/// A curved wall's section by a plane that leans by 1e-6 or less is drawn as a ruling, which runs
+/// across nothing: the 1.5e-4 or 6e-5 the sheet does stop is told by what the edge records of its
+/// accuracy and by its ends. Refused in one piece or eight, on the quarter cylinder of radius
+/// sqrt(2) 250 and on the same arc as a rational surface; upright the walls run on to the plane at
+/// z = 1000 (PF10709).
+#[test]
+fn a_leaning_sheet_through_a_curved_wall_is_seen_past_its_ruling() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, StopCause, stop_at_bodies};
+    let at = Point2::new;
+    let arc = Segment::Arc {
+        centre: at(250.0, -250.0),
+        start: at(0.0, 0.0),
+        end: at(500.0, 0.0),
+        sense: Sense::Reversed,
+    };
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let rational = Segment::rational(at(0.0, 0.0), at(250.0, 250.0), at(500.0, 0.0), half);
+    let along = Vec3::new(0.0, 0.0, 1.0);
+    let drawn = |chain: Vec<Segment>, f: &Frame, lo: f64, hi: f64| {
+        let c = Polycurve::new(chain, Document::default().resolution()).unwrap();
+        with_cx(|cx| scx_make::extrude_sheet(&c, f, scx_make::Span::new(mm(lo), mm(hi)), cx))
+            .unwrap()
+            .body
+    };
+    // Drawn as x across and z up, through the walls in y.
+    let side = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let top = drawn(
+        vec![Segment::line(at(-25.0, 1000.0), at(525.0, 1000.0))],
+        &side,
+        -375.0,
+        375.0,
+    );
+    for wall in [arc, rational.unwrap()] {
+        let long = drawn(vec![wall], &Frame::WORLD, 0.0, 2500.0);
+        let start = [edge_at(
+            &long,
+            p(250.0, 250.0 * core::f64::consts::SQRT_2 - 250.0, 0.0),
+        )];
+        let go = |width: f64, n: u32| {
+            let line: Vec<Point2> = (0..=n)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(n);
+                    at(250.0 + t * width, 650.0 + 150.0 * t)
+                })
+                .collect();
+            let line = line.windows(2).map(|w| Segment::line(w[0], w[1])).collect();
+            let near = drawn(line, &side, -375.0, 375.0);
+            with_cx(|cx| {
+                let start = Start {
+                    edges: &start,
+                    along,
+                };
+                stop_at_bodies(&long, start, Reach::Walls, &[&near, &top], cx)
+            })
+        };
+        for n in [1, 8] {
+            for width in [1.5e-4, 6e-5] {
+                let r = go(width, n);
+                assert!(
+                    matches!(&r, Err(e) if matches!(e.cause, StopCause::PartialShadow(_))),
+                    "{width} {n}: {r:?}"
+                );
+            }
+            match go(0.0, n) {
+                Ok(Stopped::Stopped(d)) => {
+                    let right = 250.0 * core::f64::consts::SQRT_2 * FRAC_PI_2 * 1000.0;
+                    assert!(rel(area_of(&d.body), right) < 1e-9);
+                }
+                other => panic!("{n}: {other:?}"),
+            }
         }
     }
 }

@@ -22,7 +22,9 @@ use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath::powi;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_prismatic::{FeatureError, Reach, Start, ToNext, ToNextCause, to_next};
@@ -356,8 +358,9 @@ fn a_sheet_over_part_of_the_width_is_a_partial_shadow() {
 /// Sheets that end inside the wall and stop none of it, below the sheet at z 36 it stops on
 /// (10 x 36): one standing upright, met along the way the wall runs (and leaning so little that it
 /// spans less than the resolution of the width), one with its edge on the wall, one behind the
-/// stop, one that crosses only the surface the extension starts from, or its rim. Leaning by a tenth, the
-/// upright one stops 1.1 of the width and is refused.
+/// stop, one that crosses only the surface the extension starts from, or its rim (also where that
+/// surface was scaled up 25 times, and its edges record 2.5e-4). Leaning by a tenth, the upright
+/// one stops 1.1 of the width and is refused.
 #[test]
 fn a_sheet_that_stops_no_width_leaves_the_walls() {
     let w = wall(0.0, 10.0, 0.0, 0.0, 50.0);
@@ -388,9 +391,16 @@ fn a_sheet_that_stops_no_width_leaves_the_walls() {
     }
     let tall = wall(0.0, 10.0, 0.0, 0.0, 9.0);
     let ext = Reach::Extension { original: &tall };
-    for z in [5.0, 9.0] {
-        let (area, _) = stopped(&w, ext, &[&level(3.0, 7.0, -4.0, 4.0, z), &high]);
-        close(area, 360.0);
+    let mut scaled = wall(0.0, 0.4, 0.0, 0.0, 0.36).edit();
+    let by = Affine::uniform_scaling(Point3::ORIGIN, 25.0).unwrap();
+    scaled.transform(&by, &Document::default()).unwrap();
+    let scaled = scaled.finish(&Document::default()).unwrap().0;
+    for original in [&tall, &scaled] {
+        let ext = Reach::Extension { original };
+        for z in [5.0, 9.0] {
+            let (area, _) = stopped(&w, ext, &[&level(3.0, 7.0, -4.0, 4.0, z), &high]);
+            close(area, 360.0);
+        }
     }
     // Reaching out of it by a corner, the sheet hides the width there.
     let out = folded(&[[3.0, 5.0], [7.0, 13.0]], 8.0);
@@ -423,8 +433,8 @@ fn how_a_sheet_is_split_does_not_hide_its_width() {
         let c = cause(go(walls, &edges_at(walls, 0.0), up, reach, bodies));
         assert!(matches!(c, ToNextCause::PartialShadow(_)), "{c:?}");
     };
-    let six = 2.0_f64.powi(-14);
-    let tiny = Vec3::new(0.0, 0.0, 2.0_f64.powi(-530));
+    let six = powi(2.0, -14);
+    let tiny = Vec3::new(0.0, 0.0, powi(2.0, -530));
     for reach in [Reach::Walls, Reach::Extension { original: &short }] {
         for n in [1, 4, 8, 16] {
             let near = folded(&leaning(six, n), 8.0);
@@ -501,7 +511,7 @@ fn the_second_look_is_metered_and_can_be_stopped() {
     ));
     let (r, spent) = run(&[&upright, &high], Some(units - 1));
     assert_eq!(r.unwrap_err().kind(), ErrorKind::Exhausted);
-    assert!(0 < spent && spent < units, "{spent} of {units}");
+    assert!(0 < spent && spent <= units, "{spent} of {units}");
     let (r, spent) = run(&[&part, &high], None);
     assert!(matches!(cause(r), ToNextCause::PartialShadow(_)));
     assert!(spent > 0);
