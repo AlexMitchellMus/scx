@@ -37,8 +37,13 @@ cells into four closed children and require all children to resolve.
 The point and first derivatives come from `Surface::jet1_over`.
 `Face::cell_sides` shares trim enclosures within the query.
 
-For a clamped nonperiodic spline the initial cells are all nonempty knot
-span pairs. The trim cover must fit the domain. Degrees through seven in
+For a clamped spline the initial cells are all nonempty knot span pairs.
+The trim cover must fit the domain in every open direction. Along a
+periodic one whose domain is exactly [0, period] it may reach into the copy on
+either side, (−period, 2 period). A cell is then outside the trim only when
+each of its copies that meets the cover is. The two ends of a periodic
+net agree only to a tolerance, so at a cell on the cut the slope across
+the cut excludes nothing, and the other direction still may. Degrees through seven in
 each direction fit the stack tables for interval partials. Reject a copy
 carrying a different surface's formula, and internal multiplicity above
 the degree. A knot of multiplicity equal to the degree keeps the surface

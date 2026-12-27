@@ -171651,3 +171651,11 @@ on its rim, which the kernel's search has already read.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10131 as built (12-26): interior points of a trimmed periodic spline face (PR #750)
+
+- **Before:** `scx_bodyq::excludes_interior_minimum` gave no answer on any periodic spline face, so a signed distance whose foot lay outside the trim of one stayed unknown.
+- **Now:** the knot cells of the whole net are read, and a cell is taken as outside the trim only when each of its copies that the trim can reach (none, or one period either way) is proved outside. No slope is used across the cut. A second turn, a shifted domain and an open continuation still give no answer.
+- Checked on 360 trims over closed tubes and ring tori, smooth and creased, with and without a hole, most of them past the cut: 17,280 questions, 8,183 excluded, none of them with a nearer interior minimum among 72 x 72 samples of the trim.
+- `trimmed_spline_distance` keeps refusing a periodic face by name.
+- Tests: `stationary::tests`, a corner at the cut from both sides, the budget and the stop, a second turn. sampled: none. retries: none. slow-downs: a periodic face that gave up at once is searched now (author's run: 460 units of work at the median for each new answer, 13,036 at most).
