@@ -10893,6 +10893,7 @@ fn meet_edge(
         pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
         let before = work.proposed.as_ref().map_or(0, Vec::len);
         let mut held = None;
+        let mut passed_over = false;
         for &(_, pa, pb) in &pairs {
             if piece_through(work, &found, &[(pa, tol), (pb, tol)])?.is_some() {
                 // A section through the two points alone does not close
@@ -10902,10 +10903,20 @@ fn meet_edge(
                 if carried.is_empty() {
                     let moved =
                         BTreeMap::from([(ja[0], pa), (ja[1], pa), (jb[0], pb), (jb[1], pb)]);
-                    let Some(trimmed) = try_spokes(work, spokes, moved, prior, before)? else {
-                        continue;
-                    };
-                    prepared = Some(trimmed);
+                    // Ends that passed each other rule out this pair alone. The nearest
+                    // pair's refusal is the answer all the same: past it a farther pair
+                    // closes round the far side of a cylinder.
+                    match try_spokes(work, spokes, moved, prior, before) {
+                        Ok(Some(trimmed)) => prepared = Some(trimmed),
+                        Err(LocalError::Refused(LocalRefusal::Replace(
+                            ReplaceRefusal::EndsPassed { .. } | ReplaceRefusal::SeamPassed { .. },
+                        ))) if passed_over => continue,
+                        Err(e) => return Err(e),
+                        Ok(None) => {
+                            passed_over = true;
+                            continue;
+                        }
+                    }
                 }
                 held = Some((pa, pb));
                 break;
@@ -11024,6 +11035,32 @@ fn meet_edge(
     }))
 }
 
+/// Whether `curve`'s nearest point to `point` is on it within the tolerance and strictly inside
+/// the trim `span`, lifted by whole periods, away from both its ends. [`Work::on_run`] takes a
+/// point past an end by the tolerance over the speed there, which on a flat ellipse is far.
+fn inside_trim(
+    work: &mut Work<'_, '_>,
+    curve: &Curve,
+    span: Extent1d,
+    point: Point3,
+) -> Result<bool, LocalError> {
+    let inv = work.foot_on(curve, point)?;
+    let foot = inv.foot();
+    let (lo, hi) = (span.min(), span.max());
+    let at = match curve.domain() {
+        ParamDomain::Periodic { period, .. } if period > 0. => {
+            lo + (foot.at - lo).rem_euclid(period)
+        }
+        _ => foot.at,
+    };
+    Ok(foot.distance <= work.tol
+        && lo < at
+        && at < hi
+        && [lo, hi]
+            .iter()
+            .all(|&t| curve.point(t).distance(point) > work.tol))
+}
+
 /// A junction of one closure can be strictly inside both of the
 /// corresponding spokes of the other closure. Those trims would cross
 /// inside a loop. Check the actual finite runs, including their periods,
@@ -11042,14 +11079,7 @@ fn passes_junction(
                 continue;
             }
             let (curve, span) = candidate.spokes.get(edge).ok_or(LocalDefect::Boundary)?;
-            let inv = work.foot_on(curve, point)?;
-            let foot = inv.foot();
-            if foot.distance <= work.tol
-                && work.on_run(curve, span, foot.at)
-                && [span.min(), span.max()]
-                    .iter()
-                    .all(|&t| curve.point(t).distance(point) > work.tol)
-            {
+            if inside_trim(work, curve, *span, point)? {
                 inside += 1;
             }
         }

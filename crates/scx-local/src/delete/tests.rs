@@ -3054,3 +3054,49 @@ fn rejected_pairs_leave_only_the_nearest_proposal_until_a_spoke_fits() {
     );
     assert_eq!(work.proposed.unwrap(), [earlier]);
 }
+
+/// A flat ellipse trimmed just past its tip, which is therefore outside the trim: its speed there
+/// is so small that the tolerance in parameters reaches back over it (t2's case).
+#[test]
+fn a_point_past_a_trims_end_is_not_inside_it() {
+    use core::f64::consts::TAU;
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let tip = Point3::new(10., 0., 0.);
+    let span = |lo, hi| Extent1d::new(lo, hi).unwrap();
+    let flat = Ellipse::new(upright(), mm(10.), mm(0.001), Sense::Forward).unwrap();
+    let ellipse = Curve::Ellipse(flat);
+    let back = ellipse.reversed();
+    assert!(back.point(-0.3).distance(ellipse.point(0.3)) < 1e-12);
+    // On both copies of a trim, and on the curve run backwards.
+    for turn in [-TAU, 0., TAU] {
+        for (curve, past, over) in [
+            (&ellipse, [0.005, 0.3], [-0.3, 0.3]),
+            (&back, [-0.3, -0.005], [-0.3, 0.3]),
+        ] {
+            let past = span(past[0] + turn, past[1] + turn);
+            assert!(work.on_run(curve, &past, 0.), "the slack this is about");
+            assert!(!super::inside_trim(&mut work, curve, past, tip).unwrap());
+            let over = span(over[0] + turn, over[1] + turn);
+            assert!(super::inside_trim(&mut work, curve, over, tip).unwrap());
+        }
+    }
+    // The tip on a trim's own end is no crossing, and neither is a point off the curve.
+    assert!(!super::inside_trim(&mut work, &ellipse, span(0., 0.3), tip).unwrap());
+    let off = Point3::new(10.001, 0., 0.);
+    assert!(!super::inside_trim(&mut work, &ellipse, span(-0.3, 0.3), off).unwrap());
+    // A line through the tip, and the same line stopped short of it.
+    let line = scx_curve::Line::through(tip, Point3::new(11., 1., 0.)).unwrap();
+    let line = Curve::Line(line);
+    let at = work.foot_on(&line, tip).unwrap().foot().at;
+    assert!(super::inside_trim(&mut work, &line, span(at - 1., at + 1.), tip).unwrap());
+    assert!(!super::inside_trim(&mut work, &line, span(at + 1e-4, at + 1.), tip).unwrap());
+}
