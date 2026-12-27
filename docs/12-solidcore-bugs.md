@@ -9425,3 +9425,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): 7947, the right volume, 24 vertices, check 0. No vertex joins the two. Corner on corner it does join them (23 vertices).
 - scx: refused, `ShellsMeet` with the corner and the edge.
 - Row: PF9487. Evidence: crates/scx-offset/tests/hollow_corner.rs. Seen: pin 0b976da3bc.
+
+### `a-round-moved-unevenly-takes-the-far-crossing`
+
+**A round moved further along one wall than along the other meets the wall on the wrong side, and the body is wrong.**
+- Input: a block of 20, one edge rounded 4, or the same round in the inside edge of an L 20 long; only the round's cylinder moved, by 0.5 along one wall and 2 along the other, or by 0.1 and 3.
+- Truth: what stands between the circle and the corner, closed form: the block 7999.977363 and 7999.970587, the L 17200.022637 and 17200.029413.
+- solidcore (0b976da3bc, every fix on, run): the block 8026.138309 and 8002.346762, the L 17173.861691 and 17197.653238, no failure. Right wherever the two moves are nearer each other, or one is 0.
+- scx (PF9428, PF9505): the truth, Full clean.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/moved_fillet.rs.
