@@ -174760,3 +174760,20 @@ Each repair is the author's commit, with ours after it where named.
 - **Callers.** None adds outside its band: `iso` takes the band from its own terms, and `matched` and `dome` add products of bases that reach 3 rows (`dome`: 5, and one more for its jumps), which is their band. A solver's error ends a fill as before.
 - solidcore bugs: `axis-lengths-leave-the-range`, `band-loses-an-entry`, `infinite-pivot-solved-as-zero` in docs/12. sampled: none. retries: none.
 - Tests: scx-num `ordered_solve`, `dense` and `math`; difftest `tr_row_lengths`, which holds scx to `hypot` where the squares leave the range and to the pin's bits elsewhere.
+
+### PF10539 as built (12-27), `cbrt` and `hypot`
+
+**`fmath`'s `cbrt` and `hypot` end in an exact search in 128-bit integers** (outside PR #857 by Mattias Grönlund, `exact_root.rs` from Rattle). It takes the place of a second root in double-double and of a search in numbers of 512 bits, for what the rounding test of the fast path leaves. No result changes. Research 70, section 4.5, has the details and our check by hand.
+
+- Compared with the functions before, bit for bit: 1,000 million inputs of each, no difference; with exact integers: 7 million pairs of `hypot`, about 1,000 of them exact ties, and 6 million arguments of `cbrt`, no error.
+- slow-downs: one that the test leaves (1 in 2,000) pays 150 instructions more in `hypot` (274 to 426 on x86-64) and 23 in `cbrt`, a subnormal `cbrt` 50. The hardest `hypot` goes from 2,023 to 269.
+- pin: nothing to port (`vector3d::cbrt` calls the platform's). sampled: none. retries: none new.
+
+### PF10539 as built (12-27), the last phase of `fmath`
+
+**`accurate.rs`, `big.rs` and `dd.rs` have a new text** (outside PR #861 by Mattias Grönlund): the same series, constants and precisions, with fewer steps in the numbers of 512 bits and a reduction by `2/pi` in whole words. No result changes. Research 70, section 4.0, has our check by hand and the measured errors.
+
+- Compared with the text before, bit for bit: 1,000 million inputs of each public function (`ln_gamma`, `powf` and `sin_cos` 600 million), 7 million of each last phase alone and 2 million of each at 512 bits only (`erfc` and `ln_gamma` 1.6 and 0.5 million), no difference.
+- cost: the vendored worst cases take 2 to 15% fewer instructions. The kernel hardly calls a last phase: 13 times in the largest of eleven whole runs, so the gain is a shorter worst case.
+- ours on top: `dd::scale` keeps its common case inline. As a call it made the helix sweep of `twisted_star_sweeps` 1.5% dearer (645.6 to 655.5 G instructions), through the approximations of exact sums; inline it is 641.9 G.
+- pin: nothing to port. sampled: none. retries: none new. slow-downs: none.
