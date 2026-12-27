@@ -1353,7 +1353,221 @@ pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result
 /// One operation's record in `t_hash::ht_voxels`: kind, integers, numbers, error text.
 type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 
-/// The voxel model, where scx and the pin disagree for one of two reasons (each checked
+/// A state record of `t_hash::ht_voxels`: 14 counts, the buckets' heads, 6 integers for each
+/// bucket item, 2 for each point item; the numbers are 4 for each placed item, then the box.
+struct VoxelState<'a> {
+    dims: [usize; 3],
+    heads: &'a [usize],
+    /// Next used bucket, next in the bucket, bucket, item, id, removed.
+    links: &'a [[usize; 6]],
+    /// Each point item's item and, while it is placed, its point and tolerance.
+    items: Vec<(usize, Option<[f64; 4]>)>,
+    /// The box's two corners.
+    bbox: Option<[f64; 6]>,
+}
+
+impl<'a> VoxelState<'a> {
+    fn of((_, ints, nums, _): &'a VoxelRec) -> Self {
+        let links = 14 + ints[9];
+        let items = links + 6 * ints[11];
+        let mut placed = nums.as_chunks::<4>().0.iter().copied();
+        let items: Vec<_> = (ints[items..].as_chunks::<2>().0.iter())
+            .map(|&[item, at]| (item, if at == 1 { placed.next() } else { None }))
+            .collect();
+        let used = 4 * items.iter().filter(|i| i.1.is_some()).count();
+        Self {
+            dims: [ints[4], ints[5], ints[6]],
+            heads: &ints[14..links],
+            links: ints[links..links + 6 * ints[11]].as_chunks().0,
+            items,
+            bbox: nums[used..].try_into().ok(),
+        }
+    }
+
+    /// Every item not removed is in its bucket's chain once, and in no other.
+    fn chains(&self) -> Result<(), String> {
+        let mut found = vec![false; self.links.len()];
+        for (bucket, &head) in self.heads.iter().enumerate() {
+            let mut at = head;
+            while at != usize::MAX {
+                let l = self.links[at];
+                if l[2] != bucket || std::mem::replace(&mut found[at], true) {
+                    return Err(format!(
+                        "item {at} is in the chain of bucket {bucket}: {l:?}"
+                    ));
+                }
+                at = l[1];
+            }
+        }
+        match (0..found.len()).find(|&i| found[i] == (self.links[i][5] == 1)) {
+            Some(i) => Err(format!("item {i} is in no chain, or removed and in one")),
+            None => Ok(()),
+        }
+    }
+
+    /// The voxels that the tolerance of the point item `i` reaches on each axis: those it must
+    /// be in, and those it may be in, a side of which it only touches to rounding.
+    fn reached(&self, i: usize) -> Option<[[std::ops::RangeInclusive<usize>; 2]; 3]> {
+        let (at, bbox) = (self.items[i].1?, self.bbox?);
+        let axis = |a: usize| {
+            let (near, far, n) = (bbox[a], bbox[a + 3], self.dims[a]);
+            let step = ((far - near) / n as f64).abs();
+            let slack = 1e-12 * (near.abs() + far.abs() + at[a].abs() + at[3]);
+            // The first voxel runs on before the box and the last past it.
+            let voxel = |c: f64| (((c - near) / step).floor().max(0.0) as usize).min(n - 1);
+            let (lo, hi) = (at[a] - at[3], at[a] + at[3]);
+            let must = voxel(lo + slack)..=voxel(hi - slack);
+            // a step further, for a box of no width at a coordinate of 0
+            [
+                must,
+                voxel((lo - slack).next_down())..=voxel((hi + slack).next_up()),
+            ]
+        };
+        Some([axis(0), axis(1), axis(2)])
+    }
+
+    /// The voxels in which the pin enters the point item `i`, whose own voxel is `home`: that
+    /// one, and on each axis the one past the side within its tolerance. Where both sides are,
+    /// the pin takes the near one, also where that is the box's and nothing lies past it.
+    fn pins(&self, i: usize, home: [usize; 3]) -> Option<Vec<[usize; 3]>> {
+        let (at, bbox) = (self.items[i].1?, self.bbox?);
+        let mut voxels = vec![home];
+        for a in 0..3 {
+            let (near, far, n) = (bbox[a], bbox[a + 3], self.dims[a]);
+            let side = |k: usize| near + k as f64 * ((far - near) / n as f64);
+            let mut next = home;
+            if (at[a] - side(home[a])).abs() <= at[3] {
+                next[a] = home[a].saturating_sub(1);
+            } else if (at[a] - side(home[a] + 1)).abs() <= at[3] {
+                next[a] = (home[a] + 1).min(n - 1);
+            }
+            if next != home {
+                voxels.push(next);
+            }
+        }
+        Some(voxels)
+    }
+
+    /// Whether the point item `i` is 2^64 voxels or more past the box on an axis: there the
+    /// pin's cast to an integer wraps.
+    fn past_the_cast(&self, i: usize) -> bool {
+        let Some((at, bbox)) = self.items[i].1.zip(self.bbox) else {
+            return false;
+        };
+        (0..3).any(|a| {
+            let step = (bbox[a + 3] - bbox[a]).abs() / self.dims[a] as f64;
+            (at[a] - bbox[a]) / step >= 18_446_744_073_709_551_616.0
+        })
+    }
+}
+
+/// One `add` of `t_hash::ht_voxels` between two states: the item is entered once in every voxel
+/// that its tolerance reaches and in no other, the list the caller gets is of those voxels, and
+/// nothing before it moved. Answers whether the pin leaves one of those voxels out, or puts the
+/// item in another one because its cast wraps.
+fn placed_where_it_reaches(
+    before: &VoxelState<'_>,
+    (_, ints, _, _): &VoxelRec,
+    after: &VoxelState<'_>,
+) -> Result<bool, String> {
+    let from = before.items.len();
+    let same = before.items == after.items[..from]
+        && (before.links.iter().zip(after.links)).all(|(b, a)| b[2..] == a[2..]);
+    if !same {
+        return Err("an add changed the items before it".to_owned());
+    }
+    if from == after.items.len() {
+        return Ok(false);
+    }
+    let Some(reached) = after.reached(from) else {
+        return Err("an add placed an item in a model with no box".to_owned());
+    };
+    let new: Vec<usize> = after.links[from..].iter().map(|l| l[2]).collect();
+    let [nx, ny, _] = after.dims;
+    let at = |v: usize| [v % nx, v / nx % ny, v / (nx * ny)];
+    let within = |v: usize, k: usize| (0..3).all(|a| reached[a][k].contains(&at(v)[a]));
+    let wrong = |what: &str| Err(format!("{:?} is in {new:?}: {what}", after.items[from]));
+    let mut once = new.clone();
+    once.sort_unstable();
+    once.dedup();
+    if once.len() != new.len() || after.items[from..].iter().any(|i| *i != after.items[from]) {
+        return wrong("one voxel twice, or two items");
+    }
+    if new.iter().any(|&v| !within(v, 1)) {
+        return wrong("a voxel it does not reach");
+    }
+    if (0..after.heads.len()).any(|v| within(v, 0) && !new.contains(&v)) {
+        return wrong("not every voxel it reaches");
+    }
+    if ints[0] != new[0] || (ints.len() > 1 && ints[1..] != new) {
+        return wrong("another voxel or list is answered");
+    }
+    let pins = after.pins(from, at(new[0])).unwrap_or_default();
+    Ok(after.past_the_cast(from) || new.iter().any(|&v| !pins.contains(&at(v))))
+}
+
+/// One search of `t_hash::ht_voxels` in `state`: its record is the limit, whether the gaps are
+/// counted, the number of buckets asked for and those (`usize::MAX`: all), then the answer. The
+/// pairs are exactly those of two items with entries in one of these buckets, not both under the
+/// limit, nearer than the sum of their tolerances, each once; every comparison is counted; and
+/// only a bucket that the model does not have is refused.
+fn pairs_are_all_the_near_ones(
+    state: &VoxelState<'_>,
+    (_, ints, _, err): &VoxelRec,
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let (limit, counted) = (ints[0], ints[1] == 1);
+    let every: Vec<usize> = (0..state.heads.len()).collect();
+    let (asked, answer) = match ints[2] {
+        usize::MAX => (&every[..], &ints[3..]),
+        n => ints[3..].split_at(n),
+    };
+    let known = asked.iter().all(|b| *b < state.heads.len());
+    if err.is_some() || !known {
+        return if err.is_some() && !known {
+            Ok(())
+        } else {
+            Err(format!("a search of the buckets {asked:?} answers {err:?}"))
+        };
+    }
+    let (mut near, mut compared) = (BTreeSet::new(), 0);
+    for &bucket in asked {
+        let live = |l: &&[usize; 6]| l[2] == bucket && l[5] == 0;
+        let entries: Vec<_> = state.links.iter().filter(live).collect();
+        for (n, l) in entries.iter().enumerate() {
+            for k in &entries[..n] {
+                if limit != usize::MAX && l[4] < limit && k[4] < limit {
+                    continue;
+                }
+                compared += 1;
+                let ((a, p), (b, q)) = (state.items[l[3]], state.items[k[3]]);
+                let Some((p, q)) = p.zip(q) else {
+                    return Err(format!("bucket {bucket} holds an item with no place"));
+                };
+                let gap_sq: f64 = (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum();
+                if gap_sq < (p[3] + q[3]) * (p[3] + q[3]) {
+                    near.insert((a.min(b), a.max(b)));
+                }
+            }
+        }
+    }
+    let (pairs, gaps) = answer.split_at(answer.len() - 11);
+    let (first, second) = pairs.split_at(pairs.len() / 2);
+    let item = |i: usize| state.items[i].0;
+    let given: Vec<_> = (first.iter().zip(second))
+        .map(|(&i, &j)| (item(i).min(item(j)), item(i).max(item(j))))
+        .collect();
+    let set: BTreeSet<_> = given.iter().copied().collect();
+    if set != near || set.len() != given.len() {
+        return Err(format!("the pairs {given:?} are given, {near:?} are near"));
+    }
+    if gaps.iter().sum::<usize>() != if counted { compared } else { 0 } {
+        return Err(format!("{gaps:?} counts {compared} comparisons"));
+    }
+    Ok(())
+}
+
+/// The voxel model, where scx and the pin disagree for one of four reasons (each checked
 /// against its truth, whichever applies).
 ///
 /// A box that reaches the end of the `f64` range: the voxel grid's ends `min + i * step`
@@ -1369,11 +1583,44 @@ type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 /// holds scx to index 0 on every axis where the point is below the box. The pin puts such a
 /// point in the first voxel from 0c0da31e54 (#33810), so only older pins disagree here.
 /// `bug:point-before-voxel-grid-goes-to-last-cell`.
+///
+/// A point 2^64 voxels or more past the box: the pin's cast wraps and puts it in the first voxel;
+/// it is in the last. The same entry.
+///
+/// An item whose tolerance reaches a voxel across an edge or a corner, or both sides of its
+/// own: the pin does not enter it there, and so loses pairs; scx enters it in every voxel that
+/// the tolerance reaches. The check holds every add to exactly those voxels, worked out from the
+/// recorded box, every state to whole chains and every search to all the pairs that its buckets
+/// and limit have in the state before it. What a removal, a resize and a voxel query answer is
+/// not worked out here: the exact inputs hold those to the pin. An input that disagrees has an item of these two kinds or a box near the end of the `f64` range, else the difference is
+/// another one. `bug:voxel-corner-pair-lost`.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {
-        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, and it maps a point before the box to the last voxel",
+        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, it maps a point before the box to the last voxel and one 2^64 voxels past it to the first, and it enters no item across a voxel's edge or corner",
         applies: Applies::Disagreeing,
         check: |(_, _, scale), r| {
+            // The voxel queries go up to 70 steps past the box.
+            let mut explained = !(scale * 71.0).is_finite();
+            for w in r.windows(3).filter(|w| w[0].0 == 255) {
+                let (before, after) = (VoxelState::of(&w[0]), VoxelState::of(&w[2]));
+                after.chains()?;
+                match w[1].0 {
+                    1 if w[1].3.is_none() => {
+                        explained |= placed_where_it_reaches(&before, &w[1], &after)?;
+                    }
+                    1 => {
+                        let voxels: usize = before.dims.iter().product();
+                        if voxels != 0 || before.items != after.items {
+                            return Err("an add is refused in a model with voxels".to_owned());
+                        }
+                    }
+                    3 => pairs_are_all_the_near_ones(&before, &w[1])?,
+                    _ => {}
+                }
+            }
+            if !explained {
+                return Err("no item reaches a voxel that the pin leaves out".to_owned());
+            }
             // The box runs between 0 and `scale` on every axis.
             let near = scale.min(0.0);
             for rec in r {
