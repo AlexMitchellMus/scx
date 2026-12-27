@@ -174115,8 +174115,11 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   tried at seventeen stations, the edge's two ends among them (`tangent_roll::carried_past`). Under a top that leans down away from the edge the foot
   at the long end is over the top, and it was read as off the face beyond: 2 at 70 degrees beside an arc r 2 of 15 degrees refused as too large, a
   thirteenth of the distance named, and so its two distances on main. A held chamfer's foot past a flat cap that ends both the edge and
-  the face beyond counts as carried (`past_cap`); the one at the middle must stand on the face.
+  the face beyond counts as carried (`EndCaps`); the one at the middle must stand on the face.
   So is the foot on the side not rolled, where its face rolls on too (1.885 at 70 between two arcs r 2 of 60 degrees that bend one way).
+  This proposes the roll and proves no end (review 1344X): the outside of the cap's plane does not show that the face's trim ends there beside the foot,
+  as a stepped or pierced face may end elsewhere or go on. The middle section, the rails and the ends built after it are what refuse. Only a foot
+  told off the face counts: where a rim is not read the trial fails and owes it (`told_outside`). The edge's caps are read once and every fin visited is charged and polled.
 - **Under a leaning top a split arc is refused `PastFace` or built by a hair** (row PF10105), by the angle and by the distances: 2.513 at 20 on an
   arc r 4 in two faces, by the angle, is refused at a slope of 0.02 and 0.1 on main c17f2a3c4e and built here, and refused at 0.01 here and built
   there. In one face it is right at each.

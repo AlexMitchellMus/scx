@@ -67,6 +67,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, Section, Side, Station, Support};
 use scx_surface::patch::Patch;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::chain::curve_of;
@@ -819,6 +820,7 @@ fn carried_past(
         .collect();
     let rims = crate::closed::Rims::new(body).rolled(sides.to_vec());
     let mut found = Vec::with_capacity(at.len());
+    let mut caps = EndCaps::default();
     let mut unsolved = false;
     let asked = crate::trace::contacts_along(
         body,
@@ -892,11 +894,11 @@ fn carried_past(
                 let grow = c.station.bound() + tolerance.mm();
                 if smooth {
                     let held = on_face(body, e, face, uv, foot, grow, budget, stop)?;
-                    // (cut off at the cap, as below)
-                    let cut = !held.value
-                        && by_law
+                    // (past the cap, as below)
+                    let cut = by_law
                         && i > 0
-                        && past_cap(body, e, [f, f], foot, grow, budget, stop)?;
+                        && told_outside(held, uv)
+                        && caps.past(body, e, f, foot, grow, budget, stop)?;
                     if !(held.value || cut) {
                         return Ok(Retried {
                             value: None,
@@ -908,12 +910,14 @@ fn carried_past(
             }
             let grow = c.station.bound() + tolerance.mm();
             let held = on_face(body, e, face, uv, foot, grow, budget, stop)?;
-            // a held chamfer's foot past the cap its edge ends at is cut off there, not off the face
-            let cut = !held.value
-                && by_law
+            // a held chamfer's foot told off the face, and past the cap its edge ends at, does not refuse
+            // the trial: the trace and the end there decide. A rim not read is no such answer, and
+            // the trial fails owing it
+            let cut = by_law
                 && i > 0
                 && kept.is_some()
-                && past_cap(body, e, [f, on], foot, grow, budget, stop)?;
+                && told_outside(held, uv)
+                && caps.past(body, e, on, foot, grow, budget, stop)?;
             if !(held.value || cut) {
                 return Ok(Retried {
                     value: None,
@@ -944,59 +948,124 @@ fn carried_past(
     })
 }
 
-/// Whether `foot`, off face `onto`, is past a flat cap that edge `e` ends at and that ends `onto`
-/// too: a cap that leans cuts the face beyond shorter than the edge, and the part ends there. `off`
-/// is the face rolled off, `onto` itself where none is.
-///
-/// # Errors
-///
-/// The budget's.
-// perf: PF9530: the faces at the edge's two ends, only for a foot off the face beyond
-fn past_cap(
-    body: &Brep,
-    e: EdgeId,
-    [off, onto]: [FaceId; 2],
-    foot: Point3,
-    grow: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, PlanError> {
-    let (Some(edge), Some(beyond)) = (body.edge(e), body.face(onto)) else {
-        return Ok(false);
-    };
-    let own: Vec<FaceId> = edge.fins().map(|fin| fin.face).collect();
-    for x in beyond.uses().map(scx_brep::Use::edge) {
-        for cap in x.fins().map(|fin| fin.face) {
-            if cap == onto || cap == off || own.contains(&cap) {
-                continue;
+/// Whether [`on_face`]'s `held` at `uv` tells the contact outside the face: `false` where a rim was not
+/// read, or the contact has no place on the surface.
+const fn told_outside(held: Retried<bool>, uv: Point2) -> bool {
+    !held.value && held.retried.is_none() && uv.x.is_finite() && uv.y.is_finite()
+}
+
+/// A flat face's plane: a point on it and its normal out of the solid.
+type Cap = (Point3, Vec3);
+
+/// The flat caps an edge ends at, for the feet of its sections: read off the body once, at the first
+/// foot told off its face.
+#[derive(Default)]
+struct EndCaps {
+    /// Those of the edge ([`end_caps`]).
+    found: Option<BTreeMap<FaceId, Cap>>,
+    /// Those that meet a face too, per face asked.
+    met: Vec<(FaceId, Vec<Cap>)>,
+}
+
+impl EndCaps {
+    /// Whether `foot`, told off face `onto`, is outside the plane of a flat cap that edge `e` ends at
+    /// and that meets `onto` too. A cap that leans cuts the face beyond shorter than the edge, and
+    /// the part ends there.
+    ///
+    /// This proposes the roll and proves no end. The outside of a plane does not show that the
+    /// face's trim ends at that cap beside the foot: a stepped or pierced face may end elsewhere, or
+    /// go on. The middle section, asked without this, has its foot on the face, and the rails and
+    /// the ends built after it are what refuse a body that does not close there.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's, each fin and cap visited a step whether it serves or not.
+    // perf: PF9530: only for a foot told off its face; the fins about the edge's two ends once, those
+    // round `onto` once, then the caps that meet it for each foot
+    #[allow(clippy::too_many_arguments)] // `on_face`'s
+    fn past(
+        &mut self,
+        body: &Brep,
+        e: EdgeId,
+        onto: FaceId,
+        foot: Point3,
+        grow: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PlanError> {
+        if self.found.is_none() {
+            self.found = Some(end_caps(body, e, budget, stop)?);
+        }
+        let known = self.met.iter().position(|(f, _)| *f == onto);
+        let at = if let Some(at) = known {
+            at
+        } else {
+            let mut left = self.found.clone().unwrap_or_default();
+            left.remove(&onto);
+            let mut met = Vec::new();
+            let uses = body.face(onto).into_iter().flat_map(scx_brep::Face::uses);
+            for fin in uses.flat_map(|u| u.edge().fins()) {
+                if left.is_empty() {
+                    break;
+                }
+                visit(budget, stop)?;
+                met.extend(left.remove(&fin.face));
             }
-            let ends_edge = edge
-                .ends()
-                .into_iter()
-                .filter_map(|v| body.vertex(v))
-                .any(|v| v.edges().any(|y| y.fins().any(|fin| fin.face == cap)));
-            let Some(face) = body.face(cap).filter(|_| ends_edge) else {
-                continue;
-            };
-            let Surface::Plane(plane) = face.surface() else {
-                continue;
-            };
-            budget.charge(1)?;
-            if stop.check().is_err() {
-                return Err(PlanError::Stopped);
-            }
-            let z = *plane.frame().z();
-            let out = if face.shell(FaceSide::Front).region().is_solid() {
-                -z
-            } else {
-                z
-            };
-            if (foot - plane.frame().origin()).dot(out) > grow {
+            self.met.push((onto, met));
+            self.met.len() - 1
+        };
+        for (origin, out) in self.met.get(at).into_iter().flat_map(|(_, caps)| caps) {
+            visit(budget, stop)?;
+            if (foot - *origin).dot(*out) > grow {
                 return Ok(true);
             }
         }
+        Ok(false)
     }
-    Ok(false)
+}
+
+/// The flat faces round edge `e`'s two ends but its own.
+///
+/// # Errors
+///
+/// The budget's and the stop's, each fin visited a step.
+fn end_caps(
+    body: &Brep,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<FaceId, Cap>, PlanError> {
+    let mut caps = BTreeMap::new();
+    let Some(edge) = body.edge(e) else {
+        return Ok(caps);
+    };
+    let stars = edge.ends().into_iter().filter_map(|v| body.vertex(v));
+    for fin in stars
+        .flat_map(scx_brep::Vertex::edges)
+        .flat_map(scx_brep::Edge::fins)
+    {
+        visit(budget, stop)?;
+        if caps.contains_key(&fin.face) || edge.fins().any(|own| own.face == fin.face) {
+            continue;
+        }
+        let Some(face) = body.face(fin.face) else {
+            continue;
+        };
+        if let Surface::Plane(plane) = face.surface() {
+            let z = *plane.frame().z();
+            let solid = face.shell(FaceSide::Front).region().is_solid();
+            let out = if solid { -z } else { z };
+            caps.insert(fin.face, (plane.frame().origin(), out));
+        }
+    }
+    Ok(caps)
+}
+
+/// One step of a search: the stop asked, and a unit charged.
+fn visit(budget: &mut Budget, stop: &Stop) -> Result<(), PlanError> {
+    stop.check()?;
+    budget.charge(1)?;
+    Ok(())
 }
 
 /// Whether `a` and `b` are planes that are not parallel: every edge between them is sharp,
@@ -2212,6 +2281,94 @@ mod tests {
             on_face(&body, e, top, nan, p, 1e-6, &mut budget, &stop).unwrap(),
             Retried::clean(false)
         );
+    }
+
+    /// A rim that was not read does not tell a contact outside, nor does one without a place.
+    #[test]
+    fn a_contact_is_told_outside_only_where_every_rim_was_read() {
+        let (at, nowhere) = (Point2::new(1.0, 2.0), Point2::new(f64::NAN, 2.0));
+        let unread = Retried {
+            value: false,
+            retried: Some(Owed::PinRetry),
+        };
+        assert!(told_outside(Retried::clean(false), at));
+        assert!(!told_outside(unread, at));
+        assert!(!told_outside(Retried::clean(false), nowhere));
+        assert!(!told_outside(Retried::clean(true), at));
+    }
+
+    /// The caps an edge ends at are looked for once, and every fin on the way is paid for and asks the
+    /// stop, those that serve nothing too: on a prism, on its twin of nets, which has no flat cap,
+    /// and round the top of 200 sides, where no other end cap is met.
+    #[test]
+    fn the_search_for_an_end_cap_is_paid_for_and_stopped_where_it_finds_none() {
+        let q = Point2::new;
+        let doc = Document::default();
+        let line = |a: [f64; 2], b: [f64; 2]| Segment::line(q(a[0], a[1]), q(b[0], b[1]));
+        let section = vec![
+            Segment::arc(q(5.0, 3.0), q(0.0, 3.0), q(1.0, 0.0), Sense::Forward),
+            line([1.0, 0.0], [20.0, 0.0]),
+            line([20.0, 0.0], [20.0, 20.0]),
+            line([20.0, 20.0], [0.0, 20.0]),
+            line([0.0, 20.0], [0.0, 3.0]),
+        ];
+        let region = Region::new(section, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(L));
+        let plain = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+        let round: Vec<[f64; 2]> = (0..200)
+            .map(|i| {
+                let (s, c) = fmath::sin_cos(2.0 * PI * f64::from(i) / 200.0);
+                [50.0 * c, 50.0 * s]
+            })
+            .collect();
+        let many = prism(&round);
+        let named = |body: &Brep, on: &dyn Fn(Point3) -> bool| {
+            let mut faces = body.faces().filter(|f| {
+                f.uses()
+                    .all(|u| on(u.edge().start().point()) && on(u.edge().end().point()))
+            });
+            let found = faces.next().unwrap().id();
+            assert!(faces.next().is_none());
+            found
+        };
+        let wall = |p: Point3| p.x.abs() < 1e-6;
+        let top = |p: Point3| (p.z - L).abs() < 1e-6;
+        let foot = Point3::new(0.0, 6.0, L + 1.0);
+        for (name, body, edge, onto, past, least) in [
+            ("plain", &plain, [1.0, 0.0], named(&plain, &wall), true, 12),
+            ("nets", &twin, [1.0, 0.0], named(&twin, &wall), false, 12),
+            ("many", &many, [50.0, 0.0], named(&many, &top), false, 400),
+        ] {
+            let e = edge_at(body, edge[0], edge[1]);
+            let ask = |caps: &mut EndCaps, limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = caps.past(body, e, onto, foot, 1e-5, &mut budget, stop);
+                (got, budget.used())
+            };
+            let run = Stop::new();
+            let mut caps = EndCaps::default();
+            let (got, used) = ask(&mut caps, 10_000, &run);
+            assert_eq!(got.unwrap(), past, "{name}");
+            assert!(used >= least, "{name}: {used}");
+            // a later foot walks nothing again
+            let (again, later) = ask(&mut caps, 10_000, &run);
+            assert_eq!(again.unwrap(), past, "{name}");
+            assert!(later <= 2, "{name}: {later}");
+            for limit in [0, used - 1] {
+                let (got, _) = ask(&mut EndCaps::default(), limit, &run);
+                assert!(
+                    matches!(got, Err(PlanError::Exhausted(_))),
+                    "{name} {limit}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            let (got, _) = ask(&mut EndCaps::default(), 10_000, &set);
+            assert!(matches!(got, Err(PlanError::Stopped)), "{name}");
+        }
     }
 
     #[test]
