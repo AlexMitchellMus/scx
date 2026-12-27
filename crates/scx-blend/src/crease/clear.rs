@@ -174,6 +174,7 @@ pub(super) fn window_cuts(x: &Round, at: Point3, reach: f64) -> [Cut; 2] {
         end_wall: None,
         touches: false,
         ledge: false,
+        owed: None,
     };
     // the start cut keeps what is past it along the edge, the end cut what is before it
     [

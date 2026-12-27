@@ -42,8 +42,8 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::BlendAsk;
 use crate::carry_on::{
-    Definition, Kind, ONE_PRISM_ANGLE, RunOut, Strip, Wedge, band_fits, band_inside, bound_run,
-    concave_edge, ends_convex, line_distance, one, one_apart, one_prism, wedge_between,
+    Apart, Definition, Kind, RunOut, Strip, Wedge, band_fits, band_inside, bound_run, concave_edge,
+    ends_convex, one, one_apart, one_prism, parallel, wedge_between,
 };
 use crate::corner::ChamfersMeet;
 use crate::insert::InsertError;
@@ -170,7 +170,7 @@ pub(crate) fn plan(
         else {
             return false;
         };
-        let apart = line_distance(a.start, a.along, c.start, c.along);
+        let apart = Apart::edges([a, c]);
         one_prism([a, c], [x.1, y.1], apart, tolerance)
     };
     let across_a_strip = |i: usize, j: usize| {
@@ -181,8 +181,8 @@ pub(crate) fn plan(
     for (i, ((a, pa), &(_, da))) in wedges.iter().zip(&plans).zip(each).enumerate() {
         for (j, ((c, pc), &(_, dc))) in wedges.iter().zip(&plans).zip(each).enumerate().skip(i + 1)
         {
-            let apart = line_distance(a.start, a.along, c.start, c.along);
-            if apart <= pa.reach + pc.reach + tolerance
+            let apart = Apart::edges([a, c]);
+            if apart.least <= pa.reach + pc.reach + tolerance
                 && !one_prism([a, c], [da, dc], apart, tolerance)
                 && chain.get(i) != chain.get(j)
                 && !strips.iter().any(|s| (s.0, s.1) == (i, j))
@@ -220,7 +220,7 @@ pub(crate) fn plan(
             .iter()
             .zip(each)
             .filter(|&(o, &(_, x))| {
-                let apart = line_distance(w.start, w.along, o.start, o.along);
+                let apart = Apart::edges([w, o]);
                 one_prism([w, o], [d, x], apart, tolerance)
             })
             .map(|(o, _)| *o)
@@ -287,10 +287,10 @@ pub(crate) fn plan(
                 continue;
             }
             let (u, v) = (p.x.cross(p.y), q.x.cross(q.y));
-            let apart = line_distance(p.origin, u, q.origin, v);
+            let apart = Apart::lines(p.origin, u, q.origin, v);
             let on_one_strip =
                 matches!((&p.strip, &q.strip), (Some(s), Some(t)) if s.face == t.face);
-            if apart <= p.reach + q.reach + tolerance && !on_one_strip {
+            if apart.least <= p.reach + q.reach + tolerance && !on_one_strip {
                 return Ok(None);
             }
         }
@@ -331,15 +331,15 @@ fn strips(wedges: &[Wedge], plans: &[RunOut], tolerance: f64) -> Vec<(usize, usi
     let mut out = Vec::new();
     for (i, (a, pa)) in wedges.iter().zip(plans).enumerate() {
         for (j, (c, pc)) in wedges.iter().zip(plans).enumerate().skip(i + 1) {
-            if a.along.cross(c.along).length() > ONE_PRISM_ANGLE {
+            if !parallel(a.along, c.along) {
                 continue;
             }
             let Some(&face) = a.faces.iter().find(|f| c.faces.contains(f)) else {
                 continue;
             };
-            let apart = line_distance(a.start, a.along, c.start, c.along);
-            if apart > tolerance
-                && pa.reach + pc.reach > apart + tolerance
+            let apart = Apart::side_by_side([a, c]);
+            if apart.least > tolerance
+                && pa.reach + pc.reach > apart.most + tolerance
                 && Corner::of([a, c], face, tolerance).is_some()
             {
                 out.push((i, j, face));
@@ -459,7 +459,7 @@ fn stops_of(
         .iter()
         .zip(plans)
         .filter(|(o, q)| {
-            let apart = line_distance(w.start, w.along, o.start, o.along);
+            let apart = Apart::edges([w, o]);
             one_prism([w, o], [p.reach, q.reach], apart, tolerance)
         })
         .map(|(o, _)| *o)

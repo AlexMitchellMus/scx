@@ -513,7 +513,16 @@ impl<const D: usize> NurbsSurface<D> {
         let flat = point_at(uv, at);
         let mut hm = Table::zeros(lay.hm);
         let (o, add_back) = scratch(lay.bases(), |bases| {
-            self.homogeneous::<N>(span, at, flat, about, lay, bases, hm.slice_mut(lay.hm))
+            self.homogeneous::<N>(
+                span,
+                at,
+                flat,
+                about,
+                lay,
+                bases,
+                hm.slice_mut(lay.hm),
+                true,
+            )
         });
         Ok(Expansion {
             surface: self,
@@ -623,7 +632,17 @@ impl<const D: usize> NurbsSurface<D> {
         let (hm, pows) = rest.split_at_mut(lay.hm);
         let at = uv.map(Ivl::mid);
         let flat = point_at(uv, at);
-        let (o, add_back) = self.homogeneous::<N>(span, at, flat, about, lay, bases, hm);
+        // For a range of values about the middle, an identical box reads the result
+        // in `piece`. Use any table already there, but spare the copy of a whole
+        // table for this one point enclosure (100 intervals for a rational biquartic
+        // in three dimensions, against the three the box keeps).
+        // perf: it trades time for memory (PF10188). A box of another width or a derivative
+        // about the same middle sums the table again: up to 3.5 % more instructions on a
+        // whole blend of nets, whose peak memory falls from 7.4 to 4.3 GiB; eight widths
+        // about one middle, this call alone, take 3.0 to 4.3 times as many. Keeping a table
+        // from the second time its middle is asked for is row PF10418.
+        let keep = N != 0 || !matches!(about, About::Middle);
+        let (o, add_back) = self.homogeneous::<N>(span, at, flat, about, lay, bases, hm, keep);
         self.taylor::<N>(lay, hm, at, flat, uv, (o, add_back), bases, pows)
     }
 
@@ -895,8 +914,9 @@ impl<const D: usize> NurbsSurface<D> {
     /// subtracted, and whether it is added back.
     ///
     /// The sums before the point is subtracted ([`NurbsSurface::sums`]) are read from the
-    /// surface's [`Middles`] where they hold them, and kept there otherwise: they read the
-    /// net, the spans, the middle's bits, the orders, the direction summed first and whether
+    /// surface's [`Middles`] if present. On a miss, `keep` decides whether to save the
+    /// table. The sums read the net, the spans, the middle's bits, the orders, the
+    /// direction summed first and whether
     /// a polynomial's weight is summed, all in the key, so a table kept is the one summed
     /// afresh, bit for bit.
     #[allow(
@@ -912,6 +932,7 @@ impl<const D: usize> NurbsSurface<D> {
         lay: Layout,
         bases: &mut [Ivl],
         hm: &mut [Ivl],
+        keep: bool,
     ) -> (Option<[f64; D]>, bool) {
         let (p, q) = (lay.p, lay.q);
         let [flat_u, flat_v] = flat;
@@ -937,7 +958,9 @@ impl<const D: usize> NurbsSurface<D> {
         let middles = self.middles();
         if !middles.read(&key, hm) {
             self.sums::<N>(span, at, flat, middle, near, lay, bases, hm);
-            middles.keep(key, hm);
+            if keep {
+                middles.keep(key, hm);
+            }
         }
 
         // The point the quotient is taken about, and whether it is added back.
@@ -1203,7 +1226,9 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
 /// ([`NurbsSurface::middles`]) rather than by a thread. A solve encloses one box at its
 /// middle and over itself, and again in later passes (a rim's trace, a survey's edges, a
 /// march's certificate), all about one middle; the sums are the larger part of an
-/// enclosure's work, and here they are taken once per middle.
+/// enclosure's work. An order-zero [`About::Middle`] box on its own reads a table
+/// but leaves a new one for an expansion or a higher order to keep. A later box with
+/// the same middle can then have to sum again.
 ///
 /// A table read from here is the one [`NurbsSurface::sums`] would write again, bit for bit:
 /// the sums read only the net (a surface's net never changes, and a clone that shares the

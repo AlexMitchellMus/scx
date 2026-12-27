@@ -1050,7 +1050,11 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         expected.push(on([&from[..], &to[..]].concat(), None));
     }
     for t in &back.tolerances {
-        let letters: Vec<&str> = t.datums.iter().map(|c| c.0[0].letters.as_str()).collect();
+        let letters: Vec<&str> = t
+            .datums
+            .iter()
+            .map(|c| c.references[0].letters.as_str())
+            .collect();
         let datums = if letters.is_empty() {
             "none".to_owned()
         } else {

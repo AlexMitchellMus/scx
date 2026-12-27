@@ -1574,6 +1574,7 @@ fn break_through(
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
+        touching: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),

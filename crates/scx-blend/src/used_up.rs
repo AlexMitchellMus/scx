@@ -765,7 +765,7 @@ pub(crate) fn build(
     rest: impl FnOnce(&Brep, &[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
 ) -> Result<Blended, InsertError> {
     let edge = found.edge;
-    let failed = |cause| InsertError::FaceUsedUp { edge, cause };
+    let failed = |cause: CreaseError| cause.or(|cause| InsertError::FaceUsedUp { edge, cause });
     let mut budget = cx.budget();
     let (tool, band) = found
         .blend

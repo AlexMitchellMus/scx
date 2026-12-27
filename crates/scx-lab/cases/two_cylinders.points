@@ -151,8 +151,7 @@ point round_past_rod_end
   expect ahead
 
 point round_past_rod_end_nurbs
-  note NURBS twin of round_past_rod_end: lean 30.5 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6205
+  note NURBS twin of round_past_rod_end: lean 30.5 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
   param joint crossed
@@ -162,9 +161,7 @@ point round_past_rod_end_nurbs
   param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6205 verdict right=analytic
+  expect ahead
   equivalence required the shape exists on either input: the round run past the rim and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_rim
@@ -181,8 +178,7 @@ point round_past_rod_end_rim
   expect ahead
 
 point round_past_rod_end_rim_nurbs
-  note NURBS twin of round_past_rod_end_rim: lean 30.7 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6205
+  note NURBS twin of round_past_rod_end_rim: lean 30.7 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
   param joint crossed
@@ -192,9 +188,7 @@ point round_past_rod_end_rim_nurbs
   param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6205 verdict right=analytic
+  expect ahead
   equivalence required the shape exists on either input: the round run past the rim and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_both
@@ -211,8 +205,7 @@ point round_past_rod_end_both
   expect ahead
 
 point round_past_rod_end_both_nurbs
-  note NURBS twin of round_past_rod_end_both: lean 29 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6205
+  note NURBS twin of round_past_rod_end_both: lean 29 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
   param joint crossed
@@ -222,9 +215,7 @@ point round_past_rod_end_both_nurbs
   param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6205 verdict right=analytic
+  expect ahead
   equivalence required the shape exists on either input: the round run past both rails' ends and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_low
@@ -241,8 +232,7 @@ point round_past_rod_end_low
   expect ahead
 
 point round_past_rod_end_low_nurbs
-  note NURBS twin of round_past_rod_end_low: lean 27.5 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6205
+  note NURBS twin of round_past_rod_end_low: lean 27.5 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
   param joint crossed
@@ -252,9 +242,7 @@ point round_past_rod_end_low_nurbs
   param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6205 verdict right=analytic
+  expect ahead
   equivalence required the shape exists on either input: the round run past both rails' ends and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_dip_low
@@ -271,8 +259,7 @@ point round_past_rod_end_dip_low
   expect ahead
 
 point round_past_rod_end_dip_low_nurbs
-  note NURBS twin of round_past_rod_end_dip_low: lean 29.9 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6205
+  note NURBS twin of round_past_rod_end_dip_low: lean 29.9 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
   param joint crossed
@@ -282,9 +269,7 @@ point round_past_rod_end_dip_low_nurbs
   param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6205 verdict right=analytic
+  expect ahead
   equivalence required the shape exists on either input: the round cut in two across its seam by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_dip
@@ -301,8 +286,7 @@ point round_past_rod_end_dip
   expect ahead
 
 point round_past_rod_end_dip_nurbs
-  note NURBS twin of round_past_rod_end_dip: lean 30 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6205
+  note NURBS twin of round_past_rod_end_dip: lean 30 on the cylinders' NURBS images; scx builds the analytic base's solid on them (PF6205); the pin refuses both (TooLarge).
   mode sample
   param blend round
   param joint crossed
@@ -312,9 +296,7 @@ point round_past_rod_end_dip_nurbs
   param rim halves
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6205 verdict right=analytic
+  expect ahead
   equivalence required the shape exists on either input: the round cut in two across its seam by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_dip_high
@@ -331,7 +313,7 @@ point round_past_rod_end_dip_high
   expect ahead
 
 point round_past_rod_end_dip_high_nurbs
-  note NURBS twin of round_past_rod_end_dip_high: lean 30.3 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
+  note NURBS twin of round_past_rod_end_dip_high: lean 30.3 on the cylinders' NURBS images; scx refuses them (blend_unrolled) where it builds the analytic base: the crescent's two vertices stand 1.50e-5 apart, past the reach on the cylinders (1.03e-5) and inside it on the nets (1.53e-5), whose trace over the seam is sampled (PF6205); lean 30.2 builds; the pin refuses both (TooLarge).
   row PF6205
   mode sample
   param blend round

@@ -10,11 +10,12 @@
 //! error-free transformations ([`eft`]) and the transcendental functions on them
 //! ([`fmath`]), and the exact orientation and in-circle predicates ([`predicates`]), and an
 //! exact sum of triple products ([`exact_sum`]), and exact rationals of bounded size that
-//! refuse past it ([`rational`]).
+//! refuse past it ([`rational`]), and disjoint sets of indices ([`union_find`]), here because
+//! every crate that joins things into groups can reach this one.
 //! Depends on nothing.
 //!
 //! Every module but [`budget`], [`cert`], [`consts`], [`dense`], [`eft`], [`exact_sum`], [`fmath`],
-//! [`hash`], [`invert`], [`jet`], [`trig`], [`units`], [`error`] and the crate's own
+//! [`hash`], [`invert`], [`jet`], [`trig`], [`union_find`], [`units`], [`error`] and the crate's own
 //! `expansion` (exact sums and products) is moved from solidcore at commit
 //! `03e16c9ee766de5b9b1ced845e5149d62ff493b8` with its results unchanged bit for bit
 //! (`docs/research/52-num-move.md`; the interval modules, `53-interval-and-algo.md`), except
@@ -73,6 +74,7 @@ pub mod taylor_model;
 pub mod tol;
 pub mod transform;
 pub mod trig;
+pub mod union_find;
 pub mod units;
 pub mod vector2d;
 pub mod vector3d;
