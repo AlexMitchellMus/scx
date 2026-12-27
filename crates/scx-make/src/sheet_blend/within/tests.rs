@@ -6,14 +6,14 @@ use std::sync::Arc;
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_num::extent1d::Extent1d;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
-use super::first_term;
+use super::way_of;
 use crate::sheet_blend::{
     BlendSide, ChainLine, Leave, blend_edges, section_frames, section_frames_across,
     section_frames_outward,
@@ -760,14 +760,94 @@ fn a_curve_at_rest_runs_the_way_of_its_first_span() {
                 let knots = vec![0.0, 0.0, 0.0, h, h, 2.0 * h, 2.0 * h, 1.0, 1.0, 1.0];
                 let k = KnotVector::new(2, knots).unwrap();
                 let c = NurbsCurve::<2>::new(k, points.to_vec(), None).unwrap();
-                let d = scx_curve::Curve2::Nurbs(Arc::new(c))
-                    .jet::<3>(0.0, Approach::Above)
-                    .d
-                    .map(Vec2::to_array);
                 let speed = turned([1.0 / wide, 1.0]);
-                let [x, y] = turned(first_term(d, Approach::Above, h, speed));
+                let [x, y] = turned(way_of(&c, 0.0, Approach::Above, speed).unwrap());
                 assert!(x < 0.0 && y > 0.0, "{h} {swap} {wide}: {x}, {y}");
             }
+        }
+    }
+}
+
+/// The way of a curve at rest at its start is that of its first term whatever its weights are, and
+/// read from the other end it is the same turned round. The start lies at `at`.
+#[test]
+fn a_rational_curve_at_rest_runs_the_way_of_its_first_term() {
+    let clamped = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    for (at, middle) in [
+        ([0.0, 0.0], 1.0),
+        ([0.0, 0.0], 1024.0),
+        ([0.0, 0.0], 1_073_741_824.0),
+        ([0.3, 0.7], 1.0),
+        ([0.3, 0.7], 3.0),
+        ([0.3, 0.7], 0.01),
+    ] {
+        let mut poles = vec![at, at, [at[0] + 0.5, at[1] + 0.5]];
+        for (t, inside, sign) in [(0.0, Approach::Above, 1.0), (1.0, Approach::Below, -1.0)] {
+            let w = Some(vec![1.0, middle, 1.0]);
+            let c = NurbsCurve::<2>::new(clamped(), poles.clone(), w).unwrap();
+            let [x, y] = way_of(&c, t, inside, [1.0; 2]).unwrap();
+            assert!(
+                sign * x > 0.0 && (x - y).abs() < 1e-9 * x.abs(),
+                "{at:?} {middle} {t}: {x}, {y}"
+            );
+            poles.reverse();
+        }
+    }
+}
+
+/// A side that rounding leaves open is not told: at a middle weight of 2^30 the products of the
+/// stored numerators round by more than the way there is. A curve that stands still has none.
+#[test]
+fn a_way_lost_in_rounding_is_not_told() {
+    let clamped = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let at = [0.3, 0.7];
+    for (last, w) in [([0.3 + 1e-9, 0.7], 1_073_741_824.0), (at, 1.0), (at, 3.0)] {
+        let c =
+            NurbsCurve::<2>::new(clamped(), vec![at, at, last], Some(vec![1.0, w, 1.0])).unwrap();
+        assert_eq!(
+            way_of(&c, 0.0, Approach::Above, [1.0; 2]),
+            None,
+            "{last:?} {w}"
+        );
+    }
+}
+
+/// An edge that leaves the knot for the flat side with a very short first derivative keeps that
+/// way, though its second derivative is long and points past the knot; run either way.
+#[test]
+fn a_short_first_derivative_at_the_knot_keeps_its_way() {
+    let at = |x, y| Point2::new(x, y);
+    for times in 1..=3 {
+        let s = sheet_over([10.0; 2], times, 0.0, false);
+        for d in [1e-12, 3e-10, 1e-9, 1e-6] {
+            let near = at(10.0 * (1.0 - d), 5.0 * d);
+            let (first, past, last) = (at(10.0, 0.0), at(10.0, 4.0), at(10.0, 8.0));
+            let b = curved(
+                &s,
+                vec![
+                    Segment::line(at(0.0, 0.0), first),
+                    Segment::cubic(first, near, past, last),
+                    Segment::line(last, at(0.0, 8.0)),
+                    Segment::line(at(0.0, 8.0), at(0.0, 0.0)),
+                ],
+            );
+            let e = edge(&b, &s, [10.0, 2.5]);
+            let f = section_frames_outward(&b, &[e], v(1.0, 0.0, 0.0), 5).unwrap();
+            is_flat(&f, "a short first derivative");
+            // the same face below the line y = 8, its edge running to the knot's end
+            let turn = |q: Point2| at(q.x, 8.0 - q.y);
+            let b = curved(
+                &s,
+                vec![
+                    Segment::line(at(0.0, 0.0), turn(last)),
+                    Segment::cubic(turn(last), turn(past), turn(near), turn(first)),
+                    Segment::line(turn(first), at(0.0, 8.0)),
+                    Segment::line(at(0.0, 8.0), at(0.0, 0.0)),
+                ],
+            );
+            let e = edge(&b, &s, [10.0, 5.5]);
+            let f = section_frames_outward(&b, &[e], v(1.0, 0.0, 0.0), 5).unwrap();
+            is_flat(&f, "a short last derivative");
         }
     }
 }
