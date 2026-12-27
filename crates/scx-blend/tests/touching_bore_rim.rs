@@ -231,3 +231,125 @@ fn a_rim_let_past_its_end_says_when_the_leave_was_sampled() {
         assert_eq!(said, owes, "axis at {z}, {proofs:?}: {warnings:?}");
     }
 }
+
+/// The box `far` along x, its bottom touched by the bore about an axis that runs along y or, `back`,
+/// against it.
+fn touched(far: f64, back: bool) -> Brep {
+    let (y, along) = if back {
+        (SIDE + 1.0, -1.0)
+    } else {
+        (-1.0, 1.0)
+    };
+    let axis = frame(
+        [far + SIDE / 2.0, y, BORE],
+        [0.0, along, 0.0],
+        [0.0, 0.0, 1.0],
+    );
+    let tool = with_cx(|cx| scx_make::cylinder(&axis, mm(BORE), mm(SIDE + 2.0), cx));
+    cut(&block([far, 0.0, 0.0], [SIDE; 3]), &tool.unwrap().body)
+}
+
+/// The chamfer that passes the bottom's corners, `sqrt(125) - 5` = 6.18034 wide, about 1e-5 either way of
+/// that (row PF10170). Under it the trim's corner stands beside the box's on two of its edges, and the
+/// crumb of the end face between the two is under the resolution (6.1803265 to 6.180335, refused as
+/// `ShorterThanResolution`). Over it the chamfer cuts the long bottom edges short of the corner by less
+/// than the resolution (6.1803425 to 6.180347, `LooseSpan`). The bands' ends, the sizes just outside
+/// them, and 1e-5 beyond.
+#[test]
+fn a_chamfer_that_just_passes_the_corner_is_built() {
+    let sizes = [
+        6.180_316_5,
+        6.180_325,
+        6.180_326,
+        6.180_326_5,
+        6.180_330,
+        6.180_335,
+        6.180_335_5,
+        6.180_34,
+        6.180_342,
+        6.180_342_5,
+        6.180_344,
+        6.180_347,
+        6.180_347_5,
+        6.180_352_5,
+        6.180_357,
+    ];
+    // by the integral of the cut over the box's face, apart from this file's
+    assert!((chamfered(BORE, 6.180_344) - 5_792.668_179_395).abs() < 1e-6);
+    let mut bad = Vec::new();
+    for (far, back) in [(0.0, false), (50.0, false), (0.0, true)] {
+        let b = touched(far, back);
+        let edges: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => [0.0, 0.37, 0.8].iter().all(|k| {
+                    let q = curve.point(interval.min() + k * interval.length());
+                    (fmath::hypot(q.x - far - SIDE / 2.0, q.z - BORE) - BORE).abs() < 1e-7
+                        && (q.y - SIDE).abs() < 1e-7
+                }),
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        for s in sizes {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let case = format!("chamfer {s}, {far} off, back {back}, {proofs:?}");
+                let ask = BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(s))),
+                    section: Section::Chord,
+                };
+                let made =
+                    crate::sc_taper_spline_pick::with_proofs(proofs, |cx| blend(&b, &[ask], cx));
+                let made = match made {
+                    Ok(made) => made.done,
+                    Err(e) => {
+                        bad.push(format!("{case}: {e}"));
+                        continue;
+                    }
+                };
+                let body = &made.body;
+                sound(&case, body);
+                let (got, want) = (vol(body), chamfered(BORE, s));
+                assert!((got - want).abs() < 2e-5, "{case}: {got} for {want}");
+                let corners: Vec<_> = body.vertices().map(scx_brep::Vertex::point).collect();
+                for p in &corners {
+                    for x in [p.x - far, p.y, p.z] {
+                        assert!(
+                            (-1e-5..=SIDE + 1e-5).contains(&x),
+                            "{case}: a corner at {p:?}"
+                        );
+                    }
+                }
+                // where the long bottom edges end: at the box's corner, or where the cone cuts them
+                let y = SIDE.min(SIDE + fmath::hypot(SIDE / 2.0, BORE) - BORE - s);
+                for x in [far, far + SIDE] {
+                    let at = scx_num::vector3d::Point3::new(x, y, 0.0);
+                    let (near, says) = body
+                        .vertices()
+                        .map(|v| {
+                            let says = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                            (v.point().distance(at), says)
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .unwrap();
+                    // two of the trim's points are one there: at most 1.1e-5 off, and the corner says so
+                    assert!(
+                        near <= 1e-5 || (near <= 1.1e-5 && near <= says),
+                        "{case}: no corner at {at:?}, {near} off, {says} recorded"
+                    );
+                }
+                // the crumb left out is said; over the corner no face or edge goes, two points are one
+                if s == 6.180_330 || s == 6.180_335 {
+                    let gone = made
+                        .report
+                        .warnings
+                        .iter()
+                        .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+                    assert!(gone, "{case}: {:?}", made.report.warnings);
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
