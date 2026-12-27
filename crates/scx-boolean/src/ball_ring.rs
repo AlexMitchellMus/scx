@@ -21,7 +21,7 @@ use scx_bodyq::{Along, Sides};
 use scx_brep::{Brep, Edge, Face, FaceSide};
 use scx_curve::{Circle, Curve};
 use scx_num::certified::gamma;
-use scx_num::expansion::Expansion as Exact;
+use scx_num::expansion::{Expansion as Exact, cross3, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -180,9 +180,9 @@ impl Ring {
         // A loop keeps its face on the left, seen from the side the normal points to. The circle's
         // middle stands off the ball's centre along that normal, so both are as far into the face:
         // an exact sum, which an origin of the line far along it does not widen.
-        let into = Exact::cross(&Exact::vector(p.frame().z().as_vec()), &Exact::vector(d));
-        let far = Exact::dot(&Exact::between(l.origin(), self.from), &into).enclosure();
-        let off = far / Exact::dot(&into, &into).enclosure().sqrt();
+        let into = cross3(&vec3(p.frame().z().as_vec()), &vec3(d));
+        let far = dot3(&difference3(self.from, l.origin()), &into).enclosure();
+        let off = far / dot3(&into, &into).enclosure().sqrt();
         (self.radius + off).hi <= reach
     }
 
@@ -650,14 +650,14 @@ struct Course {
 impl Course {
     fn of(c: &Circle, p: &Plane) -> Self {
         let f = c.frame();
-        let n = Exact::vector(p.frame().z().as_vec());
+        let n = vec3(p.frame().z().as_vec());
         let r = Exact::of(c.radius().mm());
-        let run = |v: Vec3| Exact::dot(&Exact::vector(v), &n).mul(&r);
+        let run = |v: Vec3| dot3(&vec3(v), &n).mul(&r);
         Self {
-            a: Exact::dot(&Exact::between(p.frame().origin(), f.origin()), &n),
+            a: dot3(&difference3(f.origin(), p.frame().origin()), &n),
             x: run(f.x().as_vec()),
             y: run(f.y().as_vec() * c.sense().sign()),
-            square: Exact::dot(&n, &n),
+            square: dot3(&n, &n),
         }
     }
 

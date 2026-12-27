@@ -175596,3 +175596,9 @@ line with a flat triangle and past its end is at its distance, where both copies
 - Not covered: caps on nets, a flat with a hole (refused naming a size, as before), a pick of part of the rim. From R 1000 up one unit in the last place of the size can leave a flat wider than the resolution: such a size, half the height as written among them where the stored plane is turned, goes to the usual rounds and may be refused, as before.
 - The pin builds 1 and 4.9999 and refuses 5 (status 1001) and 5.000001 (`TooLarge` with size 0).
 - Tests: scx-blend `ball_filled`. sampled: none. retries: none. slow-downs: none; one look at each pick until one is not such a rim.
+
+## PF10793 and PF10794 as built (2026-12-27): exact vectors and two small helpers
+
+**PF10793 (#1016).** `scx_num::expansion` has `ExactVec3` with `vec3`, `point3`, `difference3`, `add3`, `sub3`, `scale3`, `dot3` and `cross3`, in place of five private copies and of the `dot`, `cross`, `between` and `vector` on `Expansion`. `difference3(p, q)` is `p - q`; `between(p, q)` was `q - p`, so its callers give the points the other way round. Three of the copies began their dot at zero, which can split the same exact value into other terms; its sign, enclosure and quotient do not depend on that.
+
+**PF10794 (#1017).** `eft::two_sum_error` and `TmN::from_cubic_bernstein`, the same operations in the same order as the four copies they replace.
