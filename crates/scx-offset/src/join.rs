@@ -442,7 +442,9 @@ pub(crate) fn offset_faces_by(
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
     let done =
         scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)?;
-    in_all(done, cx)
+    // The web tips are read on what the whole offset left of the limit.
+    let done = in_all(done, cx)?;
+    scx_local::without_web_tips(body, done, cx).map_err(OffsetError::of_move)
 }
 
 /// `done`, whose last steps each had a budget of their own: [`OffsetError::Exhausted`] where the work
