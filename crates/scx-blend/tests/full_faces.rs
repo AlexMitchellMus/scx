@@ -307,6 +307,57 @@ fn the_known_volumes_are_built() {
     }
 }
 
+/// A hinge lug with a slanting end, rounded, then drilled (issue 704, `tri_tangent_lug` of pull
+/// request 723). The two parallel walls set the ball's radius. A pin hole in the crown is closed,
+/// breaks out through one of its faces, or misses it. What the hole takes is the lens two circles
+/// share.
+#[test]
+fn a_pin_hole_in_a_slanting_lug_s_crown_is_closed_breaks_out_or_misses() {
+    let (a, bore) = (14.0, 2.0);
+    let slant = 17.0_f64.to_radians();
+    let up = a * fmath::tan(slant);
+    let b = prism(&[[-a, -38.0], [a, -38.0], [a, up], [-a, -up]]);
+    let [left, top, right] =
+        [[-a, -30.0], [0.0, 0.0], [a, -30.0]].map(|[x, z]| face_at(&b, p3(x, -LONG / 2.0, z)));
+    let ends = corner_area(a, 107.0) + corner_area(a, 73.0);
+    let added = (-LONG * ends, 1e-6);
+    let made = built(&b, &ask([left, right], top), a, added, "the lug");
+    let head = made.body();
+    let centre = -a / fmath::cos(slant);
+    for (off, more, what) in [
+        (0.5, 1, "closed"),
+        // the bore's wall, and the crown's face in two
+        (0.78, 2, "broken out"),
+        (1.18, 0, "missed"),
+    ] {
+        let [x, z] = [a * off, a / 2.0];
+        let done = cut(
+            head,
+            &cylinder(
+                [x, -LONG - 1.0, centre + z],
+                [0.0, 1.0, 0.0],
+                bore,
+                LONG + 2.0,
+            ),
+        );
+        let d = fmath::hypot(x, z);
+        let lens = if d <= a - bore {
+            PI * bore * bore
+        } else if d >= a + bore {
+            0.0
+        } else {
+            let u = (d * d + a * a - bore * bore) / (2.0 * d);
+            let h = (a * a - u * u).sqrt();
+            a * a * fmath::atan2(h, u) + bore * bore * fmath::atan2(h, d - u) - d * h
+        };
+        full_clean(&done, what);
+        assert_eq!(shells(&done), 1, "{what}");
+        let gone = vol(head) - vol(&done);
+        assert!((gone - LONG * lens).abs() < 1e-6, "{what}: {gone}");
+        assert_eq!(faces(&done), faces(head) + more, "{what}");
+    }
+}
+
 /// The sides named the other way round give the same round, its faces in the other order.
 #[test]
 fn swapped_sides_give_the_same_round() {
