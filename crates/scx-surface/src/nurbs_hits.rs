@@ -106,7 +106,7 @@ use core::cell::OnceCell;
 use core::cmp::Ordering;
 use core::convert::Infallible;
 use core::f64::consts::TAU;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use scx_algo::error::{SolveError, SolveFailure};
@@ -146,6 +146,7 @@ use crate::no_width;
 use crate::nurbs_invert;
 use crate::surface::{Surface, nurbs_normal};
 use crate::trim_image::KNOT_RANGE_SLACK;
+use seeded::InOrder;
 
 mod exact_gap;
 mod extruded;
@@ -1676,6 +1677,11 @@ impl Gate<'_> {
     // stored points are farther than `tol` from another's.
     fn apart(&self, a: &Place, b: &Place, budget: &mut Budget) -> Result<bool, Halt> {
         self.step(budget)?;
+        self.compare(a, b, budget)
+    }
+
+    /// [`Self::apart`], the pair's unit charged before.
+    fn compare(&self, a: &Place, b: &Place, budget: &mut Budget) -> Result<bool, Halt> {
         if a.point.distance(b.point) <= self.tol {
             return Ok(false);
         }
@@ -1697,6 +1703,79 @@ impl Gate<'_> {
     fn step(&self, budget: &mut Budget) -> Result<(), Halt> {
         budget.charge(1).map_err(Halt::Exhausted)?;
         self.stop.check().map_err(|_| Halt::Stopped)
+    }
+}
+
+/// Places of a curve by their enclosures along one axis, asked for those not proved farther than the
+/// gate's tolerance from another along it. The rest are apart, as [`Gate::apart`] proves it.
+struct Beside<'a> {
+    gate: Gate<'a>,
+    axis: usize,
+    /// Each place with its number, by the lower end of its enclosure.
+    places: BTreeMap<(InOrder, usize), Place>,
+    /// The widest enclosure among them.
+    widest: f64,
+}
+
+impl<'a> Beside<'a> {
+    /// None yet; the axis is the one `points` go farthest along.
+    fn new(gate: Gate<'a>, points: impl Iterator<Item = Point3> + Clone) -> Self {
+        let along = |x: fn(Point3) -> f64| {
+            let (lo, hi) = (points.clone().map(x))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |a, x| {
+                    (a.0.min(x), a.1.max(x))
+                });
+            hi - lo
+        };
+        let [x, y, z] = [along(|p| p.x), along(|p| p.y), along(|p| p.z)];
+        let axis = if x >= y && x >= z {
+            0
+        } else if y >= z {
+            1
+        } else {
+            2
+        };
+        Self {
+            gate,
+            axis,
+            places: BTreeMap::new(),
+            widest: 0.0,
+        }
+    }
+
+    fn over(&self, place: &Place, budget: &mut Budget) -> Result<Ivl, Halt> {
+        let [x, y, z] = self.gate.held(place, budget)?;
+        Ok([x, y, z].get(self.axis).copied().unwrap_or(x))
+    }
+
+    fn add(&mut self, number: usize, place: Place, budget: &mut Budget) -> Result<(), Halt> {
+        let over = self.over(&place, budget)?;
+        self.widest = (self.widest).max((Ivl::from(over.hi) - Ivl::from(over.lo)).hi);
+        self.places.insert((InOrder(over.lo), number), place);
+        Ok(())
+    }
+
+    /// The numbers of the places not proved apart from `here`, the last first.
+    // perf: a unit for `here`'s enclosure, which its lookup goes with, and one for each place the axis
+    // does not tell apart from it.
+    fn of(&self, here: &Place, budget: &mut Budget) -> Result<Vec<usize>, Halt> {
+        let over = self.over(here, budget)?;
+        let tol = Ivl::from(self.gate.tol);
+        let first = (Ivl::from(over.lo) - tol - Ivl::from(self.widest)).lo;
+        let last = (Ivl::from(over.hi) + tol).hi;
+        let mut near = Vec::new();
+        let from = (InOrder(first), 0);
+        for ((lo, number), there) in self.places.range(from..) {
+            if lo.0 > last {
+                break;
+            }
+            self.gate.step(budget)?;
+            if !self.gate.compare(there, here, budget)? {
+                near.push(*number);
+            }
+        }
+        near.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(near)
     }
 }
 
@@ -5138,30 +5217,35 @@ impl<'a> Search<'a> {
     /// Where neither is proved the call is undecided, of one run too: a run holds the stretches the
     /// curve may be within `tol` over, and a short way out may lie in it.
     // perf: at most `VISIT_PIECES` curve boxes and feet for two points within `tol` of one another at
-    // two places of the curve; each point's place enclosed once, and a unit for every two points.
+    // two places of the curve; each point's place enclosed once, and a unit for every two points
+    // that lie near each other along one axis ([`Beside`]): a curve to and fro through the face
+    // thousands of times costs as many units as it has contacts, not as many as it has pairs.
     fn dedup(
         &self,
         hits: Vec<CurveSurfaceHit>,
         budget: &mut Budget,
     ) -> Result<Vec<CurveSurfaceHit>, Halt> {
-        let gate = self.gate();
-        let mut out: Vec<CurveSurfaceHit> = Vec::with_capacity(hits.len());
+        let points = hits.iter().filter_map(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => Some(*point),
+            CurveSurfaceHit::Overlap { .. } => None,
+        });
+        if points.clone().nth(1).is_none() {
+            return Ok(hits);
+        }
         // the points of `out`, each by its number there
-        let mut points: Vec<(usize, Place)> = Vec::with_capacity(hits.len());
+        let mut points = Beside::new(self.gate(), points);
+        let mut out: Vec<CurveSurfaceHit> = Vec::with_capacity(hits.len());
         'hits: for h in hits {
             if let CurveSurfaceHit::Point { t, uv, contact, .. } = h {
-                let here = gate.place(t);
+                let here = points.gate.place(t);
                 // the last first: the copies of a contact stand together
-                for (i, there) in points.iter().rev() {
-                    if gate.apart(there, &here, budget)? {
-                        continue;
-                    }
+                for i in points.of(&here, budget)? {
                     let Some(CurveSurfaceHit::Point {
                         t: s,
                         uv: su,
                         contact: c,
                         ..
-                    }) = out.get_mut(*i)
+                    }) = out.get_mut(i)
                     else {
                         continue;
                     };
@@ -5176,7 +5260,7 @@ impl<'a> Search<'a> {
                         continue 'hits;
                     }
                 }
-                points.push((out.len(), here));
+                points.add(out.len(), here, budget)?;
             }
             out.push(h);
         }

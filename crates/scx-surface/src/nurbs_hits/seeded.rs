@@ -170,41 +170,41 @@ impl Closing {
 
 /// Parameters found so far, asked for one between two others.
 #[derive(Debug, Default)]
-struct Found(BTreeSet<Place>);
+struct Found(BTreeSet<InOrder>);
 
-/// A parameter in the order of the numbers.
+/// A number in the order of the numbers.
 #[derive(Debug, Clone, Copy)]
-struct Place(f64);
+pub(super) struct InOrder(pub(super) f64);
 
-impl Ord for Place {
+impl Ord for InOrder {
     fn cmp(&self, o: &Self) -> Ordering {
         self.0.total_cmp(&o.0)
     }
 }
 
-impl PartialOrd for Place {
+impl PartialOrd for InOrder {
     fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
         Some(self.cmp(o))
     }
 }
 
-impl PartialEq for Place {
+impl PartialEq for InOrder {
     fn eq(&self, o: &Self) -> bool {
         self.cmp(o).is_eq()
     }
 }
 
-impl Eq for Place {}
+impl Eq for InOrder {}
 
 impl Found {
     fn add(&mut self, roots: &[Root]) {
-        self.0.extend(roots.iter().map(|r| Place(r.t)));
+        self.0.extend(roots.iter().map(|r| InOrder(r.t)));
     }
 
     /// Whether one lies between `lo` and `hi`, neither of them counted.
     fn between(&self, lo: f64, hi: f64) -> bool {
         self.0
-            .range((Bound::Excluded(Place(lo)), Bound::Unbounded))
+            .range((Bound::Excluded(InOrder(lo)), Bound::Unbounded))
             .find(|p| p.0 > lo)
             .is_some_and(|p| p.0 < hi)
     }
@@ -3324,7 +3324,7 @@ mod tests {
 
     /// t2's review 1347A (PF9667): the curve through the sheet halfway along each of its `n` spans, each
     /// crossing about two tolerances from the next. Told apart, every place is enclosed once however
-    /// many it is compared with, a unit each beside one for every pair, wherever hits are compared:
+    /// many it is compared with, a unit each beside one for every pair compared, wherever hits are:
     /// in one search, with the stretches along a side (both arms), and across a seam's parts. With no
     /// budget left, or stopped, none of them tells anything.
     #[test]
@@ -3388,7 +3388,9 @@ mod tests {
             let n = u64::from(n);
             let (pairs, ends) = (n * (n - 1) / 2, 8);
             let beside = n * ends + n + ends;
-            assert_eq!(used, [pairs + n, beside, beside, pairs + n]);
+            // in one search the crossings are told apart along the curve's way, two tolerances from each
+            // other: no pair is compared
+            assert_eq!(used, [n, beside, beside, pairs + n]);
             let (told, _) = ask(&Stop::new(), &mut Budget::new(0));
             let spent = |t: &_| matches!(t, Err(SurfaceError::Exhausted(_)));
             assert!(told.iter().all(spent), "{told:?}");
