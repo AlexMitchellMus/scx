@@ -635,7 +635,7 @@ pub fn in_band(
         return false;
     };
     let crossings = quadric::crossings_of(points);
-    if !pair.lines_stand(&ra, &rb, &crossings, tol) {
+    if pair.lines_stand(&ra, &rb, &crossings, tol).is_none() {
         return false;
     }
     let [x, y, _] = ra.axes.local(p);

@@ -26,7 +26,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, IntersectionPoint};
+use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, IntersectionPoint, Rims};
 use scx_surface::{Closed, Surface};
 use scx_testkit::ssi_truth::{self as st, Rigid, Surf, Truth};
 
@@ -1210,6 +1210,102 @@ fn a_ruling_near_both_walls_is_no_crossing_where_the_crossing_runs_off_it() {
     }
 }
 
+/// A lean across the offset turns two walls' crossing round them: out of a strip that is within the zone
+/// of both walls at the middle height (review 1342R). Such a strip is no band, nor is one whose two
+/// crescents both open past two zones; a lean small enough keeps the crossing in it, and the band's two
+/// rulings stand to either side of it at every height. A pair with no band is the general method's, or its
+/// curves hold the crossings all along.
+#[test]
+fn a_band_holds_its_crossing_at_every_height_or_is_none() {
+    let (tol, half) = (1e-5, 10.0);
+    let x = v(1.0, 0.0, 0.0);
+    let len = Length::from_mm(tol);
+    for (d, k, band) in [
+        (1.5e-5_f64, 8e-7_f64, false),
+        (2.2e-5, 8e-7, false),
+        (2.2e-5, 1e-7, false),
+        (1.5e-5, 1e-7, true),
+        (1.5e-5, -1e-7, true),
+    ] {
+        let n = (1.0 + k * k).sqrt();
+        let (oa, ob) = (p(0.0, 0.0, 0.0), p(d, 0.0, 0.0));
+        let (za, zb) = (v(0.0, 0.0, 1.0), v(0.0, k / n, 1.0 / n));
+        let a = cylinder(frame(oa, za, x), 1.0, Sense::Forward, TURN, [-half, half]);
+        let b = cylinder(frame(ob, zb, x), 1.0, Sense::Forward, TURN, [-half, half]);
+        // The two crossings at height h: square to the line of the two circles' centres. The leaning
+        // rod's section is an ellipse, which moves them by 2e-8 at most.
+        let roots = |h: f64| {
+            let y = k * h;
+            let off = (d * d + y * y).sqrt();
+            let up = (1.0 - 0.25 * off * off).sqrt() / off;
+            [1.0, -1.0].map(|s| p(0.5 * d - s * y * up, 0.5 * y + s * d * up, h))
+        };
+        if d == 1.5e-5 && k == 8e-7 {
+            let [q, _] = roots(9.0);
+            assert!((q.x + 0.432_723_581_662).abs() < 1e-7, "{q:?}");
+            assert!((q.y - 0.901_526_650_673).abs() < 1e-7, "{q:?}");
+        }
+        for (order, s, t) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+            let name = format!("{d:e} off, lean {k:e}, {order}");
+            for h in [-9.0, 0.0, 9.0] {
+                for q in roots(h) {
+                    let on = analytic::in_band(
+                        (&s.surface, &s.extent),
+                        (&t.surface, &t.extent),
+                        q,
+                        len,
+                        len,
+                        Rims::default(),
+                    );
+                    assert_eq!(on, band, "{name}, {q:?}");
+                }
+            }
+            let ans = solve_at(s, t, tol);
+            if !band {
+                // The general method's, or curves that run through the crossings at every height.
+                let Closed::Solved(ans) = ans else { continue };
+                let Intersection::Pieces { curves, .. } = ans else {
+                    panic!("{name}: {ans:?}")
+                };
+                for h in [-9.0, -4.5, 0.0, 4.5, 9.0] {
+                    for q in roots(h) {
+                        let off = |c: &IntersectionCurve| {
+                            let at = samples(c, 4000);
+                            let near = at.windows(2).map(|w| {
+                                let (run, to) = (w[1] - w[0], q - w[0]);
+                                let t = (to.dot(run) / run.dot(run)).clamp(0.0, 1.0);
+                                (to - run * t).length()
+                            });
+                            near.fold(f64::INFINITY, f64::min)
+                        };
+                        let off = curves.iter().map(off).fold(f64::INFINITY, f64::min);
+                        assert!(off < tol, "{name}, {q:?}: {off:e}");
+                    }
+                }
+                continue;
+            }
+            let Closed::Solved(Intersection::Mixed { curves, .. }) = ans else {
+                panic!("{name}: {ans:?}")
+            };
+            assert_eq!(curves.len(), 4, "{name}");
+            for h in [-half, -9.0, 0.0, 9.0, half] {
+                for q in roots(h) {
+                    let beside: Vec<f64> = curves
+                        .iter()
+                        .map(|c| samples(c, 1)[0])
+                        .filter(|r| r.y * q.y > 0.0)
+                        .map(|r| r.x - q.x)
+                        .collect();
+                    let [r0, r1] = beside[..] else {
+                        panic!("{name}: {beside:?}")
+                    };
+                    assert!(r0 * r1 < 0.0, "{name}, {q:?}: {beside:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Two walls a hair off one another all along are one band (PF670), a lean in the offset's direction or
 /// across it: its bounds stand off neither wall by more than they record.
 #[test]
@@ -1282,7 +1378,7 @@ fn a_union_reads_a_hair_leaning_lens_as_a_crossing() {
                 [acc, acc],
                 res,
                 scx_num::units::coincident(res, acc, acc),
-                analytic::Rims::default(),
+                Rims::default(),
                 lens,
                 analytic::Beyond::default(),
             )
@@ -1324,7 +1420,7 @@ fn a_chamfer_past_a_rim_that_closes_a_lens_is_no_touch() {
                     [acc, acc],
                     res,
                     scx_num::units::coincident(res, acc, acc),
-                    analytic::Rims::default(),
+                    Rims::default(),
                     lens,
                     analytic::Beyond::default(),
                 )

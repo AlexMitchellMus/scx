@@ -273,34 +273,39 @@ impl Parallel {
     /// direction have one section all along. Else each crossing is one ruling where no shared height has
     /// the crossing farther off it than the tolerance ([`stands`]), or it is no place but a band
     /// (PF670, [`super::band::banded`]): there the walls are one surface over a strip wider than the
-    /// tolerance at every shared height, between its bounds.
+    /// tolerance at every shared height, between its bounds, and the crossing is in it at each. `None`
+    /// where one is neither; else which are rulings.
     pub(super) fn lines_stand(
         &self,
         ra: &Revolution,
         rb: &Revolution,
         at: &[Point2],
         tol: f64,
-    ) -> bool {
+    ) -> Option<Vec<bool>> {
         let (false, Some(s)) = (self.one, self.shared) else {
-            return true;
+            return Some(vec![true; at.len()]);
         };
         let [r1, r2] = self.r;
         let mut band = None;
-        at.iter().all(|&x| {
-            stands((ra, r1), (rb, r2), x, s.heights, tol)
-                || band
-                    .get_or_insert_with(|| {
-                        super::band::banded(
-                            (ra, r1),
-                            (rb, r2, self.up[1]),
-                            self.sections(),
-                            at,
-                            tol,
-                            self.delta,
-                        )
-                    })
-                    .contains(&x)
-        })
+        at.iter()
+            .map(|&x| {
+                if stands((ra, r1), (rb, r2), x, s.heights, tol) {
+                    return Some(true);
+                }
+                band.get_or_insert_with(|| {
+                    super::band::banded(
+                        (ra, r1),
+                        (rb, r2, self.up[1]),
+                        self.sections(),
+                        at,
+                        tol,
+                        self.delta,
+                    )
+                })
+                .contains(&x)
+                .then_some(false)
+            })
+            .collect()
     }
 
     /// The sections the bands about the crossings are read in ([`super::band`]).
@@ -316,6 +321,7 @@ impl Parallel {
             c: self.c,
             ends,
             bow,
+            heights: self.shared.filter(|_| !self.one).map(|s| s.heights),
         }
     }
 
@@ -328,23 +334,38 @@ impl Parallel {
 
 /// Whether the ruling of `a` through `q`, a crossing of the walls' circles, stands for the walls'
 /// crossing at every one of the `heights`: the crossing, on `a`'s wall, is nowhere farther than `tol`
-/// from it (row PF9413).
+/// from it (row PF9413): the rulings of `a` that far to either side stand one outside `b` and one inside
+/// it all along ([`sides`]).
 ///
-/// The rulings of `a` that far to either side stand one outside `b` and one inside it all along.
+/// perf: four interval values of the parabola per crossing of two cylinders that lean.
+fn stands(
+    a: (&Revolution, f64),
+    b: (&Revolution, f64),
+    q: Point2,
+    heights: [f64; 2],
+    tol: f64,
+) -> bool {
+    let outside = sides(a, b, heights);
+    let (at, slack) = (fmath::atan2(q.y, q.x), tol / a.1);
+    matches!(
+        (outside(at - slack), outside(at + slack)),
+        (Some(p), Some(n)) if p != n
+    )
+}
+
+/// Whether the ruling of `a` at an angle about its axis stands outside `b` at every one of the
+/// `heights`, or inside it at every one: `None` where neither is proved.
+///
 /// Off a ruling's point at height `h`, `b`'s axis (through `o` along `d`) is square to it by
 /// `|(p + h z - o) x d|`, and `|..|^2 - r_b^2 |d|^2` is a parabola in `h`, opening upwards: its most is
 /// at an end, and its least no lower than the lesser end by `|z x d|^2 L^2 / 4`, `L` the run of the
 /// heights. All of it in intervals and in space, so `b`'s oblique section is its own ellipse and
 /// the rounding is counted.
-///
-/// perf: four interval values of the parabola per crossing of two cylinders that lean.
-fn stands(
+pub(super) fn sides(
     (ra, r1): (&Revolution, f64),
     (rb, r2): (&Revolution, f64),
-    q: Point2,
     [low, high]: [f64; 2],
-    tol: f64,
-) -> bool {
+) -> impl Fn(f64) -> Option<bool> {
     let iv = Ivl::from;
     let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
     let (oa, ob) = (ra.axes.o, rb.axes.o);
@@ -354,15 +375,14 @@ fn stands(
         Ivl::difference(oa.z, ob.z),
     );
     let [x, y, z, d] = [ra.axes.x, ra.axes.y, ra.axes.z, rb.axes.z].map(|v| v.map(iv));
-    let off = |w: Vec3<Ivl>| {
+    let off = move |w: Vec3<Ivl>| {
         let c = w.cross(d);
         dot(c, c)
     };
     let wall = iv(r2) * iv(r2) * dot(d, d);
     let run = iv(high) - iv(low);
     let sag = off(z) * run * run * iv(0.25);
-    let at = fmath::atan2(q.y, q.x);
-    let outside = |u: f64| {
+    move |u: f64| {
         let (sin, cos) = fmath::sin_cos(u);
         let [sin, cos] = [sin, cos].map(|w| Ivl::outward_ulp(w, w) * iv(r1));
         let foot = from + x.map(|k| k * cos) + y.map(|k| k * sin);
@@ -374,12 +394,7 @@ fn stands(
         } else {
             None
         }
-    };
-    let slack = tol / r1;
-    matches!(
-        (outside(at - slack), outside(at + slack)),
-        (Some(p), Some(n)) if p != n
-    )
+    }
 }
 
 /// The least and the largest distance from the origin along the chord `p` to `q`.
@@ -431,11 +446,10 @@ fn parallel(
     lens: ThinLens,
 ) -> Option<Closed<Intersection>> {
     let pair = Parallel::of(ra, rb, tol, zone)?;
-    if let Some(Meet::Points(points)) = &pair.meet
-        && !pair.lines_stand(ra, rb, &crossings_of(points), tol)
-    {
-        return None;
-    }
+    let rulings = match &pair.meet {
+        Some(Meet::Points(points)) => pair.lines_stand(ra, rb, &crossings_of(points), tol)?,
+        _ => Vec::new(),
+    };
     let sections = pair.sections();
     let Parallel {
         r: [r1, r2],
@@ -511,7 +525,17 @@ fn parallel(
     for (q, contact) in points {
         let plain = if contact == Transversal {
             k += 1;
-            banded.as_ref().is_none_or(|bd| bd.plain.contains(&(k - 1)))
+            let i = k - 1;
+            let (plain, off) = banded.as_ref().map_or((true, false), |bd| {
+                (bd.plain.contains(&i), bd.off.contains(&i))
+            });
+            // A crossing that is no ruling is its band or nothing, never a line: with no band made of it
+            // the pair is the general method's (review 1342R).
+            let ruling = rulings.get(i).copied().unwrap_or(false);
+            if plain && !ruling {
+                return None;
+            }
+            plain || off && ruling
         } else {
             true
         };
