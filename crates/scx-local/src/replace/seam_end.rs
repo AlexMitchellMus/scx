@@ -1548,8 +1548,20 @@ mod tests {
         ];
         for side in &astray {
             assert_eq!(side.len(), 1);
+            let [lo, hi] = side[0].near.span;
+            assert!((lo + T).abs() < 1e-12 && (hi - 101.0 * T).abs() < 1e-12);
+            assert!(!side[0].leaves);
             assert!(!side[0].clear_of(Some([6.0, 6.0]), T));
             assert!(!side[0].clear_of(None, T));
+            // alone, with no other boundary there
+            for once in [false, true] {
+                assert!(!ends_at_6(|s| {
+                    if once {
+                        s.once();
+                    }
+                    s.others = Some(side.clone());
+                }));
+            }
         }
         for once in [false, true] {
             for (held, sides) in [
