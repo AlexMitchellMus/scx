@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Offset Face on bodies of planes where a hole, a boss or a neck closes on the way (row PF8509).
+//! Offset Face on bodies where a hole, a boss or a neck closes on the way (row PF8509).
 //! Walls that had passed their opposites both ways across left the hole open again, turned inside
 //! out twice: every face of a block with a hole 6 x 6 out by 4 left one 2 x 2, the body clean and
 //! nothing said. The volumes are by hand: a gap `w` wide is `w - 2 d` wide after, or gone.
@@ -7,13 +7,16 @@
 //! split.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use core::f64::consts::PI;
+
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::Finding;
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -21,6 +24,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -90,9 +94,17 @@ fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
 
 /// [`builds`], in as many lumps as `lumps`, which touch each other at `touches` corners: the check
 /// says each, and nothing else, and the result warns of each (row PF9027).
-fn parts(b: &Brep, asks: &[(FaceId, f64)], volume: f64, lumps: usize, touches: usize) {
+/// Return the face count in each mode so a disappearing wall can be checked even
+/// when its volume falls below the accuracy of the mass integral.
+fn parts(
+    b: &Brep,
+    asks: &[(FaceId, f64)],
+    volume: f64,
+    lumps: usize,
+    touches: usize,
+) -> [usize; 2] {
     let to: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    [Proofs::Prove, Proofs::Sample].map(|proofs| {
         run(proofs, |cx| {
             let done = offset_faces(b, &to, Join::Extend, cx).unwrap();
             let pinched = |w: &&Warning| matches!(w.kind, WarningKind::Pinched { .. });
@@ -118,6 +130,166 @@ fn parts(b: &Brep, asks: &[(FaceId, f64)], volume: f64, lumps: usize, touches: u
             .value;
             assert_eq!(made.lumps().count(), lumps, "{asks:?}");
             assert!((got - volume).abs() < 1e-5, "{asks:?}: {got} for {volume}");
+            made.faces().len()
+        })
+    })
+}
+
+fn post(at: Point3, axis: Vec3, radius: f64, height: f64) -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos(37_f64.to_radians());
+    let along = if axis == Vec3::Z {
+        Vec3::new(c, s, 0.)
+    } else {
+        Vec3::Y
+    };
+    let frame = Frame::new(at, axis, along).unwrap();
+    run(Proofs::Prove, |cx| {
+        scx_make::cylinder(&frame, mm(radius), mm(height), cx)
+    })
+    .unwrap()
+    .body
+}
+
+// #650. A through bore ends at its axis just as a slot ends at its middle.
+// Before then the seventh face must remain, even for the last 0.0001 mm.
+#[test]
+fn round_and_straight_openings_close() {
+    let plate = block([0.; 3], [20., 20., 10.]);
+    let drill = |z| post(Point3::new(10., 10., z), Vec3::Z, 2., 11. - z);
+    let through = all(&plate, &[drill(-1.)], BooleanOp::Subtract);
+    let blind = all(&plate, &[drill(5.)], BooleanOp::Subtract);
+    let slot = all(
+        &plate,
+        &[block([8., -1., 5.], [12., 21., 14.])],
+        BooleanOp::Subtract,
+    );
+    for d in [1_f64, 1.9999, 2., 2.0001, 2.5] {
+        let height = 10. + 2. * d;
+        let side = 20. + 2. * d;
+        let full = side * side * height;
+        let radius = (2. - d).max(0.);
+        let volume = full - PI * radius * radius * height;
+        let count = |b: &Brep, want| {
+            let asks: Vec<_> = b.faces().map(|f| (f.id(), d)).collect();
+            parts(b, &asks, want, 1, 0)
+        };
+        assert_eq!(count(&through, volume), [if d < 2. { 7 } else { 6 }; 2]);
+        if d >= 2. {
+            assert_eq!(count(&blind, full), [6; 2]);
+            assert_eq!(count(&slot, full), [6; 2]);
+        }
+    }
+}
+
+// A block has twelve edges to prove convex once the bore is set aside.
+// The check must reach the meter even when the first edge runs out of budget.
+#[test]
+fn closing_the_wall_reports_its_distance_and_work() {
+    let b = all(
+        &block([0.; 3], [20., 20., 10.]),
+        &[post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.)],
+        BooleanOp::Subtract,
+    );
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let one = [(wall, mm(2.5))];
+    let every: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let deleted = run(proofs, |cx| scx_local::delete_picks_alone(&b, &[wall], cx)).unwrap();
+        for asks in [&one[..], &every[..]] {
+            let mut budget = Budget::unlimited();
+            let done = run(proofs, |cx| {
+                cx.metered(&mut budget, |inner| {
+                    offset_faces(&b, asks, Join::Extend, inner)
+                })
+            })
+            .unwrap();
+            assert!(budget.used() >= 12);
+            if asks.len() == 1 {
+                assert_eq!(done.report.work, deleted.report.work + 12);
+            }
+            let mut events = done
+                .report
+                .warnings
+                .iter()
+                .filter(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }));
+            let warning = events.next().unwrap();
+            assert!(events.next().is_none());
+            assert_eq!(warning.entity, Entity::Face(wall));
+            let WarningKind::FaceUsedUp {
+                at,
+                after: Some(after),
+                ..
+            } = warning.kind
+            else {
+                panic!("{warning:?}");
+            };
+            assert_eq!(after, scx_brep::op::Mm::new(2.));
+            assert_eq!(at, [10., 10., 5.].map(scx_brep::op::Mm::new));
+        }
+        let mut empty = Budget::new(0);
+        let err = run(proofs, |cx| {
+            cx.metered(&mut empty, |inner| {
+                offset_faces(&b, &one, Join::Extend, inner)
+            })
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Exhausted);
+        assert_eq!(empty.used(), 1);
+    }
+}
+
+#[test]
+fn a_round_boss_can_lose_its_radius_or_its_height() {
+    let plate = block([-10., -10., -10.], [10., 10., 0.]);
+    let boss = |r, h| {
+        all(
+            &plate,
+            &[post(Point3::new(0., 0., 0.), Vec3::Z, r, h)],
+            BooleanOp::Union,
+        )
+    };
+    let tall = boss(2., 5.);
+    let wall = tall
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    for d in [2., 2.0001, 2.5] {
+        assert_eq!(parts(&tall, &[(wall, -d)], 4000., 1, 0), [6; 2]);
+    }
+    let low = boss(4., 2.);
+    let top = low
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z > 1.))
+        .unwrap()
+        .id();
+    assert_eq!(parts(&low, &[(top, -2.)], 4000., 1, 0), [6; 2]);
+}
+
+// A crossing R3 bore still has a millimetre of radius after the R2 bore closes.
+// The wall is interrupted, so keep the named refusal.
+#[test]
+fn a_cross_bore_is_not_filled_in() {
+    let b = all(
+        &block([0.; 3], [20., 20., 10.]),
+        &[
+            post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.),
+            post(Point3::new(-1., 10., 5.), Vec3::X, 3., 22.),
+        ],
+        BooleanOp::Subtract,
+    );
+    let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        run(proofs, |cx| {
+            let err = offset_faces(&b, &asks, Join::Extend, cx).unwrap_err();
+            assert!(
+                matches!(err.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                "{err:?}"
+            );
         });
     }
 }

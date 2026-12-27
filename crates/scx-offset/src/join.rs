@@ -192,6 +192,14 @@ pub(crate) fn offset_unsaid(
         done.settle(cx.scratch, mark);
         return Ok(done);
     }
+    // At zero radius there is no ring to build. Remove an isolated
+    // wall and its end loops before extending the remaining faces.
+    if join == Join::Extend
+        && let Some(mut done) = crate::drop::closed_wall(body, asks, cx)?
+    {
+        done.settle(cx.scratch, mark);
+        return Ok(done);
+    }
     // A whole cylinder wall between two planes square to its axis moves by one Boolean with
     // the ring between its radii (the pin's `offset_complete_cylinder`, #27064, row PF3900:
     // `scx_local::ring`), chosen by geometry before anything is built.
