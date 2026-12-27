@@ -1345,24 +1345,42 @@ fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
 }
 
 /// Whether `face`, a plane square to the axes, faces up along them (away from its material);
-/// `None` for any other face.
+/// `None` for any other face, and for one that leans by more than the zone over its reach from
+/// the axis: a bound over the boxes of its whole boundary, which a long round edge may be farthest
+/// out on between its ends.
 pub(super) fn level_face(body: &Brep, face: FaceId, seat: &Seat) -> Option<bool> {
     let f = body.face(face)?;
     let Surface::Plane(plane) = f.surface() else {
         return None;
     };
     let n = Vec3::from(plane.frame().z());
+    let z = enclosed(seat.z);
+    let out = |p: Point3<Ivl>| {
+        let o = seat.origin;
+        let from = [p.x - o.x.into(), p.y - o.y.into(), p.z - o.z.into()];
+        ivl_length(&ivl_cross(&from, &z)).hi
+    };
     let reach = f
         .uses()
         .map(|u| {
-            (u.edge().start().point() - seat.origin)
-                .cross(seat.z)
-                .length()
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+                out(curve.enclose_over(interval.min(), interval.max()))
+            } else {
+                let p = u.edge().start().point();
+                out(Point3::new(p.x.into(), p.y.into(), p.z.into()))
+            }
         })
-        .fold(1.0, f64::max);
+        .fold(1.0, |far: f64, r| {
+            if r.is_nan() {
+                f64::INFINITY
+            } else {
+                far.max(r)
+            }
+        });
     // it lies along the rim's own circle, so what is left is its lean over its extent about the
     // axis, however far along that the seat's origin is
-    if n.cross(seat.z).length() * reach > body.resolution().zone().mm() {
+    let lean = ivl_length(&ivl_cross(&enclosed(n), &z));
+    if (lean * Ivl::from(reach)).hi > body.resolution().zone().mm() {
         return None;
     }
     let up = n.dot(seat.z) > 0.0;

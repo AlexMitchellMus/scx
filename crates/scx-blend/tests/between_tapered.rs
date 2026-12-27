@@ -269,7 +269,7 @@ impl Pair {
             let axis = [0.0, self.apart][i];
             let on = |p: Point3| {
                 let r = fmath::hypot(p.x - axis, p.y);
-                p.z >= -1e-9 && (r - self.at(i, p.z)).abs() < 1e-6
+                p.z >= -1e-6 && (r - self.at(i, p.z)).abs() < 1e-6
             };
             let found: Vec<FaceId> = b
                 .faces()
@@ -812,17 +812,30 @@ fn a_plate_that_leans_over_its_reach_is_not_square() {
 fn a_round_plates_reach_is_its_whole_edges() {
     let pair = issue();
     // the disc's edge starts and ends 40 off the first axis and runs out to 2040 along y
-    let plate = frustum([0.0, 1000.0, -10.0], [1040.0; 2], 10.0, 0.75);
-    let bosses = [0.0, 60.0].map(|x| frustum([x, 0.0, 0.0], [25.0, 15.0], 20.0, 0.0));
-    let plain = union(&union(&plate, &bosses[0]), &bosses[1]);
-    let sides = pair.sides(&plain);
-    let far = |p: Point3| fmath::hypot(p.x, p.y);
-    let edges = plain.edges().filter(|e| far(e.start().point()) > 39.0);
-    assert!(edges.clone().count() > 0 && edges.clone().all(|e| far(e.start().point()) < 100.0));
-    // it leans towards x: 1.02e-5 over its reach, 2e-7 over its corner's, 5.2e-6 off its own edge
-    let b = told_from(&plain, (0.0, 1.0), (0.0, 5e-9));
-    let e = refused(&b, &[ask(&sides, 14.0)]);
-    assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
+    let disc = frustum([0.0, 1000.0, -10.0], [1040.0; 2], 10.0, 0.75);
+    let bosses = [0.0, 60.0].map(|x| frustum([x, 0.0, -5.0], [27.5, 15.0], 25.0, 0.0));
+    // towards x: 1.02e-5 over its reach, 2e-7 over its corner's
+    for lean in [0.0, 5e-9] {
+        let turn = Affine::rotation(p3(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), lean).unwrap();
+        let plate = moved(&disc, &turn);
+        let corners = plate.edges().map(|e| e.start().point());
+        let corners: Vec<f64> = corners.map(|p| fmath::hypot(p.x, p.y)).collect();
+        assert!(
+            !corners.is_empty() && corners.iter().all(|&r| r < 100.0),
+            "{corners:?}"
+        );
+        let b = union(&union(&plate, &bosses[0]), &bosses[1]);
+        full_clean(&b, &format!("leaned by {lean}"));
+        let asks = [ask(&pair.sides(&b), 14.0)];
+        if lean > 0.0 {
+            let e = refused(&b, &asks);
+            assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
+        } else {
+            let out = run(&b, &asks).unwrap();
+            let want = pair.volume([14.0; 2], [0.0, 20.0]);
+            close(vol(out.body()) - vol(&b), want, 2e-6, "level");
+        }
+    }
 }
 
 #[test]
