@@ -146,7 +146,16 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     }
     // The projected end is a circle. Do not turn a small overlap
     // into a contact by comparing with the modelling resolution.
-    if lean <= 64. * f64::EPSILON && far.lo <= radius.hi && far.hi >= radius.lo && slack < zone {
+    // The rounding of the stored places counts, or far from the origin no
+    // move would ever meet the bore.
+    let places = [origin, w.frame().origin(), p.frame().origin()];
+    let size: f64 = places
+        .iter()
+        .map(|p| p.x.abs() + p.y.abs() + p.z.abs())
+        .sum();
+    let stored = 4. * f64::EPSILON * (1. + k.abs()) * size;
+    let meets = far.lo <= radius.hi + stored && far.hi >= radius.lo - stored;
+    if lean <= 64. * f64::EPSILON && meets && slack + stored < zone {
         return Some(Ring::Touch);
     }
     None
