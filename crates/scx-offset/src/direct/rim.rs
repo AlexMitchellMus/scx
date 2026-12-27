@@ -360,6 +360,16 @@ struct Passed {
     beyond: bool,
 }
 
+/// The picked faces, to ask whether a face is one of them.
+fn indexed(faces: &[FaceId], tick: &mut dyn FnMut() -> Option<()>) -> Option<BTreeSet<FaceId>> {
+    let mut picks = BTreeSet::new();
+    for &face in faces {
+        tick()?;
+        picks.insert(face);
+    }
+    Some(picks)
+}
+
 fn passed(
     body: &Brep,
     faces: &[FaceId],
@@ -368,6 +378,7 @@ fn passed(
 ) -> Option<Passed> {
     let mut gone = BTreeMap::new();
     let mut beyond = false;
+    let picks = indexed(faces, tick)?;
     for (i, &id) in faces.iter().enumerate() {
         tick()?;
         let cap = body.face(id)?;
@@ -408,10 +419,12 @@ fn passed(
                 // Another cap may move with this one. What bounds the
                 // sector may not: it would not close where it is read.
                 let [a, b] = &s.tips;
-                if [other, s.wall, a.face, b.face, a.side, b.side]
-                    .iter()
-                    .any(|f| faces.contains(f))
-                {
+                let mut moves = false;
+                for f in [other, s.wall, a.face, b.face, a.side, b.side] {
+                    tick()?;
+                    moves |= picks.contains(&f);
+                }
+                if moves {
                     continue;
                 }
                 (s.rim, s.wall, s.ring, Some(s.tips))
@@ -759,11 +772,7 @@ pub(super) fn flats(
     let mut stock = None;
     let Some(lands) = super::end::scan(cx, budget, |tick| {
         let mut gone = Lands::new();
-        let mut picks = BTreeSet::new();
-        for &face in faces {
-            tick()?;
-            picks.insert(face);
-        }
+        let picks = indexed(faces, tick)?;
         for (i, &cap) in faces.iter().enumerate() {
             tick()?;
             let face = body.face(cap)?;
@@ -1355,5 +1364,120 @@ mod tests {
         stopped.set();
         let got = read_flats(&b, &ends, &mut Budget::unlimited(), &stopped);
         assert_eq!(got, Err(ErrorKind::Cancelled));
+    }
+}
+
+#[cfg(test)]
+mod arc_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_blend::{BlendAsk, Size};
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::budget::Budget;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// `n` blocks side by side, each with one upright edge rounded and the round part of its
+    /// bottom edge chamfered; and their bottoms.
+    fn pieces(n: u32, doc: Document) -> (Brep, Vec<FaceId>) {
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mm = Length::from_mm;
+        let mut all: Option<Brep> = None;
+        for i in 0..n {
+            let at = Point3::new(10. * f64::from(i), 0., 0.);
+            let place = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&place, [mm(4.); 3], cx).unwrap().body;
+            let upright = block
+                .edges()
+                .find(|e| (e.start().point().z - e.end().point().z).abs() > 3.)
+                .unwrap()
+                .id();
+            let blend = |b: &Brep, edge, size, section, cx: &mut Cx<'_>| {
+                let edges = vec![edge];
+                let ask = BlendAsk {
+                    edges,
+                    size,
+                    section,
+                };
+                scx_blend::blend(b, &[ask], cx).unwrap().done.body
+            };
+            let circle = scx_surface::blend::Section::Circle;
+            let b = blend(&block, upright, Size::Radius(mm(1.)), circle, cx);
+            let arc = b
+                .edges()
+                .find(|e| {
+                    let line = super::super::step_bevel::line(*e);
+                    !line && e.start().point().z.abs() < 1e-9
+                })
+                .unwrap()
+                .id();
+            let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.25)));
+            let b = blend(&b, arc, size, scx_surface::blend::Section::Chord, cx);
+            all = Some(match all {
+                None => b,
+                Some(before) => {
+                    let mut draft = before.edit();
+                    draft.append(&b).unwrap();
+                    draft.finish(&doc).unwrap().0
+                }
+            });
+        }
+        let all = all.unwrap();
+        let caps: Vec<_> = all
+            .faces()
+            .filter(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+            .map(Face::id)
+            .collect();
+        assert_eq!(u32::try_from(caps.len()), Ok(n));
+        (all, caps)
+    }
+
+    /// Whether a sector's faces are picked is asked of one index: each cap more costs what the
+    /// first did. A grant may run out and a stop may come at any unit.
+    #[test]
+    fn many_caps_on_arcs_are_read_at_one_cost_each() {
+        let doc = Document::default();
+        let request = Request::Motion(Motion::Offset(Length::from_mm(-0.3)));
+        let read = |n: u32| {
+            let (b, caps) = pieces(n, doc);
+            let mut asked = 0_u32;
+            let mut tick = || {
+                asked += 1;
+                Some(())
+            };
+            let gone = passed(&b, &caps, request, &mut tick).unwrap();
+            assert_eq!(gone.lands.len(), 3 * caps.len());
+            asked
+        };
+        let one = read(1);
+        for n in [2, 4, 8] {
+            assert_eq!(read(n), n * one);
+        }
+        let (b, caps) = pieces(3, doc);
+        for last in 0..3 * one {
+            let mut budget = Budget::new(last.into());
+            let mut pc = PlainCx::new();
+            let got = heal(&b, &caps, (request, false), &mut pc.cx(&doc), &mut budget);
+            assert!(matches!(got, Err(OffsetError::Exhausted)), "{last}");
+            assert_eq!(budget.used(), pc.charged());
+        }
+        for last in 1..=3 * one {
+            let (mut pc, mut budget) = (PlainCx::new(), Budget::unlimited());
+            let cx = &mut pc.cx(&doc);
+            let stop = cx.stop;
+            let mut asked = 0;
+            let got = super::super::end::scan(cx, &mut budget, |tick| {
+                passed(&b, &caps, request, &mut || {
+                    asked += 1;
+                    if asked == last {
+                        stop.set();
+                    }
+                    tick()
+                })
+            });
+            assert!(matches!(got, Err(OffsetError::Stopped)), "{last}");
+            assert_eq!(budget.used(), u64::from(last) - 1);
+        }
     }
 }
