@@ -724,3 +724,60 @@ fn a_recess_whose_pole_the_round_took_is_refused() {
     let why = direct::delete_faces(&rounded, &[wall(&rounded)], cx).unwrap_err();
     assert!(format!("{why:?}").contains("NeighbourCount"), "{why:?}");
 }
+
+/// The rim that is left in many edges, split where nothing stands: the
+/// round goes, and the walk over them is within a grant and a stop.
+#[test]
+fn a_rim_in_many_edges_closes() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(7.95, 0., 9.), mm(2.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let on = |p: Point3| (p.x - 10.).abs() < 1e-9 && (p.z - 10.25).abs() < 1e-9;
+    let edge = stock
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(0.9)),
+        section: Section::Circle,
+    };
+    let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let pick = wall(&rounded);
+    let rim = rounded
+        .edges()
+        .find(|e| {
+            let on = |of: fn(&Surface) -> bool| {
+                e.fins()
+                    .any(|f| of(rounded.face(f.face).unwrap().surface()))
+            };
+            on(|s| matches!(s, Surface::Sphere(_))) && on(|s| matches!(s, Surface::Plane(_)))
+        })
+        .unwrap();
+    let scx_brep::EdgeShape::Curve { interval, .. } = rim.shape() else {
+        unreachable!()
+    };
+    let (rim, lo, step) = (rim.id(), interval.min(), interval.length() / 24.);
+    let mut draft = rounded.edit();
+    // the first part keeps the edge, so from the far end
+    for k in (1..24).rev() {
+        draft.split_edge(rim, lo + step * f64::from(k)).unwrap();
+    }
+    let split = draft.finish(&d).unwrap().0;
+    assert_eq!(split.edges().len(), rounded.edges().len() + 23);
+    let healed = direct::delete_faces(&split, &[pick], cx).unwrap();
+    assert_eq!(healed.body.faces().len(), stock.faces().len());
+    assert!((valid(&healed.body, cx) - valid(&stock, cx)).abs() < 1e-6);
+    let short = direct::delete_faces(&split, &[pick], &mut PlainCx::with_budget(40).cx(&d));
+    assert!(short.is_err_and(|e| e.kind() == scx_num::error::ErrorKind::Exhausted));
+}

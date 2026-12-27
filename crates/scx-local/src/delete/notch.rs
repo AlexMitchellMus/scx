@@ -17,6 +17,8 @@
 //! places.
 
 use scx_brep::{EdgeId, VertexId};
+use scx_curve::CurveError;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 
 use super::{
@@ -25,6 +27,13 @@ use super::{
     Run, Sense, Surface, Vec3, Work, absent, bound_use, circle_along, collapse_runs, exact, extend,
     from_on, mouths, nth, out_reversed, outer_loop, placed, run_parameters,
 };
+
+/// One step of a walk over a loop's uses, a rim's parts or a vertex's
+/// edges, of which a body can have any number.
+fn step(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    Ok(budget.charge(1).map_err(CurveError::Exhausted)?)
+}
 
 /// Whether the whole tool misses the other three supports, including
 /// where a support leans towards the tool, and each rim is one closed
@@ -83,29 +92,38 @@ struct Joint {
     /// Else the vertex is on the top already and stays.
     in_gap: bool,
     at: Point3,
+    /// Where the piece of the gap that starts here stands in the recess's
+    /// loop, if one does.
+    pos: Option<usize>,
 }
 
 /// The joint at `v`, `through` the edges there other than a seam; `None`
 /// where something else stands on the rim there.
 fn joint(
-    work: &Work<'_, '_>,
+    work: &mut Work<'_, '_>,
     cut: FaceId,
     v: VertexId,
     through: usize,
 ) -> Result<Option<Joint>, LocalError> {
     let vertex = work.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-    let mut seams = Vec::new();
+    let (mut seam, mut others) = (None, 0);
     for e in vertex.edges() {
-        if work.fins(e.id())? == [cut; 2] {
-            seams.push(e.id());
+        step(work.budget, work.stop)?;
+        if work.fins(e.id())? != [cut; 2] {
+            others += 1;
+        } else if seam.replace(e.id()).is_some() {
+            return Ok(None);
+        }
+        if others > through {
+            return Ok(None);
         }
     }
-    let alone = seams.len() < 2 && vertex.edges().count() == through + seams.len();
-    Ok(alone.then(|| Joint {
+    Ok((others == through).then(|| Joint {
         vertex: v,
-        seam: seams.first().copied(),
+        seam,
         in_gap: false,
         at: vertex.point(),
+        pos: None,
     }))
 }
 
@@ -154,20 +172,32 @@ fn run_up(
 
 /// Whether each pole of a ball under the top is on the recess's face
 /// still. One the round took would have to be put back with its edge.
-fn poles_stand(body: &Brep, ring: scx_brep::Face<'_>, top: (Point3, Vec3), tol: f64) -> bool {
+fn poles_stand(
+    work: &mut Work<'_, '_>,
+    ring: scx_brep::Face<'_>,
+    top: (Point3, Vec3),
+) -> Result<bool, LocalError> {
     let Surface::Sphere(s) = ring.surface() else {
-        return true;
+        return Ok(true);
     };
-    let ends: Vec<Point3> = ring
-        .uses()
-        .filter_map(|u| body.edge(u.record().edge))
-        .flat_map(|e| [e.start().point(), e.end().point()])
-        .collect();
-    [1., -1.].into_iter().all(|way| {
+    // each with whether it is under the top, and whether nothing is missing there
+    let mut poles = [1., -1.].map(|way| {
         let pole = s.frame().origin() + s.frame().z().as_vec() * (way * s.radius().mm());
         let height = (pole - top.0).dot(top.1);
-        height > tol || (height < -tol && ends.iter().any(|p| p.distance(pole) <= tol))
-    })
+        (pole, height < -work.tol, height > work.tol)
+    });
+    for u in ring.uses() {
+        step(work.budget, work.stop)?;
+        let Some(e) = work.body.edge(u.record().edge) else {
+            continue;
+        };
+        for p in [e.start().point(), e.end().point()] {
+            for (pole, under, stands) in &mut poles {
+                *stands |= *under && p.distance(*pole) <= work.tol;
+            }
+        }
+    }
+    Ok(poles.iter().all(|(.., stands)| *stands))
 }
 
 /// The whole rim the top and the recess meet in, a closed curve from `p`
@@ -206,6 +236,7 @@ fn rim(
         return Ok(None);
     }
     for &e in old {
+        step(work.budget, work.stop)?;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return Ok(None);
@@ -267,16 +298,17 @@ struct Part {
 }
 
 /// The rim's parts that are left in the top's loop `uses`, walked from
-/// the gap's start `from` to its end `to`.
+/// the gap's start to its end.
 fn left(
-    work: &Work<'_, '_>,
+    work: &mut Work<'_, '_>,
     uses: &[EdgeUse],
     cut: FaceId,
-    [from, to]: [VertexId; 2],
+    ends: [VertexId; 2],
 ) -> Result<Option<Vec<Part>>, LocalError> {
     let body = work.body;
     let mut on = Vec::new();
     for (pos, u) in uses.iter().enumerate() {
+        step(work.budget, work.stop)?;
         if work.fins(u.edge)?.contains(&cut) {
             let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
             on.push(Part {
@@ -286,20 +318,47 @@ fn left(
             });
         }
     }
-    let mut parts = Vec::with_capacity(on.len());
-    let mut at = from;
-    while !on.is_empty() {
-        let Some(i) = on.iter().position(|x| x.ends.contains(&at)) else {
+    in_order(&on, ends, || step(work.budget, work.stop))
+}
+
+/// `parts` in the order of the one way from `from` to `to` that takes
+/// each of them once, each turned to run along it. `None` where there is
+/// no such way.
+// perf: each part is indexed once by its ends and taken once, a `step` each time.
+fn in_order(
+    parts: &[Part],
+    [from, to]: [VertexId; 2],
+    mut step: impl FnMut() -> Result<(), LocalError>,
+) -> Result<Option<Vec<Part>>, LocalError> {
+    let mut beside: BTreeMap<VertexId, [Option<usize>; 2]> = BTreeMap::new();
+    for (i, part) in parts.iter().enumerate() {
+        step()?;
+        for v in part.ends {
+            let at = beside.entry(v).or_default();
+            let Some(free) = at.iter_mut().find(|x| x.is_none()) else {
+                return Ok(None);
+            };
+            *free = Some(i);
+        }
+    }
+    let mut way = Vec::with_capacity(parts.len());
+    let (mut at, mut last) = (from, None);
+    while way.len() < parts.len() {
+        step()?;
+        let next = beside
+            .get(&at)
+            .and_then(|x| x.iter().flatten().find(|&&i| Some(i) != last));
+        let Some((&i, part)) = next.and_then(|i| Some((i, parts.get(*i)?))) else {
             return Ok(None);
         };
-        let mut part = on.swap_remove(i);
+        let mut part = *part;
         if part.ends[0] != at {
             part.ends.reverse();
         }
-        at = part.ends[1];
-        parts.push(part);
+        (at, last) = (part.ends[1], Some(i));
+        way.push(part);
     }
-    Ok((at == to && from != to && !parts.is_empty()).then_some(parts))
+    Ok((at == to && from != to && !way.is_empty()).then_some(way))
 }
 
 /// Whether the closed `c` runs along `part` the way the walk does.
@@ -364,8 +423,14 @@ pub(super) fn close(
     ) else {
         return Ok(None);
     };
-    if a.lp != d.lp || cut.bounds.iter().any(|c| c.lp != b.lp) {
+    if a.lp != d.lp {
         return Ok(None);
+    }
+    for x in &cut.bounds {
+        step(work.budget, work.stop)?;
+        if x.lp != b.lp {
+            return Ok(None);
+        }
     }
     for rail in [a, d, line] {
         let id = bound_use(body, rail)?.edge;
@@ -403,6 +468,10 @@ pub(super) fn close(
     }) {
         return Ok(None);
     }
+    // the rim's record is read off every use
+    for _ in ring.uses() {
+        step(work.budget, work.stop)?;
+    }
     if !inside(
         body,
         ring.surface(),
@@ -412,8 +481,7 @@ pub(super) fn close(
             ring.rim_accuracy().map_or(0., |x| x.length().mm()),
             work.res.zone().mm(),
         ),
-    ) || !poles_stand(body, ring, top, work.tol)
-        || !outer_loop(body, *a)?
+    ) || !poles_stand(work, ring, top)?
     {
         return Ok(None);
     }
@@ -422,23 +490,27 @@ pub(super) fn close(
     let Some(parts) = left(work, &lp.uses, cut.face, ends)? else {
         return Ok(None);
     };
+    if !outer_loop(body, *a)? {
+        return Ok(None);
+    }
     // The joints round the rim: across the gap, then back over the parts
     // that are left. A closed edge's own start in the gap goes.
     let mut joints = Vec::new();
-    let [Some(start), Some(stop)] = [
+    let [Some(mut start), Some(stop)] = [
         joint(work, cut.face, a.to, 3)?,
         joint(work, cut.face, d.from, 3)?,
     ] else {
         return Ok(None);
     };
+    start.pos = Some(b.pos);
     let mut plain = None;
     if start.seam.is_some() {
         joints.push(start);
     } else {
         plain = Some(start);
     }
-    let inner = cut.bounds.len().saturating_sub(1);
-    for x in cut.bounds.iter().take(inner) {
+    for w in cut.bounds.windows(2) {
+        let [x, next] = w else { continue };
         let Some(mut j) = joint(work, cut.face, x.to, 2)? else {
             return Ok(None);
         };
@@ -446,7 +518,7 @@ pub(super) fn close(
         let Some(up) = run_up(body, seam, x.to, top, work.tol)? else {
             return Ok(None);
         };
-        (j.at, j.in_gap) = (up, true);
+        (j.at, j.in_gap, j.pos) = (up, true, Some(next.pos));
         joints.push(j);
     }
     if stop.seam.is_some() {
@@ -479,16 +551,16 @@ pub(super) fn close(
     let (near, far) = (near.vertex, far.vertex);
     let kept = parts.get(usize::from(one)..).unwrap_or_default();
     let spent = if one { parts.first().copied() } else { None };
-    let place = |v: VertexId| {
-        let v = if v == a.to {
-            near
-        } else if v == d.from {
-            far
-        } else {
-            v
-        };
-        joints.iter().find(|j| j.vertex == v)
-    };
+    let mut places = BTreeMap::new();
+    for j in &joints {
+        step(work.budget, work.stop)?;
+        places.insert(j.vertex, j.at);
+    }
+    for (v, to) in [(a.to, near), (d.from, far)] {
+        if let Some(&at) = places.get(&to) {
+            places.insert(v, at);
+        }
+    }
 
     let old: Vec<EdgeId> = parts.iter().map(|x| x.edge).collect();
     let p = nth(&joints, 0)?.at;
@@ -505,13 +577,14 @@ pub(super) fn close(
     let (walk, against) = if on { (fresh, back) } else { (back, fresh) };
     let mut changed = BTreeMap::new();
     for part in kept {
+        step(work.budget, work.stop)?;
         let edge = body
             .edge(part.edge)
             .ok_or_else(|| absent(part.edge.into()))?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return Ok(None);
         };
-        let [Some(from), Some(to)] = edge.ends().map(&place) else {
+        let [Some(&from), Some(&to)] = edge.ends().map(|v| places.get(&v)) else {
             return Ok(None);
         };
         let c = if edge.ends()[0] == part.ends[0] {
@@ -519,7 +592,7 @@ pub(super) fn close(
         } else {
             &against
         };
-        let Some((c, span)) = piece(work, c, [from.at, to.at], p)? else {
+        let Some((c, span)) = piece(work, c, [from, to], p)? else {
             return Ok(None);
         };
         // the part itself is in its piece, so the joints are in order
@@ -539,7 +612,8 @@ pub(super) fn close(
         let Some((c, span)) = piece(work, &against, [from.at, to.at], p)? else {
             return Ok(None);
         };
-        added.push((c, span, [from.vertex, to.vertex]));
+        let pos = from.pos.ok_or(LocalDefect::Boundary)?;
+        added.push((pos, (c, span, [from.vertex, to.vertex])));
     }
     let raised = || joints.iter().filter(|j| j.in_gap);
     let moved: BTreeMap<_, _> = raised().map(|j| (j.vertex, j.at)).collect();
@@ -587,21 +661,13 @@ pub(super) fn close(
             .rev()
             .map(|i| (Ins::New(base + i), Sense::Reversed)),
     );
-    plan.edges.extend(added);
     let top_edit = plan.edits.entry((first.face, a.lp)).or_default();
     top_edit.out.extend(parts.iter().map(|x| x.pos));
     top_edit.out.insert(a.pos);
     let cut_edit = plan.edits.entry((cut.face, b.lp)).or_default();
     cut_edit.out.extend(cut.bounds.iter().map(|x| x.pos));
-    for (i, w) in joints
-        .get(..across)
-        .unwrap_or_default()
-        .windows(2)
-        .enumerate()
-    {
-        let from = w.first().map(|j| j.vertex);
-        let bound = cut.bounds.iter().find(|x| Some(x.from) == from);
-        let pos = bound.ok_or(LocalDefect::Boundary)?.pos;
+    for (i, (pos, edge)) in added.into_iter().enumerate() {
+        plan.edges.push(edge);
         cut_edit
             .new
             .entry(pos)
@@ -611,10 +677,12 @@ pub(super) fn close(
     // one of the rim's outer parts goes from the recess's loop too
     if let Some(gone) = spent {
         plan.unused.insert(gone.edge);
-        let uses = &nth(&ring.record().loops, b.lp)?.uses;
-        cut_edit
-            .out
-            .extend((0..uses.len()).filter(|&i| uses.get(i).is_some_and(|x| x.edge == gone.edge)));
+        for (i, x) in nth(&ring.record().loops, b.lp)?.uses.iter().enumerate() {
+            step(work.budget, work.stop)?;
+            if x.edge == gone.edge {
+                cut_edit.out.insert(i);
+            }
+        }
     }
     plan.loops.push(NewLoop {
         face: first.face,
@@ -624,4 +692,109 @@ pub(super) fn close(
     plan.touched.insert(cut.face);
     plan.apart.insert(first.face, None);
     Ok(Some(result))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A rim of `n` parts from vertex 0 to vertex `n`, every third one
+    /// stored the other way.
+    fn split(n: u32) -> (Vec<Part>, [VertexId; 2]) {
+        let part = |i: u32| {
+            let mut ends = [i, i + 1].map(VertexId::from_raw);
+            if i % 3 == 1 {
+                ends.reverse();
+            }
+            Part {
+                pos: i as usize,
+                edge: EdgeId::from_raw(i),
+                ends,
+            }
+        };
+        ((0..n).map(part).collect(), [0, n].map(VertexId::from_raw))
+    }
+
+    fn walked(parts: &[Part], ends: [VertexId; 2]) -> (Option<Vec<Part>>, u64) {
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let way = in_order(parts, ends, || step(&mut budget, &stop)).unwrap();
+        (way, budget.used())
+    }
+
+    #[test]
+    fn a_long_split_rim_is_walked_once_in_either_order() {
+        for n in [1, 64, 1024, 4096] {
+            let (parts, ends) = split(n);
+            let back: Vec<_> = parts.iter().rev().copied().collect();
+            for given in [&parts, &back] {
+                let (way, work) = walked(given, ends);
+                let way = way.unwrap();
+                assert!(way.iter().map(|x| x.pos).eq(0..n as usize));
+                for (x, i) in way.iter().zip(0..) {
+                    assert_eq!(x.ends, [i, i + 1].map(VertexId::from_raw));
+                }
+                assert_eq!(work, 2 * u64::from(n));
+            }
+            // from the far end too
+            let (way, _) = walked(&parts, [ends[1], ends[0]]);
+            assert!(way.unwrap().iter().map(|x| x.pos).eq((0..n as usize).rev()));
+        }
+    }
+
+    #[test]
+    fn parts_that_are_no_one_way_between_the_breaks_are_none() {
+        let (parts, ends) = split(9);
+        let v = VertexId::from_raw;
+        let with = |ends: [u32; 2]| {
+            let mut all = parts.clone();
+            all.push(Part {
+                pos: 9,
+                edge: EdgeId::from_raw(9),
+                ends: ends.map(v),
+            });
+            all
+        };
+        // a gap, a wrong end, a part beside the way, a fork, a full turn
+        let gap: Vec<_> = parts.iter().filter(|x| x.pos != 4).copied().collect();
+        assert!(walked(&gap, ends).0.is_none());
+        assert!(walked(&parts, [v(0), v(8)]).0.is_none());
+        assert!(walked(&with([20, 21]), ends).0.is_none());
+        assert!(walked(&with([4, 20]), ends).0.is_none());
+        assert!(walked(&with([9, 0]), ends).0.is_none());
+        assert!(walked(&with([9, 0]), [v(0), v(0)]).0.is_none());
+        assert!(walked(&[], ends).0.is_none());
+    }
+
+    #[test]
+    fn a_short_grant_and_a_stop_end_the_walk() {
+        let (parts, ends) = split(64);
+        let clear = Stop::new();
+        // 64 steps index the parts, 64 more take them
+        for grant in [0, 63, 64, 127, 128] {
+            let mut budget = Budget::new(grant);
+            let end = in_order(&parts, ends, || step(&mut budget, &clear));
+            if grant < 128 {
+                assert!(matches!(&end, Err(e) if e.spent()), "{grant}");
+                assert!(!matches!(end, Err(LocalError::Stopped)), "{grant}");
+            } else {
+                assert!(end.unwrap().is_some());
+            }
+        }
+        for at in [1, 40, 65, 100] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut steps = 0;
+            let end = in_order(&parts, ends, || {
+                steps += 1;
+                if steps == at {
+                    stop.set();
+                }
+                step(&mut budget, &stop)
+            });
+            assert!(matches!(end, Err(LocalError::Stopped)), "{at}");
+            assert_eq!(budget.used(), at - 1);
+        }
+    }
 }
