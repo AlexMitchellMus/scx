@@ -232,7 +232,7 @@ pub fn requirements(body: &Brep) -> Requirements {
     };
     let abc = vec![
         to("A", None).into(),
-        Compartment(vec![to("B", None), to("C", Some(Material::Least))]),
+        Compartment::new(vec![to("B", None), to("C", Some(Material::Least))]),
     ];
     let tolerance = |kind: ToleranceKind, on: &On| Tolerance {
         name: format!("{kind:?} 1"),

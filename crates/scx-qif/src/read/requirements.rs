@@ -511,7 +511,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             if all.is_empty() || out.iter().any(|o| o.0 == rank) {
                 return Err(Unread::kind_of(x));
             }
-            out.push((rank, Compartment(all)));
+            out.push((rank, Compartment::new(all)));
         }
         out.sort_by_key(|o| o.0);
         if out.is_empty() {
