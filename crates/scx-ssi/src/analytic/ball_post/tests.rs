@@ -1,0 +1,168 @@
+// Written for solidcorex. Apache-2.0.
+//! A ball and a post a hair off touching inside it, against the two walls' plain distances.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::TAU;
+
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Closed, Cylinder, Sphere, Surface};
+
+use crate::analytic::{Intersection, IntersectionCurve, intersect};
+
+const TOL: f64 = 1e-5;
+
+/// The ball of radius `big` about `o`, and the post of radius `r` along `z` that stands `gap`
+/// past touching it from inside, `turn` round the ball, its seam `seam` round itself.
+fn pair(
+    o: Point3,
+    z: Vec3,
+    [big, r, gap]: [f64; 3],
+    [turn, seam]: [f64; 2],
+) -> [(Surface, Extent2d); 2] {
+    let side = if z.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let place = Frame::new(o, z, side).unwrap();
+    let around = |a: f64| {
+        let (s, c) = fmath::sin_cos(a);
+        *place.x() * c + *place.y() * s
+    };
+    let ball = Sphere::new(place, Length::from_mm(big), Sense::Forward).unwrap();
+    let foot = o + around(turn) * (big - r + gap);
+    let post = Cylinder::new(
+        Frame::new(foot, z, around(seam)).unwrap(),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (lo, hi) = (
+        post.from_step(Point2::new(0.0, -1.5 * big)),
+        post.from_step(Point2::new(TAU, 1.5 * big)),
+    );
+    let h = core::f64::consts::FRAC_PI_2;
+    let (from, to) = (
+        ball.from_step(Point2::new(0.0, -h)),
+        ball.from_step(Point2::new(TAU, h)),
+    );
+    let whole = Extent2d::from_bounds(from.x, from.y, to.x, to.y).unwrap();
+    [
+        (Surface::Sphere(ball), whole),
+        (
+            Surface::Cylinder(post),
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap(),
+        ),
+    ]
+}
+
+fn curves(tag: &str, [(a, ae), (b, be)]: &[(Surface, Extent2d); 2]) -> Vec<IntersectionCurve> {
+    let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+    match intersect(a, ae, b, be, [Accuracy::ZERO; 2], res) {
+        Closed::Solved(Intersection::Pieces { curves, points }) => {
+            assert!(points.is_empty(), "{tag}: {points:?}");
+            curves
+        }
+        other => panic!("{tag}: {other:?}"),
+    }
+}
+
+/// How far `p` is from the walls' section: least steps to both walls until they end.
+fn from_section([(a, _), (b, _)]: &[(Surface, Extent2d); 2], p: Point3) -> f64 {
+    let (Surface::Sphere(a), Surface::Cylinder(b)) = (a, b) else {
+        panic!("a ball and a post")
+    };
+    let mut q = p;
+    for _ in 0..12 {
+        let u = q - a.frame().origin();
+        let (fa, na) = (u.length() - a.radius().mm(), u / u.length());
+        let (z, v) = (*b.frame().z(), q - b.frame().origin());
+        let v = v - z * v.dot(z);
+        let (fb, nb) = (v.length() - b.radius().mm(), v / v.length());
+        let (m, l) = ((na + nb) * 0.5, (na - nb) * 0.5);
+        let (mm, ll, ml) = (m.dot(m), l.dot(l), m.dot(l));
+        let (fm, fl) = ((fa + fb) * 0.5, (fa - fb) * 0.5);
+        let det = mm * ll - ml * ml;
+        q = q - m * ((fm * ll - fl * ml) / det) - l * ((fl * mm - fm * ml) / det);
+    }
+    p.distance(q)
+}
+
+/// The ball's outward normal across the post's at `p`.
+fn across([(a, _), (b, _)]: &[(Surface, Extent2d); 2], p: Point3) -> Vec3 {
+    let (Surface::Sphere(a), Surface::Cylinder(b)) = (a, b) else {
+        panic!("a ball and a post")
+    };
+    let (z, v) = (*b.frame().z(), p - b.frame().origin());
+    (p - a.frame().origin()).cross(v - z * v.dot(z))
+}
+
+/// Two loops where the post stands inside the touch and one where it is through the wall, at any
+/// seam, size and place, each within what it states of the true section, along `n_a x n_b`.
+#[test]
+fn a_ball_and_a_post_a_hair_off_touching_have_their_own_branches() {
+    let far = Point3::new(300.0, -200.0, 100.0);
+    let lean = Vec3::new(0.48, 0.6, 0.64);
+    for (o, z) in [(Point3::ORIGIN, Vec3::Z), (far, lean)] {
+        for (big, r) in [
+            (10.0, 5.0),
+            (10.0, 2.0),
+            (10.0, 8.0),
+            (0.1, 0.05),
+            (1e4, 5e3),
+        ] {
+            for gap in [-1e-5, -1e-6, 1e-6, 1e-5] {
+                for seam in [0.0, 0.6131, 2.5, 5.5] {
+                    let tag = format!("R {big} r {r} gap {gap:e} seam {seam} at {o:?}");
+                    let walls = pair(o, z, [big, r, gap], [0.7, seam]);
+                    let found = curves(&tag, &walls);
+                    assert_eq!(found.len(), if gap < 0.0 { 2 } else { 1 }, "{tag}");
+                    for c in &found {
+                        let (t0, t1) = (c.span.min(), c.span.max());
+                        let ends = c.curve.point(t0).distance(c.curve.point(t1));
+                        assert_eq!(ends, 0.0, "{tag}: open");
+                        assert!(c.near.mm() <= TOL / 16.0, "{tag}: {:?}", c.near);
+                        // A quarter of the way round, well off the touch.
+                        let t = t0 + 0.2 * (t1 - t0);
+                        let step = 1e-4 * (t1 - t0);
+                        let (p, on) = (c.curve.point(t), c.curve.point(t + step));
+                        assert!(across(&walls, p).dot(on - p) > 0.0, "{tag}: backwards");
+                        for i in 0..=2000 {
+                            let p = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 2000.0);
+                            let off = from_section(&walls, p);
+                            assert!(off <= c.near.mm() * 1.001 + 1e-15 * big, "{tag}: {off:e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Both sides of the ruling that touches are entered: the branches pass it at the distance the
+/// two walls themselves give, `sqrt(-g (R + d + r))` along the post or across it.
+#[test]
+fn the_branches_pass_the_touch_where_the_walls_say() {
+    let (big, r) = (10.0, 5.0);
+    for gap in [-1e-5, 1e-5] {
+        let walls = pair(Point3::ORIGIN, Vec3::Z, [big, r, gap], [0.0, 1.0]);
+        let node = Point3::new(big + gap, 0.0, 0.0);
+        let least = curves("pass", &walls)
+            .iter()
+            .flat_map(|c| {
+                let (t0, t1) = (c.span.min(), c.span.max());
+                (0..=400_000).map(move |i: i32| {
+                    let t = t0 + (t1 - t0) * f64::from(i) / 400_000.0;
+                    c.curve.point(t).distance(node)
+                })
+            })
+            .fold(f64::INFINITY, f64::min);
+        // `F = -g (R + d + r)`, over `d / r` = 1 across the post: `d` is `r` to the gap here.
+        let want = (gap.abs() * (2.0 * big + gap)).sqrt();
+        assert!(
+            (least - want).abs() < 1e-4 * want,
+            "{gap:e}: {least:e} {want:e}"
+        );
+    }
+}

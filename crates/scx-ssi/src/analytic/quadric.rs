@@ -103,6 +103,9 @@ pub(super) fn pair(
     if let Some(answer) = super::nodal::nodal([ra, rb], clip, tol) {
         return answer;
     }
+    if let Some(answer) = super::ball_post::section([ra, rb], clip, tol) {
+        return answer;
+    }
     if let Some(answer) = super::touch::touch(ra, rb, clip, tol) {
         return answer;
     }
