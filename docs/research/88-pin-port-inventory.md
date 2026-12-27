@@ -174658,3 +174658,34 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+## PF10522 as built (12-27): a pole corner that can give no ball ends before its costly read
+- What the user sees: the full check of a round that narrows to a vertex took 1.7 to 3.4 times the instructions it took before #707, in eight fillet cases. The bodies were right.
+- Cause: #707 stores such a round's tip as one point, so the check reads the corner as a pole. The second read (the ball's reach) finds no band and goes over the rest of the face on its own chart, for up to 2 s
+  a corner. That reading leaves a seam disc about the vertex (`PoleRead::delta`), and the inner disc of every proof must be wider than the seam and no wider than the allowance less the edge-end gap.
+  In the three cases printed the seam was 2.7 to 15 times the allowance, so the reading was thrown away.
+- Cure, scx-check `cross/corner.rs`: `seam_fills` asks this of the runs alone, before the chart route reads anything past them. #707 is untouched, as are the sizing read and the band route.
+- No ball is lost by it. A reading covers the whole side, and its run over any piece of a cell, however halved, is at least the shortest tried. So its seam is at least that run's `λ` times the least `|P|`
+  over the cell. Every `Local::Ball` stands behind `inner_for`, whose disc is at most `allowed - gap`. No limit is fitted.
+- The same kind is given: `Tangent`, and only where the two faces' slopes are not kept apart over those runs (or both are poles); otherwise the rest is read as before. The regular face is read first for this.
+  This is not proved the same for every body: a whole reading that failed further out gave `Open`. Both kinds prove nothing; they differ in the reason an open pair is given. No answer in the comparison below differs by it.
+- Compared, each run of face pairs asked both ways (every finding, open pair, reason and debt): the difftest corpora in both modes and all 1,605 lab points. 283 runs reach this code, with 2,402
+  chart reads asked for and 1,265 ended early. 248 answers are the same. In 35, 74 pairs that were open because the check's work ran out (`Exhausted`) change: 29 are now settled clean, 45 stay open with the intersector's own reason
+  (`SsiRefused`). No finding appears or goes.
+- Reads whose result is used today: in the corpora 102 chart reads a mode end in a ball; none of them is ended early.
+- Cost, Ginstr, a case with its checks, release, one host:
+
+| case | before #707 | main 3c5dafa1b9 | now | now / before |
+|---|---|---|---|---|
+| peg front round, then concave, r2 | 21.30 | 71.23 | 23.29 | 1.09 |
+| peg front round r1.5, then concave r3 | 24.35 | 72.91 | 26.10 | 1.07 |
+| edge tangent at one end into a cylinder | 21.25 | 71.89 | 23.25 | 1.09 |
+| concave arc and front top edge | 21.93 | 71.97 | 23.93 | 1.09 |
+| the same, r5 | 27.38 | 92.85 | 29.72 | 1.09 |
+| the same, r7 | 26.84 | 87.73 | 28.93 | 1.08 |
+| drafted peg, front and concave together, r2 | 25.47 | 53.33 | 26.92 | 1.06 |
+| junction tee, equal rounds | 49.21 | 82.39 | 54.10 | 1.10 |
+
+  Before #707 is a75c593dc5, measured the same day. The 6 to 10% left was not profiled; the sizing read and the band route's try, both kept, are part of it. Of all 1,047 cases none is over the table's threshold and no status changes;
+  the total falls from 13,381 to 12,781. Rounds older than #707 gain too: the peg's two r5 rounds together 80.1 to 31.2, wing cusps r2 106.2 to 44.4.
+- Test: `cross::corner::tests::a_chart_read_s_seam_is_told_from_its_runs` (the pole on either side and axis). sampled: none. retries: none. The pin was not run: it has no such check.
