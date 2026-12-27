@@ -58,10 +58,18 @@ fn an_exact_meridian_does_not_certify_a_distorted_sphere() -> Result<(), Error> 
         return Err(Error::Defect);
     };
     let p = Point3::new(5., 4., 5.);
-    let radial = |face, surface| {
-        support::radial_edge(face, surface, p, &mut Budget::unlimited(), &Stop::new())
+    let radial = |face, surface, zone| {
+        support::radial_edge(
+            face,
+            surface,
+            p,
+            zone,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
     };
-    assert!(radial(f, s)?);
+    let zone = src.body.resolution().zone().mm();
+    assert!(radial(f, s, zone)?);
     let changed = Sphere::new(scaled(s.frame().origin(), 1.)?, s.radius(), s.sense())
         .map_err(|_| Error::Invalid)?;
     let mut draft = src.body.edit();
@@ -69,7 +77,11 @@ fn an_exact_meridian_does_not_certify_a_distorted_sphere() -> Result<(), Error> 
     let (body, _) = draft
         .finish_checking_all(&Document::default())
         .map_err(|_| Error::Defect)?;
-    assert!(!radial(body.face(f.id()).ok_or(Error::Defect)?, &changed)?);
+    let f = body.face(f.id()).ok_or(Error::Defect)?;
+    // Four epsilons of 2 mm are admitted beside a zone of 1e-5 mm, not beside
+    // one of 1e-12 mm.
+    assert!(radial(f, &changed, zone)?);
+    assert!(!radial(f, &changed, 1e-12)?);
     Ok(())
 }
 

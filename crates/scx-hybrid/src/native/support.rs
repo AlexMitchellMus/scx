@@ -141,6 +141,16 @@ fn gram_bounds([x, y, z]: [[Ivl; 3]; 3]) -> Ivl {
     disc(x, y, z).hull(disc(y, x, z)).hull(disc(z, x, y))
 }
 
+// The error a distance may carry beside the body's resolution: the travel
+// `BrepSolid::metered_only` admits for a trim past its net.
+pub(super) fn admitted(zone: f64) -> f64 {
+    zone / 1024.
+}
+
+fn within(by: Ivl, zone: f64) -> bool {
+    by.is_finite() && by.mag() <= admitted(zone)
+}
+
 // For a sphere these are the radii of A(r u), |u| = 1. A cylinder's
 // distance to its axis is min_h |A(r u, h)|, |u| = 1 in two dimensions.
 // Every height gives the same lower bound and h = 0 gives the upper.
@@ -300,8 +310,11 @@ pub(super) fn cylinder_tie(c: &scx_surface::Cylinder, p: Point3, w: Point3, d: f
 // exact coordinate-axis distances, including the centre and both poles,
 // only where the radius is exact in world coordinates.
 pub(super) fn sphere(s: &scx_surface::Sphere, p: Point3) -> Ivl {
+    from_sphere(s, p, radii(s.frame(), s.radius().mm()))
+}
+
+fn from_sphere(s: &scx_surface::Sphere, p: Point3, r: Ivl) -> Ivl {
     let c = s.frame().origin();
-    let r = radii(s.frame(), s.radius().mm());
     let mut nonzero = p
         .to_array()
         .into_iter()
@@ -315,6 +328,23 @@ pub(super) fn sphere(s: &scx_surface::Sphere, p: Point3) -> Ivl {
         }
     }
     norm(offset(p, c)).sub_ulp(r)
+}
+
+// Whether the nominal sphere stands for the stored one at the admitted error.
+fn round_sphere(s: &scx_surface::Sphere, zone: f64) -> bool {
+    let r = s.radius().mm();
+    within(radii(s.frame(), r).sub_ulp(Ivl::from(r)), zone)
+}
+
+// Whether the entire supporting sphere has no point nearer than `d`. A tie
+// with the nominal sphere counts where that stands for the stored one.
+pub(super) fn sphere_beyond(s: &scx_surface::Sphere, p: Point3, d: f64, zone: f64) -> bool {
+    let gap = if round_sphere(s, zone) {
+        from_sphere(s, p, Ivl::from(s.radius().mm()))
+    } else {
+        sphere(s, p)
+    };
+    gap.is_finite() && gap.mig() >= d
 }
 
 // Write the support as r B u with |u| = 1. For a cylinder first
@@ -359,12 +389,14 @@ pub(super) fn radial_edge(
     face: scx_brep::Face<'_>,
     s: &scx_surface::Sphere,
     p: Point3,
+    zone: f64,
     budget: &mut scx_num::budget::Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<bool, scx_field::Error> {
-    // The circle checks prove their own frame. Its nominal radius
-    // need not be a radius of a sphere with a different stored frame.
-    if s.frame().signed_axis_offsets(s.frame().origin()).is_none() {
+    // The circle checks prove their own frame. The stored sphere's radii can
+    // differ from the circle's by the stretch of its own frame, so the arc's
+    // foot is a nearest point of the sphere to within that difference.
+    if !round_sphere(s, zone) {
         return Ok(false);
     }
     for use_ in face.uses() {

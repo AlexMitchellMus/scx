@@ -46,6 +46,8 @@ pub struct Witness {
     /// its end is not searched, so the distance may be too large by the
     /// travel [`BrepSolid::metered_only`] admits, at most 1/1024 of the
     /// resolution zone.
+    /// The same limit holds for the roundings in a stored sphere's axes
+    /// where the round shape stands for the stored one.
     pub exact: bool,
 }
 
@@ -232,7 +234,7 @@ impl BrepSolid {
         // every box used for field bounds and candidate exclusion.
         let mut pad = 0.0_f64;
         let mut continued = Vec::new();
-        let limit = body.resolution().zone().mm() / 1024.;
+        let limit = support::admitted(body.resolution().zone().mm());
         for (pos, face) in body.faces().enumerate() {
             let travel = continuation(face).ok_or(Error::Unsupported)?;
             if travel > limit {
@@ -498,12 +500,11 @@ impl BrepSolid {
                 continue;
             }
             if let Surface::Sphere(s) = face.surface() {
-                let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even
                 // the complete sphere has no closer point, no omitted
                 // interior extremum can improve the numerical witness.
-                if (gap.is_finite() && gap.mig() >= hit.distance.mm())
-                    || support::radial_edge(face, s, p, budget, stop)?
+                if support::sphere_beyond(s, p, hit.distance.mm(), zone)
+                    || support::radial_edge(face, s, p, zone, budget, stop)?
                 {
                     continue;
                 }
