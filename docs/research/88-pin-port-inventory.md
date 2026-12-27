@@ -174114,7 +174114,8 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   the cap, and the ask then went on as an angle with nothing said: 13.589522 for 12.054043 (1.1 at 45 beside a wall 1 high under a round r 2, the
   cap `x = 10 - 0.2 z`; main too). Before an ask is left to the offsets of the edge's own two surfaces the strip between the edge and each foot
   is looked at, all along a line or an arc and at the middle alone of any other edge (`angle_feet::strip`): a smooth edge onto *another* surface in it, or one that is not told, and the angle is refused
-  (`AngleNotHeld`) unless the section past it is proved. That holds for nets too, which have no exact section. A smooth edge between two faces
+  (`AngleNotHeld`) unless the section past it is proved. On a net it stays an angle: main's trace holds it at every station of what it rolls on
+  (row PF9077), and feet past a smooth edge are refused where they are read (PF10343 below). Refusing it, or asking it by two distances, lost bodies main builds right. A smooth edge between two faces
   of one surface changes nothing, however short: `d^2 (10 - m d / 3) / 2` on a wall split at 1 under a top that slopes by `m`.
 - **An exit a few zones from the edge** counts (`Plane::leaves`); one at the start itself leaves the side unknown.
 - **A net is read as the analytic surface it stands for** only where the proof covers the whole face, past the cut of a closed net and at its
@@ -174122,9 +174123,9 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   by a share of the coordinates (`SectionMotion::holds`).
 - **Also at feet on the edge's own faces** where those bend so that no pair of offsets is the chamfer asked (`offsets_hold_angle`): the straight
   section was built there, at another size, with a warning.
-- **Nets with promotion off** have no exact section. Built by offsets read on the faces' circles at the edge, an angle that has none of its own
-  there (they fold, they belong to nearer feet, or its line meets nothing) came out at another size with no word: 3.236598 for 0.886938, 1
-  at 20 degrees between two walls that bend one way, r 2. It is refused, with a smaller size (`chamfer_section::angle_folds`).
+- **Offsets that fold on nets**: 1 at 20 degrees between two walls that bend one way, r 2, took 3.236598 for 0.886938 before PF9077, with no word.
+  It is held at every station now and right. Other faces without an exact section are refused there, with a smaller size
+  (`chamfer_section::angle_folds`).
 - **PF9531.** `tangent_roll::decide` tried a chamfer of distances on the faces beyond by offsets read on the edge's own circles unless they belong to
   nearer feet. It now tries it by its distances wherever the exact section says a foot is past its face (`angle_feet::past_faces`).
 - **Two distances past an arc** were refused `NotAlong` when the first distance's face rolled over: `trace::run` renames the reading's faces to those

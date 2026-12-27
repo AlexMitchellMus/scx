@@ -654,7 +654,17 @@ fn read(
         past = own.crossed(body, feet, budget, stop)?;
         second = Some(feet[1]);
     }
+    // a net has no section to hold it by past a smooth edge: the trace holds the distance and the angle
+    // at every station of what it rolls on (row PF9077), and feet it puts past such an edge are refused
+    // where they are read (`crate::cone_wall`, row PF10343)
+    let net = on_a_net(body, e);
+    if net && past {
+        return Ok(Found::Keep(None));
+    }
     let Some(sides) = section(body, e, Some(along), d, promotes, budget, stop)? else {
+        if net {
+            return Ok(Found::Keep(None));
+        }
         // the offsets it is built by are read on the faces' circles at the edge
         let size = [d, angle];
         let fits =
@@ -695,6 +705,15 @@ fn read(
         // a foot past the edge's own surfaces, or none on them, and what holds it there is not known
         _ => Err(not_held()),
     }
+}
+
+/// Whether a face of edge `e` is a net.
+fn on_a_net(body: &Brep, e: EdgeId) -> bool {
+    body.edge(e).is_some_and(|x| {
+        x.fins()
+            .filter_map(|fin| body.face(fin.face))
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    })
 }
 
 /// The surface of face `f`, or the analytic one the whole face stands for where it `promotes`.

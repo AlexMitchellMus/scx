@@ -220,10 +220,12 @@ fn foot_past_smooth(
     };
     let sides = run.blend().supports().iter().zip(run.faces());
     for ((support, face), [lo, hi]) in sides.zip(run.rails()) {
-        if !(lo <= hi) {
+        let Some(rail) = Extent1d::new(lo, hi) else {
             return Ok(Some((face, None)));
-        }
-        let uv = support.rail().point(interval.mid().clamp(lo, hi));
+        };
+        let uv = support
+            .rail()
+            .point(interval.mid().clamp(rail.min(), rail.max()));
         let s = support.surface();
         let Some(n) = s.normal(uv, [Approach::Above; 2]) else {
             return Ok(Some((face, None)));
