@@ -73,10 +73,15 @@ use crate::{
 
 /// The most work one edge's crossing with one blend is given: the closed forms take a few
 /// units, a NURBS edge more.
-const WORK: u64 = 2048;
+pub(crate) const WORK: u64 = 2048;
+
+pub(crate) enum Fit {
+    Clear(Vec<crate::insert::end_panel::Panel>),
+    Overflows(Overflow),
+}
 
 /// The first end of `faces` (the blend faces of each chain of `plan`) whose section does not
-/// lie on its end face, and whether a crossing asked on the way was left undecided.
+/// lie on its end face, or the panels where all do, and whether a crossing asked on the way was left undecided.
 ///
 /// # Errors
 ///
@@ -90,8 +95,9 @@ pub(crate) fn overflow(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Option<Overflow>, bool), InsertError> {
+) -> Result<(Fit, bool), InsertError> {
     let mut undecided = false;
+    let mut panels = Vec::new();
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
             for (k, end) in blend.ends().iter().enumerate() {
@@ -151,6 +157,30 @@ pub(crate) fn overflow(
                         continue;
                     };
                     at.own = w;
+                    if matches!(end, FaceEnd::Cut { .. })
+                        && w.is_none()
+                        && crate::insert::end_panel::is_strip(blend.surface())
+                        && let [edge] = near.as_slice()
+                        && edge.fins().any(|fin| {
+                            fin.face != id
+                                && body.face(fin.face).is_some_and(|f| {
+                                    crate::insert::end_panel::is_strip(f.surface())
+                                })
+                        })
+                        && let Some(panel) = crate::insert::end_panel::Panel::read(
+                            body,
+                            face,
+                            vertex,
+                            *edge,
+                            rib,
+                            [res.zone().mm(), reach],
+                            budget,
+                            stop,
+                        )?
+                    {
+                        panels.push(panel);
+                        continue;
+                    }
                     let met = at.leaves(near, shared, budget, stop)?;
                     if met.is_some()
                         || (planned.bend() == Bend::Convex
@@ -162,14 +192,14 @@ pub(crate) fn overflow(
                             face: id,
                             met,
                         };
-                        return Ok((Some(end), undecided | at.undecided));
+                        return Ok((Fit::Overflows(end), undecided | at.undecided));
                     }
                     undecided |= at.undecided;
                 }
             }
         }
     }
-    Ok((None, undecided))
+    Ok((Fit::Clear(panels), undecided))
 }
 
 /// The end of a round on a ledge ([`crate::free_cap::ledge_plane`]) that no free cap closes: the

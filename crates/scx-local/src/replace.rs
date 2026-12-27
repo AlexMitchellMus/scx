@@ -2393,7 +2393,7 @@ fn kept_record(
         let mut lifts = true;
         for fin in edge.fins() {
             let s = wall(fin.face)?;
-            if !is_analytic(s) {
+            if !s.is_analytic() {
                 return Ok(None);
             }
             // perf: the exact writer's sampled lifting test, once more per wall of each kept
@@ -2518,7 +2518,7 @@ fn needs_fit(
     let Some(face) = body.face(f) else {
         return false;
     };
-    if wide.contains_key(&f) || !is_analytic(face.surface()) {
+    if wide.contains_key(&f) || !face.surface().is_analytic() {
         return true;
     }
     face.uses().any(|u| {
@@ -3153,17 +3153,6 @@ impl NewCurve {
     }
 }
 
-pub(crate) const fn is_analytic(s: &Surface) -> bool {
-    matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
-}
-
 const SIDES: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// Maximum distance for Cartesian plane frames. Along the normal the farthest
@@ -3457,7 +3446,7 @@ impl Work<'_, '_> {
             }
             if a == b && !self.carries_face(a) {
                 seams.insert(e);
-                if !is_analytic(self.surface_of(a)?) {
+                if !self.surface_of(a)?.is_analytic() {
                     // Refused here, before any section is made, where the net has none.
                     self.net_seam(a, e)?;
                     continue;
@@ -3612,7 +3601,7 @@ impl Work<'_, '_> {
             let [a, b] = self.fins(e)?;
             let pair = [a.min(b), a.max(b)];
             let c = if seams.contains(&e) {
-                NewCurve::Seam(if is_analytic(self.surface_of(a)?) {
+                NewCurve::Seam(if self.surface_of(a)?.is_analytic() {
                     self.seam(a, e)?
                 } else {
                     self.net_seam(a, e)?
@@ -4452,7 +4441,7 @@ impl Work<'_, '_> {
             return Ok(NewCurve::Coincident);
         };
         let s = self.surface_of(a)?.clone();
-        if s != *self.surface_of(b)? || matches!(s, Surface::Plane(_)) || !is_analytic(&s) {
+        if s != *self.surface_of(b)? || matches!(s, Surface::Plane(_)) || !s.is_analytic() {
             return Ok(NewCurve::Coincident);
         }
         let old = [interval.min(), interval.max()].map(|t| curve.point(t));
@@ -4652,7 +4641,7 @@ impl Work<'_, '_> {
     ) -> Result<NewCurve, LocalError> {
         let (sa, sb, ea, eb) = (sa.clone(), sb.clone(), *ea, *eb);
         self.calls += 1;
-        if !is_analytic(&sa) || !is_analytic(&sb) {
+        if !sa.is_analytic() || !sb.is_analytic() {
             if let Some(found) = self.defined_section((&sa, &ea), (&sb, &eb)) {
                 return Ok(found);
             }
@@ -5889,7 +5878,7 @@ impl Work<'_, '_> {
         };
         let curved = |f: &FaceId| {
             self.body.face(*f).is_some_and(|face| {
-                is_analytic(face.surface()) && !matches!(face.surface(), Surface::Plane(_))
+                face.surface().is_analytic() && !matches!(face.surface(), Surface::Plane(_))
             })
         };
         // (solidcore#3480) A sphere and a cylinder on one axis line meet on two circles, one

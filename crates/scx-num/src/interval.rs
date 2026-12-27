@@ -311,6 +311,23 @@ impl Ivl {
         Self::new(cmin(self.lo, b.lo), cmax(self.hi, b.hi))
     }
 
+    /// The part common to both, or `None` where they do not meet. An end that is NaN sets no
+    /// bound: the other's stands.
+    #[must_use]
+    #[inline]
+    pub fn meet(self, b: Self) -> Option<Self> {
+        let (lo, hi) = (self.lo.max(b.lo), self.hi.min(b.hi));
+        (lo <= hi).then(|| Self::new(lo, hi))
+    }
+
+    /// `self` cut down to `b`, a second enclosure of the same quantity: two such meet, and
+    /// where rounding alone puts them apart `self` stands.
+    #[must_use]
+    #[inline]
+    pub fn narrowed(self, b: Self) -> Self {
+        self.meet(b).unwrap_or(self)
+    }
+
     /// Enclose the exact difference of two binary64 inputs. Keep exact results
     /// as point intervals and widen only toward the residual otherwise.
     /// Nonfinite input or overflow returns the whole line.
@@ -519,8 +536,10 @@ impl Mul for Ivl {
         // four_products. There are no NaNs or infinities to handle.
         // perf: outside the range (an end at 0, or about 1e-300 from it) the test costs some 16
         // instructions a product: a quarter of them or fewer on nets, against some 40 saved in the rest.
-        let ordinary =
-            |x: f64| (pow2(-480).to_bits()..pow2(480).to_bits()).contains(&x.abs().to_bits());
+        // A constant: written in the closure, an incremental build can call pow2 for both
+        // cutoffs on each end.
+        const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits();
+        let ordinary = |x: f64| ORDINARY.contains(&x.abs().to_bits());
         if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
             let (p, q) = (self.lo * b.lo, self.lo * b.hi);
             let (r, s) = (self.hi * b.lo, self.hi * b.hi);
@@ -1424,5 +1443,20 @@ mod tests {
             }
         }
         assert!(met > 0, "no product met a tie");
+    }
+
+    #[test]
+    fn two_intervals_meet_in_their_common_part_or_not_at_all() {
+        let a = Ivl::new(0.0, 2.0);
+        for (b, common) in [
+            (Ivl::new(1.0, 3.0), Some(Ivl::new(1.0, 2.0))),
+            (Ivl::new(2.0, 3.0), Some(Ivl::new(2.0, 2.0))),
+            (Ivl::new(-1.0, 5.0), Some(a)),
+            (Ivl::new(2.5, 3.0), None),
+            (Ivl::new(f64::NAN, f64::NAN), Some(a)),
+        ] {
+            assert_eq!(a.meet(b), common, "{b:?}");
+            assert_eq!(a.narrowed(b), common.unwrap_or(a), "{b:?}");
+        }
     }
 }
