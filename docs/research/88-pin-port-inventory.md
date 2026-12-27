@@ -174095,3 +174095,12 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - A tree with an operation is skipped by name, once; what it is made of isn't reported as unused, and the volume a file states of the part isn't checked.
 - These bodies are numbered after all others, so no number that was given before changes. The pin's reader knows none of these.
 - Tests: scx-step `solids/trees.rs`, `solids/primitives.rs` (each written and read again), `solids/numbers.rs`, `solids/files.rs`, `validation_incomplete.rs`. sampled: none. retries: none. slow-downs: a file with such a solid walks its assembly once more, not measured.
+
+## PF10285 as built (12-27): the round shape of a sphere or cylinder in a frame that is not exact (PR #811)
+
+- Only a signed permutation of the axes is an exact orthonormal frame in doubles. In any other the stored support is `c + r A u`, `|u| = 1`, for the stored axes `A`. scx-hybrid keeps the round shape there with two bounds (`Skew` in `native/primitive.rs`), in intervals rounded outward.
+- **Distance.** The Gershgorin discs of `AᵀA` hold the squared stretches in `[a, b]`, so the support lies between the radii `r √a` and `r √b`. Ranges are widened by that. The round distance stands for the stored one where it is off by at most 1/1024 of the body's resolution; else the search answers.
+- **Direction.** With the foot `r A u` and the normal `N = A⁻ᵀu` there, the query's offset is a multiple of `N` and at most `r (b - a) / (2 √a)` across it, which over the offset's length is the sine of the angle.
+- **Why the acute angle is meant, inside too.** Take the principal axes of the support. A nearest foot has no component of the opposite sign to the query's, since mirroring that component stays on the support and comes nearer. The outward normal of an ellipsoid (for a wall, of the ellipse across its axis) has the signs of the foot's components. So the offset and `N` have a product of at least 0 and their angle is at most a right one, and it is at most π/2 times its sine.
+- **Planes.** A cap or a block's side counts as a plane across an axis only where its stored x and y have no part along that axis, since its points are made of those and not of its normal. Otherwise the shape is not recognised. Before (on main ahead of the PR too) a lean of 2^-50 gave the direction of the wrong cap halfway up.
+- Tests: scx-hybrid `native/tests.rs`: exact distances along a stored axis, turned bodies at 3, 2^20 and 2^30 mm, leaning caps and block sides. sampled: none. retries: none.
