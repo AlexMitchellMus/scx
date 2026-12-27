@@ -239,6 +239,9 @@ fn meets(
 ///
 /// A point carried that is not on a shared stretch is a meet of the segment with that copy,
 /// which only cuts a piece more.
+///
+/// perf: a side `n` steps high takes `n` cuts, each asked at `2 n` steps, so whether a point is
+/// known is looked up ([`Vertices`]), not read through the side's cuts.
 fn carried(
     segments: &[(usize, usize, Segment)],
     atoms: &[Atom],
@@ -247,6 +250,7 @@ fn carried(
     reach: i64,
     zone: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), RegionBooleanError> {
     let ends = |i: usize| -> Vec<Point2> {
         match segments.get(i) {
@@ -257,10 +261,17 @@ fn carried(
         }
     };
     let mut work: Vec<Point2> = Vec::new();
+    let mut known: Vec<Vertices> = Vec::with_capacity(cuts.len());
     for (i, list) in cuts.iter().enumerate() {
-        work.extend(ends(i).into_iter().chain(list.iter().copied()));
+        let mut on = Vertices::new(zone);
+        for p in ends(i).into_iter().chain(list.iter().copied()) {
+            on.add(p);
+            work.push(p);
+        }
+        known.push(on);
     }
     while let Some(q) = work.pop() {
+        stop.check().map_err(|_| RegionBooleanError::Stopped)?;
         for k in (-reach..=reach).filter(|&k| k != 0) {
             let p = moved(q, k as f64 * step);
             for atom in atoms.iter().filter(|a| !a.bbox().misses(p, zone)) {
@@ -269,13 +280,10 @@ fn carried(
                 if !lies_on(atom, p, zone) {
                     continue;
                 }
-                let mut known = ends(s)
-                    .into_iter()
-                    .chain(cuts.get(s).into_iter().flatten().copied());
-                if known.any(|c| dist(c, p) <= zone) {
-                    continue;
-                }
-                if let Some(list) = cuts.get_mut(s) {
+                if let (Some(list), Some(on)) = (cuts.get_mut(s), known.get_mut(s))
+                    && on.find(p).is_none()
+                {
+                    on.add(p);
                     list.push(p);
                     work.push(p);
                 }
@@ -406,7 +414,9 @@ impl Stack {
         // copy's boundary, also where that copy's segment is cut (`carried`), so the two
         // pieces there end alike and are one strand (PF969, SD19).
         let mut cuts = meets(&segments, &atoms, step, met, res, budget, stop)?;
-        carried(&segments, &atoms, &mut cuts, step, reach, zone, budget)?;
+        carried(
+            &segments, &atoms, &mut cuts, step, reach, zone, budget, stop,
+        )?;
         let mut points = Points {
             step,
             folded: Vertices::new(zone),

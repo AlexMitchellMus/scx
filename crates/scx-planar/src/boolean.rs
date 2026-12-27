@@ -2262,9 +2262,11 @@ impl Vertices {
 
     /// The vertex at `p`: the earliest within `tol`, or a new one.
     pub(crate) fn of(&mut self, p: Point2) -> Vtx {
-        if let Some(v) = self.find(p) {
-            return v;
-        }
+        self.find(p).unwrap_or_else(|| self.add(p))
+    }
+
+    /// A new vertex at `p`, however near another.
+    pub(crate) fn add(&mut self, p: Point2) -> Vtx {
         let id = self.reps.len();
         self.reps.push(p);
         if id == SCAN_LIMIT {
