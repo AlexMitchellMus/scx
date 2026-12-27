@@ -15,7 +15,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, WallFoot, blend_with,
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, EndStyle, InsertError, RollWhy, Size, WallFoot,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, NotHonoured, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
@@ -2297,4 +2298,66 @@ fn a_triangular_top_with_a_side_in_two_pieces_keeps_as_one_in_one() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Rows `PF10358` and `PF9234`: the wall with two bows, its picked edge going on in an arc of 30. The round's ball
+/// rests on nothing, so it cannot keep the wall's foot: asked to stop square there and keep it, it is refused
+/// by that foot's name; asked to roll past, it takes the section over the picked edge alone; asked for
+/// nothing, it rolls past and says so.
+#[test]
+fn a_stop_beside_a_ball_that_rests_on_nothing_is_refused_by_the_foot_s_name() {
+    let bow = |mid: f64, sag: f64| {
+        let r = (4.0 + sag * sag) / (2.0 * sag);
+        let half = fmath::asin(2.0 / r);
+        arc([mid, 3.9 + sag - r], r, PI / 2.0 - half, 2.0 * half)
+    };
+    let rise = 30.0 - (900.0_f64 - 16.0).sqrt();
+    for (h, r) in [(10.0, 11.0_f64), (3.0, 6.0)] {
+        let plan = vec![
+            line([0.0, 0.0], [8.0, 0.0]),
+            arc([8.0, 30.0], 30.0, -PI / 2.0, fmath::asin(4.0 / 30.0)),
+            line([12.0, rise], [12.0, 3.9]),
+            line([12.0, 3.9], [8.0, 3.9]),
+            bow(6.0, 0.1),
+            bow(2.0, 0.7),
+            line([0.0, 3.9], [0.0, 0.0]),
+        ];
+        let b = extrude_xy(plan, Vec::new(), 0.0, h);
+        let (_, thick) = wall_with_two_bows(h);
+        let top = integral(0.0, 4.0, &thick) + integral(4.0, 8.0, &thick);
+        let want = top * h - left_rolled_past(r, h, thick);
+        let (e, foot) = (edge_at(&b, [3.0, 0.0, h]), edge_at(&b, [3.0, 0.0, 0.0]));
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let round = |ends, edge_overflow| {
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+                let ask = [BlendAsk {
+                    edges: vec![e],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                }];
+                let opts = BlendOptions {
+                    ends,
+                    edge_overflow,
+                    ..BlendOptions::default()
+                };
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                blend_with(&b, &ask, &opts, cx)
+            };
+            let kept = round(EndStyle::Square, EdgeOverflow::KeepEdges).map(|d| vol(&d.done.body));
+            assert!(
+                matches!(&kept, Err(InsertError::Unrolled { why: RollWhy::FarEdge { edge }, .. }) if *edge == foot),
+                "{r} on {h}, {proofs:?}: {kept:?}"
+            );
+            let past = round(EndStyle::Square, EdgeOverflow::RollPast).unwrap();
+            let took = vol(&b) - vol(&past.done.body);
+            assert!((took - want).abs() < 1e-6, "{r} on {h}: {took}, {want}");
+            let before = round(EndStyle::AsBefore, EdgeOverflow::KeepEdges).unwrap();
+            let past = WarningKind::PickNotHonoured {
+                why: NotHonoured::EdgeRolledPast,
+            };
+            let said = &before.done.report.warnings;
+            assert!(said.iter().any(|w| w.kind == past), "{said:?}");
+        }
+    }
 }

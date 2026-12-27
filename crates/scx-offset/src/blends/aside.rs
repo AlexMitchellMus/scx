@@ -268,3 +268,69 @@ fn setbacks(body: &Brep, end: &SquareEnd) -> Chamfer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_blend::{BlendAsk, BlendOptions, EndStyle, Size, blend_with};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    use scx_testkit::bodies::made;
+
+    /// Row `PF10409`: the round of a plate's top edge that stops square where the front turns. On one unit of
+    /// work its reading is not finished, which is `Exhausted` and never "no blend of its own".
+    #[test]
+    fn a_round_not_read_on_a_short_budget_is_not_none() {
+        let mm = Length::from_mm;
+        let ring = [
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [59.9, 2.6],
+            [59.9, 40.0],
+            [0.0, 40.0],
+        ];
+        let at = |i: usize| ring.get(i % 5).map(|p| Point2::new(p[0], p[1])).unwrap();
+        let segs = (0..5).map(|i| Segment::line(at(i), at(i + 1))).collect();
+        let doc = Document::default();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let up = made::Span::new(mm(0.0), mm(20.0));
+        let plate = made::extrude(&region, &Frame::WORLD, up, &doc)
+            .unwrap()
+            .body;
+        let picked = |m: scx_num::vector3d::Point3| {
+            (m.x - 15.0).abs() + m.y.abs() + (m.z - 20.0).abs() < 1e-9
+        };
+        let ask = BlendAsk {
+            edges: plate
+                .edges()
+                .filter(|e| e.middle().is_some_and(picked))
+                .map(scx_brep::Edge::id)
+                .collect(),
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        };
+        let opts = BlendOptions {
+            ends: EndStyle::Square,
+            ..BlendOptions::default()
+        };
+        let mut ample = PlainCx::new();
+        let cx = &mut ample.cx(&doc);
+        let b = blend_with(&plate, &[ask], &opts, cx).unwrap().done.body;
+        let end = b
+            .faces()
+            .find_map(|f| scx_blend::square_end_at(&b, f.id(), &mut cx.budget(), cx.stop).unwrap())
+            .unwrap();
+        let read =
+            |cx: &mut Cx<'_>| carry(&b, &OwnSurfaces::new(), &end, cx).map(|c| c.map(|c| c.face));
+        assert_eq!(read(cx), Ok(Some(end.blend)));
+        assert_eq!(
+            read(&mut PlainCx::with_budget(1).cx(&doc)),
+            Err(OffsetError::Exhausted)
+        );
+    }
+}
