@@ -2647,8 +2647,7 @@ Decisions, with cases for and against:
   shown apart have their finished walls asked by the body check's crossing test. After a proved
   crossing the path is cut at every corner and the runs united; where that cannot be done it is
   `Refusal::PiecesMeet` with the two pieces and the place. A pair the test does not decide is
-  united the same way, or refused (`Refusal::PiecesUndecided`); only where the hulls show that the two
-  share no more than a sliver as thin as the resolution is it owed on the body (`Owed::CrossPairs`).
+  united the same way, or refused (`Refusal::PiecesUndecided`).
 
 Pin shapes designed out: per-piece bodies plus copy and global stitch; the planar path's Boolean
 union per piece and SSI per mitre; `cap: bool` (open paths always have caps and closed ones none;

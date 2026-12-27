@@ -130,7 +130,7 @@
 //! two mitre planes of one run meeting inside its section (a run shorter than its mitres),
 //! which SolidCraft does not check either.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, boolean_with, trim};
 use scx_brep::op::MergeFaces;
@@ -3640,7 +3640,7 @@ fn swept(
                          cx: &mut Cx<'_>|
          -> Result<Asked, MakeError> {
             let Some(back) = &back else {
-                return Ok(Asked::Clear(BTreeSet::new()));
+                return Ok(Asked::Clear);
             };
             let of = |k: usize| {
                 let piece = run.pieces.get(k);
@@ -3650,7 +3650,7 @@ fn swept(
                 Asked::Meet(met) => {
                     Asked::Meet(met.renamed(|k| run.pieces.get(k).copied().unwrap_or(s)))
                 }
-                Asked::Clear(open) => Asked::Clear(open),
+                Asked::Clear => Asked::Clear,
             })
         };
         // whether a point stands on the kept side of the run's mitre planes
@@ -3832,7 +3832,7 @@ fn swept(
                     match clear(&made.body, &walls, &survives, cx)? {
                         Asked::Meet(met) if met.proved() => return Ok(Swept::Meet(met)),
                         Asked::Meet(_) => {}
-                        Asked::Clear(open) => uncut_clear = open.is_empty(),
+                        Asked::Clear => uncut_clear = true,
                     }
                     let done =
                         boolean_all(&made.body, &rest, BooleanOp::Subtract, cx).map_err(joined)?;
@@ -3942,14 +3942,9 @@ fn swept(
             meet.get(piece).copied().unwrap_or(false) || behind_at(piece, l, g)
         })?;
         walls.sort_by_key(|(piece, _)| *piece);
-        let open = if uncut_clear {
-            BTreeSet::new()
-        } else {
-            match clear(&body, &walls, &|_| true, cx)? {
-                Asked::Clear(open) => open,
-                Asked::Meet(met) => return Ok(Swept::Meet(met)),
-            }
-        };
+        if !uncut_clear && let Asked::Meet(met) = clear(&body, &walls, &|_| true, cx)? {
+            return Ok(Swept::Meet(met));
+        }
         parts.push(Part {
             loose: Vec::new(),
             at_corners,
@@ -3965,7 +3960,7 @@ fn swept(
             } else {
                 Vec::new()
             },
-            body: crossing::owing(body, open, cx),
+            body,
         });
         parts.extend(alone_parts);
     }

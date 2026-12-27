@@ -22,11 +22,10 @@
 //!   check's own test ([`scx_check::faces_cross_pairs`]) whether they cross. This picks the
 //!   sweep's route, from its geometry: the walls in one piece, or the runs between corners
 //!   united. A proved crossing takes the second. So does a pair of walls the test leaves
-//!   undecided, or runs out of [`PAIR_WORK`] on, where the two pieces may share more than a
-//!   sliver as thin as the resolution: the union is right whether they cross or not, and where
-//!   it cannot be made the two are refused as undecided ([`Refusal::PiecesUndecided`]), with no
-//!   place. Where the hulls show that they share no more than such a sliver ([`Back::slight`])
-//!   the walls in one piece are the body either way, and owe the proof ([`Owed::CrossPairs`]).
+//!   undecided, or runs out of [`PAIR_WORK`] on: the union is right whether they cross, touch or
+//!   keep clear, and where it cannot be made the two are refused as undecided
+//!   ([`Refusal::PiecesUndecided`]), with no place. How thin an overlap is decides nothing here:
+//!   two flat walls that lie on each other share no volume, and only the union takes them away.
 //! - **What it may spend.** One budget of the caller's covers every question of one sweep, over
 //!   all its runs and both ways of building it: a unit for each stretch looked up, pair of
 //!   stretches, hull test and pair of walls, and the crossing test's own work. Spent, the sweep
@@ -45,15 +44,12 @@
 //! the union, by the pieces and the place, until the Boolean is mended; any other section is
 //! left to it.
 
-use std::collections::BTreeSet;
-
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::{line_line_closest_point, segment_point_distance};
-use scx_brep::op::{Cx, record_owed};
-use scx_brep::{Brep, Entity};
+use scx_brep::Brep;
+use scx_brep::op::Cx;
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 
 use super::super::SweepFaces;
@@ -107,10 +103,9 @@ pub(in crate::sweep) enum Swept {
 
 /// What [`Back::crossed`] finds.
 pub(in crate::sweep) enum Asked {
-    /// No two pieces share more than a sliver as thin as the resolution; the faces whose
-    /// crossing another is not decided, for [`owing`].
-    Clear(BTreeSet<FaceId>),
-    /// Two that do, or may.
+    /// No two pieces' walls cross.
+    Clear,
+    /// Two whose walls do, or may.
     Meet(Met),
 }
 
@@ -146,7 +141,7 @@ pub(in crate::sweep) fn meet((a, b): (usize, usize), at: Point3) -> Refusal {
 /// [`Unsupported::CrossingWork`] when `asks` is spent; [`MakeError::Stopped`]; a [`Defect`] when
 /// a station does not place.
 pub(in crate::sweep) fn clear(
-    mut made: Made<SweepFaces>,
+    made: Made<SweepFaces>,
     profile: &Region,
     plane: &Frame,
     path: &Path,
@@ -172,27 +167,12 @@ pub(in crate::sweep) fn clear(
         }
         of
     };
-    let open = match back.crossed(&made.body, of, |_| true, asks, cx.stop)? {
-        Asked::Clear(open) => open,
-        Asked::Meet(met) => return Ok(Swept::Meet(met)),
-    };
-    made.body = owing(made.body, open, cx);
-    Ok(Swept::Made(made))
-}
-
-/// `body` with the proof that its walls `open` cross no other noted as owed on each
-/// ([`Owed::CrossPairs`]).
-pub(in crate::sweep) fn owing(mut body: Brep, open: BTreeSet<FaceId>, cx: &mut Cx<'_>) -> Brep {
-    if open.is_empty() {
-        return body;
-    }
-    let mark = cx.scratch.owed_mark();
-    for face in open {
-        cx.defer_at(Owed::CrossPairs, Some(Entity::Face(face)));
-    }
-    // the body has edges, so each note finds one: nothing is left unplaced
-    let _ = record_owed(&mut body, cx.scratch, mark);
-    body
+    Ok(
+        match back.crossed(&made.body, of, |_| true, asks, cx.stop)? {
+            Asked::Clear => Swept::Made(made),
+            Asked::Meet(met) => Swept::Meet(met),
+        },
+    )
 }
 
 /// The faces of a piece's walls.
@@ -216,9 +196,18 @@ const HALVINGS: usize = 4096;
 
 /// The most work the crossing test spends on one pair of walls on average, under a second or so:
 /// the check's own bound is minutes, which two walls that all but touch along an arc could take.
-/// A pair it runs out on is undecided, and owed. Two cylinders crossing at an angle, one through the other
+/// A pair it runs out on is undecided. Two cylinders crossing at an angle, one through the other
 /// by 2e-5 to 0.5 mm, take up to a tenth of it, the most of any crossing measured.
 const PAIR_WORK: u64 = 1 << 18;
+
+/// [`PAIR_WORK`], or what a test sets in its place.
+fn pair_work() -> u64 {
+    #[cfg(test)]
+    if let Some(work) = tests::WORK.get() {
+        return work;
+    }
+    PAIR_WORK
+}
 
 /// The most pairs of walls listed at once for the crossing test.
 const ASKED_AT_ONCE: usize = 4096;
@@ -420,9 +409,25 @@ impl Stretch {
             .filter_map(|d| d.normalized().map(UnitVec3::as_vec))
     }
 
+    /// More than the rounding in a [`Self::gap`] of the two along a unit direction: a hull's end
+    /// is a sum of six products and what they are made of, each within a few units in the last
+    /// place of the farthest coordinate and the reach, the places turned at most a dozen times.
+    fn rounding(&self, other: &Self, drawn: &Drawn<'_>) -> f64 {
+        let size = |s: &Self| {
+            s.sections()
+                .map(|p| {
+                    let [x, y, z] = [p.at.x, p.at.y, p.at.z].map(f64::abs);
+                    x + y + z + drawn.farthest * (p.ex.length() + p.ey.length())
+                })
+                .fold(0.0, f64::max)
+        };
+        64.0 * f64::EPSILON * (size(self) + size(other))
+    }
+
     /// Whether the hulls of `self` and `other` are apart by at least `gap` along one of
-    /// [`Self::directions`].
+    /// [`Self::directions`], whatever was lost to rounding.
     fn apart(&self, other: &Self, drawn: &Drawn<'_>, gap: f64) -> bool {
+        let gap = gap + self.rounding(other, drawn);
         // perf: the profile's box settles most pairs without a look at its segments
         self.directions(other).any(|d| {
             self.gap(other, |p| drawn.bound(p, d)) >= gap
@@ -712,30 +717,10 @@ impl<'s> Back<'s> {
         Ok(!apart)
     }
 
-    /// Whether the hulls of the pieces `(p, q)` overlap by no more than the resolution, each two
-    /// parts of them along some direction: what the two may share is a sliver as thin as that,
-    /// whether their walls cross or not.
-    fn slight(
-        &self,
-        (p, q): (usize, usize),
-        asks: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, MakeError> {
-        let of = |piece: usize| self.stretches.iter().filter(move |s| s.piece == piece);
-        for a in of(p) {
-            for b in of(q) {
-                if !parted(a, b, &self.drawn, -self.zone, || charge(asks, 1, stop))? {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
     /// The first two pieces along the path whose faces are proved to cross in `body` at a point
     /// `keeps` holds, with the point of their crossing deepest inside the faces; where there are
-    /// none, the first two that may share more than a sliver as thin as the resolution, their
-    /// crossing not decided or proved at a point `keeps` does not hold. `faces` gives a piece's
+    /// none, the first two whose crossing is not decided or proved at a point `keeps` does not
+    /// hold. `faces` gives a piece's
     /// walls, and at the path's end its end face too.
     ///
     /// # Errors
@@ -752,7 +737,6 @@ impl<'s> Back<'s> {
     ) -> Result<Asked, MakeError> {
         let mut last = None;
         let mut doubt = None;
-        let mut open: BTreeSet<FaceId> = BTreeSet::new();
         let met = self.find(asks, stop, |a, b, asks| {
             let pieces = (a.piece, b.piece);
             // two arcs come near with several of their parts
@@ -767,13 +751,14 @@ impl<'s> Back<'s> {
                 .flat_map(|&f| of_b.iter().map(move |&g| (f.min(g), f.max(g))))
                 .filter(|(f, g)| f != g);
             let mut deepest: Option<(f64, Point3)> = None;
-            let mut unsure: BTreeSet<FaceId> = BTreeSet::new();
+            let mut unsure = false;
             loop {
                 let asked: Vec<(FaceId, FaceId)> = left.by_ref().take(ASKED_AT_ONCE).collect();
                 if asked.is_empty() {
                     break;
                 }
-                let found = asked_of(body, &asked, &mut unsure, asks, stop)?;
+                let (found, decided) = asked_of(body, &asked, asks, stop)?;
+                unsure |= !decided;
                 for f in found {
                     if let Finding::FacesCross { witness, depth, .. } = f
                         && deepest
@@ -790,15 +775,14 @@ impl<'s> Back<'s> {
                         at: Some(at),
                     }));
                 }
-                None if unsure.is_empty() => {}
-                None if self.slight(pieces, asks, stop)? => open.append(&mut unsure),
+                None if !unsure => {}
                 _ => {
                     doubt.get_or_insert(Met { pieces, at: None });
                 }
             }
             Ok(None)
         })?;
-        Ok(met.or(doubt).map_or(Asked::Clear(open), Asked::Meet))
+        Ok(met.or(doubt).map_or(Asked::Clear, Asked::Meet))
     }
 
     /// [`Refusal::PiecesMeet`] for the first two parallel lines `between` takes whose walls touch
@@ -843,7 +827,8 @@ impl<'s> Back<'s> {
             } else {
                 -d
             };
-            if gap.abs() > self.zone {
+            // surely within it: an overlap of just the resolution is left to the union
+            if gap.abs() + a.rounding(b, &self.drawn) > self.zone {
                 return Ok(None);
             }
             let [p, q] = nearest(a.chord(), b.chord());
@@ -856,8 +841,8 @@ impl<'s> Back<'s> {
     }
 }
 
-/// What the crossing test finds of the pairs of walls `asked` in `body`, a wall of each pair it
-/// does not decide put into `unsure`: each pair may take [`PAIR_WORK`] on average, all of them
+/// What the crossing test finds of the pairs of walls `asked` in `body`, and whether it decides
+/// every one of them: each pair may take [`PAIR_WORK`] on average, all of them
 /// together what `asks` has left.
 ///
 /// # Errors
@@ -867,12 +852,11 @@ impl<'s> Back<'s> {
 fn asked_of(
     body: &Brep,
     asked: &[(FaceId, FaceId)],
-    unsure: &mut BTreeSet<FaceId>,
     asks: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Finding>, MakeError> {
+) -> Result<(Vec<Finding>, bool), MakeError> {
     charge(asks, asked.len() as u64, stop)?;
-    let work = PAIR_WORK.saturating_mul(asked.len() as u64);
+    let work = pair_work().saturating_mul(asked.len() as u64);
     let short = asks.remaining() < work;
     let mut share = Budget::new(work.min(asks.remaining()));
     let found = scx_check::faces_cross_pairs(body, asked, &mut share, stop);
@@ -886,31 +870,32 @@ fn asked_of(
             if short && undecided.iter().any(Undecided::ran_short) {
                 return Err(spent());
             }
-            for u in &undecided {
-                match u {
-                    Undecided::FacesCross { a, .. }
-                    | Undecided::SsiRefused { a, .. }
-                    | Undecided::FacesTangent { a, .. } => {
-                        unsure.insert(*a);
-                    }
-                    _ => unsure.extend(asked.iter().map(|&(f, _)| f)),
-                }
-            }
-            Ok(found)
+            Ok((found, undecided.is_empty()))
         }
         Err(CheckError::Cancelled) => Err(MakeError::Stopped(Stopped)),
         Err(_) if short => Err(spent()),
-        // the work ran out: which of the walls it had come to is not told
-        Err(_) => {
-            unsure.extend(asked.iter().map(|&(f, _)| f));
-            Ok(Vec::new())
-        }
+        // the work ran out
+        Err(_) => Ok((Vec::new(), false)),
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
+    use std::cell::Cell;
+
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
+    use scx_check::{Scope, check};
+    use scx_mass::{RelAccuracy, volume};
+
     use super::*;
+    use crate::sweep::{PathFrame, Shape, sweep};
+
+    thread_local! {
+        /// The work the crossing test may spend on a pair of walls, in place of [`PAIR_WORK`].
+        pub(super) static WORK: Cell<Option<u64>> = const { Cell::new(None) };
+    }
 
     /// A stretch with no box is near every other: it is never dropped from what is asked.
     #[test]
@@ -921,5 +906,110 @@ mod tests {
         let near = Near::new(vec![at(0.0), at(10.0), None, at(0.5), at(20.0)]);
         let after: Vec<Vec<usize>> = (0..5).map(|i| near.after(i, 1e-5)).collect();
         assert_eq!(after, [vec![2, 3], vec![2], vec![3, 4], vec![], vec![]]);
+    }
+
+    fn square(half: f64) -> Vec<Segment> {
+        let at = [[-half, -half], [half, -half], [half, half], [-half, half]].map(Point2::from);
+        (0..4)
+            .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+            .collect()
+    }
+
+    /// Two bars side by side, `gap` between them, as far from the origin as rounding takes the
+    /// gap: they are not said to be apart by more than they are.
+    #[test]
+    fn hulls_far_from_the_origin_are_not_shown_apart_by_rounding() {
+        let bar = |y: f64| {
+            let place = |x: f64| Place {
+                at: Point3::new(x, y, 0.0),
+                ex: Vec3::Y,
+                ey: Vec3::Z,
+                rigid: true,
+            };
+            Stretch::straight(0, place(0.0), place(10.0))
+        };
+        let far = f64::from(1_u32 << 31) * 8.0; // 2^34
+        for (half, asked) in [(1.000_005_5, -1e-5), (0.999_998, 1e-5), (0.999_994, 1e-5)] {
+            let segments = square(half);
+            let drawn = Drawn::new(&segments);
+            let gap = 2.0 - 2.0 * half;
+            let near = bar(0.0).apart(&bar(2.0), &drawn, asked);
+            assert_eq!(near, gap >= asked, "{half}");
+            let said = bar(far).apart(&bar(far + 2.0), &drawn, asked);
+            assert!(!said, "{half}");
+        }
+    }
+
+    /// Square bars that touch themselves, wall on wall or end on wall, with whatever work the
+    /// crossing test is given: a pair it does not decide is united too, so no wall is left
+    /// inside the body.
+    #[test]
+    fn flat_legs_that_touch_are_one_block_undecided_too() {
+        let doc = Document::default();
+        let section = Region::new(square(1.0), Vec::new(), doc.resolution()).unwrap();
+        let axis = Vec3::new(1.0, 2.0, 2.0) * (1.0 / 3.0);
+        let (sin, cos) = fmath::sin_cos(0.7);
+        let turned = |v: Vec3| v * cos + axis.cross(v) * sin + axis * (axis.dot(v) * (1.0 - cos));
+        let drawn = [Vec3::X, Vec3::Y, Vec3::Z];
+        let placements = [
+            (Point3::ORIGIN, drawn),
+            (Point3::new(130.0, -70.0, 25.0), drawn.map(turned)),
+        ];
+        let back = [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
+        let beside = ([&back[..], &[[10.0, 2.0], [0.0, 2.0]]].concat(), 232.0);
+        // the last leg ends on the first one's wall, short of it or in it by less than the
+        // resolution or just over
+        let onto = [1.0, 1.0 - 9e-6, 1.0 + 9e-6, 1.0 - 11e-6, 1.0 + 11e-6].map(|d: f64| {
+            let path = [&back[..], &[[10.0, d]]].concat();
+            (path, 4.0 * (50.0 - d.max(1.0)))
+        });
+        for (drawing, want) in core::iter::once(beside).chain(onto) {
+            for (at, [x, y, z]) in placements {
+                let points: Vec<Point3> =
+                    (drawing.iter().map(|p| at + x * p[0] + y * p[1])).collect();
+                let pieces: Vec<Piece> = points
+                    .windows(2)
+                    .map(|w| Piece::Line {
+                        from: w[0],
+                        to: w[1],
+                    })
+                    .collect();
+                let path = Path::new(&pieces, doc.resolution()).unwrap();
+                let plane = Frame::new(at, x, z).unwrap();
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    for work in [
+                        Some(0),
+                        Some(1),
+                        Some(4),
+                        Some(16),
+                        Some(64),
+                        Some(256),
+                        None,
+                    ] {
+                        let what = format!("{:?}, {at:?}, {proofs:?}, {work:?}", drawing.last());
+                        let settings = Settings::new().with_proofs(proofs);
+                        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        WORK.set(work);
+                        let frame = PathFrame::Shaped(Shape::PLAIN);
+                        let made = sweep(&section, &plane, &path, &frame, &mut cx);
+                        WORK.set(None);
+                        let body = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                        let found = check(&body, &mut cx, Scope::Full).unwrap();
+                        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                        let v = volume(
+                            &body,
+                            RelAccuracy::new(1e-9).unwrap(),
+                            &mut Scratch::new(),
+                            &mut Budget::unlimited(),
+                            &stop,
+                        );
+                        let v = v.unwrap().value;
+                        // ends taken for closed within the resolution move 4 mm² by that much
+                        assert!((v - want).abs() <= 4.5e-5, "{what}: {v} for {want}");
+                    }
+                }
+            }
+        }
     }
 }
