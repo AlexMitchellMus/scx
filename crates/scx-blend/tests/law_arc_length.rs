@@ -27,7 +27,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
@@ -128,9 +128,14 @@ fn vertex_at(body: &Brep, p: [f64; 3]) -> VertexId {
 /// `radii[1]` at the edge's other end (the pin's `fillet_variable_from`, degree 1, knots
 /// `0 0 1 1`), checked as a solid and under the contract.
 fn round(body: &Brep, edge: EdgeId, from: VertexId, radii: [f64; 2]) -> Brep {
+    round_by(LawRound::RollingBall, body, edge, from, radii)
+}
+
+/// [`round`] with the sections `how` gives.
+fn round_by(how: LawRound, body: &Brep, edge: EdgeId, from: VertexId, radii: [f64; 2]) -> Brep {
     let law = EdgeLaw::bspline(
         Measure::Radius,
-        LawRound::RollingBall,
+        how,
         1,
         &[0.0, 0.0, 1.0, 1.0],
         &[mm(radii[0]), mm(radii[1])],
@@ -910,6 +915,235 @@ fn a_variable_round_of_a_nearly_closed_rim_builds() {
         let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x < -4.5);
         let v = vol(&round(&b, e, vertex_at(&b, [x, y, 6.0]), radii));
         assert!(rel(v, 413.040_174_791) < 1e-7, "{radii:?}: {v}");
+    }
+}
+
+/// Half an ellipse, 8 by 3, whose tip bends as tight as 1.125, rounded 0.6 to 1.0 by its length and
+/// back (row PF10340). Its planes are not proved not to fold, so the round ran along the ball's
+/// centres, which are far shorter round the tip than the edge is: it took 2.4564 for 2.4706. Its
+/// sections are the circles square to the edge (a rolling ball's is refused undecided here).
+#[test]
+fn a_law_round_a_tight_tip_runs_with_the_edges_length() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let (from, to) = (p(0.0, -3.0), p(0.0, 3.0));
+    let (o, major) = (p(0.0, 0.0), Vec2::new(8.0, 0.0));
+    let tip = Segment::ellipse(o, major, 0.375, [from, to], Sense::Forward);
+    let b = prism(vec![tip, Segment::line(to, from)], 6.0);
+    // the ellipse's speed by the share `q` of its angle, and its curvature
+    let read = |q: f64| {
+        let t = PI * (q - 0.5);
+        let v = fmath::hypot(8.0 * fmath::sin(t), 3.0 * fmath::cos(t));
+        (PI * v, 24.0 / (v * v * v))
+    };
+    let speed = |q: f64| read(q).0;
+    let whole = integral(1.0, speed);
+    let gone = integral(1.0, |q| {
+        let (v, k) = read(q);
+        let r = 0.6 + 0.4 * integral(q, speed) / whole;
+        let bend = 0.5 * (5.0 / 3.0 - 0.5 * PI) * k * r;
+        (1.0 - 0.25 * PI - bend) * r * r * v
+    });
+    let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1);
+    for radii in [[0.6, 1.0], [1.0, 0.6]] {
+        let from = vertex_at(&b, [0.0, -3.0, 6.0]);
+        let took = vol(&b) - vol(&round_by(LawRound::CrossSection, &b, e, from, radii));
+        assert!(rel(took, gone) < 1e-5, "{radii:?}: {took}, not {gone}");
+    }
+}
+
+/// Half a rod of radius 3 cut at 60 degrees, its rim rounded to `radii` from the end at y = -3 by a
+/// law of the edge's length, its sections square to the edge.
+fn steep_rim(radii: [f64; 2], proofs: Proofs) -> Result<Brep, InsertError> {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let (from, to) = (p(0.0, -3.0), p(0.0, 3.0));
+    let wall = Vec2::new(3.0, 0.0);
+    let wall = Segment::ellipse(p(0.0, 0.0), wall, 1.0, [from, to], Sense::Forward);
+    let rod = prism(vec![wall, Segment::line(to, from)], 20.0);
+    let (s, c) = (fmath::sin(PI / 3.0), fmath::cos(PI / 3.0));
+    let along = Vec3::new(c, 0.0, s);
+    let corner = Point3::new(0.0, -20.0, 9.0) - along * 20.0;
+    let on = Frame::new(corner, Vec3::new(-s, 0.0, c), along).unwrap();
+    let side = mm(40.0);
+    let tool = with_cx(|cx| scx_make::block(&on, [side, side, side], cx));
+    let tool = tool.unwrap().body;
+    let rod = with_cx(|cx| boolean(&rod, &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let rim = edge_where(&rod, |q| q.x > 0.1 && q.z > 9.0 + 1e-6);
+    let start = vertex_at(&rod, [0.0, -3.0, 9.0]);
+    by_squares(&rod, rim, start, &radii, proofs)
+}
+
+/// A whole rod of radius 3 cut at 45 degrees, its closed rim rounded to `tip` at its high tip,
+/// where its one vertex is, and by `far` towards the low one, the law's middle control.
+fn slanted_rim([tip, far]: [f64; 2], proofs: Proofs) -> Result<Brep, InsertError> {
+    let rod = with_cx(|cx| scx_make::cylinder(&at(0.0, 0.0, 0.0), mm(3.0), mm(20.0), cx));
+    let rod = rod.unwrap().body;
+    let half = fmath::sin(PI / 4.0);
+    let along = Vec3::new(half, 0.0, half);
+    let corner = Point3::new(0.0, -20.0, 9.0) - along * 20.0;
+    let on = Frame::new(corner, Vec3::new(-half, 0.0, half), along).unwrap();
+    let side = mm(40.0);
+    let tool = with_cx(|cx| scx_make::block(&on, [side, side, side], cx));
+    let tool = tool.unwrap().body;
+    let rod = with_cx(|cx| boolean(&rod, &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let rim = edge_where(&rod, |q| q.x < -2.9 && (q.z - 6.0).abs() < 1e-3);
+    let start = vertex_at(&rod, [3.0, 0.0, 12.0]);
+    by_squares(&rod, rim, start, &[tip, far, tip], proofs)
+}
+
+/// `body` with `edge` rounded by the law of `radii` from `from`, its sections square to the edge.
+fn by_squares(
+    body: &Brep,
+    edge: EdgeId,
+    from: VertexId,
+    radii: &[f64],
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let radii: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+    let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &radii, from);
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::law(law.unwrap()),
+        section: Section::Circle,
+    };
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?;
+    Ok(out.done.body)
+}
+
+/// That the round is refused because the planes square to the edge fold, with the way out named.
+fn folds(got: Result<Brep, InsertError>, what: &str) {
+    let refused = got.expect_err(what);
+    assert!(
+        format!("{refused:?}").contains("cause: Folds"),
+        "{what}: {refused:?}"
+    );
+    let said = refused.to_string();
+    assert!(said.contains("a smaller size there"), "{what}: {said}");
+}
+
+/// At the high tip of a rod of radius `R` cut at `a`, the ball of radius `r` lies past the place
+/// where the planes square to the rim cross once `r / (R (1 - sin a))` passes 1: from 0.4019 at 60
+/// degrees and 0.8787 at 45 (row PF10340). A law read by the rim's length then has no section
+/// that runs on along it. The round is refused by name; it used to follow the ball's centres,
+/// whose length is not the rim's, and came out up to 8 % off its radius with nothing said. Below
+/// that radius at the tip it builds.
+#[test]
+fn a_law_whose_planes_fold_at_a_steep_tip_is_refused() {
+    let solid = |got: Result<Brep, InsertError>, what: &str| {
+        let body = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let class = with_cx(|cx| scx_check::check(&body, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, Class::Solid, "{what}");
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for [a, b] in [[0.3, 0.6], [0.6, 0.9]] {
+            for radii in [[a, b], [b, a]] {
+                folds(steep_rim(radii, proofs), &format!("{radii:?} {proofs:?}"));
+            }
+        }
+        // 0.39 at the tip, halfway along
+        for radii in [[0.3, 0.48], [0.48, 0.3]] {
+            solid(steep_rim(radii, proofs), &format!("{radii:?} {proofs:?}"));
+        }
+        folds(slanted_rim([0.9, 0.6], proofs), &format!("rim {proofs:?}"));
+        solid(slanted_rim([0.6, 0.3], proofs), &format!("rim {proofs:?}"));
+    }
+}
+
+/// The steep rim from 0.05 to 0.75 folds beside its tip only (`κ (x - c) · N` is 0.995 at the tip and
+/// 1.002 at 2.3 degrees past it): the march meets that fold too. At 0.742 the greatest is 0.992,
+/// and it builds.
+#[test]
+fn a_fold_beside_the_tip_is_refused_not_built() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        folds(steep_rim([0.05, 0.75], proofs), "beside the tip");
+        steep_rim([0.05, 0.742], proofs).unwrap();
+    }
+}
+
+/// The parabola's edge held by a longer curve with a smooth knot four roundings inside the edge's
+/// end (row PF10340), as a split beside a knot leaves it. The trace took the edge's planes to fold
+/// there and ran along the ball's centres, whose parameter is their own length: the law's radius
+/// was that of another place of the edge, up to 0.068 mm off, and the volume 0.08 to 0.22 off with
+/// nothing said. The trace may refuse such an edge; what it builds has the law's volume, from
+/// either end.
+#[test]
+fn a_law_on_an_edge_cut_just_past_a_knot_is_never_read_elsewhere() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let plain = prism(
+        vec![
+            Segment::line(p(8.0, -4.0), p(8.0, 0.0)),
+            parabola(true),
+            Segment::line(p(0.0, 5.0), p(0.0, -4.0)),
+            Segment::line(p(0.0, -4.0), p(8.0, -4.0)),
+        ],
+        6.0,
+    );
+    let arc = edge_where(&plain, |q| {
+        (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1
+    });
+    // `q` at the parameter `1 + q`, held from -0.25 to 1.25
+    let at = |q: f64, r: f64| [8.0 - 8.0 * q * r, 5.0 * (q + r) - 5.0 * q * r, 6.0];
+    let (a, b) = (-0.25, 1.25);
+    let knots = KnotVector::new(2, vec![0.75, 0.75, 0.75, 2.25, 2.25, 2.25]).unwrap();
+    let long = NurbsCurve::new(knots, vec![at(a, a), at(a, b), at(b, b)], None).unwrap();
+    let long = long.insert_knot(1.0, 1).unwrap().insert_knot(2.0, 1);
+    let interval = Extent1d::new(1.0, 2.0 + 8.0 * f64::EPSILON).unwrap();
+    let cut = long.unwrap().trimmed(interval).unwrap();
+    let doc = Document::default();
+    let mut draft = plain.edit();
+    draft.edge_mut(arc).unwrap().shape = EdgeShape::Curve {
+        curve: Curve::Nurbs(Arc::new(cut)),
+        interval,
+    };
+    let (mut unlimited, stop) = (Budget::unlimited(), Stop::new());
+    for f in plain.faces() {
+        draft
+            .write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut unlimited, &stop)
+            .unwrap();
+    }
+    let body = draft.finish(&doc).unwrap().0;
+    let speed = |q: f64| parabola_speed(q).0;
+    let whole = integral(1.0, speed);
+    for (from, radii) in [([8.0, 0.0, 6.0], [1.0, 1.5]), ([0.0, 5.0, 6.0], [1.5, 1.0])] {
+        // a section of radius r takes (1 - pi / 4) r^2, less what the bend saves at its middle
+        let gone = integral(1.0, |q| {
+            let (v, k) = parabola_speed(q);
+            let r = radii[0] + (radii[1] - radii[0]) * integral(q, speed) / whole;
+            let bend = 0.5 * (5.0 / 3.0 - 0.5 * PI) * k * r;
+            (1.0 - 0.25 * PI - bend) * r * r * v
+        });
+        let truth = 6.0 * (32.0 + 100.0 / 3.0) - gone;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::CrossSection,
+                1,
+                &[0.0, 0.0, 1.0, 1.0],
+                &[mm(1.0), mm(1.5)],
+                vertex_at(&body, from),
+            );
+            let ask = BlendAsk {
+                edges: vec![arc],
+                size: Size::law(law.unwrap()),
+                section: Section::Circle,
+            };
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            if let Ok(out) = blend_with(&body, &[ask], &BlendOptions::default(), &mut cx) {
+                let v = vol(&out.done.body);
+                assert!(
+                    rel(v, truth) < 1e-6,
+                    "{from:?} {proofs:?}: {v}, not {truth}"
+                );
+            }
+        }
     }
 }
 
