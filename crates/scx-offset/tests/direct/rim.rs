@@ -132,6 +132,64 @@ fn a_wall_a_hair_short_of_a_bevels_end_on_both_seams_is_trimmed() {
     }
 }
 
+/// The wall's seam and the bevels' at angles of their own. Moved along x the wall opens both bevels
+/// about angle 0, so a seam there crosses the rims that are cut. The part does not depend on any
+/// of them, and comes home with its faces and with no ring cut but at a seam. The volume
+/// integrates the overlap of the two discs of each level.
+#[test]
+fn the_wall_and_the_bevels_may_each_have_a_seam_of_their_own() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let turned = |z: f64, up: Vec3, degrees: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        Frame::new(Point3::new(0., 0., z), up, Vec3::new(c, s, 0.)).unwrap()
+    };
+    // The wall's in the opening, a bevel's in it, one shared by the bevels alone, and none.
+    for [side, low, high] in [
+        [0., 40., -70.],
+        [90., 0., 180.],
+        [90., 0., 0.],
+        [120., 200., -100.],
+    ] {
+        let name = format!("{side} {low} {high}");
+        let bar = scx_make::cylinder(&turned(0., Vec3::Z, side), mm(10.), mm(17.), cx).unwrap();
+        let mut b = bar.body;
+        for (z, up, seam) in [(0., Vec3::Z, low), (17., -Vec3::Z, high)] {
+            let f = turned(z, up, seam);
+            let tool = scx_make::cone(&f, [mm(9.8), mm(43.8)], mm(34.), cx).unwrap();
+            b = scx_boolean::boolean(&b, &tool.body, scx_boolean::BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+        }
+        let whole = volume(17., [0.2; 2]);
+        assert!((valid(&b, cx) - whole).abs() < 1e-7, "{name}");
+        let by = Vec3::X * -0.3;
+        let out = direct::move_faces(&b, &[wall(&b)], Motion::Translate(by), cx).unwrap();
+        no_tool(&out.changes);
+        assert_eq!(out.body.faces().len(), 5, "{name}");
+        let got = valid(&out.body, cx);
+        assert!((got - 5335.470_878_188_2).abs() < 1e-7, "{name}: {got}");
+        let home = Motion::Translate(-by);
+        let back = direct::move_faces(&out.body, &[wall(&out.body)], home, cx).unwrap();
+        assert!((valid(&back.body, cx) - whole).abs() < 1e-7, "{name}");
+        assert_eq!(back.body.faces().len(), 5, "{name}");
+        // Three seams and four rings, and a ring in two where its wall and bevel have seams that
+        // differ. Bevels with one seam between them share it with the wall.
+        let seam = |f: scx_brep::Face<'_>| match f.surface() {
+            Surface::Cylinder(c) => Some(c.frame().x().as_vec()),
+            Surface::Cone(c) => Some(c.frame().x().as_vec()),
+            _ => None,
+        };
+        let round: Vec<Vec3> = back.body.faces().filter_map(seam).collect();
+        let of_wall = seam(back.body.face(wall(&back.body)).unwrap()).unwrap();
+        let split = round.iter().filter(|x| (**x - of_wall).length() > 1e-6);
+        let split = split.count();
+        assert_eq!(back.body.edges().len(), 7 + split, "{name}");
+        assert!(split == 0 || (low - high).abs() > 1e-9, "{name}");
+    }
+}
+
 /// A foot flaring out under a neck and a spire on a ledge have one face on each support too, a
 /// wall, two caps and a cone, but an edge that turns inwards: they are not what the supports
 /// bound together. The neck moved past the foot's rim is refused by name, and the wall under the
