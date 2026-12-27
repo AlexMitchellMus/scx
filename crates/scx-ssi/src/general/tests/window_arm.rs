@@ -123,6 +123,7 @@ fn answer(t: &Traced) -> Marched {
         by_each: Vec::new(),
         ways: Vec::new(),
         fruitless: Vec::new(),
+        swapped: false,
     }
 }
 

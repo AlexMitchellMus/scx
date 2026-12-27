@@ -489,6 +489,9 @@ impl Alone {
     /// that wide is proved, so that a part too small to halve lies in the ball. A start found that near
     /// is not told from the crossing, and an arc walked from one stalls there.
     fn about(&mut self, p: &PiecePair, surfaces: [&Surface; 2], res: f64) -> bool {
+        if self.end.is_off(surfaces, [p.a.uv, p.b.uv]) {
+            return false;
+        }
         if self.meets(p, res) {
             return true;
         }
@@ -649,6 +652,19 @@ impl Seed {
     pub fn same_as(&self, o: &Self, tol: f64) -> bool {
         (meets(&self.enclosure[0], &o.enclosure[0]) && meets(&self.enclosure[1], &o.enclosure[1]))
             || within_tol(self.point, o.point, tol)
+    }
+
+    /// [`Self::same_as`], but for one beside a stated end of `ends` on another sheet where the other is
+    /// not ([`touch_end::on_one_sheet`]).
+    pub(super) fn is_one_with(
+        &self,
+        o: &Self,
+        surfaces: [&Surface; 2],
+        ends: &[TouchEnd],
+        tol: f64,
+    ) -> bool {
+        self.same_as(o, tol)
+            && touch_end::on_one_sheet(surfaces, ends, (self.point, self.uv), (o.point, o.uv))
     }
 
     /// A point found on the side of a patch by other means than the survey's solve (row
@@ -819,7 +835,7 @@ impl<'s> Survey<'s> {
     ///
     /// As [`Survey::examine`].
     pub fn plans(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Plan>, SsiError> {
-        self.planned(None, None, Seeding::Proved, budget, stop)
+        self.planned(None, None, &[], Seeding::Proved, budget, stop)
     }
 
     /// [`Survey::plans`], with each pair whose critical solve refuses [`SsiError::Unresolved`]
@@ -828,7 +844,8 @@ impl<'s> Survey<'s> {
     /// the pair ([`Alone`]) is passed over and the march meets the node from around it. The rest
     /// of the pair is halved down to the node and planned apart ([`Plan::about`]): a branch
     /// whose every seed lay in the pair was lost with it (row PF7767). Each pair is seeded as
-    /// `seeding` says (row PF3757).
+    /// `seeding` says (row PF3757). What two plans have at one place is one seed or point, but where
+    /// one of the ends `stated` tells the two sheets it stands on apart ([`touch_end::on_one_sheet`]).
     ///
     /// # Errors
     ///
@@ -836,13 +853,14 @@ impl<'s> Survey<'s> {
     pub(super) fn plans_with(
         &self,
         node: Classify<'_>,
+        stated: &[TouchEnd],
         seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<Plan>, LeftOut), SsiError> {
         let mut beside = LeftOut::default();
         let node = Some((node, &mut beside));
-        let plans = self.planned(None, node, seeding, budget, stop)?;
+        let plans = self.planned(None, node, stated, seeding, budget, stop)?;
         Ok((plans, beside))
     }
 
@@ -859,7 +877,7 @@ impl<'s> Survey<'s> {
         stop: &Stop,
     ) -> Result<(Vec<Plan>, Vec<PiecePair>), SsiError> {
         let mut aside = Vec::new();
-        let plans = self.planned(Some(&mut aside), None, Seeding::Proved, budget, stop)?;
+        let plans = self.planned(Some(&mut aside), None, &[], Seeding::Proved, budget, stop)?;
         Ok((plans, aside))
     }
 
@@ -868,6 +886,7 @@ impl<'s> Survey<'s> {
         &self,
         mut aside: Option<&mut Vec<PiecePair>>,
         mut node: Option<(Classify<'_>, &mut LeftOut)>,
+        stated: &[TouchEnd],
         seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
@@ -900,7 +919,7 @@ impl<'s> Survey<'s> {
                         .filter(|p| plan.about || !p.about)
                         .flat_map(|p| &p.seeds)
                         .chain(&kept);
-                    if !known.any(|o| o.same_as(&s, tol)) {
+                    if !known.any(|o| o.is_one_with(&s, self.surfaces, stated, tol)) {
                         kept.push(s);
                     }
                 }
@@ -911,8 +930,10 @@ impl<'s> Survey<'s> {
                             (plan.about || !p.about)
                                 && match &p.loops {
                                     Loops::Critical { points, .. } => points.iter().any(|o| {
-                                        meets(&o.enclosure, &c.enclosure)
-                                            || within_tol(o.point, c.point, tol)
+                                        let (p, q) = ((o.point, o.uv), (c.point, c.uv));
+                                        (meets(&o.enclosure, &c.enclosure)
+                                            || within_tol(o.point, c.point, tol))
+                                            && touch_end::on_one_sheet(self.surfaces, stated, p, q)
                                     }),
                                     _ => false,
                                 }
@@ -933,20 +954,22 @@ impl<'s> Survey<'s> {
     /// ([`interior::rim_start`], the pin's `find_boundary_start_points_under`); then the
     /// local solve from the pieces' middles ([`interior::start`], `find_interior_curves`).
     /// No critical solve, no valley test and no proof of the rim crossings: a curve that no
-    /// solve lands on is not found, as in the pin. Seeds at one point are one seed.
+    /// solve lands on is not found, as in the pin. Seeds at one point are one seed, as in
+    /// [`Self::plans_with`].
     ///
     /// # Errors
     ///
     /// [`SsiError::Budget`] and [`SsiError::Stopped`].
     pub(super) fn leaf_seeds(
         &self,
+        stated: &[TouchEnd],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Seed>, SsiError> {
         let tol = self.found.tolerance();
         let mut out: Vec<Seed> = Vec::new();
         let add = |s: Seed, out: &mut Vec<Seed>| {
-            if !out.iter().any(|o| o.same_as(&s, tol)) {
+            if !(out.iter()).any(|o| o.is_one_with(&s, self.surfaces, stated, tol)) {
                 out.push(s);
             }
         };
@@ -5053,7 +5076,14 @@ mod tests {
         let survey = Survey::new(&a, &ae, &b, &be, [acc, acc], res, &mut budget, &stop).unwrap();
         let plans = |seeding| {
             survey
-                .planned(None, None, seeding, &mut Budget::unlimited(), &Stop::new())
+                .planned(
+                    None,
+                    None,
+                    &[],
+                    seeding,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
                 .unwrap()
         };
         let (proved, sampled) = (plans(Seeding::Proved), plans(Seeding::Sampled));

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use scx_curve::Curve2;
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -22,7 +23,9 @@ use crate::error::SsiError;
 use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
-use super::super::loops::{Judged, Loops, Plan, Seed, Side, Site};
+use super::super::loops::{
+    Critical, CriticalKind, Judged, Loops, Plan, Seed, Seeding, Side, Site, Survey,
+};
 use super::super::march::{
     ArmSight, Going, Marched, Rule, Unmet, arms_of, by_each_arm, march, search,
 };
@@ -675,6 +678,24 @@ fn line(points: Vec<[f64; 3]>, ends: [End; 2], like: &Branch) -> Branch {
     }
 }
 
+/// `b` with its points' own parameters on the two surfaces, whatever it had.
+fn placed(b: Branch, surfaces: [&Surface; 2]) -> Branch {
+    let pcurves = surfaces.map(|s| {
+        let foot = |p: &[f64; 3]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            s.invert(Point3::from(*p), None, None, &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{e:?}"))
+                .into_foot()
+                .at
+                .to_array()
+        };
+        let feet = b.curve.points().iter().map(foot).collect();
+        let c = NurbsCurve::new(b.curve.knot_vector().clone(), feet, None);
+        Curve2::Nurbs(Arc::new(c.unwrap_or_else(|e| panic!("{e:?}"))))
+    });
+    Branch { pcurves, ..b }
+}
+
 const ON_SIDE: End = End::Rim(Rim::A);
 
 /// Read after the march refused the arms of a stated node, an answer stands where its curves leave
@@ -716,7 +737,7 @@ fn an_answer_that_misses_an_arm_does_not_take_the_place_of_the_refusal() {
             };
             [3.0 + x, 2.0 + y, 0.0]
         });
-        line(points.collect(), [ON_SIDE; 2], like)
+        placed(line(points.collect(), [ON_SIDE; 2], like), [&a, &b])
     };
     let (p, q) = (curve(1.0), curve(-1.0));
     let sided = Traced {
@@ -762,10 +783,11 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     let marched = |seeds: &[Seed], owes: bool| {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let (s, e) = ([&a, &b], [&ae, &be]);
-        // the two are 5e-9 apart at 1e-4, so the disc may be that wide
+        // the two are 5e-9 apart at 1e-4, so the disc may be that wide, the sheets with it
         let end = [TouchEnd {
             owes,
             held: 1e-4,
+            sheets: None,
             ..t
         }];
         let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(RES)));
@@ -802,6 +824,7 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
         let end = [TouchEnd {
             owes: true,
             held: 1e-4,
+            sheets: None,
             ..t
         }];
         let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(RES)));
@@ -846,6 +869,7 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     let end = TouchEnd {
         owes: true,
         held: 1e-4,
+        sheets: None,
         ..t
     };
     let (s, e) = ([&a, &b], [&ae, &be]);
@@ -1032,23 +1056,41 @@ fn a_touch_told_of_is_answered_or_said_to_be_cut_short() {
     }
 }
 
-/// A net of two sheets, `u` along both: the saddle on the ground over `u` from 0 to 1, up from its far
-/// side, then back over the saddle as the plane `z = 2 (x - 3) + (y - 2)`, `u` from 2 to 3. The plane
-/// meets the ground on a line through the touch, neither of the saddle's two.
-fn folded() -> Surface {
+/// The plane `z = 2 (x - 3) + (y - 2)`, which meets the ground on a line through the touch, neither of
+/// the saddle's two.
+fn plane(x: f64, y: f64) -> [f64; 3] {
+    [x, y, 2.0 * (x - 3.0) + (y - 2.0)]
+}
+
+/// A second saddle that touches the ground where the first does, its two lines 27 degrees from the first's.
+fn second(x: f64, y: f64) -> [f64; 3] {
+    [
+        x - 0.5 * (y - 2.0),
+        y + 0.5 * (x - 3.0),
+        (x - 3.0) * (y - 2.0),
+    ]
+}
+
+/// A net of two sheets, `u` along both: the saddle on the ground over `u` from 0 to 1, on from its far
+/// side, then back over the saddle as `over`, a function of the saddle's own `x` and `y`, `u` from 2
+/// to 3.
+fn folded(over: fn(f64, f64) -> [f64; 3]) -> Surface {
+    two_sheets(|x, y| [x, y, (x - 3.0) * (y - 2.0)], over)
+}
+
+/// That net with `first` in the saddle's place.
+fn two_sheets(first: fn(f64, f64) -> [f64; 3], over: fn(f64, f64) -> [f64; 3]) -> Surface {
     let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]);
     let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
-    let plane = |x: f64, y: f64| [x, y, 2.0 * (x - 3.0) + (y - 2.0)];
-    let first = |x: f64, y: f64| [x, y, (x - 3.0) * (y - 2.0)];
     let points = vec![
         first(2.0, 1.0),
         first(2.0, 3.0),
         first(4.0, 1.0),
         first(4.0, 3.0),
-        plane(4.0, 1.0),
-        plane(4.0, 3.0),
-        plane(2.0, 1.0),
-        plane(2.0, 3.0),
+        over(4.0, 1.0),
+        over(4.0, 3.0),
+        over(2.0, 1.0),
+        over(2.0, 3.0),
     ];
     let net = Net::new(4, 2, points).unwrap_or_else(|e| panic!("{e:?}"));
     let knots = |k: Result<KnotVector, _>| k.unwrap_or_else(|e| panic!("{e:?}"));
@@ -1062,7 +1104,7 @@ fn folded() -> Surface {
 /// sheets it is the end's, each time. No march answers with the saddle's two curves alone.
 #[test]
 fn a_start_on_a_sheet_that_comes_back_through_the_touch_is_walked() {
-    let (a, b) = (ground().0, folded());
+    let (a, b) = (ground().0, folded(plane));
     let extent = |x0: f64, y0: f64, x1: f64, y1: f64| {
         Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("extent"))
     };
@@ -1223,6 +1265,191 @@ fn a_start_on_a_sheet_that_comes_back_through_the_touch_is_walked() {
             assert!((long - 2.0 - 1.25_f64.sqrt()).abs() < 1e-2, "{long}");
         }
     }
+}
+
+/// Two saddles that touch the ground at one place, on two sheets of one net: the crossing on the other
+/// sheet than the end is stated on is not the end's. An answer with the end's four arms lacks it, the
+/// survey keeps it beside the first one, and a march given it leaves the pair open. On the sheet the
+/// end is stated on it is the end, each time, whichever of the two that is.
+#[test]
+fn a_second_crossing_at_the_touch_on_another_sheet_is_not_the_end_s() {
+    let (a, b) = (ground().0, folded(second));
+    let extent = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("extent"))
+    };
+    let (ae, be) = (extent(2.5, 1.5, 3.5, 2.5), extent(0.0, 0.0, 3.0, 1.0));
+    let (at, stop) = (Point3::new(3.0, 2.0, 0.0), Stop::new());
+    let res = Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution"));
+    let survey = Survey::new(
+        &a,
+        &ae,
+        &b,
+        &be,
+        [Accuracy::ZERO; 2],
+        res,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let found = survey.candidates();
+    let sheets = [0.5, 2.5];
+    // The touch's foot on the net is one of its two: the end on the second sheet is proved on a net
+    // whose first one is 1 higher, the second the same.
+    let far = two_sheets(|x, y| [x, y, (x - 3.0) * (y - 2.0) + 1.0], second);
+    let sheet = [extent(0.0, 0.0, 1.0, 1.0), extent(2.0, 0.0, 3.0, 1.0)];
+    let ends = [(&b, sheet[0]), (&far, sheet[1])].map(|(net, sheet)| {
+        let mut budget = Budget::unlimited();
+        stated_node([&a, net], [&ae, &sheet], at, RES, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .unwrap_or_else(|| panic!("no node"))
+    });
+    // The same pair with no halving of a piece at the touch, so that the survey proves both crossings.
+    let off_middle = (
+        extent(2.53, 1.46, 3.48, 2.51),
+        extent(0.07, 0.06, 2.96, 1.0),
+    );
+    let askew = Survey::new(
+        &a,
+        &off_middle.0,
+        &b,
+        &off_middle.1,
+        [Accuracy::ZERO; 2],
+        res,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    // The crossing the critical solve proves on each sheet, no ray from it.
+    let plans = sheets.map(|u| {
+        let piece = found.piece_of_a(extent(2.6, 1.6, 3.4, 2.4));
+        let piece = piece.zip(found.piece_of_b(extent(u - 0.1, 0.4, u + 0.1, 0.6)));
+        let (pa, pb) = piece.unwrap_or_else(|| panic!("no piece"));
+        let plans = survey.examine(PiecePair::new(pa, pb), &mut Budget::unlimited(), &stop);
+        let mut plans = plans.unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(plans.len(), 1);
+        let plan = Plan {
+            about: true,
+            ..plans.remove(0)
+        };
+        let [node] = nodes_of(&plan)[..] else {
+            panic!("{plan:?}")
+        };
+        assert!((node.point - at).length() < 1e-9 && (node.uv[1].x - u).abs() < 1e-9);
+        assert!(node.ray.is_empty());
+        plan
+    });
+
+    // the four arms of either saddle, at the ground's sides
+    let arm = |u: f64, x: f64, y: f64, side: Side| {
+        let v = Point2::new(u + 0.5 * x * (1.5 - u).signum(), 0.5 + 0.5 * y);
+        let p = b.point(v);
+        assert!(p.z.abs() < 1e-12, "{p:?}");
+        let site = Site::Edge { surface: 0, side };
+        Seed::found(p, [Point2::new(p.x, p.y), v], site)
+    };
+    let arms = sheets.map(|u| {
+        let sides = [Side::VHigh, Side::UHigh, Side::VLow, Side::ULow];
+        let ways = [(0.0, 0.5), (0.5, 0.0), (0.0, -0.5), (-0.5, 0.0)];
+        std::array::from_fn::<_, 4, _>(|k| arm(u, ways[k].0, ways[k].1, sides[k]))
+    });
+    let walk = |t: TouchEnd, seeds: &[Seed], nodes: &[&Critical]| {
+        march(
+            [&a, &b],
+            [&ae, &be],
+            seeds,
+            nodes,
+            &[],
+            &[t],
+            RES,
+            RES,
+            Some(Length::from_mm(RES)),
+            None,
+            false,
+            Rule::CERTIFIED,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+    };
+    for (own, other) in [(0, 1), (1, 0)] {
+        let t = ends[own];
+        let mut m = walk(t, &arms[own], &[]).unwrap_or_else(|e| panic!("{own}: {e:?}"));
+        assert_eq!((m.branches.len(), m.arms_at([&a, &b], &t)), (4, 4));
+        for (sheet, outstanding) in [(own, 0), (other, 1)] {
+            let lacks = m.lacks(
+                [&a, &b],
+                std::slice::from_ref(&plans[sheet]),
+                &[],
+                &[t],
+                &[at],
+                RES,
+                &mut Budget::unlimited(),
+                &stop,
+            );
+            let lacks = lacks.unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!(lacks.points.len(), outstanding, "{own} {sheet}");
+        }
+        // The arms of the one saddle do not stand for the other's.
+        assert_eq!(m.arms_at([&a, &b], &ends[other]), 0);
+        assert!(!m.reaches([&a, &b], &ends[other]) && m.reaches([&a, &b], &t));
+        let given = walk(t, &arms[own], &nodes_of(&plans[own]));
+        assert_eq!(given.map(|m| m.branches.len()), Ok(4));
+        let given = walk(t, &arms[own], &nodes_of(&plans[other]));
+        let given = given.map(|m| m.branches.len());
+        assert!(
+            matches!(given, Err(SsiError::Unresolved { .. })),
+            "{given:?}"
+        );
+        // Nor does the survey take the two for one, as it does where no end is stated.
+        let surveyed = |stated: &[TouchEnd]| {
+            let judge = &mut |_: &PiecePair, _: Point3, _: f64, _: &mut Budget| Judged::Refused;
+            let (mut budget, how) = (Budget::unlimited(), Seeding::Proved);
+            let (plans, _) = askew
+                .plans_with(judge, stated, how, &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            plans.iter().flat_map(nodes_of).count()
+        };
+        assert_eq!((surveyed(&[]), surveyed(&[t])), (1, 2));
+    }
+
+    // The whole pair is refused, never answered with one saddle's lines.
+    for (told, (ae, be)) in [RimCrossing::Touch { at }, RimCrossing::Node { at }]
+        .into_iter()
+        .flat_map(|t| [(t, (ae, be)), (t, off_middle)])
+    {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = intersect_crossing_under(
+                &a,
+                &ae,
+                &b,
+                &be,
+                [Accuracy::ZERO; 2],
+                [Length::ZERO; 2],
+                &[told],
+                res,
+                res.approx(),
+                false,
+                proofs,
+                super::super::SideReach::Half,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .map(|d| d.settle_with(|_| ()).0.branches.len())
+            .map_err(|r| r.error);
+            assert!(
+                matches!(got, Err(SsiError::Unresolved { .. })),
+                "{told:?} {proofs:?}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The crossings a plan's critical solve proved.
+fn nodes_of(plan: &Plan) -> Vec<&Critical> {
+    let Loops::Critical { points, .. } = &plan.loops else {
+        return Vec::new();
+    };
+    let node = |c: &&Critical| c.kind == CriticalKind::Node;
+    points.iter().filter(node).collect()
 }
 
 /// The saddle a fifth of the resolution past the ground: each curve leaves the ground beside the touch,
@@ -1568,7 +1795,9 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let node = [RimCrossing::Node { at: TOUCH }];
         let t = Traced {
-            branches,
+            branches: (branches.into_iter())
+                .map(|c| placed(c, [&a, &b]))
+                .collect(),
             ..whole.clone()
         };
         let at = node_over_a_side(dip, low, gap).point;

@@ -115,8 +115,9 @@ pub(crate) struct TouchEnd {
     /// counted: a square of the survey over them may be left to the end ([`Self::takes`]).
     pub(crate) chart: Option<[Extent2d; 2]>,
     /// The uv boxes of the two sheets the end is proved on: they hold every point of those within
-    /// `held` and within the end's reach ([`super::march::NEAR`]) of it, whatever sides cross there.
-    /// Only at a stated node, `None` elsewhere.
+    /// `held` and within the end's reach ([`super::march::NEAR`]) of it, whatever sides cross there,
+    /// with room for a curve's own error, and none of another sheet that near: each is a chart
+    /// ([`Chart::over`]). Only at a stated node, `None` elsewhere.
     pub(crate) sheets: Option<[Extent2d; 2]>,
     /// That count ([`sides::ends`]), 0 where there is no chart.
     pub(crate) crossed: usize,
@@ -169,10 +170,7 @@ impl TouchEnd {
     /// none of the end's, so no nearness to the end answers for it. Never so of an end the caller
     /// did not state, which has no sheets proved.
     pub(crate) fn is_beside(&self, surfaces: [&Surface; 2], uv: [Point2; 2], p: Point3) -> bool {
-        (self.sheets.as_ref()).is_some_and(|sheets| {
-            (p - self.point).length() <= self.held.max(super::march::NEAR * self.err)
-                && !in_charts(surfaces, sheets, uv)
-        })
+        (p - self.point).length() <= self.reach() && !self.is_over(surfaces, uv)
     }
 
     /// Whether `p`, the point of both surfaces at `uv`, lies in this end's proved disc on the sheets
@@ -180,6 +178,31 @@ impl TouchEnd {
     pub(crate) fn holds(&self, surfaces: [&Surface; 2], uv: [Point2; 2], p: Point3) -> bool {
         (p - self.point).length() <= self.held
             && (self.chart.as_ref()).is_some_and(|c| in_charts(surfaces, c, uv))
+    }
+
+    /// Whether the pieces over `uv` meet none of the sheets a stated end is proved on, on one surface or
+    /// the other, whole periods allowed: no point of theirs is the end's, however near it stands.
+    pub(crate) fn is_off(&self, [a, b]: [&Surface; 2], [ua, ub]: [Extent2d; 2]) -> bool {
+        let apart = |s: &Surface, sheet: &Extent2d, piece: &Extent2d| {
+            let by = nearest(s, sheet, piece.mid()) - piece.mid();
+            let (lo, hi) = (piece.min() + by, piece.max() + by);
+            hi.x < sheet.x_min()
+                || lo.x > sheet.x_max()
+                || hi.y < sheet.y_min()
+                || lo.y > sheet.y_max()
+        };
+        (self.sheets.as_ref()).is_some_and(|[sa, sb]| apart(a, sa, &ua) || apart(b, sb, &ub))
+    }
+
+    /// How near the end a point is the end's own, on its sheets.
+    pub(crate) fn reach(&self) -> f64 {
+        self.held.max(super::march::NEAR * self.err)
+    }
+
+    /// Whether a point at `uv` lies over the sheets the end is proved on; so it is taken to at an end
+    /// the caller did not state.
+    pub(crate) fn is_over(&self, surfaces: [&Surface; 2], uv: [Point2; 2]) -> bool {
+        (self.sheets.as_ref()).is_none_or(|sheets| in_charts(surfaces, sheets, uv))
     }
 
     /// Whether this end answers for the undecided square of middle `at` and size `size` in the pair
@@ -220,6 +243,17 @@ impl TouchEnd {
     }
 }
 
+/// Whether no stated end of `ends` tells the points `p` and `q`, each with its parameters, apart: one
+/// beside it on another sheet ([`TouchEnd::is_beside`]) and the other not.
+pub(crate) fn on_one_sheet(
+    surfaces: [&Surface; 2],
+    ends: &[TouchEnd],
+    (p, up): (Point3, [Point2; 2]),
+    (q, uq): (Point3, [Point2; 2]),
+) -> bool {
+    (ends.iter()).all(|t| t.is_beside(surfaces, up, p) == t.is_beside(surfaces, uq, q))
+}
+
 /// Whether the point at `uv` lies in both of `charts`, on each surface as it is or whole periods on.
 fn in_charts([a, b]: [&Surface; 2], [ca, cb]: &[Extent2d; 2], [ua, ub]: [Point2; 2]) -> bool {
     in_extent(a, ca, ua).is_some() && in_extent(b, cb, ub).is_some()
@@ -242,11 +276,13 @@ pub(crate) struct AtRim {
     out: Vec3,
     /// How far from that the crossing is at most.
     near: f64,
+    /// The curve's parameter about it.
+    pub(crate) t: f64,
 }
 
 impl AtRim {
     /// The crossing on a piece of a curve whose control points, from the end, are `points`: in their
-    /// hull, so in any ball that holds them all.
+    /// hull, so in any ball that holds them all. Its parameter is the caller's to say.
     pub(crate) fn within(points: &[[Ivl; 3]]) -> Option<Self> {
         let (first, last) = (points.first()?, points.last()?);
         let mid = |p: &[Ivl; 3]| Vec3::from(p.map(Ivl::mid));
@@ -258,7 +294,12 @@ impl AtRim {
                 (d[0] + d[1] + d[2]).sqrt().hi
             })
             .fold(0.0, f64::max);
-        Some(Self { out, near })
+        Some(Self { out, near, t: 0.0 })
+    }
+
+    /// The same crossing, about the curve's parameter `t`.
+    pub(crate) const fn at(self, t: f64) -> Self {
+        Self { t, ..self }
     }
 
     /// The direction of `dirs` nearest the crossing, wherever within its reach it is; `None` where a
@@ -416,11 +457,11 @@ pub(crate) fn stated_node(
         // The disc's own boxes, or those over the end's reach where that is wider.
         // perf: one more box a surface only there.
         let near = super::march::NEAR * end.err;
-        let wide = |s: &Surface, uv: Point2| chart_box(s, uv, near, over.frame).map(|c| c.holds);
+        let wide = |s: &Surface, uv: Point2| chart_box(s, uv, near, over.frame).map(|c| c.over);
         let sheets = (near > over.held)
             .then(|| Some([wide(s[0], end.uv[0])?, wide(s[1], end.uv[1])?]))
             .flatten()
-            .unwrap_or_else(|| over.charts.map(|c| c.holds));
+            .unwrap_or_else(|| over.charts.map(|c| c.over));
         let end = TouchEnd {
             sheets: Some(sheets),
             by: end.err.max(over.by),
