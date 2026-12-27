@@ -206,8 +206,9 @@
 //!
 //! The first of these is asked before the chart route reads anything past a run: an inner disc
 //! is no wider than the allowance less the edge-end gap, so where the runs alone put the seam
-//! that far out ([`seam_fills`], row `PF10522`) and the faces' slopes are not kept apart, the
-//! corner is left tangent there and then.
+//! that far out ([`seam_fills`], row `PF10522`) and do not separate the faces' slopes, the
+//! corner is left [`Local::Tangent`] there and then, where the whole reading might have left it
+//! [`Local::Open`]. Neither proves anything of the pair.
 //!
 //! **The apart cone over a pole face** (row `PF2704`, from the PF2643 review). The height of
 //! a pole face is read only over the region of its own box about `A'`, which the along lines
@@ -494,7 +495,7 @@
 //! **Verdict.** Where the cone shares no bin with both sectors, no point of both faces lies
 //! in the ball past the inner disc: every true crossing point of a piece within the ball
 //! scores at most the inner bound. Where it does and the normals are not proved apart, the
-//! faces are tangent at `V` and are not separated there: the pair is undecided naming `V`
+//! check could not separate the faces at `V`: the pair is undecided naming `V`
 //! ([`Why::TangentCorner`](crate::Why::TangentCorner)). Otherwise nothing is proved and the
 //! search goes on as without the ball.
 
@@ -541,8 +542,8 @@ pub(super) enum Local {
     /// The faces meet only within the inner disc inside the ball: a true crossing point
     /// within `r` of `at` scores at most `inner`.
     Ball { at: Point3, r: f64, inner: f64 },
-    /// The faces are tangent at `vertex` and the geometry there does not separate them
-    /// within `r` of `at`.
+    /// The faces' slopes were not proved apart at `vertex` and the geometry there does not
+    /// separate them within `r` of `at`: no proof that they are tangent.
     Tangent {
         vertex: VertexId,
         at: Point3,
@@ -3910,8 +3911,8 @@ pub(super) fn local(
             let read = match by(false, budget) {
                 Some(read) => Some(read),
                 // The chart route leaves a seam disc, and with no inner disc wider than it
-                // nothing below gives a ball: the corner is tangent where the two faces'
-                // slopes are not kept apart (`apart` below), as two poles' never are.
+                // nothing below gives a ball: the corner is left tangent where this early
+                // reading does not separate the two faces' slopes (two poles' are not asked).
                 None if seam_fills(
                     p,
                     o,
@@ -5528,9 +5529,11 @@ fn pole_run(p: &PoleFactor, lam: f64) -> Ivl {
 ///
 /// `other` is the gradient of the face beside it over the plane, `None` where that is a pole
 /// face too. The answer is yes only once the difference of the two gradients holds zero, this
-/// face's joined over the shortest runs read so far: [`local`] then finds the faces tangent, not
-/// apart, as it does from a whole reading, whose gradient is joined over those runs and more.
-/// Where the runs leave them apart the rest is read, and tells.
+/// face's joined over the shortest runs read so far: this early reading did not separate the two
+/// slopes. That chooses only the reason an undecided pair is given, and it can differ from a
+/// whole reading's, which may cut its cells finer and separate them, or fail further out and
+/// leave the corner open. The seam argument above does not depend on it. Where the runs do
+/// separate the slopes the rest is read, and tells.
 fn seam_fills(
     p: &PoleFactor,
     own: Option<Extent2d>,

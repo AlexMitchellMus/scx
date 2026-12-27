@@ -174667,8 +174667,9 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Cure, scx-check `cross/corner.rs`: `seam_fills` asks this of the runs alone, before the chart route reads anything past them. #707 is untouched, as are the sizing read and the band route.
 - No ball is lost by it. A reading covers the whole side, and its run over any piece of a cell, however halved, is at least the shortest tried. So its seam is at least that run's `λ` times the least `|P|`
   over the cell. Every `Local::Ball` stands behind `inner_for`, whose disc is at most `allowed - gap`. No limit is fitted.
-- The same kind is given: `Tangent`, and only where the two faces' slopes are not kept apart over those runs (or both are poles); otherwise the rest is read as before. The regular face is read first for this.
-  This is not proved the same for every body: a whole reading that failed further out gave `Open`. Both kinds prove nothing; they differ in the reason an open pair is given. No answer in the comparison below differs by it.
+- An undecided corner's reason can change from `Open` to `Tangent`. The corner ends early only where the early reading did not separate the two faces' slopes (or both are poles); otherwise the rest is read as before.
+  The regular face is read first for this. A whole reading might have separated them with finer cells, or failed further out and given `Open`. Neither kind proves anything, and the seam argument does not depend on the slopes:
+  only the reason an open pair is given can differ (`Why::TangentCorner`, "the check could not separate the faces at their shared corner"). No answer in the comparison below differs by it.
 - Compared, each run of face pairs asked both ways (every finding, open pair, reason and debt): the difftest corpora in both modes and all 1,605 lab points. 283 runs reach this code, with 2,402
   chart reads asked for and 1,265 ended early. 248 answers are the same. In 35, 74 pairs that were open because the check's work ran out (`Exhausted`) change: 29 are now settled clean, 45 stay open with the intersector's own reason
   (`SsiRefused`). No finding appears or goes.
