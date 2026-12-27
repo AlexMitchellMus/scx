@@ -13,6 +13,7 @@
 
 mod adaptive;
 pub mod annular;
+pub mod branch;
 mod contour;
 #[cfg(test)]
 mod contour_tests;
