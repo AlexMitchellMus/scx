@@ -22,6 +22,7 @@ mod audit;
 mod bounded;
 pub mod embedding;
 mod error;
+pub mod screw;
 mod work;
 pub use bounded::{
     BoundedMesh, mesh_adaptive_with_bounds, mesh_with_bounds, mesh_with_bounds_and_budget,

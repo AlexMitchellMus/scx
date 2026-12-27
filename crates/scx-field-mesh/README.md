@@ -100,6 +100,33 @@ cells visible. Exhausting the shared counter aborts the operation with
 `MeshError::Field(Error::Cancelled)`. Neither returns a partial mesh.
 Standalone contact and orientation audits retain their own pair limits.
 
+## Helical stations
+
+Use `screw::Screw::preview` for a radial graph about z with known helical
+breaks and two flat caps. The caller must know that each section fills every
+ray from the axis to one positive radius. Between the caps the field must
+be negative before that radius and positive beyond. On a cap, zero is
+also allowed inside, so an intersection with an axial slab works. An
+annulus or a section with an overhang along a ray is outside this model.
+
+A phase `p` marks the lines
+`z = bottom + |pitch| (k + p) + pitch * angle / (2 pi)`, for integer `k`.
+Angles increase from +x toward +y. Pass phases in increasing order in
+`[0, 1)`. Include the crests, the joins with the root and any intermediate
+samples needed on a curved flank. Negative pitch reverses the hand.
+
+Each line crossing an end plane adds an angular station. Additional
+stations limit the angular gap. Each radial bisection uses the field at
+the actual height. An unbracketed intersection refuses the preview.
+The last sector connects directly to the first by shifting the row index
+by one pitch. Both cap fans and the side use the same rim vertices.
+
+The operation charges for phase ordering, traversed rows and strips,
+bisection samples and the closure audit. The field charges its own work
+to the same budget. The result has no octree cells. Closure and radial
+bracket width give no bound on the surface between samples. Use the
+separate contact audit when embedding matters.
+
 ## Two-way coverage
 
 Use `mesh_with_bounds` for a fresh extraction with both directed bounds.
