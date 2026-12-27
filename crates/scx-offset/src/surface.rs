@@ -33,7 +33,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_surface::blend::{NetError, NetFit, OffsetBlendError, StationCache};
 use scx_surface::{
-    BlendSurface, Collapse, Cone, Definition, FaceRegion, Generator, Offset, OffsetError,
+    BlendSurface, Coarser, Collapse, Cone, Definition, FaceRegion, Generator, Offset, OffsetError,
     Procedural, ProceduralError, RevolvedError, RevolvedOffset, ScrewedError, Surface, Torus,
     UvMap, WholeBox, offset_revolved, offset_revolved_rimmed, offset_screwed,
 };
@@ -593,13 +593,23 @@ pub(crate) fn fitted(
         .unwrap_or((over, &WholeBox));
     // An operation on a body of tolerance `zone` lets a runaway fit be fitted again at its
     // floor (the pin's retry, #33805); an explicit ask (no zone) keeps its aim.
-    let coarsest = zone.map_or(aim, |zone| scx_surface::fit_floor(aim, d.mm(), zone));
+    // When it is given up goes by the wall's size over that tolerance; a wall with no box counts
+    // as past every size.
+    let coarser = zone.map_or_else(
+        || Coarser::none(aim),
+        |zone| {
+            let size = surface
+                .box_over(over)
+                .map_or(f64::INFINITY, |b| b.size().length());
+            Coarser::allowed(aim, d.mm(), (size, zone))
+        },
+    );
     let (made, map) = surface
         .offset_regular_within(
             d,
             [over, regular],
             region,
-            (aim, coarsest, proofs),
+            (aim, coarser, proofs),
             budget,
             stop,
         )
@@ -608,7 +618,7 @@ pub(crate) fn fitted(
 }
 
 /// Whether `offset` is a net base's offset whose net was fitted again at the coarsest aim,
-/// past `aim`, after its fit at `aim` ran past its knot budget (the pin's retry in
+/// past `aim`, after its fit at `aim` was given up (the pin's retry in
 /// `sampled_offset_within` / `certified_offset_within`, #33805, [`scx_surface::fit_floor`]):
 /// the caller notes `Owed::PinRetry` on the face (RD row of PF5835).
 pub(crate) fn refit_coarse(offset: &Surface, aim: f64) -> bool {
