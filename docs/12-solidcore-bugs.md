@@ -7280,6 +7280,25 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Open: where the two rounds take the whole arc scx says nothing about it (row `PF10453`).
 - Row: none (scx differs on purpose).
 
+### `keep-edges-ball-rests-past-the-face`
+
+**solidcore holds a kept (keep_edges) round's ball on the wall's foot though the line it would rest on lies past the end of the kept face, where that face's far side is straight but not parallel to the picked edge, or stepped. Nothing is said. A deliberate difference: scx rolls past and says so.**
+
+- Input: a wall 8 long, its top edge rounded. The top's far side comes to a point (4 thick at the ends, 4.3 in the middle), slants (4.5 to 3.5), or steps from 12 to 4 half way.
+- Truth: no ball touches the top and the foot, since the top ends before it. The round rolls past, as solidcore's own does on the same wall 3 high with a square far side (55.535632 left at 5) and on every far side with an arc in it. Volumes left, the section integrated along the wall:
+
+| wall | round | rolled past (truth, scx) | solidcore |
+|---|---|---|---|
+| 10 high, to a point | 11 | 166.027386 | 168.805568 |
+| 10 high, to a point | 50 | refused, too large | 48.159769 |
+| 3 high, to a point | 5 | 59.037003 | 68.909741 |
+| 10 high, slanted | 11 | 157.223034 | 159.954428 |
+| 10 high, stepped | 14 | 362.223050 | 399.523474 |
+
+- solidcore (run on d3f0f86edc, every fix on): the last column, each valid. `contact_on_face` reads only the edges that cross the line; none does past the end of the face.
+- scx (PF10358, PR #828): some of the line has to lie on the face, or the two flat sides that close the picked edge have to bound it all round, as on a triangular top, which both kernels keep (194.203781 at 10.1 on one 8 deep, 10 high). Tests: scx-blend `kept_far_edge::a_round_does_not_rest_past_a_far_side_in_two_pieces`, `kept_far_edge::a_round_does_not_rest_past_a_far_side_with_a_small_bump`.
+- Row: `PF10358` (scx right).
+
 ### `round-into-boss-ends-not-mirror-alike`
 
 **A round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.**
