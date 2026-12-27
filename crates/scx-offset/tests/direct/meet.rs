@@ -919,6 +919,35 @@ fn strip_and_ends(b: &Brep) -> (FaceId, [FaceId; 2]) {
     (strip, ends)
 }
 
+/// The chamfer that goes on over a second face at its end is one chamfer: picked by its long piece
+/// alone it goes with the last piece and both triangles, each said, and the rounded prism comes back.
+#[test]
+fn a_chord_picked_by_its_long_piece_goes_with_its_last_one() {
+    bar::in_both(|cx| {
+        for (dx, dy) in [(0.25, 0.1), (0.5, -0.4)] {
+            let (r, h) = bevel_across_round(dx, dy, cx);
+            let expected = valid(&r, cx);
+            let strips = h
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+            let long = strips.max_by(|a, b| {
+                let size = |f: &scx_brep::Face<'_>| {
+                    let b = f.bounding_box().unwrap();
+                    (b.max() - b.min()).length()
+                };
+                size(a).total_cmp(&size(b))
+            });
+            let long = long.unwrap().id();
+            let out = direct::delete_faces(&h, &[long], cx).unwrap();
+            assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+            assert_eq!(out.body.faces().count(), r.faces().count());
+            assert_eq!(out.body.edges().count(), r.edges().count());
+            let said = out.report.warnings.iter().filter(|w| end_said(w));
+            assert_eq!(said.count(), 3);
+        }
+    });
+}
+
 /// Whether `w` says that an end not picked went.
 fn end_said(w: &Warning) -> bool {
     matches!(

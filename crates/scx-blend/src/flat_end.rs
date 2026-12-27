@@ -99,7 +99,7 @@ pub fn with_flat_ends(
 }
 
 /// [`with_flat_ends`] of a person's pick: a chord chamfer's own end goes with it only where both faces
-/// beside the chamfer are proved to cover each face of it not picked ([`scx_local::chord_ends`], rows `PF9761` and
+/// beside the chamfer are proved to cover it whole ([`scx_local::chord_ends`], rows `PF9761` and
 /// `PF9234`). One that is not stays, and the deletion that then fails names it. A chord chamfer that
 /// is a plain net has no such proof, so its ends stay too ([`cut_straight`]).
 ///
@@ -111,7 +111,7 @@ pub fn with_flat_ends_covered(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
-    let chords = scx_local::chord_ends(body, faces, cx)?;
+    let chords = chords_of(body, faces, cx)?;
     let tol = cx.doc.resolution().zone().mm();
     let goes = |end: &crate::SquareEnd| proved(body, end, (faces, &chords), tol);
     with_ends_that(body, faces, goes, cx)
@@ -126,8 +126,34 @@ fn proved(
     tol: f64,
 ) -> bool {
     let chord = chords.chamfers.contains(&end.blend) || cut_straight(body, end, tol);
-    let held = |f: FaceId| faces.contains(&f) || chords.covered.contains(&f);
-    !chord || end.faces().all(held)
+    !chord || faces.contains(&end.face) || chords.covered.contains(&end.face)
+}
+
+/// [`scx_local::chord_ends`] of the pick `faces` with the last pieces of its chamfers
+/// ([`crate::SquareEnd::over`]): such a piece is the chamfer's own, not an end of it, and the ends are
+/// covered by the faces beside the whole chamfer.
+fn chords_of(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<scx_local::ChordEnds, LocalError> {
+    let picked = scx_local::chord_ends(body, faces, cx)?;
+    if picked.chamfers.is_empty() {
+        return Ok(picked);
+    }
+    let ends = match crate::square_ends_of(body, faces, &mut cx.budget(), cx.stop) {
+        Ok(ends) => ends,
+        Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+        Err(_) => return Ok(picked),
+    };
+    let mut whole = faces.to_vec();
+    whole.extend(ends.iter().filter_map(|end| end.over));
+    whole.sort_unstable();
+    whole.dedup();
+    if whole.iter().all(|f| faces.contains(f)) {
+        return Ok(picked);
+    }
+    scx_local::chord_ends(body, &whole, cx)
 }
 
 /// `refused`, the refusal of deleting `gone`, the pick `picked` with its ends
@@ -151,7 +177,7 @@ pub fn name_ends_left(
         Err(BodyqError::Cancelled) => return LocalError::Stopped,
         Ok(_) | Err(_) => return refused,
     };
-    let chords = match scx_local::chord_ends(body, picked, cx) {
+    let chords = match chords_of(body, picked, cx) {
         Ok(chords) => chords,
         Err(e) => return e,
     };
