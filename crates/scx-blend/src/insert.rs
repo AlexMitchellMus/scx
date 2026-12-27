@@ -45582,8 +45582,8 @@ mod turning_tests {
             let cut = crate::rail_split::cut(&body, &asks, &mut budget, cx).unwrap();
             let spent = budget.used();
             assert!(cut.is_none() && spent > 100, "{spent}");
-            let whole = blend_turning(&body, &asks, &opts, cx).unwrap();
-            let bare = blend_uncut(&body, &asks, &opts, cx).unwrap();
+            let whole = blend_turning(&body, &asks, &opts, Earlier::default(), cx).unwrap();
+            let bare = blend_uncut(&body, &asks, &opts, Earlier::default(), cx).unwrap();
             let (whole, bare) = (whole.done.report.work, bare.done.report.work);
             assert_eq!(whole, bare + spent);
         });

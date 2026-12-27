@@ -637,7 +637,7 @@ mod tests {
                 .find(|e| {
                     let [p, q] = [e.start().point(), e.end().point()];
                     (p + (q - p) * 0.5).distance(middle) < 1.5
-                        && (q - p).unit().is_some_and(|d| d.dot(axis).abs() > 0.99)
+                        && (q - p).dot(axis).abs() > 0.99 * (q - p).length()
                 })
                 .unwrap()
                 .id()
