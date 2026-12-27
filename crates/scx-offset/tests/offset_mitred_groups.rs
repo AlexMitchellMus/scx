@@ -780,3 +780,137 @@ fn a_picked_ball_moves_with_a_round_a_slot_cuts() {
         }
     }
 }
+
+/// Rounds of 3 of which the front one stops square, in a flat of its own (row `PF9234`), where the front
+/// of the part turns out or in by one in ten, within the tangency that stops a blend square. A mitred pair
+/// moved, with the top or without, and the ball corner of three rounds under a moved top: the flat, each
+/// round and each edge round them are found from the old ones, none by another's name. Not told here:
+/// the ball under a moved top and its edges, which are not found again on a plain block either. The
+/// corner's own rounds don't come off beside the flat: refused by the delete, as a limit.
+#[test]
+fn rounds_beside_a_square_end_keep_their_names_and_its() {
+    use scx_num::vector3d::Vec3;
+    let p = Point3::new;
+    let prism = |at: Point3, along: Vec3, size: [f64; 3]| {
+        let at = Frame::new(at, Vec3::Z, along).unwrap();
+        with_cx(|cx| scx_make::block(&at, size.map(Length::from_mm), cx))
+            .unwrap()
+            .body
+    };
+    let whole = prism(p(-20.0, -5.0, 0.0), Vec3::X, [60.0, 35.0, 20.0]);
+    let front = prism(p(0.0, -6.0, -1.0), Vec3::X, [41.0, 6.0, 22.0]);
+    let (s, c) = (1.0 / 101_f64.sqrt(), 10.0 / 101_f64.sqrt());
+    let out = prism(
+        p(0.0, 0.0, -1.0),
+        Vec3::new(-c, -s, 0.0),
+        [30.0, 20.0, 22.0],
+    );
+    // its upper side is the line y = -x / 10, from x = -30 to beyond the front's cutter
+    let at = p(-30.0 - 20.0 * s, 3.0 - 20.0 * c, -1.0);
+    let back = prism(at, Vec3::new(c, -s, 0.0), [45.0, 20.0, 22.0]);
+    for (side, area) in [(out, 1820.0), (back, 1780.0)] {
+        let sharp = [&front, &side].into_iter().fold(whole.clone(), |b, off| {
+            let subtract = scx_boolean::BooleanOp::Subtract;
+            with_cx(|cx| scx_boolean::boolean(&b, off, subtract, cx))
+                .unwrap()
+                .body
+        });
+        let square = scx_blend::BlendOptions {
+            ends: scx_blend::EndStyle::Square,
+            ..scx_blend::BlendOptions::default()
+        };
+        let rounded = |at: &[Point3]| {
+            let ask = BlendAsk {
+                edges: at.iter().map(|&q| edge(&sharp, q)).collect(),
+                size: AskSize::Radius(Length::from_mm(3.0)),
+                section: Section::Circle,
+            };
+            with_cx(|cx| scx_blend::blend_with(&sharp, &[ask], &square, cx))
+                .unwrap()
+                .done
+                .body
+        };
+        let radius = |b: &Brep, f: FaceId| match b.face(f).unwrap().surface() {
+            Surface::Cylinder(c) => c.radius().mm(),
+            s => panic!("{s:?}"),
+        };
+        // `asks` moved: clean, of the volume `want`, and every name kept, the rounds at the radius `r`
+        let held = |b: &Brep, asks: &[(FaceId, Length)], want: f64, r: f64, what: &str| {
+            let done = with_cx(|cx| offset_faces(b, asks, Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
+            assert!(report.is_clean(), "{what}: {report:?}");
+            close(vol(&done.body), want, what);
+            let named = |b: &Brep| {
+                let mut all = cylinders(b);
+                all.push(plane(b, 0, 0.0));
+                all
+            };
+            let mut left = named(&done.body);
+            for old in named(b) {
+                let kept = done.changes.faces.kept(old);
+                assert_eq!(kept.len(), 1, "{what} {old:?}: {kept:?}");
+                let at = left.iter().position(|f| *f == kept[0]);
+                left.remove(at.unwrap_or_else(|| panic!("{what} {old:?}: {kept:?}")));
+                if cylinders(b).contains(&old) {
+                    let now = radius(&done.body, kept[0]);
+                    assert!((now - r).abs() < 1e-9, "{what} {old:?}: {now}");
+                }
+                let mut about = round_about(&done.body, kept[0]);
+                for e in &balls(&done.body) {
+                    about = &about - &round_about(&done.body, e.1);
+                }
+                let ball: BTreeSet<EdgeId> =
+                    balls(b).iter().flat_map(|x| round_about(b, x.1)).collect();
+                for e in &round_about(b, old) - &ball {
+                    let kept = done.changes.edges.kept(e);
+                    assert_eq!(kept.len(), 1, "{what} {old:?} {e:?}");
+                    assert!(about.remove(&kept[0]), "{what} {old:?} {e:?}: {kept:?}");
+                }
+                assert!(about.is_empty(), "{what} {old:?}: {about:?}");
+            }
+            assert!(left.is_empty(), "{what}: {left:?}");
+        };
+        let mm = Length::from_mm;
+        let rims = [p(20.0, 0.0, 20.0), p(40.0, 15.0, 20.0)];
+
+        // two rounds share r^3 (5/3 - PI/2) in their mitre, the integral of (1 - sqrt(1 - t^2))^2
+        let pair = rounded(&rims);
+        let form =
+            |r: f64, h: f64| area * h - spandrel(r) * 70.0 + (5.0 / 3.0 - PI / 2.0) * r * r * r;
+        close(vol(&pair), form(3.0, 20.0), "the pair");
+        let rounds = cylinders(&pair);
+        assert_eq!(rounds.len(), 2);
+        for with_top in [false, true] {
+            for d in [1.0, -1.0] {
+                let top = with_top.then(|| plane(&pair, 2, 20.0));
+                let asks: Vec<_> = rounds
+                    .iter()
+                    .copied()
+                    .chain(top)
+                    .map(|f| (f, mm(d)))
+                    .collect();
+                let h = if with_top { 20.0 + d } else { 20.0 };
+                let what = format!("pair, top {with_top}, {d}");
+                held(&pair, &asks, form(3.0 - d, h), 3.0 - d, &what);
+            }
+        }
+
+        let corner = rounded(&[rims[0], rims[1], p(40.0, 0.0, 10.0)]);
+        let form = |h: f64| area * h - spandrel(3.0) * (61.0 + h) - (1.0 - PI / 6.0) * 27.0;
+        close(vol(&corner), form(20.0), "the corner");
+        assert_eq!((cylinders(&corner).len(), balls(&corner).len()), (3, 1));
+        for d in [1.0, -1.0] {
+            let asks = [(plane(&corner, 2, 20.0), mm(d))];
+            let what = format!("corner under the top by {d}");
+            held(&corner, &asks, form(20.0 + d), 3.0, &what);
+        }
+        let asks: Vec<_> = cylinders(&corner)
+            .into_iter()
+            .map(|f| (f, mm(1.0)))
+            .collect();
+        let said = with_cx(|cx| offset_faces(&corner, &asks, Join::Extend, cx)).map(|_| ());
+        let said = format!("{:?}", said.unwrap_err());
+        assert!(said.contains("GapDoesNotClose"), "{said}");
+    }
+}
