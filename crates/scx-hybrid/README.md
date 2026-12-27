@@ -57,14 +57,38 @@ the first pass's candidates in face ID order. Otherwise it scans the full
 list. It charges one unit per face visited even when it avoids inversion.
 
 The kernel builds its face and body boxes over each face's UV box.
-For a spline, registration requires `Face::net_reach` to prove that
-the entire trim fits that box. A missing proof or a possible continuation
-past a clipped end returns `Error::Unsupported` before exposing any
-spatial bounds. An outward rounding at a knot is harmless when the
-stored trim data prove that the face stops at the knot.
-Even [passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
-can miss the nearest point on a continuation and report a farther wall
-as exact.
+For a spline, registration reads `Face::net_cover_past`. A trim which
+runs past an open end can move away from the clipped patch. Bound
+that travel by the control net diameter times the continuation factor.
+Include both Cartesian controls and the quotients of the stored
+homogeneous controls and weights. A copied span using its parent's
+formula does not qualify for the continuation allowance.
+
+Require a finite bound of at most 1/1024 of the resolution zone.
+That keeps the continuation inside the kernel's existing zone pad.
+Also grow the adapter's body and face boxes, rounding out by the
+largest travel in this body. A missing proof or a larger excursion
+returns `Error::Unsupported` at registration. Even
+[passing every face to the kernel](../../docs/research/113-field-body-round-trip.md#why-retaining-an-overrun-face-does-not-suffice)
+can miss the nearest point on a larger continuation.
+
+Even an admitted continuation lies outside the inversion search.
+Before accepting a nonzero global distance, check the continued faces
+whose padded boxes could still compete. A foot inside the trim at an
+end that the trim may cross can be a clamped projection. Keep the
+witness as an upper estimate and return `Unknown` for signed distance,
+even if a different face supplied that witness. This check charges
+one unit per continued face plus any required inversions.
+A place on the continuation can still be nearer than an exact witness
+elsewhere, by at most the admitted travel.
+
+For interior exclusion the spline walk checks the end polynomial
+on separate cells past the knots, including at corners and on both
+sides of a crease. It cannot discard these cells by clipping the
+trim to the natural domain. An unresolved minimum can still leave
+the query undecided. The separate `trimmed_spline_distance` bracket
+still reports `OutsideDomain` for a continuation. The reader, the
+original trim and all recorded accuracies stay unchanged.
 
 Registration also checks the trim domain of every procedural face.
 A cap can run past a cut between the samples checked by the body
@@ -96,7 +120,7 @@ The STEP reader belongs higher in the workspace layers. Resolve assembly placeme
 - An exact one-face sphere with a seam and two collapsed poles uses the field sphere for samples, gradients and cell bounds. Its centre has a distance but no unique gradient. On a trimmed spherical face, the distance to the full sphere is a lower bound for any interior minimum. Once the edges have been searched, this bound can exclude a closer interior point. It never introduces a witness on a removed cap.
 - For an exterior foot on a trimmed sphere or a clamped continuous spline through degree seven, [the interior check](../../docs/research/115-trimmed-distance.md) can prove the rim search sufficient. It bounds the two partials of squared distance and rejects whole parameter cells outside the trim. At a crease, an inner knot repeated as often as the degree, it also reads the slope on the side of descent. A competing interior minimum or a stalled proof can still leave the distance undecided.
 - A circular rim with the exact centre and radius of its spherical support can reach the global sphere minimum. The query checks coplanarity and encloses the radial angle strictly inside the actual arc before relying on its already tested foot. A foot at the arc's end at parameter zero counts only if the query lies exactly on that ray and the stored vertex is exactly the circle's point there. This check accepts signed coordinate frames only. It does not extend the arc or assume that the rest of the sphere belongs to the face. See [the meridian example](../../docs/research/113-field-body-round-trip.md#spherical-meridians).
-- Axis-aligned blocks, capped cylinders and whole spheres with verified support and topology use resolution-padded analytic ranges. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
+- Axis-aligned blocks, capped cylinders and whole spheres with verified support and topology use resolution-padded analytic ranges. The range includes zero wherever a cell meets a [vertex coincidence box](../../docs/12-solidcore-bugs.md#vertex-box-band), even when the diagonal distance exceeds one resolution unit. Other bodies use the accuracy-expanded B-rep box independently of point queries. Each supporting halfspace bounds signed distance below. The farthest box separation bounds it above. Directed interval arithmetic permits exterior pruning even if inversion fails. Bounds can straddle zero throughout a cavity or the interior. No numerical closest point is used as a certificate.
 
 Positive clearance expands the keep-out. `Registry::inside_keepout` uses only conservative intervals. Contact or overlapping error bands produce `Unknown`. Positive values at a few sample points cannot establish global clearance.
 
