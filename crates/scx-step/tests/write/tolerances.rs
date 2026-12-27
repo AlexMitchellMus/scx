@@ -1495,7 +1495,17 @@ fn a_runouts_end_with_a_face_of_another_part_is_said() {
         assert_eq!((&*reference.relating, &*reference.related), (first, second));
         let got = read(ends, &centre.replace("#72", "#30"));
         assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
-        assert_eq!(got.parts[0].pmi.tolerances[0].runout.len(), 1);
+        let [runout] = &got.parts[0].pmi.tolerances[0].runout[..] else {
+            panic!("{ends}: {:?}", got.parts[0].pmi.tolerances[0].runout);
+        };
+        let reference = runout.reference.as_ref().unwrap();
+        let of_both = [FileItem::CentreOf(vec![11, 13])];
+        let (first, second) = if ends == "#65,#22" {
+            (&of_both[..], &one[..])
+        } else {
+            (&one[..], &of_both[..])
+        };
+        assert_eq!((&*reference.relating, &*reference.related), (first, second));
 
         for of in [70, 1] {
             for feature in [&group("#72"), centre] {

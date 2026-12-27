@@ -377,12 +377,21 @@ map and O(C) memory. The two forms agree in real arithmetic.
 Reassociation can change rounded values.
 
 Intervals can also get wider where the heights of a cap have both
-signs. On 18 × 18 controls and 2,000 boxes at each of five sizes,
-smooth shapes of both signs lost 0.4 % on average and at most 19 %.
-A checkerboard of +1 and −1 lost up to 27 % on average and at most
-96 %. Heights of one sign lost nothing. The intervals still hold the
-true value, so a sign is proved less often but never wrongly.
-Smaller boxes recover it.
+signs, because the grouped sum no longer cancels within a row. On
+18 × 18 controls and 2,000 boxes at each of five sizes, the interval
+width of smooth shapes of both signs increased by up to 0.4 % on
+average over a size and by at most 19 % on one box. For waves of
+both signs the increases were 5.8 % and 66 %, for a checkerboard of
++1 and −1 27 % and 96 %. Heights of one sign showed no increase.
+These are the largest increases in the sample and bound nothing: other
+heights or boxes can widen more.
+
+Counted apart, the boxes whose sign was proved fell, at the size that
+lost most, from 468 to 465 for the smooth shapes, from 488 to 453 for
+the waves and from 633 to 530 for the checkerboard. The intervals still
+hold the true value, so a sign is proved less often but never wrongly.
+Smaller boxes can recover a sign, not at a zero or within the height
+error.
 
 | Z example | Pairs | Nodes | SCFG bytes | Build work | Largest sampled GPU absolute difference |
 | --- | ---: | ---: | ---: | ---: | ---: |

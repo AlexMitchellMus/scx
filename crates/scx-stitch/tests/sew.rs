@@ -954,19 +954,20 @@ fn records(b: &Brep) -> String {
     format!("{vertices:?} {edges:?} {faces:?}")
 }
 
-/// A bar in `n` wall sectors, the first wall face a NURBS image of its cylinder, every line
-/// edge of that face cut in two at its middle, turned over about the x axis where `turned`.
-fn cut_net_bar(n: usize, turned: bool) -> (Brep, usize) {
+/// A bar in `n` wall sectors, the first wall face (`last`: the last one) a NURBS image of its
+/// cylinder, every line edge of that face cut in two at its middle, turned over about the x axis
+/// where `turned`.
+fn cut_net_bar(n: usize, last: bool, turned: bool) -> (Brep, usize) {
     let b = if n == 1 {
         bar(0.0, 1.0)
     } else {
         solid(Kind::Cylinder, 0, n)
     };
     let mut d = b.edit();
-    let wall = b
+    let mut walls = b
         .faces()
-        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        .unwrap();
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let wall = if last { walls.last() } else { walls.next() }.unwrap();
     let over = wall.uv_box().unwrap();
     let mut net = wall.surface().to_nurbs(&over).unwrap();
     if n == 1 {
@@ -1008,11 +1009,13 @@ fn cut_net_bar(n: usize, turned: bool) -> (Brep, usize) {
 /// A run whose faces' pcurves cannot be written leaves the body as it was, to the bit: every
 /// record, id and order of fins. The wall's circles have no exact pcurve on a NURBS wall
 /// (`NeedsFit`), and the turned bar's lines run down, so their run turns them over first. The
-/// run is a seam (one face twice), or lies between the net and a face written without fault.
+/// run is a seam (one face twice), or lies between the net and a face written without fault. The
+/// faces are written in the order of their ids: with the net on the last wall the good face is
+/// written before the net's refusal, and is put back.
 #[test]
 fn a_run_that_cannot_be_written_leaves_the_body_as_it_was() {
-    for (n, lines) in [(1, 1), (3, 2)] {
-        let (b, cut) = cut_net_bar(n, true);
+    for (n, last, lines) in [(1, false, 1), (3, false, 2), (3, true, 2)] {
+        let (b, cut) = cut_net_bar(n, last, true);
         assert_eq!(cut, lines);
         let was = records(&b);
         let m = with_cx(|cx| scx_stitch::join_lines(&b, cx)).unwrap();

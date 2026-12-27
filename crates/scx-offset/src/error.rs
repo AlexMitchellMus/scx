@@ -1317,7 +1317,9 @@ impl fmt::Display for OffsetError {
                     Why::Enclosure => "a boundary could not be enclosed",
                     Why::Tangent => "they leave an edge in one direction",
                     Why::Contact => "they lie along each other",
-                    Why::TangentCorner { .. } => "they are tangent at a corner they share",
+                    Why::TangentCorner { .. } => {
+                        "the check could not separate the faces at their shared corner"
+                    }
                     _ => "the search could not settle it",
                 }
             ),

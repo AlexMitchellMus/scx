@@ -1641,6 +1641,37 @@ mod tests {
         }
     }
 
+    /// An edge that runs along the end of the run, straight down from 0 to 2: no piece of it is
+    /// surely on either side, so the read gives up at [`MOST`] pieces, or when the budget is out.
+    /// A little inside the run it is read at once, a little outside nothing of it counts.
+    #[test]
+    fn a_curve_along_the_end_of_the_run_is_given_up() {
+        let depths = |x: f64, work: u64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = [0.0, 1.0, 2.0].map(|y| [x, y, 0.0]);
+            let n = NurbsCurve::<3>::new(knots, points.to_vec(), None).unwrap();
+            let under = Under {
+                at: Point3::ORIGIN,
+                along: Vec3::new(1.0, 0.0, 0.0),
+                down: Vec3::new(0.0, 1.0, 0.0),
+                stretch: [0.0, 1.0],
+                near: NEAR * ZONE,
+            };
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let (mut budget, stop) = (Budget::new(work), Stop::new());
+            under.curve_depths(&Curve::from(n), &over, &mut budget, &stop)
+        };
+        assert!(depths(1.0, 1_000_000).unwrap().is_none());
+        assert!(matches!(depths(1.0, 50), Err(FullError::Exhausted(_))));
+        let within = depths(1.0 - 1e-10, 50).unwrap().unwrap();
+        for (got, want) in within.into_iter().zip([0.0, 2.0]) {
+            assert!(got.lo <= want && want <= got.hi, "{got:?}");
+            assert!(got.hi - got.lo < 1e-12, "{got:?}");
+        }
+        let past = depths(1.0 + 1e-10, 50).unwrap().unwrap();
+        assert_eq!(past.map(|d| [d.lo, d.hi]), NO_DEPTHS.map(|d| [d, d]));
+    }
+
     /// An edge whose depth `20 + h (2 - 8u + 7u^2)` over the place `10 u` changes by less than
     /// the coordinates' step `h = 2^-17` at `2^35`. Its least is `20 - 2h/7`, and it passes the
     /// first of the three lines at two places wherever the wall is. Weighed, it dips deeper.

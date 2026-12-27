@@ -756,7 +756,7 @@ impl core::fmt::Display for Why {
             Self::Tangent => "two faces leave the edge in one direction",
             Self::Contact => "the edges lie along each other from one shared vertex to another",
             Self::TangentCorner { .. } => {
-                "the faces are tangent at a vertex both use and are not separated there"
+                "the check could not separate the faces at their shared corner"
             }
         })
     }

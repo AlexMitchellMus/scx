@@ -174898,3 +174898,6 @@ Each repair is the author's commit, with ours after it.
   - `midplane` of planes nearly but not quite parallel (a sine below about `1e-9`) is the points the same distance from
     both, not a plane through their far line, which rounding moves: main's was off the tolerance there on up to three
     in four pairs over `1e12` mm.
+  - Lost, right on main: a line through zero along `(1, 1, 0)` with the point `(1, 1 + 2^-52, 0)`, or with a parallel
+    line through it, at a linear tolerance of `1e-30`; and the x axis with the point `(1e308, 1e-20, 0)`. All are
+    refused by name now, as the stored unit direction cannot tell the side. `1e-14` beside the line all still give a plane.
