@@ -4034,7 +4034,9 @@ fn speed_across(jets: &mut SurfaceJets<'_, 1>, axis: ParamAxis, t: f64, [lo, hi]
     sum / 4.0
 }
 
-/// The most [`speed_across`] over [`SCALE_STEPS`] even steps of `[a, b]` along `axis`.
+/// The most [`speed_across`] over [`SCALE_STEPS`] even steps of `[a, b]` along `axis`: a sampled
+/// estimate of the widest place, which may lie between the steps. It chooses the triangulation and
+/// no bound rests on it: a waist missed costs triangles or a refusal.
 fn widest(
     jets: &mut SurfaceJets<'_, 1>,
     axis: ParamAxis,
