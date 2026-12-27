@@ -15,7 +15,7 @@
 //!
 //! "To its right" is the outside of a counter-clockwise loop, as in [`crate::offset_loop`].
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -248,54 +248,46 @@ impl From<ArcOf> for Seg2 {
     }
 }
 
-/// `arc` cut to run from `a` to `b` on its circle, turning the same way. `None` where the cut
-/// keeps no arc, or turns it round to the other side of its circle (no section of its loop).
+/// `arc` cut to run from `a` to `b` on its circle, turning the same way. A point off the arc moves
+/// its own end out: `a` the start, back by less than half a turn, and `b` the end, on by less than
+/// half a turn. `None` where the cut keeps no arc: past half a turn, for points that passed each
+/// other, or where the two ends would meet round the circle.
 #[must_use]
 pub fn arc_between(arc: ArcOf, a: Point2, b: Point2) -> Option<ArcOf> {
-    let (start, end) = (
-        (a - arc.circle.centre).angle(),
-        (b - arc.circle.centre).angle(),
-    );
-    let mut sweep = (end - start).rem_euclid(TAU);
-    if arc.sweep < 0.0 {
-        sweep -= TAU;
-    }
-    // How far along the arc from its start each point lies: within the arc as it is, else past
-    // the arc's end nearest it (the start's own way round for `a`, the end's for `b`). The start's
-    // whole turns go first, for a large one not to round the angles away.
-    let whole = arc.sweep.abs();
+    let start = (a - arc.circle.centre).angle();
+    let end = (b - arc.circle.centre).angle();
+    let (whole, way) = (arc.sweep.abs(), arc.sweep.signum());
+    // How far on from the arc's start an angle lies, in [0, TAU). The start's whole turns go
+    // first, for a large one not to round the angles away.
     let from = arc.start.rem_euclid(TAU);
-    // what an angle on the circle is off by: a few roundings, and the start's own for its turns
-    let rounding = 1e-14 + f64::EPSILON * arc.start.abs();
-    let ahead = |angle: f64| ((angle - from) * arc.sweep.signum()).rem_euclid(TAU);
-    let past = |off: f64, end: f64| {
-        if off <= whole + rounding {
-            off
-        } else {
-            let beyond = off - end;
-            end + beyond - TAU * (beyond / TAU).round()
-        }
-    };
-    // Where the arc closes but for the rounding, a place by its start is by its end too: `a` may
-    // lie a turn earlier, and `b` a turn later.
-    let (first, last) = (ahead(start), ahead(end));
+    let ahead = |angle: f64| ((angle - from) * way).rem_euclid(TAU);
+    // What an angle is off by: a few roundings, the start's own for its turns, and those of the
+    // coordinates seen from the centre.
+    let far = (arc.circle.centre - Point2::ORIGIN).length() / arc.circle.radius;
+    let rounding = 1e-14 + f64::EPSILON * (arc.start.abs() + 4.0 * far);
+    let (on, before) = (whole + rounding, TAU - rounding);
+    let (a, b) = (ahead(start), ahead(end));
+    // Where each may lie: on the arc, or off it by its own end. A place at the arc's start may
+    // round to just before it, and where the arc closes but for the rounding it is by the end too.
     let firsts = [
-        Some(past(first, 0.0)),
-        (first >= TAU - rounding).then_some(first - TAU),
+        (a <= on).then_some(a),
+        (a >= before || (a > on && TAU - a < PI)).then_some(a - TAU),
     ];
     let lasts = [
-        Some(past(last, whole)),
-        (last + TAU <= whole + rounding).then_some(last + TAU),
+        (b <= on || (b < before && b - whole < PI)).then_some(b),
+        (b >= before).then_some(b - TAU),
+        (b + TAU <= on).then_some(b + TAU),
     ];
-    // Points that passed each other run the other way: their sweep is the rest of the circle. The
-    // two places are taken together, since only some pairs of them are the cut's sweep apart.
+    // The two are taken together: only some pairs are as far apart as the points themselves, and
+    // points that passed each other are the rest of the circle apart.
+    let sweep = ((end - start) * way).rem_euclid(TAU);
     let kept = firsts.iter().flatten().any(|from| {
         let mut to = lasts.iter().flatten();
-        to.any(|to| (to - from - sweep.abs()).abs() <= LEAST_SWEEP)
+        to.any(|to| (to - from - sweep).abs() <= LEAST_SWEEP)
     });
-    (sweep.abs() > LEAST_SWEEP && sweep.abs() < TAU && kept).then_some(ArcOf {
+    (sweep > LEAST_SWEEP && sweep < TAU - LEAST_SWEEP && kept).then_some(ArcOf {
         start,
-        sweep,
+        sweep: way * sweep,
         ..arc
     })
 }
