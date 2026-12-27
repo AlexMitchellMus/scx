@@ -4162,7 +4162,7 @@ fn ready(
                             turned_end(body, plan, run, (v, f), tol, budget, stop)?
                         && tb.rail == k =>
                 {
-                    let runs_on = end_runs_on(body, plan, e, &tb, None, budget, stop)?;
+                    let runs_on = end_runs_on(body, plan, e, &tb, budget, stop)?;
                     // the trace stopped short of where the blend runs on to (row PF8754)
                     if runs_on.value {
                         return Err(missed_end(
@@ -4328,7 +4328,7 @@ fn ready(
             continue;
         };
         let tb = turned_end(body, plan, run, (v, f), tol, budget, stop)?;
-        // a convex blend whose end face runs on past W into the face its rail leaves onto does
+        // a convex blend whose end face runs on smoothly past W into the face beyond does
         // not turn back: its rail ends on that face's edge, the plan's leave, and the cut
         // crosses both faces (row PF1863, the pin's #23834), a round's and a chamfer's alike
         // (row PF7133)
@@ -4339,27 +4339,7 @@ fn ready(
         // perf: a chamfer as wide as the side running down costs 37.1M against 30.6M for the plane
         // end's wrong body (1.2x), under Prove 56.5M against 27.4M (2.1x) (PF7133)
         if let Some(t) = &tb {
-            let onto = leave(t.rail, end).map(Leave::onto);
-            let folded = match (leave(0, end), leave(1, end), onto) {
-                (Some(a), Some(b), Some(h))
-                    if let Some(x) = crate::corner::shared_edge(body, t.end_face, h) =>
-                {
-                    let asked = plan
-                        .chains()
-                        .iter()
-                        .flat_map(|c| c.chain().links())
-                        .flat_map(|l| l.pieces().iter())
-                        .collect();
-                    crate::plan::cut_in_turn(body, &asked, run, [a, b], x, v, budget, stop)
-                        .map_err(|x| match x {
-                            crate::PlanError::Exhausted(x) => GeomError::Exhausted(x),
-                            _ => GeomError::Stopped,
-                        })?
-                        .then_some(h)
-                }
-                _ => None,
-            };
-            let runs_on = end_runs_on(body, plan, e, t, folded, budget, stop)?;
+            let runs_on = end_runs_on(body, plan, e, t, budget, stop)?;
             if let (Some(o), Some(slot)) = (
                 runs_on.retried,
                 owed.get_mut(t.rail).and_then(|r| r.get_mut(end)),
@@ -4367,7 +4347,7 @@ fn ready(
                 *slot = Some(o);
             }
             if runs_on.value {
-                if onto.is_some() {
+                if leave(t.rail, end).is_some() {
                     continue;
                 }
                 // the trace stopped before the rail left its face, so where the blend that
@@ -14690,19 +14670,17 @@ fn turned_end(
 }
 
 /// Whether the blend of `e` runs on past the turned-back end `tb` onto the face its end face runs
-/// on into, or onto `folded` ([`crate::turned_back::end_face_runs_on`]).
+/// on into ([`crate::turned_back::end_face_runs_on`]).
 fn end_runs_on(
     body: &Brep,
     plan: &Plan,
     e: EdgeId,
     tb: &crate::turned_back::TurnedBack,
-    folded: Option<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<crate::retried::Retried<bool>, GeomError> {
     let convex = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex);
-    crate::turned_back::end_face_runs_on(body, tb, convex, folded, budget, stop)
-        .map_err(tangency_halt)
+    crate::turned_back::end_face_runs_on(body, tb, convex, budget, stop).map_err(tangency_halt)
 }
 
 /// What a tangency read halts with ([`crate::turned_back::end_face_runs_on`]'s two errors).

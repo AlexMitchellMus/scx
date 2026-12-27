@@ -14,7 +14,8 @@
 //!
 //! The bar's far end is flat, or folded ([`Fold`]): two planes that meet along a line `deep`
 //! under the top. The top front edge ends on the upper one alone, and where the round is deeper
-//! than it the front rail runs on past it and leaves onto the lower one. The far end takes
+//! than it the front rail runs on past it and leaves onto the lower one, or, where the lower one
+//! comes further forward than the upper one's plane, stops at that plane. The far end takes
 //! `∫ far(v) (r - √(2rv - v^2)) dv` more, `far` its distance past `x = L` at depth `v`.
 
 #![allow(
@@ -123,6 +124,12 @@ impl Fold {
         let Self { out, deep, back } = self;
         [[0.0, out / deep], [out + back * deep, -back]]
     }
+
+    /// Whether the lower face comes further forward than the upper one's plane: the round stops
+    /// at that plane, and what stands out under it stays.
+    fn stops(self) -> bool {
+        -self.back > self.out / self.deep
+    }
 }
 
 /// [`bar`] with its far end folded.
@@ -228,6 +235,11 @@ pub(crate) fn sound(b: &Brep) {
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
+    let full = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+    assert!(
+        full.class == Class::Solid && full.list.is_empty() && full.undecided.is_empty(),
+        "{full:?}"
+    );
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
 }
 
@@ -345,16 +357,18 @@ fn folded_truth(fold: Fold, r: f64) -> (f64, f64) {
             [r * v + under, 0.5 * r * v * v + r * under + q * q * q / 3.0]
         },
     ];
-    let upto = |of: fn(f64, f64) -> [f64; 2], deep: f64| {
+    let [upper, lower] = fold.lines();
+    let cut = [upper, if fold.stops() { upper } else { lower }];
+    let upto = |of: fn(f64, f64) -> [f64; 2], lines: [[f64; 2]; 2], deep: f64| {
         let at = [0.0, fold.deep.min(deep), deep];
         let mut sum = 0.0;
-        for (k, [from, by]) in fold.lines().into_iter().enumerate() {
+        for (k, [from, by]) in lines.into_iter().enumerate() {
             let ([a0, a1], [b0, b1]) = (of(at[k], r), of(at[k + 1], r));
             sum += from * (b0 - a0) + by * (b1 - a1);
         }
         sum
     };
-    (W * upto(bar, W), upto(round, r))
+    (W * upto(bar, [upper, lower], W), upto(round, cut, r))
 }
 
 /// The folds, each with the round's radius and the slant of the near end: the lower face going
@@ -364,7 +378,7 @@ const FOLDS: [(Fold, f64, f64); 5] = [
     (fold(0.15, 0.4, 0.6), 1.9, 0.25),
     (fold(-0.1, 0.4, 0.6), 1.0, 0.5),
     (fold(0.3, 0.4, -0.2), 1.0, 0.5),
-    (fold(0.1, 0.4, -0.6), 1.0, 0.5),
+    (fold(0.0, 0.4, -0.6), 1.0, 0.5),
 ];
 
 const fn fold(out: f64, deep: f64, back: f64) -> Fold {
@@ -387,11 +401,21 @@ fn folded(fold: Fold, r: f64, c: f64) -> Brep {
 }
 
 /// The end is cut by the upper face down to the fold and by the lower one from there (once
-/// refused as a rail leaving its face partway).
+/// refused as a rail leaving its face partway), or by the upper one's plane alone where the
+/// lower one comes further forward.
 #[test]
 fn a_round_deeper_than_its_end_faces_fold_is_cut_by_both_faces() {
     for (fold, r, c) in FOLDS {
         let made = folded(fold, r, c);
+        if fold.stops() {
+            // the upper one's plane goes on to the front rail
+            let at = p(L + fold.out * r / fold.deep, 0.0, -r);
+            assert!(
+                made.vertices().any(|v| (v.point() - at).length() < 1e-9),
+                "{fold:?}"
+            );
+            continue;
+        }
         assert_eq!(made.faces().len(), 9, "{fold:?}");
         // the fold ends on the round, `deep` under the top
         let s = r - fold.deep;
@@ -401,6 +425,15 @@ fn a_round_deeper_than_its_end_faces_fold_is_cut_by_both_faces() {
             "{fold:?}"
         );
     }
+}
+
+/// A stop whose upper face leans is refused by name where the near end is on two faces.
+#[test]
+fn a_stop_at_a_leaning_upper_face_is_refused() {
+    let body = folded_bar(0.5, fold(0.1, 0.4, -0.6));
+    let e = edge_at(&body, p(L / 2.0, 0.0, 0.0));
+    let why = format!("{:?}", run(&body, &[ask(e, 1.0)]).unwrap_err());
+    assert!(why.contains("Unrolled"), "{why}");
 }
 
 /// The limit: a fold at or under the round's depth, where the upper face alone cuts it.

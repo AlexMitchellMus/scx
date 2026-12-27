@@ -11,7 +11,8 @@
 //! `Y1(z)` and the second at `Y2(z) - k x`, and what lies past either round is taken: in all
 //! `L (S1 + S2) + the integral of (Y1 - Y2)^2 / (2 k)`, `S1` and `S2` the areas the rounds take
 //! from a section across `x`, closed forms. An end folded at `z = FOLD`, its lower face going back
-//! by `b` for each unit down, takes `the integral of b (FOLD - z) (Y - Y1)` under the fold less.
+//! by `b` for each unit down, takes `the integral of b (FOLD - z) (Y - Y1)` under the fold less;
+//! one coming forward takes nothing more, the round stopping at the upper face's plane.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -19,6 +20,7 @@ use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_curve::Curve;
+use scx_num::cert::Basis;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -169,7 +171,7 @@ fn builds(walls: [[f64; 2]; 2], k: f64, r: f64, back: Option<f64>) -> bool {
     sound(&made);
     close(
         vol(&body) - vol(&made),
-        taken(walls, k, r, back.unwrap_or(0.0)),
+        taken(walls, k, r, back.unwrap_or(0.0).max(0.0)),
     );
     made.edges().any(|e| {
         matches!(e.shape(), scx_brep::EdgeShape::Curve { curve: Curve::Ellipse(c), .. }
@@ -186,6 +188,37 @@ fn rounds_whose_axes_pass_apart_meet_in_their_own_section() {
     }
 }
 
+/// The seam is a fitted curve, and its edge says how far it may stand off the rounds.
+#[test]
+fn the_seam_records_its_bound() {
+    let body = bar([LOW, HIGH], 0.3, None);
+    let made = round(&body, edges(&body, 0.3), 0.7).unwrap().done.body;
+    let mut seams = 0;
+    for e in made.edges() {
+        if let scx_brep::EdgeShape::Curve { curve, .. } = e.shape()
+            && matches!(curve, Curve::Nurbs(_))
+        {
+            seams += 1;
+            let rec = e.accuracy().expect("a bound");
+            assert!(matches!(rec.basis, Basis::Certified(_)), "{rec:?}");
+            let acc = rec.acc.length().mm();
+            assert!(acc > 0.0 && acc <= made.resolution().approx().mm(), "{acc}");
+        }
+    }
+    assert_eq!(seams, 1);
+}
+
+/// The limit: turns so slight that the axes pass within twice the tolerance of each other are
+/// refused by name. Built, the seam of the first two had a bend the full check finds.
+#[test]
+fn a_turn_too_slight_to_place_the_seam_is_refused() {
+    for (k, r) in [(0.004, 0.7), (0.008, 0.7), (0.012, 0.7)] {
+        let body = bar([LOW, HIGH], k, None);
+        let e = round(&body, edges(&body, k), r).unwrap_err();
+        assert_eq!(e.name(), "blend_near_straight", "{k}: {e}");
+    }
+}
+
 /// The limit: walls that lean alike, whose rounds' axes meet and whose seam is the mitre's flat
 /// one.
 #[test]
@@ -197,7 +230,8 @@ fn rounds_between_walls_that_lean_alike_meet_in_a_flat_seam() {
 }
 
 /// The rounds end on a wall folded within their depth, cut there by each of its faces in turn
-/// (once refused: the turn's four edges kept the end from the trim that cuts a lone round).
+/// (once refused: the turn's four edges kept the end from the trim that cuts a lone round), or
+/// by the upper one's plane where the lower one comes forward.
 #[test]
 fn rounds_that_turn_end_on_a_folded_wall() {
     let up = [LOW[0], -LOW[1]];

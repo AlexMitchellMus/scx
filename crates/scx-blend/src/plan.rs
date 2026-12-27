@@ -8298,8 +8298,9 @@ fn dropped(
 /// face smoothly across the edge they share, to the pin's tangency (its walk past tangent edges
 /// round the vertex, `make_nx1_corner_topology`), or turn from it at a crease (an end wall
 /// folded within the round's depth): each face cuts the round in turn, up to their edge, where
-/// the crease trim is not asked and the fold is met inside the round ([`cut_in_turn`]). A face
-/// that folds back along its end face there ends nothing, and one on the end face's own
+/// the crease trim is not asked and the fold is met inside the round ([`cut_in_turn`]); one that
+/// comes further forward than the end face's plane is not cut: the round stops at that plane
+/// ([`crate::turned_back`]), or the leave stays an overflow. A face that folds back along its end face there ends nothing, and one on the end face's own
 /// surface is a split of it (row `PF953` B's roll-on), not this end. A side that `rolled` over is read at the vertex by the face it
 /// rolled off (row `PF8622`): the end faces go round from that one.
 fn past_end_faces(
@@ -8365,6 +8366,12 @@ fn past_end_faces(
             let ([n0, n1], [b0, b1]) = (r.n, r.into);
             let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
             if n0.cross(n1).length() > sin {
+                // at a hollow fold the face beyond comes forward of the end face's plane, where
+                // the round stops, as in a request the crease trim takes
+                let size = (l.point - other.point).length();
+                if !convex(body, x, size, budget, stop)? {
+                    return Ok(false);
+                }
                 let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
                 return cut_in_turn(body, &asked, run, [l, other], x, v, budget, stop);
             }
@@ -8386,7 +8393,7 @@ fn past_end_faces(
 /// `false` too where the last is not read in closed form: a blend that is no plane or cylinder
 /// along a line, or a curved fold.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn cut_in_turn(
+fn cut_in_turn(
     body: &Brep,
     asked: &BTreeSet<EdgeId>,
     run: &Run,
