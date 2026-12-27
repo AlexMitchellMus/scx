@@ -174669,12 +174669,15 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 
 | main | here | rows |
 |---|---|---|
-| refused | right, Full clean | 1665 |
-| refused | right volume, one finding | 1 |
+| refused | right, Full clean | 1917 |
+| refused | right volume, one pair of faces undecided | 1 |
 | built | the same volume and findings | 444 |
-| refused | refused | 816 |
+| refused | refused | 894 |
 
-  These are the 2,926 rows run on both of 3,164. No body lost, none with a wrong volume. Rounds of 6 to 15 build too, at the volumes of the cut-away drum; at 15 the pin's is the same, 337479.744662.
+  These are 3,256 rows, the cut-away drum's own among them, each run on both. No body lost, none with a wrong volume. The undecided pair (27,000 mm out, round 2 at height 21.5, Prove) is undecided on the cut-away drum there too.
+- **Wider:** rounds of 6 to 15, 17 and 20 to 23 build at the volumes of the cut-away drum; at 15 the pin's is the same, 337479.744662. **From 24 on, at heights 21 and 21.5, the round builds with a face that folds** (`FaceFolds` in the Full check; 24, 25, 26 and 28 run) and nothing says so. Main does this on the cut-away drum already; with this step the drum with its seam gets there too. The pin has the same volume at 24 and 25 (340260.906575 at 21.5, 24), finds nothing there, and refuses 26.
+- **A chamfer of 5 or more** over the rims is refused on both, on the cut-away drum as well, as `TooLarge` with `fits: 0.0` and no place: a wrong size. The pin builds 5 and 6.
+- **Nets:** the drum's side as a net, and its planes as nets, 528 rows: 285 right and clean, 101 with the right volume and pairs the check leaves undecided (`SsiRefused`), 142 refused. In the 20 rows compared, the net drum without a seam leaves the same ones undecided on main, but for one round. A net drum's body has a face more than the plain one's; whether the merge is what is missing there was not looked at.
 - **Still refused, before this step, on main too:** the seam through the foot itself, where the blend leaves the side (`TraceError::NoCrossing`; the pin builds most of these), and every varying round of the table, on the cut-away drum as well.
 - Tests: scx-blend `foot_off_a_closed_side`, `insert::chained::tests`. sampled: none. retries: none. slow-downs: none.
 - Solidcore bug: `foot-chamfer-over-rim-rounds-lost-at-the-seam` (docs/12).
