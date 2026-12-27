@@ -718,7 +718,8 @@ impl Boxed {
             }
             budget.charge(1)?;
             // perf: a body asked for the first time makes its edges' boxes here (10 us for six
-            // faces, 15 for ten), more than a first question saves there; the next ones gain it.
+            // faces, 15 for ten), more than a first question saves on up to twelve faces: a query
+            // asked once of a small body pays it, and one or two more questions gain it back.
             if let Some(b) = f.box_with_rim() {
                 boxed.push(id);
                 boxes.push(b);
@@ -784,7 +785,7 @@ struct Search {
     best: Option<Nearest>,
     /// The boxes of the members whose own distance is an upper bound only.
     open: Vec<Option<Extent3d>>,
-    /// The faces that could not be measured, and why.
+    /// The faces the method cannot measure, and why.
     failed: Vec<(FaceId, BodyqError)>,
 }
 
@@ -818,8 +819,8 @@ impl Search {
         self.best.is_some_and(|b| least > b.distance.mm())
     }
 
-    /// Measures face `id`. Why it could not be is kept for the end ([`Self::failure`]); a spent
-    /// budget or a stop ends the search.
+    /// Measures face `id`. That the method cannot is kept for the end ([`Self::failure`]); any
+    /// other error ends the search ([`Self::defer`]).
     fn measure(
         &mut self,
         body: &Brep,
@@ -828,18 +829,25 @@ impl Search {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BodyqError> {
-        match measure_face(body, id, p, self, budget, stop) {
-            Err(e @ (BodyqError::Exhausted { .. } | BodyqError::Cancelled)) => Err(e),
-            Err(e) => {
+        let measured = measure_face(body, id, p, self, budget, stop);
+        self.defer(id, measured)
+    }
+
+    /// Keeps an Unsupported of face `id` for the end: a nearer face can make it needless. A
+    /// defect is a bug whichever face wins, so it is an error at once, as for an edge; so are a
+    /// refusal, a spent budget and a stop.
+    fn defer(&mut self, id: FaceId, measured: Result<(), BodyqError>) -> Result<(), BodyqError> {
+        match measured {
+            Err(e @ BodyqError::Unsupported(_)) => {
                 self.failed.push((id, e));
                 Ok(())
             }
-            Ok(()) => Ok(()),
+            other => other,
         }
     }
 
-    /// Why the search has no answer: the failure of the first face, by id, that could not be
-    /// measured and whose box, `box_of` it, does not leave it out. Asked at the end, so it does
+    /// Why the search has no answer: the failure of the first face, by id, that the method cannot
+    /// measure and whose box, `box_of` it, does not leave it out. Asked at the end, so it does
     /// not depend on the order the faces were met in: a face left out by the last best was no
     /// nearer, and one that is not was met whatever the order.
     fn failure(
@@ -1280,8 +1288,9 @@ fn refusal(v: Vec3) -> ParallelTurnError {
 #[allow(clippy::unwrap_used)]
 mod failure_tests {
     use super::*;
+    use crate::error::BodyqUnsupported;
 
-    /// A face that could not be measured fails the search only where its box could hold the
+    /// A face the method cannot measure fails the search only where its box could hold the
     /// nearest place, whichever was met first; of two such the lower id says why.
     #[test]
     fn a_face_not_measured_counts_only_where_it_could_be_nearest() {
@@ -1294,7 +1303,11 @@ mod failure_tests {
             made.body.faces().map(Face::id).collect()
         };
         let at = |x: f64| Extent3d::from_point(Point3::new(x, 0.0, 0.0));
-        let e = |k: usize| BodyqError::Defect(BodyqDefect::NoUvBox { face: ids[k] });
+        let e = |k: usize| {
+            BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                at: Entity::Face(ids[k]),
+            })
+        };
         let best = Nearest {
             member: Entity::Face(ids[0]),
             point: Point3::new(1.0, 0.0, 0.0),
@@ -1322,5 +1335,37 @@ mod failure_tests {
             assert_eq!(ask(Some(best), order, boxes), want, "{order:?}");
         }
         assert_eq!(ask(None, &[4, 1], boxes), Some(e(1)));
+    }
+
+    /// Only what the method cannot measure waits for the end: a defect met while a face is
+    /// measured is an error at once, though a nearer face is known.
+    #[test]
+    fn a_defect_is_never_left_out() {
+        let doc = scx_brep::Document::default();
+        let frame = &scx_num::frame::Frame::WORLD;
+        let made = scx_testkit::bodies::made::block(frame, [Length::from_mm(1.0); 3], &doc);
+        let face = made.unwrap().body.faces().next().unwrap().id();
+        let mut search = Search {
+            best: Some(Nearest {
+                member: Entity::Face(face),
+                point: Point3::new(0.0, 0.0, 0.0),
+                distance: Length::from_mm(0.0),
+                exact: true,
+            }),
+            ..Search::default()
+        };
+        for e in [
+            BodyqError::Defect(BodyqDefect::NoUvBox { face }),
+            BodyqError::Refused(BodyqRefusal::NotFinite),
+            BodyqError::Exhausted { limit: 1 },
+            BodyqError::Cancelled,
+        ] {
+            assert_eq!(search.defer(face, Err(e)), Err(e));
+            assert!(search.failed.is_empty(), "{e:?}");
+        }
+        let at = Entity::Face(face);
+        let e = BodyqError::Unsupported(BodyqUnsupported::Nurbs { at });
+        assert_eq!(search.defer(face, Err(e)), Ok(()));
+        assert_eq!(search.failed, [(face, e)]);
     }
 }
