@@ -1431,6 +1431,8 @@ pub enum WarningKind {
     /// (the Boolean's PF2819). The face is one of the operation's own (its draft's), not of
     /// the result. The result records the feature's area and the bound it puts on the
     /// volume ([`Brep::removed`]).
+    /// Where a blend's own Boolean left it out, the entity is the picked edge the Boolean trimmed for,
+    /// an edge of the body given (PF10170).
     FeatureRemoved {
         /// How it was left out.
         how: Removal,

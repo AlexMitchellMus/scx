@@ -3467,6 +3467,8 @@ fn taken(
         changes = Some(done.changes);
     }
     let mut table = Vec::with_capacity(tools.len());
+    // what the Booleans left out under the resolution, by the picked edge of each tool (PF10170)
+    let mut left_out = BTreeSet::new();
     for (step, tool) in tools.iter().enumerate() {
         budget.charge(1)?;
         cx.stop.check()?;
@@ -3501,6 +3503,10 @@ fn taken(
                 });
             }
         };
+        left_out.extend(done.report.warnings.iter().filter_map(|w| match w.kind {
+            scx_brep::op::WarningKind::FeatureRemoved { how } => Some((first.edge, how)),
+            _ => None,
+        }));
         // a region that takes the whole part keeps nothing (the pin's
         // `OverflowKeepsNothing`), whatever else it cuts
         if solids(&done.body) == 0 {
@@ -3739,6 +3745,13 @@ fn taken(
         if !plan.straight().any(|s| s.entity == w.entity) {
             cx.scratch.note_warning(w);
         }
+    }
+    // the body records each removal itself; the Booleans' faces are not the caller's to name
+    for (edge, how) in left_out {
+        cx.scratch.note_warning(scx_brep::op::Warning {
+            entity: Entity::Edge(edge),
+            kind: scx_brep::op::WarningKind::FeatureRemoved { how },
+        });
     }
     let (at, changes) = match (tip::noted(at, changes, &tips, cx)?, rounds.first()) {
         (Some(done), _) => done,

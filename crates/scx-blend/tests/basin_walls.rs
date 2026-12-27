@@ -261,7 +261,8 @@ fn sound_owing(b: &Brep, allowed: &[Owed]) {
 }
 
 /// The operation that made a moved basin's chamfer warns of no proof but that its distances are
-/// read between the stations: not that its wedge is unproved, as its walls are flat to a rounding.
+/// read between the stations: not that its wedge is unproved, as its walls are flat to a rounding. It
+/// may say that its trim left a feature out under the resolution, as the body records (PF10170).
 fn owes_only_its_reading(got: &Blended) {
     let warned = &got.done.report.warnings;
     let read = |w: &scx_brep::op::Warning| {
@@ -272,7 +273,13 @@ fn owes_only_its_reading(got: &Blended) {
             }
         )
     };
-    assert!(warned.iter().all(read), "{warned:?}");
+    let gone = |w: &scx_brep::op::Warning| match w.kind {
+        scx_brep::op::WarningKind::FeatureRemoved { how } => {
+            got.done.body.removed().iter().any(|r| r.how == how)
+        }
+        _ => false,
+    };
+    assert!(warned.iter().all(|w| read(w) || gone(w)), "{warned:?}");
 }
 
 /// A case of the pin's corpus: front rim at `y0`, the rim edges blended, the size, the

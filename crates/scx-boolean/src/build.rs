@@ -81,6 +81,7 @@ use crate::pinch;
 use crate::standing;
 
 mod caps;
+mod crumb;
 mod cusp;
 mod handles;
 mod lens;
@@ -2103,7 +2104,13 @@ fn selected(
             }
         }
         warnings.extend(done.warnings);
-        (done.raised, done.across)
+        // PF10170: a crumb of a face, with an edge too short for a body to hold, goes to a
+        // corner ([`crumb`]).
+        let crumbs = crumb::close(&mut m.draft, doc, &done.raised, &mut warnings, stop)?;
+        kept.retain(|f, _| !crumbs.contains_key(f));
+        let mut across = done.across;
+        across.extend(crumbs);
+        (done.raised, across)
     };
     // PF7300: a contact found along a wall's ruling that the result does not join is said, on a
     // face of it.
