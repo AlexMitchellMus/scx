@@ -1357,15 +1357,23 @@ fn step<T, E: Into<RunOutWhy>>(
 
 /// The least distance between the line through `p` along unit `u` and the line through `q`
 /// along unit `v` (the pin's `run_out::line_distance`).
+///
+/// Lines within [`ONE_PRISM_ANGLE`] of each other are taken as parallel, as every caller takes
+/// them: over a part's length they part by no more than the callers' tolerance, a billionth of
+/// the part's size. The pin does so only below 1e-12, but the square to two such lines is what
+/// rounding left of their directions: far from the origin it may point anywhere, and the distance
+/// along it is any number up to the true one (row `PF10213`). Past that angle the square still
+/// leans along the lines by a rounding over the angle, so only the part of `between` square to
+/// the first line is measured on it: how far along it the second starts must not count.
 pub(crate) fn line_distance(p: Point3, u: Vec3, q: Point3, v: Vec3) -> f64 {
     let between = q - p;
+    let across = between - u * between.dot(u);
     let normal = u.cross(v);
     let n = normal.length();
-    // the pin's floor below which the lines are taken as parallel
-    if n > 1e-12 {
-        (between.dot(normal) / n).abs()
+    if n > ONE_PRISM_ANGLE {
+        (across.dot(normal) / n).abs()
     } else {
-        (between - u * between.dot(u)).length()
+        across.length()
     }
 }
 
@@ -2498,6 +2506,38 @@ mod tests {
             b = with_cx(|cx| crate::blend(&b, &[ask], cx).unwrap().done.body);
         }
         b
+    }
+
+    /// Two lines half apart whose directions differ by a rounding are half apart, whichever way the
+    /// difference points (row `PF10213`); two that do turn from each other are read as skew.
+    #[test]
+    fn lines_parallel_but_for_a_rounding_keep_their_distance() {
+        let (p, q) = (Point3::ORIGIN, Point3::new(0.5, 0.0, 0.0));
+        let u = Vec3::new(0.0, 1.0, 0.0);
+        for tilt in [0.0, 1e-13, 5e-12, 5e-11, 9e-10] {
+            for (x, z) in [(1.0, 0.0), (0.0, 1.0), (0.6, 0.8), (-0.8, 0.6)] {
+                let v = Vec3::new(tilt * x, 1.0, tilt * z);
+                let apart = line_distance(p, u, q, v);
+                assert!((apart - 0.5).abs() < 1e-12, "{tilt:e} ({x}, {z}): {apart}");
+            }
+        }
+        // half apart along the square to both, the second turned by `tilt` and starting far along
+        // the first, neither along an axis
+        let u = Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt());
+        let m = Vec3::new(3.0, 0.0, -1.0) * (1.0 / 10.0_f64.sqrt());
+        for tilt in [
+            0.0, 1e-12, 1e-11, 1e-10, 9e-10, 1.1e-9, 2e-9, 1e-8, 1e-7, 1e-6,
+        ] {
+            let v = u + u.cross(m) * tilt;
+            for along in [-1000.0, -70.0, 0.0, 70.0, 1000.0] {
+                let apart = line_distance(p, u, p + m * 0.5 + u * along, v);
+                assert!((apart - 0.5).abs() < 1e-11, "{tilt:e} {along}: {apart}");
+            }
+        }
+        let u = Vec3::new(0.0, 1.0, 0.0);
+        // square to each other, the second 0.3 above the first
+        let v = Vec3::new(1.0, 0.0, 0.0);
+        assert!((line_distance(p, u, Point3::new(2.0, 5.0, 0.3), v) - 0.3).abs() < 1e-15);
     }
 
     /// The pin's `an_opening_across_the_contact_line_between_whole_millimetres_is_found`
