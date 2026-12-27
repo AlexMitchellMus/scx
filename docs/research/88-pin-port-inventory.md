@@ -174796,5 +174796,6 @@ Each repair is the author's commit, with ours after it where named.
   resolutions of 1e-4 and 1e-6. The volume of a tip that small is below what the integral tells.
 - **Not cured:** the top lowered past the tip leaves two faces of the top. Raised again with both picked it is refused; with one picked the other stays where it is. And a bevel moved out past the near end of one of two bores is refused as before (`GapDoesNotClose`).
 - pin (0b976da3bc): the same wrong bodies as scx had at the four widths run (0.2 right; 0.13, 0.11, 0.105 wrong); no route to port.
-- sampled: none new. retries: none. slow-downs: every edit reads its corners against the planes beside them, one Boolean for a tip: the bevel moved to 0.11 takes 20.6 M instructions for 8.9 M (the wrong body), moved to 0.2 9.2 M for 9.6 M; debug builds of the tests' kind.
+- sampled: none new. retries: none. slow-downs: every edit reads its corners against the planes beside them, one Boolean for a tip: the bevel moved to 0.11 takes 21.1 M instructions for 8.9 M (the wrong body), moved to 0.2 9.2 M for 8.8 M; debug builds of the tests' kind. The reading has a budget of its own: a unit for each edge whose heights are
+  enclosed, and one for every 1024 points or uses looked at, so that a small budget that does for a plain move still does.
 - Tests: scx-offset `direct/web.rs`, three, two of them with the edges stored either way; `web_tip.rs`, four on where a face lies and a tip's height.
