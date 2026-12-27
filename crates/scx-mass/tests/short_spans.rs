@@ -17,10 +17,11 @@ use std::sync::Arc;
 use scx_brep::op::Scratch;
 use scx_brep::record::{EdgeShape, UseGeom};
 use scx_brep::{Brep, Document, Draft, EdgeId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart, ParamShift, shifted_nurbs};
 use scx_mass::{Settle, Sign, enclose_volume, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -241,6 +242,119 @@ fn a_short_span_of_a_quadratic_is_held() {
         let c = Along::new(2, UNIT, &knots, &at);
         holds(&splined(&c, &c, &c), &format!("{knots:?}"));
     }
+}
+
+/// Corners of the edge alone: it steps off its line and back, and one pcurve or none goes with
+/// it. The strips hold what lies between, though no column ends at the corners. Read as smooth
+/// they held nothing there, and the enclosure was off by the step's area times the height.
+#[test]
+fn corners_of_an_edge_alone_are_held() {
+    let straight = Along::new(1, UNIT, &[], &[0.0, 1.0]);
+    for step in [1e-9, 1e-6, 5e-5] {
+        let mut edge = Along::new(1, UNIT, &[0.1, 0.12, 0.14], &[0.0, 0.1, 0.12, 0.14, 1.0]);
+        edge.at[2].1 = step;
+        for flat in [&straight, &edge] {
+            let b = splined(&edge, flat, &straight);
+            holds(&b, &format!("{step:e}, {} knots", flat.knots.len()));
+        }
+    }
+    // The same on two spans a few floats long, which the pcurves have too.
+    let knots = [0.4, up(0.4, 5), up(0.4, 10)];
+    let side = Along::new(1, UNIT, &knots, &[0.0, 0.1, 0.5, 0.9, 1.0]);
+    let mut edge = side.clone();
+    edge.at[2].1 = 5e-5;
+    holds(&splined(&edge, &edge, &side), "short spans");
+}
+
+/// A cubic edge of many spans, off its line and back at each, whose pcurves are straight. A
+/// strip's cell is the sum of its runs, so the knots cost a series each and not a cell each
+/// (it took 1628 cells).
+#[test]
+fn an_edge_of_many_spans_takes_few_cells() {
+    let knots: Vec<f64> = (1..200).map(|i| f64::from(i) / 200.0).collect();
+    let mut edge = Along::new(3, UNIT, &knots, &[]);
+    let k = edge.knots();
+    let k = k.knots();
+    let last = k.len() - 5;
+    edge.at = (0..=last)
+        .map(|i| {
+            let part = (k[i + 1] + k[i + 2] + k[i + 3]) / 3.0;
+            let off = i % 2 == 1 && i != last;
+            (part, if off { 1e-6 } else { 0.0 })
+        })
+        .collect();
+    let straight = Along::new(1, UNIT, &[], &[0.0, 1.0]);
+    let b = splined(&edge, &straight, &straight);
+    holds(&b, "200 spans");
+    let v = enclose_volume(&b, 1e-9, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(v.cells <= 60, "{v:?}");
+}
+
+/// The box with each edge along `x` a polyline of one inner knot at `d`, a quarter of the way,
+/// moved by `shift`, and its pcurves that polyline through the planes' charts, moved too: what
+/// an edge put on another parameter has.
+fn on_charts(d: f64, shift: ParamShift) -> Brep {
+    let (plain, mut b) = (finish(block()), block());
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let on = shift.extent(unit).unwrap();
+    let along = |id: EdgeId| {
+        let e = plain.edges().find(|e| e.id() == id).unwrap();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("a box's edge is a curve");
+        };
+        let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+        let k = KnotVector::new(1, vec![0.0, 0.0, d, 1.0, 1.0]).unwrap();
+        let points = [p, p + (q - p) * 0.25, q].map(|p| [p.x, p.y, p.z]);
+        ((p.x - q.x).abs() > 1.0).then(|| NurbsCurve::new(k, points.to_vec(), None).unwrap())
+    };
+    for e in plain.edges() {
+        if let Some(c) = along(e.id()) {
+            b.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(shifted_nurbs(&c, shift).unwrap())),
+                interval: on,
+            };
+        }
+    }
+    for f in plain.faces() {
+        let Surface::Plane(p) = f.surface() else {
+            panic!("a box's face is a plane");
+        };
+        let chart = Chart::new(*p.frame(), Sense::Forward, ChartKind::Plane).unwrap();
+        let rec = b.face_mut(f.id()).unwrap();
+        for (lp, rl) in f.loops().zip(&mut rec.loops) {
+            for (u, ru) in lp.uses().zip(&mut rl.uses) {
+                let Some(c) = along(u.edge().id()) else {
+                    continue;
+                };
+                let c = Curve::Nurbs(Arc::new(c));
+                let ends = [0.0, 1.0].map(|t| chart.inverse(c.point(t)));
+                let c = OnChart::new(c, chart, unit, ends).unwrap();
+                ru.geom = UseGeom::Pcurve {
+                    curve: Curve2::OnChart(Arc::new(c.reparametrized(shift).unwrap())),
+                    interval: on,
+                };
+            }
+        }
+    }
+    finish(b)
+}
+
+/// The corner of a moved pcurve lies between two floats, and the part of a short span that is
+/// a rounding long is no rounding of the edge. Width 1e-9 is out of reach there: it was
+/// reached off the volume, by 7.5e-7 for the first body and 6.2e-7 for the second.
+#[test]
+fn a_corner_between_two_floats_is_held() {
+    for (d, by, wide) in [(1.03e-9, 0.37, 1e-4), (1.03e-6, 1e3, 1e-4)] {
+        let b = on_charts(d, ParamShift::try_affine(by, 1.0).unwrap());
+        let v = enclose_volume(&b, wide, &mut Budget::new(1_000_000), &Stop::new()).unwrap();
+        assert!(v.holds(TRUTH) && v.settle == Settle::Reached, "{v:?}");
+        if let Ok(v) = enclose_volume(&b, 1e-9, &mut Budget::new(100_000), &Stop::new()) {
+            assert!(v.holds(TRUTH), "{v:?}");
+        }
+    }
+    // No short span: as narrow as at the edge's own parameter.
+    let b = on_charts(0.3, ParamShift::try_affine(0.37, 0.3).unwrap());
+    holds(&b, "a long span");
 }
 
 /// The sign's coarse columns over such a span are laid as span cells when they refine.

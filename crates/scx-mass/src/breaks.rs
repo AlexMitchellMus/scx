@@ -5,11 +5,12 @@
 //! kink; a missed split costs only bisections, never accuracy. A trim's own quick turn beside a
 //! pole lies on no line: [`crate::kronrod::Travel`] finds it.
 
-use scx_curve::Curve2;
 use scx_curve::arcs::Arcs;
+use scx_curve::{Curve, Curve2, ParamShift};
 use std::cmp::Ordering;
 
 use scx_num::domain::ParamDomain;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -246,6 +247,83 @@ pub(crate) fn curve_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
         Curve2::OnChart(o) => o
             .knots()
             .map_or_else(Vec::new, |(knots, degree)| joins(&knots, degree, lo, hi)),
+        _ => Vec::new(),
+    }
+}
+
+/// A pcurve of a NURBS curve at a moved parameter: the curve's knots strictly inside its domain,
+/// its degree and the shift. The join of such a knot lies between floats of the pcurve's
+/// parameter ([`scx_curve::OnChart::knots`] rounds it).
+fn moved(c: &Curve2) -> Option<(&[f64], usize, ParamShift)> {
+    let Curve2::OnChart(o) = c else { return None };
+    let Curve::Nurbs(n) = o.curve() else {
+        return None;
+    };
+    let (k, (low, high)) = (n.knots(), n.knot_vector().ends());
+    let inner = k.partition_point(|&k| k <= low)..k.partition_point(|&k| k < high);
+    (o.shift() != ParamShift::NONE).then_some((k.get(inner)?, n.degree(), o.shift()))
+}
+
+/// The curve's own parameter over `[lo, hi]` of a pcurve moved by `shift`, enclosed as the
+/// pcurve's evaluation takes it.
+fn unmoved(shift: ParamShift, lo: f64, hi: f64) -> Ivl {
+    Ivl::new(lo, hi) * Ivl::from(shift.stretch()) - Ivl::from(shift.by())
+}
+
+/// [`curve_joins`] with a join between two floats given as two, one on either side of it, far
+/// enough off that a range which ends there does not reach the knot by rounding. What lies
+/// between the two is read as [`loose`] says.
+pub(crate) fn sure_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
+    let Some((knots, p, shift)) = moved(c) else {
+        return curve_joins(c, lo, hi);
+    };
+    let mut out = Vec::new();
+    for (k, smooth) in joins(knots, p, f64::NEG_INFINITY, f64::INFINITY) {
+        let at = (Ivl::from(k) + Ivl::from(shift.by())) / Ivl::from(shift.stretch());
+        // The rounding is of the shift's size, which can be many floats of a small parameter.
+        let read = unmoved(shift, at.lo, at.lo);
+        let least = (read.hi - read.lo) / shift.stretch() / 8.0;
+        let (mut a, mut b, mut step) = (at.lo, at.hi, (at.hi - at.lo).max(least));
+        for _ in 0..64 {
+            let (below, above) = (unmoved(shift, a, a).hi <= k, unmoved(shift, b, b).lo >= k);
+            if below && above {
+                break;
+            }
+            a = if below { a } else { a - step };
+            b = if above { b } else { b + step };
+            step *= 2.0;
+        }
+        out.extend([a, b].map(|t| (t, smooth)));
+    }
+    out.retain(|j| lo < j.0 && j.0 < hi);
+    in_order(&mut out);
+    out
+}
+
+/// Whether a join rougher than `C^n` of a moved pcurve may lie strictly inside `(lo, hi)`: no
+/// float says where, so only the derivatives' hull over the range holds both sides of it.
+pub(crate) fn loose(c: &Curve2, lo: f64, hi: f64, n: usize) -> bool {
+    moved(c).is_some_and(|(knots, p, shift)| {
+        let at = unmoved(shift, lo, hi);
+        let from = knots.partition_point(|&k| k <= at.lo);
+        let to = knots.partition_point(|&k| k < at.hi).max(from);
+        let inside = knots.get(from..to).unwrap_or(&[]);
+        joins(inside, p, at.lo, at.hi).iter().any(|j| j.1 < n)
+    })
+}
+
+/// `joins` sorted, each place once and as rough as its roughest (`-0.0` and `0.0` are one place).
+pub(crate) fn in_order(joins: &mut Vec<(f64, usize)>) {
+    // `-0.0 + 0.0` is `0.0`
+    let at = |j: &(f64, usize)| j.0 + 0.0;
+    joins.sort_by(|a, b| at(a).total_cmp(&at(b)).then(a.1.cmp(&b.1)));
+    joins.dedup_by(|b, a| a.0 == b.0);
+}
+
+/// [`curve_joins`] of an edge's curve.
+pub(crate) fn edge_joins(c: &Curve, lo: f64, hi: f64) -> Vec<(f64, usize)> {
+    match c {
+        Curve::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
         _ => Vec::new(),
     }
 }
@@ -524,6 +602,49 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::Torus;
+
+    /// The two zeros are one place, which keeps the rougher join whatever their order.
+    #[test]
+    fn joins_at_the_two_zeros_are_one() {
+        for (a, b) in [(-0.0, 0.0), (0.0, -0.0)] {
+            for (m, n) in [(6, 0), (0, 6)] {
+                let mut joins = vec![(1.0, 2), (a, m), (-1.0, 3), (b, n)];
+                in_order(&mut joins);
+                assert_eq!(joins, vec![(-1.0, 3), (0.0, 0), (1.0, 2)]);
+            }
+        }
+    }
+
+    /// A knot that a large shift puts at or beside 0: the parameter there is far finer than the
+    /// shift's rounding, and the two joins still stand outside it, close to the knot.
+    #[test]
+    fn a_moved_knot_near_zero_has_two_sure_joins() {
+        use scx_num::extent1d::Extent1d;
+        use scx_num::vector3d::Point3;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use std::sync::Arc;
+        let (lo, hi) = (999.0, 1001.0);
+        for (knot, stretch) in [(1000.0, 1.0), (1000.0, 0.3), (1000.0 + 1e-12, 1.0)] {
+            let knots = KnotVector::new(1, vec![lo, lo, knot, hi, hi]).unwrap();
+            let points = vec![[0.0; 3], [0.5, 0.0, 0.0], [2.0, 0.0, 0.0]];
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            let plane = scx_curve::ChartKind::Plane;
+            let chart = scx_curve::Chart::new(Frame::WORLD, Sense::Forward, plane).unwrap();
+            let ends = [lo, hi].map(|t| chart.inverse(Point3::new(t - lo, 0.0, 0.0)));
+            let over = Extent1d::new(lo, hi).unwrap();
+            let shift = ParamShift::try_affine(-1000.0, stretch).unwrap();
+            let on = scx_curve::OnChart::new(c, chart, over, ends).unwrap();
+            let c = Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()));
+            let (a, b) = (shift.apply(lo), shift.apply(hi));
+            let joins = sure_joins(&c, a, b);
+            let [(x, 0), (y, 0)] = joins[..] else {
+                panic!("{joins:?}");
+            };
+            assert!(x < y && y - x < 1e-11, "{joins:?}");
+            assert!(loose(&c, x, y, 1), "{joins:?}");
+            assert!(!loose(&c, a, x, 1) && !loose(&c, y, b, 1), "{joins:?}");
+        }
+    }
 
     /// The pin's `a_cut_of_a_straight_pcurve_visits_only_the_knot_lines_it_crosses`: of a
     /// thousand lines, a straight piece over `[0, 1]` is bisected against the one it
