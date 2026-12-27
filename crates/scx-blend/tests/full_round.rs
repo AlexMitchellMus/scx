@@ -305,10 +305,11 @@ fn a_round_past_half_the_bar_s_width_builds_a_and_b() {
 }
 
 /// A rib 0.5 wide whose walls lean out by unequal angles, rounded to its whole width and to a
-/// hair less and more, turned and far from the origin (row `PF10213`). There the directions of the
-/// two edges differ by a rounding, and their distance was read along that difference: too short,
-/// so the rounds were taken to overlap and one of the two corners was all that was cut. A corner
-/// whose faces turn by `t` loses `r^2 (tan(t / 2) - t / 2)` of the section.
+/// hair less and more, in either pick order, turned and far from the origin (row `PF10213`).
+/// There the directions of the two edges differ by a rounding, and their distance was read along
+/// that difference: too short, so the rounds were taken to overlap and one of the two corners was
+/// all that was cut. A corner whose faces turn by `t` loses `r^2 (tan(t / 2) - t / 2)` of the
+/// section.
 #[test]
 fn a_rib_with_unequal_leaning_walls_is_rounded_full_far_from_the_origin() {
     let turn =
@@ -347,10 +348,12 @@ fn a_rib_with_unequal_leaning_walls_is_rounded_full_far_from_the_origin() {
             for hair in [-1e-9, 0.0, 1e-9] {
                 let r = full * (1.0 + hair);
                 let what = format!("{degrees:?}, {far} off, {hair:e} more");
-                let out = run(&there, &[round(edges.clone(), r)]);
-                sound(&out.done.body);
-                let took = vol(&there) - vol(&out.done.body);
-                assert!((took - lost).abs() < 1e-8, "{what}: {took} for {lost}");
+                for picks in [edges.clone(), edges.iter().rev().copied().collect()] {
+                    let out = run(&there, &[round(picks, r)]);
+                    sound(&out.done.body);
+                    let took = vol(&there) - vol(&out.done.body);
+                    assert!((took - lost).abs() < 1e-8, "{what}: {took} for {lost}");
+                }
             }
         }
     }
