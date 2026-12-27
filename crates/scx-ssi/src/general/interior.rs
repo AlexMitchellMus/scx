@@ -50,6 +50,10 @@ const FAR_STEP: f64 = 1e-3;
 /// The pin's node tolerance as a part of the coincidence (`distance_tolerance / 100.0`).
 const NODE_TOL: f64 = 0.01;
 
+/// The part of its terms by which a form's determinant is below zero where the form is taken for
+/// a saddle's: far above the rounding of a surface's second derivatives.
+const SADDLE: f64 = 1e-6;
+
 /// The point both surfaces reach from the middles of `pair`'s pieces, with its parameters,
 /// within [`NODE_TOL`] of `tol`; `None` where the normals there are parallel, a step leaves
 /// the extents more than [`SIDE_HITS`] times, or the solve does not converge.
@@ -106,9 +110,50 @@ pub(super) fn start(
     (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
 }
 
+/// The second derivatives `[uu, uv, vv]`, in the first surface's parameters, of the height
+/// between two surfaces along their common normal, at a place where they have one: the
+/// difference of their second forms. `None` where the second's tangents are parallel.
+fn height_form(
+    [au, av]: [Vec3; 2],
+    [auu, auv, avv]: [Vec3; 3],
+    [bu, bv]: [Vec3; 2],
+    [buu, buv, bvv]: [Vec3; 3],
+) -> Option<[f64; 3]> {
+    let n = au.cross(av).normalized()?.as_vec();
+    // The second surface's parameters along each of the first's tangents.
+    let [e, f, g] = [bu.dot(bu), bu.dot(bv), bv.dot(bv)];
+    let det = e * g - f * f;
+    if det.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let along = |t: Vec3| {
+        let [p, q] = [t.dot(bu), t.dot(bv)];
+        [(g * p - f * q) / det, (e * q - f * p) / det]
+    };
+    let (cu, cv) = (along(au), along(av));
+    let [l, m, k] = [n.dot(buu), n.dot(buv), n.dot(bvv)];
+    let b = |x: [f64; 2], y: [f64; 2]| {
+        l * x[0] * y[0] + m * (x[0] * y[1] + x[1] * y[0]) + k * x[1] * y[1]
+    };
+    Some([
+        n.dot(auu) - b(cu, cu),
+        n.dot(auv) - b(cu, cv),
+        n.dot(avv) - b(cv, cv),
+    ])
+}
+
+/// Whether the form `[uu, uv, vv]` takes either sign, past rounding.
+fn saddle([p, q, r]: [f64; 3]) -> bool {
+    let (pr, qq) = (p * r, q * q);
+    pr - qq < -SADDLE * (pr.abs() + qq)
+}
+
 /// The place near `pair` where one line is normal to both surfaces, by Newton's method from its
 /// pieces' middles: its parameters where they lie in both pieces, a place within `tol` of a
-/// piece's edge counted in it. `None` where the solve leaves them or does not converge.
+/// piece's edge counted in it. `None` where the solve leaves them or does not converge,
+/// and at a saddle of the height between the surfaces: a loop surrounds an extreme of it, and
+/// where the surfaces touch at a saddle two curves cross, which the edges beside it would start
+/// anew.
 ///
 /// Unlike the survey's critical points, which are those of the height along the pair's own
 /// direction, the place does not depend on the pair: where it lies on an edge or a corner of
@@ -144,7 +189,8 @@ pub(super) fn common_normal(
                     && past(q.y, uv.y_min(), uv.y_max()) * dv.length() <= tol
             };
             let inside = held(&pair.a.uv, uv[0], au, av) && held(&pair.b.uv, uv[1], bu, bv);
-            return inside.then_some(uv);
+            let form = height_form([au, av], [auu, auv, avv], [bu, bv], [buu, buv, bvv])?;
+            return (inside && !saddle(form)).then_some(uv);
         }
         let d = pa - pb;
         let n = au.cross(av);
