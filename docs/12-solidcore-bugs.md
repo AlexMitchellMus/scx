@@ -9257,6 +9257,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): 17953.589354, valid by its own check, 1.67 too little; at a radius of 1 17901.687122, 0.17 too little. Which of its faces is off was not looked into.
 - scx: 17955.259885 under Prove and 17955.259889 under Sample, and 17901.857917 at a radius of 1, no findings.
 - Row: PF9721; scx right since PF9719. Evidence: crates/scx-lab/cases/ramped_groove_disc.points `corner_straight`.
+
 ### `a-round-moved-unevenly-takes-the-far-crossing`
 
 **A round moved further along one wall than along the other meets the wall on the wrong side, and the body is wrong.**
