@@ -165,12 +165,22 @@ fn a_round_rolled_onto_a_side_ends_across_a_rounded_top() {
     }
 }
 
-/// PF10874: the body of [`a_round_rolled_onto_a_side_ends_across_a_rounded_top`], its top level only
-/// up to `x = 0.5`: the line it falls from crosses the arc the ball rolls off, so that wall ends on
-/// both top faces and all of it lies in the round. The top falls as a round r 20 or as a slope.
+/// How the top falls from its level part (rises, `Up`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fall {
+    Round,
+    Slope,
+    Up,
+}
+
+/// PF10874: the body of [`a_round_rolled_onto_a_side_ends_across_a_rounded_top`], its top falling
+/// as a round r 20 or as a slope. Level only up to `x = 0.5`, the line it falls from crosses the arc
+/// the ball rolls off, so that wall ends on both top faces and all of it lies in the round. At the
+/// slope's sharp fold the crease trim took the round of a ball still on the arc's cylinder, 23.23
+/// for 17.96 at r 3.6 with nothing found; where a hollow fold crosses the arc that is refused.
 #[test]
 fn a_round_uses_up_a_wall_that_ends_on_two_top_faces() {
-    let (rim, fall, level, far): (f64, f64, f64, f64) = (5.0, 20.0, 0.5, 15.0);
+    let (rim, fall, far): (f64, f64, f64) = (5.0, 20.0, 15.0);
     let section = vec![
         Segment::arc(q(rim, 3.0), q(0.0, 3.0), q(1.0, 0.0), Sense::Forward),
         Segment::line(q(1.0, 0.0), q(20.0, 0.0)),
@@ -186,17 +196,20 @@ fn a_round_uses_up_a_wall_that_ends_on_two_top_faces() {
     .unwrap();
     let gone = 3.0 * rim - (6.0 + 0.5 * rim * rim * fmath::atan2(3.0, 4.0));
     let arc = |x: f64| 3.0 - (rim * rim - (rim - x) * (rim - x)).sqrt();
-    for rounded in [true, false] {
-        let drop = |x: f64| match x - level {
-            d if rounded => fall - (fall * fall - d * d).sqrt(),
-            d => 0.25 * d,
+    for (kind, level) in [Fall::Round, Fall::Slope, Fall::Up]
+        .into_iter()
+        .flat_map(|k| [(k, 0.5), (k, 2.5)])
+    {
+        let drop = |x: f64| match kind {
+            Fall::Round => fall - (fall * fall - (x - level) * (x - level)).sqrt(),
+            Fall::Slope => 0.25 * (x - level),
+            Fall::Up => -0.25 * (x - level),
         };
-        let end = q(far, H - drop(far));
-        let start = q(level, H);
+        let (start, end) = (q(level, H), q(far, H - drop(far)));
         let top = vec![
             Segment::line(q(-5.0, -1.0), q(far, -1.0)),
             Segment::line(q(far, -1.0), end),
-            if rounded {
+            if kind == Fall::Round {
                 Segment::arc(q(level, H - fall), end, start, Sense::Forward)
             } else {
                 Segment::line(end, start)
@@ -205,18 +218,27 @@ fn a_round_uses_up_a_wall_that_ends_on_two_top_faces() {
             Segment::line(q(-5.0, H), q(-5.0, -1.0)),
         ];
         let body = under(section.clone(), &prism(top, &frame, [-25.0, 5.0]));
+        let edge = upright_at(&body, 1.0, 0.0);
         for r in [3.05, 3.2, 3.6] {
             let ball = |x: f64| r - (r * r - (r - x) * (r - x)).sqrt();
-            let truth = H * (r * r * (1.0 - PI / 4.0) - gone)
-                - integral(level, 1.0, |x| drop(x) * (ball(x) - arc(x)))
-                - integral(1.0, r, |x| drop(x) * ball(x));
-            let edge = upright_at(&body, 1.0, 0.0);
-            let got = taken(&body, edge, Size::Radius(mm(r)), Section::Circle)
-                .unwrap_or_else(|e| panic!("rounded {rounded}, r {r}: {e:?}"));
-            assert!(
-                (got - truth).abs() < 1e-6,
-                "rounded {rounded}, r {r}: {got}, not {truth}"
-            );
+            let on_arc = integral(level.min(1.0), 1.0, |x| drop(x) * (ball(x) - arc(x)));
+            let upright = H * (r * r * (1.0 - PI / 4.0) - gone);
+            let truth = if kind == Fall::Up {
+                // a top that rises past the edge's end face does not cut the round, which stops
+                // at that face's plane
+                upright
+            } else {
+                upright - on_arc - integral(level.max(1.0), r, |x| drop(x) * ball(x))
+            };
+            let got = taken(&body, edge, Size::Radius(mm(r)), Section::Circle);
+            let case = format!("{kind:?} from {level}, r {r}");
+            match got {
+                Ok(got) => assert!((got - truth).abs() < 1e-6, "{case}: {got}, not {truth}"),
+                Err(e) => {
+                    assert!(kind == Fall::Up && level < 1.0, "{case}: {e:?}");
+                    assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
+                }
+            }
         }
     }
 }
