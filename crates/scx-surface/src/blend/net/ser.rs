@@ -180,6 +180,18 @@ impl Ser {
         }
     }
 
+    /// The part common to `self` and `o`, two enclosures of one series, coefficient by
+    /// coefficient; `None` where some two stand apart. An end that is not a number bounds nothing.
+    pub(super) fn common(mut self, o: Self) -> Option<Self> {
+        for (x, y) in self.c.iter_mut().zip(o.c).take(self.n.min(o.n)) {
+            if x.hi < y.lo || y.hi < x.lo {
+                return None;
+            }
+            *x = x.narrowed(y);
+        }
+        Some(self)
+    }
+
     /// Every coefficient finite.
     pub(super) fn is_finite(&self) -> bool {
         self.c.iter().take(self.n).all(|x| x.is_finite())
