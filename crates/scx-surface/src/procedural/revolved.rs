@@ -141,6 +141,7 @@ use std::sync::Arc;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -579,12 +580,21 @@ pub fn continued_along_meridian(
         Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
     };
     // The offset reads the generator's half-plane off its controls ([`Meridian::new`]), which
-    // may pass the axis where the curve itself does not: no continuation there.
+    // may pass the axis where the curve itself does not: no continuation there. An end that is a
+    // pole stands off the axis by a rounding, on either side of it, and only that is allowed here
+    // (row PF10695). The offset's bound holds it, on this side as on the other: [`Meridian::new`]
+    // reads such an end as a pole, its offset is put on the axis, and how far the net's own
+    // points there are from the axis is in the bound ([`normals`], `Off::moved`).
     let clear = as_read(&made).is_some_and(|r| {
-        r.profile
-            .points()
-            .iter()
-            .all(|p| (Point3::from_array(*p) - read.centre).dot(read.x) >= 0.0)
+        let off = |p: &[f64; 3]| Point3::from_array(*p) - read.centre;
+        let points = r.profile.points();
+        let far = points.iter().map(|p| off(p).length()).fold(0.0, f64::max);
+        let rounding = gamma(32) * (read.centre.to_vec().length() + far);
+        let last = points.len().saturating_sub(1);
+        points.iter().enumerate().all(|(j, p)| {
+            let least = if j == 0 || j == last { -rounding } else { 0.0 };
+            off(p).dot(read.x) >= least
+        })
     });
     let base = if clear { Surface::Nurbs(made) } else { source };
     Ok(Some((base, turn, owed)))

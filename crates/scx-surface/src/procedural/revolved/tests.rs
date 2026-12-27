@@ -1147,6 +1147,66 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
     );
 }
 
+/// Row PF10695: a ball's cap, whose pole stands off the axis by a rounding on one side or the
+/// other. Its meridian is continued past the rim either way; with the last control 1e-11 or a
+/// hundredth past the axis it is not.
+#[test]
+fn a_poles_rounding_does_not_stop_the_continuation() {
+    let grown = |pole: f64| {
+        let w = FRAC_1_SQRT_2;
+        let turn = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let meridian = [(5.0, 0.0, 1.0), (5.0, 5.0, w), (pole, 5.0, 1.0)];
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (i, (c, s)) in turn.into_iter().enumerate() {
+            for (r, z, v) in meridian {
+                // a pole is one point in every row
+                let (c, s) = if r.abs() < 1e-9 { (1.0, 0.0) } else { (c, s) };
+                points.push([r * c, r * s, z]);
+                weights.push(if i % 2 == 1 { v * w } else { v });
+            }
+        }
+        let quarters = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let n = NurbsSurface::new(
+            KnotVector::new(2, quarters).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(9, 3, points).unwrap(),
+            Some(Net::new(9, 3, weights).unwrap()),
+        )
+        .unwrap();
+        let margins = SideMargins {
+            v_min: 0.5,
+            ..SideMargins::default()
+        };
+        let (base, ..) = continued_along_meridian(
+            &Arc::new(n.clone()),
+            n.domain(),
+            (margins, [false; 4]),
+            0.5,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let Surface::Nurbs(b) = base else {
+            unreachable!()
+        };
+        b.domain().y_min() < 0.0
+    };
+    assert!(grown(0.0) && grown(4.0e-15) && grown(-4.0e-15));
+    assert!(!grown(-0.01));
+}
+
 /// Row PF5101: a torus's image over a turn that starts beside a quarter has a span as short as
 /// the gap at one of its ends. It is a revolution all the same, about the torus's axis, and its
 /// offset is the torus of the moved tube, whichever end the short span is at and whichever way
