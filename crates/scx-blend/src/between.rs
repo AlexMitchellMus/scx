@@ -102,6 +102,7 @@ mod wall;
 pub use error::BetweenError;
 use lid::{Ground, Lid, Work};
 use section::{Ball, Pair, Shape, waist};
+pub(crate) use wall::material;
 use wall::{End, Level, Reach, Seat, Strip, Wall};
 
 /// The least size built, in zones, of a radius, of the material between two rounds and of

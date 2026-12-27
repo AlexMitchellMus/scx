@@ -79,6 +79,11 @@
 //! It takes the faces of each side ([`BetweenAsk`]) instead of an edge, fills the gap between
 //! two boss walls, or a boss and a flat wall, and gives a [`MadeBetween`] for each round, as
 //! [`blend`] gives a [`MadeFace`].
+//!
+//! Between three faces (issue 669): [`blend_full`] replaces the face between two walls with the
+//! round of the one ball that touches all three ([`FullAsk`]). No size is asked: it reads the
+//! radius from the faces, hands the middle face's edges to [`blend`] and gives a [`MadeFull`]
+//! for each face made.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -136,6 +141,7 @@ mod flat_corner;
 mod flat_end;
 mod foot;
 mod free_cap;
+mod full;
 mod gap_under;
 mod geom;
 mod groove_net;
@@ -273,6 +279,7 @@ pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill
 pub use fit::FIT_BASIS;
 pub use flat_end::{FlatEnd, flat_ends, with_flat_ends};
 pub use foot::Unread;
+pub use full::{BlendedFull, FullAsk, FullError, MadeFull, blend_full};
 pub use geom::{
     BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, NextValley, Rib,
     SharedFoot, SideGap, Spoke, ValleyCap, faces, faces_under,
