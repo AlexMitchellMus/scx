@@ -261,18 +261,20 @@ with the same code. They take the arguments that the fast paths leave.
 
 ### 4.2 `ln`, `log2`, `log10`
 
-`split`'s reduced logarithm is within `2^-73.5` absolute plus `2^-100` relative everywhere. In the
-two intervals next to 1 (`c = 1`, `|r| < 2^-7`) it is also within `2^-66.5` relative: the series
-tail is evaluated to `2^-52.5 |r|^3`. The probe saw `2^-74.7` and `2^-66.95`. The old docs claimed
-`2^-70` relative; that is untrue next to 1 and is corrected.
+`split`'s reduced logarithm is within `9.4 2^-76` (`2^-72.7`) absolute everywhere. In the two
+intervals next to 1 (`c = 1`, `|r| <= 2^-7`) it is also within `2^-65.7` relative: the error there
+is below `2.3 2^-53 |r|^3 + 2^-76 |r|`. These are the bounds of the proof. The probe saw `2^-74.7`
+and `2^-66.95`. The old docs claimed `2^-70` relative; that is untrue next to 1 and is corrected.
 
-- For `e != 0`, `|h| >= 0.149`, so a relative test at `2^-70.75` covers the absolute bound.
+- For `e != 0`, `|h| >= 0.139`, so the error is below `2^-71.1 |h|`. The relative test at `2^-70.75`
+  covers it: the error is less than 7/8 of that radius.
 - For `e = 0`, `|h| < 2^-9` gets a relative ball at `2^-65.5`. Elsewhere the ball is
-  `abs + 2^-98 |h|`, with `abs` = `2^-72.5`, `2^-71.94` or `2^-73.68` in each function's units.
+  `abs + 2^-98 |h|`, with `abs` = `2^-72.5`, `2^-71.94` or `2^-73.68` in each function's units. The
+  error is at most 8/9 of the ball.
 
 **12-26: `ln`, `log2` and `log10` have a fast path of their own**, `fast_ln`, for every normal `x` above 0.
-It is within `2^-65` relative. The text above now holds for `ln_rare`, `log2_rare` and `log10_rare`: these are
-the three functions as they were. They take over where the rounding test of the fast path fails, 1 call in
+It is within `2^-65` relative. The text above now holds for `ln_rare`, `log2_rare` and `log10_rare`.
+These take over where the rounding test of the fast path fails, 1 call in
 2,000 (seen on 10 million random inputs), and for the arguments that are not normal or not above 0.
 
 - **The reduction.** `x = 2^k m` with `m` in `[0.708, 1.418)` and `k` from -1022 to 1024 (1024 for an `x` from
@@ -294,8 +296,21 @@ the three functions as they were. They take over where the rounding test of the 
 - **The other functions.** `ln_gamma` and the slow paths of `ln_1p`, `log` to any base, `powf` and the inverse
   hyperbolic functions still use `split`, through `ln_dd` and its relatives. The fast paths of these functions,
   but not `ln_gamma`, use `fast_ln` (§4.2a, §4.6).
-- **The last phase does not change.** `accurate::ln`, `accurate::log2` and `accurate::log10` take what the
-  double-double phase leaves: 128 bits, and then 512. It is the same code as before.
+- **12-27: the slow paths.** `log.rs` has the text that is proved. The results have the same bits as before.
+  - `ln_rare`, `log2_rare` and `log10_rare` first do the relative test for `e != 0` (`is_clear`). Then
+    `round_log` does the two tests above. It gives no value where they fail, and then `accurate` decides.
+  - `split` takes its exponent with one subtraction, and `near_one` has named constants. No series, no table and
+    no radius changed.
+  - The bounds above are those of the proof. The bounds that this note had before were smaller, and the radii are
+    not twice the new ones. The rounding tests need only 8/9 of the radius, and the proof covers this.
+
+  MEASURED 2026-12-27, before and after the changes of 12-27, with the new last phase (§4.0), on a Ryzen 9 3900X, one
+  core pinned. On the vendored worst cases, `ln`, `log2`, `log10` and `ln_1p` take 23 to 24% less time on x86-64
+  and on wasm32, and `powf` 14 and 20% less. `log10` has the slowest set: 11.7 to 8.9 µs on x86-64, and 39 to 30 µs on
+  wasm32. In the last phase, `log` takes 11.1 to 8.9 µs and 34 to 27 µs, and `powi` 301 to 255 ns and 894 to 764 ns.
+  Where the double-double phase decides, `ln`, `log2` and `log10` take 4 to 9% less.
+- **The last phase.** `accurate::ln`, `accurate::log2` and `accurate::log10` take what the double-double phase
+  leaves: 128 bits, and then 512. Its proof is in §4.0.
 - **What decides at the end of the ladder.** For `ln` and `log2`, V. Lefèvre and J.-M. Muller (the paper of §4.1,
   tables 5 and 7, properties 2 and 4) searched all doubles. An error below `2^-118` is sufficient to round
   `ln x` correctly, and below `2^-109` for `log2 x`. The 512-bit phase resolves `2^-464`. That paper has no
@@ -304,19 +319,19 @@ the three functions as they were. They take over where the rounding test of the 
   decide, `ziv` would return its 512-bit value rounded, as for every function.
 - **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits. The function before
   had the same limit. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 29 µs on x86-64
-  and 99 µs on wasm32 (before: 28 µs and 95 µs; the fast path comes first now). Of the 1,000 vendored worst cases, 128 bits decide 513 of
-  `ln`, 520 of `log2` and 480 of `log10`, and 512 bits decide 487, 450 and 519. The other 30 and 1 are exact.
+  and 99 µs on wasm32, with the slow paths of that day (without the fast path: 28 µs and 95 µs). Of the 1,000
+  vendored worst cases, 128 bits decide 513 of `ln`, 520 of `log2` and 480 of `log10`, and 512 bits
+  decide 487, 450 and 519. The other 30 and 1 are exact.
 - **The speed** before and after is in the docs of `log.rs`. The rows of the three functions in §6 are of the
   functions before.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `ln-1`. It covers `fast_ln`, `times`, and `ln`, `log2` and
-  `log10` where the rounding test passes: such a value is the logarithm rounded to nearest. For `log2` and
-  `log10` it is about the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the
-  two texts and the table.
-- **What is not proved.** `ln_rare`, `log2_rare` and `log10_rare` as they are here, with `accurate`: the
-  repository has a proof of a later text of them. The same is true of the product without an FMA,
-  `two_prod_split`, which `log2` and `log10` use on wasm32. Tests cover these parts.
-- **How to run it again.** As in §4.1, in a checkout of that tag, with `--part ln`.
+  <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`. It covers all of `ln`, `log2` and `log10`, for each
+  argument, with the promise of §4.0. The folder `proofs/fmath_log` has the fast paths, `proofs/fmath_log_rare` the
+  double-double phases and `proofs/fmath_log_last` the last phases. With the search above, a result of `ln` or
+  `log2` is always the nearest double. A script compares the two texts and the table.
+- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast paths of `log2`
+  and `log10` on wasm32. Tests cover it.
+- **How to run it again.** As in §4.0.
 - **The source.** The numbers `c` are those of Rattle (commit `3237c149`), and `fast_ln` follows its logarithm.
   Rattle has fused multiply-adds in the reduction and the series, and `fast_ln` has none. Our `log2` and
   `log10` differ from Rattle's. `docs/06-licence-and-source.md` and `NOTICE` record the source.
@@ -329,11 +344,11 @@ the three functions as they were. They take over where the rounding test of the 
 |---|---|---|
 | `exp_m1`, `|x| < 1/8`: `sinh x + (cosh x - 1)` | `2^-68 |h| + 2^-55.5 x^4` | ball, `2^-67 |h| + 2^-54 x^4` |
 | `exp_m1` through `e^x` | `2^-68` of `e^x`, absolute | ball, `2^-67 e^x + 2^-99 (1 + e^x)` |
-| `ln_1p_dd` | `2^-66.4` | `2^-65` |
-| `asinh`, `acosh` below `2^28` | `ln_1p_dd` of an argument within `2^-98` | `2^-65` |
+| `ln_1p_dd` | `2^-65.2` | `2^-65` |
+| `asinh`, `acosh` below `2^28` | `ln_1p_dd` of an argument within `2^-97` | `2^-65` |
 | `asinh`, `acosh` from `2^28` | `ln(2a) +- 1/(4a^2)`, the next term below `2^-114` | `2^-65` |
-| `atanh`: `(ln(1 + a) - ln(1 - a)) / 2` | `2^-66.4` | `2^-65` |
-| `log` | `2^-65.4` (two logarithms) | `2^-64` |
+| `atanh`: `(ln(1 + a) - ln(1 - a)) / 2` | `2^-65.2` | `2^-65` |
+| `log` | `2^-64.7` (two logarithms) | `2^-64` |
 
 `ln_1p_dd(t)` is `split`'s series on `t` itself below `2^-7`, and `ln s + d/s` with `1 + t = s + d`
 above, where `|d/s| <= 2^-52`. No sum cancels: `asinh` and `acosh` take `ln(1 + t)` of a `t` whose
@@ -347,8 +362,7 @@ Checked: 0 misrounded on the CORE-MATH subsets, on every 40th line of the full `
 `asinh`, `acosh` and `atanh` files (69,970 inputs), and on random inputs (`tests/fmath.rs`).
 
 **12-26: `ln_1p` and `log` have a fast path of their own**, in `log.rs`, from `fast_ln` of §4.2. The text above on
-these two now holds for `ln_1p_rare` and `log_rare`, which are the functions as they were. They take the
-arguments that the fast paths leave.
+these two now holds for `ln_1p_rare` and `log_rare`. They take the arguments that the fast paths leave.
 
 - **`ln_1p`** is `ln(s) + e/s`, with `1 + x = s + e` exactly. The next term is below `2^-106`, and the size of
   `ln(s)` is above `1/600`. So the rounding test of `ln` holds, which allows `2^-65` of the result. The fast path takes
@@ -364,8 +378,14 @@ arguments that the fast paths leave.
 - **What the fast paths leave.** The rounding test of `ln_1p` failed for 4,950 of 10 million random arguments from `2^-7`
   to `2^10`, 1 in 2,000. That of `log` failed for 9,843 of 10 million random pairs, 1 in 1,000. It fails more
   frequently when both arguments of `log` are near 1.
-- **The last phase does not change.** `accurate::ln_1p` and `accurate::log` take what the double-double phase
-  leaves: 128 bits, and then 512. It is the same code as before.
+- **12-27: the slow paths of `ln_1p` and `log`.** `log.rs` has the text that is proved, with the same bits as before.
+  `ln_1p_phase` and `log_phase` have the special values and the double-double phase. They give no value where their
+  rounding test fails, and then `accurate` decides. For a logarithm that is 0, infinite or NaN, `log_phase` divides
+  two numbers with the correct signs (`like_ln`). It does not call `ln` for them. §4.2 has the times.
+  - The bounds in the table are those of the proof. The error of `ln_1p_dd` is less than 7/8 of its radius, and the
+    rounding test accepts this error.
+- **The last phase.** `accurate::ln_1p` and `accurate::log` take what the double-double phase leaves: 128 bits, and
+  then 512. Its proof is in §4.0.
 - **What decides at the end of the ladder.** No result is a midpoint, as said above. So some precision decides each
   argument, but we have no proof that 512 bits are always sufficient, and know no published search to refer to. The
   512-bit phase resolves `2^-464`. For `ln_1p`, the nearest of the vendored cases is `2^-112.9` from a midpoint. If
@@ -377,20 +397,16 @@ arguments that the fast paths leave.
   value from a midpoint. That search took all pairs of doubles within `2^-45` of 1.
 - **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits. For `log`, each has two
   logarithms. The functions before had the same limit. The slowest call seen, MEASURED 2026-12-26: 30 µs for
-  `ln_1p` and 54 µs for `log` on x86-64, and 100 µs and 186 µs on wasm32 (before: 101 µs and 184 µs).
+  `ln_1p` and 54 µs for `log` on x86-64, and 100 µs and 186 µs on wasm32, with the slow paths of that day.
 - **The vendored worst cases of `ln_1p`.** Of the 1,000 cases, the fast path leaves 718, and 239 of these are in its range.
   512 bits are necessary for 389, and 128 bits or less are sufficient for the others.
 - **The speed** before and after is in the docs of `log.rs`.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `log1p-1`. It covers `ln_1p`, `fast_log` and `log` with `fast_ln`
-  and `quotient`: a value that a fast path returns is the true value rounded to nearest. For `log` it is about the
-  targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts and the table.
-- **What is not proved.** `ln_1p_rare` and `log_rare` as they are here, with `accurate`: the repository has a proof
-  of a later text of them. That proof has weaker bounds than the table above, `2^-65.2` for `ln_1p_dd` and `2^-64.7`
-  for `log`, which are still below the radii. The product without an FMA, `two_prod_split`, which `log` uses on
-  wasm32, has no proof. Tests cover these parts.
-- **How to run it again.** As in §4.1, in a checkout of that tag, with `--part log1p`. This part also covers `ln`,
-  `log2` and `log10`.
+  <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`, in the same folders as that of `ln`. It covers all of
+  `ln_1p` and `log`, for each argument, with the promise of §4.0. A script compares the two texts and the table.
+- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast path of `log` on
+  wasm32. Tests cover it.
+- **How to run it again.** As in §4.0.
 - **The source.** The fast paths were written for this repository, on `fast_ln` (its source is in §4.2) and
   `quotient` (§4.3). The sum `ln(s) + e/s` is that of `ln_1p_dd`, which was here before. `fast_ln_dd` of Fushimi
   (`src/dyadic/log.rs`) has the same known form. Rattle's `ln_1p` puts `e` into the reduction of its logarithm. Fushimi
@@ -861,22 +877,31 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
 
 ### 4.6 `powi`, `powf`
 
-- **`powi`.** The radius is `(|n| + 1) 2^-102`. Each `dd::mul` of normalised pairs is within
-  `2^-103`. Squaring doubles a relative error, so the `j`-th square is within `(2^j - 1) 2^-103`.
-  The products for the set bits of `|n|` sum to at most `|n| 2^-103`, and the reciprocal adds one
-  more.
-- **`powf`.** The radius is `2^-66.9 + 2^-72.5 |y|`. The first term is `exp_core`'s `2^-68`
-  twice, plus `z`'s own roundings at `|z| <= 746`. The second is `ln_dd`'s global `2^-73.5`
-  absolute bound, twice, times `|y|`: an absolute error in `z` is a relative error in `e^z`. The
-  fast path has no branch. When the radius would pass `2^-56` (`|y|` above about `2^16.5`), a
-  cold path uses the relative bound near 1. There, `|ln x| < 2^-9`, the error is at most `2^-52.5
-  |r|^3 < 2^-70.4 |ln x|`, and the radius is `2^-66.9 + 2^-69.4 |z|`. Otherwise it goes straight
-  to `accurate::pow`.
+- **`powi`.** The radius is `(|n| + 1) 2^-102`. Each `dd::mul` of normalised pairs is within one unit
+  of `2^-103 + 2^-143`. Squaring doubles a relative error, so the `j`-th square is within `2^j - 1`
+  units. The products for the set bits of `|n|` sum to at most `|n|` units, and the reciprocal adds
+  one more. The proof has the bound `(|n| + 1) (2^-103 + 2^-142)`.
+- **`powf`.** The radius is `2^-66.9 + 2^-72.5 |y|`. The first term is for `exp_core`, which is
+  within `3 2^-70` (`2^-68.4`), and for the roundings of `z`. The second is for `ln_dd`, whose
+  absolute bound is `9.4 2^-76` (`2^-72.76`), times `|y|`: an absolute error in `z` is a relative
+  error in `e^z`. When this radius would pass `2^-57` (`|y|` above about `2^15.5`), a cold function,
+  `pow_wide`, has two other tests:
+  - Near 1, for `|ln x| < 2^-9`, the error of `ln_dd` is below `2^-69.69 |ln x|`. The radius is
+    `2^-66.9 + 2^-69.4 |z|`.
+  - Elsewhere, the error is `d = 3.25 2^-70 + 9.5 2^-76 |y|`, and the radius is `d (1 + 4/3 2^54 d)`.
+    For `d` above `2^-56` (`|y|` above about `2^16.7`), it goes straight to `accurate::pow`.
 
-  Checked against `mp::pow` on 4,000 inputs with `x` within `2^-20` of 1 and `|y|` up to
-  `2^56`: 0 mismatches (a scratch test, not committed).
-- **12-26: `powf` has a fast path of its own**, `fast_power` in `pow.rs`. The function before is now its slow
-  path, `powf_rare`, and the text above on `powf` is about that.
+  The test of `powf` before 12-27 was checked against `mp::pow` on 4,000 inputs with `x` within
+  `2^-20` of 1 and `|y|` up to `2^56`: 0 mismatches (a scratch test, not committed).
+- **12-27: the slow paths.** `pow.rs` has the text that is proved. The results have the same bits as before.
+  - `powi_rare` and `powf_rare` have the special values and the sign. `powi_phase` and `powf_phase` have the
+    double-double phase. They give no value where their rounding test fails, and then `accurate` decides.
+  - **One test of `powf` changed**, for `|y|` from about `2^15.5` to `2^16.7`. The bound of `ln_dd` before was
+    `2^-73.5`, and the proof has `2^-72.76`. With that, the test before had no proof for a radius from about
+    `2^-56.3` to `2^-56`. The second test of `pow_wide` is in its place. No wrong result of the test before is known.
+  - `is_whole` and `is_odd` find the parity of `y` with doubles, without an integer.
+- **12-26: `powf` has a fast path of its own**, `fast_power` in `pow.rs`. The slow path is `powf_rare`, and the text
+  above on `powf` is about that.
   - **The method** is `e^(y ln x)` from the fast paths of `ln` and `exp`. `fast_ln` gives `ln x` as `h + l`,
     within `2^-66` relative. The exponent is the double `z = y h`, with a low part from the error of that
     product and `y l`. So its error is at most `|z| (2^-66 + 2^-90)`. `fast_exp` takes both parts.
@@ -892,8 +917,8 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
   - **1 at once.** For `y = 0` and for `x = 1`, `powf` returns 1 before the fast path. The proof covers this.
   - **The test leaves** about `2^-12 + 1.25 2^-12 |z|` of the calls. For `x` in `[0, 10]` and `y` in `[-10, 10]`
     that is 1 call in 390 (seen: 10,287 of 4 million). By the formula, it is 1 in 6 for `|z|` near 700.
-  - **The slow path does not change.** `powf_rare` has the special values, the double-double of before with
-    its test, and then `accurate::pow`: the check for exact powers, 192 bits, and then 512.
+  - **The slow path.** `powf_rare` has the special values, the double-double phase with its tests, and then
+    `accurate::pow`: the check for exact powers, 192 bits, and then 512.
   - **What decides at the limit of the ladder.** The check of §5 finds each power that is a double or a
     midpoint before the ladder starts, and rounds it exactly. Any other power is not a midpoint, so a
     sufficient precision decides it. But no published search that we know covers all pairs of doubles, so we
@@ -903,26 +928,25 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
   - **The time has a limit.** A call makes at most the fast path, the double-double of `powf_rare`, the check
     for exact powers, and two evaluations, at 192 and at 512 bits. The function before had the same limit,
     without the fast path. The slowest call seen on the vendored worst cases, MEASURED
-    2026-12-26: 32 µs on x86-64 and 107 µs on wasm32, before and now.
+    2026-12-26: 32 µs on x86-64 and 107 µs on wasm32, with the slow path of that day. §4.2 has the times of 12-27.
   - **The vendored worst cases.** Of the 1,000 cases, 370 are in the range of the fast path, and its test leaves
-    157 of those. 570 others have `|y ln x|` above 746, so the result is infinite or 0. With `powf_rare`,
-    175 cases go to `accurate::pow`. The exact check decides 10 of them, all midpoints. 192 bits decide 153,
+    157 of those. 570 others have `|y ln x|` above 746, so the result is infinite or 0. With the `powf_rare` of
+    12-26, 175 cases go to `accurate::pow`. The exact check decides 10 of them, all midpoints. 192 bits decide 153,
     and 512 bits decide 12.
-  - **Cost.** The docs of `pow.rs` give the time of a call before and after. Where the fast path gives nothing, a
-    call takes both paths and is slower than before. The `powf` row of §6 is of the function before.
+  - **Cost.** The docs of `pow.rs` give the time of a call before and after the fast path. Where the fast path gives
+    nothing, a call takes both paths. MEASURED 2026-12-26 with the slow path of that day, with the fast path and
+    without: 64 ns and 61 ns for a negative `x` with a whole `y`, 35 ns and 24 ns for an overflow or an underflow.
+    The `powf` row of §6 is of the function without the fast path.
   - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-    <https://github.com/mattiasgronlund/scx-profs>, tag `powf-2`. It covers `fast_power` and `powf` with the
-    functions that they use, `fast_ln` and `fast_exp`: a value that the fast path returns is `x^y` rounded to
-    nearest. This holds on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script
-    compares the two texts.
-  - **What is not proved.** `powf_rare` and `accurate::pow` as they are here (the repository has proofs of later
-    texts of them), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover
-    these parts. The proof of the later text has a weaker bound for `ln_dd`: `2^-72.76` absolute, not `2^-73.5`.
-    With that bound, the first test of `powf_rare` has no proof where its radius is from about `2^-56.3` to
-    `2^-56`. That is for `|y|` from about `2^16.2` to `2^16.5`. The code there is that of before, and no wrong result is known.
-  - **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part powf --scx SCX`
-    compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
-    Rattle, and its `README.md` says how to build it.
+    <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`. It covers all of `powf`, for each pair of
+    arguments, with the promise of §4.0. The folder `proofs/fmath_power` has the fast path,
+    `proofs/fmath_power_rare` the special values and the double-double phase, and `proofs/fmath_power_last` the
+    last phase. The last one also proves that the check for exact powers finds each double and each midpoint.
+    A script compares the two texts.
+  - **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast path on
+    wasm32. Tests cover it.
+  - **How to run it again.** As in §4.0. `proofs/check.sh RATTLE` needs a built Rattle, and `proofs/README.md`
+    says how to build it.
   - **The source.** The estimate has the form of `pow_t` and `fast_pow_near` in Fushimi
     (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/pow.rs`). Fushimi has another
     logarithm there, `ln_acc`, a test with a constant bound of `2^-67`, and a path for results near the ends
@@ -935,8 +959,8 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
   decide a case the fast test had failed, and every fallback paid for both levels. Starting at
   192 bits cut the fallback from 172k to 62.6k instructions.
 
-**12-26: `powi` has a fast path of its own**, in `whole_power.rs`. The function before is now its slow path,
-`powi_rare` in `pow.rs`, and the bullet on `powi` above is about that.
+**12-26: `powi` has a fast path of its own**, in `whole_power.rs`. The slow path is `powi_rare` in `pow.rs`, and
+the bullet on `powi` above is about that.
 
 - **The method** is repeated squaring from the top bit of `|n|`, on a pair `(h, l)`. A negative `n` ends
   with a reciprocal that has one correction. The loop is that of `pown_small` in Fushimi
@@ -955,9 +979,9 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
   the power is larger by `5.6e-16` of it. This costs no accuracy. Every step moves `|h|` away from 1 or leaves it. So
   a last `|h|` in this range shows that no step before it lost bits or overflowed. An `x` outside the range,
   also 0 and the infinities, goes to the slow path at once.
-- **The slow path does not change.** `powi_rare` takes the arguments that the limits or the test leave. It
-  has the double-double of before, its test, and then `accurate::powi`: the check for exact powers, 128 bits,
-  and then 512.
+- **The slow path.** `powi_rare` takes the arguments that the limits or the test leave. It has the
+  double-double phase, its test, and then `accurate::powi`: the check for exact powers, 128 bits, and then
+  512.
 - **What decides at the limit of the ladder.** The check of §5 finds each power that is a double or a
   midpoint before the ladder starts, and rounds it exactly. Any other power is not a midpoint (§5), so a
   sufficient precision decides it. But this note has no proof or search that 512 bits are always
@@ -967,21 +991,20 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
 - **The time has a limit.** A call makes at most the fast path, the double-double of `powi_rare`, the check
   for exact powers, and two evaluations, at 128 and at 512 bits. An evaluation has at most 62 products and
   a reciprocal. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases of
-  `pow` that have a whole `y`: 3 µs on x86-64 and 13 µs on wasm32, before and now. The function before had
-  the same limit, without the fast path.
-- **Cost.** The docs of `whole_power.rs` give the time of a call before and after. Where only the power is
-  outside `2^-900` to `2^900`, a call takes both paths and is slower than before. The `powi` row of §6 is of
-  the function before.
+  `pow` that have a whole `y`: 3 µs on x86-64 and 13 µs on wasm32, with the slow path of that day. The function
+  before had the same limit, without the fast path.
+- **Cost.** The docs of `whole_power.rs` give the time of a call before and after the fast path. Where only the
+  power is outside `2^-900` to `2^900`, a call takes both paths. MEASURED 2026-12-26 with the slow path of that
+  day, with the fast path and without: 6 ns and 4 ns for an `x` of 0, 178 ns and 160 ns for `x` and `n` of random
+  bits. The `powi` row of §6 is of the function without the fast path.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
-  <https://github.com/mattiasgronlund/scx-profs>, tag `powi-2`. It covers all functions of `whole_power.rs`:
-  a value that the fast path returns is `x^n` rounded to nearest. This holds on the targets where
-  `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
-- **What is not proved.** `powi_rare` and `accurate::powi` as they are here (the repository has proofs of
-  later texts of them), and the product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover
-  these parts.
-- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part powi --scx SCX`
-  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
-  Rattle, and its `README.md` says how to build it.
+  <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`. It covers all of `powi`, for each `x` and `n`, with
+  the promise of §4.0. The folder `proofs/fmath_powi` has the fast path, `proofs/fmath_power_rare` the special
+  values and the double-double phase, and `proofs/fmath_power_last` the last phase. A script compares the two
+  texts.
+- **What is not proved.** Only the use of the product without an FMA, `two_prod_split`, in the fast path on wasm32.
+  Tests cover it.
+- **How to run it again.** As for `powf`.
 - **What differs from Fushimi.** `pown_small` takes `|n|` up to 8 and scales `x` to `[1/2, 1)` first. Here
   `|n|` is up to 4,096 and nothing is scaled, so the size of the last power is tested. The reciprocal
   multiplies its correction by `q` in place of a division by `h`. The rounding test is another one.

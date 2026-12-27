@@ -7,18 +7,17 @@
 //! rounding test are not Fushimi's. The code from [`power`] to [`powi`] follows a version with a
 //! proof (research note 70, section 4.6, says where it is and what it covers): a value that the
 //! fast path returns is `x^n` rounded to nearest, ties to even. [`powi_rare`] takes the other
-//! arguments.
+//! arguments, and it has a proof too.
 //!
 //! # Speed
 //!
 //! MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, before the fast path and after,
 //! for `x` from -10 to 10: `n = 3` 20 ns and 10 ns, `n = 8` 23 ns and 13 ns, `n = 17` 34 ns and
-//! 19 ns, a random `n` from -8 to 8 29 ns and 22 ns. `powi` is slower than before where only the
-//! rounded power is outside `2^-900` to `2^900`, because it then takes both paths. An `x` outside
-//! that range, also 0 and the infinities, goes to [`powi_rare`] at once: 0 takes 6 ns (before:
-//! 4 ns). For `x` and `n` of random bits, a call takes 178 ns (before: 160 ns). The slowest call
-//! seen takes 3 µs, as before (research note 70, section 4.6). The figures for `powi` in the docs
-//! of `fmath` are of the function before.
+//! 19 ns, a random `n` from -8 to 8 29 ns and 22 ns. Where only the rounded power is outside
+//! `2^-900` to `2^900`, `powi` takes both paths. An `x` outside that range, also 0 and the
+//! infinities, goes to [`powi_rare`] at once. Research note 70, section 4.6, has the times of such
+//! calls, and the time of the slowest calls. The figures for `powi` in the docs of `fmath` are of
+//! the function before.
 
 use super::pow::powi_rare;
 use crate::eft::{fast_two_sum, two_prod_err};
@@ -114,9 +113,8 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// The function as it was before the fast path: its first cases, and then the code that is
-    /// now [`powi_rare`].
-    fn powi_before(x: f64, n: i32) -> f64 {
+    /// The function without its fast path: its first cases, and then the rare path [`powi_rare`].
+    fn powi_slow(x: f64, n: i32) -> f64 {
         if n == 0 {
             return 1.0;
         }
@@ -145,9 +143,9 @@ mod tests {
         (LEAST..=MOST).contains(&size)
     }
 
-    /// `powi` bit for bit against the function before the fast path.
+    /// `powi` bit for bit against the function without its fast path.
     fn same(x: f64, n: i32) {
-        let (got, want) = (powi(x, n), powi_before(x, n));
+        let (got, want) = (powi(x, n), powi_slow(x, n));
         assert_eq!(got.to_bits(), want.to_bits(), "powi({x:e}, {n})");
     }
 
@@ -270,7 +268,7 @@ mod tests {
 
     /// The vendored worst cases of CORE-MATH's `pow` whose exponent is an `i32`, also with the other
     /// sign of the exponent. The rounding test leaves many of those in the range (the others are
-    /// near a double, not near a tie), and the last phase gives the result of before.
+    /// near a double, not near a tie), and the last phase gives the same result.
     #[test]
     fn the_worst_cases_reach_the_slow_path() {
         let text = include_str!("../../tests/data/core-math/pow.wc");
