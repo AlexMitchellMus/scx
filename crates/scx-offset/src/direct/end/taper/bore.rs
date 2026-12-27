@@ -316,6 +316,19 @@ mod tests {
         assert!(told(0.5 + 2. * step).is_none());
     }
 
+    /// The cone's point stands 2^20 over the cap and its radius is 2^20 + 3.5
+    /// there, so at the cap the slope's last bit leaves 3.5 known to about 1e-9
+    /// alone. The rounding of the places is a thousand times less: no contact.
+    #[test]
+    fn a_radius_known_less_well_than_the_places_makes_no_contact() {
+        let mm = Length::from_mm;
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0., z), Vec3::Z, Vec3::X).unwrap();
+        let w = Cylinder::new(at(0., 0.), mm(3.), Sense::Forward).unwrap();
+        let (up, turn) = (1_048_576., core::f64::consts::FRAC_PI_4);
+        let c = Cone::new(at(0.5, up), mm(up + 3.5), turn, Sense::Forward).unwrap();
+        assert_eq!(target(&w, &c, &Plane::new(at(0., 0.)), Vec3::Z, 1e-5), None);
+    }
+
     /// The bore of 3 and the cone of 3.5, all along (1, 1, 0). The cap's point
     /// runs along the cap and the bore's along its axis, both without rounding.
     #[test]
