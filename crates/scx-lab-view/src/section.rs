@@ -5,13 +5,17 @@
 //!
 //! The cut is made a hair inside the half that is kept ([`Cut::new`]), so a flat face lying in
 //! the plane needs no case of its own, and what only touches the plane leaves nothing. A point
-//! on the cut counts as cut away, so a closed mesh always gives closed loops. Material is where the loops wind about a point more
-//! times forward than back (each triangle is wound outward), so a void, a solid in a void and
-//! solids that overlap (a failed Boolean's inputs) all fill right.
+//! on the cut counts as cut away, so a closed mesh always gives closed loops. Material is where
+//! the loops wind about a point more times forward than back (each triangle is wound outward),
+//! so a void, a solid in a void and solids that overlap (a failed Boolean's inputs) all fill
+//! right.
+//!
+//! The plane is held relative to the middle of the body it cuts, here and in the shader, so a
+//! body far from the origin is cut as one at it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::scene::{Scene, along, cross, dot, norm, sub};
+use crate::scene::{Scene, along, cross, dot, norm, segment_nearest, sub};
 
 /// Which way the plane faces.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -156,40 +160,56 @@ fn direction(text: &str) -> Option<[f64; 3]> {
     (n.is_finite() && n > 0.0).then(|| v.map(|x| x / n))
 }
 
-/// The plane: a point `p` is cut away where `normal . p` is past `offset`.
+/// The plane: a point `p` is cut away where `normal . (p - origin)` is `offset` or more.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cut {
     /// Toward the half cut away (unit).
     pub normal: [f64; 3],
-    /// How far along it that half begins.
+    /// What the plane is measured from: the middle of the body it cuts ([`Scene::centre`]), the
+    /// origin its vertices are drawn from as well.
+    pub origin: [f64; 3],
+    /// How far along the normal from there that half begins.
     pub offset: f64,
 }
 
 impl Cut {
-    /// The plane `setting` puts at `at` through a part whose points are at most `far` from the
-    /// origin, moved into the half that is kept by what the drawing's single precision tells
-    /// apart there.
+    /// The plane `setting` puts at `at` through `skin`, moved into the half that is kept by what
+    /// the drawing's single precision tells apart there. That is the rounding of the sum the
+    /// shader makes, so only the coordinates that enter it count: a long part, or one far away
+    /// along the plane, is cut no farther from where it was asked.
     #[must_use]
-    pub fn new(setting: &Setting, at: f64, far: f64) -> Self {
+    pub fn new(setting: &Setting, at: f64, skin: &Skin) -> Self {
         let n = setting.facing.normal();
-        let on = 4.0 * f64::from(f32::EPSILON) * far;
-        if setting.flip {
-            Self {
-                normal: n.map(|x| -x),
-                offset: -at - on,
-            }
+        let origin = skin.origin;
+        let size = |p: [f64; 3]| dot(n.map(f64::abs), p.map(f64::abs));
+        let most = |from: [f64; 3]| {
+            let sizes = skin.points.iter().map(|p| size(sub(*p, from)));
+            sizes.fold(0.0, f64::max)
+        };
+        // the points themselves are given in double precision, wherever they are
+        let on = 4.0 * (f64::from(f32::EPSILON) * most(origin) + f64::EPSILON * most([0.0; 3]));
+        let at = at - dot(n, origin);
+        let (normal, at) = if setting.flip {
+            (n.map(|x| -x), -at)
         } else {
-            Self {
-                normal: n,
-                offset: at - on,
-            }
+            (n, at)
+        };
+        Self {
+            normal,
+            origin,
+            offset: at - on,
         }
+    }
+
+    /// How far `p` lies past the plane, into the half cut away.
+    const fn past(&self, p: [f64; 3]) -> f64 {
+        dot(self.normal, sub(p, self.origin)) - self.offset
     }
 
     /// Whether `p` is cut away.
     #[must_use]
     pub const fn removes(&self, p: [f64; 3]) -> bool {
-        dot(self.normal, p) >= self.offset
+        self.past(p) >= 0.0
     }
 
     /// The part of the segment `p`, `q` that is kept, if any.
@@ -199,8 +219,8 @@ impl Cut {
             (true, true) => None,
             (false, false) => Some([p, q]),
             (gone, _) => {
-                let d = |x| dot(self.normal, x) - self.offset;
-                let m = crate::display::lerp(p, q, d(p) / (d(p) - d(q)));
+                let (a, b) = (self.past(p), self.past(q));
+                let m = crate::display::lerp(p, q, a / (a - b));
                 Some(if gone { [m, q] } else { [p, m] })
             }
         }
@@ -213,13 +233,18 @@ impl Cut {
 pub struct Skin {
     points: Vec<[f64; 3]>,
     triangles: Vec<[u32; 3]>,
+    /// The scene's middle.
+    origin: [f64; 3],
 }
 
 impl Skin {
     /// The skin of `scene`.
     #[must_use]
     pub fn of(scene: &Scene) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            origin: scene.centre,
+            ..Self::default()
+        };
         let mut at: HashMap<[u64; 3], u32> = HashMap::with_capacity(scene.positions.len());
         let one: Vec<u32> = scene
             .positions
@@ -250,12 +275,6 @@ impl Skin {
         self.points.iter().map(|p| dot(n, *p)).fold(None, |r, d| {
             Some(r.map_or([d, d], |[l, h]: [f64; 2]| [l.min(d), h.max(d)]))
         })
-    }
-
-    /// The farthest a point is from the origin.
-    #[must_use]
-    pub fn far(&self) -> f64 {
-        self.points.iter().map(|p| norm(*p)).fold(0.0, f64::max)
     }
 }
 
@@ -302,6 +321,77 @@ fn winding<'a>(sides: impl IntoIterator<Item = &'a Side>, p: [f64; 2]) -> i32 {
         .sum()
 }
 
+/// The largest coordinate of `sides`: the scale two of them are told apart at.
+fn scale<'a>(sides: impl IntoIterator<Item = &'a Side>) -> f64 {
+    sides
+        .into_iter()
+        .flat_map(|s| [s.a, s.b])
+        .flatten()
+        .fold(0.0, |m, x| m.max(x.abs()))
+}
+
+/// Where along `s` (0 at its `a`, 1 at its `b`) it crosses or touches `t`; `None` for two that
+/// miss each other or run the same way.
+fn crossing(s: &Side, t: &Side) -> Option<f64> {
+    let less = |p: [f64; 2], q: [f64; 2]| [p[0] - q[0], p[1] - q[1]];
+    let by = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - p[1] * q[0];
+    let (d, e, f) = (less(s.b, s.a), less(t.b, t.a), less(t.a, s.a));
+    let across = by(d, e);
+    let (k, m) = (by(f, e) / across, by(f, d) / across);
+    (0.0 < k && k < 1.0 && -1e-9 < m && m < 1.0 + 1e-9).then_some(k)
+}
+
+/// Which of the `closed` parts of an outline some stretch of the `open` ones lies in, with a
+/// loose end there or passing through: what such a part holds is not known. One that only runs
+/// along a part's sides, or touches them, is not in it.
+fn entered(open: &[Side], closed: &BTreeMap<usize, Vec<Side>>) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    let least = 1e-9 * scale(open.iter().chain(closed.values().flatten()));
+    let by_low = |a: &Side, b: &Side| a.low().total_cmp(&b.low());
+    let mut open: Vec<&Side> = open.iter().collect();
+    open.sort_by(|a, b| by_low(a, b));
+    let mut coming: Vec<(usize, &Side)> = closed
+        .iter()
+        .flat_map(|(part, sides)| sides.iter().map(|s| (*part, s)))
+        .collect();
+    coming.sort_by(|a, b| by_low(a.1, b.1));
+    let mut coming = coming.into_iter().peekable();
+    // the closed sides at the heights of the piece looked at, swept upward with the pieces
+    let mut now: Vec<(usize, &Side)> = Vec::new();
+    for piece in open {
+        now.retain(|(part, s)| s.high() >= piece.low() && !found.contains(part));
+        while let Some(s) = coming.next_if(|(_, s)| s.low() <= piece.high()) {
+            now.push(s);
+        }
+        let mut cuts = vec![0.0, 1.0];
+        cuts.extend(now.iter().filter_map(|(_, s)| crossing(piece, s)));
+        cuts.sort_by(f64::total_cmp);
+        for w in cuts.windows(2) {
+            let [from, to] = *w else { continue };
+            // between two crossings the whole stretch is in a part or out of it
+            let t = from.midpoint(to);
+            let p = [0, 1].map(|k: usize| {
+                let end = |e: [f64; 2]| e.get(k).copied().unwrap_or_default();
+                end(piece.a) + t * (end(piece.b) - end(piece.a))
+            });
+            // each part's winding about it, and whether it lies on the part's sides
+            let mut about: BTreeMap<usize, (i32, bool)> = BTreeMap::new();
+            for (part, s) in &now {
+                let (turns, on) = about.entry(*part).or_default();
+                *turns += winding([*s], p);
+                *on |= segment_nearest(p, s.a, s.b).0 <= least;
+            }
+            found.extend(
+                about
+                    .into_iter()
+                    .filter(|(_, (turns, on))| *turns != 0 && !on)
+                    .map(|(part, _)| part),
+            );
+        }
+    }
+    found
+}
+
 /// The section of a skin by a plane.
 #[derive(Debug, Clone)]
 pub struct Section {
@@ -311,9 +401,12 @@ pub struct Section {
     pub outline: Vec<[[f64; 3]; 2]>,
     /// The fill, in triangles that do not overlap.
     pub fill: Vec<[[f64; 3]; 3]>,
-    /// Whether the outline has loose ends: the mesh is open there. A loop round a loose end is
-    /// not filled, as what it holds is not known.
+    /// Whether the outline has loose ends: the mesh is open there. A loop that some of the open
+    /// outline lies in is not filled, as what it holds is not known.
     pub open: bool,
+    /// Whether the outlines cross each other too often to be followed ([`SPLITS`]): nothing is
+    /// filled.
+    pub tangled: bool,
     /// Whether some closed loop winds about a place backward: the mesh is inside out there. It
     /// is not filled.
     pub inside_out: bool,
@@ -356,11 +449,7 @@ impl Section {
     #[must_use]
     pub fn of(skin: &Skin, cut: Cut) -> Self {
         let axes = axes(cut.normal);
-        let depth: Vec<f64> = skin
-            .points
-            .iter()
-            .map(|p| dot(cut.normal, *p) - cut.offset)
-            .collect();
+        let depth: Vec<f64> = skin.points.iter().map(|p| cut.past(*p)).collect();
         let far = |k: u32| depth.get(k as usize).copied().unwrap_or(0.0);
         let point = |k: u32| skin.points.get(k as usize).copied().unwrap_or_default();
         // each triangle side the plane crosses is one node of the outline
@@ -414,19 +503,16 @@ impl Section {
             .map(|(k, _)| root(&mut up, k))
             .collect();
         let place = |k: usize| places.get(k).copied().unwrap_or_default();
-        let flat = |p: [f64; 3]| axes.map(|x| dot(x, p));
-        let mut closed: std::collections::BTreeMap<usize, Vec<Side>> =
-            std::collections::BTreeMap::new();
-        let mut open: std::collections::BTreeMap<usize, [f64; 2]> =
-            std::collections::BTreeMap::new();
+        let flat = |p: [f64; 3]| axes.map(|x| dot(x, sub(p, cut.origin)));
+        let mut closed: BTreeMap<usize, Vec<Side>> = BTreeMap::new();
+        let mut open: Vec<Side> = Vec::new();
         let mut outline = Vec::with_capacity(pieces.len());
         for &[f, t] in &pieces {
             let part = root(&mut up, f);
             let ends = [place(f), place(t)];
             let [a, b] = ends.map(flat);
             if loose.contains(&part) {
-                open.entry(part)
-                    .or_insert_with(|| [a[0].midpoint(b[0]), a[1].midpoint(b[1])]);
+                open.push(Side { a, b });
             } else {
                 closed.entry(part).or_default().push(Side { a, b });
             }
@@ -434,11 +520,11 @@ impl Section {
                 outline.push(ends);
             }
         }
-        // a loop round a loose end is not filled
-        closed.retain(|_, sides| open.values().all(|p| winding(sides.iter(), *p) == 0));
+        let unknown = entered(&open, &closed);
+        closed.retain(|part, _| !unknown.contains(part));
         let mut sides: Vec<Side> = closed.into_values().flatten().collect();
         sides.retain(|s| s.a[1] != s.b[1]);
-        let origin = cut.normal.map(|x| x * cut.offset);
+        let origin = along(cut.origin, cut.normal, cut.offset);
         let [u, v] = axes;
         let lift = |p: [f64; 2]| {
             [
@@ -447,12 +533,19 @@ impl Section {
                 origin[2] + p[0] * u[2] + p[1] * v[2],
             ]
         };
-        let (flat_fill, backward) = fill(&sides);
+        let filled = fill(&sides);
+        let tangled = filled.is_none();
+        if tangled {
+            // picking sees through what is not filled
+            sides.clear();
+        }
+        let (flat_fill, backward) = filled.unwrap_or_default();
         Self {
             cut,
             outline,
             fill: flat_fill.into_iter().map(|t| t.map(lift)).collect(),
             open: !open.is_empty(),
+            tangled,
             // a void whose own solid is open winds backward alone: that is not inside out
             inside_out: backward && open.is_empty(),
             axes,
@@ -463,12 +556,18 @@ impl Section {
     /// Where the ray from `origin` along `dir` meets the fill, as a multiple of `dir`.
     #[must_use]
     pub fn hit(&self, origin: [f64; 3], dir: [f64; 3]) -> Option<f64> {
-        let s = (self.cut.offset - dot(self.cut.normal, origin)) / dot(self.cut.normal, dir);
+        let s = -self.cut.past(origin) / dot(self.cut.normal, dir);
         if !s.is_finite() || s <= 0.0 {
             return None;
         }
-        let p = along(origin, dir, s);
+        let p = along(sub(origin, self.cut.origin), dir, s);
         (winding(&self.sides, self.axes.map(|x| dot(x, p))) > 0).then_some(s)
+    }
+
+    /// Whether the fill hides `p` from an eye at `eye`; not what lies in the plane itself.
+    #[must_use]
+    pub fn hides(&self, eye: [f64; 3], p: [f64; 3]) -> bool {
+        self.hit(eye, sub(p, eye)).is_some_and(|s| s < 1.0 - 1e-9)
     }
 
     /// The fill's area (mm^2).
@@ -484,10 +583,15 @@ impl Section {
 /// A stretch of the fill between two sides (indices), open upward from a height.
 type Stretch = (usize, usize, f64);
 
+/// The most work [`fill`] does on outlines that cross: the sides at a crossing's height, summed
+/// over the crossings. Two outlines of a thousand sides that cross a hundred times use a
+/// thousandth of it; all of it is about a tenth of a second.
+const SPLITS: usize = 1 << 20;
+
 /// The places the sides wind about forward, as triangles, and whether they wind about any
-/// place backward. Swept upward from one end to the next: between the same two sides the fill
+/// place backward; `None` where the sides cross more often than [`SPLITS`] allows. Swept upward from one end to the next: between the same two sides the fill
 /// is one trapezium, however many ends lie elsewhere at its heights.
-fn fill(sides: &[Side]) -> (Vec<[[f64; 2]; 3]>, bool) {
+fn fill(sides: &[Side]) -> Option<(Vec<[[f64; 2]; 3]>, bool)> {
     let mut heights: Vec<f64> = sides.iter().flat_map(|s| [s.a[1], s.b[1]]).collect();
     heights.sort_by(f64::total_cmp);
     heights.dedup();
@@ -497,10 +601,8 @@ fn fill(sides: &[Side]) -> (Vec<[[f64; 2]; 3]>, bool) {
     let mut coming = order.into_iter().peekable();
     let mut sweep = Sweep {
         sides,
-        across: sides
-            .iter()
-            .flat_map(|s| [s.a[0].abs(), s.b[0].abs()])
-            .fold(0.0, f64::max),
+        across: scale(sides),
+        left: SPLITS,
         running: Vec::new(),
         out: Vec::new(),
         backward: false,
@@ -512,19 +614,22 @@ fn fill(sides: &[Side]) -> (Vec<[[f64; 2]; 3]>, bool) {
         while let Some(k) = coming.next_if(|k| low(k) <= lo) {
             now.push(k);
         }
-        sweep.band(&mut now, lo, hi, 24);
+        sweep.band(&mut now, lo, hi)?;
     }
     if let Some(&top) = heights.last() {
         sweep.keep(top, &[]);
     }
-    (sweep.out, sweep.backward)
+    Some((sweep.out, sweep.backward))
 }
 
 /// The state of [`fill`]'s sweep.
 struct Sweep<'a> {
     sides: &'a [Side],
-    /// The largest place across, the scale two crossing sides are told apart at.
+    /// The scale two crossing sides are told apart at.
     across: f64,
+    /// What is left of [`SPLITS`].
+    left: usize,
+    /// The stretches of the fill not ended yet, in order.
     running: Vec<Stretch>,
     out: Vec<[[f64; 2]; 3]>,
     backward: bool,
@@ -535,51 +640,61 @@ impl Sweep<'_> {
         self.sides.get(k).map_or(0.0, |s| s.across(v))
     }
 
-    /// The band `lo..hi`, crossed whole by the sides `now`; split where two of them cross (the
-    /// outlines of overlapping solids), at most `depth` times over.
-    fn band(&mut self, now: &mut [usize], lo: f64, hi: f64, depth: u32) {
-        let mid = lo.midpoint(hi);
-        now.sort_by(|a, b| self.at(*a, mid).total_cmp(&self.at(*b, mid)));
-        if depth > 0 && lo < mid && mid < hi {
-            let least = 1e-12 * self.across;
-            let crossing = now.windows(2).find_map(|w| {
-                let [left, right] = *w else { return None };
-                let gap = |v| self.at(right, v) - self.at(left, v);
-                let (l, h) = (gap(lo), gap(hi));
-                let x = lo + (hi - lo) * (l / (l - h));
-                (l.min(h) < -least && lo < x && x < hi).then_some(x)
-            });
-            if let Some(x) = crossing {
-                self.band(now, lo, x, depth - 1);
-                self.band(now, x, hi, depth - 1);
-                return;
+    /// The band `lo..hi`, crossed whole by the sides `now`; split at each height where two of
+    /// them cross (the outlines of overlapping solids). `None` when no more splits are left.
+    fn band(&mut self, now: &mut [usize], lo: f64, hi: f64) -> Option<()> {
+        // what is left of the band, the lowest last
+        let mut bands = vec![(lo, hi)];
+        while let Some((lo, hi)) = bands.pop() {
+            let mid = lo.midpoint(hi);
+            now.sort_by(|a, b| self.at(*a, mid).total_cmp(&self.at(*b, mid)));
+            if let Some(x) = self.first_crossing(now, lo, hi) {
+                self.left = self.left.checked_sub(now.len())?;
+                bands.extend([(x, hi), (lo, x)]);
+                continue;
             }
-        }
-        let mut filled = Vec::new();
-        let (mut turns, mut left, mut last) = (0, None, 0.0);
-        for &k in &*now {
-            let x = self.at(k, mid);
-            // (two sides at one place come in either order)
-            self.backward |= turns < 0 && x - last > 1e-9 * self.across;
-            last = x;
-            turns += self.sides.get(k).map_or(0, Side::turn);
-            match left {
-                None if turns > 0 => left = Some(k),
-                Some(l) if turns <= 0 => {
-                    filled.push((l, k));
-                    left = None;
+            let mut filled = Vec::new();
+            let (mut turns, mut left, mut last) = (0, None, 0.0);
+            for &k in &*now {
+                let x = self.at(k, mid);
+                // (two sides at one place come in either order)
+                self.backward |= turns < 0 && x - last > 1e-9 * self.across;
+                last = x;
+                turns += self.sides.get(k).map_or(0, Side::turn);
+                match left {
+                    None if turns > 0 => left = Some(k),
+                    Some(l) if turns <= 0 => {
+                        filled.push((l, k));
+                        left = None;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            filled.sort_unstable();
+            self.keep(lo, &filled);
         }
-        self.keep(lo, &filled);
+        Some(())
     }
 
-    /// Ends at height `v` the stretches not in `filled`, and starts those of it not running.
+    /// A height in `lo..hi` where two of `now`, in their order at its middle, cross. Where no
+    /// two neighbours there change places toward either end, no two sides do.
+    fn first_crossing(&self, now: &[usize], lo: f64, hi: f64) -> Option<f64> {
+        let least = 1e-12 * self.across;
+        now.windows(2).find_map(|w| {
+            let [left, right] = *w else { return None };
+            let gap = |v| self.at(right, v) - self.at(left, v);
+            let (l, h) = (gap(lo), gap(hi));
+            let x = lo + (hi - lo) * (l / (l - h));
+            (l.min(h) < -least && lo < x && x < hi).then_some(x)
+        })
+    }
+
+    /// Ends at height `v` the stretches not in `filled` (in order), and starts those of it not
+    /// running.
     fn keep(&mut self, v: f64, filled: &[(usize, usize)]) {
-        let (on, over): (Vec<Stretch>, Vec<Stretch>) = std::mem::take(&mut self.running)
+        let (mut on, over): (Vec<Stretch>, Vec<Stretch>) = std::mem::take(&mut self.running)
             .into_iter()
-            .partition(|(l, r, _)| filled.contains(&(*l, *r)));
+            .partition(|(l, r, _)| filled.binary_search(&(*l, *r)).is_ok());
         for (l, r, from) in over {
             let [a, b, c, d] = [
                 [self.at(l, from), from],
@@ -593,11 +708,13 @@ impl Sweep<'_> {
                 }
             }
         }
+        let new: Vec<Stretch> = filled
+            .iter()
+            .filter(|f| on.binary_search_by_key(*f, |s| (s.0, s.1)).is_err())
+            .map(|(l, r)| (*l, *r, v))
+            .collect();
+        on.extend(new);
+        on.sort_unstable_by_key(|s| (s.0, s.1));
         self.running = on;
-        for &(l, r) in filled {
-            if !self.running.iter().any(|s| (s.0, s.1) == (l, r)) {
-                self.running.push((l, r, v));
-            }
-        }
     }
 }

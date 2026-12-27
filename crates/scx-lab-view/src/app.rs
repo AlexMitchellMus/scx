@@ -1170,7 +1170,7 @@ impl App {
         if self.missing.is_some() {
             return;
         }
-        self.upload();
+        self.redraw();
         self.write_link();
     }
 
@@ -1204,7 +1204,6 @@ impl App {
         let reach = skins()
             .filter_map(|s| s.reach(normal))
             .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
-        let far = skins().map(Skin::far).fold(0.0, f64::max);
         let placed = self.view.section.at.is_none() && reach.is_some();
         if let Some(r) = reach {
             self.view
@@ -1215,10 +1214,12 @@ impl App {
         let set = self.view.section;
         self.cuts.set = Some(set);
         self.cuts.reach = reach;
-        let cut = Cut::new(&set, reach.map_or(0.0, |r| set.position(r)), far);
+        let at = reach.map_or(0.0, |r| set.position(r));
         let mut generation = self.cuts.generation;
         self.cuts.shown = self.cuts.skins.each_ref().map(|skin| {
-            let section = Section::of(skin.as_ref()?, cut);
+            // the same plane for both; how finely each is cut is its own body's
+            let skin = skin.as_ref()?;
+            let section = Section::of(skin, Cut::new(&set, at, skin));
             generation += 1;
             let drawn = Arc::new(drawn_section(&section, generation));
             Some((section, drawn))
@@ -1325,6 +1326,18 @@ impl App {
         );
         g.generation = self.generations + 1;
         self.pin_geometry = Arc::new(g);
+    }
+
+    /// [`Self::upload`] where only the look changed (a pick, a colouring) and the bodies did not:
+    /// their sections stand.
+    fn redraw(&mut self) {
+        let was = self.generations;
+        self.upload();
+        if let Some((of, _)) = &mut self.cuts.of
+            && *of == was
+        {
+            *of = self.generations;
+        }
     }
 
     fn take(&mut self, done: Done) {
@@ -1756,7 +1769,7 @@ impl App {
         }
         self.section_ui(ui);
         if (f, e) != (self.faces, self.edges) {
-            self.upload();
+            self.redraw();
         }
         if ui
             .button("Report...")
@@ -2067,7 +2080,7 @@ impl App {
             }
             if let Some(p) = pick {
                 self.pick = Some(p);
-                self.upload();
+                self.redraw();
             }
         });
     }
@@ -2428,7 +2441,7 @@ impl App {
                 self.edges,
                 self.cuts.section(0),
             );
-            self.upload();
+            self.redraw();
         }
         // a click on the solidcore view picks on the mesh it draws, whichever source (PF5921)
         if response.clicked()
@@ -2440,7 +2453,7 @@ impl App {
                 let section = self.cuts.section(1);
                 pick_at(s, self.pin_verts(), &eye, r, at, self.edges, section)
             });
-            self.upload();
+            self.redraw();
         }
         self.hover_at(&response, rect, pin_rect);
         ui.painter()
@@ -2457,8 +2470,8 @@ impl App {
                 render::Frame {
                     slot: 0,
                     shade: self.view.mode.shade(),
-                    view_proj: eye.matrix(),
-                    eye: eye.at.map(|x| x as f32),
+                    view_proj: eye.from(self.geometry.origin).matrix(),
+                    eye: eye.from(self.geometry.origin).at.map(|x| x as f32),
                     geometry: Arc::clone(&self.geometry),
                     section: self.cuts.drawn(0),
                 },
@@ -2470,8 +2483,8 @@ impl App {
                     render::Frame {
                         slot: 1,
                         shade: self.view.mode.shade(),
-                        view_proj: eye.matrix(),
-                        eye: eye.at.map(|x| x as f32),
+                        view_proj: eye.from(self.pin_geometry.origin).matrix(),
+                        eye: eye.from(self.pin_geometry.origin).at.map(|x| x as f32),
                         geometry: Arc::clone(&self.pin_geometry),
                         section: self.cuts.drawn(1),
                     },
@@ -2573,6 +2586,10 @@ impl App {
         };
         [
             (s.open, "section does not close here: outline only"),
+            (
+                s.tangled,
+                "the section's outlines cross too often to fill: outline only",
+            ),
             (s.inside_out, "section is inside out here: outline only"),
         ]
         .into_iter()
@@ -2772,7 +2789,7 @@ fn pick_at(
     let edge = edges
         .then(|| {
             scene.pick_edge(px, 6.0, eye.ray(v[0], v[1]), section, |p| {
-                eye.project(p).map(to_pixels)
+                eye.project(p).map(|v| (to_pixels(v), eye.depth(p)))
             })
         })
         .flatten();
@@ -2831,23 +2848,21 @@ pub fn details(scene: &Scene, verts: &[crate::scene::VertexInfo], pick: Pick) ->
 /// The vertex data of `section`: its fill, and its outline in a darker shade.
 fn drawn_section(section: &Section, generation: u64) -> render::Drawn {
     let [fill, outline] = SECTION.map(linear);
-    let mut g = Geometry {
-        generation,
-        ..Geometry::default()
-    };
     let cut = &section.cut;
-    let mut seams = Vec::new();
+    let mut g = Geometry::at(cut.origin);
+    g.generation = generation;
+    let mut seams = Geometry::at(cut.origin);
     for t in &section.fill {
         for p in t {
-            Geometry::push(&mut g.faces, *p, cut.normal, fill);
+            g.face(*p, cut.normal, fill);
         }
         let [a, b, c] = *t;
         for p in [a, b, b, c, c, a] {
-            Geometry::push(&mut seams, p, cut.normal, fill);
+            seams.line(p, fill);
         }
     }
     for p in section.outline.iter().flatten() {
-        Geometry::push(&mut g.lines, *p, [0.0; 3], outline);
+        g.line(*p, outline);
     }
     let [x, y, z] = cut.normal.map(|x| x as f32);
     render::Drawn {
@@ -2868,7 +2883,7 @@ pub fn geometry(
     view: View,
     scale: f64,
 ) -> Geometry {
-    let mut g = Geometry::default();
+    let mut g = Geometry::at(scene.map_or([0.0; 3], |s| s.centre));
     let Some(s) = scene else { return g };
     if faces {
         for (t, ((tri, n), f)) in s
@@ -2900,7 +2915,7 @@ pub fn geometry(
                         None if view.mode.unit().is_some() => [140, 140, 140],
                         None => c,
                     };
-                    Geometry::push(&mut g.faces, *p, *normal, linear(c));
+                    g.face(*p, *normal, linear(c));
                 }
             }
         }
@@ -2923,8 +2938,8 @@ pub fn geometry(
                         [p[0] + normal[0], p[1] + normal[1], p[2] + normal[2]],
                         len,
                     );
-                    Geometry::push(&mut g.lines, *p, [0.0; 3], c);
-                    Geometry::push(&mut g.lines, q, [0.0; 3], c);
+                    g.line(*p, c);
+                    g.line(q, c);
                 }
             }
         }
@@ -2949,8 +2964,8 @@ pub fn geometry(
         });
         for w in e.points.windows(2) {
             if let [a, b] = w {
-                Geometry::push(&mut g.lines, *a, [0.0; 3], c);
-                Geometry::push(&mut g.lines, *b, [0.0; 3], c);
+                g.line(*a, c);
+                g.line(*b, c);
             }
         }
     }
@@ -2970,8 +2985,8 @@ pub fn geometry(
                 *x -= r;
                 *y += r;
             }
-            Geometry::push(&mut g.lines, a, [0.0; 3], c);
-            Geometry::push(&mut g.lines, b, [0.0; 3], c);
+            g.line(a, c);
+            g.line(b, c);
         }
     }
     g
@@ -2993,8 +3008,8 @@ fn iso_lines(s: &Scene, g: &mut Geometry) {
         let uv = corners.map(|c| c.uv);
         for (d, [p, q]) in display::iso_segments(uv, [*a, *b, *c], *iso) {
             let Some(c) = colours.get(d) else { continue };
-            Geometry::push(&mut g.lines, p, [0.0; 3], *c);
-            Geometry::push(&mut g.lines, q, [0.0; 3], *c);
+            g.line(p, *c);
+            g.line(q, *c);
         }
     }
 }

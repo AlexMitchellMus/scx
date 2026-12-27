@@ -409,7 +409,8 @@ impl Scene {
 
     /// The vertex of `verts` nearest `at` on screen within `reach` pixels and not behind the
     /// body: no nearer face along the ray from `origin` along `dir` (`project` maps a point
-    /// to the screen, `None` behind the eye); what `section` cuts away is not there.
+    /// to the screen, `None` behind the eye); what `section` cuts away or its fill hides is not
+    /// there.
     pub fn pick_vertex(
         &self,
         verts: &[VertexInfo],
@@ -466,16 +467,17 @@ impl Scene {
     }
 
     /// The edge whose drawn polyline passes nearest `at` on screen, within `reach` pixels,
-    /// where `project` maps a point to the screen (`None` behind the eye), and not behind
-    /// the body there: no nearer face along the ray `(origin, dir)` through `at` (PF5985: an
-    /// edge on the far side is not picked through the body); only what `section` keeps of it.
+    /// where `project` maps a point to the screen and gives its depth before the eye (`None`
+    /// behind it), and not behind the body there: no nearer face along the ray `(origin, dir)`
+    /// through `at` (PF5985: an edge on the far side is not picked through the body); only what
+    /// `section` keeps of it and its fill does not hide.
     pub fn pick_edge(
         &self,
         at: [f64; 2],
         reach: f64,
         ray: ([f64; 3], [f64; 3]),
         section: Option<&Section>,
-        project: impl Fn([f64; 3]) -> Option<[f64; 2]>,
+        project: impl Fn([f64; 3]) -> Option<([f64; 2], f64)>,
     ) -> Option<usize> {
         let seen = self.seen_along(ray, section);
         let mut best: Option<(usize, f64)> = None;
@@ -484,10 +486,11 @@ impl Scene {
                 let [p, q] = w else { continue };
                 let kept = section.map_or(Some([*p, *q]), |s| s.cut.keep(*p, *q));
                 let Some([p, q]) = kept else { continue };
-                if let (Some(a), Some(b)) = (project(p), project(q)) {
+                if let (Some((a, near)), Some((b, far))) = (project(p), project(q)) {
                     let (d, t) = segment_nearest(at, a, b);
-                    // the point of the segment under the pointer (its screen parameter, near
-                    // enough over a drawn segment's few pixels)
+                    // the point of the segment drawn there: halfway on the screen is not
+                    // halfway along a segment that runs away from the eye
+                    let t = t * near / ((1.0 - t) * far + t * near);
                     let x = [
                         p[0] + t * (q[0] - p[0]),
                         p[1] + t * (q[1] - p[1]),
@@ -506,20 +509,29 @@ impl Scene {
     /// meets (any point where it meets none). A point on that face, or on an edge a few
     /// pixels off it in an inside corner, lies at about its depth (the mesh's chord, the
     /// pixels' slope): a slack of 3% of the scene's size, far under the depth of what is
-    /// hidden behind a face (the body's thickness there). The section's fill is flat and hides
-    /// all behind it, with no slack.
+    /// hidden behind a face (the body's thickness there). The section's fill is flat and has a
+    /// sharp rim, so it is asked on the line to the point itself, with no slack; where it ends
+    /// the ray, the faces are asked there too.
     fn seen_along(
         &self,
         (origin, dir): ([f64; 3], [f64; 3]),
         section: Option<&Section>,
     ) -> impl Fn([f64; 3]) -> bool {
         let hit = self.pick_face(origin, dir, section).map(|(_, s)| s);
-        let fill = section.and_then(|s| s.hit(origin, dir));
-        let dd = dot(dir, dir).max(1e-300);
-        let slack = self.radius * 0.03 / dd.sqrt();
+        let on_fill = hit.is_none() && section.is_some_and(|s| s.hit(origin, dir).is_some());
+        let slack = self.radius * 0.03;
         move |p| {
-            let at = dot(sub(p, origin), dir) / dd;
-            hit.is_none_or(|s| at <= s + slack) && fill.is_none_or(|s| at <= s)
+            let to = sub(p, origin);
+            if section.is_some_and(|s| s.hides(origin, p)) {
+                return false;
+            }
+            let (dir, hit) = if on_fill {
+                (to, self.pick_face(origin, to, section).map(|(_, s)| s))
+            } else {
+                (dir, hit)
+            };
+            let dd = dot(dir, dir).max(1e-300);
+            hit.is_none_or(|s| dot(to, dir) / dd <= s + slack / dd.sqrt())
         }
     }
 }
@@ -618,7 +630,7 @@ fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 
 /// The distance from `p` to the segment `ab`, in the plane, and the parameter along `ab`
 /// (0 at `a`, 1 at `b`) of its nearest point.
-fn segment_nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
+pub(crate) fn segment_nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     let ab = [b[0] - a[0], b[1] - a[1]];
     let ap = [p[0] - a[0], p[1] - a[1]];
     let len2 = ab[0] * ab[0] + ab[1] * ab[1];

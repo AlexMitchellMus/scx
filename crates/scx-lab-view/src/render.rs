@@ -8,6 +8,8 @@ use std::sync::Arc;
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 use wgpu::util::DeviceExt as _;
 
+use crate::scene::sub;
+
 /// The depth buffer's bits the app asks eframe for.
 pub const DEPTH_BITS: u8 = 24;
 
@@ -26,7 +28,8 @@ struct View {
     // x: 1 when the target encodes sRGB itself, else 0
     // y: how faces are drawn: 0 head-lit, 1 zebra stripes, 2 the colour nearly as given (PF5922)
     flags: vec4<f32>,
-    // the section's plane: what has dot(cut.xyz, p) > cut.w is cut away (PF10127)
+    // the section's plane: what has dot(cut.xyz, p) >= cut.w is cut away, as
+    // section::Cut::removes has it (PF10127)
     cut: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> view: View;
@@ -104,7 +107,7 @@ fn fs_line(i: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_face_cut(i: Out) -> @location(0) vec4<f32> {
     let c = shaded(i);
-    if dot(view.cut.xyz, i.world) > view.cut.w {
+    if dot(view.cut.xyz, i.world) >= view.cut.w {
         discard;
     }
     return c;
@@ -112,7 +115,7 @@ fn fs_face_cut(i: Out) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_line_cut(i: Out) -> @location(0) vec4<f32> {
-    if dot(view.cut.xyz, i.world) > view.cut.w {
+    if dot(view.cut.xyz, i.world) >= view.cut.w {
         discard;
     }
     return encode(i.colour);
@@ -146,9 +149,9 @@ pub struct Frame {
     pub slot: usize,
     /// How the faces are drawn ([`crate::display::DisplayMode::shade`]).
     pub shade: f32,
-    /// The view-projection matrix, column by column.
+    /// The view-projection matrix, column by column, from the geometry's origin.
     pub view_proj: [f32; 16],
-    /// The eye's position.
+    /// The eye's position, from there.
     pub eye: [f32; 3],
     /// The geometry and its generation (a new generation is uploaded once).
     pub geometry: Arc<Geometry>,
@@ -159,13 +162,13 @@ pub struct Frame {
 /// A section ready to draw.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Drawn {
-    /// The plane: the direction cut away and how far along it that begins.
+    /// The plane: the direction cut away and how far along it from the origin that begins.
     pub plane: [f32; 4],
     /// The fill (as faces) and the outline (as lines).
     pub geometry: Geometry,
     /// The sides of the fill's triangles, two vertices each, drawn as the fill: where one's
     /// corner lies along another's side, single precision can leave a dot open between them.
-    pub seams: Vec<u8>,
+    pub seams: Geometry,
 }
 
 /// Vertex data ready to upload: triangles and lines, [`STRIDE`] bytes per vertex.
@@ -173,6 +176,9 @@ pub struct Drawn {
 pub struct Geometry {
     /// Which geometry this is; a change uploads it.
     pub generation: u64,
+    /// The place the vertices are measured from: the middle of the body, so single precision
+    /// serves its size and not its place.
+    pub origin: [f64; 3],
     /// The triangles' vertices, three per triangle.
     pub faces: Vec<u8>,
     /// The lines' vertices, two per segment.
@@ -180,16 +186,30 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// Appends a vertex to `to`.
-    pub fn push(to: &mut Vec<u8>, pos: [f64; 3], normal: [f64; 3], colour: [f32; 3]) {
-        for x in pos
-            .into_iter()
-            .chain(normal)
-            .map(|x| x as f32)
-            .chain(colour)
-        {
-            to.extend_from_slice(&x.to_ne_bytes());
+    /// No vertices yet, to be measured from `origin`.
+    #[must_use]
+    pub fn at(origin: [f64; 3]) -> Self {
+        Self {
+            origin,
+            ..Self::default()
         }
+    }
+
+    /// Appends a triangle's corner.
+    pub fn face(&mut self, pos: [f64; 3], normal: [f64; 3], colour: [f32; 3]) {
+        push(&mut self.faces, sub(pos, self.origin), normal, colour);
+    }
+
+    /// Appends a line's end.
+    pub fn line(&mut self, pos: [f64; 3], colour: [f32; 3]) {
+        push(&mut self.lines, sub(pos, self.origin), [0.0; 3], colour);
+    }
+}
+
+fn push(to: &mut Vec<u8>, pos: [f64; 3], normal: [f64; 3], colour: [f32; 3]) {
+    let place = pos.into_iter().chain(normal).map(|x| x as f32);
+    for x in place.chain(colour) {
+        to.extend_from_slice(&x.to_ne_bytes());
     }
 }
 
@@ -380,7 +400,7 @@ impl CallbackTrait for Frame {
         if let Some(s) = &self.section
             && slot.section.hold(device, &s.geometry)
         {
-            slot.seams = buffer(device, &s.seams);
+            slot.seams = buffer(device, &s.seams.lines);
         }
         let mut u = Vec::with_capacity(UNIFORM as usize);
         for x in self

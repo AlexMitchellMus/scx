@@ -173,6 +173,20 @@ impl Eye {
         })
     }
 
+    /// How deep `p` lies before the eye.
+    pub fn depth(&self, p: [f64; 3]) -> f64 {
+        dot(sub(p, self.at), self.forward)
+    }
+
+    /// The same frame with its places measured from `origin`, as a drawing's vertices are.
+    #[must_use]
+    pub const fn from(self, origin: [f64; 3]) -> Self {
+        Self {
+            at: sub(self.at, origin),
+            ..self
+        }
+    }
+
     /// The view-projection matrix (right-handed, depth 0 at the near plane to 1 at the far),
     /// column by column.
     pub fn matrix(&self) -> [f32; 16] {

@@ -162,7 +162,7 @@ fn an_edge_hidden_behind_the_body_is_not_picked() {
     // looking along +y at the cube's front face (y = 0), x and z the screen, just above its
     // bottom: the front bottom edge (y = 0) and the back one (y = 10) both project onto the
     // pointer's row; the back one, listed first, is behind the front face
-    let project = |p: [f64; 3]| Some([p[0], p[2]]);
+    let project = |p: [f64; 3]| Some(([p[0], p[2]], 1.0));
     let ray = ([5.0, -100.0, 0.1], [0.0, 1.0, 0.0]);
     let bottom =
         |d: &Vec<String>| has(d, "direction (10, 0, 0)") || has(d, "direction (-10, 0, 0)");
