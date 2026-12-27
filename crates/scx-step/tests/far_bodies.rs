@@ -75,6 +75,9 @@ fn far_cubes_keep_their_figures_and_what_they_state_holds() {
                 let w = write_bodies("p", &bodies, &options, &mut PlainCx::new().cx(&doc)).unwrap();
                 assert!(w.omitted.is_empty(), "{what}: {:?}", w.omitted);
                 let v = w.validation[0];
+                // said apart from the gaps and from a retry
+                assert!(v.rounding_estimated && v.gaps_proved, "{what}");
+                assert_eq!(v.owed, None, "{what}");
                 let count = f64::from(u8::try_from(n).unwrap());
                 let volume = count * SIDE * SIDE * SIDE;
                 let off = (v.volume.unwrap() - volume).abs();

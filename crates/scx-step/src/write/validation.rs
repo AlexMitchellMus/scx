@@ -19,7 +19,8 @@
 //! reach ([`scx_bodyq::tight_body_boxes`]).
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
-//! only where the integrator's own estimate is within it. The file states a figure alone, not its
+//! only where the integrator's own estimate is within it (an estimate, with the faces' rounding
+//! where they meet in it only in part: [`Validation::rounding_estimated`]). The file states a figure alone, not its
 //! error: where the error counts gaps that are only sampled ([`Validation::gaps_proved`]), the file's
 //! `not certified` lines say so ([`Owed::FigureGaps`], row PF8739). A receiver compares a figure with
 //! its own to a tolerance the two sides agree on (the practice, 4.1), and the practice asks for no
@@ -103,6 +104,11 @@ pub struct Validation {
     /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone. The figures of
     /// a part where they don't are written, and owe [`Owed::FigureGaps`] in the file's provenance.
     pub gaps_proved: bool,
+    /// As [`scx_mass::Mass::rounding_estimated`], of any of the bodies: whether the errors of the
+    /// volume and the centroid leave out or estimate what the faces' stored places fail to meet
+    /// by. It says nothing of the gaps (`gaps_proved`), is so for nearly every part, and stands
+    /// here only: the file states a figure and no error.
+    pub rounding_estimated: bool,
 }
 
 /// Whether [`mass`] has `f` in a body's area: not where it has material on both sides, between two
@@ -200,6 +206,7 @@ pub(crate) fn totals<'b>(
     let about = about_all.map_or(Point3::ORIGIN, |b| b.mid());
     let size = about_all.map_or(0.0, |b| norm((b.max() - b.min()).to_array()));
     let (mut owed, mut area_owed, mut gaps_proved) = (None, None, true);
+    let mut rounding_estimated = false;
     let mut volume = Moment::default();
     // Added up apart: the smaller of the two is lost in the digits of their sum.
     let (mut solids, mut sheets) = (Moment::default(), Moment::default());
@@ -221,6 +228,7 @@ pub(crate) fn totals<'b>(
         owed = owed.or(m.owed);
         area_owed = area_owed.or(m.area_owed);
         gaps_proved &= m.gaps_proved;
+        rounding_estimated |= m.rounding_estimated;
         let mut skin = |f: Face<'_>, times: f64, area: [f64; 2], first: [Vec3; 2]| {
             let skin = if in_surface_model(f) {
                 &mut sheets
@@ -285,6 +293,7 @@ pub(crate) fn totals<'b>(
         owed,
         area_owed,
         gaps_proved,
+        rounding_estimated,
     })
 }
 

@@ -312,22 +312,36 @@ pub(crate) fn pole_turn(face: Face<'_>, lp: scx_brep::Loop<'_>) -> Option<(Point
     }
 }
 
+/// Whether `face` meets another face, or itself, along an edge: two boundaries that are each
+/// stored to the rounding of their coordinates, and no closer to each other than that.
+pub(crate) fn meets(face: Face<'_>) -> bool {
+    let along = |u: scx_brep::Use<'_>| matches!(u.edge().shape(), EdgeShape::Curve { .. });
+    face.uses().any(along)
+}
+
 /// How far a neighbour's boundary may stand off `face`'s because each is stored to the rounding
 /// of its coordinates, times that boundary's length: the area that may be open between them.
+/// An estimate, no bound (row PF10375): the length is that of [`SAMPLES`] chords a piece and the
+/// farthest coordinate the largest read at their ends, and between two reads either may be more.
 /// The coordinates' rounding only; a wider gap has a record, which the face's integral reads.
-pub(crate) fn rim(face: Face<'_>) -> Result<f64, MassError> {
+/// Its evaluations are charged, a piece's before they are made, and the stop flag is asked.
+pub(crate) fn rim(face: Face<'_>, meter: &mut Meter<'_>) -> Result<f64, MassError> {
+    let at = Entity::from(face.id());
     let surface = face.surface();
     let domain = surface.domain();
     let boundary = pieces_over(face, (domain.u.period(), domain.v.period()), &[])?;
     let (mut far, mut length) = (0.0_f64, 0.0);
     for p in &boundary.pieces {
+        meter
+            .charge_aside(u64::from(SAMPLES) + 1)
+            .map_err(|f| fail(at, f))?;
         let mut last: Option<Point3> = None;
         for i in 0..=SAMPLES {
             let t = p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(SAMPLES);
-            let at = surface.point(p.point(t));
-            far = far.max((at - Point3::ORIGIN).length());
-            length += last.map_or(0.0, |l| (at - l).length());
-            last = Some(at);
+            let here = surface.point(p.point(t));
+            far = far.max((here - Point3::ORIGIN).length());
+            length += last.map_or(0.0, |l| (here - l).length());
+            last = Some(here);
         }
     }
     Ok(far * gamma(ORIGIN_ROUNDINGS) * length)
