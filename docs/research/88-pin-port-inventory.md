@@ -174108,14 +174108,18 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   has exact sections with it whatever way its axis lies in it. The smooth edges crossed run under that motion as far as the edge does, and
   no other smooth edge of the faces crossed comes between its ends (`Sides::steady`): a round that ends half way leaves a wall that goes on up.
   One cut short by the cap the edge itself ends at counts as whole: past it there is no more part (a top that leans; main holds those by PF9077).
+  Where a side's section leaves a face is solved on every edge of it (`Curve::property_zeros`); a touch, or an edge that ends on the plane,
+  leaves the side unknown. On any doubt the ask stays an angle, and where a side would roll it is refused (`AngleNotHeld`): nothing holds it
+  there (row PF5618).
 - **A foot over a leaning cap** (review 1343A). Where a foot stands so far off that no ball meets the edge's own two surfaces, the faces beyond are
   tried at seventeen stations, the edge's two ends among them (`tangent_roll::carried_past`). Under a top that leans down away from the edge the foot
   at the long end is over the top, and it was read as off the face beyond: 2 at 70 degrees beside an arc r 2 of 15 degrees refused as too large, a
   thirteenth of the distance named, and so its two distances on main. A held chamfer's foot past a flat cap that ends both the edge and
   the face beyond counts as carried (`past_cap`); the one at the middle must stand on the face.
-  Where a side's section leaves a face is solved on every edge of it (`Curve::property_zeros`); a touch, or an edge that ends on the plane,
-  leaves the side unknown. On any doubt the ask stays an angle, and where a side would roll it is refused (`AngleNotHeld`): nothing holds it
-  there (row PF5618).
+  So is the foot on the side not rolled, where its face rolls on too (1.885 at 70 between two arcs r 2 of 60 degrees that bend one way).
+- **Under a leaning top a split arc is refused `PastFace` or built by a hair** (row PF10105), by the angle and by the distances: 2.513 at 20 on an
+  arc r 4 in two faces, by the angle, is refused at a slope of 0.02 and 0.1 on main c17f2a3c4e and built here, and refused at 0.01 here and built
+  there. In one face it is right at each.
 - **A foot known to be past its surface is never left to the offsets** (review 1319R). `Sides::steady` says no for a transition that stops short of
   the cap, and the ask then went on as an angle with nothing said: 13.589522 for 12.054043 (1.1 at 45 beside a wall 1 high under a round r 2, the
   cap `x = 10 - 0.2 z`; main too). Before an ask is left to the offsets of the edge's own two surfaces the strip between the edge and each foot
@@ -174155,5 +174159,11 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   change elsewhere along the edge is not seen. A smooth edge within sixteen zones of the picked edge is not read either, and the walk
   stops at that face, so a transition after such a sliver is missed. "On a face it came over" means within sixteen zones of that
   face's support surface; the face's own trim is not asked.
+- **Asked for both limits** (main c17f2a3c4e and this cure alike on all 418 rows; analytic, nets, nets with promotion off, Sample and Prove). A net
+  split at a knot, an arc r 4 of 100 degrees cut at 90 or at 3 mm, and two nets joined with a jump in the second or the third derivative or
+  none: chamfers right by hand sections, rounds within 1.3 in 10,000 as on the uncut net, a chamfer whose foot passes the joint right or refused `RunOut`. A wall round whose
+  foot leaves the flat only off the middle, its smooth edge leaning 0.02, -0.02 and 0.08 along the edge: equal chamfers right or refused `Trim`,
+  rounds within 0.2 percent of flat hand sections, which is no proof of them. No wrong body was found there; that is not a proof that none is.
+- The same fault between analytic faces, an arc split in two under a ball of 7, is row PF10463.
 - The shape itself, on the face beyond, is not built. solidcore builds the round (11.710994), so the row stays open.
 - **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`.

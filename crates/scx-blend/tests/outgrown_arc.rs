@@ -1510,6 +1510,34 @@ fn an_angle_far_past_an_arc_under_a_leaning_top_is_held() {
     }
 }
 
+/// 1.885 at 70 degrees on an arc r 2 that bends away 60 degrees, its other foot past an arc r 2 of 60
+/// the other way, under a leaning top: at the edge's end both feet are over the top, the one that
+/// rolls over nothing too.
+#[test]
+fn an_angle_whose_feet_are_both_over_a_leaning_top_is_held() {
+    let row = Row {
+        walls: [(2.0, 1.0, 60.0), (2.0, -1.0, 60.0)],
+        corner: 90.0,
+        parts: 1,
+        on: 1,
+        ask: (0.6 * PI, 70.0),
+        other: 6.524_292,
+        takes: 0.0,
+    };
+    for (m, takes) in [(0.01, 74.788_625), (0.2, 71.305_057)] {
+        let body = under_leaning_top(&row, m);
+        let (edge, size) = row.ask(&body, false, false);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = taken(&body, edge, size.clone(), proofs)
+                .unwrap_or_else(|e| panic!("{m} {proofs:?}: {e:?}"));
+            assert!(
+                (got - takes).abs() < 1e-5 * takes,
+                "{m} {proofs:?}: {got}, not {takes}"
+            );
+        }
+    }
+}
+
 /// 5 at 35 degrees on an arc r 4 that bends away 35 degrees, a corner of 65 under a top that leans 0.2:
 /// 102.140618 is right, and held as an angle it took 638.115874 in Prove with no word. Its end does not
 /// fit, and it is refused there.

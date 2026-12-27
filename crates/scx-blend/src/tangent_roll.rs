@@ -892,7 +892,12 @@ fn carried_past(
                 let grow = c.station.bound() + tolerance.mm();
                 if smooth {
                     let held = on_face(body, e, face, uv, foot, grow, budget, stop)?;
-                    if !held.value {
+                    // (cut off at the cap, as below)
+                    let cut = !held.value
+                        && by_law
+                        && i > 0
+                        && past_cap(body, e, [f, f], foot, grow, budget, stop)?;
+                    if !(held.value || cut) {
                         return Ok(Retried {
                             value: None,
                             retried: held.retried.or(asked),
@@ -904,12 +909,12 @@ fn carried_past(
             let grow = c.station.bound() + tolerance.mm();
             let held = on_face(body, e, face, uv, foot, grow, budget, stop)?;
             // a held chamfer's foot past the cap its edge ends at is cut off there, not off the face
-            if !held.value
-                && !(by_law
-                    && i > 0
-                    && kept.is_some()
-                    && past_cap(body, e, [f, on], foot, grow, budget, stop)?)
-            {
+            let cut = !held.value
+                && by_law
+                && i > 0
+                && kept.is_some()
+                && past_cap(body, e, [f, on], foot, grow, budget, stop)?;
+            if !(held.value || cut) {
                 return Ok(Retried {
                     value: None,
                     retried: held.retried.or(asked),
@@ -941,7 +946,7 @@ fn carried_past(
 
 /// Whether `foot`, off face `onto`, is past a flat cap that edge `e` ends at and that ends `onto`
 /// too: a cap that leans cuts the face beyond shorter than the edge, and the part ends there. `off`
-/// is the face rolled off.
+/// is the face rolled off, `onto` itself where none is.
 ///
 /// # Errors
 ///
@@ -960,7 +965,7 @@ fn past_cap(
         return Ok(false);
     };
     let own: Vec<FaceId> = edge.fins().map(|fin| fin.face).collect();
-    for x in beyond.uses().map(|u| u.edge()) {
+    for x in beyond.uses().map(scx_brep::Use::edge) {
         for cap in x.fins().map(|fin| fin.face) {
             if cap == onto || cap == off || own.contains(&cap) {
                 continue;
