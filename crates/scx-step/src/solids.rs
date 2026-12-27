@@ -230,7 +230,7 @@ pub(crate) fn build(
 }
 
 /// What `body`, a solid given by its construction, is made from: what the file says at its own
-/// entity, or at the root of its `CSG_SOLID`. None where that root is a solid by its faces.
+/// entity, or at the root of its `CSG_SOLID`, a primitive or an operation.
 pub(crate) fn source(ex: &Exchange, body: &ImportedBody) -> Option<SourceSolid> {
     let reader = Reader::new(ex, body.context.units);
     let (entity, solid) = match reader.solid(body.entity).ok()? {

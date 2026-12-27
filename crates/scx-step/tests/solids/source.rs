@@ -221,9 +221,8 @@ fn a_mirrored_and_scaled_copy() {
     }
 }
 
-/// Of a tree with operations the last one is kept, with its operands by number, whether the tree is
-/// a body or another solid's; of a copy the copy, with its move; of a tree that is a solid by its
-/// faces nothing.
+/// Of a tree with operations the last one is kept, with its operands by number; of a copy the copy,
+/// with its move, and what it copies by number, also where that is a copy itself.
 #[test]
 fn operations_and_copies() {
     let records = format!(
@@ -236,14 +235,12 @@ fn operations_and_copies() {
 #46=SOLID_REPLICA('b',#40,#47);
 #47=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#48,1.,$);
 #48=CARTESIAN_POINT('',(1.,2.,3.));
-#49=CSG_SOLID('c',#46);
-#60=CSG_SOLID('d',#200);
-{}",
-        PLAIN.records(),
-        faceted("MANIFOLD_SOLID_BREP", 200, PLAIN, [0.0; 3], [1.0, 2.0, 3.0])
+#49=SOLID_REPLICA('c',#46,#47);
+",
+        PLAIN.records()
     );
     for unit in [Unit::Mm, Unit::Inch] {
-        let got = read(&part(unit, "#40,#46,#49,#60", &records));
+        let got = read(&part(unit, "#40,#46,#49", &records));
         assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
         assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
         let of = |id: u64| {
@@ -264,9 +261,9 @@ fn operations_and_copies() {
             (operator, first, second),
             (SolidOperator::Difference, 42, 43)
         );
-        for (id, entity) in [(46, 46), (49, 46)] {
+        for (id, of_solid) in [(46, 40), (49, 46)] {
             let copy = of(id).unwrap();
-            assert_eq!(copy.entity, entity);
+            assert_eq!(copy.entity, id);
             let Solid::Replica {
                 parent,
                 transformation,
@@ -274,12 +271,11 @@ fn operations_and_copies() {
             else {
                 panic!("{copy:?}");
             };
-            assert_eq!(parent, 40);
+            assert_eq!(parent, of_solid);
             assert_eq!(
                 transformation.origin,
                 [1.0, 2.0, 3.0].map(|c| c * unit.mm())
             );
         }
-        assert_eq!(of(60), None);
     }
 }

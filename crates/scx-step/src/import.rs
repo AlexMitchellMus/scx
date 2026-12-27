@@ -1325,7 +1325,7 @@ pub struct Built {
     /// The body.
     pub body: Brep,
     /// The primitive or sweep the file gives the body by, or the last operation or copy; `None` for
-    /// one given by its faces, also as the whole tree of a `CSG_SOLID`, and for one the import-time
+    /// one given by its faces, and for one the import-time
     /// heal changed ([`Note::Healed`], [`Note::CuspsHealed`]).
     ///
     /// The body is of these sizes, and in this place in its part, but for what
