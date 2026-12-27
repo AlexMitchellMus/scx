@@ -100,6 +100,7 @@ use crate::insert::{NoItems, reported};
 use crate::keep_features::operand_origins;
 use crate::{MadeBlend, Size};
 
+mod apart;
 mod error;
 mod lid;
 mod section;

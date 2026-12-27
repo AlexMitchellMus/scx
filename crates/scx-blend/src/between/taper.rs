@@ -31,6 +31,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Blend;
 use scx_surface::{Cone, Cylinder, Surface};
 
+use super::apart;
 use super::lid::{self, Work};
 use super::section::{Pair, Shape};
 use super::sheet::{Rounds, Shop, filling};
@@ -47,8 +48,9 @@ use crate::MadeBlend;
 /// One that does so between them is still met by the union ([`placed`]).
 const READ: usize = 129;
 
-/// How many heights the material between two rounds is measured at.
-const HEIGHTS: usize = 17;
+/// How often the stretch in which two rounds meet is halved, to name where: to a part in ten
+/// million of it.
+const HALVES: usize = 24;
 
 /// Whether a side of the gap is, or holds, a cone.
 pub(super) fn is_tapered(body: &Brep, sides: &[Vec<FaceId>; 2]) -> bool {
@@ -564,12 +566,15 @@ const SMALLER: [f64; 5] = [0.95, 0.9, 0.8, 0.7, 0.5];
 const SPARE: f64 = 0.02;
 
 /// What the balls of `gap` close between the heights `levels`, or why they close nothing.
+/// Two rounds are proved to stay apart ([`apart::meet`]).
 fn rounds(
     gap: &Gap,
     sizes: [f64; 2],
     asked: &Named,
     [low, high]: [f64; 2],
     zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Rounds, BetweenError> {
     let least = LEAST_ZONES * zone;
     let tracks = sizes.map(|r| gap.track(r));
@@ -665,12 +670,22 @@ fn rounds(
         }
     };
     if tracks.iter().all(|t| t.saddle_floor() > high + least) {
-        for k in 1..HEIGHTS {
-            let z = low + (high - low) * k as f64 / (HEIGHTS - 1) as f64;
-            let [thin, x] = thick(z)?;
-            if thin <= least {
-                return Err(ridge(x, z));
+        if let Some([x, z]) = apart::meet(&tracks, [low, high], (least, zone), budget, stop)? {
+            // the height they meet at, from the lower level on; a place that is only not proved
+            // stands as it is
+            let (mut under, mut at) = (low, [x, z]);
+            if thick(z)?[0] <= least {
+                for _ in 0..HALVES {
+                    let mid = f64::midpoint(under, at[1]);
+                    let [thin, x] = thick(mid)?;
+                    if thin <= least {
+                        at = [x, mid];
+                    } else {
+                        under = mid;
+                    }
+                }
             }
+            return Err(ridge(at[0], at[1]));
         }
         // two large balls meet again beyond the smaller wall
         for z in [low, high] {
@@ -796,7 +811,7 @@ pub(super) fn fill(
     ];
     let [read_a, read_b] = &reads;
     let levels = Gap::levels([read_a, read_b], &tracks, zone)?;
-    let rounds = rounds(&gap, sizes, &asked, levels, zone)?;
+    let rounds = rounds(&gap, sizes, &asked, levels, zone, budget, cx.stop)?;
     let halves = match (&rounds, asked.halves) {
         (Rounds::Two(_), halves) => halves?.to_vec(),
         (Rounds::One { .. }, halves) => vec![halves.map_or(first, |h| h[0])],

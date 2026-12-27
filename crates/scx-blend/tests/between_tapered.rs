@@ -723,12 +723,22 @@ fn a_point_has_nothing_to_choose_at_one_round() {
 
 #[test]
 fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
-    let pair = unlike();
-    let b = pair.body([3.0; 2], true);
+    // walls that draw apart upwards, and ones that draw apart downwards, which are read turned
+    let widening = Pair {
+        radius: [15.0, 12.0],
+        fall: [-0.2, -0.1],
+        apart: 44.0,
+    };
+    keep_their_sizes(&unlike(), 3.0);
+    keep_their_sizes(&widening, 8.0);
+}
+
+fn keep_their_sizes(pair: &Pair, top: f64) {
+    let b = pair.body([top; 2], true);
     let sides = pair.sides(&b);
     let swapped = [sides[1].clone(), sides[0].clone()];
     let radii = |sides: &[Vec<FaceId>; 2]| {
-        let out = run(&b, &both(&pair, sides, [15.0, 16.0])).unwrap();
+        let out = run(&b, &both(pair, sides, [15.0, 16.0])).unwrap();
         full_clean(out.body(), "two sizes");
         let sizes = out.made.iter().map(|m| match m.blend() {
             MadeBlend::Rolled(r) => r.size().length().mm(),
@@ -748,10 +758,70 @@ fn two_rounds_keep_their_sizes_when_the_sides_are_swapped() {
     close(w, v, 1e-10, "two sizes");
     close(
         v - vol(&b),
-        pair.volume([15.0, 16.0], [0.0, 3.0]),
+        pair.volume([15.0, 16.0], [0.0, top]),
         2e-6,
         "two sizes",
     );
+}
+
+/// A ball as large as four bosses rolls beside a steep wall: at some heights near the filling's no
+/// ball touches both walls, and the search for a round's points must not go there.
+#[test]
+fn a_ball_beside_a_steep_wall_and_a_straighter_one() {
+    let pair = Pair {
+        radius: [15.0, 10.0],
+        fall: [-0.1, 1.0],
+        apart: 55.0,
+    };
+    built((&pair, [8.0; 2], true), [60.0; 2], (1, &[2, 2]), "steep");
+}
+
+/// Two rounds of two sizes that meet below the tops leave a ridge, named where they first meet:
+/// at that place the balls in front and behind reach the same point.
+#[test]
+fn rounds_of_two_sizes_that_meet_name_where() {
+    let pair = Pair::alike(16.0, 0.2, 40.0);
+    let b = pair.body([12.6; 2], true);
+    let e = refused(&b, &both(&pair, &pair.sides(&b), [8.0, 9.0]));
+    let BetweenError::Ridge { at, .. } = e else {
+        panic!("{e:?}")
+    };
+    let between = |z: f64| pair.edge(8.0, at.x, z) + pair.edge(9.0, at.x, z);
+    assert!(between(at.z).abs() < 1e-3, "{at:?} {}", between(at.z));
+    assert!(between(at.z - 0.1) > 0.1, "{at:?}");
+}
+
+/// Two whole cones, up to their tips: the ball leaves both walls far below those.
+#[test]
+fn cones_with_their_tips() {
+    let pair = Pair::alike(20.0, 0.5, 50.0);
+    built((&pair, [40.0; 2], true), [11.0; 2], (1, &[3]), "tips");
+}
+
+/// A flat wall goes with a straight boss, not with a tapered one, whichever is named first.
+#[test]
+fn a_flat_wall_beside_a_tapered_boss_is_named() {
+    let plate = block([-60.0, -60.0, -10.0], [80.0, 60.0, 0.0]);
+    let wall = block([45.0, -40.0, 0.0], [55.0, 40.0, 20.0]);
+    let boss = frustum([0.0; 3], [25.0, 15.0], 20.0, 0.0);
+    let b = union(&union(&plate, &wall), &boss);
+    let on = |of: &dyn Fn(&scx_brep::Face<'_>) -> bool| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| of(f))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let cone = on(&|f| matches!(f.surface(), Surface::Cone(_)));
+    let flat = on(&|f| {
+        f.uses()
+            .all(|u| (u.edge().start().point().x - 45.0).abs() < 1e-9)
+    });
+    assert_eq!((cone.len(), flat.len()), (1, 1));
+    let named = BetweenError::Wall { face: flat[0] };
+    let sides = [cone, flat];
+    let swapped = [sides[1].clone(), sides[0].clone()];
+    assert_eq!(refused(&b, &[ask(&sides, 14.0)]), named);
+    assert_eq!(refused(&b, &[ask(&swapped, 14.0)]), named);
 }
 
 /// The names of a round follow its own ask: the faces of side A and side B in the asked body, and
