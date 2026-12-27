@@ -11,7 +11,8 @@
 //! has (no flip on an exact zero), which the fixed order makes a fixed rule.
 //!
 //! - **Delaunay.** Incremental insertion into a triangle enclosing every point, located by
-//!   a visibility walk from the last triangle made, then Lawson's flips.
+//!   a visibility walk from the last triangle made, then Lawson's flips. Between constraints
+//!   the walk can go round for ever; then each triangle is looked at once.
 //! - **Constraints.** Each segment's crossed edges are flipped away (Sloan, 1993: flip a
 //!   crossed edge whose quadrilateral is strictly convex, else requeue it), then the new
 //!   edges are made Delaunay again by Lawson's flips, never flipping a constraint. A point
@@ -861,40 +862,52 @@ impl Cdt {
     fn locate_from(&self, t: u32, q: Point2) -> Result<Found, CdtError> {
         self.locate_recording(t, q, &mut ())
     }
+
+    /// The triangle `q` is in: by a walk from `t`, and when that goes round, by a look at each
+    /// triangle.
     fn locate_recording(
         &self,
         mut t: u32,
         q: Point2,
         watch: &mut impl Watch,
     ) -> Result<Found, CdtError> {
-        for _ in 0..=4 * self.tris.len() + 8 {
+        // Where the walk goes depends on the triangle it is in and on nothing before it, so a
+        // walk that ends is in no triangle twice.
+        for _ in 0..self.tris.len() {
             let tri = self.tri(t)?;
             watch.read(t, tri);
-            let mut on = None;
-            let mut next = None;
-            for k in 0..3 {
-                let [_, a, b] = turn(tri.v, k);
-                match orient2d(self.pt(a)?, self.pt(b)?, q) {
-                    Ordering::Less => {
-                        next = Some(nth(tri.n, k));
-                        break;
-                    }
-                    Ordering::Equal => on = Some(k),
-                    Ordering::Greater => {}
-                }
+            match self.look(t, tri, q)? {
+                Ok(found) => return Ok(found),
+                Err(k) => match nth(tri.n, k) {
+                    NONE => return Err(CdtError::Lost),
+                    u => t = u,
+                },
             }
-            match next {
-                Some(NONE) => return Err(CdtError::Lost),
-                Some(u) => t = u,
-                None => {
-                    return Ok(match on {
-                        Some(k) => Found::OnSide(t, k),
-                        None => Found::Inside(t),
-                    });
-                }
+        }
+        // The walk goes round for ever. It cannot in a Delaunay mesh, but it can where a side is
+        // an edge only because it is a constraint.
+        for (t, &tri) in (0..NONE).zip(&self.tris) {
+            watch.read(t, tri);
+            if let Ok(found) = self.look(t, tri, q)? {
+                return Ok(found);
             }
         }
         Err(CdtError::Lost)
+    }
+
+    /// Where in the triangle `t` (`tri`) the point `q` is, or the first side `q` is beyond.
+    #[inline]
+    fn look(&self, t: u32, tri: Tri, q: Point2) -> Result<Result<Found, usize>, CdtError> {
+        let mut on = None;
+        for k in 0..3 {
+            let [_, a, b] = turn(tri.v, k);
+            match orient2d(self.pt(a)?, self.pt(b)?, q) {
+                Ordering::Less => return Ok(Err(k)),
+                Ordering::Equal => on = Some(k),
+                Ordering::Greater => {}
+            }
+        }
+        Ok(Ok(on.map_or(Found::Inside(t), |k| Found::OnSide(t, k))))
     }
 
     fn insert(
@@ -2613,5 +2626,95 @@ mod tests {
             }
         }
         t.triangles().unwrap();
+    }
+
+    // The sides round the middle are edges only because they are constraints, and the walk to a
+    // point there went round them for ever: the insertion was `Lost`.
+    #[test]
+    fn a_point_the_walk_goes_round_is_inserted() {
+        let mut pts = vec![
+            p(4.0, 7.0),
+            p(-9.0, -3.0),
+            p(11.0, -9.0),
+            p(1.0, 3.0),
+            p(-4.0, -2.0),
+            p(10.0, -8.0),
+        ];
+        let segs = [
+            [0, 1],
+            [3, 4],
+            [0, 3],
+            [0, 4],
+            [1, 2],
+            [4, 5],
+            [1, 4],
+            [1, 5],
+            [2, 0],
+            [5, 3],
+            [2, 5],
+            [2, 3],
+        ];
+        let mut budget = Budget::unlimited();
+        let mut t = Triangulation::new(&pts, &segs, Lenient::No, &mut budget).unwrap();
+        let middle = p(0.0, 0.0);
+        t.insert(&[middle], &mut budget).unwrap();
+        pts.push(middle);
+        let whole = Triangulation::new(&pts, &segs, Lenient::No, &mut budget).unwrap();
+        let sorted = |t: &Triangulation| {
+            let mut tris: Vec<_> =
+                t.t.tris
+                    .iter()
+                    .map(|tri| {
+                        let mut v = tri.v;
+                        v.sort_unstable();
+                        v
+                    })
+                    .collect();
+            tris.sort_unstable();
+            tris
+        };
+        assert_eq!(sorted(&t), sorted(&whole));
+    }
+
+    // Three thin slots turned about a middle, with only the borders as segments: the shape of a
+    // plate with cuts in it. Points put in one at a time come to the middle from all sides.
+    #[test]
+    fn points_are_inserted_between_slots_about_a_middle() {
+        let border = vec![
+            p(-100.0, -100.0),
+            p(100.0, -100.0),
+            p(100.0, 100.0),
+            p(-100.0, 100.0),
+        ];
+        for turn in 0..90 {
+            let tilt = f64::from(turn) * 2f64.to_radians();
+            let mut loops = vec![border.clone()];
+            for k in 0..3 {
+                let at = f64::from(k) * 120f64.to_radians();
+                let (ox, oy) = (10.0 * fmath::cos(at), 10.0 * fmath::sin(at));
+                let (dx, dy) = (fmath::cos(at + tilt), fmath::sin(at + tilt));
+                let corner = |s: f64, w: f64| p(ox + dx * s - dy * w, oy + dy * s + dx * w);
+                loops.push(vec![
+                    corner(0.0, -0.5),
+                    corner(60.0, -0.5),
+                    corner(60.0, 0.5),
+                    corner(0.0, 0.5),
+                ]);
+            }
+            let (pts, segs) = rings(&loops);
+            let mut budget = Budget::unlimited();
+            let Ok(mut t) = Triangulation::new(&pts, &segs, Lenient::No, &mut budget) else {
+                continue;
+            };
+            for k in 0..40 {
+                let (at, r) = (
+                    f64::from(k) * 137.5f64.to_radians(),
+                    f64::from(k) * 2.0 + 0.7,
+                );
+                let q = p(r * fmath::cos(at), r * fmath::sin(at));
+                assert_eq!(t.insert(&[q], &mut budget), Ok(()), "{turn} {k}");
+            }
+            t.triangles().unwrap();
+        }
     }
 }
