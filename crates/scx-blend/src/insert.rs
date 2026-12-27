@@ -9580,6 +9580,23 @@ fn radius_fit(cause: &GeomError) -> Option<(EdgeId, f64)> {
     }
 }
 
+/// The refusal of chain `chain`'s faces. A ball that folds on a piece traced with them (row
+/// `PF10674`) is refused as one the plan traced is, so its size is named the same way.
+pub(crate) fn faces_refused(plan: &Plan, chain: usize, cause: GeomError) -> InsertError {
+    match (cause, plan.chains().get(chain)) {
+        (
+            GeomError::RollOn {
+                cause: cause @ crate::TraceError::BallFolds { .. },
+            },
+            Some(planned),
+        ) => InsertError::Plan(PlanError::Trace {
+            ask: planned.ask(),
+            cause,
+        }),
+        (cause, _) => InsertError::Geom { chain, cause },
+    }
+}
+
 /// `cause` naming `fits` in place of its own fit (an End's refusal of [`radius_fit`]).
 fn with_fit(cause: GeomError, fits: f64) -> GeomError {
     match cause {
@@ -19892,7 +19909,7 @@ fn once_routed(
             None => chain_faces(
                 body, plan, chain, tolerance, opts.fit, nets, budget, cx.stop,
             )
-            .map_err(|cause| InsertError::Geom { chain, cause })?,
+            .map_err(|cause| faces_refused(plan, chain, cause))?,
         };
         // a net built under `Proofs::Defer` (row PF2482) is noted, so a memo filled meanwhile
         // is kept as deferred (research 99 §6)

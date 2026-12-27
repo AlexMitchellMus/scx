@@ -945,11 +945,14 @@ fn least_between(
 /// rim (radius 6), and is regular along the whole foot.
 ///
 /// The ball is read at the ends and the middle of the piece's spans, from the marched feet, and
-/// each least progress between two of them is found by golden section. The size named is the
-/// largest that does not fold at the worst place on the piece's own faces.
+/// each least progress between two of them is found by golden section. The size named is one
+/// that does not fold at the worst place on the piece's own faces, no maximum: a smaller ball's
+/// piece is another one.
 ///
-/// Sampled, as the scan is ([`Owed::BallsFold`]): a ball found regular is not claimed to be.
-/// Judged for one constant radius, as there; a law's piece is not.
+/// Sampled, as the scan is: [`Owed::BallsFold`] is the basis of the refusal, and a ball found
+/// regular is not claimed to be. A dip narrower than the stations can be missed, and a section
+/// that does not settle is not read. Judged for one constant radius, as there; a law's piece is
+/// not (row `PF10677`).
 ///
 /// perf: three sections a span and some 27 more a dip, each a Newton step or two from the marched
 /// feet, on a piece rolled on over a seam only.
