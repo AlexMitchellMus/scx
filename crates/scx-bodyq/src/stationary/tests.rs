@@ -782,3 +782,52 @@ fn the_original_and_adjacent_copies_do_not_cover_a_second_turn() {
         );
     }
 }
+
+// Both ways past the knots at once: a copy across the cut of `u`, and
+// the end polynomial past the open end of `v`.
+#[test]
+fn a_wrapped_trim_past_an_open_end_reads_the_copies_and_the_continuation() {
+    let end = 1. - 1e-6;
+    let short = |body: &Brep| {
+        let id = body.faces().next().unwrap().id();
+        let u = KnotVector::new(1, vec![0., 0., 1., 2., 3., 3.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., end, end]).unwrap();
+        let points = [(0., 0.), (1., 0.), (0., 1.), (0., 0.)]
+            .into_iter()
+            .flat_map(|(x, y)| [0., end].map(|z| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None).unwrap();
+        let mut draft = body.edit();
+        draft.face_mut(id).unwrap().surface = Surface::from(net.with_period(U).unwrap());
+        draft
+            .finish(&Document::default())
+            .map_err(|e| e.cause)
+            .unwrap()
+            .0
+    };
+    for cut in [0., 3.] {
+        let body = short(&wrapped_corner(cut));
+        let face = body.faces().next().unwrap();
+        let reach = face.net_reach().unwrap();
+        assert!(reach.y_max() >= 1. && (reach.x_min() < 0. || reach.x_max() > 3.));
+        let excludes = |p, cap| {
+            excludes_interior_minimum(
+                face,
+                p,
+                Length::from_mm(cap),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        // a foot past the open end, on either side of the cut and on it
+        let z = end.midpoint(1.);
+        for (x, y) in [(0., 0.5), (0.5, 0.), (0., 0.)] {
+            assert!(!excludes(Point3::new(x, y, z), 1e-7), "cut {cut}: {x} {y}");
+        }
+        // the omitted diagonal, away from the end
+        assert!(excludes(Point3::new(0.5, 0.5, 0.5), 0.25));
+        // the vertical slope holds on the continued cells too
+        assert!(excludes(Point3::new(-1., -1., 2.), 3.));
+    }
+}
