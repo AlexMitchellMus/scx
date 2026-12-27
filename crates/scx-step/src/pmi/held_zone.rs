@@ -15,13 +15,27 @@ use super::{
     ZoneDirection, ZoneWithDatum,
 };
 
+/// A runout definition, with the part of the features it is measured from, where it names some.
+struct HeldRunout {
+    definition: u64,
+    of: Option<u64>,
+    runout: Runout<FileItem>,
+}
+
+impl HeldRunout {
+    /// Whether a frame of the part `shape` can hold it.
+    fn is_of(&self, shape: u64) -> bool {
+        self.of.is_none_or(|of| of == shape)
+    }
+}
+
 /// What one zone holds, by the file's entities: the definition of each projection, the shape
 /// aspect of each plane and the definition of each runout.
 #[derive(Default)]
 struct HeldZone {
     projections: Vec<(u64, Projection<FileItem>)>,
     planes: Vec<(u64, AffectedPlane)>,
-    runout: Vec<(u64, Runout<FileItem>)>,
+    runout: Vec<HeldRunout>,
     /// How many visits handing them to one tolerance takes.
     size: usize,
 }
@@ -36,6 +50,9 @@ pub(super) struct HeldZones {
     units: ContextUnits,
     /// The frames for which the shared definitions and planes did not fit.
     without: BTreeSet<u64>,
+    /// The part of each frame that shares its zone with one of another part, and so does not hold
+    /// the runouts measured from features of that.
+    elsewhere: BTreeMap<u64, u64>,
     /// Frames that hold the zone's own datum system and direction or orientation.
     pub(super) directed: BTreeSet<u64>,
 }
@@ -49,7 +66,11 @@ impl HeldZones {
                 [
                     z.projections.iter().map(|p| p.0).collect(),
                     z.planes.iter().map(|p| p.0).collect(),
-                    z.runout.iter().map(|p| p.0).collect(),
+                    z.runout
+                        .iter()
+                        .filter(|r| self.elsewhere.get(&id).is_none_or(|&s| r.is_of(s)))
+                        .map(|r| r.definition)
+                        .collect(),
                 ]
             })
     }
@@ -147,23 +168,27 @@ impl Reader<'_> {
     }
 
     /// The orientation's reference is a relationship, with two distinct roles. Do not
-    /// substitute an absolute angle for one whose reference is missing or unreadable.
+    /// substitute an absolute angle for one whose reference is missing or unreadable, or is of one
+    /// more kind. Its ends are of one part, given with it: the zone's own need not be the part of
+    /// each tolerance that shares it.
     fn runout_reference(
         &self,
-        zone: u64,
         relation: &Param,
         left: &mut usize,
-    ) -> Option<RunoutReference<FileItem>> {
+    ) -> Option<(u64, RunoutReference<FileItem>)> {
         let e = self.find(relation.as_ref_id()?)?;
         let [name, description, from, to] = e.record("SHAPE_ASPECT_RELATIONSHIP")? else {
             return None;
         };
+        if e.records().len() > 1 {
+            return None;
+        }
         let name = name.as_str()?;
         let description = match description {
             Param::Unset => None,
             p => Some(p.as_str()?),
         };
-        let shape = self.shape(zone)?;
+        let shape = self.shape(from.as_ref_id()?)?;
         let mut items = |p: &Param| {
             let aspect = p.as_ref_id()?;
             if self.shape(aspect) != Some(shape) {
@@ -175,16 +200,17 @@ impl Reader<'_> {
         let related = items(to)?;
         let text = name.len().saturating_add(description.map_or(0, str::len));
         *left = left.checked_sub(text / super::MAX_TEXT)?;
-        Some(RunoutReference {
+        let reference = RunoutReference {
             name: name.to_owned(),
             description: description.map(str::to_owned),
             relating,
             related,
-        })
+        };
+        Some((shape, reference))
     }
 
     /// The angle belongs to the orientation, never to the tolerance itself.
-    fn runout(&self, zone: u64, id: u64, left: &mut usize) -> Option<Runout<FileItem>> {
+    fn runout(&self, id: u64, left: &mut usize) -> Option<HeldRunout> {
         let definition = self.find(id)?;
         let kind = "RUNOUT_ZONE_DEFINITION";
         if !definition.has(kind)
@@ -200,6 +226,9 @@ impl Reader<'_> {
         let base = "RUNOUT_ZONE_ORIENTATION";
         let relative = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
         let (angle, relation) = if e.is_complex() {
+            if e.records().len() > 2 {
+                return None;
+            }
             let [angle] = e.record(base)? else {
                 return None;
             };
@@ -216,20 +245,28 @@ impl Reader<'_> {
         };
         let angle_rad = self.zone_angle(angle)?;
         let reference = match relation {
-            Some(p) => Some(self.runout_reference(zone, p, left)?),
+            Some(p) => Some(self.runout_reference(p, left)?),
             None => None,
         };
-        Some(Runout {
+        let (of, reference) = reference.unzip();
+        let runout = Runout {
             angle_rad,
             reference,
+        };
+        Some(HeldRunout {
+            definition: id,
+            of,
+            runout,
         })
     }
 
-    /// Read shared definitions once and count the items copied into each frame.
+    /// Read shared definitions once and count the items copied into each frame, which is of the
+    /// part `shape`.
     pub(super) fn fill_zone(
         &self,
         id: u64,
         zone: u64,
+        shape: u64,
         room: &mut Room,
         t: &mut Tolerance<FileItem>,
     ) {
@@ -246,9 +283,9 @@ impl Reader<'_> {
                 .zone_definitions(zone)
                 .iter()
                 .take(MAX_HELD)
-                .filter_map(|&d| Some((d, self.runout(zone, d, left)?)))
+                .filter_map(|&d| self.runout(d, left))
                 .collect();
-            let references = runout.iter().filter_map(|(_, r)| r.reference.as_ref());
+            let references = runout.iter().filter_map(|r| r.runout.reference.as_ref());
             let mut size = from.sum::<usize>() + planes.len() + runout.len();
             for d in references {
                 let text = d.name.len() + d.description.as_ref().map_or(0, String::len);
@@ -270,7 +307,11 @@ impl Reader<'_> {
         *left = rest;
         t.projected = held.projections.iter().map(|p| p.1.clone()).collect();
         t.affected_planes = held.planes.iter().map(|p| p.1).collect();
-        t.runout = held.runout.iter().map(|p| p.1.clone()).collect();
+        let own = held.runout.iter().filter(|r| r.is_of(shape));
+        t.runout = own.map(|r| r.runout.clone()).collect();
+        if t.runout.len() < held.runout.len() {
+            zones.elsewhere.insert(id, shape);
+        }
     }
 }
 

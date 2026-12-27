@@ -26,7 +26,7 @@ use super::{
 /// The most modifiers, projections and planes one record holds, more than the tables have: a
 /// file's records share datum systems and zones, so without a bound it could ask for the product
 /// of two of its counts.
-pub(super) const MAX_HELD: usize = 64;
+pub(crate) const MAX_HELD: usize = 64;
 
 /// The word of a modifier a record can hold: one of an enumeration, not past what is kept of a
 /// text.

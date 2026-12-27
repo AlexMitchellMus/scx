@@ -333,6 +333,12 @@ impl<'p> Seen<'_, 'p> {
             }
             Toleranced::Feature | Toleranced::Group(_) => self.feature(&t.items)?,
         }
+        // The reader counts a zone's definitions of every kind together.
+        let definitions = t.projected.len() + t.runout.len() + usize::from(t.non_uniform);
+        let count = definitions.max(t.affected_planes.len());
+        if count > crate::pmi::MAX_HELD {
+            return Err(PmiCause::TooManyZoneDefinitions { count });
+        }
         // A zone may project from a feature that names nothing.
         let mut from = t.projected.iter().map(|p| &p.from);
         from.try_for_each(|f| {

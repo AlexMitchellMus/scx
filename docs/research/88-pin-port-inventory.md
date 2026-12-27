@@ -174548,3 +174548,11 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - A ball whose circle ends short of the rim but passes over the rim by less than the resolution touches it there: the union says `Pinched` at that point of the rim, and rightly.
 - pin: solidcore (e5dbdcde30) joins at the zone, cuts nothing and shares nothing up to 1.5e-5; not followed (docs/12 `bodies-the-resolution-deep-in-each-other-left-apart`).
 - Tests: scx-boolean `ball_at_the_zone.rs`, `ball_ring/tests.rs`; scx-ssi `seam_circles.rs`; `thin_lens.rs` changes its answer for a ball on a block at the zone, from the weld to the circle. Acid test 4's `final` and `pair` are held to their truths. sampled: none. retries: none. slow-downs: three exact dot products for a ball's seam on a plane's face with no hit; closed forms only.
+
+## PF10543 as built (12-27, PR #855 by maxwxyz, part of issue #423): offset, direction and runout of a tolerance zone
+
+- **Held now, read and written**: the signed offset of a projected zone beside its length; a directed or oriented zone with the datum system of its own; a runout zone's angles and the two features one may be measured from, in their order. Before, each was a listed loss. The records and rules are in research/100 ("Zone definitions and directions").
+- **Editions**, against the long forms of 1 to 4: offset and runout are in all four; directed and oriented zones from 2; `ANGULAR` and `SYMMETRICAL_TO` as directions from 4. A tolerance the asked edition has no record for is left out and listed, or the strict writer refuses.
+- **Ours on top**: the second end of a runout reference is no component of a group it starts from (for user attributes too); a reference is held only by a tolerance of its ends' part, also where two share a zone; a zone with more than 64 definitions, or planes, is not written (`step_pmi_too_many_zone_definitions`), as the reader would drop the rest; a reference by a relationship of one more kind is listed and not held. The product data seed of `scx-fuzz` has the new records.
+- `scx-qif` names a direction and a runout and leaves the tolerance out, as for a projected zone.
+- Tests: scx-step `tests/write/tolerances.rs`, scx-qif `tests/qif/requirements.rs`. sampled: none. retries: none. slow-downs: none measured. solidcore: not asked, file reading only.

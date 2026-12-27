@@ -1064,6 +1064,15 @@ pub(super) fn defined_zone(e: &Instance) -> Option<u64> {
         .as_ref_id()
 }
 
+/// The relationship that gives the direction the runout orientation `e` is measured from. Its
+/// second feature is no component of the first, though a composite has every other one it relates
+/// to for its own.
+pub(crate) fn direction_relationship(e: &Instance) -> Option<u64> {
+    let name = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    e.has(name)
+        .then(|| attributes(e, name, 1).first()?.as_ref_id())?
+}
+
 /// Whether a `SHAPE_ASPECT_RELATIONSHIP` of the attributes `p` relates a tolerance zone or a
 /// toleranced feature to a plane it lies by (RP 4.1 §6.9.2.1): its description says so, or its
 /// name.

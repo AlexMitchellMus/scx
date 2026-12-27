@@ -116,8 +116,9 @@ pub use dimension_modifier::{DimensionModifier, Principle};
 pub(crate) use dimensions::MAX_NOTES;
 pub use format::{Format, Unit};
 pub use general::{Allowed, Applies, Cell, General};
-pub(crate) use losses::MAX_TEXT;
+pub(crate) use held::MAX_HELD;
 pub use losses::{Loss, Partial};
+pub(crate) use losses::{MAX_TEXT, direction_relationship};
 pub use modifier::ToleranceModifier;
 pub use note::{Line, Note, NoteOn};
 pub(crate) use notes::{PROPERTY as NOTE_PROPERTY, is_note};
@@ -1041,6 +1042,7 @@ impl<'a> Reader<'a> {
         };
         let all = ex.in_id_order();
         let mut planes = Vec::new();
+        let (mut related, mut directions) = (Vec::new(), BTreeSet::new());
         for (id, e) in all.iter() {
             // A kind of one of these has its attributes in that record where it is written as
             // a complex instance.
@@ -1115,7 +1117,7 @@ impl<'a> Reader<'a> {
                     match (at(2), at(3)) {
                         (Some(a), Some(b)) if plane => planes.push((a, b)),
                         (Some(a), b) if !plane => {
-                            r.related.entry(a).or_default().push(b.unwrap_or(NOWHERE));
+                            related.push((id, a, b.unwrap_or(NOWHERE)));
                         }
                         _ => {}
                     }
@@ -1150,6 +1152,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 _ => {
+                    directions.extend(direction_relationship(e));
                     if let Some(zone) = losses::zone_params(e) {
                         for t in losses::members(zone.first()) {
                             if let Some(t) = t.as_ref_id() {
@@ -1168,6 +1171,11 @@ impl<'a> Reader<'a> {
         }
         r.names = losses::names(&all, &r.values);
         r.all = all;
+        for (id, a, b) in related {
+            if !directions.contains(&id) {
+                r.related.entry(a).or_default().push(b);
+            }
+        }
         for (a, b) in planes {
             // A zone is no plane: written the other way round, it is the second.
             let zone = |id| r.find(id).is_some_and(|e| losses::zone_params(e).is_some());
@@ -1618,7 +1626,7 @@ impl<'a> Reader<'a> {
             lower: Vec::new(),
         };
         if let Some(z) = zone {
-            self.fill_zone(id, z, room, &mut tolerance);
+            self.fill_zone(id, z, shape, room, &mut tolerance);
         }
         debug_assert_eq!(tolerance.contradiction(), None);
         Ok((shape, (tolerance, ids)))

@@ -1339,6 +1339,310 @@ fn runout_never_loses_its_reference_or_takes_a_length_as_an_angle() {
     }
 }
 
+/// A composite's components are what it has a relationship to, but not the second end of the
+/// direction a runout is measured from: that would be a part of the first.
+#[test]
+fn a_runouts_direction_adds_nothing_to_the_group_it_starts_from() {
+    let (b, top) = plain();
+    let centre = |k, v| on(0, Item::CentreOf(vec![plane(&b, k, 0.0), plane(&b, k, v)]));
+    let centres = vec![centre(0, 40.0), centre(1, 30.0)];
+    let faces = vec![top.clone(), on(0, Item::Face(plane(&b, 0, 0.0)))];
+    let with = |relating, related| Tolerance {
+        runout: vec![Runout {
+            angle_rad: 0.5,
+            reference: Some(RunoutReference {
+                name: String::new(),
+                description: None,
+                relating,
+                related,
+            }),
+        }],
+        ..position()
+    };
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
+    back(vec![
+        with(vec![top.clone()], centres.clone()),
+        with(centres, vec![top]),
+        with(faces, vec![bottom]),
+    ]);
+
+    // Faces 11 and 13 as a set, as a group, and as the group a tolerance is on.
+    let set = "#65=SHAPE_ASPECT('',$,#1,.T.);
+#66=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#65,#10,SET_REPRESENTATION_ITEM((#11,#13)));";
+    let group = "#65=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);
+#66=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#20);
+#67=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#30);
+#68=FLATNESS_TOLERANCE('on the group','',#40,#65);";
+    for feature in [set, group] {
+        let more = format!(
+            "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#22);\n{feature}"
+        );
+        let got = changed("", "", &more);
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let tolerances = &got.parts[0].pmi.tolerances;
+        let reference = tolerances[0].runout[0].reference.as_ref().unwrap();
+        let first = [FileItem::Face(11), FileItem::Face(13)];
+        assert_eq!(reference.relating, first, "{feature}");
+        assert_eq!(reference.related, [FileItem::Face(12)], "{feature}");
+        if let Some(t) = tolerances.iter().find(|t| t.name == "on the group") {
+            assert_eq!(t.items, first);
+        }
+    }
+}
+
+/// Two parts, and one zone for a tolerance of each: the runout is held by the tolerance of the
+/// part its two ends are of, whichever the zone says it is of, and is a loss for the other.
+#[test]
+fn a_runouts_reference_is_of_the_tolerances_own_part() {
+    for of_zone in [1, 70] {
+        let zone = PLAIN_ZONE
+            .replace("#1,", &format!("#{of_zone},"))
+            .replace("(#43)", "(#43,#76)");
+        let more = format!(
+            "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,#72,#74);
+#65=RUNOUT_ZONE_DEFINITION(#45,(),#66);
+#66=RUNOUT_ZONE_ORIENTATION(#61);
+#70=PRODUCT_DEFINITION_SHAPE('','',#9901);
+#9901=PRODUCT_DEFINITION('','',$,$);
+#71=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#78,#79),$);
+#72=SHAPE_ASPECT('',$,#70,.T.);
+#73=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#72,#71,#78);
+#74=SHAPE_ASPECT('',$,#70,.T.);
+#75=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#74,#71,#79);
+#76=FLATNESS_TOLERANCE('B','',#40,#72);
+#78=ADVANCED_FACE('',(),$,.T.);
+#79=ADVANCED_FACE('',(),$,.T.);"
+        );
+        let got = changed(PLAIN_ZONE, &zone, &more);
+        assert_eq!(got.skipped, vec![]);
+        let of = |entity: u64| {
+            let parts = got.parts.iter();
+            let mut all = parts.flat_map(|p| p.ids.tolerances.iter().zip(&p.pmi.tolerances));
+            all.find(|t| t.0.entity == entity).unwrap().1
+        };
+        // The angle without a reference is everyone's.
+        assert_eq!(of(43).runout.len(), 1, "zone of #{of_zone}");
+        assert!(of(43).runout[0].reference.is_none());
+        let [measured, plain] = &of(76).runout[..] else {
+            panic!("{:?}", of(76));
+        };
+        let reference = measured.reference.as_ref().unwrap();
+        assert_eq!(reference.relating, [FileItem::Face(78)]);
+        assert_eq!(reference.related, [FileItem::Face(79)]);
+        assert!(plain.reference.is_none());
+        let [p] = &got.partial[..] else {
+            panic!("{:?}", got.partial);
+        };
+        assert_eq!(p.entity, 43);
+        assert_eq!(p.lost, Loss::Entity("RUNOUT_ZONE_DEFINITION".into()));
+    }
+}
+
+/// The reader takes 64 definitions of a zone, of all kinds together: 63 projections and a runout
+/// come back, one projection more is refused before anything is written, or listed.
+#[test]
+fn a_zone_with_more_definitions_than_are_read_is_not_written() {
+    let with = |projections, planes, non_uniform| {
+        let projection = Projection {
+            length_mm: 25.0,
+            offset_mm: Some(2.5),
+            from: vec![],
+        };
+        let plane = AffectedPlane::Line {
+            from: [0.0, 0.0, 0.0],
+            to: [0.0, 0.0, 1.0],
+        };
+        Tolerance {
+            zone: if non_uniform {
+                Zone::NonUniform
+            } else {
+                Zone::Diameter
+            },
+            non_uniform,
+            projected: vec![projection; projections],
+            runout: vec![Runout {
+                angle_rad: 0.5,
+                reference: None,
+            }],
+            affected_planes: vec![plane; planes],
+            ..position()
+        }
+    };
+    back(vec![with(63, 64, false), with(62, 0, true)]);
+    for (t, count) in [
+        (with(64, 0, false), 65),
+        (with(63, 0, true), 65),
+        (with(0, 65, false), 65),
+    ] {
+        let cause = PmiCause::TooManyZoneDefinitions { count };
+        assert_eq!(refused(t.clone()), cause);
+        let w = export_by(&[plain().0], pmi_of(vec![t]), WriteOptions::default()).unwrap();
+        let record = Record::Tolerance(0);
+        assert!(w.omitted.contains(&(0, Omitted::Pmi { record, cause })));
+        assert!(named(&w.into_parts().0.exchange, "POSITION_TOLERANCE").is_empty());
+    }
+}
+
+/// An offset of 0.0025 m beside a length of 25 mm.
+#[test]
+fn a_projections_positive_offset_is_in_its_own_unit() {
+    let more = "#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#61);
+#61=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0025),#62);
+#62=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    let got = changed("", "", more);
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+    let p = &got.parts[0].pmi.tolerances[0].projected[0];
+    assert_eq!((p.length_mm, p.offset_mm), (25.0, Some(2.5)));
+}
+
+/// A relationship or an orientation that is of one more kind says more than the record holds.
+#[test]
+fn a_runouts_reference_of_another_kind_is_said() {
+    let relation = "SHAPE_ASPECT_RELATIONSHIP('',$,#20,#22)";
+    let orientation = "RUNOUT_ZONE_ORIENTATION(#61)";
+    let reference = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#64)";
+    let read = |relation: &str, orientation: &str| {
+        let more = format!(
+            "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=({orientation});
+#64=({relation});"
+        );
+        let got = changed("", "", &more);
+        (
+            got.parts[0].pmi.tolerances[0].runout.len(),
+            got.partial.len(),
+        )
+    };
+    let both = format!("{orientation}{reference}");
+    assert_eq!(read(relation, &both), (1, 0));
+    let located = format!("DIMENSIONAL_LOCATION(){relation}");
+    assert_eq!(read(&located, &both).0, 0);
+    assert_eq!(read(relation, &format!("OTHER(){both}")), (0, 1));
+}
+
+/// The zone has three datums of its own, in another order than the frame's, and the strict
+/// writer refuses the file whose edition has no such zone.
+#[test]
+fn a_zones_three_datums_keep_their_order() {
+    let (b, _) = plain();
+    let datum = |letters: &str, k| Datum {
+        letters: letters.into(),
+        items: vec![on(0, Item::Face(plane(&b, k, 0.0)))],
+    };
+    let mut t = directed(ZoneDirection::OrientedAngular(-0.25));
+    t.datums = vec![to("A", None), to("B", None), to("C", None)];
+    let own = vec![to("C", None), to("A", Some(Material::Least)), to("B", None)];
+    t.zone_with_datum.as_mut().unwrap().datums = own;
+    let pmi = Pmi {
+        datums: vec![datum("A", 2), datum("B", 1), datum("C", 0)],
+        ..pmi_of(vec![t])
+    };
+    let read = read_pmi(&returned(&b, &pmi));
+    let ids = &read.parts[0].ids;
+    let [a, second, c] = ids.datums[..] else {
+        panic!("{ids:?}");
+    };
+    assert_eq!(ids.tolerances[0].datums, [a, second, c, c, a, second]);
+
+    let strict = WriteOptions::default()
+        .in_edition(Ap242Edition::First)
+        .refusing_unwritable();
+    let first = Ap242Edition::Second;
+    match export_by(&[b], pmi, strict) {
+        Err(WriteError::Pmi { cause, .. }) => assert_eq!(cause, PmiCause::Edition { first }),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// Angles in degrees and an offset in inches beside a length in millimetres.
+#[test]
+fn a_zones_measures_are_each_in_their_own_unit() {
+    let more = "#60=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#61=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925199433),#60);
+#62=(CONVERSION_BASED_UNIT('DEGREE',#61)NAMED_UNIT(*)PLANE_ANGLE_UNIT());
+#63=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(-30.),#62);
+#64=RUNOUT_ZONE_DEFINITION(#45,(),#65);
+#65=RUNOUT_ZONE_ORIENTATION(#63);
+#66=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);
+#67=(CONVERSION_BASED_UNIT('INCH',#66)LENGTH_UNIT()NAMED_UNIT(*));
+#68=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.5),#67);
+#69=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#68);";
+    let zone = "ORIENTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,#42,.ANGULAR.,#63)";
+    let got = changed(PLAIN_ZONE, zone, more);
+    assert_eq!((got.skipped, got.partial), (vec![], vec![]));
+    let t = &got.parts[0].pmi.tolerances[0];
+    let Some(ZoneDirection::OrientedAngular(angle)) =
+        t.zone_with_datum.as_ref().map(|z| z.direction)
+    else {
+        panic!("{t:?}");
+    };
+    // The degree is given to 15 digits.
+    let want = -std::f64::consts::FRAC_PI_6;
+    assert!((angle - want).abs() < 1e-14, "{angle}");
+    assert_eq!(t.runout[0].angle_rad, angle);
+    let p = &t.projected[0];
+    assert!((p.offset_mm.unwrap() + 12.7).abs() < 1e-14);
+    assert_eq!(p.length_mm, 25.0);
+}
+
+/// Runout references on one feature of many faces, for many tolerances, and one on a feature that
+/// leads back to itself: what is held stays within the read's room, and the rest is said.
+#[test]
+fn the_runouts_many_tolerances_share_are_within_the_room_of_the_file() {
+    const TOLERANCES: usize = 100;
+    const RUNOUTS: usize = 32;
+    const FACES: usize = 150;
+    let list = |ids: std::ops::Range<usize>| {
+        let ids: Vec<String> = ids.map(|id| format!("#{id}")).collect();
+        ids.join(",")
+    };
+    let mut more: Vec<String> = (1000..1000 + TOLERANCES)
+        .map(|id| format!("#{id}=FLATNESS_TOLERANCE('','',#40,#22);"))
+        .collect();
+    more.extend((2000..2000 + FACES).map(|id| format!("#{id}=ADVANCED_FACE('',(),$,.T.);")));
+    more.push(ANGLE.into());
+    more.push("#62=SHAPE_ASPECT('',$,#1,.T.);".into());
+    more.push(format!(
+        "#63=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#62,#10,SET_REPRESENTATION_ITEM(({})));",
+        list(2000..2000 + FACES)
+    ));
+    more.push("#64=SHAPE_ASPECT_RELATIONSHIP('',$,#62,#62);".into());
+    more.push("#65=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);".into());
+    more.extend(
+        (3000..3000 + RUNOUTS).map(|id| format!("#{id}=RUNOUT_ZONE_DEFINITION(#45,(),#65);")),
+    );
+    let on = format!("(#43,{}),#44", list(1000..1000 + TOLERANCES));
+    let got = changed("(#43),#44", &on, &more.join("\n"));
+    assert_eq!(got.skipped, vec![]);
+    let tolerances = &got.parts[0].pmi.tolerances;
+    let references = tolerances.iter().flat_map(|t| &t.runout);
+    let ends = references.filter_map(|r| r.reference.as_ref());
+    let held: usize = ends.map(|d| d.relating.len() + d.related.len()).sum();
+    let room = 16 * (more.len() + 60 + 1024);
+    assert!(0 < held && held <= room, "{held} of {room}");
+    for (t, id) in tolerances.iter().zip(&got.parts[0].ids.tolerances) {
+        let said = got.partial.iter().any(|p| p.entity == id.entity);
+        let whole = t.runout.len() == RUNOUTS || id.entity == 46;
+        assert!(whole || said, "#{}", id.entity);
+    }
+
+    let looped = "#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,#20,#65);
+#65=COMPOSITE_GROUP_SHAPE_ASPECT('',$,#1,.T.);
+#66=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#65);";
+    let got = changed("", "", &format!("{ANGLE}\n{looped}"));
+    assert!(got.parts[0].pmi.tolerances[0].runout.is_empty());
+    assert_eq!(got.partial.len(), 1);
+}
+
 /// A stated offset of zero, a signed offset, and no offset remain distinct on one zone.
 #[test]
 fn each_projection_keeps_its_own_offset() {
