@@ -311,9 +311,10 @@ fn through(
         match sides {
             Sides::Bore => {}
             Sides::Open => return Err(undecided(*id)),
-            // No side runs on into the circle: a round, or the end of a slot as wide as it, whose
-            // sides run on the same way. The local edit moves it. Not two walls near one plane
-            // that run on towards each other but whose stored planes meet behind a ruling.
+            // No side runs on into the circle: a round, or the end of a slot as wide as it. The
+            // local edit moves it. Not two walls that run on towards each other but whose stored
+            // planes meet behind a ruling. The sign only sorts by direction: the sides of a slot
+            // run on at an acute angle, but an acute angle does not prove a slot.
             Sides::Apart if matches!(runs.as_slice(), [a, b] if a.on.dot(b.on) <= 0.) => {}
             Sides::Round(_) | Sides::Apart => return Ok(None),
         }
@@ -455,11 +456,73 @@ fn runs<'a>(
         };
         out.push(Run {
             ends,
-            on: *along.cross(front).normalized()?,
+            // from the axis, not from the ruling, which may lean by the zone over its length
+            on: *(if along.dot(axis) < 0. { -axis } else { axis })
+                .cross(front)
+                .normalized()?,
             side: side.surface(),
         });
     }
     Some(out)
+}
+
+/// A flat side as [`sides`] reads it, from the origin of the cylinder's frame.
+struct Wall {
+    /// The ends of the ruling.
+    ends: [Vec3<Ivl>; 2],
+    /// [`Run::on`], of length one and square to the axis.
+    on: Vec3<Ivl>,
+}
+
+impl Wall {
+    /// The side `plane` at `run`, beside a cylinder about the line through `o` along `axis`.
+    fn new(run: Run<'_>, plane: &scx_surface::Plane, o: Point3, axis: Vec3) -> Self {
+        // enclosed from the plane: `run.on` is rounded
+        let normal = plane.frame().z().as_vec().map(Ivl::from);
+        let way = normal.cross(axis.map(Ivl::from));
+        let long = way.norm();
+        let way = way.map(|x| x / long);
+        let ahead = way.dot(run.on.map(Ivl::from)).lo > 0.;
+        Self {
+            ends: run.ends.map(|end| {
+                Vec3::new(
+                    Ivl::difference(end.x, o.x),
+                    Ivl::difference(end.y, o.y),
+                    Ivl::difference(end.z, o.z),
+                )
+            }),
+            on: if ahead { way } else { -way },
+        }
+    }
+
+    /// How far the axis' foot on the side lies ahead of the ruling.
+    fn foot(&self) -> Ivl {
+        let [p, q] = self.ends.map(|end| -end.dot(self.on));
+        p.hull(q)
+    }
+
+    /// How far the corner between `ends` lies ahead of the axis' foot on the side.
+    fn left(&self, ends: [Vec3<Ivl>; 2]) -> Ivl {
+        let [p, q] = ends.map(|end| end.dot(self.on));
+        p.hull(q)
+    }
+
+    /// How far the corner between `ends` lies ahead of the ruling.
+    fn ahead(&self, ends: [Vec3<Ivl>; 2]) -> Ivl {
+        self.ends
+            .map(|end| ends.map(|p| (p - end).dot(self.on)))
+            .into_iter()
+            .flatten()
+            .reduce(Ivl::hull)
+            .unwrap_or_else(Ivl::whole)
+    }
+
+    /// Whether the side runs on towards the ruling of `other`.
+    fn towards(&self, other: &Self) -> bool {
+        self.ends
+            .iter()
+            .all(|&e| other.ends.iter().all(|&f| (f - e).dot(self.on).lo > 0.))
+    }
 }
 
 /// Whether the side of `run` goes on into the circle of `c` by more than `zone` in depth. It does
@@ -559,7 +622,7 @@ enum Sides {
 /// One side cut deeper than the zone shows a bore. Where both cuts are shallower, a round its
 /// sides touch looks the same beside the arc: it is one where the corner is proved past the
 /// circle, and a bore where it is proved within the zone of it. One side that dips into the circle
-/// and ends where the other does shows a bore too.
+/// shows a bore too, where the other ends at the corner or runs on past it into the circle.
 fn sides(c: &scx_surface::Cylinder, runs: &[Run<'_>], zone: f64) -> Sides {
     let &[a, b] = runs else {
         return Sides::Apart;
@@ -582,57 +645,60 @@ fn sides(c: &scx_surface::Cylinder, runs: &[Run<'_>], zone: f64) -> Sides {
     let Some([p, q]) = corner(c, [m, n], [a.ends, b.ends]) else {
         return Sides::Apart;
     };
+    let o = c.frame().origin();
+    let r = Ivl::from(c.radius().mm());
+    let walls = [(a, m), (b, n)].map(|(run, plane)| Wall::new(run, plane, o, axis));
+    let axis = axis.map(Ivl::from);
+    let past = |p: Vec3<Ivl>| p.cross(axis).norm() / axis.norm() - r;
+    // The sides' corner line lies between its ends, and so does its distance from the axis.
+    let excess = [p, q].map(past);
+    let within = excess.iter().all(|d| d.hi <= zone);
+    // Whether a wall goes into the circle and out of it again before the corner: the foot lies
+    // inside the circle, and more than the zone from the ruling and the corner.
+    let dips = |w: &Wall| {
+        let clear = |p: Vec3<Ivl>| {
+            let off = Ivl::from(p.cross(w.on).dot(axis).mag()) / axis.norm();
+            off.hi < r.lo
+        };
+        w.foot().lo > zone && w.left([p, q]).lo > zone && [p, q].into_iter().all(clear)
+    };
+    // Whether a wall runs on towards the ruling of `other`, its foot more than the zone ahead of
+    // both its ruling and the corner. So the corner lies on the stretch the circle takes, or behind
+    // the ruling. Closing then adds or trims only what lies between the rulings and the corner, in
+    // the circle to the zone as all of these are. A round's sides have their feet at the rulings.
+    let crosses = |w: &Wall, other: &Wall| {
+        w.foot().lo > zone && w.left([p, q]).hi < -zone && w.towards(other)
+    };
+    let [s, t] = &walls;
+    if within
+        && ((dips(s) && crosses(t, s)) || (dips(t) && crosses(s, t)))
+        && [s, t]
+            .into_iter()
+            .flat_map(|w| w.ends)
+            .all(|end| past(end).hi <= zone)
+    {
+        return Sides::Bore;
+    }
     // How far ahead of each ruling the sides meet. A side may end at the corner itself, where the
     // circle runs through it.
-    let o = c.frame().origin();
-    let ahead = [a, b].map(|run| {
-        let on = run.on.map(Ivl::from);
-        run.ends
-            .map(|end| {
-                Vec3::new(
-                    Ivl::difference(end.x, o.x),
-                    Ivl::difference(end.y, o.y),
-                    Ivl::difference(end.z, o.z),
-                )
-            })
-            .map(|end| [p, q].map(|p| (p - end).dot(on)))
-            .into_iter()
-            .flatten()
-            .reduce(Ivl::hull)
-            .unwrap_or_else(Ivl::whole)
-    });
+    let ahead = walls.each_ref().map(|w| w.ahead([p, q]));
     if ahead.iter().any(|s| s.hi <= -zone) {
         return Sides::Apart;
     }
     if !ahead.iter().all(|s| s.lo > -zone) {
         return Sides::Open;
     }
-    // The sides' corner line lies between its ends, and so does its distance from the axis.
-    let axis = axis.map(Ivl::from);
-    let r = Ivl::from(c.radius().mm());
-    let past = [p, q].map(|p| p.cross(axis).norm() / axis.norm() - r);
-    let within = past.iter().all(|d| d.hi <= zone);
-    // Whether `run` goes into the circle and out of it again before the corner: the foot of the
-    // axis on it lies inside the circle, and more than the zone from the ruling and the corner.
-    let dips = |run: Run<'_>, ahead: Ivl| {
-        let on = run.on.map(Ivl::from);
-        [p, q].into_iter().all(|p| {
-            let left = p.dot(on);
-            let off = Ivl::from(p.cross(on).dot(axis).mag()) / axis.norm();
-            off.hi < r.lo && left.lo > zone && (ahead - left).lo > zone
-        })
-    };
     let round = !deep.contains(&true);
     // A circle put through the corner itself cuts one side too shallow for `bites`, and rounding
     // may leave the corner past it. A round's sides have their feet at the rulings.
-    let [s, t] = ahead;
-    if within && ((t.hi <= zone && dips(a, s)) || (s.hi <= zone && dips(b, t))) {
+    let short = ahead.map(|x| x.hi <= zone);
+    if within && ((short[1] && dips(s)) || (short[0] && dips(t))) {
         Sides::Bore
-    } else if round && past.iter().any(|d| d.lo > 0.) {
+    } else if round && excess.iter().any(|d| d.lo > 0.) {
         Sides::Round([p, q])
     } else if within {
         Sides::Bore
-    } else if past.iter().any(|d| d.lo > zone) {
+    } else if excess.iter().any(|d| d.lo > zone) {
         Sides::Apart
     } else {
         Sides::Open

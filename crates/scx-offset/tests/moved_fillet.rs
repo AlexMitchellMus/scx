@@ -405,6 +405,63 @@ fn walls_stored_as_meeting_behind_the_ruling_give_no_wrong_body() {
     }
 }
 
+/// A circle of 4 over that corner, cutting one of the walls by 1e-8 or less. Stored far out along
+/// both axes of the section, the corner lies a hair past the circle or behind a ruling, and it
+/// moves as the bore it is (review 1329E).
+#[test]
+fn a_shallow_bore_whose_corner_is_stored_beside_it_moves_far_out() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (r, slope) = (4_f64, 0.05_f64.to_radians());
+    for fall in [1., -1.] {
+        let on = [cos(slope), -fall * sin(slope)];
+        let foot = [10. + 20. * on[0], 10. + 20. * on[1]];
+        let area = 20. * (foot[0] + 10.) + (foot[1] - 10.) * (foot[0] - 10.) / 2.;
+        for (level, w, cut) in [(true, 0.4, 1e-10), (true, -0.4, 1e-8), (false, 0.4, 1e-8)] {
+            let t = if level { [-1., 0.] } else { on };
+            let along = w * f64::sqrt(cut * (2. * r - cut));
+            // the axis lies on the side that leaves the corner in the circle
+            let off = fall * (r - cut);
+            let c = [
+                10. + t[0] * along - t[1] * off,
+                10. + t[1] * along + t[0] * off,
+            ];
+            let ruling = |d: At| {
+                let v = [10. - c[0], 10. - c[1]];
+                let b = v[0] * d[0] + v[1] * d[1];
+                let s = f64::sqrt(b * b - (v[0] * v[0] + v[1] * v[1] - r * r)) - b;
+                [10. + s * d[0], 10. + s * d[1]]
+            };
+            let points = [
+                ruling([-1., 0.]),
+                [-10., 10.],
+                [-10., -10.],
+                [foot[0], -10.],
+                foot,
+                ruling(on),
+            ];
+            for h in [0., f64::from(1 << 29)] {
+                let at = Frame::new(P::new(h, h, h), V::Z, V::X).unwrap();
+                let b = prism_in(&at, &points, (c, Sense::Reversed), cx);
+                for by in [[0.1, 0.], [0., 0.1], [0.2, -0.1]] {
+                    let q = [10. - c[0] - by[0], 10. - c[1] - by[1]];
+                    // the disc in the material, by the smaller part
+                    let bite = if c[1] < 10. {
+                        PI * r * r - over(r, q, on)
+                    } else {
+                        over(r, [q[0], -q[1]], [on[0], -on[1]])
+                    };
+                    let what = format!("{fall} {level} {w} {cut} {h} {by:?}");
+                    let got = moved(&b, by, 0., cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let slack = if h > 0. { 3e-4 } else { 1e-6 };
+                    near(&got, 20. * (area - bite), slack, &what, cx);
+                }
+            }
+        }
+    }
+}
+
 /// The part of the disc of `r` above two walls that meet at `q` from its centre, the first level
 /// from the left, the second along `on` to the right.
 fn over(r: f64, q: At, on: At) -> f64 {
@@ -463,5 +520,45 @@ fn the_end_of_a_slot_moves_along_it() {
         let want = 20. * (1200. - 2. * PI - 4. * (15. - up));
         holds(&got, want, &format!("{up}"), cx);
         assert!(moved(&slot(3., cx), [0., up], 0., cx).is_err(), "{up}");
+    }
+}
+
+/// The same half round in a slot splayed by 0.05 radians, wider below or above. Moved towards the
+/// narrow end it cuts both sides twice, and each ends where the round runs on from it below, as it
+/// did. Moved the other way it leaves them, and is refused.
+#[test]
+fn the_end_of_a_splayed_slot_moves_into_its_sides() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let r = 2_f64;
+    for splay in [0.05_f64, -0.05] {
+        let (sn, cs) = (sin(splay), cos(splay));
+        // half the slot's width at a height
+        let half = |y: f64| (r - sn * (y - 5.)) / cs;
+        let foot = 5. + r * sn;
+        let points = [
+            [-half(foot), foot],
+            [-half(20.), 20.],
+            [-20., 20.],
+            [-20., -10.],
+            [20., -10.],
+            [20., 20.],
+            [half(20.), 20.],
+            [half(foot), foot],
+        ];
+        for far in [0.5, 2.] {
+            let b = prism(&points, ([0., 5.], Sense::Reversed), 0., cx);
+            let up = far * splay.signum();
+            let d = r - up * sn;
+            // the lower crossing, from the moved axis
+            let low = d * sn - f64::sqrt(r * r - d * d) * cs;
+            let y = 5. + up + low;
+            let below = r * r * (PI / 2. + asin(low / r)) + low * f64::sqrt(r * r - low * low);
+            let void = (half(20.) + half(y)) * (20. - y) + below;
+            let got = moved(&b, [0., up], 0., cx).unwrap();
+            holds(&got, 20. * (1200. - void), &format!("{splay} {up}"), cx);
+            assert!(moved(&b, [0., -up], 0., cx).is_err(), "{splay} {up}");
+        }
     }
 }

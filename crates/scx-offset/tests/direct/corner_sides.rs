@@ -99,6 +99,80 @@ fn a_bore_through_the_corner_itself_is_one_far_out() {
     }
 }
 
+/// Circles of 4 over the corner of a level wall and one 0.05 degrees off it, cutting one of the two
+/// by 1e-8 or less, 0.4 half chords along it from the corner (review 1329E). Rounded each way far
+/// out, the stored corner lies a hair past the circle or 1.66e-5 behind a ruling. A bore still: one
+/// wall runs into the circle and out, and the other's foot lies ahead of its ruling and the corner.
+/// A wall that only touches, or is cut 1e-12 deep, has its foot within the zone of its ruling, and
+/// with the corner stored behind that ruling it is no bore.
+#[test]
+fn a_shallow_bore_whose_corner_is_stored_beside_it_is_one_far_out() {
+    let slope = 0.05_f64.to_radians();
+    let far = powi(2., 29);
+    // the second wall falls or rises, the axis on the side that leaves the corner in the circle
+    for fall in [1., -1.] {
+        for (first, w, cut, bore) in [
+            (true, 0.4, 1e-10, true),
+            (true, -0.4, 1e-8, true),
+            (false, 0.4, 1e-8, true),
+            (true, 0., 0., false),
+            (true, 0., 1e-12, false),
+            (true, 0.4, 1e-12, false),
+            (true, -0.4, 1e-12, false),
+        ] {
+            let ways = [
+                V::new(-1., 0., 0.),
+                V::new(cos(slope), -fall * sin(slope), 0.),
+            ];
+            let half = f64::sqrt(cut * (8. - cut));
+            let t = ways[usize::from(!first)];
+            let square = V::Z.cross(t) * fall;
+            let q = V::new(10., 10., 0.);
+            let o = q + t * (w * half) + square * (4. - cut);
+            let ruling = ways.map(|d| {
+                let b = d.dot(q - o);
+                q + d * (b * b - (q - o).length_squared() + 16.).max(0.).sqrt() - d * b
+            });
+            for h in [0., far] {
+                let at = |v: V| P::new(h + v.x, h + v.y, 0.);
+                let c = cylinder(at(o), 4.);
+                // the second plane is stored by the far end of its wall
+                let points = [ruling[0], q + ways[1] * 20.];
+                let walls =
+                    [0, 1].map(|i| (at(ruling[i]), -ways[i], side(at(points[i]), -ways[i])));
+                let got = read(&c, &walls);
+                let what = format!("{fall} {first} {w} {cut} {h}: {got:?}");
+                if bore || h == 0. {
+                    assert!(matches!(got, Sides::Bore), "{what}");
+                } else {
+                    assert!(matches!(got, Sides::Apart), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The sides of a slot's round end, straight or splayed either way: they touch the circle, so its
+/// feet are at their rulings, and they are never a bore's. They meet past the round where they
+/// close in on it, else nowhere ahead.
+#[test]
+fn the_sides_of_a_splayed_slot_are_no_bore() {
+    for splay in [-0.3_f64, -0.05, -1e-3, 0., 1e-3, 0.05, 0.3] {
+        for h in [0., 1e6, powi(2., 29)] {
+            let c = cylinder(P::new(h, h, 0.), 2.);
+            let walls = [1., -1.].map(|k| {
+                let on = V::new(k * sin(splay), -cos(splay), 0.);
+                let at = P::new(h + k * 2. * cos(splay), h + 2. * sin(splay), 0.);
+                (at, on, side(at, on))
+            });
+            let got = read(&c, &walls);
+            let past = matches!(got, Sides::Round(_));
+            assert_eq!(past, splay < 0., "{splay} {h}: {got:?}");
+            assert!(past || matches!(got, Sides::Apart), "{splay} {h}: {got:?}");
+        }
+    }
+}
+
 /// Two walls 0.002 radians apart, each cutting a circle of 4 by less than the zone: a round while
 /// their corner is past the circle at all, else a bore.
 #[test]
