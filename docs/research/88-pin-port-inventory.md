@@ -174189,3 +174189,10 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - sampled: none new. retries: none new (PF1216's fallback stays, better written).
 - slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
   Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.
+
+## PF10132 as built, first part (12-27): CSG trees with operations, copies and half spaces (PR #726, part of issue #562)
+- **What it adds.** `BOOLEAN_RESULT`, `SOLID_REPLICA`, `HALF_SPACE_SOLID` and `BOXED_HALF_SPACE` in scx-step. The read lists a tree's nodes in order without calling itself, with at most 10,000 nodes and 1,000 operations on one another; the build does the operations by `boolean`, `boolean_all` and `split` in the caller's mode, on the caller's budget and stop flag, with at most 200,000,000 units a tree. A tree gives its whole body or none. The pin's reader knows none of these.
+- **Operations of one kind on one another are one `boolean_all`, done once.** The PR did a refused one again in halves and built on from what succeeded; that is taken out. A refusal has the number of the last operation, how many there are and the cause (`TreeFault::Joined`). Which operand it was for is not said: `boolean_all` doesn't name it (PF10454).
+- A feature an operation leaves out as thinner than the resolution is on the body's own record (`Brep::removed`).
+- Tests: scx-step `solids/operations.rs`, `solids/copies.rs`, `solids/half_spaces.rs`, each solid written and read again. sampled: none of its own; the operations run in the caller's mode. retries: none.
+- slow-downs: none for a file without such a tree. A chain of cuts by half spaces is done one by one (the author's figures: 100 planes 0.36 s, 500 planes 7.2 s). The build reads the tree a second time, outside the budget.
