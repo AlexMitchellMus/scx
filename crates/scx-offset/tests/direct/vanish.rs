@@ -3616,7 +3616,7 @@ fn a_wall_given_from_far_off_passes_the_end_of_a_round() {
 /// The same move with the wall's new normal turned by 1e-12 about the top's: no longer the same
 /// wall moved along itself, by what the rule for a ring's end proves. The volume would be right
 /// to 1e-9, but the arc the edge flips on is not ordered by its chord, so no other rule may
-/// flip it: the gap is left and the move refused (review 1329Y).
+/// flip it: it stays, and the move is refused by its name (review 1329Y, row PF10226).
 #[test]
 fn a_wall_not_proved_at_the_end_of_a_round_is_refused() {
     let d = Document::default();
@@ -3628,15 +3628,27 @@ fn a_wall_not_proved_at_the_end_of_a_round_is_refused() {
         .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().x > 0.99))
         .unwrap()
         .id();
-    let mut to = |by: f64, lean: f64| {
+    let mut leaned = |by: f64, lean: Vec3| {
         let at = Point3::new(11. + by, 5., 9.);
-        let z = Vec3::new(1., lean, 0.);
+        let z = Vec3::X + lean;
         let plane = scx_surface::Plane::new(Frame::new(at, z, Vec3::Z).unwrap());
         direct::replace_faces(&cut, &[(wall, Surface::Plane(plane))], cx)
     };
+    let mut to = |by: f64, lean: f64| leaned(by, Vec3::Y * lean);
     // Past the end of the round: proved, the edge flips; not proved, it stays.
     assert!(to(TOUCH + 0.03, 0.).is_ok());
-    assert!(to(TOUCH + 0.03, 1e-12).is_err());
     // Short of it nothing is asked of the edge, and the lean is no matter.
     assert!(to(TOUCH - 0.03, 1e-12).is_ok());
+    // The refusal names the arc, for the least lean and for a large one (row PF10226).
+    for lean in [Vec3::Y * 1e-12, Vec3::Z * 0.05] {
+        let e = leaned(TOUCH + 0.03, lean).unwrap_err();
+        let scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
+            scx_local::LocalRefusal::Replace(scx_local::ReplaceRefusal::EndsPassed { edge }),
+        )) = e
+        else {
+            panic!("{lean:?}: {e:?}");
+        };
+        let edge = cut.edge(edge).unwrap();
+        assert!(edge.fins().any(|u| u.face == wall));
+    }
 }

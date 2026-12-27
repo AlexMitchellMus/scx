@@ -81,7 +81,9 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
-use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
+use scx_brep::{
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, PcurveWriteError, VertexId,
+};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Cert, Claim, Mark, Method, Owed, Proofs, Reads, Recorded};
@@ -1836,6 +1838,16 @@ fn replace_core(
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
+    // A loop that does not wind, where the ends of one of its edges passed each other and the
+    // flip was not proved, is that edge's refusal and no defect (row PF10226).
+    let unwound = |f: FaceId, cause: PcurveWriteError| -> LocalError {
+        match (&cause, plan.reshape.passed(body, f)) {
+            (PcurveWriteError::Winds { .. }, Some(edge)) => {
+                ReplaceRefusal::EndsPassed { edge }.into()
+            }
+            _ => LocalDefect::Pcurves(cause).into(),
+        }
+    };
     for f in faces.iter().chain(&capping) {
         let ridge = plan.splits.iter().filter(|s| s.fits());
         let ridge = ridge.flat_map(|s| &s.ridge).any(|(g, _, _)| g == f);
@@ -1845,13 +1857,13 @@ fn replace_core(
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
-                    Ok(()) => LocalDefect::Pcurves(e).into(),
+                    Ok(()) => unwound(*f, e),
                 })?;
             raised.extend(fitted.into_iter().filter_map(|u| u.raise));
         } else {
             draft
                 .write_pcurves(*f, cx.doc)
-                .map_err(LocalDefect::Pcurves)?;
+                .map_err(|e| unwound(*f, e))?;
         }
     }
     faces.extend(capping);

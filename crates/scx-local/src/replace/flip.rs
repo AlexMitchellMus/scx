@@ -35,6 +35,8 @@
 //! ridge, with its own section and an independent monotonicity check. Such a place is told by
 //! its faces ([`Work::at_ring`]) before anything is proved of them, and an edge there closes or
 //! flips by that rule or not at all: the chord of an arc on a ring does not order its ends.
+//! Not proved, it stays, and a face's loop that then does not wind is refused by the edge's name
+//! ([`ReplaceRefusal::EndsPassed`](super::ReplaceRefusal::EndsPassed), row PF10226).
 //!
 //! Each is decided from the vertices' new places, before any edge is built.
 
@@ -93,9 +95,23 @@ pub(super) struct Reshape {
     /// merged its ends).
     pub(super) squeezed: Vec<(EdgeId, VertexId, VertexId)>,
     pub(super) flips: Vec<Flip>,
+    /// Edges at a ring's end whose new ends stand the other way round by the chord, not proved
+    /// to flip ([`Work::at_ring`]). They are built as they were, and are what a loop that no
+    /// longer winds is refused by ([`Self::passed`]).
+    unproved: Vec<EdgeId>,
 }
 
 impl Reshape {
+    /// The edge of `face` whose ends passed each other with no proof of a flip: why the face's
+    /// loop does not wind (row PF10226).
+    pub(super) fn passed(&self, body: &Brep, face: FaceId) -> Option<EdgeId> {
+        let of = |e: &EdgeId| {
+            let edge = body.edge(*e);
+            edge.is_some_and(|e| e.fins().any(|u| u.face == face))
+        };
+        self.unproved.iter().copied().find(of)
+    }
+
     /// The edges that go.
     pub(super) fn gone(&self) -> impl Iterator<Item = EdgeId> + '_ {
         self.squeezed
@@ -651,8 +667,15 @@ impl Work<'_, '_> {
                     {
                         out.squeezed.push((e, v0, v1));
                     }
-                } else if matches!(curve, Curve::Nurbs(_)) {
-                    flips.extend(self.round_flip(e, [p0, p1], curves, corners)?);
+                } else {
+                    let flip = match curve {
+                        Curve::Nurbs(_) => self.round_flip(e, [p0, p1], curves, corners)?,
+                        _ => None,
+                    };
+                    if flip.is_none() {
+                        out.unproved.push(e);
+                    }
+                    flips.extend(flip);
                 }
                 continue;
             }
@@ -1536,11 +1559,11 @@ mod tests {
         let radius = |x: f64| (101.0 - a * a).sqrt() - 3.0 * (x - a);
         // The arc's end on the cone: the ring's `rho = 10 + s`, `z = cos t` there.
         let s = (radius(x) * radius(x) + x * x - 101.0) / 20.0;
-        let (rho, low) = (10.0 + s, (1.0 - s * s).sqrt());
-        let y = (rho * rho - x * x).sqrt();
-        // A block with the edge's upright along the arc's chord and faces in the four places.
-        let at = Frame::new(Point3::new(0.0, 0.0, low), Vec3::Z, Vec3::X).unwrap();
-        let sides = [mm(x), mm(y), mm(1.0 - low)];
+        let [y0, y1] = [10.0, 10.0 + s].map(|rho| (rho * rho - x * x).sqrt());
+        assert!((y1 - y0 - 5.07e-4).abs() < 1e-7);
+        // A block with an edge along the arc's chord and faces in the four places.
+        let at = Frame::new(Point3::new(0.0, y0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let sides = [mm(x), mm(1.0), mm(y1 - y0)];
         let body = scx_make::block(&at, sides, &mut scx_brep::op::PlainCx::new().cx(&doc))
             .unwrap()
             .body;
@@ -1554,7 +1577,7 @@ mod tests {
             let last = faces.max_by(|f, g| far(f).total_cmp(&far(g)));
             last.unwrap().id()
         };
-        let [wall, round, lid, bevel] = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::Z].map(face);
+        let [wall, round, lid, bevel] = [Vec3::X, Vec3::Z, -Vec3::Y, Vec3::Y].map(face);
         let edge = body.edges().find(|e| {
             let on: BTreeSet<_> = e.fins().map(|u| u.face).collect();
             on == BTreeSet::from([wall, round])
