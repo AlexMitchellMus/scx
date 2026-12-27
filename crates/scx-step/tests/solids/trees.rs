@@ -158,3 +158,53 @@ fn a_primitive_of_several() {
     assert_eq!(names, [("b", 0), ("a", 1), ("c", 2)]);
     assert_eq!(got.read.report.warnings, []);
 }
+
+/// The name and the colour of the body are those of the `CSG_SOLID`. What the file says of the
+/// primitive stays under the primitive's own number, and is not taken for the body's.
+#[test]
+fn whose_name_and_colour() {
+    let of = |solid: u64| RED.replace(",#40);", &format!(",#{solid});"));
+    // The second look, of the primitive, in green.
+    let green = of(41)
+        .replace("#5", "#15")
+        .replace("'red',1.,0.", "'green',0.,1.");
+    let (red, green_rgb) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    for (looks, tree, primitive) in [
+        (of(40), Some(red), None),
+        (green.clone(), None, Some(green_rgb)),
+        (of(40) + &green, Some(red), Some(green_rgb)),
+    ] {
+        let records = format!(
+            "{}#40=CSG_SOLID('{NAME}',#41);\n#41=BLOCK('other',#30,1.,2.,3.);\n{looks}",
+            PLAIN.records()
+        );
+        let text = part(Unit::Mm, "#40", &records);
+        let got = read(&text);
+        let [b] = &got.built[..] else {
+            panic!("{} bodies", got.built.len());
+        };
+        assert_eq!((b.entity, &b.name[..]), (40, NAME));
+        assert_eq!(got.read.report.warnings, []);
+        let styles = scx_step::presentation::presentation(&exchange(&text)).styles;
+        let colour = |id: u64| styles.get(&id).map(|s| s.colour);
+        assert_eq!((colour(40), colour(41)), (tree, primitive));
+    }
+}
+
+/// A ring whose hole the constructor would close is named, not the solid of its tree.
+#[test]
+fn a_ring_of_a_tree_that_closes() {
+    let got = read(&beside(
+        "CSG_SOLID('',#41);\n#41=TORUS('',#31,10.,9.9999999)",
+    ));
+    assert_eq!(got.built.len(), 1);
+    let [unbuilt] = &got.unbuilt[..] else {
+        panic!("{:?}", got.unbuilt);
+    };
+    assert_eq!(unbuilt.entity, 40);
+    let why = &unbuilt.why;
+    assert!(
+        matches!(why, BuildError::RingCloses { entity: 41, .. }),
+        "{why:?}"
+    );
+}

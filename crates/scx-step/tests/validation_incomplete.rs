@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 use scx_step::UseFault;
-use scx_step::validation::{Answer, Kind, On, Outcome, Report, Value, Why};
+use scx_step::validation::{Answer, Kind, On, Outcome, Report, Unchecked, Value, Why};
 use scx_step::write::{Body, Child, Part, WriteOptions};
 
 mod validation_files;
@@ -158,6 +158,46 @@ fn a_part_that_lacks_an_item_has_its_values_unchecked() {
     );
     assert_eq!(of_part(&text, OF_SOLIDS), [left_out; 3]);
     assert_eq!(of_part(&text, [Kind::BoundingBox]), [left_out]);
+}
+
+/// A tree that is skipped leaves its part without a body: whether the file states the volume of the
+/// block that is there or of both, nothing is said of it. One that is read is part of the total.
+#[test]
+fn a_part_that_lacks_the_solid_of_a_tree_has_its_values_unchecked() {
+    let text = one(false);
+    let of = |volume: &str| {
+        let stated = text.replacen(
+            "VOLUME_MEASURE(6000.",
+            &format!("VOLUME_MEASURE({volume}"),
+            1,
+        );
+        assert!(stated.contains(&format!("VOLUME_MEASURE({volume}")));
+        stated
+    };
+    let (other, sphere) = (
+        "#9031=ELLIPSOID('',#9010,1.,2.,3.);\n",
+        "#9032=SPHERE('',1.,#9011);\n",
+    );
+    let left_out = not(Why::Bodies {
+        why: Unchecked::NotImported,
+        item: 9000,
+    });
+    for tree in [
+        format!("#9000=CSG_SOLID('',#9031);\n{other}"),
+        format!(
+            "#9000=CSG_SOLID('',#9030);\n#9030=BOOLEAN_RESULT('',.UNION.,#9032,#9031);\n{other}{sphere}"
+        ),
+    ] {
+        for volume in ["6000.", "7000."] {
+            let text = lacking(&of(volume), &tree);
+            assert_eq!(of_part(&text, [Kind::Volume]), [left_out], "{tree}");
+        }
+    }
+    let tree = "#9000=CSG_SOLID('',#9030);\n#9030=BLOCK('',#9010,10.,10.,10.);\n";
+    let got = of_part(&lacking(&of("7000."), tree), [Kind::Volume]);
+    assert_eq!(got, [Outcome::Matches]);
+    let got = of_part(&lacking(&of("6000."), tree), [Kind::Volume]);
+    assert!(matches!(got, [Outcome::Differs { .. }]), "{got:?}");
 }
 
 /// An item the file does not have may have been anything. A value that is that of the bodies read
