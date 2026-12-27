@@ -160,6 +160,51 @@ fn drop_unused(draft: &mut scx_brep::Draft, body: &Brep, faces: &BTreeSet<FaceId
     }
 }
 
+/// `body` without the solid piece `lump`, whose faces are `own`: its faces, shells and region
+/// removed, what lies beside it untouched. `None` where a face of it bounds two solids, or a shell
+/// of the space beside it is not its own.
+pub(crate) fn without_lump(
+    body: &Brep,
+    lump: RegionId,
+    own: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, OffsetError> {
+    let mut shells: BTreeSet<ShellId> = BTreeSet::new();
+    for f in body.faces() {
+        let sides = f.record().sides;
+        if !own.contains(&f.id()) {
+            continue;
+        }
+        let into = [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back]
+            .map(|side| f.shell(side).region().id() == lump);
+        if into[0] == into[1] {
+            return Ok(None);
+        }
+        shells.extend(sides);
+    }
+    let kept: BTreeSet<FaceId> = body
+        .faces()
+        .filter(|f| !own.contains(&f.id()))
+        .map(scx_brep::Face::id)
+        .collect();
+    let shared = |f: scx_brep::Face<'_>| f.record().sides.iter().any(|s| shells.contains(s));
+    if body.faces().any(|f| kept.contains(&f.id()) && shared(f)) {
+        return Ok(None);
+    }
+    let mut d = body.edit();
+    for &f in own {
+        d.remove_face(f);
+    }
+    for &s in &shells {
+        d.remove_shell(s);
+    }
+    d.remove_region(lump);
+    drop_unused(&mut d, body, &kept);
+    d.finish(cx.doc)
+        .map(Some)
+        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
+}
+
 /// The solid `body`'s outer shell bounds: every cavity's faces, shells and region removed.
 pub(crate) fn outer(
     body: &Brep,

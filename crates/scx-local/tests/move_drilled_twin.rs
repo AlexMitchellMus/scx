@@ -164,3 +164,25 @@ fn the_side_a_bore_is_open_at_moves_on_nets() {
         }
     }
 }
+
+/// A flat face reads the same with its plane or a net on it, turned out of the material: every
+/// point of the block lies behind it, the bore's wall is none.
+#[test]
+fn a_flat_face_is_read_off_its_plane_or_its_net() {
+    let (plane, _, wall) = drilled();
+    let all: Vec<FaceId> = plane.faces().map(scx_brep::Face::id).collect();
+    let net = nurbs_twin_of(&plane, &all).unwrap().body;
+    let middle = Point3::new(1.0, 1.0, 1.0);
+    for b in [&plane, &net] {
+        for f in b.faces() {
+            let read = scx_local::flat_face(f, 1e-6);
+            assert_eq!(read.is_none(), f.id() == wall);
+            let Some((o, n)) = read else { continue };
+            assert!((n.length() - 1.0).abs() < 1e-12);
+            assert!((middle - o).dot(n) < -0.9);
+            for u in f.uses() {
+                assert!((u.start().point() - o).dot(n).abs() < 1e-9);
+            }
+        }
+    }
+}

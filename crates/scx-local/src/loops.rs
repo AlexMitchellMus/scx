@@ -9,16 +9,18 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::ops::RangeInclusive;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Drafting, EdgeId, EdgeShape, Face, Stage, Use, UseGeom, VertexId};
+use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{InnerLine, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
@@ -130,6 +132,86 @@ pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
     };
     let (origin, z, within) = Implicit::planar(s, &net.domain())?.plane()?;
     (within <= tol).then(|| Frame::toward_first(origin, z, &[Vec3::X, Vec3::Y]))?
+}
+
+/// A point of the plane that `f` lies on, or that its net lies within `tol` of, and the plane's
+/// unit normal away from the material; `None` for any other face, and for one with material on
+/// both sides or none. For reading how a move goes, never to put a plane in the net's place.
+///
+/// A net's plane is the one square to its normal in the middle of the face, held to every control
+/// point ([`net_height`]) of the net over the whole trim. [`flat_net`]'s bound is on the
+/// rounding of a net made flat, which one offset far from the origin and run on may pass.
+#[must_use]
+pub fn flat_face(f: Face<'_>, tol: f64) -> Option<(Point3, Vec3)> {
+    let (o, n) = match f.surface() {
+        Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec()),
+        s @ Surface::Nurbs(net) => {
+            let trim = f.uv_box()?;
+            let mid = Point2::new(trim.x_interval().mid(), trim.y_interval().mid());
+            let n = s.normal(mid, [Approach::Above; 2])?.as_vec();
+            let &[x, y, z] = net.points().points().first()?;
+            let o = Point3::new(x, y, z);
+            if net_height(net, trim, o, n).is_none_or(|h| h > tol) {
+                return None;
+            }
+            (o, n)
+        }
+        _ => return None,
+    };
+    let solid = |side| f.shell(side).region().is_solid();
+    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => Some((o, n)),
+        (true, false) => Some((o, -n)),
+        _ => None,
+    }
+}
+
+/// A bound on how far `net` stands from the plane through `o` square to the unit vector `n`, over
+/// all of `trim`; `None` where it has none.
+///
+/// Inside its domain a net lies between its control points, the weights being above zero. A
+/// trim that runs past an end is on the end piece continued, which those points do not hold (a
+/// level parabola of height 0, 0.9, 0 is 1.35 under its ends half as far again on), so it is read
+/// off the points of the net continued over the trim, with the bound on their rounding. Along a
+/// period nothing is continued. The points are the homogeneous ones of a rational net, by
+/// which it is evaluated.
+fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Option<f64> {
+    let own = net.domain();
+    let along = |axis, own: Extent1d, trim: Extent1d| match net.period(axis) {
+        Some(_) => own,
+        None => own.union(trim),
+    };
+    let over = Extent2d::from_intervals(
+        along(ParamAxis::U, own.x_interval(), trim.x_interval()),
+        along(ParamAxis::V, own.y_interval(), trim.y_interval()),
+    );
+    let (longer, off) = if over == own {
+        (None, 0.0)
+    } else {
+        let (longer, off) = net.extended_bounded(over).ok()?;
+        (Some(longer), off)
+    };
+    let net = longer.as_ref().unwrap_or(net);
+    let points = net.weighted_points().unwrap_or_else(|| net.points());
+    let weights = net.weights().map(|w| w.points().iter().copied());
+    let mut weights = weights.into_iter().flatten();
+    // What `off` in each homogeneous coordinate moves a height by, before the weight is divided out.
+    let off_height = off * (n.x.abs() + n.y.abs() + n.z.abs() + o.to_vec().dot(n).abs());
+    let mut most = 0.0_f64;
+    for &[x, y, z] in points.points() {
+        let w = if net.is_rational() {
+            weights.next()?
+        } else {
+            1.0
+        };
+        let least = w - off;
+        let h = ((Vec3::new(x, y, z) - o.to_vec() * w).dot(n).abs() + off_height) / least;
+        if !(least > 0.0 && h.is_finite()) {
+            return None;
+        }
+        most = most.max(h);
+    }
+    Some(most)
 }
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read
@@ -2719,6 +2801,8 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Resolution;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
     use scx_surface::Plane;
 
     use super::*;
@@ -4075,5 +4159,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The parabola of heights 0, 0.9, 0 over u from 0 to 1, in units of the tolerance, is flat to it
+    /// there with a level middle. Half as far again on it stands at -1.35, which its own points do
+    /// not say; so a trim that runs there is not flat. Weights that are one number change
+    /// nothing, and weights that come to nothing on the way leave no bound.
+    #[test]
+    fn a_net_is_held_flat_over_all_of_its_trim() {
+        const T: f64 = 1e-6;
+        let net = |weights: Option<[f64; 3]>| {
+            let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let rows = [(0.0, 0.0), (0.5, 0.9 * T), (1.0, 0.0)];
+            let points = rows.iter().flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]]);
+            let points = Net::new(3, 2, points.collect()).unwrap();
+            let weights =
+                weights.map(|w| Net::new(3, 2, w.iter().flat_map(|&w| [w, w]).collect()).unwrap());
+            NurbsSurface::new(u, v, points, weights).unwrap()
+        };
+        let height = |net: &NurbsSurface<3>, u: f64| {
+            let trim = Extent2d::from_bounds(0.0, 0.0, u, 1.0).unwrap();
+            net_height(net, trim, Point3::ORIGIN, Vec3::Z)
+        };
+        // The figures' own roundings: a product, a difference, a division and the points' sums.
+        let near = 8.0 * f64::EPSILON;
+        for (net, w) in [(net(None), 1.0), (net(Some([2.0; 3])), 2.0)] {
+            assert!((height(&net, 1.0).unwrap() - 0.9 * T).abs() <= 0.9 * T * near);
+            // Each point run on is within `off` of the exact one, which the height counts in: once
+            // for the point and once more for the reading, over a weight that may be less by it.
+            let trim = Extent2d::from_bounds(0.0, 0.0, 1.5, 1.0).unwrap();
+            let (_, off) = net.extended_bounded(trim).unwrap();
+            let most = (w * 1.35 * T + 2.0 * off) / (w - off);
+            let run_on = height(&net, 1.5).unwrap();
+            assert!(run_on >= 1.35 * T * (1.0 - near), "{run_on:e}");
+            assert!(run_on <= most * (1.0 + near), "{run_on:e} {off:e}");
+        }
+        assert!(height(&net(Some([1.0, 1.0, 0.1])), 1.0).is_some());
+        assert_eq!(height(&net(Some([1.0, 1.0, 0.1])), 1.5), None);
     }
 }
