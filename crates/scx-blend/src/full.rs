@@ -89,6 +89,9 @@ const NEAR: f64 = 0.01;
 /// one that is passed, wherever the part stands and whichever ask is read first.
 const KEEP: f64 = 0.5;
 
+/// The share of a curved edge below which a stretch whose extent is not read is not halved again.
+const SHORTEST: f64 = 1.0 / 1024.0;
+
 /// The sine of the angle within which two walls are parallel but for their numbers' rounding.
 const PARALLEL: f64 = 1e-12;
 
@@ -449,6 +452,12 @@ impl Full {
         } else {
             0.0
         };
+        // more of the middle face than `blend` may be left to close
+        if slack.is_nan() || slack > STRAY * zone {
+            return Err(FullError::TooFar {
+                rounding: Length::from_mm(slack),
+            });
+        }
         let radius = (width - slack) / (a.lean + b.lean);
         if !radius_supported(radius, zone) {
             return Err(FullError::TooNarrow {
@@ -491,8 +500,8 @@ impl Full {
 /// What rounding can make of the width of the middle face, or of the strips a ball that fills it
 /// takes at the two corners, over `long` along the round: that of the corners' points, carried
 /// along the edges to where another reading takes them, and that of the walls' turns. An estimate
-/// with room to spare, sixteen units in the last place, and no enclosure: what it leaves of the
-/// middle face is far under the resolution, and [`stays`] looks that nothing is.
+/// with room to spare, sixteen units in the last place, and no enclosure. It grows with the
+/// distance from the origin: [`Full::read`] refuses more than [`STRAY`] of the resolution.
 fn rounding(body: &Brep, corners: [&Corner; 2], width: f64, long: f64) -> f64 {
     let edges = corners.iter().flat_map(|c| &c.edges);
     let shortest = edges
@@ -751,7 +760,9 @@ impl Corner {
                 let [shallow, deep] = if curve.as_line().is_some() {
                     under.depths(ends)
                 } else {
-                    under.curve_depths(curve, interval, budget, stop)?
+                    under
+                        .curve_depths(curve, interval, budget, stop)?
+                        .ok_or(FullError::Unread { edge: e.id() })?
                 };
                 // clear of the run, or on the side of it where the middle face is
                 if deep <= 0.0 {
@@ -896,16 +907,25 @@ impl Contact {
     }
 
     /// Whether `taken` leaves a piece at least `least` long of one of the pieces of the line that
-    /// are `on_wall`.
-    fn keeps(on_wall: &[[f64; 2]], mut taken: Vec<[f64; 2]>, least: f64) -> bool {
-        taken.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    /// are `on_wall`, which are apart and in order.
+    fn keeps(on_wall: &[[f64; 2]], taken: Vec<[f64; 2]>, least: f64) -> bool {
+        let taken = joined(taken);
+        let mut next = taken.iter().peekable();
         on_wall.iter().any(|&[start, to]| {
             let mut clear = start;
-            for [from, until] in &taken {
-                if from.min(to) - clear >= least {
+            while let Some(&&[from, until]) = next.peek() {
+                if from >= to {
+                    break;
+                }
+                if from - clear >= least {
                     return true;
                 }
-                clear = clear.max(*until);
+                clear = clear.max(until);
+                // one that goes on past this piece may take some of the next
+                if until > to {
+                    break;
+                }
+                next.next();
             }
             to - clear >= least
         })
@@ -913,7 +933,8 @@ impl Contact {
 
     /// The pieces of the line on the wall `face`, with its openings filled: inside its outer
     /// outline, and outside the hole the run is on, if it is on one. `filled` is the wall so.
-    /// A line within `zone` of the wall is on it.
+    /// A line within `zone` of the wall is on it: the line itself and those `zone` above and below
+    /// it are each cut and judged alone, and what any of the three finds counts.
     fn on_wall(
         &self,
         (face, filled): (Face<'_>, &FaceRecord),
@@ -921,9 +942,25 @@ impl Contact {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<[f64; 2]>, FullError> {
+        let mut pieces = Vec::new();
+        for depth in [self.needed - zone, self.needed, self.needed + zone] {
+            pieces.extend(self.at_depth((face, filled), depth, budget, stop)?);
+        }
+        Ok(joined(pieces))
+    }
+
+    /// The pieces of the line `depth` down that are on the wall ([`Contact::on_wall`]). Where the
+    /// wall's edge is within `near` of the line, that line is no evidence.
+    fn at_depth(
+        &self,
+        (face, filled): (Face<'_>, &FaceRecord),
+        depth: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<[f64; 2]>, FullError> {
         let [from, to] = self.line;
-        // where the line may enter or leave the wall
-        let mut cuts = vec![from, to];
+        // where the wall's edge meets the line
+        let mut met = Vec::new();
         let bounds = face
             .loops()
             .enumerate()
@@ -933,47 +970,42 @@ impl Contact {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
-            if curve.as_line().is_none() {
-                let at = self
+            if curve.as_line().is_some() {
+                met.extend(
+                    self.under
+                        .level([e.start().point(), e.end().point()], depth),
+                );
+            } else {
+                let Some(at) = self
                     .under
-                    .at_depth(self.needed, curve, interval, budget, stop)?;
-                cuts.extend(at);
-                continue;
+                    .curve_level(curve, interval, depth, budget, stop)?
+                else {
+                    // an edge that is not read shows no wall anywhere on the line
+                    return Ok(Vec::new());
+                };
+                met.extend(at);
             }
-            let ends = [e.start().point(), e.end().point()].map(|p| self.under.place(p));
-            let [[s, y], [t, z]] = ends.map(|[place, depth]| [place, depth - self.needed]);
-            if (y < 0.0) != (z < 0.0) {
-                cuts.push(s + (t - s) * (y / (y - z)));
-            }
-            let near = [(s, y), (t, z)]
-                .into_iter()
-                .filter(|(_, y)| y.abs() <= zone);
-            cuts.extend(near.map(|(place, _)| place));
         }
-        cuts.retain(|x| (from..=to).contains(x));
-        cuts.sort_by(f64::total_cmp);
         let Surface::Plane(plane) = face.surface() else {
             return Ok(Vec::new());
         };
         let frame = plane.frame();
         let is_wall = |place: f64| {
-            [0.0, -zone, zone].into_iter().any(|off| {
-                let p = self.point(place) + self.under.down * off - frame.origin();
-                let uv = Point2::new(p.dot(*frame.x()), p.dot(*frame.y()));
-                matches!(filled.contains_uv(uv), Some(UvSide::Inside | UvSide::Near))
-            })
+            let p = self.under.at + self.under.along * place + self.under.down * depth;
+            let p = p - frame.origin();
+            let uv = Point2::new(p.dot(*frame.x()), p.dot(*frame.y()));
+            matches!(filled.contains_uv(uv), Some(UvSide::Inside | UvSide::Near))
         };
-        let mut pieces: Vec<[f64; 2]> = Vec::new();
-        for two in cuts.windows(2) {
-            let &[a, b] = two else { continue };
+        // between two of them the line is on the wall all the way or not at all
+        let mut pieces = Vec::new();
+        let mut clear = from;
+        for [start, end] in joined(met).into_iter().chain([[to, to]]) {
             pay(1, budget, stop)?;
-            if a >= b || !is_wall(0.5 * (a + b)) {
-                continue;
+            let start = start.min(to);
+            if clear < start && is_wall(0.5 * (clear + start)) {
+                pieces.push([clear, start]);
             }
-            match pieces.last_mut() {
-                Some(last) if last[1] == a => last[1] = b,
-                _ => pieces.push([a, b]),
-            }
+            clear = clear.max(end);
         }
         Ok(pieces)
     }
@@ -987,6 +1019,19 @@ impl Contact {
             0.0
         }
     }
+}
+
+/// `pieces` in order, those that touch or overlap made one.
+fn joined(mut pieces: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    pieces.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(pieces.len());
+    for [from, to] in pieces {
+        match out.last_mut() {
+            Some(last) if from <= last[1] => last[1] = last[1].max(to),
+            _ => out.push([from, to]),
+        }
+    }
+    out
 }
 
 /// Whether each of `rounds` still finds the walls it shares with others ([`FullError::TooShort`]):
@@ -1106,54 +1151,90 @@ impl Under {
         [v.dot(self.along), v.dot(self.down)]
     }
 
+    /// The places where the straight segment is within `near` of `depth`, or `None`.
+    fn level(&self, ends: [Point3; 2], depth: f64) -> Option<[f64; 2]> {
+        let [[s, y], [t, z]] = ends.map(|p| self.place(p));
+        let (y, z) = (y - depth, z - depth);
+        if y.min(z) > self.near || y.max(z) < -self.near {
+            return None;
+        }
+        // the share of the segment gone when it is `off` from the depth
+        let share = |off: f64| ((off - y) / (z - y)).clamp(0.0, 1.0);
+        let [a, b] = if y == z {
+            [0.0, 1.0]
+        } else {
+            [share(-self.near), share(self.near)]
+        };
+        let [a, b] = [a, b].map(|x| s + (t - s) * x);
+        Some([a.min(b), a.max(b)])
+    }
+
     /// The places where the curve may pass `depth`: halved until a piece is clear of it, or as
-    /// level with it as `near`. Such a piece gives both its ends.
+    /// level with it as `near`. `None` where a piece's extent is not read.
     // perf: some twenty halvings for each crossing
-    fn at_depth(
+    fn curve_level(
         &self,
-        depth: f64,
         curve: &Curve,
         interval: &Extent1d,
+        depth: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<f64>, FullError> {
+    ) -> Result<Option<Vec<[f64; 2]>>, FullError> {
         let mut out = Vec::new();
+        let least = interval.length() * SHORTEST;
         let mut pieces = vec![[interval.min(), interval.max()]];
         while let Some([lo, hi]) = pieces.pop() {
             pay(1, budget, stop)?;
-            let [high, low] = self.span(curve, [lo, hi], self.down, budget, stop)?;
+            let spans = [self.down, self.along];
+            let [Some([high, low]), Some(places)] =
+                self.spans(curve, [lo, hi], spans, budget, stop)?
+            else {
+                if hi - lo <= least {
+                    return Ok(None);
+                }
+                pieces.extend(halves(lo, hi));
+                continue;
+            };
             if low < depth - self.near || high > depth + self.near {
                 continue;
             }
             let half = 0.5 * (lo + hi);
             if low - high <= self.near || half <= lo || half >= hi {
-                out.extend([lo, hi].map(|t| self.place(curve.point(t))[0]));
+                out.push(places);
             } else {
-                pieces.extend([[lo, half], [half, hi]]);
+                pieces.extend(halves(lo, hi));
             }
+        }
+        Ok(Some(out))
+    }
+
+    /// The least and the greatest of a piece of a curve along each of `ways`: place (`along`) or
+    /// depth (`down`). `None` where its outermost points are not found: its ends alone do not
+    /// enclose it.
+    fn spans(
+        &self,
+        curve: &Curve,
+        [lo, hi]: [f64; 2],
+        ways: [Vec3; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[Option<[f64; 2]>; 2], FullError> {
+        let mut out = [None; 2];
+        for (d, out) in ways.into_iter().zip(&mut out) {
+            let ends = curve
+                .ends_along_within(lo, hi, d, budget, stop)
+                .map_err(FullError::curve)?;
+            *out = ends.map(|ends| {
+                let [x, y] = ends.map(|p| (p - self.at).dot(d));
+                [x.min(y), x.max(y)]
+            });
         }
         Ok(out)
     }
 
-    /// The least and the greatest place (`along`) or depth (`down`) of a piece of a curve.
-    fn span(
-        &self,
-        curve: &Curve,
-        [lo, hi]: [f64; 2],
-        d: Vec3,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<[f64; 2], FullError> {
-        let ends = curve
-            .ends_along_within(lo, hi, d, budget, stop)
-            .map_err(FullError::curve)?
-            .unwrap_or_else(|| [curve.point(lo), curve.point(hi)]);
-        let [x, y] = ends.map(|p| (p - self.at).dot(d));
-        Ok([x.min(y), x.max(y)])
-    }
-
     /// Both extrema of a curve can lie past the ends. Halve a piece that crosses an end until
-    /// it is inside, outside, cannot change either bound or is one point to `near`.
+    /// it is inside, outside, cannot change either bound or is one point to `near`. `None` where
+    /// a piece's extent is not read.
     // perf: two reads of a piece's outermost points, some twenty halvings at each place
     // where the curve passes an end, with closed forms on circles and ellipses
     fn curve_depths(
@@ -1162,18 +1243,27 @@ impl Under {
         interval: &Extent1d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<[f64; 2], FullError> {
+    ) -> Result<Option<[f64; 2]>, FullError> {
         let [from, to] = self.stretch;
         let [mut least, mut greatest] = NO_DEPTHS;
+        let shortest = interval.length() * SHORTEST;
         let mut pieces = vec![[interval.min(), interval.max()]];
         while let Some([lo, hi]) = pieces.pop() {
             budget.charge(1).map_err(FullError::Exhausted)?;
             stop.check()?;
-            let [left, right] = self.span(curve, [lo, hi], self.along, budget, stop)?;
+            let spans = [self.along, self.down];
+            let [Some([left, right]), Some([high, low])] =
+                self.spans(curve, [lo, hi], spans, budget, stop)?
+            else {
+                if hi - lo <= shortest {
+                    return Ok(None);
+                }
+                pieces.extend(halves(lo, hi));
+                continue;
+            };
             if right < from || left > to {
                 continue;
             }
-            let [high, low] = self.span(curve, [lo, hi], self.down, budget, stop)?;
             if high >= least && low <= greatest {
                 continue;
             }
@@ -1184,11 +1274,17 @@ impl Under {
                 least = least.min(high);
                 greatest = greatest.max(low);
             } else {
-                pieces.extend([[lo, half], [half, hi]]);
+                pieces.extend(halves(lo, hi));
             }
         }
-        Ok([least, greatest])
+        Ok(Some([least, greatest]))
     }
+}
+
+/// The two halves of a stretch of a curve.
+fn halves(lo: f64, hi: f64) -> [[f64; 2]; 2] {
+    let half = 0.5 * (lo + hi);
+    [[lo, half], [half, hi]]
 }
 
 /// Why the middle face `top` and `wall` share no edge: a face between the two, such as a
@@ -1210,4 +1306,117 @@ fn between(body: &Brep, top: &Flat, wall: &Flat, other: &Flat, along: Vec3) -> F
         .map_or(FullError::Apart { face: wall.face }, |face| {
             FullError::Between { face }
         })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_planar::{Region, Segment, Sense};
+    use scx_testkit::bodies::made;
+
+    /// The resolution, mm.
+    const ZONE: f64 = 1e-5;
+
+    /// The pieces of a line of contact 20 down, looked for over 0 to 10 along, on a wall that is
+    /// 20 deep up to 0 and ends in `side` from (0, 20) to the place 10. `along` is x, `down` is y.
+    fn pieces(side: Segment, low: f64) -> Vec<[f64; 2]> {
+        let doc = Document::default();
+        assert!((doc.resolution().zone().mm() - ZONE).abs() < 1e-20);
+        let corners = [
+            [0.0, 20.0],
+            [-30.0, 20.0],
+            [-30.0, 0.0],
+            [10.0, 0.0],
+            [10.0, low],
+        ];
+        let at = |i: usize| Point2::new(corners[i][0], corners[i][1]);
+        let mut sides: Vec<Segment> = (0..4).map(|i| Segment::line(at(i), at(i + 1))).collect();
+        sides.push(side);
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let span = made::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let wall = |f: &Face<'_>| f.uses().all(|u| u.edge().start().point().z == 0.0);
+        let face = body.faces().find(wall).unwrap();
+        let contact = Contact {
+            under: Under {
+                at: Point3::ORIGIN,
+                along: Vec3::new(1.0, 0.0, 0.0),
+                down: Vec3::new(0.0, 1.0, 0.0),
+                stretch: [0.0, 10.0],
+                near: NEAR * ZONE,
+            },
+            own: 0,
+            line: [0.0, 10.0],
+            width: [0.0, 10.0],
+            needed: 20.0,
+            falls: true,
+        };
+        let rec = face.record();
+        let filled = FaceRecord::new(rec.surface.clone(), rec.sides, rec.loops.clone());
+        let mut budget = Budget::unlimited();
+        contact
+            .on_wall((face, &filled), ZONE, &mut budget, &Stop::new())
+            .unwrap()
+    }
+
+    /// Whether anything is left of `pieces` where the other balls take the line up to `until`.
+    fn left(pieces: &[[f64; 2]], until: f64) -> bool {
+        Contact::keeps(pieces, vec![[-1.0, until]], KEEP * ZONE)
+    }
+
+    /// The wall comes up from the line by 1.8 zones over 10: it is within a zone of it as far as
+    /// 5.6, though the middle, at 5, is too. By 10 zones over 10 it is there as far as 1, though
+    /// the middle is not.
+    #[test]
+    fn a_side_that_leaves_the_line_slowly_is_wall_as_far_as_the_resolution() {
+        for (rise, far) in [(1.8, 10.0 / 1.8), (10.0, 1.0)] {
+            let low = 20.0 - rise * ZONE;
+            let side = Segment::line(Point2::new(10.0, low), Point2::new(0.0, 20.0));
+            let found = pieces(side, low);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                found[0][0] < 0.2 && (found[0][1] - far).abs() < 0.2,
+                "{found:?}"
+            );
+            assert!(left(&found, far - 0.5), "a tail is left");
+            assert!(!left(&found, 8.0), "the tail is taken");
+        }
+    }
+
+    /// The same with an arc that leaves the line along it: five zones up by 10, one by 4.47.
+    #[test]
+    fn an_arc_that_leaves_the_line_slowly_is_wall_as_far_as_the_resolution() {
+        let radius = 1e6_f64;
+        let low = 20.0 - radius + (radius * radius - 100.0).sqrt();
+        let at = |x, y| Point2::new(x, y);
+        let side = Segment::arc(
+            at(0.0, 20.0 - radius),
+            at(10.0, low),
+            at(0.0, 20.0),
+            Sense::Forward,
+        );
+        let found = pieces(side, low);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!((found[0][1] - 20.0_f64.sqrt()).abs() < 0.05, "{found:?}");
+        assert!(left(&found, 4.0), "a tail is left");
+        assert!(!left(&found, 5.0), "the tail is taken");
+    }
+
+    /// Strips that overlap, lie in each other, or go on over several pieces.
+    #[test]
+    fn what_the_strips_leave_is_read_over_all_pieces() {
+        let wall = [[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]];
+        let keeps = |taken: &[[f64; 2]]| Contact::keeps(&wall, taken.to_vec(), 0.25);
+        assert!(keeps(&[]));
+        assert!(!keeps(&[[-1.0, 6.0]]));
+        assert!(!keeps(&[[0.1, 2.5], [2.4, 2.9], [3.5, 4.8]]));
+        assert!(keeps(&[[0.1, 2.5], [2.9, 6.0]]));
+        assert!(keeps(&[[3.9, 4.75], [-1.0, 3.0], [0.5, 0.6]]));
+        assert!(!Contact::keeps(&[], Vec::new(), 0.25));
+    }
 }

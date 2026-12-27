@@ -173663,6 +173663,7 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 
 - **The wall's outer edge does count**, and a notch open to it is part of it. A round is refused as `TooShort` where that edge is nearer than the contact, also where plain rounds build. Where several balls share a wall, each must keep a piece of its line inside the outer edge, half the resolution long; the others' strips are measured one resolution short, so two lines that touch at a point build.
   A piece past the end of a run counts only where the wall is shown there. A curved side is not followed past the end; under the run it is read where it crosses the line.
-- **The radius between leaning walls** is a rounding less than the width asks, so that `blend` finds room for two rounds whatever the last bits of the part's place are. `blend` itself is as it was.
+  A line within the resolution of the wall is on it: the line and those a resolution above and below are each cut and judged alone, and what any of them finds counts. A curved edge whose extent is not read shows no wall.
+- **The radius between leaning walls** is a rounding less than the width asks, so that `blend` finds room for two rounds whatever the last bits of the part's place are. `blend` itself is as it was. The rounding is an estimate and grows with the distance from the origin; past a tenth of the resolution the round is refused as `TooFar`.
 - The faces named, the outlines of the walls and their holes are charged for and read under the stop.
 - Tests: scx-blend `full_faces.rs`. sampled: none new. retries: none.

@@ -1347,6 +1347,26 @@ fn a_stop_and_a_budget_end_it() {
     assert!((1..24).contains(&spent), "{spent}");
 }
 
+/// Between leaning walls the two halves of the round must fit whatever rounding does. Ten
+/// kilometres out they still do; a thousand kilometres out rounding is no longer small beside the
+/// resolution, and the round is refused by name.
+#[test]
+fn a_part_too_far_out_for_its_numbers_is_refused() {
+    let [_, _, leaning] = shapes();
+    let b = leaning.body(false);
+    let whole = leaning.ask(&b, false);
+    let at = |x: f64| moved(&b, &Affine::translation(Vec3::new(x, 0.0, 0.0)));
+    let out = run(&at(1e7), std::slice::from_ref(&whole)).unwrap();
+    assert_eq!(out.made.len(), 2);
+    close(out.radii[0][0].mm(), leaning.radius, 1e-6, "10 km out");
+    let e = refused(&at(1e9), &[whole]);
+    let FullError::TooFar { rounding } = e else {
+        panic!("{e:?}");
+    };
+    assert!(rounding.mm() > 1e-6, "{rounding:?}");
+    assert_eq!(e.kind(), ErrorKind::Refused);
+}
+
 /// Many faces to a side, and many holes in a wall, are paid for before they are looked through: a
 /// short budget ends the operation there, and so does a stop.
 #[test]

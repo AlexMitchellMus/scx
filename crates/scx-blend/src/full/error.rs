@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use scx_brep::{FaceId, Locus};
+use scx_brep::{EdgeId, FaceId, Locus};
 use scx_curve::CurveError;
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
@@ -77,6 +77,12 @@ pub enum FullError {
         /// The radius of the ball.
         radius: Length,
     },
+    /// The part stands so far from the origin that the rounding of its numbers is no longer small
+    /// beside the resolution, and the two halves of a round between leaning walls need not fit.
+    TooFar {
+        /// What rounding can make of the middle face's width.
+        rounding: Length,
+    },
     /// The ball leaves a wall before it touches the middle face: the wall ends too near it.
     TooShort {
         /// The wall.
@@ -113,6 +119,11 @@ pub enum FullError {
     },
     /// A curve's extent was not read.
     Curve(CurveError),
+    /// How deep a curved edge of a wall lies under the round could not be told.
+    Unread {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// The rounds along the middle face's edges were not built.
     Blend(Box<InsertError>),
     /// A face the blend made is of none of the edges asked.
@@ -142,11 +153,14 @@ impl FullError {
             | Self::NotBetween { .. }
             | Self::Step
             | Self::TooNarrow { .. }
+            | Self::TooFar { .. }
             | Self::TooShort { .. }
             | Self::MiddleStays { .. } => ErrorKind::Refused,
-            Self::Wedge { .. } | Self::Ring | Self::NotFlat { .. } | Self::SeveralFaces { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::Wedge { .. }
+            | Self::Ring
+            | Self::NotFlat { .. }
+            | Self::SeveralFaces { .. }
+            | Self::Unread { .. } => ErrorKind::Unsupported,
             Self::Curve(e) => e.kind(),
             Self::Blend(e) => e.kind(),
             Self::NotPlaced => ErrorKind::Defect,
@@ -214,6 +228,15 @@ impl fmt::Display for FullError {
                 "the middle face is too narrow: its round has a radius of {} mm",
                 radius.mm()
             ),
+            Self::TooFar { rounding } => write!(
+                f,
+                "the part is too far from the origin: rounding can change the middle face's width by {} mm",
+                rounding.mm()
+            ),
+            Self::Unread { .. } => write!(
+                f,
+                "how deep a curved edge of a wall lies under the round is not read"
+            ),
             Self::TooShort {
                 reaches,
                 needed,
@@ -270,6 +293,7 @@ impl scx_brep::Located for FullError {
             | Self::MiddleStays { face }
             | Self::NotFlat { face }
             | Self::SeveralFaces { face } => face.loci(),
+            Self::Unread { edge } => edge.loci(),
             Self::Blend(e) => e.loci(),
             Self::OtherDocument
             | Self::NoAsks
@@ -277,6 +301,7 @@ impl scx_brep::Located for FullError {
             | Self::TwoSolids
             | Self::Step
             | Self::TooNarrow { .. }
+            | Self::TooFar { .. }
             | Self::Wedge { .. }
             | Self::Ring
             | Self::Curve(_)
