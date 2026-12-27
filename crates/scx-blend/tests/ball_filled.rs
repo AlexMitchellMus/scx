@@ -138,19 +138,125 @@ fn the_whole_rim_at_half_the_radius_leaves_one_ball() {
     }
 }
 
-/// Past the limit the two offsets no longer meet. Do not silently
-/// substitute the inscribed ball.
+/// The ball of radius `r` about `at` cut by the plane `up` over its centre along +z, what is under
+/// it left out, and its whole rim.
+fn cap(at: Point3, r: f64, up: f64, [z, x]: [Vec3; 2]) -> (Brep, Vec<EdgeId>) {
+    let ball = with_cx(|cx| {
+        let f = Frame::new(at, z, x).unwrap();
+        scx_make::sphere(&f, mm(r), cx).unwrap().body
+    });
+    let side = 6.0 * r;
+    let low = [at.x - 0.5 * side, at.y - 0.5 * side, at.z + up - side];
+    let b = cut(&ball, &block(low, [side; 3]));
+    let rim = b
+        .edges()
+        .filter(|e| b.edge_face_pair(e.id()).is_some_and(|[f, g]| f != g))
+        .map(scx_brep::Edge::id)
+        .collect();
+    (b, rim)
+}
+
+/// Past the limit no ball fits: refused, and built at the size named. A size a hair past it is the
+/// limit, as for a cube.
 #[test]
-fn a_ball_too_large_for_the_hemisphere_is_refused() {
+fn a_ball_too_large_for_the_hemisphere_names_the_size_that_fits() {
     let (half, rim) = hemisphere(Vec3::Z, Vec3::X);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let error = round(&half, rim.clone(), 5.0001, proofs).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Refused, "{error:?}");
-        assert!(
-            matches!(error, InsertError::TooLarge { fits: 5.0, .. }),
-            "{error:?}"
-        );
+        for r in [5.0001, 5.0 + 1e-4, 6.0, 9.0] {
+            let e = round(&half, rim.clone(), r, proofs).unwrap_err();
+            let InsertError::TooLarge { fits, .. } = e else {
+                panic!("{r}: {e}");
+            };
+            assert_eq!(fits, 5.0, "{r}");
+        }
+        let made = round(&half, rim.clone(), 5.0 + 1e-6, proofs).unwrap();
+        assert!((vol(&made.done.body) - ball(5.0)).abs() < 1e-6);
     }
+}
+
+/// A ball cut anywhere, wherever it stands: rounded by half its height it is the inscribed ball.
+/// A size below that keeps the flat where the flat is wider than the resolution, a circle of radius
+/// `sqrt((R + c) (R - c - 2 r))`, `c` the cut's height over the ball's centre.
+#[test]
+fn a_cap_rounded_by_half_its_height_is_the_ball() {
+    let skew = [Vec3::new(1.0, 2.0, 3.0), Vec3::new(-2.0, 1.0, 0.0)];
+    let upright = [Vec3::Z, Vec3::X];
+    let far = Point3::new(1000.1, -733.3, 0.3);
+    for (at, r, up, axes) in [
+        (far, 10.0, 0.0, skew),
+        (far, 10.0, 0.0, upright),
+        (Point3::ORIGIN, 0.1, 0.0, upright),
+        (Point3::ORIGIN, 1000.0, 0.0, upright),
+        (Point3::ORIGIN, 10.0, 1e-6, upright),
+        (Point3::ORIGIN, 10.0, -1e-6, upright),
+        (Point3::ORIGIN, 10.0, 1e-4, skew),
+        (Point3::ORIGIN, 10.0, 3.0, upright),
+        (Point3::ORIGIN, 10.0, -3.0, upright),
+        (Point3::ORIGIN, 10.0, 9.0, skew),
+        (Point3::ORIGIN, 10.0, -9.0, upright),
+    ] {
+        let (b, rim) = cap(at, r, up, axes);
+        let half = 0.5 * (r - up);
+        // the size that leaves a flat of radius `a`
+        let leaves = |a: f64| half - 0.5 * a * a / (r + up);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let case = format!("{at:?} {r} {up} {proofs:?}");
+            for size in [half, leaves(1e-6)] {
+                let made = round(&b, rim.clone(), size, proofs)
+                    .unwrap_or_else(|e| panic!("{case} {size}: {e}"));
+                let out = &made.done.body;
+                assert_eq!(out.faces().len(), 1, "{case}");
+                let got = vol(out);
+                assert!((got / ball(half) - 1.0).abs() < 1e-11, "{case}: {got}");
+                every_edge_named(&case, &rim, &made);
+                crate::sc::sound(&case, out);
+            }
+            let made = round(&b, rim.clone(), leaves(1e-3), proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            let flats = made.done.body.faces();
+            let flats = flats.filter(|f| matches!(f.surface(), Surface::Plane(_)));
+            assert_eq!(flats.count(), 1, "{case}");
+        }
+    }
+}
+
+/// Two half balls in one body: both rims rounded make two balls, one alone leaves the other as it
+/// was, and one past its limit refuses the two.
+#[test]
+fn two_half_balls_in_one_body() {
+    let upright = [Vec3::Z, Vec3::X];
+    let two = union(
+        &cap(Point3::ORIGIN, 10.0, 0.0, upright).0,
+        &cap(Point3::new(50.0, 0.0, 0.0), 8.0, 0.0, upright).0,
+    );
+    let rim = |r: f64| {
+        crate::sc::edge_at(
+            &two,
+            if r > 9.0 {
+                [0.0, r, 0.0]
+            } else {
+                [50.0, r, 0.0]
+            },
+        )
+    };
+    let asks = [(10.0, 5.0), (8.0, 4.0)].map(|(r, size)| BlendAsk {
+        edges: vec![rim(r)],
+        size: Size::Radius(mm(size)),
+        section: Section::Circle,
+    });
+    let made = |asks: &[BlendAsk]| {
+        with_cx(|cx| blend_with(&two, asks, &BlendOptions::default(), cx).map(|b| b.done.body))
+    };
+    let both = made(&asks).unwrap();
+    crate::sc::sound("both", &both);
+    assert_eq!(both.faces().len(), 2);
+    assert!((vol(&both) - ball(5.0) - ball(4.0)).abs() < 1e-6);
+    let one = made(&asks[..1]).unwrap();
+    crate::sc::sound("one", &one);
+    assert_eq!(one.faces().len(), 3);
+    assert!((vol(&one) - ball(5.0) - 0.5 * ball(8.0)).abs() < 1e-6);
+    let e = round(&two, vec![rim(10.0), rim(8.0)], 5.0, Proofs::Prove).unwrap_err();
+    assert!(matches!(e, InsertError::TooLarge { .. }), "{e}");
 }
 
 /// Below the limit the centre still travels on a circle of radius

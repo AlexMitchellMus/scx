@@ -27,6 +27,8 @@
 //! the ball or capsule is taken where all of `E` is shown to lie at it ([`reaches`]), and any other
 //! part goes to the usual rounds.
 //!
+//! A ball cut by one plane, its rim rounded, comes to the same: [`caps`].
+//!
 //! Differs from the pin: decided from the geometry up front, where the pin tries it after its own
 //! refusal; a body of several solids is taken solid by solid; a net that is exactly a plane is one.
 //!
@@ -77,7 +79,7 @@ pub(crate) struct Under {
     pub(crate) d: f64,
 }
 
-/// One convex solid, bounded by planes or a hemisphere and its flat.
+/// One convex solid, bounded by planes, or by a sphere and one plane ([`Cap`]).
 pub(crate) struct Lump {
     pub(crate) region: RegionId,
     pub(crate) planes: Vec<Under>,
@@ -563,127 +565,206 @@ pub(crate) fn sized(asks: &[BlendAsk], size: f64) -> Vec<BlendAsk> {
         .collect()
 }
 
-/// A hemisphere with its whole rim rounded (#648). The centre must lie
-/// inside the concentric ball of radius R - r and at least r above the
-/// flat. At 2 r = R these meet in just one point. There is no arc of
-/// centres to trace, and neither support face survives the round.
-fn hemisphere(
+/// The ball in place of each cap whose whole rim `asks` round: a solid between one sphere, of radius
+/// `R`, and one plane, a half ball among them (#648, row `PF9849`). `None` for any other blend, and
+/// where a cap keeps some of its faces.
+///
+/// The ball's centre lies within `R - r` of the sphere's and at least `r` under the flat. With the
+/// sphere's centre `c` past the flat (below 0 inside) that is a lens `R - c - 2 r` high, on a disc of
+/// radius `a`, `a^2 = (R + c) (R - c - 2 r)`, the flat left of the rounds. At `r = (R - c) / 2` it is
+/// one point, no round has a length, and the ball about it is what is left. A lens no higher and no
+/// wider (`2 a`) than the resolution is that point, as a size past the limit by no more is the limit.
+/// Caps of one request where one is at its limit and another keeps its faces go to the usual rounds.
+///
+/// # Errors
+///
+/// [`InsertError::TooLarge`] past the limit, naming it; a spent budget or a stop.
+// perf: a read of up to three faces of each solid; more only where a cap's rim is asked
+fn caps(
     body: &Brep,
     asks: &[BlendAsk],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Lump, Filled)>, InsertError> {
-    if body.faces().len() != 2 || body.regions().len() != 2 || body.shells().len() != 2 {
+) -> Result<Option<Vec<(Lump, Filled)>>, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let mut found = Vec::new();
+    for region in body.regions().filter(|r| r.is_solid()) {
+        stop.check()?;
+        let Some(cap) = Cap::read(body, region) else {
+            continue;
+        };
+        if asks
+            .iter()
+            .any(|a| a.edges.iter().any(|e| cap.rim.contains(e)))
+        {
+            found.push(cap);
+        }
+    }
+    if found.is_empty() {
         return Ok(None);
     }
-    let mut faces = body.faces();
-    let (Some(a), Some(b)) = (faces.next(), faces.next()) else {
-        return Ok(None);
-    };
-    let (flat, dome, plane, sphere) = match (a.surface(), b.surface()) {
-        (Surface::Plane(p), Surface::Sphere(s)) => (a, b, p, s),
-        (Surface::Sphere(s), Surface::Plane(p)) => (b, a, p, s),
-        _ => return Ok(None),
-    };
-    let radius = sphere.radius().mm() * 0.5;
-    let centre = sphere.frame().origin();
-    let normal = *plane.frame().z();
-    if flat.loops().len() != 1
-        || !scx_num::predicates::dot_sign(plane.frame().origin(), centre, normal).is_eq()
-        || body
-            .shells()
-            .any(|s| s.wires().len() != 0 || s.lone_vertices().len() != 0)
+    let mut sizes: BTreeMap<EdgeId, f64> = BTreeMap::new();
+    for a in asks {
+        let (Size::Radius(r), Section::Circle) = (&a.size, a.section) else {
+            return Ok(None);
+        };
+        for &e in &a.edges {
+            if sizes.insert(e, r.mm()).is_some_and(|was| was != r.mm()) {
+                return Ok(None);
+            }
+        }
+    }
+    let rims: usize = found.iter().map(|c| c.rim.len()).sum();
+    if rims != sizes.len()
+        || !found
+            .iter()
+            .flat_map(|c| &c.rim)
+            .all(|e| sizes.contains_key(e))
     {
         return Ok(None);
     }
-    let Some(solid) = body.regions().find(|r| r.is_solid()) else {
-        return Ok(None);
-    };
-    let region = solid.id();
-    let sides =
-        |f: scx_brep::Face<'_>| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().id());
-    let outward = [RegionId::OUTSIDE, region];
-    let inward = [region, RegionId::OUTSIDE];
-    if sides(dome)
-        != if sphere.sense() == Sense::Forward {
-            outward
-        } else {
-            inward
-        }
-    {
-        return Ok(None);
-    }
-    let down = match sides(flat) {
-        ids if ids == outward => normal,
-        ids if ids == inward => -normal,
-        _ => return Ok(None),
-    };
-    let Some(Size::Radius(size)) = asks.first().map(|a| &a.size) else {
-        return Ok(None);
-    };
-    if !size.mm().is_finite() || size.mm() < radius {
-        return Ok(None);
-    }
-    let mut rim = BTreeSet::new();
-    for ask in asks {
-        if ask.size != Size::Radius(*size) || ask.section != Section::Circle || ask.edges.is_empty()
-        {
+    // as in [`lumps`]: any other request is charged as before
+    budget.charge(rims as u64)?;
+    let mut out = Vec::with_capacity(found.len());
+    let (mut past, mut kept) = (None, false);
+    for cap in found {
+        let Some((&edge, r)) = cap
+            .rim
+            .first()
+            .and_then(|e| Some((e, *sizes.get(e)?)))
+            .filter(|(_, r)| cap.rim.iter().all(|e| sizes.get(e) == Some(r)))
+        else {
+            return Ok(None);
+        };
+        let high = cap.radius - cap.past - 2.0 * r;
+        if !high.is_finite() {
             return Ok(None);
         }
-        rim.extend(ask.edges.iter().copied());
-    }
-    let Some(&edge) = rim.first() else {
-        return Ok(None);
-    };
-    let mut units = 0;
-    for u in flat.uses() {
-        stop.check()?;
-        let e = u.edge().id();
-        if !rim.remove(&e)
-            || !body
-                .edge_face_pair(e)
-                .is_some_and(|fs| fs.contains(&dome.id()))
-        {
-            return Ok(None);
+        if high < -2.0 * zone {
+            past = past.or_else(|| Some((edge, cap.limit())));
+            continue;
         }
-        units += 1;
+        // what the sums above can be off by; under it the flat's width says nothing
+        let rounding = 8.0 * f64::EPSILON * cap.scale;
+        let across = 4.0 * (cap.radius + cap.past) * high;
+        if high > rounding && (high > zone || across > zone * zone) {
+            kept = true;
+            continue;
+        }
+        out.push(cap.filled());
     }
-    if !rim.is_empty() {
-        return Ok(None);
+    match past {
+        Some((edge, fits)) => Err(InsertError::too_large(edge, fits)),
+        None => Ok((!kept).then_some(out)),
     }
-    // As in lumps, charge only a complete pick. Above the limit the
-    // two constraints on the centre are disjoint.
-    budget.charge(units)?;
-    if size.mm() > radius {
-        return Err(InsertError::too_large(edge, radius));
-    }
-    // Remove the sphere's seam and poles too. Only the rim is picked.
-    let mut edges = BTreeSet::new();
-    let mut vertices = BTreeSet::new();
-    for edge in body.edges() {
-        stop.check()?;
-        budget.charge(1)?;
-        edges.insert(edge.id());
-        vertices.extend([edge.start().id(), edge.end().id()]);
-    }
-    let lump = Lump {
-        region,
-        planes: vec![Under {
-            n: down,
-            d: down.dot(centre.to_vec()),
-        }],
-        faces: vec![flat.id(), dome.id()],
-        edges,
-        vertices,
-        accuracy: 0.0,
-    };
-    Ok(Some((
-        lump,
-        Filled::Ball {
-            centre: centre - down * radius,
+}
+
+/// A solid between one sphere and one plane.
+struct Cap {
+    region: RegionId,
+    faces: [FaceId; 2],
+    /// The flat's edges.
+    rim: BTreeSet<EdgeId>,
+    edges: BTreeSet<EdgeId>,
+    vertices: BTreeSet<VertexId>,
+    centre: Point3,
+    radius: f64,
+    /// The flat's unit normal, out of the solid.
+    out: Vec3,
+    /// How far the sphere's centre lies past the flat.
+    past: f64,
+    /// The largest number `past` is a sum of.
+    scale: f64,
+}
+
+impl Cap {
+    /// The solid `region` as one: `None` where it has another face, a cavity, wires or a loop
+    /// more on its flat.
+    fn read(body: &Brep, region: scx_brep::Region<'_>) -> Option<Self> {
+        let mut shells = region.shells();
+        let (Some(shell), None) = (shells.next(), shells.next()) else {
+            return None;
+        };
+        let mut faces = shell.faces().map(|(f, _)| f);
+        let (Some(a), Some(b), None) = (faces.next(), faces.next(), faces.next()) else {
+            return None;
+        };
+        let (flat, dome, plane, sphere) = match (a.surface(), b.surface()) {
+            (Surface::Plane(p), Surface::Sphere(s)) => (a, b, p, s),
+            (Surface::Sphere(s), Surface::Plane(p)) => (b, a, p, s),
+            _ => return None,
+        };
+        if flat.loops().len() != 1 || shell.wires().len() != 0 || shell.lone_vertices().len() != 0 {
+            return None;
+        }
+        // the solid behind the face's natural normal, or before it; nothing but the outside beyond
+        let behind = |f: scx_brep::Face<'_>| {
+            let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().id());
+            match (front, back) {
+                (RegionId::OUTSIDE, r) if r == region.id() => Some(true),
+                (r, RegionId::OUTSIDE) if r == region.id() => Some(false),
+                _ => None,
+            }
+        };
+        if behind(dome)? != (sphere.sense() == Sense::Forward) {
+            return None;
+        }
+        let z = Vec3::from(plane.frame().z());
+        let out = if behind(flat)? { z } else { -z };
+        let rim: BTreeSet<EdgeId> = flat.uses().map(|u| u.edge().id()).collect();
+        if rim.is_empty()
+            || !rim.iter().all(|&e| {
+                body.edge_face_pair(e)
+                    .is_some_and(|fs| fs.contains(&dome.id()) && fs.contains(&flat.id()))
+            })
+        {
+            return None;
+        }
+        // the sphere's seam and its poles go with it
+        let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
+        for e in flat.uses().chain(dome.uses()).map(scx_brep::Use::edge) {
+            edges.insert(e.id());
+            vertices.extend([e.start().id(), e.end().id()]);
+        }
+        let (centre, radius) = (sphere.frame().origin(), sphere.radius().mm());
+        let at = plane.frame().origin();
+        let largest = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+        Some(Self {
+            region: region.id(),
+            faces: [flat.id(), dome.id()],
+            rim,
+            edges,
+            vertices,
+            centre,
             radius,
-        },
-    )))
+            out,
+            past: (centre - at).dot(out),
+            scale: radius.max(largest(centre)).max(largest(at)),
+        })
+    }
+
+    /// The radius of the largest ball in it.
+    fn limit(&self) -> f64 {
+        0.5 * (self.radius - self.past)
+    }
+
+    /// With that ball, which touches the dome's top and the flat under it.
+    fn filled(self) -> (Lump, Filled) {
+        let radius = self.limit();
+        let centre = self.centre - self.out * (self.past + radius);
+        let lump = Lump {
+            region: self.region,
+            planes: vec![Under {
+                n: self.out,
+                d: self.out.dot(self.centre.to_vec()) - self.past,
+            }],
+            faces: self.faces.to_vec(),
+            edges: self.edges,
+            vertices: self.vertices,
+            accuracy: 0.0,
+        };
+        (lump, Filled::Ball { centre, radius })
+    }
 }
 
 /// The rounds `asks` where their ball fills each solid across: the ball or the capsule in each
@@ -703,8 +784,8 @@ pub(crate) fn blend(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mut budget = cx.budget();
-    let found = match hemisphere(body, asks, &mut budget, cx.stop) {
-        Ok(Some(half)) => Ok(Some(vec![half])),
+    let found = match caps(body, asks, &mut budget, cx.stop) {
+        Ok(Some(found)) => Ok(Some(found)),
         Ok(None) => ahead(body, asks, &mut budget, cx.stop),
         Err(e) => Err(e),
     };
@@ -934,7 +1015,7 @@ fn origins(body: &Brep, lump: &Lump, fill: Filled, surface: &Surface) -> Vec<Ori
             .filter(|e| lies_on(body, lump, **e, fill, surface))
             .map(|e| Origin::Edge(*e))
             .collect(),
-        // The hemisphere has no sharp corners. Its rim made the ball.
+        // a cap has no corners: its rim made the ball
         (Surface::Sphere(_), Filled::Ball { .. }) if lump.planes.len() == 1 => lump
             .edges
             .iter()
@@ -979,14 +1060,14 @@ mod tests {
         let last = ask.edges.pop().unwrap();
         assert!(!ask.edges.is_empty());
         assert!(
-            hemisphere(&half, core::slice::from_ref(&ask), &mut budget, cx.stop)
+            caps(&half, core::slice::from_ref(&ask), &mut budget, cx.stop)
                 .unwrap()
                 .is_none()
         );
         assert_eq!(budget.used(), 0);
         ask.edges.push(last);
         assert!(matches!(
-            hemisphere(&half, &[ask], &mut budget, cx.stop),
+            caps(&half, &[ask], &mut budget, cx.stop),
             Err(InsertError::Exhausted(_))
         ));
     }
