@@ -174677,3 +174677,25 @@ Two rounds of one ball between two tapered bosses meet in a ridge (issue 610, PR
 - With R 25 the balls of 16.5, 17 and 18 are decided. The author's own head leaves the same four undecided.
 - What the check would need, by reading (not traced): `Edgewise::tie_stretch` (`scx-check/src/radial.rs`) shows the order from the tip on only where the slope of the angle has one sign over the whole stretch, in one box, up to where the angle clears its margin. On so flat a ridge that place lies too far out for one box. The slope's sign shown piece by piece from the tip on would do.
 - Test: `crates/scx-blend/tests/between_ridge.rs`, `ridges_the_check_leaves_undecided_are_right`. All eight passed there on 12-27 before five were taken out for their time (90 s in all).
+
+## PF10508 as built (12-27, PR #860 by voki6): a moved round beside leaned ends
+
+- **The faults**, both refusals: a wall that touches a moved round at one end, where the end planes lean. The old contact line becomes an ellipse whose tangent there can point back along the ruling, so nearly the whole ellipse was taken (`Winds`, `EndsPassed`). And two cuts that leave one corner the same way round, almost touching, read as `LoopCrossesItself`.
+- **The arc** (`replace.rs`, `Work::edge`, `leaves_tip`): where the crossing normals give no sense, the old edge is a ruling along the new axis and the start stands on the contact meridian, the edge goes into the half that holds its other end. The wall's height over the round changes one way only from the contact to the far side, so the edge always lies in that half. The conditions are measured: the tolerance for the ruling, the start and the end, `SQUARE` for the run. An arc of just half a turn, or a start further than the tolerance from the meridian, is left to the rule before.
+- **The loop proof** (`parting`, `partings`): two neighbouring cuts of one chart are enclosed up to a common angle in one box within the zone; at that angle their heights, and beyond it their slopes, stand in strict order, all rounded outward. No samples. Only those two stretches are covered; other pairs, later returns and shifted copies meet the boxes as before.
+- **Taken out of the PR: the step at a joint.** Its author chained two returning cuts over a small step only where their order was proved, and refused the rest. That refused right bodies of main: 8 of 6,000 ordinary moves (a flat beside a wall turned by some 1e-7 rad has heights of millions of millimetres a radian, whose rounding alone is such a step) and 91 of 12,576 near misses. Refusing only a crossing proved past the joint's zone was tried too: none of the 8 left, but 11 of the near misses, where the wall cuts the round by 1e-10 to 1e-7. The cuts do cross again there, but nowhere between lie further apart than the step, which is within the zone, and the body's volume is right to 1e-11. So a small step stays joined, as before (row PF9509). No body was found that needs the refusal: in every row of the tables the answer without it is right, or main's own.
+- The search for the proof polls the stop.
+- solidcore refuses every wall that touches, docs/12 `a-moved-round-touched-at-one-end-refused`.
+- **Tables**, main beside it, Full check and volume by integral; the grids in Prove and in Sample, with the same counts, the near misses in Sample:
+  | | requests | right, main | right, now |
+  |---|---|---|---|
+  | the author's grid: three sections, five shears, two depths, six patterns, both orders | 360 | 8 | 360 |
+  | the same at a tenth, turned, mirrored, moved out by 1e4, each | 360 | 4 to 12 | 360 |
+  | the same at 30 times the size | 360 | 10 | 210, the rest refused |
+  | the same on nets | 360 | 6 | 236, the rest refused |
+  | near misses: the touch off by 1e-10 to 1e-2, the round leaned as little | 14,700 | 2,099 | 4,430, the rest refused but for 254 |
+
+  The 254 are wrong and silent on main and unchanged: a block whose round leans by 1e-5 or more at its ends beside a wall that touches it, 2 to 37 mm³ too much. 6,000 ordinary moves of bodies with cylinders come out the same body for body; 400 of them, three times each, take the same instructions to 1e-6.
+- **The proof against 60 digits**: 200,000 pairs it passes, a quarter with a crossing in the two stretches, every one of them within the joint's zone.
+- Left: cuts that cross again past a joint by a step within the zone (row PF9509). Whether such a joint is told is not steady either: with the walls 0.5 inside the round, a hair of 1e-9 or 3.2e-9 is refused (`LoopCrossesItself`) where 3.2e-10 and 1e-8 build, on main and now alike. A start further than the tolerance from the contact meridian, and nearer than about a thousandth of the radius (where the crossing normals begin to tell), keeps the older rule for its run.
+- Tests: `moved_round::the_ends_may_lean_where_the_wall_touches_the_round` and `loops::tangent_sections_can_part_but_must_not_cross_again` (the author's; his third held the refusal); `moved_round::a_wall_nearly_along_its_axis_keeps_leaned_ends` and `moved_round::the_wall_may_cut_the_round_by_a_hair_at_a_leaned_end` (ours). sampled: none. retries: none.
