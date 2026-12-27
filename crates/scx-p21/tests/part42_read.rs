@@ -2119,8 +2119,8 @@ fn solid_refusals_say_why() {
         assert_eq!(solid(record, MM).unwrap_err(), invalid(why), "{record}");
     }
     assert_eq!(
-        solid("CSG_SOLID('',#4)", MM).unwrap_err(),
-        unsupported(9, "CSG_SOLID")
+        solid("SOLID_REPLICA('',#9,#4)", MM).unwrap_err(),
+        unsupported(9, "SOLID_REPLICA")
     );
     let wrong = |id, found: &str| {
         let why = EntityCause::WrongType {
@@ -2133,4 +2133,30 @@ fn solid_refusals_say_why() {
     assert_eq!(own, wrong(9, "BLOCK"));
     let other = solid("BLOCK('',#5,1.,1.,1.)", MM).unwrap_err();
     assert_eq!(other, within(&[9], wrong(5, "AXIS1_PLACEMENT")));
+}
+
+/// The solid of a tree is what its root is: a primitive or an operation, whether that is read or
+/// not, and no other solid.
+#[test]
+fn solid_trees() {
+    for root in ["BLOCK('',$,0.,0.,0.)", "BOOLEAN_RESULT()", "ELLIPSOID()"] {
+        let got = solid(&format!("CSG_SOLID('',#10);\n#10={root}"), MM);
+        assert_eq!(got, Ok(Solid::Csg { root: 10 }), "{root}");
+    }
+    let wrong = |id, found: &str| {
+        let why = EntityCause::WrongType {
+            expected: "a primitive or a BOOLEAN_RESULT",
+            found: found.into(),
+        };
+        P21Error::entity(id, why)
+    };
+    for other in ["EXTRUDED_AREA_SOLID", "MANIFOLD_SOLID_BREP", "CSG_SOLID"] {
+        let got = solid(&format!("CSG_SOLID('',#10);\n#10={other}('',#9)"), MM);
+        assert_eq!(got.unwrap_err(), within(&[9], wrong(10, other)));
+    }
+    let own = solid("CSG_SOLID('',#9)", MM).unwrap_err();
+    assert_eq!(own, wrong(9, "CSG_SOLID"));
+    let none = solid("CSG_SOLID('',#10)", MM).unwrap_err();
+    let missing = P21Error::entity(10, EntityCause::Missing);
+    assert_eq!(none, within(&[9], missing));
 }
