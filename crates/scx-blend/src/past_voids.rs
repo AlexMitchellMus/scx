@@ -37,6 +37,7 @@ use scx_brep::{
     Brep, Changes, Draft, EdgeId, EntityChanges, FaceId, FaceSide, Origin, Region, RegionId,
     ShellId, Tracked, VertexId,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Vec3;
 
@@ -81,7 +82,7 @@ pub(crate) fn ahead(
     asks: &[BlendAsk],
     cx: &Cx<'_>,
 ) -> Result<Option<Reached>, InsertError> {
-    ahead_along(body, asks, &[], cx)
+    ahead_along(body, asks, &[], &mut cx.budget(), cx.stop)
 }
 
 /// [`ahead`] of a blend that also goes straight on past the ends of its edges, the unit way of each of
@@ -94,7 +95,8 @@ pub(crate) fn ahead_along(
     body: &Brep,
     asks: &[BlendAsk],
     runs: &[(EdgeId, Vec3)],
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Reached>, InsertError> {
     let hollows: Vec<(RegionId, Extent3d)> = body
         .regions()
@@ -104,13 +106,12 @@ pub(crate) fn ahead_along(
         return Ok(None);
     }
     let mut near = vec![false; hollows.len()];
-    let mut budget = cx.budget();
     for ask in asks {
         for &edge in &ask.edges {
             let Some(whole) = body.edge(edge).and_then(scx_brep::Edge::bounding_box) else {
                 continue;
             };
-            let reach = match crate::query::outward(body, edge, &mut budget, cx.stop) {
+            let reach = match crate::query::outward(body, edge, budget, stop) {
                 Ok([(_, a), (_, b)]) => reach(ask, a.dot(b)),
                 Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                 Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),

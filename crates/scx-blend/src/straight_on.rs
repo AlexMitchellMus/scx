@@ -93,7 +93,7 @@ fn left(since: u64, cx: &Cx<'_>) -> Budget {
 }
 
 /// The reading `f` on what is left of the operation's budget, its work noted.
-fn reading<T>(
+pub(crate) fn reading<T>(
     since: u64,
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<T, InsertError>,
@@ -106,7 +106,7 @@ fn reading<T>(
 
 /// The step `f` on what is left of the operation's budget, the work its report states (`work`) noted
 /// where the step did not note it itself.
-fn noted<T, E>(
+pub(crate) fn noted<T, E>(
     since: u64,
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
@@ -182,7 +182,8 @@ pub(crate) struct Checked {
 }
 
 /// The blend of `asks` on `body`, each of its `ends` in the style asked, some of them run on, the
-/// `first` of those named by a refusal of the whole request.
+/// `first` of those named by a refusal of the whole request. It is part of an operation that began at `since`,
+/// has what that left of its budget, and its report states the work of both.
 ///
 /// # Errors
 ///
@@ -194,6 +195,7 @@ pub(crate) fn blend(
     (opts, checked): (&BlendOptions, &Checked),
     ends: &[(BlendEnd, EndStyle)],
     first: &BlendEnd,
+    since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a size no blend is made at is the ordinary route's to refuse
@@ -204,7 +206,6 @@ pub(crate) fn blend(
     if !asks.iter().all(real) {
         return crate::insert::blend_unplaced(body, asks, opts, cx);
     }
-    let since = cx.scratch.charged();
     let edges: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // the Booleans can't meet a net on a plane with that plane: such faces about the edges are
     // put on their planes first (row PF1926)
@@ -215,7 +216,12 @@ pub(crate) fn blend(
         past_cavities(body, asks, (opts, checked), ends, first, since, cx)?
     } else {
         let tol = cx.doc.resolution().approx().mm();
-        let (flat, before) = match crate::flat::flatten(body, &with, tol, cx) {
+        let lines = reading(since, cx, |b, cx| {
+            Ok(crate::flat::kept_lines(body, &with, tol, b, cx.stop))
+        })?;
+        // it notes its work itself
+        let flat = |cx: &mut Cx<'_>| crate::flat::flatten_given(body, &with, lines, tol, cx);
+        let (flat, before) = match noted(since, cx, flat, |_| 0) {
             Ok(flat) => flat,
             Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
                 return Err(refused(first, RunOnWhy::NotFlat));
@@ -262,7 +268,10 @@ fn past_cavities(
             .filter(|(_, s)| *s == EndStyle::RunOn)
             .map(|(x, _)| (x.edge, x.direction))
             .collect();
-        if let Some(reached) = crate::past_voids::ahead_along(body, asks, &runs, cx)? {
+        let near = reading(since, cx, |b, cx| {
+            crate::past_voids::ahead_along(body, asks, &runs, b, cx.stop)
+        })?;
+        if let Some(reached) = near {
             let on =
                 |on: &Brep, cx: &mut Cx<'_>| on_planes(on, asks, (opts, checked), ends, first, cx);
             let blend = |cx: &mut Cx<'_>| crate::past_voids::blend_past(body, &reached, on, cx);
@@ -379,29 +388,36 @@ pub(crate) fn into_earlier(
     if end_at.is_empty() {
         return Ok(None);
     }
-    let mut budget = cx.budget();
-    for ask in asks {
-        for &e in &ask.edges {
-            let bend = crate::plan::character(body, e, ask.size.scale().mm(), &mut budget, cx.stop)
-                .map_err(InsertError::Plan)?;
-            if bend != crate::plan::Character::Sharp(crate::plan::Bend::Convex) {
-                return Ok(None);
+    let since = cx.scratch.charged();
+    let convex = reading(since, cx, |b, cx| {
+        for ask in asks {
+            for &e in &ask.edges {
+                let bend = crate::plan::character(body, e, ask.size.scale().mm(), b, cx.stop)
+                    .map_err(InsertError::Plan)?;
+                if bend != crate::plan::Character::Sharp(crate::plan::Bend::Convex) {
+                    return Ok(false);
+                }
             }
         }
+        Ok(true)
+    })?;
+    if !convex {
+        return Ok(None);
     }
     let opts = BlendOptions {
         ends: EndStyle::Square,
         end_at,
         ..opts.clone()
     };
-    let ends = crate::ends::asked(body, asks, &opts, &mut budget, cx.stop)?;
-    cx.scratch.note_charged(budget.used());
+    let ends = reading(since, cx, |b, cx| {
+        crate::ends::asked(body, asks, &opts, b, cx.stop)
+    })?;
     let Some((first, _)) = ends.iter().find(|(_, s)| *s == EndStyle::RunOn) else {
         return Ok(None);
     };
     // a pass of a blend whose request is checked already
     let checked = Checked::default();
-    blend(body, asks, (&opts, &checked), &ends, first, cx).map(Some)
+    blend(body, asks, (&opts, &checked), &ends, first, since, cx).map(Some)
 }
 
 /// Whether at the end `v` of `e`, between `faces`, an edge of a face of `earlier` carries `e` on, and

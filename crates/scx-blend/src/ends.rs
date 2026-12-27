@@ -361,7 +361,12 @@ struct Place<'a> {
 }
 
 /// Where the blend of `asks` on `body` ends, in the order of the edges.
-fn places<'a>(body: &Brep, asks: &'a [BlendAsk]) -> Result<Vec<Place<'a>>, InsertError> {
+fn places<'a>(
+    body: &Brep,
+    asks: &'a [BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Place<'a>>, InsertError> {
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut out = Vec::new();
     for &picked_edge in &picked {
@@ -379,7 +384,9 @@ fn places<'a>(body: &Brep, asks: &'a [BlendAsk]) -> Result<Vec<Place<'a>>, Inser
             continue;
         }
         for v in ends {
-            let Some((e, v)) = past_seams(body, &picked, (picked_edge, v)) else {
+            let Some((e, v)) = past_seams(body, &picked, (picked_edge, v), budget, stop)
+                .map_err(InsertError::Plan)?
+            else {
                 continue;
             };
             let (Some(edge), Some(vertex)) = (body.edge(e), body.vertex(v)) else {
@@ -435,7 +442,7 @@ fn ends_of(
     // one edge alone keeps its face's far edge; every larger request rolls past it
     let keeps = opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1;
     let mut out = Vec::new();
-    for place in places(body, asks)? {
+    for place in places(body, asks, budget, stop)? {
         let (e, v) = place.at;
         let end = End {
             body,
@@ -486,9 +493,12 @@ fn past_seams(
     body: &Brep,
     picked: &BTreeSet<EdgeId>,
     from: (EdgeId, VertexId),
-) -> Option<(EdgeId, VertexId)> {
-    let Pieces { at, closed, on, .. } = pieces(body, from, own_seam, |x| picked.contains(&x));
-    (!closed && !on).then_some(at)
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(EdgeId, VertexId)>, PlanError> {
+    let until = |x| picked.contains(&x);
+    let Pieces { at, closed, on, .. } = pieces(body, from, own_seam, until, budget, stop)?;
+    Ok((!closed && !on).then_some(at))
 }
 
 /// The pieces of one edge stored in several, from one of them on ([`pieces`]).
@@ -526,24 +536,41 @@ fn one_surface(body: &Brep, o: EdgeId) -> bool {
     let (Some(f), Some(g)) = (body.face(a), body.face(b)) else {
         return false;
     };
-    let (Surface::Plane(p), Surface::Plane(_)) = (f.surface(), g.surface()) else {
-        return false;
-    };
-    let (o, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
+    // each face within the tolerance of the other's plane all over, not at its corners alone: a half disc
+    // hinged on its diameter has both its corners on the plane it leans from
     let tol = body.resolution().approx().mm();
-    g.uses()
-        .all(|u| (u.start().point() - o).dot(n).abs() <= tol)
+    let over = |f: scx_brep::Face<'_>, g: scx_brep::Face<'_>| {
+        let (Surface::Plane(p), Surface::Plane(q)) = (f.surface(), g.surface()) else {
+            return false;
+        };
+        let (Some(across), Some(at)) = (g.bounding_box(), g.uses().next()) else {
+            return false;
+        };
+        let (n, m) = (Vec3::from(p.frame().z()), Vec3::from(q.frame().z()));
+        let off = (at.start().point() - p.frame().origin()).dot(n).abs();
+        off + n.cross(m).length() * (across.max() - across.min()).length() <= tol
+    };
+    over(f, g) && over(g, f)
 }
 
 /// The walk from the piece `e` past its end `v`, on to the next piece where nothing parts the two but edges
 /// `seam` holds for, of the faces they lie on: the only other edge there, on the same supports, going on
 /// from it. It ends before a piece `until` holds for.
+///
+/// One unit of work for each edge at each vertex it comes to, taken before they are read, and the stop flag
+/// asked there.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
 fn pieces(
     body: &Brep,
     (e, v): (EdgeId, VertexId),
     seam: impl Fn(&Brep, EdgeId) -> bool,
     until: impl Fn(EdgeId) -> bool,
-) -> Pieces {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Pieces, PlanError> {
     let faces_of = |x: EdgeId| -> Vec<FaceId> {
         let mut all: Vec<FaceId> = body
             .edge(x)
@@ -555,6 +582,9 @@ fn pieces(
     let (mut closed, mut on) = (false, false);
     loop {
         let (x, v) = at;
+        stop.check()?;
+        let here = body.vertex(v).map_or(0, |v| v.edges().count());
+        budget.charge(here as u64)?;
         let own = faces_of(x);
         // the faces of the seams there: each parts one support in two
         let (mut parted, mut rest) = (BTreeSet::new(), Vec::new());
@@ -592,12 +622,12 @@ fn pieces(
         seen.insert(*next);
         at = (*next, far);
     }
-    Pieces {
+    Ok(Pieces {
         at,
         all: seen,
         closed,
         on,
-    }
+    })
 }
 
 /// Where a round comes down on the faces of its edge ([`End::wide`]).
@@ -843,9 +873,7 @@ impl End<'_> {
         // or each by itself
         let mut on: BTreeSet<EdgeId> = goes_on.iter().copied().collect();
         for v in body.edge(e).into_iter().flat_map(|x| x.ends().to_vec()) {
-            let run = pieces(body, (e, v), one_surface, |_| false);
-            budget.charge(run.all.len() as u64)?;
-            stop.check()?;
+            let run = pieces(body, (e, v), one_surface, |_| false, budget, stop)?;
             let (last, end) = run.at;
             on.extend(run.all);
             let next = body
@@ -915,7 +943,7 @@ pub(crate) fn refuse_wide_on_nets(
     if opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1 {
         return Ok(());
     }
-    for place in places(body, asks)? {
+    for place in places(body, asks, budget, stop)? {
         let (e, v) = place.at;
         if !place.read || !place.faces.iter().any(net) {
             continue;
@@ -1062,8 +1090,10 @@ pub(crate) fn records_as_before(
     body: &Brep,
     asks: &[BlendAsk],
     made: &[crate::MadeFace],
+    stop: &Stop,
 ) -> Vec<EndRecord> {
-    let places = places(body, asks).unwrap_or_default();
+    // perf: the walk over the seams an edge is parted by, on no budget: the blend is built
+    let places = places(body, asks, &mut Budget::unlimited(), stop).unwrap_or_default();
     places
         .into_iter()
         .map(|x| EndRecord {
@@ -1213,4 +1243,126 @@ pub(crate) fn asked(
         }
     }
     Ok(styled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    fn prism(corners: &[[f64; 2]], frame: &Frame, high: f64) -> Brep {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let at = |k: usize| {
+            let [x, y] = corners[k % corners.len()];
+            Point2::new(x, y)
+        };
+        let outer = (0..corners.len()).map(|k| Segment::line(at(k), at(k + 1)).unwrap());
+        let region = Region::new(outer.collect(), Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(high));
+        scx_make::extrude(&region, frame, span, &mut cx)
+            .unwrap()
+            .body
+    }
+
+    /// A drum of radius 5 with half its top cut down aslant from the top's diameter: the two halves of the top
+    /// have that diameter's ends for their only corners, both on both planes, and are not one surface. A top
+    /// parted by nothing but a line is.
+    #[test]
+    fn two_planes_hinged_on_a_diameter_are_two_surfaces() {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let drum = scx_make::cylinder(
+            &Frame::WORLD,
+            Length::from_mm(5.0),
+            Length::from_mm(10.0),
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        // x and z of what goes: over the line from the diameter down to the side
+        let up = Frame::new(Point3::new(0.0, 20.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+        let wedge = prism(
+            &[[0.0, 10.0], [8.0, 7.0], [8.0, 12.0], [0.0, 12.0]],
+            &up,
+            40.0,
+        );
+        let cut = boolean(&drum, &wedge, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let hinge = |e: &scx_brep::Edge<'_>| {
+            let planes = e.fins().filter(|f| {
+                let on = cut.face(f.face).map(scx_brep::Face::surface);
+                matches!(on, Some(Surface::Plane(_)))
+            });
+            planes.count() == 2
+        };
+        let hinges: Vec<EdgeId> = cut.edges().filter(hinge).map(|e| e.id()).collect();
+        let &[e] = hinges.as_slice() else {
+            panic!("{hinges:?}");
+        };
+        let faces = cut.edge(e).unwrap().fins().map(|f| f.face).to_vec();
+        for &f in &faces {
+            let corners: BTreeSet<VertexId> = (cut.face(f).unwrap().uses())
+                .flat_map(|u| u.edge().ends())
+                .collect();
+            assert_eq!(corners.len(), 2);
+        }
+        assert!(!one_surface(&cut, e));
+    }
+
+    /// An edge stored in 60 pieces, its wall parted at each: the walk along it takes in all of them, pays for
+    /// each as it comes to it, and ends where the budget does or a stop is asked.
+    #[test]
+    fn the_walk_along_an_edge_in_many_pieces_pays_as_it_goes() {
+        let n = 60_u32;
+        let mut corners: Vec<[f64; 2]> = (0..=n).map(|k| [f64::from(k), 0.0]).collect();
+        corners.extend([[f64::from(n), 10.0], [0.0, 10.0]]);
+        let b = prism(&corners, &Frame::WORLD, 5.0);
+        let from = Point3::new(0.0, 0.0, 5.0);
+        let first = b
+            .edges()
+            .find(|e| {
+                let [p, q] = [e.start().point(), e.end().point()];
+                let to = Point3::new(1.0, 0.0, 5.0);
+                p.distance(from).min(q.distance(from)) < 1e-9
+                    && p.distance(to).min(q.distance(to)) < 1e-9
+            })
+            .unwrap();
+        let on = [first.start(), first.end()]
+            .into_iter()
+            .find(|v| v.point().x > 0.5)
+            .unwrap()
+            .id();
+        let walk = |budget: &mut Budget, stop: &Stop| {
+            pieces(&b, (first.id(), on), one_surface, |_| false, budget, stop)
+        };
+        let mut whole = Budget::new(100_000);
+        let run = walk(&mut whole, &Stop::new()).unwrap();
+        assert_eq!(run.all.len(), n as usize);
+        assert!(whole.used() >= u64::from(n));
+        // enough for a tenth of it: no more than one step is begun past that
+        let mut small = Budget::new(whole.used() / 10);
+        assert!(matches!(
+            walk(&mut small, &Stop::new()),
+            Err(PlanError::Exhausted(_))
+        ));
+        assert!(small.used() <= whole.used() / 10 + 4, "{}", small.used());
+        assert!(walk(&mut Budget::new(whole.used()), &Stop::new()).is_ok());
+        assert!(walk(&mut Budget::new(whole.used() - 1), &Stop::new()).is_err());
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(
+            walk(&mut Budget::unlimited(), &stop),
+            Err(PlanError::Stopped)
+        ));
+    }
 }

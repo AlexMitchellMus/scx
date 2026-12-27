@@ -8,9 +8,9 @@
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, EndAt, EndStyle, InsertError,
-    PlanError, SetBack, Size, Voids, blend_ends, blend_with,
+    PlanError, SetBack, Size, Voids, blend_ends, blend_step, blend_with,
 };
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, VertexId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -366,5 +366,72 @@ fn a_run_on_works_within_one_budget() {
             built > 0 && spent >= 4,
             "{name}: {built} built, {spent} spent"
         );
+    }
+}
+
+/// The whole of what a run-on's own checks and readings take is in its report, and is enough for it: a round,
+/// whose size is asked before it is built, on nets, no plane of them promoted, beside a hollow that it opens.
+/// One unit less is not enough, as a step of another operation and as the operation itself, but for what the
+/// finished blend is read for: a budget that ends there gives the blend and says so.
+#[test]
+fn a_run_on_states_all_its_work_and_needs_no_more() {
+    let [_, b] = hollowed([0.5, 12.0, 18.7], [1.4, 13.0, 19.5]);
+    let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let doc = Document::default();
+    let opts = BlendOptions {
+        voids: Voids::Open,
+        ..styled(EndStyle::RunOn)
+    };
+    for (name, b, promotes) in [("planes", &b, true), ("nets", &nets, false)] {
+        let ask = [asked(b, true, 2.0)];
+        for step in [true, false] {
+            let within = |limit: Option<u64>| {
+                let mut settings = Settings::new();
+                if !promotes {
+                    settings = settings.with_geometry_promotion_disabled(true);
+                }
+                if let Some(limit) = limit {
+                    settings = settings.with_budget(limit);
+                }
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let made = {
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    if step {
+                        blend_step(b, &ask, &opts, &mut cx)
+                    } else {
+                        blend_with(b, &ask, &opts, &mut cx)
+                    }
+                };
+                (made, scratch.charged())
+            };
+            let what = format!("{name}, step {step}");
+            let (made, charged) = within(None);
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound("a request checked whole", &made.done.body);
+            let work = made.done.report.work;
+            assert_eq!(work, charged, "{what}");
+            let (again, _) = within(Some(work));
+            let again = again.unwrap_or_else(|e| panic!("{what}, on {work}: {e:?}"));
+            assert_eq!(
+                vol(&made.done.body).to_bits(),
+                vol(&again.done.body).to_bits(),
+                "{what}"
+            );
+            assert_eq!(again.done.report.work, work, "{what}");
+            match within(Some(work - 1)).0 {
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{what}: {e:?}"),
+                Ok(short) => assert!(
+                    !step
+                        && short
+                            .done
+                            .report
+                            .warnings
+                            .iter()
+                            .any(|w| w.kind == WarningKind::BlendCutsUnread),
+                    "{what}: {:?}",
+                    short.done.report.warnings
+                ),
+            }
+        }
     }
 }

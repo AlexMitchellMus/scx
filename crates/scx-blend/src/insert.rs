@@ -131,6 +131,7 @@ use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
 use crate::rollover::normal_at;
 use crate::setback::flat_on::normal_inside;
+use crate::straight_on::{noted, reading};
 use crate::strip::{StripRail, Stripped, beside, carried_on, rail_of};
 use crate::strip_end::leaving;
 use crate::strip_inside::{AskedEdge, Room, Straight, Stretches, flat_inside};
@@ -2864,6 +2865,8 @@ fn request_checked(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Resul
 /// route makes on the way and that hold for a straight section carried on too. The rest are of what this one
 /// does not have (a traced rail, a corner, a net's fit), or are asked of every finished blend.
 ///
+/// Each works on what is left of the budget of the operation, which began at `since`, and notes its work.
+///
 /// # Errors
 ///
 /// [`InsertError::TooSmall`]; the refusal of chamfers that overlap ([`bands_before`]); a spent budget and a
@@ -2872,19 +2875,25 @@ fn run_on_checked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<crate::straight_on::Checked, InsertError> {
-    let mut budget = cx.budget();
-    let small = crate::too_small::rounds_too_small(body, asks, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    if let Some(refused) = small? {
+    let small = reading(since, cx, |b, cx| {
+        crate::too_small::rounds_too_small(body, asks, b, cx.stop)
+    })?;
+    if let Some(refused) = small {
         return Err(refused);
     }
     // equal chamfers that cross and are tied are both cuts, whichever goes first, as here
-    if let Before::Refused(refused) = bands_before(body, asks, opts, cx)? {
+    let bands = reading(since, cx, |b, cx| {
+        bands_before(body, asks, opts, b, Fits::Shared, cx)
+    })?;
+    if let Before::Refused(refused) = bands {
         return Err(refused);
     }
-    let (honoured, said) = unhonoured_setbacks(body, asks, opts, cx)?;
+    // what it reads it notes itself
+    let read = |cx: &mut Cx<'_>| unhonoured_setbacks(body, asks, opts, cx);
+    let (honoured, said) = noted(since, cx, read, |_| 0)?;
     let set_back = !honoured.as_ref().unwrap_or(opts).setbacks.is_empty();
     Ok(crate::straight_on::Checked { set_back, said })
 }
@@ -2903,7 +2912,7 @@ pub(crate) fn step_within(
         let before = cx.scratch.charged();
         let done = blend_unplaced(body, asks, opts, cx)?;
         let mut done = placed_whole(body, asks, opts, done, before, cx)?;
-        done.ends = crate::ends::records_as_before(body, asks, &done.made);
+        done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
         return Ok(done);
     }
     // an edge picked twice alike is one pick (row `PF3132`) for every style
@@ -2922,18 +2931,38 @@ fn step_styled(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let before = cx.scratch.charged();
-    // the reading of the ends and the blend share the operation's budget. Where every end stops square
-    // the blend does not need them: it goes first, so that a refusal is its own
-    let mut budget = cx.budget();
-    let mut noted = 0;
+    // the readings of the ends and the blend share the operation's budget: each has what those before it
+    // left, and all of it is in the report
+    let since = cx.scratch.charged();
+    let mut read = 0;
+    let made = step_read(body, asks, opts, (since, &mut read), cx);
+    if made.is_err() {
+        cx.scratch.note_unreported(read);
+    }
+    made
+}
+
+/// [`step_styled`], begun at `since`; `read` is left with the work of its readings of the ends.
+fn step_read(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (since, read): (u64, &mut u64),
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let mut of_ends =
+        |cx: &mut Cx<'_>, f: &dyn Fn(&mut Budget, &Stop) -> Result<_, InsertError>| {
+            let before = cx.scratch.charged();
+            let found = reading(since, cx, |b, cx| f(b, cx.stop));
+            *read += cx.scratch.charged().saturating_sub(before);
+            found
+        };
+    let asked = |b: &mut Budget, stop: &Stop| crate::ends::asked(body, asks, opts, b, stop);
+    // where every end stops square the blend does not need them: it goes first, so that a refusal is its own
     let first = if opts.end_at.is_empty() && opts.ends == crate::EndStyle::Square {
         None
     } else {
-        let ends = crate::ends::asked(body, asks, opts, &mut budget, cx.stop);
-        noted = budget.used();
-        cx.scratch.note_charged(noted);
-        Some(ends?)
+        Some(of_ends(cx, &asked)?)
     };
     // the styles the ends have, not one asked for ends that all have their own
     let as_before = first
@@ -2949,56 +2978,37 @@ fn step_styled(
         ..opts.clone()
     };
     if own.ends.stops() && !cx.promotes() {
-        crate::ends::refuse_wide_on_nets(body, asks, opts, &mut budget, cx.stop)?;
+        of_ends(cx, &|b, stop| {
+            crate::ends::refuse_wide_on_nets(body, asks, opts, b, stop).map(|()| Vec::new())
+        })?;
     }
-    let (ends, done) = if let Some(ends) = first {
-        (ends, None)
-    } else {
-        let done = blend_unplaced(body, asks, &own, cx)?;
-        budget.record(cx.scratch.charged().saturating_sub(before));
-        crate::ends::keeps_far_edge(body, asks, opts, &done.made, &mut budget, cx.stop)?;
-        let ends = crate::ends::asked(body, asks, opts, &mut budget, cx.stop);
-        noted = 0;
-        let read = budget
-            .used()
-            .saturating_sub(cx.scratch.charged().saturating_sub(before));
-        cx.scratch.note_charged(read);
-        noted += read;
-        (ends?, Some(done))
+    // the rule of each end is settled here, before anything is built
+    let built = match &first {
+        Some(ends) if own.ends.stops() => crate::ends::built(ends)?,
+        _ => Vec::new(),
     };
-    let mut done = if let Some(done) = done {
+    let on = built.iter().find(|(_, s)| *s == crate::EndStyle::RunOn);
+    let mut done = if let Some((first, _)) = on {
+        let checked = run_on_checked(body, asks, &own, since, cx)?;
+        let of = (&own, &checked);
+        crate::straight_on::blend(body, asks, of, &built, first, since, cx)?
+    } else {
+        let blend = |cx: &mut Cx<'_>| blend_unplaced(body, asks, &own, cx);
+        let done = noted(since, cx, blend, |m| m.done.report.work)?;
+        if own.ends.stops() {
+            of_ends(cx, &|b, stop| {
+                crate::ends::keeps_far_edge(body, asks, opts, &done.made, b, stop)
+                    .map(|()| Vec::new())
+            })?;
+        }
         done
-    } else {
-        // the rule of each end is settled here, before anything is built
-        let built = if own.ends.stops() {
-            crate::ends::built(&ends)?
-        } else {
-            Vec::new()
-        };
-        let on = built.iter().find(|(_, s)| *s == crate::EndStyle::RunOn);
-        let made = cx.metered(&mut budget, |cx| match on {
-            Some((first, _)) => {
-                let since = cx.scratch.charged();
-                let checked = run_on_checked(body, asks, &own, cx)?;
-                let of = (&own, &checked);
-                let mut made = crate::straight_on::blend(body, asks, of, &built, first, cx)?;
-                // the checks are the blend's work too
-                made.done.report.work = cx.scratch.charged().saturating_sub(since);
-                Ok(made)
-            }
-            None => blend_unplaced(body, asks, &own, cx),
-        });
-        if made.is_err() {
-            cx.scratch.note_unreported(noted);
-        }
-        let made = made?;
-        if own.ends.stops() && on.is_none() {
-            crate::ends::keeps_far_edge(body, asks, opts, &made.made, &mut budget, cx.stop)?;
-        }
-        made
     };
-    done.done.report.work += noted;
-    let mut done = placed_whole(body, asks, &own, done, before, cx)?;
+    let ends = match first {
+        Some(ends) => ends,
+        None => of_ends(cx, &asked)?,
+    };
+    done.done.report.work = cx.scratch.charged().saturating_sub(since);
+    let mut done = placed_whole(body, asks, &own, done, since, cx)?;
     if !as_before && let Some(idle) = crate::ends::unchanged(asks, opts, &ends) {
         done.done.report.warnings.push(idle);
         done.done.report.warnings.sort();
@@ -5838,7 +5848,7 @@ fn blend_read(
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     // equal chamfers whose bands cross, tied (row PF3953): built `A ∩ B` from the plan that
     // tied them
-    match bands_before(body, asks, opts, cx)? {
+    match bands_before(body, asks, opts, &mut cx.budget(), Fits::Own, cx)? {
         Before::Clear => {}
         Before::Refused(refused) => return Err(refused),
         Before::Tied(tie) => return blend_tied(body, asks, opts, &tie, earlier, cx),
@@ -10625,9 +10635,29 @@ fn bands_fit(
     opts: &BlendOptions,
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
-    let mut budget = cx.budget();
-    let found = bands_meetings(body, asks, opts, &mut budget, cx)?;
-    named_meeting(body, asks, &found, carry, &mut budget, cx)
+    bands_fit_within(body, asks, carry, opts, &mut cx.budget(), cx)
+}
+
+/// [`bands_fit`] on the caller's budget.
+fn bands_fit_within(
+    body: &Brep,
+    asks: &[BlendAsk],
+    carry: bool,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let found = bands_meetings(body, asks, opts, budget, cx)?;
+    named_meeting(body, asks, &found, carry, budget, cx)
+}
+
+/// The budget the fit that names a refusal is searched on ([`bands_before`]).
+#[derive(Clone, Copy)]
+enum Fits {
+    /// One of its own.
+    Own,
+    /// The caller's.
+    Shared,
 }
 
 /// [`bands_fit`] of the bands between walls that face opposite ways alone ([`between_walls`]).
@@ -11064,6 +11094,8 @@ fn bands_before(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    budget: &mut Budget,
+    fits: Fits,
     cx: &Cx<'_>,
 ) -> Result<Before, InsertError> {
     use scx_surface::blend::Section;
@@ -11089,28 +11121,31 @@ fn bands_before(
     if !paired {
         return Ok(Before::Clear);
     }
-    let mut budget = cx.budget();
-    let (chamfers, every) = chamfered_edges(body, asks, &mut budget, cx.stop)?;
-    if chamfer_bands_fit(body, asks, &chamfers, every, &mut budget, cx.stop)?.is_none() {
+    let fit = |asks: &[BlendAsk], budget: &mut Budget| {
+        let carry = opts.taken_whole == TakenWhole::Carry;
+        match fits {
+            Fits::Own => bands_fit(body, asks, carry, opts, cx),
+            Fits::Shared => bands_fit_within(body, asks, carry, opts, budget, cx),
+        }
+    };
+    let (chamfers, every) = chamfered_edges(body, asks, budget, cx.stop)?;
+    if chamfer_bands_fit(body, asks, &chamfers, every, budget, cx.stop)?.is_none() {
         return Ok(Before::Clear);
     }
     let refused = |e: Option<InsertError>| e.map_or(Before::Clear, Before::Refused);
-    let carry = opts.taken_whole == TakenWhole::Carry;
-    let Some(tie) = tied_chamfers(body, asks, opts, &mut budget, cx) else {
-        return Ok(refused(bands_fit(body, asks, carry, opts, cx)?));
+    let Some(tie) = tied_chamfers(body, asks, opts, budget, cx) else {
+        return Ok(refused(fit(asks, budget)?));
     };
-    let (chamfers, every) = chamfered_edges(body, &tie.rest, &mut budget, cx.stop)?;
-    if chamfer_bands_fit(body, &tie.rest, &chamfers, every, &mut budget, cx.stop)?.is_none() {
+    let (chamfers, every) = chamfered_edges(body, &tie.rest, budget, cx.stop)?;
+    if chamfer_bands_fit(body, &tie.rest, &chamfers, every, budget, cx.stop)?.is_none() {
         return Ok(Before::Tied(Box::new(tie)));
     }
     // the bands that still overlap, named by their own fit (where it names none, the fit of
     // every ask, as before the tie)
-    Ok(refused(
-        match bands_fit(body, &tie.rest, carry, opts, cx)? {
-            Some(e) => Some(e),
-            None => bands_fit(body, asks, carry, opts, cx)?,
-        },
-    ))
+    Ok(refused(match fit(&tie.rest, budget)? {
+        Some(e) => Some(e),
+        None => fit(asks, budget)?,
+    }))
 }
 
 /// Row `PF3953`: the tie of the equal chamfers of `asks` that [`crossing_bands`] carries
@@ -43733,7 +43768,15 @@ mod fit_named {
             ([wide(lower, 1.1), wide(upper, 1.2)], 1.1),
             ([wide(upper, 1.2), wide(lower, 1.1)], 1.2),
         ] {
-            let before = super::bands_before(&body, &asks, &BlendOptions::default(), &cx).unwrap();
+            let before = super::bands_before(
+                &body,
+                &asks,
+                &BlendOptions::default(),
+                &mut cx.budget(),
+                super::Fits::Own,
+                &cx,
+            )
+            .unwrap();
             let super::Before::Refused(InsertError::TooLarge { fits, .. }) = before else {
                 panic!("the overlap is not refused before the build");
             };

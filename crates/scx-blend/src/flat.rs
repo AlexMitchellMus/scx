@@ -2028,21 +2028,49 @@ pub(crate) fn flatten(
     let with = planes.as_slice();
     let on = on.as_ref().unwrap_or(body);
     let given = kept_lines(on, with, tol, &mut cx.budget(), cx.stop);
-    let mut done = scx_local::replace_faces_given(on, with, given, cx)?;
-    if let Some(first) = first {
-        done.changes = first.then(done.changes, &done.body, |o| o);
-    }
+    let done = scx_local::replace_faces_given(on, with, given, cx)?;
+    let changes = match first {
+        Some(first) => first.then(done.changes, &done.body, |o| o),
+        None => done.changes,
+    };
+    whole(body, with, done.body, changes, tol)
+}
+
+/// [`flatten`] of faces put on planes alone, their edges kept as `given` ([`kept_lines`]).
+///
+/// # Errors
+///
+/// Those of [`flatten`].
+pub(crate) fn flatten_given(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let done = scx_local::replace_faces_given(body, with, given, cx)?;
+    whole(body, with, done.body, done.changes, tol)
+}
+
+/// `at`, `body` with the faces `with` on their planes, where no edge or face moved past `tol`.
+fn whole(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    at: Brep,
+    changes: Changes,
+    tol: f64,
+) -> Result<(Brep, Changes), LocalError> {
     for (face, _) in with {
-        let moved = crate::crease::moved(body, &done.body, *face, tol);
+        let moved = crate::crease::moved(body, &at, *face, tol);
         let mut edges = body
             .face(*face)
             .into_iter()
             .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>());
-        if let Some(edge) = edges.find(|e| moved || !edge_stays(body, &done.body, *e, tol)) {
+        if let Some(edge) = edges.find(|e| moved || !edge_stays(body, &at, *e, tol)) {
             return Err(ReplaceUnsupported::EdgeMoves { edge }.into());
         }
     }
-    Ok((done.body, done.changes))
+    Ok((at, changes))
 }
 
 /// `body` with each face of `walls` on the cylinder or sphere [`Flats::wall`] proved it, or the
