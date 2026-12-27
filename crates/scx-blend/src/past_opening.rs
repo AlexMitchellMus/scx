@@ -3287,6 +3287,18 @@ fn built(
         },
         ..opts.clone()
     };
+    if !notches.is_empty() {
+        let again = m.run(
+            cx,
+            |cx| lone_piece::comes_back(&filled, &asked, notches, cx),
+            // it charges the scratch itself
+            |_| 0,
+        )??;
+        if let Some((edge, wall)) = again {
+            let why = lone_piece::BesideWhy::Folds;
+            return Err(InsertError::BesideOpening { edge, wall, why });
+        }
+    }
     let rounded = m.run(
         cx,
         |cx| {

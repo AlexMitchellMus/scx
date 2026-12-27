@@ -611,6 +611,7 @@ mod sliver_rim_spline_wall;
 mod slot_across_pieces;
 mod slot_beside_round;
 mod slot_by_wide_sheet;
+mod slot_end_piece;
 mod slot_in_revolved_body;
 mod slot_mouth_chamfer;
 mod slot_rim_chamfer;

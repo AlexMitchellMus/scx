@@ -1355,6 +1355,14 @@ pub enum WarningKind {
     /// or the part or the section where its ends' planes meet could not be told. The blend is as asked;
     /// not known, never known to be lost.
     BlendContactsUnread,
+    /// The blend of the entity, a picked piece of an edge an opening parts, ends at the opening's `wall`,
+    /// and whether every line of the blend leaves the part through the opening was not told: one only
+    /// touches a face of it, or runs along it (row `PF10564`). The blend stands as made: right where the
+    /// opening parts the blend as was read, else up to the opening's other faces short or over there.
+    BlendEndUnread {
+        /// The wall, a face of the body given.
+        wall: FaceId,
+    },
     /// The entity, a face an offset or a shell moved, lies on a net that folds past the face (row
     /// `PF9058`), and the margin with the fold could not be cut off: the full check reads the whole net and
     /// finds the fold there, and an offset of the face again may meet it. The face and its bounds are as made.
