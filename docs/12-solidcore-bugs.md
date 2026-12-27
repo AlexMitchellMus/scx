@@ -20,6 +20,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`round-ends-that-pass-each-other-kept`](#round-ends-that-pass-each-other-kept): an inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.
+- [`boss-upright-chamfer-ends-on-one-foot-only`](#boss-upright-chamfer-ends-on-one-foot-only): a boss's upright edge chamfered after its foot was filled by a chamfer ends on one of the two fillings alone, and takes too little.
 - [`ball-dish-film-loses-its-filling`](#ball-dish-film-loses-its-filling): a ball's dish filled again by a ball one resolution smaller loses the filling, and the body is called a solid.
 - [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
 - [`bar-resized-to-a-flat-s-chord-loses-the-flat`](#bar-resized-to-a-flat-s-chord-loses-the-flat): a round bar whose flat ends short of one end, given a smaller radius, comes out without the flat or too large.
@@ -9656,3 +9658,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
 - scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
 - Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
+
+### `boss-upright-chamfer-ends-on-one-foot-only`
+
+**A boss's upright edge chamfered after its foot was filled by a chamfer ends on one of the two fillings alone, and takes too little.**
+
+- Input: a block 40 x 40 x 30 on a plate, two of its foot edges that meet at a corner filled by a chamfer of c, then the upright edge at that corner chamfered by d.
+- Truth: the two fillings are alike, so the cut ends on both, the lower of their planes carried on: it takes (30 - c) d^2 / 2 - d^3 / 12. With c 3 and d 10 that is 1266.666667.
+- solidcore (58b1877ee3, run in the case lab): 1183.333333 at c 3 and d 10, valid; d^3 / 12 too little at every size run (c 1 and 3, d 1 to 20), which is an end on the plane of one filling.
+- scx: right (row PF10625; before, right up to d = 2 c and too much taken past it).
+- Evidence: crates/scx-blend/tests/upright_over_feet.rs.
+
+### `round-ends-that-pass-each-other-kept`
+
+**An inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.**
+
+- Input: the L block (0, 0), (40, 0), (40, -30), (-30, -30), (-30, 40), (0, 40), 10 high; the bottom and the top edges beside the inside corner chamfered 2; then the upright edge there rounded 12.
+- Truth: the ends' lowest and highest places meet at the round's middle at a radius of 3 / (1 - 1 / sqrt 2) = 10.24. Past it the filling is parted in the middle; its volume is 32793.429369, by quadrature of what lies between the two pairs of planes, never less than nothing.
+- solidcore (58b1877ee3, run in the case lab): 32793.244682, valid.
+- scx: refuses by name.
+- Evidence: the case lab run of row PF10625 (2026-12-27); no test holds the pin's figure.
