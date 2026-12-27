@@ -25,7 +25,9 @@ use scx_surface::{Definition, Surface};
 
 use crate::read_nets::OwnSurfaces;
 
-use super::{AskSize, BlendWhy, Carried, OffsetError, Route, flat_end, rebuild, stored};
+use super::{
+    AskSize, BlendWhy, Carried, OffsetError, Route, flat_end, identified, rebuild, stored,
+};
 
 /// The blends taken off before an edit, and the body without them.
 #[derive(Debug)]
@@ -232,10 +234,9 @@ fn carry(
     };
     // a cylinder or a torus is a round only where it is tangent to both, and alone
     if section == Section::Circle && !matches!(face.surface(), Surface::Procedural(_)) {
-        let chain = match scx_local::blend::identify(body, end.blend, cx) {
-            Ok(Recognised::Found(chain)) if !matches!(chain.how(), Identified::Sampled) => chain,
-            Ok(_) => return Ok(None),
-            Err(e) => return Err(OffsetError::Local(e)),
+        let chain = match identified(body, end.blend, cx)? {
+            Recognised::Found(chain) if !matches!(chain.how(), Identified::Sampled) => chain,
+            _ => return Ok(None),
         };
         if chain.faces() != [end.blend] {
             return Ok(None);
