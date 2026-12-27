@@ -174940,3 +174940,29 @@ Each repair is the author's commit, with ours after it.
 `scx_num::line::triangle_point_distance_2d` replaces the private copies of scx-mesh (`crossed.rs`) and scx-planar
 (`tidy.rs`). It is scx-mesh's bit for bit, and within two units in the last place of scx-planar's, except that a point in
 line with a flat triangle and past its end is at its distance, where both copies said 0.
+
+## PF10451 as built (2026-12-27): a crossing of two spindles is found on every copy of a closed net
+
+- **The case.** Two spindles 20 long and 6 across lean by 0.0005 to two sides 45 degrees apart. One half of each is asked over a box: `u` 0..0.0021596 of the first, the whole turn of the second. One curve, 0.0367 mm long,
+  runs through both boxes. With the second box written `u` -1..0, the same place one period down, the difference of the two forms answered no curve and owed nothing. The general method finds it on both.
+- **Cause.** Nearness to a side has no part in it. The trace finds the curve and then asks each vertex's foot on the other net. A net's foot search answers on the net's own copy, `u` 0..1, so every foot was
+  past the side of a box on -1..0 and the whole curve was left out. A box over the cut lost the part on the other copy. An analytic kind's inversion puts the foot on the box's copy; a net's does not.
+- **Cure** (scx-ssi, `field.rs`). `on_copy` moves a net's foot by whole periods to the copy that lies in the box, else to the one nearest it; a foot in the box stays, bit for bit. Which side of the box's ends it is on is told exactly,
+  before the sum is rounded, and where the stored parameter falls on another side the place is refused. `past_end`: a closed net has no end at its cut.
+- **A box wider than a turn** is read over one turn from its low end (`one_turn`) and cut where that closes (`seam_cut`). Two copies of one place are both in the wider box, and the copy nearest its middle turned over at a place inside:
+  `u` 0.376..2.376 of the second net gave its curve, and the same box two turns on was refused.
+- **A moved foot is measured where it is stored.** Its point and distance are those of the stored parameter: `2^28` turns out they stand up to 4.5e-7 mm off the foot that was found. The proved lower bound of the point's own distance stays the search's.
+- **Knot lines** (`spindle_arc::Side::lines`) are read on the copies the box lies on; only the own copy's were. Each knot read is charged and the stop polled, and a chord reads the lines it runs over alone, by bisection, each charged.
+- **How near a side.** The curve is found from 1e-3 mm down to 1e-7 mm inside a side, a hundredth of the tolerance, on both copies. 1e-7 mm outside there is none.
+- **Against the base**, 142 spindle Booleans in each mode (turns, tilts, in place and moved, crossed, half and three-body rows), refusals and invalid results included: none is newly built and none lost. In Prove all 142 end and answer the same to the last bit. In Sample 139 do;
+  the other three keep outcome, faces, findings and debts and differ by less than 1e-13 mm³ in volume.
+- **An accepted loss.** A right section may become Unresolved where a foot lies just past an end of the box and its stored parameter rounds onto that end: `u` 0.85..0.875 of the second net, `2^28` turns out, where the curve starts at 0.8750000133. At home the same box
+  holds nothing, and before this row the far one said so too, as it missed the other copy. The stored parameter does not say which side the foot is on. No finished body is known to be lost by it, and none of the 142 above is. To answer such a place, carry the side through the clipping.
+- **Cost**, build and check in Sample, user instructions on one core: twelve of these Booleans take between 0.997 and 1.0002 of the base's.
+- **The check** still passes over `Owed::CornerPass` in silence: a span past a face's corner that is not proved to miss it. The case above does not owe it. Listing both faces, as `BesideTangent` is listed, takes the
+  whole proof from two correct bodies (scx-blend `net_slit_chamfer`, a rail leaving past a flat end face beside a net; scx-make `spline_side_flush`, one end, turned). It is not done here.
+- Tests: scx-ssi `general/tests/difference.rs` (`a_box_on_another_copy_of_a_net_keeps_its_curve`: three shares of the turn, four pairs of copies, both orders, a box over the cut against its two parts, every branch on both
+  spindles; `a_box_wider_than_a_turn_has_one_copy_of_the_curve`: a jump inside and a true cut, one and two turns wide, 0, +2, -3 and `2^28` turns out, both orders, each image within the bound the branch states;
+  `a_foot_that_rounds_onto_a_boxs_end_is_refused`, with the same box at home, one clear of the curve and a whole turn beside it; `a_curve_is_found_a_hundredth_of_the_tolerance_inside_a_side`); `general/spindle_arc.rs` (`the_knots_of_many_copies_are_paid_for`: a limit and a stop met among the knots of 1000 copies).
+- Left: other callers of `Surface::invert` that give a net a box on another copy get such a foot too. They are not looked at here.
+- Sampled: none new. Retries: none. Slow-downs: none.
