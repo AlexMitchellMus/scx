@@ -36,6 +36,7 @@ mod parting;
 mod post;
 mod resize;
 mod rim;
+mod rim_net;
 mod ringed;
 mod round;
 mod stops;
