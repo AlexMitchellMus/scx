@@ -266,8 +266,9 @@ impl LocalError {
     }
 
     /// Whether the operation refused, or does not support, what was asked: another way of making
-    /// the result may be asked past it. A stop, a spent budget and a defect are the answer (row
-    /// PF9764).
+    /// the result, or of closing the same gap, may be asked past it. A stop, a spent budget and a
+    /// defect are the answer (rows PF9764, PF9491).
+    #[must_use]
     pub(crate) const fn refused(&self) -> bool {
         matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
     }

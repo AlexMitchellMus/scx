@@ -39,7 +39,7 @@
 //! from `T`. Each line or point must miss open `T` by more than the resolution's
 //! approximation tolerance. Any other face (a cone, a torus, a procedural face, a cylinder
 //! tilted to `P`, a sphere or net through `P`, or a face whose surface crosses `T` past its
-//! edges) is decided over cells of its uv box (row `PF1291`, [`Triangle::clear_over_cells`]):
+//! edges) is decided over cells of its parameters (row `PF1291`, [`Triangle::clear_over_cells`]):
 //! each cell the face is proved off, or whose certified surface box lies on one side of `P`
 //! or casts on `P` a shadow apart from `T`, holds none of it; a cell proved wholly in the face
 //! whose shadow lies inside `T` and whose surface is on both sides of `P` is a witness that
@@ -692,7 +692,8 @@ fn net_section_straight(f: scx_brep::Face<'_>, cap: &Cap, tol: f64) -> Option<Ve
 
 /// A point and unit normal of the tangent plane at the middle of net face `f`'s uv box, and how
 /// far the net's control points, so the net, lie from it, where that is within `tol`. `None`
-/// farther, for a face whose uv box leaves the net's domain, or for any other surface.
+/// farther, for a face whose uv box leaves the net's domain, or for any other surface. What the
+/// face runs past an open end of the net by, which the uv box leaves out, is in it ([`past_end`]).
 fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
     let s = f.surface();
     let hull = hull_of(s)?;
@@ -705,8 +706,82 @@ fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
     let off = hull
         .iter()
         .map(|&q| (q - at).dot(m).abs())
-        .fold(0.0, f64::max);
+        .fold(0.0, f64::max)
+        + past_end(f)?;
     (off <= tol).then_some((at, m, off))
+}
+
+/// Parameters holding all of face `f`, for a proof over the whole of it. The uv box of a face on a net
+/// leaves out what passes the net's cut or its open end by less than a bar that grows with the
+/// parameters, 0.017 with the knots from `2^34` ([`scx_brep::Face::net_reach`], row `PF5973`).
+/// `None` where they cannot be enclosed: nothing is proved of the face then.
+// perf: a net's loops read once for a side the uv box cut
+fn whole_uv(f: scx_brep::Face<'_>) -> Option<Extent2d> {
+    match f.surface() {
+        Surface::Nurbs(_) => f.net_reach(),
+        _ => f.uv_box(),
+    }
+}
+
+/// How far a point of face `f` is at most from its net over the net's own domain: 0 but where the
+/// face runs on past an open end, whose continuation leaves the control points' hull
+/// ([`scx_brep::Face::net_cover_past`]). `None` where that has no bound.
+fn past_end(f: scx_brep::Face<'_>) -> Option<f64> {
+    let Surface::Nurbs(net) = f.surface() else {
+        return Some(0.0);
+    };
+    let (_, past) = f.net_cover_past()?;
+    if past == 0.0 {
+        return Some(0.0);
+    }
+    let points = Extent3d::hull(net.points().points().iter().map(|&p| Point3::from(p)))?;
+    Some(past * points.size().length() * (1.0 + 1e-12))
+}
+
+/// What the rounding `e` of the control points of a net moved into another frame ([`moved_into`]) is
+/// taken times for a point of face `f`: 1 over the net's domain. The square of it holds for a partial.
+///
+/// Past an open end a point is the end span's control points weighed by numbers that sum to 1 and in
+/// size to `1 + N`, `N` growing with the way past over that span ([`scx_brep::Face::net_cover_past`],
+/// whose share `a` is `N / 2`): it moves by at most `(1 + N) e = (1 + 2 a) e`. With weights, the
+/// largest `r` times the least and `s = N r` at most a half, `a = s / (1 - s)`: the sum is at most
+/// `1 + s` of the largest and the weight at least `1 - s` of the least, `r` counted in `s`, so
+/// `(1 + s) / (1 - s) = 1 + 2 a` again. The partials' coefficients run on alike, over that weight once
+/// more and with the point's own error in them. `None` where `a` has no bound.
+fn moved_times(f: scx_brep::Face<'_>) -> Option<f64> {
+    if !matches!(f.surface(), Surface::Nurbs(_)) {
+        return Some(1.0);
+    }
+    let (_, past) = f.net_cover_past()?;
+    Some((1.0 + 2.0 * past) * if past > 0.0 { 1.0 + 1e-12 } else { 1.0 })
+}
+
+/// `part` drawn into the domain of `net` along each direction with an open end, no thinner there
+/// than a 2^-26 of the domain: the points nearest to what of it lies past the end.
+fn up_to_ends(net: &scx_nurbs_surface::NurbsSurface<3>, part: Extent2d) -> Option<Extent2d> {
+    let d = net.domain();
+    let side = |axis, lo: f64, hi: f64, a: f64, b: f64| {
+        if net.period(axis).is_some() || (a <= lo && hi <= b) {
+            return (lo, hi);
+        }
+        let thin = (b - a) / f64::from(1_u32 << 26);
+        (lo.clamp(a, b - thin), hi.clamp(a + thin, b))
+    };
+    let (u0, u1) = side(
+        ParamAxis::U,
+        part.x_min(),
+        part.x_max(),
+        d.x_min(),
+        d.x_max(),
+    );
+    let (v0, v1) = side(
+        ParamAxis::V,
+        part.y_min(),
+        part.y_max(),
+        d.y_min(),
+        d.y_max(),
+    );
+    Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
 /// Whether the uv box `uv` lies in the domain of the net `s`, over which alone its control points'
@@ -2113,7 +2188,7 @@ fn class_along(
         }
     } else {
         capped = false;
-        let Some(bx) = face.uv_box().and_then(|uv| s.box_over(uv)) else {
+        let Some(bx) = whole_uv(face).and_then(|uv| s.box_over(uv)) else {
             return Ok(Ledge::Open(end));
         };
         let (lo, hi) = (bx.min(), bx.max());
@@ -2148,7 +2223,7 @@ fn class_along(
     };
     // a side edge that leaves `P` has a slope at the wall that is no one plane's
     let stays = stays_on(curve, *interval, reach, budget, stop)?;
-    let level = levelled(s, line, reach);
+    let level = moved_times(face).and_then(|times| levelled(s, line, reach, times));
     let (s, reach) = level.as_ref().map_or((s, reach), |(s, r)| (s, *r));
     let along = match stays {
         Reading::Holds if unread => Reading::Open,
@@ -2156,7 +2231,7 @@ fn class_along(
         other => other,
     };
     let past = match along {
-        Reading::Holds => match face.uv_box() {
+        Reading::Holds => match whole_uv(face) {
             Some(uv) => {
                 let mut sides = face.cell_sides();
                 past_plane(s, uv, &mut |c| sides.side_of(c), reach, budget, stop)?
@@ -2324,9 +2399,12 @@ impl Reach {
 /// With weights, whose greatest over their least is `w`, `S = A / W` gives
 /// `dS_u = (dA_u - dS W_u) / W`, with `|dA_u| <= 2 p e max w / h` and `|dS W_u| <= p e max w / h`:
 /// at most `3 p e w / h`, taken for both.
-fn levelled(s: &Surface, line: Vec3, r: Reach) -> Option<(Surface, Reach)> {
+///
+/// `times` is what `e` is taken times for a point, and its square for a partial ([`moved_times`]).
+fn levelled(s: &Surface, line: Vec3, r: Reach, times: f64) -> Option<(Surface, Reach)> {
     let x = (line - r.out * line.dot(r.out)).normalized()?.as_vec();
     let (moved, _, e) = moved_into(s, r.o, x, r.out.cross(x))?;
+    let e = times * e;
     let Surface::Nurbs(net) = s else {
         return None;
     };
@@ -2350,7 +2428,7 @@ fn levelled(s: &Surface, line: Vec3, r: Reach) -> Option<(Surface, Reach)> {
         #[allow(clippy::cast_precision_loss)]
         let p = p as f64;
         // the bound's own rounding, a few units
-        3.0 * p * e * w / h * (1.0 + 64.0 * f64::EPSILON)
+        3.0 * p * (times * e) * w / h * (1.0 + 64.0 * f64::EPSILON)
     };
     let level = Reach {
         o: Point3::new(0.0, 0.0, 0.0),
@@ -3804,7 +3882,13 @@ fn arc_wall(
 /// Whether face `f`, whose box meets `bx`, is proved clear of `tri` ([`clear`]'s test).
 fn clear_one(f: scx_brep::Face<'_>, tri: &Triangle, bounded: bool, bx: Extent3d) -> bool {
     let grow = f.accuracy().map_or(0.0, |x| x.length().mm());
-    tri.clear_of(f.surface(), f.uv_box(), grow)
+    let whole = match f.surface() {
+        s @ Surface::Nurbs(_) => {
+            past_end(f).is_some_and(|past| tri.clear_of_whole_net(s, f.uv_box(), grow, past))
+        }
+        s => tri.clear_of(s, f.uv_box(), grow),
+    };
+    whole
         || (bounded && (tri.clear_of_face(f, bx) || tri.clear_of_flat_net(f)))
         || tri.clear_over_cells(f)
 }
@@ -4274,7 +4358,7 @@ impl Footprint {
         body.faces_meeting(self.bx).all(|f| self.clear_of(f))
     }
 
-    /// Whether face `f` is clear of the region, decided over cells of its uv box: a cell is
+    /// Whether face `f` is clear of the region, decided over cells of its parameters: a cell is
     /// where the surface over it, grown by the face's accuracy, is off the plane, or no deeper
     /// past one side of the region than is given it, or where the face is proved off it. Both are read by the
     /// surface's enclosures along the plane's normal and into the side ([`Surface::along_form`]),
@@ -4283,7 +4367,7 @@ impl Footprint {
     /// is a witness that it is not. Another is halved across the way it runs farthest into the
     /// side, at most [`CELLS`] in all; a face not decided within them is not clear.
     fn clear_of(&self, f: scx_brep::Face<'_>) -> bool {
-        let Some(uv) = f.uv_box() else {
+        let Some(uv) = whole_uv(f) else {
             return false;
         };
         let s = f.surface();
@@ -4694,14 +4778,14 @@ impl Frame {
             .all(|(c, e)| c > e && c < 1.0 - e)
     }
 
-    /// Whether face `f` reaches the box, decided over cells of its uv box: a cell the
+    /// Whether face `f` reaches the box, decided over cells of its parameters: a cell the
     /// face's region is proved off ([`scx_brep::Face::side_of_cell`]), or whose certified
     /// surface box ([`Surface::box_over`], grown by `grow`) misses the box, holds none of
     /// it; a cell whose middle is proved inside the region and whose point lies inside the
     /// open box is a witness. Other cells are halved across their longer side, at most
     /// [`CELLS`] in all.
     fn face(&self, f: scx_brep::Face<'_>, grow: f64) -> Sweep {
-        let Some(uv) = f.uv_box() else {
+        let Some(uv) = whole_uv(f) else {
             return Sweep::Unproven;
         };
         let s = f.surface();
@@ -5068,31 +5152,35 @@ impl Triangle {
                 }
                 !self.holds(self.flat(sp.frame().origin() - self.n * d))
             }
-            Surface::Nurbs(_) => {
-                let Some(uv) = uv else {
-                    return false;
-                };
-                let (true, Some(pts)) = (in_domain(s, uv), hull_of(s)) else {
-                    return false;
-                };
-                if s.normal(uv.mid(), [Approach::Above; 2])
-                    .is_some_and(|m| self.parted(m.as_vec(), &pts))
-                {
-                    return true;
-                }
-                self.clear_of_net(&pts, grow, 0.0)
-            }
+            Surface::Nurbs(_) => self.clear_of_whole_net(s, uv, grow, 0.0),
             Surface::Cone(k) => self.apex_clear(k, uv),
             _ => false,
         }
+    }
+
+    /// [`Self::clear_of`] of a net by all of its control points, for a face within `past` of the
+    /// net over its domain ([`past_end`]). `uv` is the face's box.
+    fn clear_of_whole_net(&self, s: &Surface, uv: Option<Extent2d>, grow: f64, past: f64) -> bool {
+        let Some(uv) = uv else {
+            return false;
+        };
+        let (true, Some(pts)) = (in_domain(s, uv), hull_of(s)) else {
+            return false;
+        };
+        if s.normal(uv.mid(), [Approach::Above; 2])
+            .is_some_and(|m| self.parted(m.as_vec(), &pts, past))
+        {
+            return true;
+        }
+        self.clear_of_net(&pts, grow + past, 0.0)
     }
 
     /// Whether a plane of unit normal `m` parts the triangle from the points `hull` of a net of
     /// positive weights (row `PF6955`): the net lies in its points' hull, so in the triangle's
     /// plane it stays across a line from the open triangle, but for the tolerance measured in
     /// that plane, as [`Self::line_clear`] measures a plane's line. `false` for `m` along the
-    /// triangle's own normal, which parts nothing in its plane.
-    fn parted(&self, m: Vec3, hull: &[Point3]) -> bool {
+    /// triangle's own normal, which parts nothing in its plane. The face may be `past` off the net.
+    fn parted(&self, m: Vec3, hull: &[Point3], past: f64) -> bool {
         let across = m.cross(self.n).length();
         if !(across > ALONG) {
             return false;
@@ -5108,7 +5196,7 @@ impl Triangle {
         let (lo, hi) = span(&[self.o, self.feet[0], self.feet[1]]);
         let (a, b) = span(hull);
         let slack = self.tol * across;
-        b <= lo + slack || a >= hi - slack
+        b + past <= lo + slack || a - past >= hi - slack
     }
 
     /// Whether a net of positive weights, or a face within `grow` of it, misses the open triangle by
@@ -5211,7 +5299,7 @@ impl Triangle {
             .all(|&d| self.apart(&[[0.0, 0.0], self.flat(self.o + d * reach)]))
     }
 
-    /// Whether face `f` misses the open triangle, decided over cells of its uv box (row
+    /// Whether face `f` misses the open triangle, decided over cells of its parameters (row
     /// `PF1291`): a cell the face's region is proved off ([`scx_brep::Face::side_of_cell`]),
     /// or whose certified surface box ([`Surface::box_over`], grown by the face's recorded
     /// accuracy) lies wholly on one side of the plane or casts on it a shadow (the hull of
@@ -5232,7 +5320,7 @@ impl Triangle {
     /// is as deep as the line is long, however narrow the cell. A NURBS face left undecided is read
     /// again moved into the triangle's plane, along either of its sides (row PF6136).
     fn clear_over_cells(&self, f: scx_brep::Face<'_>) -> bool {
-        let Some(uv) = f.uv_box() else {
+        let Some(uv) = whole_uv(f) else {
             return false;
         };
         let s = f.surface();
@@ -5240,15 +5328,20 @@ impl Triangle {
         let cells = cut_cells(uv, self.beside_edges(f, uv)).unwrap_or_else(|| vec![uv]);
         // a face that is part of a longer net (a log's far side) can lie on one side of the plane
         // where the rest does not. Its uv box may pass its edge a little, where the net's next leg
-        // leaves the plane, so each cell cut beside the edges is read by itself, all of it (row PF7373)
+        // leaves the plane, so each cell cut beside the edges is read by itself, all of it (row PF7373),
+        // on the net's own copy where the face runs across its cut (row PF5973), and up to an open
+        // end where it runs on past that, the way it may leave the net there charged
         let allow = self.tol / 64.0;
-        if let Surface::Nurbs(ns) = s
+        if let (Surface::Nurbs(ns), Some(past)) = (s, past_end(f))
             && cells.iter().all(|&c| {
                 f.side_of_cell(c) == Some(scx_brep::UvSide::Outside)
-                    || in_domain(s, c)
-                        && crate::insert::restricted_within(ns, &c, allow)
+                    || scx_surface::on_own_copy(ns, &c).iter().all(|part| {
+                        up_to_ends(ns, *part)
+                            .filter(|part| in_domain(s, *part))
+                            .and_then(|part| crate::insert::restricted_within(ns, &part, allow))
                             .and_then(|part| hull_of(&part.into()))
-                            .is_some_and(|hull| self.clear_of_net(&hull, grow, allow))
+                            .is_some_and(|hull| self.clear_of_net(&hull, grow + past, allow))
+                    })
             })
         {
             return true;
@@ -5256,6 +5349,9 @@ impl Triangle {
         if let Some(clear) = self.over_cells(f, s, grow, cells.clone()) {
             return clear;
         }
+        let Some(times) = moved_times(f) else {
+            return false;
+        };
         self.feet.iter().any(|&foot| {
             let x = foot - self.o;
             moved_into(s, self.o, x, self.n.cross(x)).is_some_and(|(moved, to, e)| {
@@ -5267,7 +5363,7 @@ impl Triangle {
                     feet: self.feet.map(|q| to.apply(q)),
                     tol: self.tol,
                 };
-                level.over_cells(f, &moved, grow + e, cells.clone()) == Some(true)
+                level.over_cells(f, &moved, grow + times * e, cells.clone()) == Some(true)
             })
         })
     }
@@ -5381,7 +5477,7 @@ impl Triangle {
     /// within the tolerance of the whole triangle stands on it, and `K` is then all of it. `false`
     /// where a step is not proved: the cells decide.
     fn clear_of_flat_net(&self, f: scx_brep::Face<'_>) -> bool {
-        let (Some((at, m, off)), Some(uv)) = (near_plane(f, self.tol), f.uv_box()) else {
+        let (Some((at, m, off)), Some(uv)) = (near_plane(f, self.tol), whole_uv(f)) else {
             return false;
         };
         let Some((axis, half)) = f.surface().normal_cone_over(uv) else {
@@ -6436,7 +6532,7 @@ mod tests {
                 out: Vec3::new(0.0, h, h),
                 ..reach(1.0)
             };
-            let (s, r) = levelled(&s, Vec3::new(1.0, 0.0, 0.0), r).unwrap();
+            let (s, r) = levelled(&s, Vec3::new(1.0, 0.0, 0.0), r, 1.0).unwrap();
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             tangent_along(&s, &side_edge(), [0.0, 1.0], r, &mut budget, &stop).unwrap()
         };
@@ -7737,6 +7833,136 @@ mod tests {
                 assert_eq!([open.or(other), other.or(open)], [open; 2]);
             }
         }
+    }
+
+    /// Row `PF5973` (review 1320H): the top of a block at `z = 8` runs past its net's cut by 1/128 of the
+    /// turn and bows up to 8.001 there. With the knots from `2^34` its uv box stops on the cut, and
+    /// a cap's plane at 8.0005, which the bow crosses at (7.879, 4), was proved clear of it; so were
+    /// the region of a curved cap and the sweep's box there. The flat top is clear of each, and so is
+    /// one whose trims end on the cut: the bow is not its.
+    #[test]
+    fn a_face_past_its_nets_cut_is_read_to_its_end_however_far_the_knots_are() {
+        let z = 8.0005;
+        let at = |x: f64, y: f64| Point3::new(x, y, z);
+        let (o, feet) = (at(-1.0, -1.0), [at(23.0, -1.0), at(-1.0, 23.0)]);
+        let t = Triangle {
+            o,
+            n: Vec3::Z,
+            u: Vec3::X,
+            w: Vec3::Y,
+            feet,
+            tol: 5e-6,
+        };
+        let h = 0.5_f64.sqrt();
+        let region = Footprint {
+            o,
+            n: Vec3::Z,
+            sides: vec![
+                (Vec3::X, t.tol),
+                (Vec3::Y, t.tol),
+                (Vec3::new(-h, -h, 0.0), t.tol - 24.0 * h),
+            ],
+            bx: Extent3d::hull([o, feet[0], feet[1]]).unwrap(),
+            reach: 24.0,
+            tol: t.tol,
+        };
+        let frame = Frame {
+            o,
+            a: Vec3::Z,
+            u: Vec3::X * 24.0,
+            w: Vec3::Y * 24.0,
+            det: 576.0,
+            eps: [t.tol, t.tol / 24.0, t.tol / 24.0],
+        };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for base in [0.0, fmath::powi(2.0, 34)] {
+                for (past, bow) in [(1.0 / 128.0, 1e-3), (1.0 / 128.0, 0.0), (0.0, 1e-3)] {
+                    let what = format!("{axis:?} from {base}, past {past}, bow {bow}");
+                    let (body, id) =
+                        crate::own_plane::tests::passing([8.0; 3], axis, base, past, bow);
+                    let f = body.face(id).unwrap();
+                    let clear = past * bow == 0.0;
+                    assert_eq!(t.clear_over_cells(f), clear, "{what}");
+                    assert_eq!(clear_one(f, &t, true, region.bx), clear, "{what}");
+                    assert_eq!(region.clear_of(f), clear, "{what}, region");
+                    assert_eq!(frame.face(f, 0.0) == Sweep::Clear, clear, "{what}, sweep");
+                    // a round ends on the plane of the flat top where the bow leaves it, else the top is that
+                    // plane's own image
+                    let mut sides = f.cell_sides();
+                    let read = past_plane(
+                        f.surface(),
+                        whole_uv(f).unwrap(),
+                        &mut |c| sides.side_of(c),
+                        Reach {
+                            o: Point3::new(4.0, 4.0, 8.0),
+                            out: Vec3::Z,
+                            rho: 6.0,
+                            tol: t.tol,
+                            moved: Moved::default(),
+                        },
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    let own = [Reading::Holds, Reading::Fails][usize::from(clear)];
+                    assert_eq!(read, own, "{what}");
+                }
+            }
+        }
+    }
+
+    /// Row `PF5973` (t2 1323V): a sheet in the plane through (0, 0, 1) that runs on past the open end of its
+    /// net, 4.8e-6 along it, where the last span is 2^-30 long: moved into that plane's frame its points
+    /// leave it by more than four times the rounding of the control points, and by no more than is counted.
+    #[test]
+    fn a_net_moved_past_its_open_end_is_off_by_no_more_than_is_counted() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let (h, u) = (fmath::powi(2.0, -30), fmath::powi(2.0, -31));
+        let (x, y) = (fmath::powi(2.0, 21), 1.75 * fmath::powi(2.0, 21));
+        let points = [-1.0, 0.0, u]
+            .iter()
+            .flat_map(|t| [0.0, 1.0].map(|z| [x + 3.0 * t, y + 4.0 * t, z]))
+            .collect();
+        let net = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0 - h, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(3, 2, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        let end = 1.0 + 2048.0 * h;
+        let o = Point3::new(x, y, 0.0);
+        let (moved, _, e) = moved_into(&net, o, Vec3::new(0.6, 0.8, 0.0), Vec3::Z).unwrap();
+        let off = moved.point(Point2::new(end, 0.5)).z.abs();
+        assert!(off > 3.0 * 4.0 * e, "{off:e} against {e:e}");
+        let body = trimmed(&net, &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[]);
+        let id = body.faces().next().unwrap().id();
+        assert_eq!(moved_times(body.face(id).unwrap()), Some(1.0));
+        let mut d = body.into_draft();
+        for g in d
+            .face_mut(id)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| &mut l.uses)
+        {
+            let UseGeom::Pcurve { curve, interval } = &mut g.geom else {
+                panic!("a side of the sheet");
+            };
+            let [a, b] = [interval.min(), interval.max()].map(|t| {
+                let p = curve.point(t);
+                Point2::new(if p.x > 0.5 { end } else { p.x }, p.y)
+            });
+            let along = (b - a) * (1.0 / interval.length());
+            let line = scx_curve::Line2::new(a - along * interval.min(), along).unwrap();
+            *curve = Curve2::Line(line);
+        }
+        let (body, _) = d.finish(&scx_brep::Document::default()).unwrap();
+        let times = moved_times(body.face(id).unwrap()).unwrap();
+        assert!(off <= times * e, "{off:e} against {times} of {e:e}");
     }
 
     /// Row `PF6955`: a net that folds over in its own plane reaches past its edges, onto the triangle

@@ -1070,6 +1070,24 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Only some of the selected faces may have reached their ridges.
+    // Delete those first, then offset the survivors by the full request.
+    // Both steps must succeed, with one history and one shared budget.
+    if closes.is_none()
+        && let Some((gone, keep)) = vanish::separate(body, faces, request, cx, &mut budget)?
+        && let Some(events) = vanish::all(body, &gone, request, cx, &mut budget)?
+    {
+        let prior = budget.used();
+        let mut healed = cx.metered(&mut budget, |cx| {
+            construct(body, &gone, request, Some(&events), cx)
+        })?;
+        healed.report = healed.report.plus_work(prior);
+        validate(&healed.body, &keep, cx)?;
+        let moved = cx.metered(&mut budget, |cx| {
+            construct(&healed.body, &keep, request, None, cx)
+        })?;
+        return Ok(healed.then(moved));
+    }
     if closes.is_none()
         && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
     {
@@ -1150,7 +1168,7 @@ fn without_corners(
             cx,
             remaining,
             |cx| {
-                scx_local::delete_faces(body, &gone, cx).map_err(|error| match error {
+                scx_local::delete_picks_alone(body, &gone, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
                     other => OffsetError::Local(other),
                 })
@@ -1393,16 +1411,34 @@ fn support_chart(
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<Done<Moved>, OffsetError> {
-    let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
+    let Request::Supports([(_, target)]) = request else {
         return Ok(made);
     };
-    let kept = made.changes.faces.kept(id);
-    if kept.is_empty() {
+    support_charts(made, &BTreeMap::from([(id, target.clone())]), cx, budget)
+}
+
+/// [`support_chart`] for the faces of `targets`, each result piece written
+/// once. Faces that share a piece are given one plane by the caller.
+fn support_charts(
+    made: Done<Moved>,
+    targets: &BTreeMap<FaceId, Surface>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let mut pieces = BTreeMap::new();
+    for (&id, target) in targets {
+        if let Surface::Plane(plane) = target {
+            let kept = made.changes.faces.kept(id);
+            pieces.extend(kept.into_iter().map(|piece| (piece, (target, plane))));
+        }
+    }
+    if pieces.is_empty() {
         return Ok(made);
     }
-    let invalid = || topology(&[id]);
+    let ids: Vec<_> = targets.keys().copied().collect();
+    let invalid = || topology(&ids);
     let mut draft = made.body.edit();
-    for piece in kept {
+    for (piece, (target, plane)) in pieces {
         // The draft only sees the document. Charge each chart rewrite
         // here so the next edit inherits the remaining allowance.
         tick(cx, budget)?;

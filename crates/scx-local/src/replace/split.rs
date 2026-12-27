@@ -89,7 +89,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::Contact;
-use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
+use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap, curve_surface_gap};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -620,6 +620,33 @@ impl Work<'_, '_> {
             return Ok(false);
         };
         carried_on(c, &run, s, self.res.zone().mm(), self.budget, self.stop)
+    }
+
+    /// Whether surface `s` holds the edge curve `c` over `over`, a line too, proved within the
+    /// tolerance by the certified gap ([`curve_surface_gap`]); `false` where it is not proved.
+    pub(crate) fn holds(
+        &mut self,
+        c: &Curve,
+        over: Extent1d,
+        s: &Surface,
+    ) -> Result<bool, LocalError> {
+        proved_on(c, &over, s, self.tol, self.budget, self.stop)
+    }
+
+    /// Whether curve `a` over `part` lies on curve `b` over `over`, proved within the tolerance
+    /// by the certified gap ([`curve_curve_gap`]); `false` where it is not proved.
+    pub(crate) fn lies_along(
+        &mut self,
+        a: &Curve,
+        part: Extent1d,
+        b: &Curve,
+        over: Extent1d,
+    ) -> Result<bool, LocalError> {
+        let aim = Aim::near(self.tol);
+        shown(
+            curve_curve_gap(a, &part, b, &over, aim, self.budget, self.stop),
+            self.tol,
+        )
     }
 
     /// The new edge's curve where a ridge face is curved: the piece of the two faces'
@@ -1547,7 +1574,28 @@ fn carried_on(
     if c.as_line().is_some() {
         return Ok(false);
     }
-    match curve_surface_gap(c, run, s, Aim::near(zone), budget, stop) {
+    proved_on(c, run, s, zone, budget, stop)
+}
+
+/// Whether curve `c` lies on surface `s` within `zone` over `run`, proved by the certified gap;
+/// `false` where the gap does not prove it.
+fn proved_on(
+    c: &Curve,
+    run: &Extent1d,
+    s: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    shown(
+        curve_surface_gap(c, run, s, Aim::near(zone), budget, stop),
+        zone,
+    )
+}
+
+/// Whether the gap found is proved within `zone`; a spent budget or a stop as itself.
+fn shown(gap: Result<Bracket, GapError>, zone: f64) -> Result<bool, LocalError> {
+    match gap {
         Ok(gap) => Ok(gap.exceeds(zone) == Some(false)),
         Err(GapError::Undecided {
             why: Short::Exhausted(x),
