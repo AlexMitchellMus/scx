@@ -20,6 +20,9 @@
 //! - **Invisibility.** An `INVISIBILITY` lists styled items, representations or layers: a
 //!   representation hides every item it lists and those of the representations linked to it
 //!   (`SHAPE_REPRESENTATION_RELATIONSHIP`), a layer every item assigned to it.
+//!   A presentation hides what its styled items style (ISO 10303-46:2021, 6.4.32: the elements
+//!   of an invisible presentation are not presented). One of them that a second, visible
+//!   presentation lists too is hidden as well: the standard does not settle that case.
 //!
 //! Each search through a style list is bounded (the pin's 64 entities, 4 levels of nesting).
 //! Membership searches below bodies and mesh containers share a limit of 10 million visits.

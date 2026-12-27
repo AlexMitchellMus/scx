@@ -684,3 +684,74 @@ fn a_style_in_the_context_of_a_body_or_a_layer_is_the_parts_own() {
         assert!(other.styles.is_empty() && other.occurrences.is_empty());
     }
 }
+
+/// Placement colours as Open CASCADE writes them: each usage has a `SHAPE_REPRESENTATION` of
+/// its own, which holds an axis system alone, and an `OVER_RIDING_STYLED_ITEM` over the
+/// block's colour has its style by context in it. A is green, B red, and the block blue.
+#[test]
+fn a_colour_in_the_context_of_a_usages_own_shape_is_that_placements() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let all = |kind: &str| -> Vec<u64> {
+        let of = ex.instances().filter(|(_, e)| e.name() == kind);
+        of.map(|(id, _)| id).collect()
+    };
+    let base = all("STYLED_ITEM")[0];
+    let solid = all("MANIFOLD_SOLID_BREP")[0];
+    let shape = all("ADVANCED_BREP_SHAPE_REPRESENTATION")[0];
+    let units = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+    let axes = all("AXIS2_PLACEMENT_3D")[0];
+    let mut records = String::new();
+    for ((k, link), colour) in (0..)
+        .zip(all("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"))
+        .zip(["green", "red"])
+    {
+        let of = ex.get(link).unwrap().params()[1].as_ref_id().unwrap();
+        let n = |i: u64| 9100 + 20 * k + i;
+        records += &format!(
+            "#{}=DRAUGHTING_PRE_DEFINED_COLOUR('{colour}');\n\
+             #{}=FILL_AREA_STYLE_COLOUR('',#{});\n\
+             #{}=FILL_AREA_STYLE('',(#{}));\n\
+             #{}=SURFACE_STYLE_FILL_AREA(#{});\n\
+             #{}=SURFACE_SIDE_STYLE('',(#{}));\n\
+             #{}=SURFACE_STYLE_USAGE(.BOTH.,#{});\n\
+             #{}=SHAPE_REPRESENTATION('',(#{axes}),#{units});\n\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{of},#{});\n\
+             #{}=PRESENTATION_STYLE_BY_CONTEXT((#{}),#{});\n\
+             #{}=OVER_RIDING_STYLED_ITEM('overriding color',(#{}),#{solid},#{base});\n",
+            n(0),
+            n(1),
+            n(0),
+            n(2),
+            n(1),
+            n(3),
+            n(2),
+            n(4),
+            n(3),
+            n(5),
+            n(4),
+            n(6),
+            n(7),
+            n(6),
+            n(8),
+            n(5),
+            n(6),
+            n(9),
+            n(8),
+        );
+    }
+    let ex = with_records(&text, &records);
+    let look = presentation(&ex);
+    assert!(look.unresolved.is_empty(), "{:?}", look.unresolved);
+    assert_eq!(look.styles[&solid].colour, BLUE);
+    assert_eq!(
+        looks(&ex),
+        [
+            (0.0, Some([0.0, 1.0, 0.0]), false),
+            (80.0, Some(RED), false)
+        ]
+    );
+}
