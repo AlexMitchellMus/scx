@@ -376,6 +376,14 @@ cell regardless of the path, with O(C log(G+1)) time for the ordered
 map and O(C) memory. The two forms agree in real arithmetic.
 Reassociation can change rounded values.
 
+Intervals can also get wider where the heights of a cap have both
+signs. On 18 × 18 controls and 2,000 boxes at each of five sizes,
+smooth shapes of both signs lost 0.4 % on average and at most 19 %.
+A checkerboard of +1 and −1 lost up to 27 % on average and at most
+96 %. Heights of one sign lost nothing. The intervals still hold the
+true value, so a sign is proved less often but never wrongly.
+Smaller boxes recover it.
+
 | Z example | Pairs | Nodes | SCFG bytes | Build work | Largest sampled GPU absolute difference |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | solid | 170 | 1,938 | 17,431 | 2,995 | 4.64e−7 |
