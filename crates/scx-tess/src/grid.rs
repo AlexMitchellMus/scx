@@ -2835,13 +2835,17 @@ impl Grid {
         Some(Chart::Warped(Box::new([u, v])))
     }
 
-    /// The mesh frame's axis `axis`, stretched between the grid's cuts along it by how many
-    /// times slower the face runs across there than its scale ([`Grid::waisted`]). `None` where
-    /// no cut is both [`NARROW`] times slower and bent past its rows ([`Grid::passes_a_row`]): a
-    /// round that only tapers, or a nose whose lines run straight in the surface, keeps the even
-    /// frame. And `None` for a face closed to a point at an end, where its rows meet.
-    // perf: four first jets a cut of the grid, each way, on every proved grid's face; six second
-    // jets a cut in a waist till one is found bent.
+    /// The mesh frame's axis `axis`, stretched between the grid's cuts along it by as many rows
+    /// as a chord of four steps passes there ([`Grid::rows_passed`], [`FOUR_STEPS`]), and by no
+    /// more than the face runs slower across there than its scale ([`Grid::waisted`]): that
+    /// makes the frame as long along as across. Stretched that far wherever it is narrow, the
+    /// lattice's rows, which lie half a step apart, are joined every second one and refined for
+    /// it, also where nothing folds (a round from 20 to 0.0001 mm took 5.8 million triangles for
+    /// 65,000). `None` where no cut is both [`NARROW`] times slower and passed by a row over two
+    /// steps: a round that only tapers, or a nose whose lines run straight in the surface, keeps
+    /// the even frame. And `None` for a face closed to a point at an end, where its rows meet.
+    // perf: four first jets a cut of the grid, each way, on every proved grid's face; three
+    // second jets a cut more on a face with a waist.
     fn stretched(&self, surface: &Surface, axis: ParamAxis) -> Option<Warp> {
         let (cuts, across, along, wide) = match axis {
             ParamAxis::U => (&self.us, [self.lo.y, self.hi.y], self.mesh.0, self.scale.1),
@@ -2854,40 +2858,51 @@ impl Grid {
                 return None;
             }
         }
-        let mut bent = false;
-        let mut lengths = Vec::with_capacity(cuts.len());
+        let mut cells = Vec::with_capacity(cuts.len());
         for w in cuts.windows(2) {
             let [a, b] = *w else { return None };
-            let here = speed(0.5 * (a + b));
+            cells.push((a, b, speed(0.5 * (a + b))));
+        }
+        let slower = |here: f64| {
             let times = wide / here;
-            let times = if times.is_finite() {
+            if times.is_finite() {
                 times.max(1.0)
             } else {
                 1.0
-            };
-            bent =
-                bent || times >= NARROW && self.passes_a_row(surface, axis, [a, b], across, here);
-            lengths.push((b - a) * along * times);
+            }
+        };
+        if !cells.iter().any(|&(_, _, here)| slower(here) >= NARROW) {
+            return None;
         }
+        let mut bent = false;
+        let lengths: Vec<f64> = cells
+            .iter()
+            .map(|&(a, b, here)| {
+                let slower = slower(here);
+                let passed = self.rows_passed(surface, axis, [a, b], across, here);
+                bent |= slower >= NARROW && passed > 1.0;
+                (b - a) * along * slower.min((FOUR_STEPS * passed).max(1.0))
+            })
+            .collect();
         if !bent {
             return None;
         }
         Warp::of(cuts.clone(), &lengths, along)
     }
 
-    /// Whether the chord of two lattice steps along `axis` about the middle of the cuts `[a, b]`,
-    /// on either side of the face or midway, lies past the next row, `speed` the face's own across
-    /// there: whether the line there bends that far in the surface (its bend out of the surface
-    /// folds nothing). The step isn't held to the cuts, which a chord may cross: a thin round's
-    /// are a hundredth of it.
-    fn passes_a_row(
+    /// How many rows the chord of two lattice steps along `axis` about the middle of the cuts
+    /// `[a, b]` lies off its line, the most of either side of the face and midway, `speed` the
+    /// face's own across there: how far the line there bends in the surface (its bend out of the
+    /// surface folds nothing). The step isn't held to the cuts, which a chord may cross: a thin
+    /// round's are a hundredth of it.
+    fn rows_passed(
         &self,
         surface: &Surface,
         axis: ParamAxis,
         [a, b]: [f64; 2],
         [lo, hi]: [f64; 2],
         speed: f64,
-    ) -> bool {
+    ) -> f64 {
         let at = |t: f64, x: f64| match axis {
             ParamAxis::U => Point2::new(t, x),
             ParamAxis::V => Point2::new(x, t),
@@ -2899,23 +2914,21 @@ impl Grid {
         };
         let step = (side / along).min(length);
         let gap = (ROW * side / rows).min(hi - lo) * speed;
-        [lo, 0.5 * (lo + hi), hi].into_iter().any(|x| {
+        let bend = |x: f64| -> Option<f64> {
             let jet = surface.jet::<2>(at(0.5 * (a + b), x), [Approach::Above; 2]);
             let (d, dd) = match axis {
                 ParamAxis::U => (jet.get(1, 0), jet.get(2, 0)),
                 ParamAxis::V => (jet.get(0, 1), jet.get(0, 2)),
             };
-            let normal = jet
-                .get(1, 0)
-                .zip(jet.get(0, 1))
-                .and_then(|(u, v)| u.cross(v).normalized());
-            let (Some(d), Some(dd), Some(n)) = (d, dd, normal) else {
-                return false;
-            };
-            n.cross(d)
-                .normalized()
-                .is_some_and(|q| 0.5 * dd.dot(q.as_vec()).abs() * step * step > gap)
-        })
+            let (d, dd) = (d?, dd?);
+            let n = jet.get(1, 0)?.cross(jet.get(0, 1)?).normalized()?;
+            let q = n.cross(d).normalized()?;
+            Some(0.5 * dd.dot(q.as_vec()).abs() * step * step / gap)
+        };
+        [lo, 0.5 * (lo + hi), hi]
+            .into_iter()
+            .filter_map(bend)
+            .fold(0.0, f64::max)
     }
 
     /// Whether the grid's bounds are sampled ([`Grid::sampled`], a display mesh only): its
@@ -4016,6 +4029,13 @@ fn past_waist(surface: &Surface, lo: Point2, hi: Point2, (su, sv): (f64, f64)) -
 /// ([`Grid::waisted`]). A lattice's staggered rows stretched past `sqrt 3` are joined across
 /// rather than along; four leaves the faces that only taper as they are.
 const NARROW: f64 = 4.0;
+
+/// The rows a chord of four lattice steps passes for each a chord of two does: a chord's sag grows
+/// with its length squared. The frame is stretched by that many ([`Grid::stretched`]), since a
+/// fold lies between two triangles: the triangulation joins an edge by the corners of both, each
+/// up to two steps along, so four between them, and none of the rows that stretch bends past may
+/// lie farther across, in the frame, than its ends lie apart along.
+const FOUR_STEPS: f64 = 4.0;
 
 /// How fast the surface runs across the face at `t` along `axis`, over the sides `across`: the
 /// mean of its partial at the middles of four even parts. Not of chords, which skip whole turns
