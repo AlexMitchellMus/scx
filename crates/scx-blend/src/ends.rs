@@ -1273,7 +1273,7 @@ mod tests {
     }
 
     /// A drum of radius 5 with half its top cut down aslant from the top's diameter: the two halves of the top
-    /// have that diameter's ends for their only corners, both on both planes, and are not one surface. A top
+    /// meet there, and one has that diameter's ends for its only corners, both on both planes: they are not one surface. A top
     /// parted by nothing but a line is.
     #[test]
     fn two_planes_hinged_on_a_diameter_are_two_surfaces() {
@@ -1310,12 +1310,14 @@ mod tests {
             panic!("{hinges:?}");
         };
         let faces: Vec<FaceId> = cut.edge(e).unwrap().fins().map(|f| f.face).collect();
-        for &f in &faces {
-            let corners: BTreeSet<VertexId> = (cut.face(f).unwrap().uses())
-                .flat_map(|u| u.edge().ends())
-                .collect();
-            assert_eq!(corners.len(), 2);
-        }
+        let corners = |f: &FaceId| -> usize {
+            let uses = cut.face(*f).unwrap().uses();
+            uses.flat_map(|u| u.edge().ends())
+                .collect::<BTreeSet<VertexId>>()
+                .len()
+        };
+        // the half with no other corner; the drum's seam ends on the other
+        assert_eq!(faces.iter().map(corners).min(), Some(2));
         assert!(!one_surface(&cut, e));
     }
 

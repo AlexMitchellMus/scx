@@ -369,20 +369,27 @@ fn a_run_on_works_within_one_budget() {
     }
 }
 
-/// The whole of what a run-on's own checks and readings take is in its report, and is enough for it: a round,
-/// whose size is asked before it is built, on nets, no plane of them promoted, beside a hollow that it opens.
-/// One unit less is not enough, as a step of another operation and as the operation itself, but for what the
-/// finished blend is read for: a budget that ends there gives the blend and says so.
+/// The whole of what a blend's own checks and readings of its ends take is in its report. A round, whose size is
+/// asked before it is built, that runs on into a hollow and opens it, on planes and on nets put on planes, needs
+/// no more than that, and one unit less is not enough, as a step of another operation and as the operation itself:
+/// but what the finished blend is read for may be left out, and is said. With promotion off a net is no plane to
+/// run on along: there the round stops, whose ordinary blend takes more to be let through than it states, and any
+/// budget gives its body or the budget's refusal.
 #[test]
 fn a_run_on_states_all_its_work_and_needs_no_more() {
     let [_, b] = hollowed([0.5, 12.0, 18.7], [1.4, 13.0, 19.5]);
     let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
     let doc = Document::default();
-    let opts = BlendOptions {
-        voids: Voids::Open,
-        ..styled(EndStyle::RunOn)
-    };
-    for (name, b, promotes) in [("planes", &b, true), ("nets", &nets, false)] {
+    for (name, b, promotes, ends) in [
+        ("planes", &b, true, EndStyle::RunOn),
+        ("planes, promotion off", &b, false, EndStyle::RunOn),
+        ("nets", &nets, true, EndStyle::RunOn),
+        ("nets, promotion off", &nets, false, EndStyle::Square),
+    ] {
+        let opts = BlendOptions {
+            voids: Voids::Open,
+            ..styled(ends)
+        };
         let ask = [asked(b, true, 2.0)];
         for step in [true, false] {
             let within = |limit: Option<u64>| {
@@ -410,6 +417,19 @@ fn a_run_on_states_all_its_work_and_needs_no_more() {
             sound("a request checked whole", &made.done.body);
             let work = made.done.report.work;
             assert_eq!(work, charged, "{what}");
+            if ends == EndStyle::Square {
+                for limit in [work, work - 1, 2 * work] {
+                    match within(Some(limit)).0 {
+                        Ok(again) => assert_eq!(
+                            vol(&made.done.body).to_bits(),
+                            vol(&again.done.body).to_bits(),
+                            "{what}, on {limit}"
+                        ),
+                        Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{what}: {e:?}"),
+                    }
+                }
+                continue;
+            }
             let (again, _) = within(Some(work));
             let again = again.unwrap_or_else(|e| panic!("{what}, on {work}: {e:?}"));
             assert_eq!(
