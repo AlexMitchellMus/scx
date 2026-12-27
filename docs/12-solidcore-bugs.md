@@ -9507,3 +9507,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin e5dbdcde30, every fix on, run): 0.5 on the thick lens and 0.04 on the thin one are right. The rounds of 0.9999, 1 and 0.05 end in `corner_edges_not_computed`, the chamfers of 1, 1.0001 and 0.05 in a failed step of the fillet, the rounds of 1.0001, 1.5 and 0.06 in `TooLarge` with size 0.
 - scx: builds all four at the bound, Full clean, and past it names the bound.
 - Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9836.
+
+### `bodies-the-resolution-deep-in-each-other-left-apart`
+
+**Bodies that overlap by exactly the resolution are left apart, or joined without their common part.**
+
+- Input: acid test 4's second body: two cylinders of radius 5 and 60 high, their axes 9.99999 apart, and a ball of radius 5 set 1e-5 into the end of the first; joined. And the ball and the cylinder alone, joined, cut and met.
+- Truth: one solid of 9948.377. The ball and the end cross in a circle of radius sqrt(h (2 R - h)) = 0.01 (h = 1e-5, R = 5); their common part is a cap of pi h^2 (R - h / 3) = 1.57e-9.
+- solidcore (0b976da3bc, run on the whole body; e5dbdcde30 on the pair): the three stay three solids, valid. The ball and the cylinder alone are joined at 1e-5; the cut leaves the cylinder whole and the common part is empty, up to 1.5e-5.
+- scx: one solid, the dent and the cap, from the resolution up (PF7694).
+- Evidence: crates/scx-lab/cases/acid_4_bored_cube.points (`final`, `pair`), crates/scx-boolean/tests/ball_at_the_zone.rs.
