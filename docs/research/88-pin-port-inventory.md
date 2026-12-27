@@ -165687,11 +165687,9 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
   hole grown by the wall.
 - **Truth by hand,** within 1e-6: a square pad and a round boss, cut by a blind hole, a through hole and a slot with round ends, at five
   distances and seven walls, 197 of 210. solidcore's void agrees wherever it was asked and builds (7).
-- **Open (PF9004, solidcore refuses too).** The other 13: a slot's round end in the square pad, at walls where the pad's side, moved, passes the end's axis. The slot's
-  material has a step where the pad ends, and `offset_faces` does not carry the step's edge across the tangent edge from the round onto
-  the flat wall (`EndsPassed`, `OffSurface`).
+- **The other 13** (solidcore refuses them too), a slot's round end in the square pad at walls where the pad's side, moved, passes the end's axis: built since by PF9004, below.
 - **Tests.** `scx-offset/tests/pad_cut_by_hole.rs`, both proof modes, Full check; lab `acid_3_padded_block`: `drilled_shell_part` (wall 0.5, Prove) and
-  `slot_shell`, the refused one.
+  `slot_shell` (PF9004).
 ## PF7999 as built (12-25; PF6375, PF6374)
 
 - A V-groove slit across an analytic rod, both rims chamfered equally, is built at option F like the torus's:
@@ -173935,3 +173933,23 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - Tests: scx-blend `two_calls.rs`, `crease/tests/over_supports.rs`. sampled: none. retries: none.
 - slow-downs: the walk (`// perf:`). Optimised dev build: 0.6M instructions on 25 faces, 36M on 2,005, 173M on 10,005 (the first build's own walk 0.09M, 8M, 41M). Nearly all of it is the edges of the two end faces,
   one of which has as many as the body has teeth; the other faces go by their boxes. On the 2,005 faces, timed once each: region 7.3 ms (base 5.1), the Boolean after it 100 ms (base 294).
+
+## PF9004 and PF10155 as built (12-27): the caps of a pocket's material stay
+
+- **Before.** The feature split takes a pocket's material off the filled body's inset, grown by the wall on every side, its caps too. A cap lies on the body's own face, where the pocket opens.
+  A slot whose round end cuts a pad's side has a step in its material there; the step's side, moved out, passed the tangent edge onto the slot's flat wall, and the shell was refused (PF9004). At a sharp corner
+  of a pocket the mitre is longer than the wall and rose past the moved top into a boss's column: the cavity lost it silently, twice what the mitre takes below the top (PF10155).
+- **Now** (`features::resting`): a flat cap of a face that is not open stays where it is, unless a wall of the pocket, or a join of two or more of them, may lean past its plane (`caps::Walls::let_stay`, read from the faces before anything grows; two walls that lean by 1e-6 can meet in an edge that leans by a tenth). An open cap and its joins are asked as walls are, unless it lies wholly at or above the plane, out of the wall's reach below it, or exactly in it and facing the same way (no angle counts as level: a tilt of 1e-6 over 120 m left the cavity 314 to 7,494 mm3 too large): the cavity runs through an opening, so a level cap beside a sloping one has to move. Such a cap moves by the wall
+  as before: there a point of the inset can be nearer than the wall to the leaning side. The argument and its bound (1.5e-12 of the wall) are in the module's docs, **Caps**.
+- **Kept.** The mitre below the top still takes a boss's column as deep as the wall, as every sharp corner of a shell does. A pocket whose wall leans past a cap moves that cap still, and could keep both parts at a sharp corner (PF10194, by reading: no body shows it).
+- **`scx_local`, `Work::past_sides`:** how far a crossing lies past a face was read with the moved round's parameter against the old face's box. A round's parameter is its arc's length, so at a larger radius a corner on the
+  round's own end counted as past it, and the opposite crossing was taken (pad's side on the end's axis, wall 1.2: x 27.6 for 22.4). The box is read in the new round's turn, where both rounds stand on the same axes the same way round. No replacement in the recorded bodies or
+  in `scx-offset`'s shell tests reads otherwise for it.
+- **Truth** by hand, 503 shells in each proof mode, Full check: main builds 375 right and 9 wrong under Sample, this 445 and none. None of main's is lost; the volumes that moved are the nine bosses'. Outward shells and plain offsets of
+  the same bodies are the same.
+- **solidcore** refuses the bosses nearer than half a wall and builds the three at half a wall, and builds 50 of the 70 blind slots, all with this volume. This builds all 70.
+- **Open (PF9004).** 58 of the 503, refused by main too: a slot through the block and one run out of its side, where they take the pad's horns or its column; the pad's cut side open at walls from 0.8 (PF10193); the pad's side 1e-5 from
+  the hole's axis at thick walls. The split does not come to the caps there: a through slot is not read as a feature, one run out of the side does not delete, and with the 1e-5 the filled body's own inset is refused.
+  solidcore refuses 55 of them and builds three, right: the cut side open with the axis on it, at walls 0.8, 1.2 and 1.5.
+- Tests: `scx-offset/tests/pad_cut_by_hole.rs`; `features::tests::a_cap_a_wall_leans_past_moves_with_it`, too large by 0.0077 to 0.083 mm3 with every cap staying; `features::tests::a_level_cap_beside_a_sloping_opening_moves_with_the_walls`, the split and the whole shell, slopes 1 and 1e-6 to 1e-5; with the level cap staying the split is too large by 0.31 to 7.49 mm3 at slope 1 (that whole shell takes another route, right either way), and at 1e-6 the whole shell by 314 to 7,494; `caps::tests`: sloping and parallel openings, the acute pocket, a leaning round read from either end, a spent budget and a stop; lab `acid_3_padded_block` `slot_shell`.
+- sampled: none. retries: none. slow-downs: one look at each wall of a pocket for each of its caps and one at each join of its walls, only where the split is taken.

@@ -6356,7 +6356,10 @@ impl Work<'_, '_> {
 
     /// [`past_own`](Self::past_own) along `u` and along `v`, each with its direction.
     fn past_sides(&mut self, f: FaceId, p: Point3) -> Result<Option<[Vec3; 2]>, LocalError> {
-        let Some(bx) = self.body.face(f).and_then(Face::uv_box) else {
+        let Some(face) = self.body.face(f) else {
+            return Ok(None);
+        };
+        let Some(bx) = face.uv_box() else {
             return Ok(None);
         };
         let s = self.surface_of(f)?.clone();
@@ -6366,8 +6369,10 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let d = s.domain();
-        let du = overrun(uv.x, (bx.x_min(), bx.x_max()), d.u.period());
-        let dv = overrun(uv.y, (bx.y_min(), bx.y_max()), d.v.period());
+        let turned = turn_ratio(face.surface(), &s);
+        let (pu, pv) = (d.u.period(), d.v.period());
+        let du = overrun(uv.x, (bx.x_min() * turned, bx.x_max() * turned), pu);
+        let dv = overrun(uv.y, (bx.y_min(), bx.y_max()), pv);
         Ok(Some([su * du, sv * dv]))
     }
 
@@ -8042,6 +8047,25 @@ pub(crate) fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d
     }
 }
 
+/// What a `u` of the surface `was` is multiplied by to be read on `now`. A cylinder's `u` is its
+/// arc's length, so its turn grows with its radius: a face's box is read in the moved round's
+/// turn (row PF9004: a slot's round end moved out from r 1.5 to 2.6 stood 3.1 past its own box at
+/// its own corner). Only where both count from the same side of the axis and the same way round
+/// does the ratio carry one to the other; 1 for any other pair.
+fn turn_ratio(was: &Surface, now: &Surface) -> f64 {
+    match (was, now) {
+        (Surface::Cylinder(was), Surface::Cylinder(now))
+            if was.sense() == now.sense()
+                && was.frame().x() == now.frame().x()
+                && was.frame().z() == now.frame().z()
+                && was.radius() != now.radius() =>
+        {
+            now.radius().mm() / was.radius().mm()
+        }
+        _ => 1.0,
+    }
+}
+
 /// How far `t` lies outside `[lo, hi]`, taken round `period` where the parameter repeats (the
 /// nearest turn of `t` to the interval).
 fn overrun(t: f64, (lo, hi): (f64, f64), period: Option<f64>) -> f64 {
@@ -8059,6 +8083,38 @@ fn overrun(t: f64, (lo, hi): (f64, f64), period: Option<f64>) -> f64 {
 fn is_collapsed(body: &Brep, e: EdgeId) -> Result<bool, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
     Ok(matches!(edge.geometry().shape, EdgeShape::Collapsed))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod turn_ratio_tests {
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+    use scx_surface::Cylinder;
+
+    use super::*;
+
+    /// A round grown from r 1.5 to 2.6 on its own axes keeps each direction at the same share of
+    /// its turn. One that counts from another side, or the other way, has no such ratio.
+    #[test]
+    fn a_grown_rounds_parameter_is_scaled_only_on_the_same_axes() {
+        let round = |r: f64, x: Vec3, z: Vec3, sense: Sense| {
+            let frame = Frame::new(Point3::ORIGIN, z, x).unwrap();
+            Surface::Cylinder(Cylinder::new(frame, Length::from_mm(r), sense).unwrap())
+        };
+        let was = round(1.5, Vec3::X, Vec3::Z, Sense::Forward);
+        let ratio = |now: Surface| turn_ratio(&was, &now);
+        let same = ratio(round(2.6, Vec3::X, Vec3::Z, Sense::Forward));
+        assert!((same - 2.6 / 1.5).abs() < 1e-15, "{same}");
+        for other in [
+            round(2.6, Vec3::Y, Vec3::Z, Sense::Forward),
+            round(2.6, Vec3::X, -Vec3::Z, Sense::Forward),
+            round(2.6, Vec3::X, Vec3::Z, Sense::Reversed),
+            round(1.5, Vec3::X, Vec3::Z, Sense::Forward),
+        ] {
+            assert_eq!(ratio(other).to_bits(), 1f64.to_bits());
+        }
+    }
 }
 
 #[cfg(test)]
