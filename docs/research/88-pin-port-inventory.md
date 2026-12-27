@@ -174189,3 +174189,26 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - sampled: none new. retries: none new (PF1216's fallback stays, better written).
 - slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
   Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.
+
+### PF10546 as built (12-27): four repairs in scx-algo (PRs #880 to #883)
+
+Each repair is the author's commit, with ours after it where named.
+
+- **`solve_quartic` (#880).** The derivative keeps `3 c3` as a pair, and the discriminant of the derivative's own
+  derivative now reads both halves. Its error is then at most `16 u^2 c2^2`: where the sign can still be wrong the two
+  points are within eight units in the last place. `solve_cubic` keeps every bit. Ours: a critical point is refined by
+  a step longer than `FINE_STEP` only if the slope is smaller after it. A final step within `FINE_STEP` is taken before
+  the slopes are compared, and the Taylor allowance that follows uses the slope at the point kept. Two extrema refined
+  past each other are put in order, and a search towards infinity does not end on a short step outwards. Of 400 million
+  quartics aimed at such places main's answers broke the contract on 222, the author's on 8 of the first 200 million,
+  and none was found that does now (answers that differed or were out of order were judged). Four roots within `1e-5`
+  of each other cost 12% more instructions.
+- **`cdt` (#881).** Where the enclosing triangle the triangulation starts from has a corner past the doubles, the points
+  are refused as `CdtError::TooFar`; the walks and flips did not end there. Another triangle may enclose some of these
+  sets. Ours: the name (a refusal, not `Lost`), and room in the triangle for the rounding of its corners, at least four
+  units in the last place of the centre. With finite corners it then holds every point strictly, so no point is
+  checked. Points on one line far from the origin gave `Lost` at times, and now no triangles.
+- **`Bernstein2::elevate` (#882)** asks its degree bound before it counts coefficients, as the product does.
+- **`global_solve::may_contain` (#883)** widens the distance of `AtDistance` by the tolerance on both sides; it narrowed
+  it, as upstream does (docs/12 `at-distance-tolerance-narrows`). No solve in the kernel uses that operation.
+  `Endless::nearest_of` halves two heights whose difference is too large.

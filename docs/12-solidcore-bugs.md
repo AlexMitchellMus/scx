@@ -3358,6 +3358,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 ## Low-level numbers
 
+### `at-distance-tolerance-narrows`
+
+**The search for points at a given distance drops boxes that are within the tolerance of that distance.**
+
+- Input: `GlobalSolver::branch_may_contain_answers` with `AtDistance` 1 and tolerance 1e-3, for two points 0.9995 or 1.0005 apart.
+- Truth: both pairs are within the tolerance of the distance, so the branch may hold an answer.
+- solidcore (by reading, geom/global_solver.rs): `sqrt(max) - tol < distance` and `sqrt(min) + tol > distance` drop the branch, which hold for any box the test before them lets through; the signs are the wrong way round, and the least and greatest distance tests have them right.
+- scx: the tolerance widens the distance (PR #883); no solve of the kernel uses the operation.
+- Evidence: scx-algo `global_solve::tests::at_distance_keeps_boxes_within_the_tolerance_of_the_distance`.
+- Row: none (scx right). Seen: current pin.
+
 ### `unit-of-extreme-vector`
 
 **The unit vector of a very long or non-finite vector is zero or NaN, with no error.**
