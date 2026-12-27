@@ -174944,3 +174944,15 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 **PF10793 (#1016).** `scx_num::expansion` has `ExactVec3` with `vec3`, `point3`, `difference3`, `add3`, `sub3`, `scale3`, `dot3` and `cross3`, in place of five private copies and of the `dot`, `cross`, `between` and `vector` on `Expansion`. `difference3(p, q)` is `p - q`; `between(p, q)` was `q - p`, so its callers give the points the other way round. Three of the copies began their dot at zero, which can split the same exact value into other terms; its sign, enclosure and quotient do not depend on that.
 
 **PF10794 (#1017).** `eft::two_sum_error` and `TmN::from_cubic_bernstein`, the same operations in the same order as the four copies they replace.
+
+## PF10796 as built (2026-12-28): the plane nearest a set of points
+
+`geom::datum::plane_nearest_points` (#1019): the least-squares plane of three or more points with a frame read off their order, and the root mean square and largest distance from that frame's own plane, rounded. No caller yet; the pin has no counterpart. The points are turned, not the matrix of their squares, so a long thin set keeps its normal. Sizes that differ by no more than the rounding of the coordinates count as one; the order of the points then picks among the planes as near. Points on one line but for some 64 times their rounding are refused. The frame jumps where a point passes 0.37 of the farthest's distance; the doc says so.
+
+The sums (centroid, turns, sizes, root mean square) carry the rounding of each addition along. Plainly added, 100,000 copies of a point 2^32 mm out gave a line a plane, and a cube repeated 1,000 times turned its plane by 90 degrees. A coordinate all points share has no rounding of its own, so a level square at 1e308 has its plane.
+
+What the trials saw, no proof for every set:
+
+- lines: none of 10,900 random sets taken for a plane, 4 to 100,000 points, up to 1e300 mm long or far, 3,520 of them mostly copies of one to three points;
+- turned and moved up to 1e6 mm, and repeated up to 10,000 times: the frames of a cube, a tetrahedron, a square bar, rod and slab and a box went with their points to 1e-10. A box that is a cube but for 1e-9 of its size did not (up to 0.05 at 1e6 mm): its nearest plane is that unsteady;
+- bent sets 1e10 times as long as wide: normal off by at most 5.1e-6.
