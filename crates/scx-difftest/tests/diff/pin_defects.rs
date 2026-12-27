@@ -3179,12 +3179,313 @@ pub fn gu_parallelogram_cross_vectors() -> PinDefect<(V, V, f64), Option<(XV3, X
     }
 }
 
+/// How far a fitted direction may be from an eigenvector, over the trace of the points' matrix:
+/// the solve stops at 1e-12 off the diagonal of a matrix whose trace is at least 1.
+const FIT_REL: f64 = 2e-12;
+
+/// The points' scatter matrix about their mean over its trace, that trace in mm², and the room
+/// the rounding of the fit's centre `c` needs. The points are taken from the first and scaled
+/// by their spread, so nothing here is as small as the set.
+fn unit_scatter(pts: &Pts, c: V) -> Result<([V; 3], f64, f64), String> {
+    let first = *pts.0.first().ok_or("no points")?;
+    let size = pts
+        .0
+        .iter()
+        .fold(0.0_f64, |m, &p| m.max(biggest(&sub3(p, first))));
+    if !(size > 0.0 && size.is_finite()) {
+        return Err("the points have no spread to fit".into());
+    }
+    let q: Vec<V> = pts
+        .0
+        .iter()
+        .map(|&p| sub3(p, first).map(|x| x / size))
+        .collect();
+    let n = q.len() as f64;
+    let mean = q.iter().fold([0.0; 3], |s, &a| add3(s, a)).map(|x| x / n);
+    let mut m = [[0.0; 3]; 3];
+    for &a in &q {
+        let a = sub3(a, mean);
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += a[i] * a[j];
+            }
+        }
+    }
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    // the matrix about `c` is this one and `n d d^T`, `d` from the mean to `c`
+    let d = sub3(sub3(c, first).map(|x| x / size), mean);
+    let room = n * dot3(d, d) / trace;
+    Ok((m.map(|r| r.map(|x| x / trace)), trace * size * size, room))
+}
+
+/// Whether the unit `d` is the direction of least (`least`) or largest squared sum of the points
+/// of `m` ([`unit_scatter`]), by what defines it and no eigen solve: `m d = r d`, and square to
+/// `d` the matrix `m - r` (`r - m`) has no negative eigenvalue, by the lesser one of its 2 by 2
+/// block there. (Not by the product of the two: next to a tolerance that is a product of gaps,
+/// and a middle direction passes.)
+fn extreme(m: &[V; 3], d: V, least: bool, room: f64) -> Result<(), String> {
+    if !finite(&d) || (len3(d) - 1.0).abs() > 8.0 * GU_U {
+        return Err(format!("{d:?} is not a unit vector"));
+    }
+    let tol = FIT_REL + 4.0 * room;
+    let on = |v: V| m.map(|r| dot3(r, v));
+    let r = dot3(on(d), d);
+    let off = len3(sub3(on(d), scale3(d, r)));
+    if off > tol {
+        return Err(format!("{d:?} is no eigenvector, by {off:e} of the trace"));
+    }
+    let k = (0..3).fold(0, |k, i| if d[i].abs() < d[k].abs() { i } else { k });
+    let e = cross3(d, std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 }));
+    let e = scale3(e, 1.0 / len3(e));
+    let f = cross3(d, e);
+    let sign = if least { 1.0 } else { -1.0 };
+    let (a, b) = (sign * (dot3(on(e), e) - r), sign * (dot3(on(f), f) - r));
+    let lesser = 0.5 * (a + b) - scx_num::fmath::hypot(0.5 * (a - b), dot3(on(e), f));
+    if lesser < -tol {
+        return Err(format!(
+            "{d:?} is an eigenvector, not the outermost, by {lesser:e} of the trace"
+        ));
+    }
+    Ok(())
+}
+
+/// The centre and the direction of a fit of `pts`, once every number of it is finite, the
+/// centre is the points' mean and the last gap their largest distance from it, each to the
+/// rounding of the points' coordinates. Before anything else: [`extreme`]'s room is taken from
+/// the centre, so a wrong one would excuse a wrong direction.
+fn fit_centre(pts: &Pts, &(_, c, d, gap, far): &FitOut) -> Result<(V, V), String> {
+    let (c, d) = (c.to_array(), d.ok_or("the fit has no direction")?);
+    if !(finite(&c) && finite(&d) && gap.is_finite() && far.is_finite()) {
+        return Err(format!("a number is not finite: {c:?} {d:?} {gap} {far}"));
+    }
+    let first = *pts.0.first().ok_or("no points")?;
+    let n = pts.0.len() as f64;
+    let mean = pts.0.iter().fold([0.0; 3], |s, &p| add3(s, sub3(p, first)));
+    let mean = add3(first, mean.map(|x| x / n));
+    let size = pts.0.iter().fold(0.0_f64, |m, p| m.max(biggest(p)));
+    if len3(sub3(c, mean)) > 4.0 * n * GU_U * size {
+        return Err(format!("the centre {c:?} is not the mean {mean:?}"));
+    }
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| len3(sub3(p, c)))
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, far, want)?;
+    Ok((c, d))
+}
+
+/// The check of a line fit of a set whose matrix has a trace below 1, where the pin's solve
+/// can stop too early: the centre and the distance from it ([`fit_centre`]), the direction is
+/// the points' own ([`extreme`]), the gap the largest distance from that line, and the type is
+/// by the gap.
+/// `bug:small-point-set-fit-direction`.
+fn small_line(pts: &Pts, tol: f64, r: &FitOut) -> Result<(), String> {
+    let (c, d) = fit_centre(pts, r)?;
+    let (kind, gap) = (r.0, r.3);
+    let (m, trace, room) = unit_scatter(pts, c)?;
+    if trace >= 1.0 {
+        return Err(format!(
+            "the trace is {trace:e}: the pin's solve is good there"
+        ));
+    }
+    extreme(&m, d, false, room)?;
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| len3(cross3(sub3(p, c), d)))
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, gap, want)?;
+    let kind_want = if gap <= tol { "Linear" } else { "Scattered" };
+    if kind != kind_want {
+        return Err(format!(
+            "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
+        ));
+    }
+    Ok(())
+}
+
+/// A gap of `pts` against the true one, to the rounding of the points' own coordinates.
+fn small_gap(pts: &Pts, gap: f64, want: f64) -> Result<(), String> {
+    let size = pts.0.iter().fold(0.0_f64, |m, p| m.max(biggest(p)));
+    if (gap - want).abs() <= 16.0 * GU_U * size {
+        Ok(())
+    } else {
+        Err(format!(
+            "the gap {gap:e} is not the largest distance {want:e}"
+        ))
+    }
+}
+
+/// The check of a plane fit of a set whose matrix has a trace below 1: a linear set's is its
+/// line's ([`small_line`]); any other is no line, has that line's centre and distance from it,
+/// and its normal, gap and type are the points'.
+/// `bug:small-point-set-fit-direction`.
+fn small_plane(pts: &Pts, tol: f64, r: &FitOut) -> Result<(), String> {
+    use crate::t_gutil::{xdir, xpt, xtype};
+    let p: Vec<_> = pts.0.iter().map(|&q| xpt(q)).collect();
+    let l = scx_algo::geom::fit::best_fit_line(&p, tol).map_err(|e| format!("{e:?}"))?;
+    let line: FitOut = (
+        xtype(l.set_type),
+        l.point,
+        xdir(l.direction),
+        l.max_line_gap,
+        l.max_centroid_gap,
+    );
+    small_line(pts, tol, &line)?;
+    let (c, n) = fit_centre(pts, r)?;
+    if (r.1, r.4) != (line.1, line.4) {
+        return Err(format!("the centre is not the line fit's: {r:?}, {line:?}"));
+    }
+    let (kind, gap) = (r.0, r.3);
+    if line.0 == "Linear" {
+        return if *r == line {
+            Ok(())
+        } else {
+            Err(format!("a linear set is its line {line:?}, not {r:?}"))
+        };
+    }
+    let (m, _, room) = unit_scatter(pts, c)?;
+    extreme(&m, n, true, room)?;
+    let want = pts
+        .0
+        .iter()
+        .map(|&p| dot3(sub3(p, c), n).abs())
+        .fold(0.0_f64, f64::max);
+    small_gap(pts, gap, want)?;
+    let kind_want = if gap <= tol { "Planar" } else { "Scattered" };
+    if kind != kind_want {
+        return Err(format!(
+            "a gap of {gap:e} at {tol:e} is {kind_want}, not {kind}"
+        ));
+    }
+    Ok(())
+}
+
+/// What `gu_best_fit_point_line` answers: the point fit, and the line fit.
+pub type PointLineOut = (
+    (&'static str, scx_num::vector3d::Point3, f64),
+    Option<FitOut>,
+);
+
+/// The line of a small set: the pin gives the points' matrix to an eigen solve that stops at
+/// an absolute limit, so the direction can be wrong. The point fit, which the row answers too, is
+/// held to the mean and the largest distance from it.
+/// `bug:small-point-set-fit-direction`.
+pub fn gu_small_set_line() -> PinDefect<(Pts, f64), PointLineOut> {
+    PinDefect {
+        reason: "the pin's eigen solve stops at an absolute limit, too early for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), (point, line)| {
+            let line = line.as_ref().ok_or("scx fits these points")?;
+            small_line(pts, *tol, line)?;
+            // the point fit is what the line's centre and distance were just held to
+            if point.0 != "Scattered" || point.2 <= *tol || (line.1, line.4) != (point.1, point.2) {
+                return Err(format!("{point:?} at {tol:e}"));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The plane of a small set, as [`gu_small_set_line`].
+/// `bug:small-point-set-fit-direction`.
+pub fn gu_small_set_plane() -> PinDefect<(Pts, f64), Option<FitOut>> {
+    PinDefect {
+        reason: "the pin's eigen solve stops at an absolute limit, too early for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), r| small_plane(pts, *tol, r.as_ref().ok_or("scx fits these points")?),
+    }
+}
+
+/// What the checks of a small set's fit must refuse, each beside the right answer they take.
+#[test]
+fn small_set_checks_refuse_a_wrong_fit() {
+    use scx_num::vector3d::Point3;
+    let fit = |pts: &Pts, tol: f64| -> FitOut {
+        let p: Vec<_> = pts.0.iter().map(|&q| crate::t_gutil::xpt(q)).collect();
+        let f = scx_algo::geom::fit::best_fit_plane(&p, tol).unwrap();
+        (
+            crate::t_gutil::xtype(f.set_type),
+            f.point,
+            crate::t_gutil::xdir(f.direction),
+            f.max_plane_gap,
+            f.max_centroid_gap,
+        )
+    };
+    let refused = |r: Result<(), String>, why: &str| {
+        let e = r.expect_err(why);
+        assert!(e.contains(why), "{e}");
+    };
+    // four points of the plane x = z
+    let b = 5e-7;
+    let a = b / 2.0_f64.sqrt();
+    let square = Pts(vec![[a, b, a], [a, -b, a], [-a, -b, -a], [-a, b, -a]]);
+    let right = fit(&square, 1e-8);
+    small_plane(&square, 1e-8, &right).unwrap();
+    // the pin's answer; then with a centre so far off that its room would excuse the normal
+    let pins = ("Scattered", right.1, Some([1.0, 0.0, 0.0]), a, right.4);
+    refused(small_plane(&square, 1e-8, &pins), "no eigenvector");
+    let off = Point3::new(0.0, b, 0.0);
+    for far in [right.4, 2.0 * b] {
+        let r = ("Scattered", off, pins.2, a, far);
+        refused(small_plane(&square, 1e-8, &r), "not the mean");
+    }
+    let n = right.2.unwrap();
+    let turned = Some([n[0], 1e-11, n[2]]);
+    let r = (right.0, right.1, turned, right.3, right.4);
+    refused(small_plane(&square, 1e-8, &r), "no eigenvector");
+    let r = (right.0, right.1, right.2, right.3, 1.1 * right.4);
+    refused(small_plane(&square, 1e-8, &r), "largest distance");
+    for r in [
+        (right.0, right.1, right.2, right.3, f64::NAN),
+        (right.0, right.1, right.2, f64::NAN, right.4),
+        (right.0, right.1, Some([f64::NAN; 3]), right.3, right.4),
+        (
+            right.0,
+            Point3::new(f64::NAN, 0.0, 0.0),
+            right.2,
+            right.3,
+            right.4,
+        ),
+    ] {
+        refused(small_plane(&square, 1e-8, &r), "not finite");
+    }
+    // three directions whose squared sums are a millionth apart: the middle one is neither end
+    let l = [1.0 / 3.0 - 1e-6, 1.0 / 3.0, 1.0 / 3.0 + 1e-6].map(|l: f64| (l / 4.0).sqrt());
+    let six = Pts((0..6)
+        .map(|k| {
+            let mut p = [0.0; 3];
+            p[k / 2] = if k % 2 == 0 { l[k / 2] } else { -l[k / 2] };
+            p
+        })
+        .collect());
+    let right = fit(&six, 1e-8);
+    small_plane(&six, 1e-8, &right).unwrap();
+    let middle = Some([0.0, 1.0, 0.0]);
+    let r = ("Scattered", right.1, middle, l[1], right.4);
+    refused(small_plane(&six, 1e-8, &r), "not the outermost");
+    let r = ("Scattered", right.1, middle, l[2], right.4);
+    refused(small_line(&six, 1e-8, &r), "not the outermost");
+    // a loop
+    let n = [0.0, 0.0, 1.0];
+    let ring = Pts(vec![[0.0; 3], [b, 0.0, 0.0], [b, b, 0.0], [0.0, b, 0.0]]);
+    let at = vec!["Inside"; crate::t_pset::queries(&ring).len()];
+    loop_truth(&ring, f64::NAN, n, b * b, &at).unwrap();
+    refused(loop_truth(&ring, f64::NAN, n, f64::NAN, &at), "the area");
+    refused(
+        loop_truth(&ring, f64::NAN, n, b * b, &at[1..]),
+        "answers to",
+    );
+}
+
 /// `best_fit_plane`'s truth check, which the point-set defects below use.
 ///
 /// `smgu_BestFitPlaneToPoints` kept the largest signed distance `n · (p - c)` up to pin
 /// 3c52d2d4a3, so a set bent to one side of its plane passed for planar however far it
 /// bent below; scx keeps the largest absolute one, and the pin does too since #33700
-/// (pin 6ead6f50ca), so `gu_best_fit_plane` itself now agrees with the pin on every input.
+/// (pin 6ead6f50ca), so `gu_best_fit_plane` itself now agrees with the pin but for small sets
+/// ([`gu_small_set_plane`]).
 /// The check: scx's gap is the largest `|n · (p - c)|` over the points for scx's own point
 /// and normal, the set is "Planar" exactly when that gap is within the tolerance, and the
 /// largest signed distance differs from it.
@@ -3304,6 +3605,122 @@ fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
         ));
     }
     Ok(out.0)
+}
+
+/// What `ps_loop` answers: the loop's area, and where each query is against it.
+pub type LoopOut = Option<(f64, Vec<&'static str>)>;
+
+/// A loop through a small set: the pin's normal is the wrong one of [`gu_small_set_plane`], and
+/// the area and the containment are seen along it. The check: the set's fit is right
+/// ([`small_plane`]); the area is the polygon's along the set's own normal, which is the fit's
+/// (square to a linear set's line); a query within the tolerance of a point is on the boundary,
+/// one clear of the loop by the tolerance is not, and is inside by the turns the loop makes
+/// about it as seen along the normal. A query between, or nearer the seen loop than rounding,
+/// has no one answer, nor has any at a tolerance that is NaN.
+/// `bug:small-point-set-fit-direction`.
+pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
+    PinDefect {
+        reason: "the pin's loop takes its normal from the plane fit, wrong for a small set",
+        applies: Applies::Disagreeing,
+        check: |(pts, tol), r| {
+            use crate::t_gutil::{xdir, xpt, xtype};
+            let (area, at) = r.as_ref().ok_or("scx builds this loop")?;
+            let tol = tol.abs();
+            let p: Vec<_> = pts.0.iter().map(|&q| xpt(q)).collect();
+            let f = scx_algo::geom::fit::best_fit_plane(&p, tol).map_err(|e| format!("{e:?}"))?;
+            let fit: FitOut = (
+                xtype(f.set_type),
+                f.point,
+                xdir(f.direction),
+                f.max_plane_gap,
+                f.max_centroid_gap,
+            );
+            small_plane(pts, tol, &fit)?;
+            let set = scx_algo::point_set::PointSet::new(p, tol).map_err(|e| format!("{e:?}"))?;
+            let (n, d) = (
+                set.normal().to_array(),
+                fit.2.ok_or("the fit has a direction")?,
+            );
+            let off = if fit.0 == "Linear" {
+                dot3(n, d).abs()
+            } else {
+                len3(cross3(n, d))
+            };
+            if off > 16.0 * GU_U {
+                return Err(format!("the normal {n:?} is not the fit's {d:?}"));
+            }
+            loop_truth(pts, tol, n, *area, at)
+        },
+    }
+}
+
+fn loop_truth(pts: &Pts, tol: f64, n: V, area: f64, at: &[&str]) -> Result<(), String> {
+    let p = &pts.0;
+    let next = |i: usize| p[(i + 1) % p.len()];
+    let size = p
+        .iter()
+        .fold(0.0_f64, |m, &a| m.max(biggest(&sub3(a, p[0]))));
+    let want = (0..p.len())
+        .map(|i| dot3(cross3(sub3(p[i], p[0]), sub3(next(i), p[0])), n))
+        .sum::<f64>()
+        / 2.0;
+    if !area.is_finite() || (area - want).abs() > 16.0 * p.len() as f64 * GU_U * size * size {
+        return Err(format!("the area {area:e} is not {want:e}"));
+    }
+    let qs = crate::t_pset::queries(pts);
+    if qs.len() != at.len() {
+        return Err(format!("{} answers to {} queries", at.len(), qs.len()));
+    }
+    if tol.is_nan() {
+        // no query is within or clear of a tolerance that is no number
+        return Ok(());
+    }
+    let far = p.iter().fold(size, |m, a| m.max(biggest(a)));
+    let room = 64.0 * GU_U * far;
+    // the distance from the origin to the segment `a b`
+    let near = |a: V, b: V| {
+        let ab = sub3(b, a);
+        let l = dot3(ab, ab);
+        let t = if l > 0.0 {
+            (-dot3(a, ab) / l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        len3(add3(a, scale3(ab, t)))
+    };
+    let flat = |a: V| sub3(a, scale3(n, dot3(a, n)));
+    for (&q, &got) in qs.iter().zip(at) {
+        let about = |i: usize| (sub3(p[i], q), sub3(next(i), q));
+        let point = p.iter().map(|&a| len3(sub3(a, q))).fold(f64::MAX, f64::min);
+        let edge = (0..p.len())
+            .map(|i| near(about(i).0, about(i).1))
+            .fold(f64::MAX, f64::min);
+        let seen = (0..p.len())
+            .map(|i| near(flat(about(i).0), flat(about(i).1)))
+            .fold(f64::MAX, f64::min);
+        let want = if point + room <= tol {
+            "OnBoundary"
+        } else if edge <= tol + room || seen <= room {
+            continue;
+        } else {
+            let turn: f64 = (0..p.len())
+                .map(|i| {
+                    let (a, b) = (flat(about(i).0), flat(about(i).1));
+                    scx_num::fmath::atan2(dot3(cross3(a, b), n), dot3(a, b))
+                })
+                .sum::<f64>()
+                / std::f64::consts::TAU;
+            match turn.abs().round() {
+                0.0 => "Outside",
+                1.0 => "Inside",
+                _ => "Unknown",
+            }
+        };
+        if got != want {
+            return Err(format!("{q:?} is {want}, not {got}"));
+        }
+    }
+    Ok(())
 }
 
 /// `bug:best-fit-plane-ignores-points-below`.
