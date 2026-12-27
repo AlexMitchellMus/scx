@@ -325,6 +325,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-along-a-close-cope-undecided`](#distance-along-a-close-cope-undecided): the certified distance from a tube to one coped round it is given up undecided.
 - [`global-solver-reads-wrong-objects`](#global-solver-reads-wrong-objects): the global solver's maximum, ray and parameter answers are wrong for some set-ups.
 - [`point-before-voxel-grid-goes-to-last-cell`](#point-before-voxel-grid-goes-to-last-cell): a point just before a voxel grid is put in its last cell, not its first.
+- [`voxel-corner-pair-lost`](#voxel-corner-pair-lost): two points within their tolerances of each other, on the two sides of a voxel's corner, are not found as a pair.
 - [`distance-to-skew-box-assumes-square`](#distance-to-skew-box-assumes-square): the distance from a point to a skewed box is wrong.
 - [`axis-of-two-close-boxes-lost`](#axis-of-two-close-boxes-lost): the axis between two nearby boxes is always +z when they are close.
 - [`perspective-box-called-disjoint`](#perspective-box-called-disjoint): a box seen in perspective is said to be off-screen when it is not.
@@ -3265,6 +3266,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: right.
 - Evidence: `pin_defects::ht_voxels`; `truth_tv14.rs` in `scx-algo`, `a_point_before_the_box_is_in_the_first_voxel`; research 83 §9.
 - Seen: pin 22d4cd3e4c and earlier. Fixed in the pin at #33810 (pin 0c0da31e54): a point before the grid goes to its first cell. The infinite cell ends near the limit of `f64` remain.
+
+### `voxel-corner-pair-lost`
+
+**Two points within their tolerances of each other, on the two sides of a voxel's corner, are not found as a pair.**
+
+- Input: a grid of 2 by 2 by 2 voxels over `[0, 2]^3`; the points `(1 - 1e-7)(1, 1, 1)` and `(1 + 1e-7)(1, 1, 1)`, each with the tolerance 1e-6. Also 3 by 1 by 1 voxels over `[0, 3] x [0, 1] x [0, 1]`; `x = 1.5` with the tolerance 0.6 and `x = 2.125` with 0.1.
+- Truth: one pair in each. The gaps are 3.5e-7 and 0.625; the sums of the tolerances are 2e-6 and 0.7.
+- solidcore: no pair, by reading `geom/hash_table.rs` at ddccd4cd3 (not run); scx's port of the same code gave none before the repair. `ObjsInVoxels::add` enters a point across at most one face on each axis, and never across an edge or a corner.
+- scx: right. It enters a point in every voxel that its tolerance reaches, so its lists of voxels, items and capacities are longer.
+- Evidence: `hash_table.rs` in `scx-algo`, `a_pair_across_a_voxel_corner_is_found` and `the_pairs_are_those_of_every_comparison`; `pin_defects::ht_voxels`.
 
 ### `distance-along-a-leaning-cope-reads-far`
 

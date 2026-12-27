@@ -1137,6 +1137,55 @@ pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result
 /// One operation's record in `t_hash::ht_voxels`: kind, integers, numbers, error text.
 type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 
+/// In a state record of `t_hash::ht_voxels` (14 counts, the buckets' heads, 6 integers for
+/// each bucket item, then the point items): every two placed items nearer than the sum of
+/// their tolerances share a voxel.
+fn close_placements_share_a_voxel((_, ints, nums, _): &VoxelRec) -> Result<(), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let records = 14 + ints[9];
+    let points = records + 6 * ints[11];
+    // Each placed point item's position and tolerance, by its index.
+    let mut placed = nums.as_chunks::<4>().0.iter();
+    let mut at = Vec::new();
+    let mut i = points;
+    while i < ints.len() {
+        at.push(if ints[i + 1] == 1 {
+            placed.next()
+        } else {
+            None
+        });
+        i += 2;
+    }
+    // The voxels of each item's placement.
+    let mut voxels: BTreeMap<(usize, [u64; 4]), BTreeSet<usize>> = BTreeMap::new();
+    for &[_, _, bucket, item, _, _] in ints[records..points].as_chunks().0 {
+        if bucket == usize::MAX {
+            continue;
+        }
+        if let Some(Some(p)) = at.get(item) {
+            let key = (
+                ints[points + 2 * item],
+                [0, 1, 2, 3].map(|k| p[k].to_bits()),
+            );
+            voxels.entry(key).or_default().insert(bucket);
+        }
+    }
+    let all: Vec<_> = voxels.iter().collect();
+    for (n, ((i, p), a)) in all.iter().enumerate() {
+        for ((j, q), b) in &all[..n] {
+            let (p, q) = (p.map(f64::from_bits), q.map(f64::from_bits));
+            let gap_sq: f64 = (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum();
+            let tol = p[3] + q[3];
+            if gap_sq < tol * tol && a.is_disjoint(b) {
+                return Err(format!(
+                    "items {i} at {p:?} and {j} at {q:?} share no voxel: {a:?}, {b:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The voxel model, where scx and the pin disagree for one of two reasons (each checked
 /// against its truth, whichever applies).
 ///
@@ -1153,11 +1202,22 @@ type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 /// holds scx to index 0 on every axis where the point is below the box. The pin puts such a
 /// point in the first voxel from 0c0da31e54 (#33810), so only older pins disagree here.
 /// `bug:point-before-voxel-grid-goes-to-last-cell`.
+///
+/// An item whose tolerance reaches a voxel across an edge or a corner, or both sides of its
+/// own: the pin does not enter it there, and so loses pairs; scx enters it in every voxel that
+/// the tolerance reaches. The check holds scx to the purpose of the voxels: in the state after
+/// each pair search, two placements within the sum of their tolerances share a voxel.
+/// `bug:voxel-corner-pair-lost`.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {
-        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, and it maps a point before the box to the last voxel",
+        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, it maps a point before the box to the last voxel, and it enters no item across a voxel's edge or corner",
         applies: Applies::Disagreeing,
         check: |(_, _, scale), r| {
+            for w in r.windows(2) {
+                if w[0].0 == 3 {
+                    close_placements_share_a_voxel(&w[1])?;
+                }
+            }
             // The box runs between 0 and `scale` on every axis.
             let near = scale.min(0.0);
             for rec in r {

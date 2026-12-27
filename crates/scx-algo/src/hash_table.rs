@@ -73,6 +73,11 @@
 //!   with a box but zero voxels in `Add`, an empty explicit bucket list, a zero
 //!   divisor in `MapVoxelIndexToIndices`) returns [`NumError::InvalidInput`]
 //!   (or, for an empty bucket list, checks no bucket).
+//! * `Add` enters an item in every voxel that its tolerance reaches. Upstream enters it only
+//!   across one face on each axis, and so loses a pair across an edge's or a corner's
+//!   opposite voxels, or with a tolerance that reaches both sides of a voxel
+//!   (`bug:voxel-corner-pair-lost`). A refused placement leaves no point item without a
+//!   voxel.
 //! * Voxel dimension products are checked before changing the model; overflow
 //!   returns `InvalidInput` instead of silently wrapping as upstream does.
 //! * `FindCoincidentPairs` on a bucket item without a point item skips it (upstream
@@ -89,7 +94,8 @@ use scx_num::{NumError, Result};
 /// Number of gap-size histogram buckets (`SM_HISTOGRAM_GAPSIZE_BUCKETCNT`).
 pub const GAP_HISTOGRAM_BUCKETS: usize = 11;
 
-/// Most point items one [`ObjsInVoxels::add`] creates (centre + 6 neighbours).
+/// The room [`ObjsInVoxels::add`] makes before it places an item (upstream's centre + 6
+/// neighbours); more placements make their own.
 const MAX_ITEMS_PER_ADD: usize = 7;
 
 /// Histogram bucket of a gap length (`SM_HISTOGRAM_GAPSIZE_INDEX`):
@@ -476,9 +482,9 @@ pub struct CoincidentPairs {
     pub second: Vec<usize>,
 }
 
-/// Items hashed into a regular grid of voxels by position; an item within its
-/// tolerance of a voxel side is also entered in the neighbouring voxel, so
-/// coincident items always share a voxel (`SmObjsInVoxels`).
+/// Items hashed into a regular grid of voxels by position; an item is also entered in
+/// every other voxel that its tolerance reaches, so coincident items always share a voxel
+/// (`SmObjsInVoxels`).
 #[derive(Debug, Clone)]
 pub struct ObjsInVoxels<T> {
     /// One bucket per voxel (`m_sHashTable`).
@@ -743,9 +749,14 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
             .collect()
     }
 
-    /// Places `item` at `point` in its voxel and neighbouring voxels within
-    /// `zone_tol` (`Add`). Returns the voxel index, or `None` with no box;
+    /// Places `item` at `point` in its voxel and in every voxel that `zone_tol`
+    /// reaches (`Add`). Returns the voxel index, or `None` with no box;
     /// used voxels are added once to `updated`.
+    ///
+    /// The voxels are a block: on each axis, those from `point - zone_tol` to
+    /// `point + zone_tol`. Two items no farther apart than the sum of their tolerances have
+    /// ranges that overlap on each axis, so they share a voxel. A tolerance of many voxels
+    /// takes as many placements as the block has voxels.
     ///
     /// # Errors
     ///
@@ -757,9 +768,9 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         zone_tol: f64,
         mut updated: Option<&mut Vec<usize>>,
     ) -> Result<Option<usize>> {
-        if self.bbox.is_none() {
+        let Some(bbox) = self.bbox else {
             return Ok(None);
-        }
+        };
         let Some(hit) = self.map_point_to_voxel(point) else {
             return Err(NumError::InvalidInput {
                 operation: "geom::hash_table::ObjsInVoxels::add",
@@ -775,29 +786,52 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
             placed: Some(Placed { point, zone_tol }),
         };
         self.place(pi, v, &mut updated)?;
-        let (on_boundary, inward) = hit.extent.is_point_on_boundary(point, zone_tol);
-        if on_boundary {
-            let xy = self.x_cnt.wrapping_mul(self.y_cnt);
-            if inward.x == -1.0 && hit.ix < self.x_cnt.wrapping_sub(1) {
-                self.place(pi, v.wrapping_add(1), &mut updated)?;
-            }
-            if inward.x == 1.0 && hit.ix > 0 {
-                self.place(pi, v.wrapping_sub(1), &mut updated)?;
-            }
-            if inward.y == -1.0 && hit.iy < self.y_cnt.wrapping_sub(1) {
-                self.place(pi, v.wrapping_add(self.x_cnt), &mut updated)?;
-            }
-            if inward.y == 1.0 && hit.iy > 0 {
-                self.place(pi, v.wrapping_sub(self.x_cnt), &mut updated)?;
-            }
-            if inward.z == -1.0 && hit.iz < self.z_cnt.wrapping_sub(1) {
-                self.place(pi, v.wrapping_add(xy), &mut updated)?;
-            }
-            if inward.z == 1.0 && hit.iz > 0 {
-                self.place(pi, v.wrapping_sub(xy), &mut updated)?;
+        let [xs, ys, zs] = self.reached(&bbox, point, zone_tol);
+        for iz in zs {
+            for iy in ys.clone() {
+                for ix in xs.clone() {
+                    let voxel = self.map_indices_to_voxel_index(ix, iy, iz);
+                    if voxel == v {
+                        continue;
+                    }
+                    if self.point_items.len() == self.point_capacity {
+                        self.inc_max_item_count();
+                    }
+                    self.place(pi, voxel, &mut updated)?;
+                }
             }
         }
         Ok(Some(v))
+    }
+
+    /// The voxels of [`ObjsInVoxels::add`] on each axis of `bbox`, for a point in a model
+    /// that has voxels.
+    fn reached(
+        &self,
+        bbox: &Extent3d,
+        point: Point3,
+        zone_tol: f64,
+    ) -> [core::ops::RangeInclusive<usize>; 3] {
+        // a pair is compared with the size of its tolerances' sum; a NaN gives no pair
+        let tol = if zone_tol.is_nan() {
+            0.0
+        } else {
+            zone_tol.abs()
+        };
+        // Each end is rounded outward and `voxel_along` never decreases, so ranges that meet
+        // exactly meet here too.
+        let along = |c: f64, near: f64, length: f64, n: usize| {
+            let step = length / n as f64;
+            let lo = voxel_along((c - tol).next_down() - near, step, n);
+            let hi = voxel_along((c + tol).next_up() - near, step, n);
+            lo..=hi
+        };
+        let near = bbox.min();
+        [
+            along(point.x, near.x, bbox.x_length(), self.x_cnt),
+            along(point.y, near.y, bbox.y_length(), self.y_cnt),
+            along(point.z, near.z, bbox.z_length(), self.z_cnt),
+        ]
     }
 
     /// Appends one point item and enters it in `voxel`.
@@ -807,9 +841,10 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         voxel: usize,
         updated: &mut Option<&mut Vec<usize>>,
     ) -> Result<()> {
-        self.point_items.push(pi);
-        let idx = self.point_items.len() - 1;
+        // the bucket first: a refusal leaves no point item without a voxel
+        let idx = self.point_items.len();
         self.hash.add(idx, voxel, idx)?;
+        self.point_items.push(pi);
         if let Some(u) = updated.as_deref_mut() {
             add_unique(u, voxel);
         }
@@ -1162,6 +1197,76 @@ mod tests {
         assert!(v.add(9, Point3::ORIGIN, 0.0, None).is_ok());
     }
 
+    /// Two points on the two sides of a voxel's face, edge or corner, 3.5e-7 apart or less,
+    /// are a pair with tolerances of 1e-6.
+    #[test]
+    fn a_pair_across_a_voxel_corner_is_found() {
+        let d = 1e-7;
+        for sides in 1..8_u8 {
+            let at = |side: f64| {
+                let on = |axis: u8| {
+                    if sides & (1 << axis) == 0 {
+                        0.3
+                    } else {
+                        0.5 + side * d
+                    }
+                };
+                Point3::new(on(0), on(1), on(2))
+            };
+            let mut v = ObjsInVoxels::new(2, 2, 2, Some(&unit_box()), 0).unwrap();
+            v.add(1_u32, at(-1.0), 1e-6, None).unwrap();
+            v.add(2, at(1.0), 1e-6, None).unwrap();
+            let p = v.find_coincident_pairs(FindPairsOptions::default());
+            assert_eq!(sorted_item_pairs(&v, &p.unwrap()), [(1, 2)], "{sides:03b}");
+        }
+    }
+
+    /// The pairs are those of a comparison of every item with every other, for tolerances
+    /// from nothing to more than the whole box, and points in the box, past it and on the
+    /// sides of the voxels.
+    #[test]
+    fn the_pairs_are_those_of_every_comparison() {
+        let mut rng = scx_num::hash::Rng::new(0x0ce1);
+        for round in 0..200 {
+            let size = [1e-3, 1.0, 1e5][round % 3];
+            let dims = [(); 3].map(|()| 1 + (rng.next_f64() * 5.0) as usize);
+            let bbox = Extent3d::from_bounds(-size, 0.0, 0.0, size, size, 2.0 * size).unwrap();
+            let mut v = ObjsInVoxels::new(dims[0], dims[1], dims[2], Some(&bbox), 0).unwrap();
+            let mut placed: Vec<(Point3, f64)> = Vec::new();
+            for item in 0..40_u32 {
+                let [x, y, z] = [(); 3].map(|()| {
+                    let eighth = (rng.next_f64() * 20.0).floor() / 8.0 - 1.25;
+                    (eighth + rng.next_signed_unit() * 1e-3) * size
+                });
+                let p = Point3::new(x, y, z);
+                let tol = size * [0.0, 1e-3, 0.1, 0.7][(rng.next_f64() * 4.0) as usize];
+                v.add(item, p, tol, None).unwrap();
+                placed.push((p, tol));
+            }
+            let mut want = Vec::new();
+            for (j, (q, s)) in placed.iter().enumerate() {
+                for (i, (p, t)) in placed.iter().enumerate().take(j) {
+                    if (*p - *q).length_squared() < (t + s) * (t + s) {
+                        want.push((i as u32, j as u32));
+                    }
+                }
+            }
+            want.sort_unstable();
+            let p = v.find_coincident_pairs(FindPairsOptions::default());
+            assert_eq!(sorted_item_pairs(&v, &p.unwrap()), want, "round {round}");
+        }
+    }
+
+    /// A placement that the table refuses leaves no point item without a voxel.
+    #[test]
+    fn a_refused_placement_leaves_no_point_item() {
+        let mut v = ObjsInVoxels::new(1, 1, 1, Some(&unit_box()), 0).unwrap();
+        v.x_cnt = 2; // a voxel with no bucket, as a resize that failed leaves it
+        assert!(v.add(1_u32, Point3::new(0.9, 0.5, 0.5), 0.0, None).is_err());
+        assert!(v.is_empty());
+        assert_eq!(v.hash_table().total_bucket_item_count(), 0);
+    }
+
     #[test]
     fn unsized_model_ignores_adds() {
         let mut v: ObjsInVoxels<u32> = ObjsInVoxels::new(0, 0, 0, None, 5).unwrap();
@@ -1237,8 +1342,8 @@ mod tests {
     #[test]
     fn wr12_voxel_boundary_deduplication_and_limit_index_and_histogram() {
         // 3 coincident items straddling x = 0.5 and y = 0.5 on a 2x2x1 grid: each
-        // item is placed into 3 buckets, and every pair shares 2 buckets, yet each
-        // coincident item pair is reported once while the histogram counts all 6
+        // item is placed into all 4 buckets, so every pair shares 4 buckets, yet each
+        // coincident item pair is reported once while the histogram counts all 12
         // bucket-level comparisons (and accumulates across calls).
         let mut v: ObjsInVoxels<u32> = ObjsInVoxels::new(2, 2, 1, Some(&unit_box()), 0).unwrap();
         let mut upd1 = Vec::new();
@@ -1250,10 +1355,10 @@ mod tests {
         assert_eq!(v.add(1, p1, 1e-3, Some(&mut upd1)).unwrap(), Some(0));
         assert_eq!(v.add(2, p2, 1e-3, Some(&mut upd2)).unwrap(), Some(1));
         assert_eq!(v.add(3, p3, 1e-3, Some(&mut upd3)).unwrap(), Some(2));
-        assert_eq!(upd1, vec![0, 1, 2]);
-        assert_eq!(upd2, vec![1, 0, 3]);
-        assert_eq!(upd3, vec![2, 3, 0]);
-        assert_eq!(v.len(), 9);
+        assert_eq!(upd1, vec![0, 1, 2, 3]);
+        assert_eq!(upd2, vec![1, 0, 2, 3]);
+        assert_eq!(upd3, vec![2, 0, 1, 3]);
+        assert_eq!(v.len(), 12);
         assert_eq!(v.hash_table().used_bucket_count(), 4);
 
         let mut hist = [0u64; GAP_HISTOGRAM_BUCKETS];
@@ -1264,7 +1369,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(sorted_item_pairs(&v, &all), [(1, 2), (1, 3), (2, 3)]);
-        assert_eq!(hist, [0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0]);
+        assert_eq!(hist, [0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0]);
 
         let subset_buckets = [1, 3];
         let sub = v
@@ -1274,8 +1379,8 @@ mod tests {
                 ..FindPairsOptions::default()
             })
             .unwrap();
-        assert_eq!(sorted_item_pairs(&v, &sub), [(1, 2), (2, 3)]);
-        assert_eq!(hist, [0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+        assert_eq!(sorted_item_pairs(&v, &sub), [(1, 2), (1, 3), (2, 3)]);
+        assert_eq!(hist, [0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 0]);
 
         let empty = v
             .find_coincident_pairs(FindPairsOptions {
@@ -1285,7 +1390,7 @@ mod tests {
             })
             .unwrap();
         assert!(empty.first.is_empty());
-        assert_eq!(hist, [0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+        assert_eq!(hist, [0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 0]);
         assert!(matches!(
             v.find_coincident_pairs(FindPairsOptions {
                 buckets: Some(&[4]),
