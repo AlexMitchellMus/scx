@@ -172142,16 +172142,20 @@ on its rim, which the kernel's search has already read.
   an edge or a corner of the pieces is counted in each. A pair has its inner edges solved, as under Prove, for either reason: PF9670's (a critical point a loop may surround, with a ray that meets
   nothing), or such a place found. Neither stands in for the other: the solve may miss a place the critical points show (a leaning bump over a flat sheet lost its loop with the solve alone, 18 of 18
   asks). A point solve is no proof: the answer owes `Owed::InteriorStart`, as before.
+- **Not at a saddle** (`interior::saddle`). A loop surrounds an extreme of the height between the surfaces. Where they touch at a saddle two curves cross, and the edges solved beside it gave the
+  march a start it stalled on: two spindle tori that touch were refused (`near_spindles`). So such a place is no reason. It is told by numbers, not enclosures: the determinant of the height's
+  second derivatives is below zero by more than 1e-6 of the terms they are the difference of. Measured against the entries themselves, a rounding read as a clear saddle where the surfaces share a
+  curvature and are nearly tangent along a line. What is not told keeps the inner edges solved.
 - **PF9780, what was wrong.** Where the search takes over from the plans, all pairs are set aside with none. A small loop beside another curve then had no start, and as the answer was not empty
   nothing asked again. Now each such pair that holds a common normal gets the starts on the ray from it and on its edges (`Survey::loop_starts`), at most 256 boxes for each of the two.
   A place counted in from just past the first piece's edge gives no ray: past a knot the piece's own formula is another surface's, and the root was up to 1.6e-4 mm off the one asked.
   No wrong body is known: asked in the ordinary way, no pair tried lost a loop (672 rows), and the search seldom gives the answer at all. Sent through the search by a probe, 228 of 288 asks with
   another curve lost the loop before.
 - **Measured** in Sample, all operations. Contacts on inner knot lines, 1.5e-5 to 1e-4 mm deep: 66 of 3888 rows were wrong, 44 of them silent; none is. PF9670's rods: 2880 of 2880 right, as before.
-  Rods 0.5e-5 to 1.0001e-5 deep: 864 of 1440 were right, all are. Measured with the solve as the only reason, a rule that solves fewer edges: nine pairs of other shapes, 1.5e-5 to 0.1 mm deep: all right as before, but for 96 rows of a torus and a ball, refused by name as before.
+  Rods 0.5e-5 to 1.0001e-5 deep: 864 of 1440 were right, all are. Nine pairs of other shapes, 1.5e-5 to 0.1 mm deep: all 9720 right; of the 5832 asked before, 96 of a torus and a ball were refused.
   Shallower, 1e-6 to 1.1e-5 mm, 10,368 rows: 369 more keep their lens with no finding, and none is lost.
 - **Not changed:** a lens no deeper than the coincidence may be a touch (PF9950); two net tori 1.001e-5 and 1.1e-5 deep still lose theirs in eight rows (PF9951).
 - **Also built now:** the slot loft's shell 2 thick, open at its bottom, under Sample, at the integrated volume; the march stalled there before.
-- **Cost,** eight ordinary cuts of nets, instructions of the operation alone: two balls +1.3 %, a leaning cylinder +1.2 %, ball and rod +0.6 %, the other five within 0.1 %.
-- Tests: scx-boolean `net_lenses.rs`; scx-ssi `a_search_that_finds_one_curve_keeps_the_small_loop_beside_it`, `a_leaning_bump_keeps_its_small_loop_beside_a_long_curve`
-  and `a_ray_from_a_common_normal_stays_on_its_own_piece`, each of which fails without its part of the cure; scx-offset `shell_slot_loft.rs`. sampled: none new. retries: none.
+- **Cost,** eight ordinary cuts of nets, instructions of the operation alone: two balls +1.2 %, a leaning cylinder +1.1 %, ball and rod +0.6 %, the other five within 0.1 %.
+- Tests: scx-boolean `net_lenses.rs`; scx-ssi `a_search_that_finds_one_curve_keeps_the_small_loop_beside_it`, `a_leaning_bump_keeps_its_small_loop_beside_a_long_curve`,
+  `a_ray_from_a_common_normal_stays_on_its_own_piece` and `a_common_normal_is_passed_over_at_a_clear_saddle_only`, each of which fails without its part of the cure; scx-offset `shell_slot_loft.rs`. sampled: none new. retries: none.
