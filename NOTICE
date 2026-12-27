@@ -67,6 +67,10 @@ Apache License, Version 2.0, with LLVM Exceptions. The notices of the first two:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
+The steps of atanh in crates/scx-num/src/fmath/hyper_inverse.rs follow
+ln_of_quotient in the same log.rt of Rattle, at the same commit. The notices of
+Rattle, of Arm's optimized routines and of CORE-MATH above also hold for them.
+
 The last step of diagonal and the rounding test of hypot in
 crates/scx-num/src/fmath/root.rs are derived from Rattle
 (https://github.com/anthropics/rattle, commit

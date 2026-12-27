@@ -93,6 +93,16 @@ Rules that follow, until Brett says otherwise:
   2026-12-26 in its Rust port in `compiler-builtins`). The rounding test has the form of `is_clear` in
   Rattle's `estimate.rt`, as in `hypot`. `NOTICE` carries the notices of CORE-MATH and Rattle. The exact
   search of Rattle is not here.
+- The fast paths of `asinh`, `acosh` and `atanh` in `crates/scx-num/src/fmath/hyper_inverse.rs`, from `of_root` to
+  `atanh`, have two sources. The formulas, the squares in two parts, the correction of the root and the
+  logarithm of a pair are those of Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,
+  `fast_ln_dd`, `fast_asinh_pos`, `fast_acosh` and `fast_atanh_pos` in `src/dyadic/log.rs`, and `dd_sqrt` and
+  `dd_div` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote that code, with Claude, and offers it to
+  SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The steps of `atanh` are also those of
+  `ln_of_quotient` in Rattle (<https://github.com/anthropics/rattle>, commit `3237c149`,
+  `rattle/library/core/src/num/elementary/log.rt`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26).
+  That file follows Arm's optimized routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The
+  logarithm itself is `fast_ln`, from the entry of `ln`.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
