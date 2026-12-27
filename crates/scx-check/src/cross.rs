@@ -1597,7 +1597,7 @@ fn seam(e: Edge<'_>, face: Face<'_>) -> bool {
 
 /// Whether every use of `face` is a pcurve of an edge with a curve: then its boundary in uv
 /// is pcurves whose images lie near edges' curves: [`bounds`]' (a seam's two pcurves part
-/// no side from another), and nothing else (`Pair::outside_plane`, row `PF2744`).
+/// no side from another), and nothing else (`Pair::outside_trim`, row `PF2744`).
 fn pcurves_on_curves(face: Face<'_>) -> bool {
     face.uses().all(|u| {
         matches!(u.geom(), UseGeom::Pcurve { .. })
@@ -7794,14 +7794,17 @@ impl Pair<'_> {
         Ok(Some((sin, lift)))
     }
 
-    /// An upper bound on `sd_k` over the piece `[s0, s1]` of an intersection item, from a
-    /// plane face `k` it lies wholly outside of (row PF1931): `-L`, `L` a certified lower
+    /// An upper bound on `sd_k` over the piece `[s0, s1]`, from a scored face `k`
+    /// it lies wholly outside of (row PF1931, #655): `-L`, `L` a certified lower
     /// bound on the distance from every point of the piece to every boundary edge of the
-    /// face. `None` where no plane face gives one.
+    /// face. `None` where no scored face gives one.
     ///
-    /// The argument. The piece is connected, and each of its points lies within `c` (its
-    /// curve's own bound, a third of its claim) of the face's plane: the item is an
-    /// intersection curve, on both surfaces to within its bound. On a plane the foot is the
+    /// An intersection curve lies within `c` (a third of its claim) of both surfaces.
+    /// A rim scored against the other face alone has no such certificate. For a circular
+    /// rim we enclose its distance to that plane over the entire interval instead. Never
+    /// use its own face to clear it. On a cylindrical wall an intersection circle within
+    /// `c < radius` avoids the axis, so its radial projection is continuous, including
+    /// across the seam. The piece is connected. On a plane the foot is the
     /// orthogonal projection, which moves continuously along the piece, and the face's
     /// boundary in uv is the pcurves, whose images lie within `acc` of the edges: the largest
     /// of the face's uses' allowances, which the gaps prove (`gaps::allowance`, row
@@ -7824,7 +7827,7 @@ impl Pair<'_> {
     ///
     /// A net asked as its plane ([`Lean::Plane`] with its distance `off` from it, row
     /// PF6386) is read the same on that plane, its pcurves' images `off` farther from it.
-    fn outside_plane(
+    fn outside_trim(
         &self,
         it: &Item<'_>,
         (s0, s1): (f64, f64),
@@ -7833,19 +7836,43 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, Halt> {
-        if !matches!(it.target, Target::Both) {
-            return Ok(None);
-        }
         let mut best: Option<f64> = None;
         let hull = OnceCell::new();
         for k in 0..2 {
             let (Some(face), Some(bounds)) = (self.faces.get(k), self.bounds.get(k)) else {
                 continue;
             };
-            // How far the face is off its plane.
-            let off = match (face.surface(), self.flat.get(k)) {
-                (Surface::Plane(_), _) => 0.0,
-                (_, Some(Some((Lean::Plane(_, Some(off)), _)))) => *off,
+            let c = it.claim / 3.0;
+            let (c, off) = match (it.target, face.surface(), self.flat.get(k)) {
+                (Target::Both, Surface::Plane(_), _) => (c, 0.0),
+                (Target::Both, _, Some(Some((Lean::Plane(_, Some(off)), _)))) => (c, *off),
+                (Target::Both, Surface::Cylinder(wall), _)
+                    if it.branch.is_none()
+                        && matches!(it.curve, Curve::Circle(_))
+                        && c < wall.radius().mm() =>
+                {
+                    (c, 0.0)
+                }
+                (Target::Against(other), Surface::Plane(plane), _)
+                    if k == other && matches!(it.curve, Curve::Circle(_)) =>
+                {
+                    let Some(t) = Extent1d::new(s0, s1) else {
+                        continue;
+                    };
+                    let n = plane.frame().z().as_vec();
+                    let Some(range) =
+                        scx_curve::circle_gap::conic_range(it.curve, t, plane.frame().origin(), n)
+                    else {
+                        continue;
+                    };
+                    // conic_range encloses the scalar product with the stored normal.
+                    let [x, y, z] = [n.x, n.y, n.z].map(Ivl::from);
+                    let height = range.holds / (x.square() + y.square() + z.square()).sqrt();
+                    if !height.is_finite() {
+                        continue;
+                    }
+                    (height.lo.abs().max(height.hi.abs()), 0.0)
+                }
                 _ => continue,
             };
             if bounds.is_empty() {
@@ -7863,7 +7890,6 @@ impl Pair<'_> {
             let acc = face
                 .uses()
                 .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
-            let c = it.claim / 3.0;
             let need = (Ivl::from(c) + Ivl::from(acc) + Ivl::from(off)).hi;
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
@@ -7899,7 +7925,7 @@ impl Pair<'_> {
     /// boundary edge of the face, `r` the pcurve's residual; the caller adds the claim.
     /// `None` where no face gives one.
     ///
-    /// The argument ([`Self::outside_plane`]'s, the branch's own pcurve in place of the
+    /// The argument ([`Self::outside_trim`]'s, the branch's own pcurve in place of the
     /// plane's feet). The pcurve's image lies within `r` of the piece, and each boundary
     /// pcurve's within `acc` of its edge (the face's uses' largest allowance, which the gaps
     /// prove, row `PF2744`); a seam is no boundary of the face on its surface. With
@@ -8063,7 +8089,7 @@ impl Pair<'_> {
     /// No cut of such a piece scores at or under the allowance unless it reaches a shared
     /// corner's ball (asked by the caller): with neither face a plane, every bound
     /// [`Self::piece`] takes is the claim added to a distance, the corner's `c = claim / 3`
-    /// added to one, or the ball's (a plane face's [`Self::outside_plane`] takes a distance off
+    /// added to one, or the ball's (a plane face's [`Self::outside_trim`] takes a distance off
     /// the claim, so a pair with one is left to the global rule); so cutting it never makes
     /// the pair clean, and its own bracket is no narrower for it. The
     /// global rule holds it instead to the width the best lower end's piece leaves, which for
@@ -8104,7 +8130,7 @@ impl Pair<'_> {
     ///   the screws of `scx-boolean` `interference` to the budget. So a set-aside piece is
     ///   held open as before, where cutting it might settle it: a decision not taken, never
     ///   a wrong one;
-    /// - [`Self::outside_plane`]'s `-L + claim`, `L` a lower bound on the cut's distance
+    /// - [`Self::outside_trim`]'s `-L + claim`, `L` a lower bound on the cut's distance
     ///   from the plane face's boundary, at most `H`;
     /// - [`Self::outside_by_pcurve`]'s `-L + 2 r + claim`, the same `L` for any face, `r >= 0`;
     /// - a shared corner's `box_far + gap + c` (`c` a third of the claim), at least `pc`'s
@@ -8351,11 +8377,11 @@ impl Pair<'_> {
             upper = upper.min(up_sum(beside, c));
             edges = each;
         }
-        // A piece wholly outside a plane face, apart from its boundary (row PF1931).
+        // A piece wholly outside a scored face, apart from its boundary (row PF1931, #655).
         if self.offset == 0.0
             && upper > self.allowed
             && lower <= self.allowed
-            && let Some(off) = self.outside_plane(it, (s0, s1), p, &bx, budget, stop)?
+            && let Some(off) = self.outside_trim(it, (s0, s1), p, &bx, budget, stop)?
         {
             upper = upper.min(off + claim);
         }
@@ -9072,7 +9098,7 @@ fn hulls_apart(a: &[Point3], ea: f64, b: &[Point3], eb: f64) -> Option<Apart> {
 
 /// A certified lower bound on the distance from every point of the hull of `pts` (each
 /// within `err` of its exact point per coordinate) to the line `line` (module doc of
-/// [`Pair::outside_plane`]); zero where none is proved.
+/// [`Pair::outside_trim`]); zero where none is proved.
 fn line_apart(line: &scx_curve::Line, pts: &[Point3], err: f64) -> f64 {
     if pts.is_empty() || !err.is_finite() {
         return 0.0;
@@ -11365,7 +11391,7 @@ mod tests {
             let item = Item::on(&curve, a, b);
             let q = curve.enclose_over(a, b);
             let m = curve.point(0.5 * (a + b));
-            pair.outside_plane(
+            pair.outside_trim(
                 &item,
                 (a, b),
                 m,
@@ -11381,7 +11407,7 @@ mod tests {
         assert_eq!(bound(0.5, 2.), None);
     }
 
-    /// Row PF1931: [`Pair::outside_plane`] on a cylinder's cap. A segment in the cap's plane
+    /// Row PF1931: [`Pair::outside_trim`] on a cylinder's cap. A segment in the cap's plane
     /// clear of the cap's rim, its middle proved outside the disc, scores at most minus its
     /// distance from the rim's box; the same segment through the middle of the disc, proved
     /// inside, gets no bound (only a middle proved outside does).
@@ -11449,7 +11475,7 @@ mod tests {
             let bx = [q.x, q.y, q.z];
             let m = c.point(0.5);
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let Ok(got) = pair.outside_plane(&it, (0.0, 1.0), m, &bx, &mut budget, &stop) else {
+            let Ok(got) = pair.outside_trim(&it, (0.0, 1.0), m, &bx, &mut budget, &stop) else {
                 panic!("the bound is asked")
             };
             got

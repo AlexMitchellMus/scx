@@ -472,7 +472,10 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
         (Turn::Axial { .. }, Turn::Flat { .. } | Turn::Line { .. }) => axial_gap(x, y, by),
         (Turn::Flat { .. } | Turn::Line { .. }, Turn::Axial { .. }) => axial_gap(y, x, bx),
         (Turn::Flat { n: na, o: oa, .. }, Turn::Flat { n: nb, o: ob, .. }) => {
-            flat_gap(na, oa, nb, ob, by)
+            // Coplanar caps can be separated by a narrow annulus (#655). The planes'
+            // gap alone vanishes, and boxes along the rims part only at the gap's scale.
+            let planes = flat_gap(na, oa, nb, ob, by);
+            max_of(planes, max_of(disc_to_flat(x, y), disc_to_flat(y, x)))
         }
         (Turn::Ball { c: ca, r: ra, .. }, Turn::Ball { c: cb, r: rb, .. }) => {
             // two points on spheres are at least the centres' distance less both radii
@@ -540,6 +543,36 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
         // (two lines are their own tubes: [`tubes_gap`])
         (Turn::Line { .. }, Turn::Line { .. }) => None,
     }
+}
+
+/// The first plane face inside a disc, the other outside it (#655). Every point of
+/// the first is at most `r` from the centre by [`disc`]. The other cell's points are at
+/// least `near` away in the plane from the centre's foot, and `h` away across it. Only
+/// subtract the radius: unlike the circle in [`pair_gap`], a disc has an interior.
+/// Both cells must reach their trims, where this improves on the untrimmed boxes.
+fn disc_to_flat(cap: Turn<'_>, flat: Turn<'_>) -> Option<f64> {
+    let Turn::Flat {
+        rim: Some(face), ..
+    } = cap
+    else {
+        return None;
+    };
+    let Turn::Flat {
+        o,
+        x,
+        y,
+        n,
+        uv,
+        rim: Some(rim),
+    } = flat
+    else {
+        return None;
+    };
+    let (c, r) = disc(face)?;
+    let (u, v, h) = (x.dot(c - o), y.dot(c - o), n.dot(c - o));
+    let (near, far) = flat_span(uv, Some(rim), Point2::new(u, v));
+    let mag = c.to_vec().max_dimension() + o.to_vec().max_dimension() + r;
+    Some(norm(near, h) - r - 16.0 * ROUND * (mag + u.abs() + v.abs() + far))
 }
 
 /// The larger of two optional bounds.
