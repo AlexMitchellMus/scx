@@ -21,7 +21,10 @@ const SHEET: &str = "#200=FACE_BASED_SURFACE_MODEL('sheet',(#201));
 /// The block #40.
 const BLOCK: &str = "#40=BLOCK('block',#30,1.,2.,3.);\n";
 
-/// Bodies by name or entity, each with a number.
+/// The tree #500 of one block.
+const TREE: &str = "#500=CSG_SOLID('tree',#501);\n#501=BLOCK('',#30,1.,2.,3.);\n";
+
+/// Bodies, by name or entity, each with a number.
 type Numbered<T> = Vec<(T, usize)>;
 
 /// The bodies of `got` with their numbers, and the bodies placed by the numbers of the places.
@@ -70,6 +73,21 @@ fn a_face_based_surface_model_of_an_alternative_keeps_its_numbers() {
     assert_eq!(placed, [(200, 0), (300, 1), (40, 2), (401, 3)]);
 }
 
+/// The solid of a tree came to be read last: it is numbered after the others by construction, which
+/// keep theirs, in each of its places too.
+#[test]
+fn a_tree_is_numbered_last() {
+    let records = format!("{}{BLOCK}{SHEET}{TREE}", PLAIN.records());
+    for items in ["#500,#40,#200", "#40,#500,#200", "#200,#40,#500"] {
+        let twice = format!("{records}{TWICE}");
+        let got = read(&part(Unit::Mm, items, &twice));
+        let (bodies, placed) = numbers(&got);
+        assert_eq!(bodies, [("sheet", 0), ("block", 1), ("tree", 2)], "{items}");
+        let places = [(200, 0), (200, 1), (40, 2), (40, 3), (500, 4), (500, 5)];
+        assert_eq!(placed, places, "{items}");
+    }
+}
+
 /// The places of the one body that `inner` lists, 101 times in each of 100 copies: more than are
 /// placed. Records from #100 on.
 fn very_many(inner: &str) -> (String, String) {
@@ -90,18 +108,19 @@ fn very_many(inner: &str) -> (String, String) {
     (all, records)
 }
 
-/// More places of solids by construction than are placed leave out none of a surface model of
-/// faces, nor its places any of theirs.
+/// More places of a solid by construction than are placed leave out none of a surface model of
+/// faces nor of a tree, and so with more of either of these.
 #[test]
-fn neither_kind_takes_the_places_of_the_other() {
-    let records = format!("{}{BLOCK}{SHEET}", PLAIN.records());
-    for (many, one) in [(40, 200), (200, 40)] {
+fn no_kind_takes_the_places_of_another() {
+    let records = format!("{}{BLOCK}{SHEET}{TREE}", PLAIN.records());
+    for [many, one, other] in [[40, 200, 500], [200, 40, 500], [500, 40, 200]] {
         let (all, copies) = very_many(&format!("#{many}"));
-        let items = format!("{all},#{one}");
+        let items = format!("{all},#{one},#{other}");
         let got = read(&part(Unit::Mm, &items, &format!("{records}{copies}")));
         let tree = &got.read.products;
         let count = |body| tree.placed.iter().filter(|p| p.body == body).count();
-        assert_eq!([count(many), count(one)], [MAX_PLACED, 1], "{many}");
+        let counts = [count(many), count(one), count(other)];
+        assert_eq!(counts, [MAX_PLACED, 1, 1], "{many}");
         let left_out = |w: &&ImportWarning| matches!(w, ImportWarning::BodiesLeftOut { .. });
         assert_eq!(got.read.report.warnings.iter().filter(left_out).count(), 1);
     }
@@ -112,12 +131,11 @@ const SHELL: &str =
     "#190=SHELL_BASED_SURFACE_MODEL('shell',(#191));\n#191=OPEN_SHELL('',(#202));\n";
 
 /// What a part lacks is told by the walk that places the bodies it has, where an earlier one met its
-/// limit before it came to the part: here a copy of the block #500, whose placement is none, and an
+/// limit before it came to the part: here a copy of the tree #500, whose placement is none, and an
 /// item that is not in the file, both of the part used after one that has more places than there
 /// may be.
 #[test]
 fn what_is_missing_after_a_limit() {
-    let block = "#500=BLOCK('block',#30,1.,2.,3.);\n";
     let other = "#90=PRODUCT('other','other','',(#3));
 #91=PRODUCT_DEFINITION_FORMATION('','',#90);
 #92=PRODUCT_DEFINITION('design','',#91,#4);
@@ -144,16 +162,16 @@ fn what_is_missing_after_a_limit() {
     let (all, copies) = very_many("#190");
     for (items, cut) in [("#190", false), (&all[..], true)] {
         let records = format!(
-            "{}{SHEET}{SHELL}{block}{other}{copies}{uses}",
+            "{}{SHEET}{SHELL}{TREE}{other}{copies}{uses}",
             PLAIN.records()
         );
         let ex = exchange(&part(Unit::Mm, items, &records));
         let tree = scx_step::read(&ex, &ReadOptions::default())
             .unwrap()
             .products;
-        let blocks: Vec<_> = tree.placed.iter().filter(|p| p.body == 500).collect();
-        let [there] = blocks[..] else {
-            panic!("{blocks:?}");
+        let of_tree: Vec<_> = tree.placed.iter().filter(|p| p.body == 500).collect();
+        let [there] = of_tree[..] else {
+            panic!("{of_tree:?}");
         };
         let of_cut: Vec<_> = tree.bodies_cut.iter().map(|c| c.instance).collect();
         assert_eq!(of_cut.is_empty(), !cut, "{of_cut:?}");

@@ -9,7 +9,7 @@ use scx_step::{BuildError, SkipReason};
 use super::*;
 
 /// The placements a fault is written against, and a good block #100.
-fn beside(record: &str) -> String {
+pub(super) fn beside(record: &str) -> String {
     beside_at(PLAIN, record)
 }
 
@@ -21,7 +21,7 @@ fn beside_at(place: Place, record: &str) -> String {
 }
 
 /// The fault of the one body skipped of `text`, the good one built all the same.
-fn fault(text: &str) -> P21Error {
+pub(super) fn fault(text: &str) -> P21Error {
     let got = read(text);
     assert_eq!(got.built.len(), 1, "{:?}", got.unbuilt);
     assert_eq!(got.built[0].entity, 100);

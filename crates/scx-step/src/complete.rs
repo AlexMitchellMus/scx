@@ -19,20 +19,22 @@ use crate::products::{LackingUses, LeftOutUse, UseFault};
 use crate::shapes::{Alternatives, given};
 use crate::validation::is_occurrence;
 
-/// Something of the solids and of the shell-based surface models; then of the face-based ones and
-/// of the solids by construction, each of which are placed by a walk of their own ([`TURNS`]).
-pub(crate) type Kinds<T> = [T; 4];
+/// Something of the solids and of the shell-based surface models; then of the face-based ones, of
+/// the solids by construction and of the solids of trees, each of which are placed by a walk of
+/// their own ([`TURNS`]).
+pub(crate) type Kinds<T> = [T; 5];
 
 /// None of them.
-pub(crate) const NONE: Kinds<bool> = [false; 4];
+pub(crate) const NONE: Kinds<bool> = [false; 5];
 
 /// All of them.
-pub(crate) const ALL: Kinds<bool> = [true; 4];
+pub(crate) const ALL: Kinds<bool> = [true; 5];
 
 /// The turns after the first ([`turn`]), and which kinds of body each has.
-pub(crate) const TURNS: [(u8, Kinds<bool>); 2] = [
-    (1, [false, false, true, false]),
-    (2, [false, false, false, true]),
+pub(crate) const TURNS: [(u8, Kinds<bool>); 3] = [
+    (1, [false, false, true, false, false]),
+    (2, [false, false, false, true, false]),
+    (3, [false, false, false, false, true]),
 ];
 
 /// The turn in which bodies of `kind` came to be read, 0 for those read from the start. What was
@@ -41,6 +43,7 @@ pub(crate) const TURNS: [(u8, Kinds<bool>); 2] = [
 pub(crate) const fn turn(kind: BodyKind) -> u8 {
     match kind {
         BodyKind::FaceBasedSurfaceModel => 1,
+        BodyKind::CsgSolid => 3,
         kind if kind.is_constructed() => 2,
         _ => 0,
     }
@@ -54,16 +57,18 @@ pub(crate) const fn is_new(kind: BodyKind) -> bool {
 /// Which of them a body of `kind` is.
 pub(crate) const fn is(kind: BodyKind) -> Kinds<bool> {
     match kind {
-        BodyKind::ShellBasedSurfaceModel => [false, true, false, false],
-        BodyKind::FaceBasedSurfaceModel => [false, false, true, false],
-        kind if kind.is_constructed() => [false, false, false, true],
-        _ => [true, false, false, false],
+        BodyKind::ShellBasedSurfaceModel => [false, true, false, false, false],
+        BodyKind::FaceBasedSurfaceModel => [false, false, true, false, false],
+        BodyKind::CsgSolid => [false, false, false, false, true],
+        kind if kind.is_constructed() => [false, false, false, true, false],
+        _ => [true, false, false, false, false],
     }
 }
 
 /// Whether `kinds` has solids, and surface models, of either sort.
-pub(crate) const fn either([solids, shells, faces, constructed]: Kinds<bool>) -> [bool; 2] {
-    [solids || constructed, shells || faces]
+pub(crate) const fn either(kinds: Kinds<bool>) -> [bool; 2] {
+    let [solids, shells, faces, constructed, trees] = kinds;
+    [solids || constructed || trees, shells || faces]
 }
 
 /// Which representations of a file bring a body: they list one, or a mapped item that copies one
