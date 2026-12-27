@@ -139,6 +139,7 @@ mod chord;
 mod cut_edges;
 mod end_panels;
 use end_panels::EndPanels;
+pub use end_panels::{ChordEnds, chord_ends};
 pub(crate) mod extended;
 mod flat;
 mod frustum;

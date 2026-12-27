@@ -68,7 +68,7 @@ use scx_surface::{Surface, SurfaceError};
 use crate::{
     BlendAsk, BlendEnd, BlendOptions, EdgeExtension, EdgeOverflow, EndAt, EndStyle, EndsNow,
     InsertError, Size, SurfaceExtension, TurnChoice, blend_ends, blend_step, ends_by_choice,
-    ends_shown, ends_that_follow, flat_ends, say_ends_gone, square_ends, with_flat_ends,
+    ends_shown, ends_that_follow, flat_ends, say_ends_gone, square_ends, with_flat_ends_covered,
 };
 
 /// `body` less `faces`, the gap closed ([`scx_local::delete_faces`]), and where that is refused
@@ -92,7 +92,7 @@ pub fn delete_faces_past_later_round(
 ) -> Result<Done<Deleted>, LocalError> {
     // a round's flat end goes with it (row PF9454)
     let picked = faces;
-    let faces = &with_flat_ends(body, faces, cx)?;
+    let faces = &with_flat_ends_covered(body, faces, cx)?;
     let refused = match delete_faces(body, faces, cx) {
         Ok(done) => return Ok(say_ends_gone(done, body, picked, faces)),
         // a stop or a spent budget has refused nothing that a later round could stand behind

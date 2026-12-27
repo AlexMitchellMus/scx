@@ -95,10 +95,43 @@ pub fn with_flat_ends(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
+    with_ends_that(body, faces, |_| true, cx)
+}
+
+/// [`with_flat_ends`] of a person's pick: a chord chamfer's own end goes with it only where both faces
+/// beside the chamfer are proved to cover it whole ([`scx_local::chord_ends`], rows `PF9761` and
+/// `PF9234`). One that is not stays, and the deletion that then fails names it.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`]; for a pick with a chord chamfer in it a spent budget too.
+pub fn with_flat_ends_covered(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
+    let chords = scx_local::chord_ends(body, faces, cx)?;
+    let goes = |end: &crate::SquareEnd| {
+        !chords.chamfers.contains(&end.blend) || end.faces().all(|f| chords.covered.contains(&f))
+    };
+    with_ends_that(body, faces, goes, cx)
+}
+
+/// [`with_flat_ends`], of the square ends those that `goes` tells.
+fn with_ends_that(
+    body: &Brep,
+    faces: &[FaceId],
+    goes: impl Fn(&crate::SquareEnd) -> bool,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
     let mut out = faces.to_vec();
     match crate::square_ends_of(body, faces, &mut cx.budget(), cx.stop) {
         Ok(ends) => {
-            for face in ends.iter().flat_map(crate::SquareEnd::faces) {
+            for face in ends
+                .iter()
+                .filter(|e| goes(e))
+                .flat_map(crate::SquareEnd::faces)
+            {
                 if !out.contains(&face) {
                     out.push(face);
                 }

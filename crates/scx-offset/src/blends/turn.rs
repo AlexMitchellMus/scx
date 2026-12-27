@@ -696,10 +696,10 @@ fn upright(body: &Brep, faces: &[FaceId]) -> Option<(FaceId, [FaceId; 2])> {
 /// end arc go with it and are said ([`end_bevel`]), so is the flat a blend
 /// stopped in ([`scx_blend::say_ends_gone`]), and so are the triangles at
 /// the ends of a chord chamfer that close
-/// ([`scx_local::delete_picks_and_ends`]). An end is said once: one that is
-/// the blend's own flat goes as that, and the triangles are read of what is
-/// left. A step inside another operation asks [`heal`] itself, which says
-/// nothing of them.
+/// ([`scx_local::delete_picks_and_ends`]). A chord chamfer's end goes only
+/// where it is proved covered, whichever reads it, and is said once: the
+/// blend's own flat as that, any other as used up. A step inside another
+/// operation asks [`heal`] itself, which says nothing of them.
 pub(crate) fn heal_picked(
     body: &Brep,
     faces: &[FaceId],
@@ -708,13 +708,7 @@ pub(crate) fn heal_picked(
     let mut picks = faces.to_vec();
     let ends = end_bevel::include(body, &mut picks, cx.stop)?;
     let mut gone = Vec::new();
-    match heal_with(
-        body,
-        &picks,
-        &mut gone,
-        scx_local::delete_picks_and_ends,
-        cx,
-    ) {
+    match heal_with(body, &picks, &mut gone, By::PERSON, cx) {
         Ok(done) => Ok(scx_blend::say_ends_gone(
             ends.say(done),
             body,
@@ -731,35 +725,47 @@ pub(crate) fn heal(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
-    heal_with(
-        body,
-        faces,
-        &mut Vec::new(),
-        scx_local::delete_picks_alone,
-        cx,
-    )
+    heal_with(body, faces, &mut Vec::new(), By::STEP, cx)
 }
 
-/// How a pick that is no upright's is deleted.
-type Delete = fn(&Brep, &[FaceId], &mut Cx<'_>) -> Result<Done<scx_local::Deleted>, LocalError>;
+/// Whose pick is healed, where it is no upright's: with which of the blends' own ends, and how it is
+/// deleted.
+#[derive(Clone, Copy)]
+struct By {
+    ends: fn(&Brep, &[FaceId], &mut Cx<'_>) -> Result<Vec<FaceId>, LocalError>,
+    delete: fn(&Brep, &[FaceId], &mut Cx<'_>) -> Result<Done<scx_local::Deleted>, LocalError>,
+}
 
-/// [`heal`] by `delete`, `gone` left with the faces deleted where the blends' own ends were read:
+impl By {
+    /// A person's: an end of a chord chamfer goes only where it is proved covered.
+    const PERSON: Self = Self {
+        ends: scx_blend::with_flat_ends_covered,
+        delete: scx_local::delete_picks_and_ends,
+    };
+    /// A step's inside another operation.
+    const STEP: Self = Self {
+        ends: scx_blend::with_flat_ends,
+        delete: scx_local::delete_picks_alone,
+    };
+}
+
+/// [`heal`] `by` whom, `gone` left with the faces deleted where the blends' own ends were read:
 /// `faces` and those ends.
 fn heal_with(
     body: &Brep,
     faces: &[FaceId],
     gone: &mut Vec<FaceId>,
-    delete: Delete,
+    by: By,
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     if let Some(off) = super::Aside::off(body, faces, &[], cx)? {
         return off.back(body, Offsetting::Faces, cx, |b, cx| {
-            heal_with(b, faces, gone, delete, cx).map(Some)
+            heal_with(b, faces, gone, by, cx).map(Some)
         });
     }
     let Some((wall, caps)) = upright(body, faces) else {
-        *gone = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return delete(body, gone, cx).map_err(OffsetError::Local);
+        *gone = (by.ends)(body, faces, cx).map_err(OffsetError::Local)?;
+        return (by.delete)(body, gone, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();

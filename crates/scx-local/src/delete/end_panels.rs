@@ -14,7 +14,7 @@ use super::{Brep, DeleteRefusal, DeleteUnsupported, Deleted, FaceId, Point3, Sur
 use crate::beyond::{convex_behind, covers_hull, outward_normal};
 use crate::error::{LocalCause, LocalError, LocalRefusal};
 use scx_brep::need::reach;
-use scx_brep::op::{Closure, Done, Mm, UsedUp};
+use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Edge, EdgeShape, Face, Use, UseGeom, Vertex, VertexId};
 use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -322,6 +322,50 @@ fn around(
     Ok(near)
 }
 
+/// Whether `face` is a chord chamfer, stored as its net.
+fn is_chord(face: Face<'_>) -> bool {
+    match face.surface() {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(net) => matches!(net.base().blend().section(), Section::Chord),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The chord chamfers among a pick, and the ends of theirs that may go with them ([`chord_ends`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChordEnds {
+    /// The picked faces that are chord chamfers stored as nets.
+    pub chamfers: BTreeSet<FaceId>,
+    /// Their end triangles, not picked, that both faces beside the chamfer are proved to cover whole
+    /// once they run on.
+    pub covered: BTreeSet<FaceId>,
+}
+
+/// What a reader of a blend's own ends asks before it takes one of a chord chamfer's with a person's
+/// pick: whoever takes it, it goes only where it is proved covered (rows `PF9761` and `PF9234`).
+/// Nothing is deleted.
+///
+/// # Errors
+///
+/// A spent budget and a set stop.
+pub fn chord_ends(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<ChordEnds, LocalError> {
+    let picked = faces.iter().filter_map(|&f| body.face(f));
+    let chamfers: BTreeSet<FaceId> = picked.filter(|f| is_chord(*f)).map(|f| f.id()).collect();
+    if chamfers.is_empty() {
+        return Ok(ChordEnds::default());
+    }
+    let mut budget = cx.budget();
+    let ends = super::counted(&mut budget, cx, |b, stop| {
+        EndPanels::of(body, faces, &[], b, stop)
+    })?;
+    Ok(ChordEnds {
+        chamfers,
+        covered: ends.closing.into_keys().collect(),
+    })
+}
+
 /// Whether the chord chamfer `id` runs beside a face that is neither plane nor cylinder, as the
 /// round along an arc, a torus: the edge that comes back there is a traced one ([`chamfer`]).
 fn beside_traced(
@@ -333,15 +377,8 @@ fn beside_traced(
     let Some(face) = body.face(id) else {
         return Ok(false);
     };
-    let chord = match face.surface() {
-        Surface::Procedural(p) => match p.definition() {
-            Definition::Blend(net) => matches!(net.base().blend().section(), Section::Chord),
-            _ => false,
-        },
-        _ => false,
-    };
     let mut traced = false;
-    if chord {
+    if is_chord(face) {
         beside(face, budget, stop, |f| {
             traced |= !matches!(
                 body.face(f).map(Face::surface),
