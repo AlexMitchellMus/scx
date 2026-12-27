@@ -352,7 +352,7 @@ pub struct ChordEnds {
 /// A spent budget and a set stop.
 pub fn chord_ends(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<ChordEnds, LocalError> {
     let picked = faces.iter().filter_map(|&f| body.face(f));
-    let chamfers: BTreeSet<FaceId> = picked.filter(|f| is_chord(*f)).map(|f| f.id()).collect();
+    let chamfers: BTreeSet<FaceId> = picked.filter(|f| is_chord(*f)).map(Face::id).collect();
     if chamfers.is_empty() {
         return Ok(ChordEnds::default());
     }
