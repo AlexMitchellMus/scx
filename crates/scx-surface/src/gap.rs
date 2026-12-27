@@ -3981,6 +3981,9 @@ fn analytic_gap(
         arcs: arcs_of(surface),
         lift: Lift::new(surface, pcurve, curve, (lo, hi)),
     };
+    if let Some(section) = cubic::Quartic::new(&field) {
+        return distance(search(&section, &section.cuts(lo, hi), aim, budget, stop));
+    }
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
     distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop))
