@@ -5222,8 +5222,8 @@ pub(crate) type Traced = (Curve, Extent1d, [Curve2; 2], Arc<Recorded>, Option<Le
 /// `srf_srf_intersection`, [`exact_side_turn`]'s retry): the branch of their surfaces'
 /// section over the faces' boxes with both `ends` (the side point and the shared rails' crossing)
 /// within `reach`, its arc between them, certified to the resolution's approximation
-/// tolerance, or, into a tangent end where the certificate is wider, sampled within it
-/// (owing [`Owed::RibTangentEnd`]). `None` where the intersector declines, finds no such branch, or answers only
+/// tolerance, or, where the certificate is wider, sampled within it and owing `owed`:
+/// [`Owed::RibTangentEnd`] into a tangent end, else [`Owed::RibTrace`]. `None` where the intersector declines, finds no such branch, or answers only
 /// through its own retry (PF1216), which would go unrecorded here.
 ///
 /// # Errors
@@ -5234,6 +5234,7 @@ pub(crate) type Traced = (Curve, Extent1d, [Curve2; 2], Arc<Recorded>, Option<Le
 pub(crate) fn traced_rounds(
     f: [&BlendFace; 2],
     ends: [Point3; 2],
+    owed: Owed,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
@@ -5300,7 +5301,8 @@ pub(crate) fn traced_rounds(
         // not certified to the tolerance there (its enclosure widens as the surfaces turn
         // together): it is taken on the pin's own sampled check, as the march's chord into
         // that end is ([`Owed::RibTangentEnd`]), its pcurves within the tolerance of the
-        // curve at every station, else refused
+        // curve at every station, else refused; so is a branch no certificate holds elsewhere
+        // ([`Owed::RibTrace`])
         let tol = within.mm();
         let mut gap = 0.0_f64;
         for (surface, pc) in [&fa.surface, &fb.surface].into_iter().zip(&branch.pcurves) {
@@ -5310,9 +5312,7 @@ pub(crate) fn traced_rounds(
         }
         let rec = Arc::new(Recorded {
             acc: Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))).ok_or(CornerError::Shape)?,
-            basis: Basis::Sampled {
-                owed: Owed::RibTangentEnd,
-            },
+            basis: Basis::Sampled { owed },
         });
         return Ok(Some((curve, over, branch.pcurves, rec, None)));
     }
@@ -6438,9 +6438,16 @@ fn exact_side_turn(
             // the intersector's branch from the side point to the crossing
             // ([`traced_rounds`]), with its pcurves on each round
             Err(CornerError::Trace(cause)) => {
-                let (curve, over, on, record, off) =
-                    traced_rounds([fs, fd], [fv, c], reach, res, budget, stop)?
-                        .ok_or(CornerError::Trace(cause))?;
+                let (curve, over, on, record, off) = traced_rounds(
+                    [fs, fd],
+                    [fv, c],
+                    Owed::RibTangentEnd,
+                    reach,
+                    res,
+                    budget,
+                    stop,
+                )?
+                .ok_or(CornerError::Trace(cause))?;
                 retried = Some(Owed::PinRetry);
                 stands = off;
                 (curve, over, on, Some(record))

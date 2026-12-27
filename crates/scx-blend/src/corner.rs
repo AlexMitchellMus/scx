@@ -55,6 +55,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod across;
 pub(crate) mod bevel_rim;
 pub(crate) mod curved;
 pub(crate) mod curved_rim;
@@ -9573,13 +9574,14 @@ fn crossed_ends(
 /// shallower round's, ends where it meets the deeper round, and the deeper one runs on to the
 /// shallower one's wall and is cut by it ([`deep_cut`]), as in [`crossed_apart`].
 ///
-/// Answers whether it built: `false`, nothing changed, where the intersector finds no seam
-/// between those ends.
+/// Answers whether it built: `false`, nothing changed, where the walls do not pair one to one
+/// across the edges at `v` ([`across::pairs`]), or the intersector finds no seam between those
+/// ends.
 ///
 /// # Errors
 ///
-/// Those of [`deep_cut`] and [`trim_rail_at`]; [`CornerError::Faces`] where the rails do not
-/// pair across the corner's edges; [`CornerError::Apart`] where a rail misses the wall or the
+/// Those of [`deep_cut`] and [`trim_rail_at`]; [`CornerError::Faces`] where a rail is missing;
+/// [`CornerError::Apart`] where a rail misses the wall or the
 /// round it is to end on.
 #[allow(clippy::too_many_arguments)]
 fn crossed_skew(
@@ -9608,14 +9610,15 @@ fn crossed_skew(
             .map(scx_brep::Face::surface)
             .ok_or(CornerError::Faces)
     };
+    let walls = [&fa, &fb].map(|f| f.rails.each_ref().map(|r| r.face));
+    let Some(pairs) = across::pairs(body, v, walls) else {
+        return Ok(false);
+    };
     let mut sides = Vec::with_capacity(2);
-    for (i, ra) in fa.rails.iter().enumerate() {
-        let (j, rb) = fb
-            .rails
-            .iter()
-            .enumerate()
-            .find(|(_, r)| shared_edge(body, ra.face, r.face).is_some())
-            .ok_or(CornerError::Faces)?;
+    for (i, j) in pairs {
+        let (Some(ra), Some(rb)) = (fa.rails.get(i), fb.rails.get(j)) else {
+            return Err(CornerError::Faces);
+        };
         let missed = CornerError::Apart { gap: f64::INFINITY };
         let ta = rail_meets(ra, a.2, wall(rb)?).ok_or(missed)?;
         let tb = rail_meets(rb, b.2, wall(ra)?).ok_or(missed)?;
@@ -9654,8 +9657,16 @@ fn crossed_skew(
         return Err(CornerError::Faces);
     };
     let between = [s0.seam, s1.seam];
-    let Some((curve, over, on, record, stands)) =
-        crate::turn::traced_rounds([&fa, &fb], between, reach, res, budget, stop)?
+    // on samples it owes no tangent end: the rounds share no support
+    let Some((curve, over, on, record, stands)) = crate::turn::traced_rounds(
+        [&fa, &fb],
+        between,
+        Owed::RibTrace,
+        reach,
+        res,
+        budget,
+        stop,
+    )?
     else {
         return Ok(false);
     };

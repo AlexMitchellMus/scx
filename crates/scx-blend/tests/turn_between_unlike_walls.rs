@@ -39,7 +39,14 @@ const FOLD: f64 = -0.15;
 
 /// The bar, its walls through `-low` and `-high` in `y`; its near end folded, the lower face
 /// going back by `fold`, or flat.
-fn bar([low, high]: [[f64; 2]; 2], k: f64, fold: Option<f64>) -> Brep {
+fn bar(walls: [[f64; 2]; 2], k: f64, fold: Option<f64>) -> Brep {
+    let (points, faces) = net(walls, k, fold);
+    let faces: Vec<&[usize]> = faces.iter().map(Vec::as_slice).collect();
+    polyhedron(&points, &faces)
+}
+
+/// [`bar`]'s corners, and its faces by them.
+fn net([low, high]: [[f64; 2]; 2], k: f64, fold: Option<f64>) -> (Vec<Point3>, Vec<Vec<usize>>) {
     let section = [
         [0.0, 0.0],
         [-high[0], high[1]],
@@ -77,6 +84,25 @@ fn bar([low, high]: [[f64; 2]; 2], k: f64, fold: Option<f64>) -> Brep {
             }
         }
     }
+    (points, faces)
+}
+
+/// [`bar`] with a notch across the edge under the turn, `top` and `foot` the ends of its two
+/// sides: on the edge, on the first wall and on the second.
+fn notched(walls: [[f64; 2]; 2], k: f64, [top, foot]: [[Point3; 3]; 2]) -> Brep {
+    let (mut points, mut faces) = net(walls, k, None);
+    let at = points.len();
+    points.extend(top);
+    points.extend(foot);
+    let [e0, a0, b0, e1, a1, b1] = [0, 1, 2, 3, 4, 5].map(|i| at + i);
+    for face in &mut faces {
+        if face[..] == [4, 0, 5, 9] {
+            *face = vec![4, 0, 5, e0, a0, a1, e1, 9];
+        } else if face[..] == [9, 5, 10, 14] {
+            *face = vec![10, 14, 9, e1, b1, b0, e0, 5];
+        }
+    }
+    faces.extend([vec![a0, e0, b0], vec![b1, e1, a1], vec![a1, a0, b0, b1]]);
     let faces: Vec<&[usize]> = faces.iter().map(Vec::as_slice).collect();
     polyhedron(&points, &faces)
 }
@@ -100,24 +126,27 @@ fn rolled(walls: [[f64; 2]; 2], scale: f64, r: f64) -> ([f64; 2], f64) {
     )
 }
 
+/// Where a round centred at `c` in the section square to its edge ([`rolled`]) stands at height
+/// `z`, as `y` across the first edge: on its circle between its feet, else on the wall.
+fn stands(walls: [[f64; 2]; 2], z: f64, c: [f64; 2], scale: f64, r: f64) -> f64 {
+    let wall = if z < 0.0 { walls[0] } else { walls[1] };
+    let y = -scale * wall[0] * z / wall[1];
+    let long = fmath::hypot(scale * wall[0], wall[1]);
+    // the foot of the centre on the wall
+    let foot = (-scale * wall[0] * c[0] + wall[1] * c[1]) / long * wall[1] / long;
+    let on = if z.abs() < foot.abs() {
+        c[0] + (r * r - (z - c[1]) * (z - c[1])).max(0.0).sqrt()
+    } else {
+        y
+    };
+    on / scale
+}
+
 /// What the two rounds of `r` take, the near end's lower face going `back`.
 fn taken(walls: [[f64; 2]; 2], k: f64, r: f64, back: f64) -> f64 {
     let along = fmath::hypot(k, 1.0);
     let [(c1, s1), (c2, s2)] = [1.0, 1.0 / along].map(|scale| rolled(walls, scale, r));
-    // where each round stands at height `z`: on its circle between its feet, else on the wall
-    let at = |z: f64, c: [f64; 2], scale: f64| {
-        let wall = if z < 0.0 { walls[0] } else { walls[1] };
-        let y = -scale * wall[0] * z / wall[1];
-        let long = fmath::hypot(scale * wall[0], wall[1]);
-        // the foot of the centre on the wall
-        let foot = (-scale * wall[0] * c[0] + wall[1] * c[1]) / long * wall[1] / long;
-        let on = if z.abs() < foot.abs() {
-            c[0] + (r * r - (z - c[1]) * (z - c[1])).max(0.0).sqrt()
-        } else {
-            y
-        };
-        on / scale
-    };
+    let at = |z: f64, c: [f64; 2], scale: f64| stands(walls, z, c, scale, r);
     let n = 20_000;
     let step = 2.0 * r / f64::from(n);
     let apart: f64 = (0..n)
@@ -185,6 +214,115 @@ fn builds(walls: [[f64; 2]; 2], k: f64, r: f64, back: Option<f64>) -> bool {
 fn rounds_whose_axes_pass_apart_meet_in_their_own_section() {
     for (k, r) in [(0.03, 0.7), (0.05, 0.7), (0.05, 0.3), (0.3, 0.7)] {
         builds([LOW, HIGH], k, r, None);
+    }
+}
+
+/// The two walls under the edges share the edge under the turn in two pieces, a notch between
+/// them: the seam goes by the piece at the turn, whichever edge is picked first (once refused:
+/// the walls were asked for the one edge they share).
+#[test]
+fn a_notch_down_the_edge_under_a_turn_leaves_the_seam() {
+    const K: f64 = 0.3;
+    let whole = bar([LOW, HIGH], K, None);
+    let body = {
+        let down = LOW[0] / LOW[1];
+        // on the edge, a unit back on the first wall, and a unit on on the second
+        let at = |z: f64| {
+            [(0.0, 0.0), (-1.0, 0.0), (1.0, -K)].map(|(x, y)| Point3::new(x, y - down * z, z))
+        };
+        notched([LOW, HIGH], K, [at(-1.3), at(-1.7)])
+    };
+    sound(&body);
+    let mut picked = edges(&body, K);
+    for _ in 0..2 {
+        let made = round(&body, picked.clone(), 0.7).unwrap().done.body;
+        sound(&made);
+        close(vol(&body) - vol(&made), taken([LOW, HIGH], K, 0.7, 0.0));
+        assert_eq!(made.faces().len(), body.faces().len() + 2);
+        picked.reverse();
+    }
+    assert!(vol(&body) < vol(&whole) - 0.01);
+}
+
+/// A lump stands in front of the second lower wall, its sides the first lower wall and the
+/// second upper one: these meet along its ridge, away from the turn. The seam is the one the two
+/// rounds have without it, whichever edge is picked first; the second ends on the lump's side.
+#[test]
+fn walls_that_meet_again_in_front_of_a_turn_leave_its_seam() {
+    const K: f64 = 0.6;
+    // where the lump's side meets the second edge, along `x`, and the edge under the turn, down
+    let (on_edge, under) = (4.0, 1.5);
+    let [low, high] = [LOW, HIGH].map(|[y, z]| -y / z);
+    let p = Point3::new;
+    let ridge = |z: f64| p((high - low) * z / K, low * z, z);
+    let near = ridge(-1.0 / (ridge(-1.0).x / on_edge + 1.0 / under));
+    let ([low_y, foot], [high_y, top]) = (LOW, HIGH);
+    let points = [
+        p(0.0, 0.0, 0.0),
+        // the near end's section
+        p(-L, 0.0, 0.0),
+        p(-L, -high_y, top),
+        p(-L, -BACK, top),
+        p(-L, -BACK, foot),
+        p(-L, -low_y, foot),
+        // over and under the turn
+        p(0.0, -high_y, top),
+        p(0.0, -BACK, top),
+        p(0.0, -BACK, foot),
+        // the far end's
+        p(L, -high_y - K * L, top),
+        p(L, -BACK - K * L, top),
+        p(L, -BACK - K * L, foot),
+        p(L, high * foot - K * L, foot),
+        // the lump's side and its ridge
+        p(on_edge, -on_edge * K, 0.0),
+        p(0.0, low * -under, -under),
+        near,
+        ridge(foot),
+    ];
+    let body = polyhedron(
+        &points,
+        &[
+            &[5, 1, 0, 14, 15, 16],
+            &[1, 2, 6, 0],
+            &[6, 9, 12, 16, 15, 13, 0],
+            &[14, 0, 13],
+            &[14, 13, 15],
+            &[1, 5, 4, 3, 2],
+            &[9, 10, 11, 12],
+            &[2, 3, 7, 6],
+            &[6, 7, 10, 9],
+            &[3, 4, 8, 7],
+            &[7, 8, 11, 10],
+            &[4, 5, 16, 12, 11, 8],
+        ],
+    );
+    sound(&body);
+    let along = 1.0 / fmath::hypot(K, 1.0);
+    for r in [0.2, 0.7] {
+        // the second round goes to the lump's side, not to `x = L`
+        let (c, _) = rolled([LOW, HIGH], along, r);
+        let n = 200_000;
+        let step = 2.0 * r / f64::from(n);
+        let short: f64 = (0..n)
+            .map(|i| {
+                let z = (f64::from(i) + 0.5) * step - r;
+                let wall = if z < 0.0 { low * z } else { high * z };
+                let off = wall - stands([LOW, HIGH], z, c, along, r);
+                off * (L - on_edge * (1.0 + z / under))
+            })
+            .sum();
+        let want = taken([LOW, HIGH], K, r, 0.0) - short * step;
+        let mut picked = vec![
+            edge_at(&body, p(-0.5 * L, 0.0, 0.0)),
+            edge_at(&body, p(0.5 * on_edge, -0.5 * on_edge * K, 0.0)),
+        ];
+        for _ in 0..2 {
+            let made = round(&body, picked.clone(), r).unwrap().done.body;
+            sound(&made);
+            close(vol(&body) - vol(&made), want);
+            picked.reverse();
+        }
     }
 }
 
