@@ -174552,5 +174552,5 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 ## PF10409 as built (12-27): a round whose reading ran out of work is not called untangent
 
 - **Cause.** `scx_local::blend::identify` answers a tangency its proof could not finish as undecided, also where the work ran out. The offset's readers took that as an answer about the part: `BlendWhy::NotTangent`, or no round at all.
-- **Cure:** `blends::identified`, used by the face offset, the readers of net rounds and the direct moves: undecided after a step budget ran out is `Exhausted`. Undecided on enough work is as before.
-- sampled: none. retries: none. slow-downs: none. Tests: `spent_chain`.
+- **Cure:** `blends::identified`, the crate's one call of `identify`, behind all its ten readers: the face offset (2), net rounds (2), the direct moves (3), the shell's rounds a hair over the wall (`sharpen::hair_rounds`) and its order of chains (`drop::riding`), and the feet of `blends::feet`, which had a check of its own and keeps it. Undecided after a step budget ran out is `Exhausted`. Undecided on enough work is as before.
+- sampled: none. retries: none. slow-downs: none. Tests: `spent_chain`, `sharpen::tests`, `drop::tests::an_order_not_read_on_a_short_budget_is_not_none`.

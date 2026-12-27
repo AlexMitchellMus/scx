@@ -1986,7 +1986,8 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
 }
 
 /// [`scx_local::blend::identify`], where a tangency left undecided because the work ran out is no
-/// answer about the body (row `PF10409`).
+/// answer about the body (row `PF10409`). The crate's one call of it: every reader of a round here
+/// goes through this.
 ///
 /// # Errors
 ///
