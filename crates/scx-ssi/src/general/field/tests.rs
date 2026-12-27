@@ -2726,6 +2726,134 @@ fn a_seam_cut_on_an_extent_wider_than_a_turn_names_one_point_twice() {
     }
 }
 
+/// Row PF9743 (t2 1352O): the stored width counts to its last step. On an extent of a turn, or a step
+/// or two over or under it, near the seam and `2^34` turns out, both ways round and on both axes, a
+/// cut either names two places whose points are as near as its own bounds say, or is refused; never
+/// silently two points. At `2^34` turns a step was 6.5e-5 mm on the torus, with a residual of
+/// 3.9e-16.
+#[test]
+fn a_seam_cut_counts_an_extent_s_last_steps() {
+    let stop = Stop::new();
+    let far = 17_179_869_184.0_f64;
+    // The cylinder also with a period of 16, whose places far out are stored exactly.
+    let [c, torus] = rounds();
+    let sixteen = Cylinder::new(
+        Frame::WORLD,
+        Length::from_mm(8.0 / core::f64::consts::PI),
+        Sense::Forward,
+    )
+    .unwrap();
+    let even = (Surface::Cylinder(sixteen), true, 16.0, c.3, c.4.clone());
+    assert_eq!(even.0.domain().u.period(), Some(16.0));
+    for (fs, along_u, p, other, ns) in [c, even, torus] {
+        let ne = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+        for lo in [0.0, 0.3 * p, -0.3 * p, far * p, -far * p] {
+            let turn = lo + p;
+            let (under, over) = (turn.next_down(), turn.next_up());
+            for (steps, hi) in [
+                (-2, under.next_down()),
+                (-1, under),
+                (0, turn),
+                (1, over),
+                (2, over.next_up()),
+            ] {
+                let fe = round_extent(along_u, [lo, hi], other);
+                let mut o = out(&ns, &ne, &fs, &fe);
+                o.feet = &fs;
+                let periods = super::periods(&fs, &fe, o.bar);
+                let mut budget = Budget::new(1 << 40);
+                // The extent's low edge, and the surface's own seam where that is inside.
+                let mut seams = vec![lo / p];
+                if lo.abs() < p {
+                    seams.push(0.0);
+                }
+                let along = |v: &Placed| if along_u { v.q.x } else { v.q.y };
+                for seam in seams {
+                    let mut at = |t: f64| {
+                        let t = (seam - seam.round() + t) * p;
+                        let q = if along_u {
+                            Point2::new(t, 0.0)
+                        } else {
+                            Point2::new(0.0, t)
+                        };
+                        let x = fs.point(q);
+                        let uv = if along_u {
+                            Point2::new(x.x, x.y)
+                        } else {
+                            ns.invert(x, None, Some(&ne), &mut Budget::new(1 << 40), &stop)
+                                .unwrap()
+                                .into_foot()
+                                .at
+                        };
+                        o.place(uv, 0.0, &mut budget, &stop).unwrap()
+                    };
+                    let by = 1.0 / 65_536.0;
+                    let (below, above) = (at(-by), at(by));
+                    for w in [[below, above], [above, below]] {
+                        let label = format!("{along_u} {lo} {steps} {seam}");
+                        let [a, b] = w;
+                        assert!(a.inside && b.inside, "{label}");
+                        if super::seam_jumps(&o, &w, periods, 1e-8).is_empty() {
+                            // the seam inside, on feet that keep to one copy
+                            assert!(seam == 0.0 && lo != 0.0, "{label}");
+                            continue;
+                        }
+                        let got = super::seam_cut(&o, &a, &b, periods, 1e-8);
+                        // Far out a step short of a turn is a gap over the bar, and where the
+                        // period (6 pi) is no stored number every pair there is.
+                        let short = lo.abs() > p && (steps < 0 || p.fract() != 0.0);
+                        assert_eq!(got.is_err(), short, "{label}: {got:?}");
+                        let Ok((end, start, _, turn)) = got else {
+                            continue;
+                        };
+                        let off = (fs.point(end.q) - fs.point(start.q)).length();
+                        let said = end.residual.min(start.residual);
+                        assert!(off <= said + 1e-14, "{label}: {off} of {said}");
+                        assert!(said < 1e-12, "{label}: {said}");
+                        // No less than the way between the places, by hand: a cylinder's
+                        // parameter is its arc, a torus's tube is 6 pi round.
+                        let speed = if along_u { 1.0 } else { p * 18.849 };
+                        let by = super::over_a_turn(
+                            along(&end).min(along(&start)),
+                            along(&end).max(along(&start)),
+                            p,
+                        );
+                        assert!(said >= by.abs() * speed, "{label}: {said} for {by}");
+                        let seam = super::Cut::Seam(0, turn);
+                        for (run, ends) in [
+                            ([a, end], [super::Cut::RimField, seam]),
+                            ([start, b], [seam, super::Cut::RimField]),
+                        ] {
+                            let over = super::run_extent(&fe, &run, ends).expect(&label);
+                            assert!(fs.to_nurbs(&over).is_ok(), "{label}: {over:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The width less the period keeps what its subtractions round away, and one end stored as the
+/// other a period on is one turn.
+#[test]
+fn an_extent_is_past_a_turn_by_its_stored_ends() {
+    let far = 17_179_869_184.0_f64;
+    let past = super::past_a_turn;
+    let step = 1.0 / 262_144.0;
+    assert_eq!(super::over_a_turn(far, far + 1.0, 1.0), 0.0);
+    assert_eq!(super::over_a_turn(far, (far + 1.0).next_up(), 1.0), step);
+    assert_eq!(super::over_a_turn(far, (far + 1.0).next_down(), 1.0), -step);
+    // 1 + 2^-60 is stored as 1: a turn, short of one by 2^-60, which a plain subtraction loses
+    let tiny = f64::EPSILON / 256.0;
+    assert_eq!(super::over_a_turn(tiny, 1.0, 1.0), -tiny);
+    assert_eq!(super::over_a_turn(-tiny, 1.0, 1.0), tiny);
+    for [lo, hi] in [[far, far + 1.0], [tiny, 1.0], [-tiny, 1.0], [0.3, 1.3]] {
+        assert!(!past(lo, hi, 1.0), "[{lo}, {hi}]");
+        assert!(past(lo, hi.next_up(), 1.0) && !past(lo, hi.next_down(), 1.0));
+    }
+}
+
 /// A turn is cut only where the feet cross it: upwards from its high end to its low one, downwards
 /// the other way. Feet that change their copy of a place inside the extent, against the way they go
 /// or away from every edge, cross none, nor do feet two periods apart.

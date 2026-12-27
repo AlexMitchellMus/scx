@@ -209,6 +209,7 @@ use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
+use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -222,6 +223,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{patches_within, restriction_error};
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
+use scx_surface::trace_refit::image_speed;
 use scx_surface::{Pole, Sector, Surface, SurfaceError};
 
 use super::coincide;
@@ -4421,10 +4423,49 @@ fn past_poles(
     Ok(result)
 }
 
-/// Whether the extent `[lo, hi]` is wider than `period` by more than its rounding: a grown face's,
-/// which then holds the places of one period's end twice.
+/// The width of `[lo, hi]` less `period`, the rounding of its subtractions kept: 0 only where the two
+/// are one period apart exactly, and of the right sign. Far out the stored numbers are coarse, so a
+/// width a few steps over a turn is a real one, not its rounding: at `2^34` turns one step is
+/// `3.8e-6` of a turn.
+fn over_a_turn(lo: f64, hi: f64, period: f64) -> f64 {
+    let (width, rest) = two_sum(hi, -lo);
+    (width - period) + rest
+}
+
+/// Whether the extent `[lo, hi]` holds more than one `period`, a grown face's, which then has the
+/// places of one period's end twice. One end stored as the other a period on is one turn, its
+/// rounding aside, which [`seam_cut`] counts.
 fn past_a_turn(lo: f64, hi: f64, period: f64) -> bool {
-    hi - lo - period > gamma(4) * period.max(lo.abs()).max(hi.abs())
+    over_a_turn(lo, hi, period) > 0.0 && lo + period != hi && hi - period != lo
+}
+
+/// How far apart the field side's points at `q`, the two places of a seam cut along `u` or `v`, may
+/// be, where they are not one `period` apart but `by` more: the way over `by`, at no more than the
+/// surface's speed about the seam, and no less than between the points as evaluated. Those alone do
+/// not tell: far out the evaluation rounds two places to one angle (at `2^34` turns of a cylinder
+/// of radius 3, 7.6e-6 mm apart, to the bit). Infinite where the speed has no bound.
+/// perf: a net over a part of the period, only for places not a period apart to the last bit.
+fn images_apart(
+    out: &Out<'_>,
+    along_u: bool,
+    q: [Point2; 2],
+    by: f64,
+    [base, period]: [f64; 2],
+) -> f64 {
+    let [a, b] = q;
+    let at = if along_u { a.x } else { a.y };
+    // About the seam's copy in the surface's own period, wider than the way and its rounding.
+    let at = at - period * ((at - base) / period).floor();
+    let wide = (period / 64.0).max(2.0 * by.abs());
+    let part = [at - wide, at + wide];
+    let fe = out.fe;
+    let sides = if along_u {
+        [part, [fe.y_min(), fe.y_max()]]
+    } else {
+        [[fe.x_min(), fe.x_max()], part]
+    };
+    let way = image_speed(out.fs, sides).map_or(f64::INFINITY, |s| up(up(by.abs()) * s));
+    way.max(foot_off(out.fs, b, out.fs.point(a)))
 }
 
 /// The turn between the two places a seam cut of the chord `x0` to `x1` names, on an extent
@@ -4540,8 +4581,8 @@ fn seam_cut(
         (a.q.y, bq.y, fe.y_min(), fe.y_max())
     };
     // An extent wider than the period, a grown face's, holds the seam inside or a place twice: its
-    // two edges are then not one place, and the cut is over a turn (row PF9743). The feet name one
-    // seam alone.
+    // two edges are then not one place, and the cut is over a turn (row PF9743). There the feet must
+    // name one seam alone; a jump along `u` on an extent of one turn is cut there whatever `v` does.
     let domain = out.fs.domain();
     let (own, by, across) = if along_u {
         (domain.u, shift.x, shift.y)
@@ -4558,6 +4599,13 @@ fn seam_cut(
         turn = Some(Turn { along_u, lo, hi });
     }
     let (lo, hi) = turn.map_or((lo, hi), |t| (t.lo, t.hi));
+    // The two as stored, `lo` and `lo + period` rounded too, or an extent narrower than a turn.
+    let uneven = match own {
+        ParamDomain::Periodic { period, base, .. } => {
+            Some((over_a_turn(lo, hi, period), [base, period])).filter(|(by, _)| *by != 0.0)
+        }
+        _ => None,
+    };
     // The edge crossed, and the one the next piece starts from.
     let (bound, other) = if x1 > x0 { (hi, lo) } else { (lo, hi) };
     let d = x1 - x0;
@@ -4586,22 +4634,27 @@ fn seam_cut(
     // within that bound plus the sag, as the chord was. Placed on the surface instead, it
     // would be within the sag of the chord, and its spans would count the sag twice.
     let p = a.p + (b.p - a.p) * t;
-    let err = a.err.max(b.err);
-    let residual = a.residual.max(b.residual);
+    let (q, q_after) = (fe.clamp_point(q), fe.clamp_point(q_after));
+    // Two places not a period apart to the last bit are two points: how far apart is the cut's own,
+    // in its bound and its feet's distance, and past the bar they are no one cut.
+    let apart = uneven.map(|(by, turn)| images_apart(out, along_u, [q, q_after], by, turn));
+    if let Some(d) = apart.filter(|d| d.is_nan() || *d > out.bar) {
+        return Err(unresolved_at(a.p, d));
+    }
+    let widened = |x: f64| apart.map_or(x, |d| up(x + d));
+    let err = widened(a.err.max(b.err));
+    let residual = widened(a.residual.max(b.residual));
     let end = Placed {
         uv,
         p,
-        q: fe.clamp_point(q),
+        q,
         inside: true,
         past: 0,
         err,
         residual,
         apart: a.apart_at(p).max(b.apart_at(p)),
     };
-    let start = Placed {
-        q: fe.clamp_point(q_after),
-        ..end
-    };
+    let start = Placed { q: q_after, ..end };
     Ok((end, start, NodeKind::Seam, turn))
 }
 
