@@ -3,10 +3,13 @@
 //! point inversions. Cell bounds use only conservative geometric enclosures.
 mod index;
 mod primitive;
+mod report;
 mod support;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
 use primitive::Primitive;
+use report::Estimate;
+pub use report::{DistanceLimit, DistanceReport};
 use scx_bodyq::{
     BodyqError, BodyqRefusal, PointClass, classify_point, closest_to_point, cylinder_face, face_uv,
     outward_plane,
@@ -45,13 +48,47 @@ pub struct BrepSolid {
     // both forms of pruning for this snapshot.
     boxes: Option<Vec<Extent3d>>,
     index: Option<index::FaceIndex>,
+    // Indexed in full snapshot order, even when the initial search prunes faces.
+    round_domains: Vec<bool>,
     legacy_limit: Option<u64>,
+    // Point queries rely on the domain used to enclose each trimmed face.
+    report_domains: bool,
     bounds: Aabb,
     primitive: Option<Primitive>,
 }
 
 fn query_error(err: BodyqError) -> Error {
     kernel_error(err.kind())
+}
+
+// The closest point on the entire supporting surface was removed.
+// On a surface of revolution, the nearest angle is the query's azimuth
+// (every angle ties on the axis). At that angle the meridian is a line,
+// ray or circle. All local minima form one connected set of global
+// minima, including the circle-centre tie. If any survived in the
+// interior, this set would have crossed the searched boundary.
+fn round_support(surface: &scx_surface::Surface) -> bool {
+    use scx_surface::Surface;
+    match surface {
+        Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
+        Surface::Torus(t) => t.major().mm() > t.minor().mm(),
+        _ => false,
+    }
+}
+
+// A trim can continue slightly past a pole. Do not apply the meridian
+// argument to the reflected part of a sphere or the cone's other nappe.
+fn within_latitudes(face: Face<'_>) -> bool {
+    use scx_nurbs_surface::ParamAxis::V;
+    match face.surface() {
+        scx_surface::Surface::Cone(c) => face
+            .uses()
+            .all(|u| u.geom().stays(V, c.pole().v, c.slope() > 0.)),
+        scx_surface::Surface::Sphere(_) => face
+            .uses()
+            .all(|u| u.geom().stays(V, 0., true) && u.geom().stays(V, 1., false)),
+        _ => true,
+    }
 }
 
 impl BrepSolid {
@@ -66,9 +103,11 @@ impl BrepSolid {
 
     /// Accept a validated closed solid, including one read by `scx-step`.
     /// Reject unbounded solids, sheets, wires, standalone points and spline
-    /// trims that cannot be proved inside the kernel's box domain. Recheck
+    /// or procedural trims that cannot be proved inside the kernel's box domain. Recheck
     /// orientation if it was skipped on import. The caller is still responsible
     /// for geometric validity, including absence of self-intersections.
+    /// An unproved sphere trim keeps only the broad bounds, grown to
+    /// cover the whole sphere. Point queries then remain undecided.
     ///
     /// Require caller-owned work and cancellation for all distance, normal,
     /// enclosure and closest-point queries. Their unmetered equivalents
@@ -105,19 +144,60 @@ impl BrepSolid {
         }) {
             return Err(Error::Unsupported);
         }
-        let bx = body.bounding_box().ok_or(Error::Unsupported)?;
+        // A clipped procedural cap can corrupt both the closest face
+        // and region classification, even with no shortlist. Bounds
+        // are exposed infallibly, so decline this snapshot up front.
+        let mut report_domains = true;
+        let mut bx = body.bounding_box().ok_or(Error::Unsupported)?;
+        for face in body.faces() {
+            if !report::covers_trim(face) {
+                if matches!(face.surface(), scx_surface::Surface::Procedural(_)) {
+                    return Err(Error::Unsupported);
+                }
+                // A spherical continuation stays on its support. Use
+                // the complete sphere for broad bounds only. Neither
+                // classification nor a nearest witness can rely on
+                // the original clipped face box in this snapshot.
+                let uv = scx_num::extent2d::Extent2d::from_bounds(0., 0., 1., 1.)
+                    .ok_or(Error::Defect)?;
+                let whole = face.surface().box_over(uv).ok_or(Error::Unsupported)?;
+                let margin = (face.rim_accuracy().map_or(0., |a| a.length().mm())
+                    + body.resolution().zone().mm())
+                .next_up();
+                let lo = whole.min().map(|x| (x - margin).next_down());
+                let hi = whole.max().map(|x| (x + margin).next_up());
+                bx = bx.union(Extent3d::from_corners(lo, hi).ok_or(Error::Unsupported)?);
+                report_domains = false;
+            }
+        }
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
-        let boxes = body.faces().map(index::cover).collect::<Option<Vec<_>>>();
+        let boxes = if report_domains {
+            body.faces().map(index::cover).collect::<Option<Vec<_>>>()
+        } else {
+            None
+        };
+        let round_domains = body.faces().map(within_latitudes).collect();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
-            primitive: Primitive::recognize(&body),
+            round_domains,
+            primitive: if report_domains {
+                Primitive::recognize(&body)
+            } else {
+                None
+            },
+            report_domains,
             body,
             faces,
             legacy_limit: None,
             bounds,
         })
+    }
+
+    /// Whether point queries may use the snapshot's original face boxes.
+    pub(crate) fn point_domains_proved(&self) -> bool {
+        self.report_domains
     }
 
     /// Access the unchanged native geometry for topology and display.
@@ -148,62 +228,84 @@ impl BrepSolid {
     }
 
     /// Find a boundary witness even if the global minimum is uncertain.
+    /// An unproved spherical trim costs one unit and returns [`Error::Unknown`].
     pub fn closest_with(
         &self,
         p: Point3,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Witness, Error> {
+        self.closest_checked(p, budget, stop).map(|(hit, _)| hit)
+    }
+
+    // Keep the face that stopped verification separate from the entity
+    // that supplied the best witness. They need not be the same.
+    fn closest_checked(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Witness, Option<FaceId>), Error> {
         point(p.to_array())?;
+        if !self.point_domains_proved() {
+            scx_field::charge(budget, stop, 1)?;
+            return Err(Error::Unknown);
+        }
         let search = self.nearest(p, budget, stop)?;
         let hit = search.hit;
         let distance = finite(hit.distance.mm())?;
         if !hit.point.is_finite() || distance < 0.0 {
             return Err(Error::Unknown);
         }
-        Ok(Witness {
+        let unresolved = if hit.exact
+            || self.primitive.as_ref().is_some_and(|shape| {
+                shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
+            }) {
+            None
+        } else {
+            self.unresolved_face(p, &search, budget, stop)?
+        };
+        let witness = Witness {
             member: hit.member,
             point: hit.point,
             distance: hit.distance,
-            exact: hit.exact
-                || self.primitive.as_ref().is_some_and(|shape| {
-                    shape.matches_projection(p.to_array(), hit.point.to_array(), distance)
-                })
-                || self.boundary_minima_checked(p, &search, budget, stop)?,
-        })
+            exact: unresolved.is_none(),
+        };
+        Ok((witness, unresolved))
     }
 
     // closest_to_point checked the trim edges for each visited face
     // without an inside foot. To promote its upper estimate, exclude every
-    // competing interior minimum. On a cylinder, the axial derivative gives
-    // 2(v - v_foot) for squared distance, even on the axis. If v_foot is
-    // outside the entire trim window, a minimum must be on a trim edge.
-    fn boundary_minima_checked(
+    // competing interior minimum. An exterior projection on an eligible
+    // round face leaves only the searched rim. A coincidence-band foot
+    // needs other evidence.
+    fn unresolved_face(
         &self,
         p: Point3,
         search: &index::Search,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<FaceId>, Error> {
         let hit = &search.hit;
         let zone = self.body.resolution().zone().mm();
         let limit = support::upper(p, hit, zone, 0.);
         let shortlist = search.verification_faces(limit);
         for (i, &id) in shortlist.unwrap_or(&self.faces).iter().enumerate() {
             scx_field::charge(budget, stop, 1)?;
+            // Boxes and pole checks are dense in live face order. Face IDs
+            // can have gaps after edits, so never use a raw ID as a
+            // position, nor a place in the shortlist.
+            let pos = if shortlist.is_some() {
+                self.faces.binary_search(&id).map_err(|_| Error::Defect)?
+            } else {
+                i
+            };
             // The box includes the trimmed surface, its edges, their end
             // vertices and all their recorded accuracies. An unrelated ambiguous inverse on a
             // strictly farther face cannot disqualify this witness.
             if hit.member != Entity::Face(id)
                 && let (Some(boxes), Some(limit)) = (&self.boxes, limit)
             {
-                // Boxes are dense in live face order. Face IDs can have
-                // gaps after edits, so never use a raw ID as a position.
-                let pos = if shortlist.is_some() {
-                    self.faces.binary_search(&id).map_err(|_| Error::Defect)?
-                } else {
-                    i
-                };
                 let gap = boxes.get(pos).ok_or(Error::Defect)?.separation_lower(p);
                 if gap.is_finite() && gap > limit {
                     continue;
@@ -215,6 +317,12 @@ impl BrepSolid {
                 continue;
             }
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
+            if exterior
+                && *self.round_domains.get(pos).ok_or(Error::Defect)?
+                && round_support(face.surface())
+            {
+                continue;
+            }
             if let scx_surface::Surface::Sphere(s) = face.surface() {
                 let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even
@@ -265,7 +373,7 @@ impl BrepSolid {
                 {
                     continue;
                 }
-                return Ok(false);
+                return Ok(Some(id));
             }
             let gap = match outward_plane(&self.body, id) {
                 Ok(_) if exterior => continue,
@@ -281,7 +389,7 @@ impl BrepSolid {
                     match cylinder_face(&self.body, id) {
                         Ok(cylinder) => support::cylinder(cylinder, p),
                         Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
-                            return Ok(false);
+                            return Ok(Some(id));
                         }
                         Err(e) => return Err(query_error(e)),
                     }
@@ -298,19 +406,32 @@ impl BrepSolid {
                     continue;
                 }
             }
-            if !exterior {
-                return Ok(false);
-            }
-            let uv = face.uv_box().ok_or(Error::Unknown)?;
-            if !(foot.uv.y < uv.min().y - zone || foot.uv.y > uv.max().y + zone) {
-                return Ok(false);
-            }
+            return Ok(Some(id));
         }
-        Ok(true)
+        Ok(None)
+    }
+
+    /// Classify a local point even when the nearest boundary point is uncertain.
+    /// Charges one unit plus the kernel's classification work. If the original
+    /// face boxes are unproved, charges just one and returns [`Error::Unsupported`].
+    /// Resolve region and boundary identifiers against [`Self::body`].
+    pub fn classify_at(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<PointClass, Error> {
+        point(p.to_array())?;
+        scx_field::charge(budget, stop, 1)?;
+        if !self.point_domains_proved() {
+            return Err(Error::Unsupported);
+        }
+        classify_point(&self.body, p, budget, stop).map_err(query_error)
     }
 
     /// Signed distance in the body's local frame. An uncertain nearest
-    /// point or ambiguous classification returns an undecided answer.
+    /// point, unproved sphere trim or ambiguous classification returns an
+    /// undecided answer. An unproved trim costs one unit.
     pub fn distance_at(
         &self,
         p: Point3,
@@ -327,31 +448,42 @@ impl BrepSolid {
     /// Signed point estimate with a shared budget. Upper estimates and the
     /// kernel's nonzero coincidence band never determine a signed result.
     pub fn query(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        match self.estimate(p, budget, stop)? {
+            Estimate::Value(d) => Ok(d),
+            Estimate::Undecided(_) => Err(Error::Unknown),
+        }
+    }
+
+    fn estimate(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Estimate, Error> {
         // Skip global inversion only when native supports give an analytic
         // distance and the entire point interval clears the coincidence band.
-        if let Some(shape) = &self.primitive {
+        if self.point_domains_proved()
+            && let Some(shape) = &self.primitive
+        {
             point(p)?;
             scx_field::charge(budget, stop, 1)?;
             let range = shape.bounds(Aabb { min: p, max: p })?;
             let zone = self.body.resolution().zone().mm();
             if range.lo > zone || range.hi < -zone {
-                return shape.sample(p);
+                return shape.sample(p).map(Estimate::Value);
             }
         }
         let point = Point3::from(p);
-        let hit = self.closest_with(point, budget, stop)?;
-        let d = hit.distance.mm();
-        if !hit.exact {
-            return Err(Error::Unknown);
+        let (hit, unresolved) = self.closest_checked(point, budget, stop)?;
+        if let Some(face) = unresolved {
+            return Ok(Estimate::Undecided(DistanceLimit::Nearest { face }));
         }
-        scx_field::charge(budget, stop, 1)?;
-        match classify_point(&self.body, point, budget, stop).map_err(query_error)? {
-            PointClass::On(_) if d == 0.0 => Ok(0.0),
+        let d = hit.distance.mm();
+        match self.classify_at(point, budget, stop)? {
+            PointClass::On(_) if d == 0.0 => Ok(Estimate::Value(0.0)),
+            PointClass::On(member) => Ok(Estimate::Undecided(DistanceLimit::Sign {
+                member: Some(member),
+            })),
             PointClass::In(r) if d > 0.0 => {
                 let region = self.body.region(r).ok_or(Error::Defect)?;
-                Ok(if region.is_solid() { -d } else { d })
+                Ok(Estimate::Value(if region.is_solid() { -d } else { d }))
             }
-            _ => Err(Error::Unknown),
+            _ => Ok(Estimate::Undecided(DistanceLimit::Sign { member: None })),
         }
     }
 }
@@ -445,4 +577,4 @@ impl BrepSolid {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

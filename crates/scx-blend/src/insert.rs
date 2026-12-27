@@ -4174,7 +4174,19 @@ fn blend_picked_once(
     // (on one allowance with the blend; a request that holds no such edge has been read for one:
     // the report's work too)
     let mut left = cx.budget();
-    let feet = cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cx))?;
+    // a low top's corner between edges blended wider than its walls are high (rows PF9559, PF9560):
+    // the blend of a column on the top's outline, decided from the topology before anything is built
+    // (its reading is the operation's work, whichever route builds the request)
+    let low = crate::low_corner::plan(body, asks, opts, &mut left, cx.stop);
+    let planned = left.used();
+    cx.scratch.note_charged(planned);
+    let feet = if let Some(low) = low? {
+        Some(cx.metered(&mut left, |cx| {
+            crate::low_corner::build(body, asks, &low, opts, cx, blend_given)
+        })?)
+    } else {
+        cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cx))?
+    };
     let decided;
     let opts = if opts.edge_overflow == crate::EdgeOverflow::KeepGrooveRim {
         decided = BlendOptions {
@@ -4186,7 +4198,7 @@ fn blend_picked_once(
         opts
     };
     let (made, read) = if let Some(made) = feet {
-        (made, 0)
+        (made, planned)
     } else {
         let read = left.used();
         let made = cx.metered(&mut left, |cx| picked_whole(body, asks, opts, cx))?;
@@ -4229,7 +4241,7 @@ fn picked_whole(
 /// `PF7858`, [`crate::outline::decided`]) and share no corner with another picked edge: those
 /// built first, one after another, each as alone, then the others together. A picked edge that
 /// shares a corner with one, or stands on the foot, leaves that one with the others: the kept
-/// section would need a corner of its own there, which is not built, so it rolls past, and that is said
+/// section would need a corner of its own there, which only [`crate::low_corner`] builds, so it rolls past, and that is said
 /// ([`crate::outline::feet_passed`]). Where another pick's cut overlaps one that keeps its foot, or
 /// reaches that foot ([`crate::outline::with_room`]), none is kept apart and the request is built as
 /// a whole at once (`None`), its feet rolled past. All of it is read on `body` before anything is
@@ -5761,6 +5773,28 @@ fn blend_supported(
     if let Some(back) = crate::split_back::ahead(body, asks, opts, cx) {
         return crate::split_back::blend_put_back(back, opts, &mut budget, cx);
     }
+    // a flat floor in pieces beside a whole circle, the blend's band over a line between them:
+    // blended with the splits it crosses out, then put back (row PF9587)
+    let read = budget.used();
+    let floor = crate::split_back::floor_splits(body, asks, opts, &mut budget, cx);
+    let spent = budget.used().saturating_sub(read);
+    match floor {
+        Ok(Some(back)) => crate::split_back::blend_put_back(back, opts, &mut budget, cx),
+        Ok(None) => after_spending(spent, cx, |cx| blend_crowded(body, asks, opts, cx)),
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(e)
+        }
+    }
+}
+
+/// [`blend_supported`] with no split to take out: a crowded end's seam turned first, where one is.
+fn blend_crowded(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a closed face's own seam that ends at an asked edge's end where the end would be refused
     // with it in place: turned clear first, decided from the body (row `PF915`)
     if let Some(vertex) = crate::seam_pieces::seam_end_to_turn(body, asks, cx)?
@@ -12290,8 +12324,8 @@ fn flattened(
 /// - A mitre turn (row `PF3422`) ends each round's rail on the support the two share where
 ///   the two rails cross there (the mitre's end on that face, [`crate::trace::rails_cross`],
 ///   solved from the edges' ends at the vertex, as the mitre's own crossing is found from the
-///   vertex): a leave of that rail wholly past the crossing, and past the far end of the
-///   other round's edge too, is dropped ([`past_mitre`]).
+///   vertex): a leave of that rail wholly past the crossing is dropped, unless it crosses a
+///   rounded edge short of the other round's far end ([`past_mitre`]).
 /// - A ball corner (row `PF8644`) ends each round on its section through the ball's centre: a
 ///   leave past that section is dropped ([`corner::past_ball`]). A box's front round wider than
 ///   the small chamfer at its corner runs on, past the chamfer, off the top across the right edge.
@@ -12357,27 +12391,29 @@ fn swept_short(
     })
 }
 
-/// Row `PF3422`: whether `leave` of run `r` at the mitre turn `c` lies wholly past the
-/// crossing of the two rounds' rails on the one support they share, the leave on that rail,
-/// and past the far end of the other round's edge. The mitre ends that rail at the crossing
-/// (its end on the shared face), so the rail past it is never built: a disk notch's arc
-/// side, rounded with its back, runs on past the back's vertex round the arc's circle, past
-/// the whole back, and leaves the top across the rim on the notch's far side. The pin reads
-/// no such leave: its `RailsFitTheirFaces` takes a rail leaving past an end of its edge for
-/// the corner's to trim (`leaves_past_an_end`), and the corner at the far end of the other
-/// edge is not this rail's. The crossing is [`crate::trace::rails_cross`]'s, solved from the
-/// two edges' ends at the vertex (the nearest, as the mitre's own `turn::crossing` is found
-/// from the vertex); past the far end is past the section through it square to the other
-/// edge ([`past_the_section`], as the leave is past this end's), or across the face's side edge
-/// there, short of that section where the corner is narrow (row PF8657: a base rail along an arc
-/// to a corner of 2.8 degrees). A leave past the crossing
-/// but beside the other edge or past its end at `c` stays: rounds both sides of a wall
-/// thinner than their bands (#871) leave so at the window's corners, and the crease trim
-/// builds their overlap from that leave. `false` where the other round's
-/// run is not traced, the two runs share no one support or the leave is on the other rail,
-/// the crossing is not found, the other edge is closed, or the leave crosses the edge of a
-/// round whose own rail leaves across this round's edge (the two meet, a tip both round:
-/// the crease trim builds that meeting from these leaves).
+/// Row `PF3422`: whether `leave` of run `r` at the mitre turn `c` lies wholly past the crossing of
+/// the two rounds' rails on the one support they share, the leave on that rail, and either crosses
+/// an edge no round of the request covers (row `PF9881`) or lies past the far end of the other
+/// round's edge. The mitre ends that rail at the crossing (its end on the shared face), so the rail past it is never
+/// built: a disk notch's arc side, rounded with its back, runs on past the back's vertex round the
+/// arc's circle, past the whole back, and leaves the top across the rim on the notch's far side.
+/// The pin reads no such leave: its `RailsFitTheirFaces` takes a rail leaving past an end of its
+/// edge for the corner's to trim (`leaves_past_an_end`), and the corner at the far end of the other
+/// edge is not this rail's. The crossing is [`crate::trace::rails_cross`]'s, solved from the two
+/// edges' ends at the vertex (the nearest, as the mitre's own `turn::crossing` is found from the
+/// vertex); past the far end is past the section through it square to the other edge
+/// ([`past_the_section`], as the leave is past this end's), or across the face's side edge there,
+/// short of that section where the corner is narrow (row PF8657: a base rail along an arc to a
+/// corner of 2.8 degrees). Beside the other edge, a leave across an edge that is not rounded is
+/// dropped too: a strip hardly wider than its round, along a short arc and on, has the arc's rail
+/// cross the strip's far rim there, where nothing is built. Across a rounded edge it stays: rounds
+/// both sides of a wall thinner than their bands leave so at the window's corners, and the
+/// crease trim builds their overlap from that leave. `false` where the other round's run is not
+/// traced, the two runs share no one support or the leave is on the other rail, the crossing is not
+/// found, or the leave crosses the edge of a round whose own rail leaves across this round's edge
+/// (the two meet, a tip both round: the crease trim builds that meeting from these leaves). Where the
+/// edge left across is a rounded one, `false` too where the other edge is closed, having no far end;
+/// a leave across an edge no round covers is dropped before that is asked.
 fn past_mitre(
     body: &Brep,
     plan: &Plan,
@@ -12426,6 +12462,14 @@ fn past_mitre(
     };
     if !past {
         return Ok(false);
+    }
+    // no round comes from the edge left across: the mitre is all there is to build
+    let rounded = plan.chains().iter().any(|x| {
+        let links = x.chain().links();
+        links.iter().any(|l| l.covers(leave.edge()))
+    });
+    if !rounded {
+        return Ok(true);
     }
     // two rounds whose rails leave across each other's edges meet there (a tip both round):
     // that meeting is the crease trim's, read from these leaves, so they stay
@@ -15372,6 +15416,8 @@ fn passes(
                 cx.promotes(),
             )
             .map_err(InsertError::Plan)?;
+            // planned anew, it reads again the leaves its corners end the rails short of
+            let plan = swept_short(body, plan, asks, opts, budget, cx.stop)?;
             let mut routes_out = route(body, &plan, asks, opts, budget, cx.stop)?;
             // an end left to its nets' planes above stays so (row PF6955)
             for (c, (v, r)) in plan.corners().iter().zip(&mut routes_out) {
@@ -34856,8 +34902,13 @@ impl Insert<'_> {
         let mut rests = false;
         for w in marks.windows(2) {
             let [a, b] = w else { continue };
-            // the same two ends already: the folds' and the strips' own case
-            if matches!((a.at, b.at), (RestAt::Both(_), RestAt::Both(_))) {
+            // the same two ends already: the folds' and the strips' own case. Not where a mitre's
+            // end lies at the far rim's corner, no edge between the two (row `PF9881`): two
+            // rounds as wide as their strip share it there, and each rail is one with its rim
+            if let (RestAt::Both(v), RestAt::Both(w)) = (a.at, b.at)
+                && self.one_or_linked([a.vertex, v])
+                && self.one_or_linked([b.vertex, w])
+            {
                 continue;
             }
             // a run no longer than one vertex
@@ -34939,6 +34990,13 @@ impl Insert<'_> {
             rests = true;
         }
         Ok(rests)
+    }
+
+    /// Whether two vertices are one or have an edge between them, which a fold or a strip takes.
+    fn one_or_linked(&self, [v, w]: [VertexId; 2]) -> bool {
+        let of_both = |ends: [VertexId; 2]| ends == [v, w] || ends == [w, v];
+        let beside = self.draft.vertex(v);
+        v == w || beside.is_some_and(|x| x.edges().any(|e| of_both(e.ends())))
     }
 
     /// Edge `e`'s curve, interval and ends, for [`Insert::rest_on`]; `None` where it is
