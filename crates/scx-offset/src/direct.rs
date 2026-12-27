@@ -325,8 +325,7 @@ fn edit(
             crate::blends::prepare_turn(body, faces, &[], cx)
         })?;
         let recut = cx.metered(&mut budget, |cx| {
-            let by = || levels(body, faces, request);
-            crate::blends::Recut::plan(body, faces, turn.as_ref(), by, cx)
+            recut(body, faces, turn.as_ref(), request, cx)
         })?;
         cx.metered(&mut budget, |cx| match (recut, turn) {
             (Some(recut), _) => recut.build(body, faces, cx, step),
@@ -1031,8 +1030,7 @@ impl Prepared<'_> {
         let turn = self.turn.as_ref().map_err(Clone::clone)?.as_ref();
         if self.chamfers.is_empty()
             && let Some(recut) = cx.metered(&mut budget, |cx| {
-                let by = || levels(body, &self.faces, Request::Motion(by));
-                crate::blends::Recut::plan(body, &self.faces, turn, by, cx)
+                recut(body, &self.faces, turn, Request::Motion(by), cx)
             })?
         {
             return cx.metered(&mut budget, |cx| recut.build(body, &self.faces, cx, step));
@@ -1574,6 +1572,24 @@ fn followed(mut made: Done<Moved>) -> Done<Moved> {
         own(os);
     }
     made
+}
+
+/// The bevel `request` has cut anew ([`crate::blends::Recut::plan`]). A turn is no offset of any
+/// plane, so nothing is read for one.
+fn recut(
+    body: &Brep,
+    faces: &[FaceId],
+    turn: Option<&crate::blends::Turn>,
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::blends::Recut>, OffsetError> {
+    if matches!(
+        request,
+        Request::Motion(Motion::Rotate { .. } | Motion::TurnThenShift { .. })
+    ) {
+        return Ok(None);
+    }
+    crate::blends::Recut::plan(body, faces, turn, || levels(body, faces, request), cx)
 }
 
 /// The request as offsets along the faces' outward normals, or `None` where it is not one: an

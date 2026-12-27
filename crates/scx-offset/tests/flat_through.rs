@@ -446,16 +446,17 @@ fn no_offset_reports_more_work_than_its_limit() {
         }
     }
     // The work, and how much more than that the least limit is: the check at the
-    // end shares what is left between pairs of faces.
+    // end shares what is left between pairs of faces. A move reads the floor's four sides for a
+    // bevel first: five units.
     let pinned = [
         ("slot past a bore", "offset", 485, 14),
-        ("slot past a bore", "move", 786, 6),
+        ("slot past a bore", "move", 791, 6),
         ("pocket past a bore", "offset", 433, 20),
-        ("pocket past a bore", "move", 674, 0),
+        ("pocket past a bore", "move", 679, 0),
         ("slot over a bore", "offset", 300, 0),
-        ("slot over a bore", "move", 401, 0),
+        ("slot over a bore", "move", 406, 0),
         ("slot", "offset", 428, 0),
-        ("slot", "move", 98, 0),
+        ("slot", "move", 103, 0),
     ];
     assert_eq!(costs, pinned);
 }
