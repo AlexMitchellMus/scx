@@ -1,24 +1,27 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids a file gives by their construction alone, not by their faces: the primitives of
 //! ISO 10303-42 (`BLOCK`, `SPHERE`, ...), the areas and faces swept along a line or round an
-//! axis (`EXTRUDED_AREA_SOLID`, ...), and the solid of a tree (`CSG_SOLID`) that is one primitive.
+//! axis (`EXTRUDED_AREA_SOLID`, ...), the solids of trees (`CSG_SOLID`): one primitive, or what
+//! operations (`BOOLEAN_RESULT`) make of solids of any kind and of half spaces, and the copies of
+//! solids (`SOLID_REPLICA`).
 //!
 //! In a `CSG_SHAPE_REPRESENTATION` the schema has a primitive stand only as the tree of a
 //! `CSG_SOLID`. The body is the `CSG_SOLID`, which has the name and the colour, and a fault is that
-//! of the node of the tree that has it. A tree with an operation in it (`BOOLEAN_RESULT`) is
-//! skipped, with the number of the operation.
+//! of the node of the tree that has it. [`tree`] has the nodes in order, and the operations.
 //!
-//! `scx-make` makes each of them, so what is here only says how the sizes and the placement of
-//! the file are those of its constructors, and [`area`] says what region is swept. The read decides
-//! what the data alone does ([`read()`]): a body with a fault there is [`Skipped`](crate::Skipped)
-//! with it. The build ([`build()`]) makes the body, in the document's resolution, and a body it
-//! cannot make is [`Unbuilt`](crate::Unbuilt).
+//! `scx-make` makes each of the others, so what is here only says how the sizes and the placement
+//! of the file are those of its constructors, and [`area`] says what region is swept. The read
+//! decides what the data alone does ([`plan()`]): a body with a fault there is
+//! [`Skipped`](crate::Skipped) with it. The build ([`build()`]) makes the body, in the document's
+//! resolution, and a body it cannot make is [`Unbuilt`](crate::Unbuilt).
 //!
-//! Such a body has no shell, face, edge or vertex in the file: [`ImportedBody::shells`] is empty,
-//! and so are the entities of its [`Built`](crate::Built).
+//! Such a body has no shell, face, edge or vertex of its own in the file: [`ImportedBody::shells`]
+//! is empty, and so are the entities of its [`Built`](crate::Built), also where its tree has solids
+//! by faces.
 
 mod area;
 mod touch;
+mod tree;
 
 use std::f64::consts::TAU;
 
@@ -41,6 +44,7 @@ use scx_p21::product::{BodyKind, body_kind};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::CurveRegion;
 
+use crate::assemble::Assembled;
 use crate::curves::near;
 use crate::geom::bounded::Drawn;
 use crate::geom::{default_ref, frame};
@@ -49,11 +53,22 @@ use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
 use touch::{Axis, Near, Touch};
+use tree::Count;
+pub(crate) use tree::{ByFaces, Met};
+pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 
 /// Whether the body `#id` is given by its construction.
 pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
     let kind = ex.get(id).and_then(|e| body_kind(e.name()));
     kind.is_some_and(BodyKind::is_constructed)
+}
+
+/// Whether the body `#id` is a tree with an operation in it.
+pub(crate) fn has_operation(ex: &Exchange, id: u64) -> bool {
+    let root = ex.get(id).filter(|e| e.name() == "CSG_SOLID");
+    let root = root.and_then(|e| e.params().get(1)?.as_ref_id());
+    let root = root.and_then(|root| ex.get(root));
+    root.is_some_and(|e| e.name() == "BOOLEAN_RESULT")
 }
 
 /// A solid as `scx-make` is asked for it.
@@ -85,32 +100,21 @@ enum Primitive {
     Wedge(Frame, [f64; 3], f64),
 }
 
-/// The solid `#id` in millimetres, its placement made a frame, and the entity that says so: `#id`,
-/// or the root of its tree.
+/// `solid`, the entity `#id`, as `scx-make` is asked for it: in millimetres, and its placement made
+/// a frame.
 ///
 /// # Errors
 ///
-/// What the data has wrong, at the entity that has it: [`Reader::solid`]'s causes, those of the
-/// area ([`area::read`]), a placement whose directions make no frame, and an area that is moved
-/// along its plane or turned about an axis outside it. The root of a tree that is no primitive
-/// this crate builds is [`Unsupported`](P21Error::Unsupported).
-fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<(u64, Plan), P21Error> {
-    let mut reader = Reader::new(ex, context.units);
-    let (node, solid) = match reader.solid(id)? {
-        Solid::Csg { root } => (root, reader.solid(root).map_err(|e| e.within(id))?),
-        solid => (id, solid),
-    };
-    let plan = planned(ex, node, &solid, &mut reader, context);
-    Ok((node, plan.map_err(|e| e.within(id))?))
-}
-
-/// `solid`, the entity `#id`, as `scx-make` is asked for it.
+/// What the data has wrong, at the entity that has it: the causes of the area ([`area::read`]), a
+/// placement whose directions make no frame, an area that is moved along its plane or turned about
+/// an axis outside it, and that of `count`.
 fn planned(
     ex: &Exchange,
     id: u64,
     solid: &Solid,
     reader: &mut Reader,
     context: &Resolved,
+    count: &mut Count<'_>,
 ) -> Result<Plan, P21Error> {
     let invalid = |why| P21Error::entity(id, EntityCause::Invalid(why));
     let placed = |p: Option<Frame>| p.ok_or_else(|| invalid(InvalidValue::SolidPlacement));
@@ -165,7 +169,7 @@ fn planned(
             direction,
             depth,
         } => {
-            let area = area::read(ex, swept, reader).map_err(|e| e.within(id))?;
+            let area = area::read(ex, swept, reader, count).map_err(|e| e.within(id))?;
             let by = area.moved(direction, depth);
             let by = by.ok_or_else(|| invalid(InvalidValue::SolidDirection))?;
             return Ok(Plan::Extruded(area, by));
@@ -176,7 +180,7 @@ fn planned(
             angle,
             written,
         } => {
-            let area = area::read(ex, swept, reader).map_err(|e| e.within(id))?;
+            let area = area::read(ex, swept, reader, count).map_err(|e| e.within(id))?;
             let about = area.about(&axis, near(context));
             let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
             return Ok(Plan::Revolved(area, angle, written));
@@ -192,38 +196,56 @@ fn planned(
     Ok(Plan::Primitive(primitive))
 }
 
-/// What the solid `#id` is planned as where [`read()`] reads it: a solid of no shells, as the build
-/// reads it again.
+/// What the solid `#id` is planned as where [`tree::read()`] reads it: a solid of no shells, as the
+/// build reads it again. `met` has the nodes of the file's trees read before.
 ///
 /// # Errors
 ///
-/// As [`read()`].
+/// As [`tree::read()`].
 pub(crate) fn plan(
     ex: &Exchange,
     id: u64,
     context: &Resolved,
+    met: &mut Met,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>), P21Error> {
-    read(ex, id, context).map(|_| (SolidOrSheet::Solid, Vec::new()))
+    tree::read(ex, id, context, met).map(|_| (SolidOrSheet::Solid, Vec::new()))
 }
 
 /// The body of `body`, a solid given by its construction, on what is left of `work`, and what of
-/// it is not as the file has it.
+/// it is not as the file has it. `by_faces` builds the solids by their faces in its tree.
 ///
 /// # Errors
 ///
-/// [`BuildError::Malformed`] as [`read()`], and for an axis that leaves the plane along an area as
-/// large as the one it turns ([`Area::off_plane`]); the faults of the curves round a swept area and
-/// of that ([`Area::region`]); [`BuildError::RingCloses`]; and [`BuildError::Solid`] with the constructor's refusal: a size within
-/// the document's resolution, an area on both sides of the axis it turns about. Each names the
-/// node of the tree that has it.
+/// [`BuildError::Malformed`] as [`tree::read()`], and the errors of [`tree::build()`].
 pub(crate) fn build(
     ex: &Exchange,
     body: &ImportedBody,
+    by_faces: ByFaces,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<(Brep, Assembled), BuildError> {
+    let tree = tree::read(ex, body.entity, &body.context, &mut Met::default())?;
+    tree::build(ex, body, tree, by_faces, cx, work)
+}
+
+/// The body of `plan`, the solid `#node`, on what is left of `work`, and what of it is not as the
+/// file has it.
+///
+/// # Errors
+///
+/// [`BuildError::Malformed`] for an axis that leaves the plane along an area as large as the one it
+/// turns ([`Area::off_plane`]); the faults of the curves round a swept area and of that
+/// ([`Area::region`]); [`BuildError::RingCloses`]; and [`BuildError::Solid`] with the constructor's refusal: a size within the
+/// document's resolution, an area on both sides of the axis it turns about.
+fn made(
+    ex: &Exchange,
+    node: u64,
+    plan: Plan,
+    context: &Resolved,
     cx: &mut Cx<'_>,
     work: &mut Budget,
 ) -> Result<(Brep, Vec<Note>), BuildError> {
-    let (node, plan) = read(ex, body.entity, &body.context)?;
-    let (context, mut notes) = (&body.context, Vec::new());
+    let mut notes = Vec::new();
     let made = match plan {
         Plan::Primitive(of) => {
             if let Primitive::Torus(_, [major, minor]) = of {
@@ -249,7 +271,7 @@ pub(crate) fn build(
                 return Err(P21Error::entity(node, why).into());
             }
             // What cannot move a point by more than the zone is no difference in the document.
-            let (solid, zone) = (body.entity, cx.doc.resolution().zone().mm());
+            let (solid, zone) = (node, cx.doc.resolution().zone().mm());
             // At half a turn a point is twice as far from its place as the axis was from its own.
             let by = 2.0 * off;
             if by > zone {
