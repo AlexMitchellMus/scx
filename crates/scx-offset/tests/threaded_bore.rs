@@ -13,7 +13,7 @@
 use core::f64::consts::{FRAC_PI_6, PI, TAU};
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope, Undecided, check};
 use scx_local::GapCause;
 use scx_make::{Screw, ScrewAxis, Turn, revolve, screw};
@@ -238,11 +238,24 @@ fn under_prove_a_thread_is_shelled_as_by_hand() {
         assert!(of(Proofs::Sample).is_clean(), "start {deg}");
         let report = of(Proofs::Prove);
         assert!(report.list.is_empty(), "start {deg}: {:?}", report.list);
+        // how far out the face's corners go: the old flanks end on the old floor, the grown ones on
+        // the grown floor
+        let out = |f: FaceId| {
+            let edges = made.edges().filter(|e| e.fins().any(|x| x.face == f));
+            edges
+                .flat_map(scx_brep::Edge::ends)
+                .map(|v| made.vertex(v).unwrap().point())
+                .map(|p| fmath::hypot(p.x, p.y))
+                .fold(0.0, f64::max)
+        };
         let floor = |f| {
             matches!(made.face(f).unwrap().surface(),
                 Surface::Cylinder(c) if (c.radius().mm() - FLOOR).abs() < 1e-9)
         };
-        let flank = |f| matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_));
+        let flank = |f| {
+            matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_))
+                && (out(f) - FLOOR - 0.1).abs() < 1e-4
+        };
         assert!(
             report.undecided.iter().all(|u| matches!(
                 *u,
