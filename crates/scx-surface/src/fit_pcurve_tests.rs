@@ -1715,6 +1715,7 @@ fn a_swing_beside_a_pole_is_ranked_and_never_stated_as_a_distance() {
             over,
             asked: false,
             last: f64::INFINITY,
+            previous: None,
             poles,
             priorities: None,
             proving: Proving::Every,
@@ -1855,6 +1856,84 @@ fn line_over_rippled_lines(lines: usize, ripple: f64) -> (Curve, Surface) {
     )
     .unwrap();
     (Curve::Nurbs(Arc::new(line)), face)
+}
+
+/// A changed control moves just its two linear pieces. The rest keep their
+/// samples, including the charge and the chance to stop.
+#[test]
+fn a_refit_reuses_only_the_unchanged_pieces() {
+    let (curve, surface) = line_over_rippled_lines(64, 0.0);
+    let ts: Vec<_> = (0..=64).map(|i| f64::from(i) / 64.0).collect();
+    let spans: Vec<_> = ts.windows(2).map(|w| span(w[0], w[1])).collect();
+    let mut knots = vec![0.0];
+    knots.extend(&ts);
+    knots.push(1.0);
+    let knots = KnotVector::new(1, knots).unwrap();
+    let fit = |y| {
+        let mut points: Vec<_> = ts.iter().map(|&t| [t, 0.5]).collect();
+        points[32][1] = y;
+        NurbsCurve::new(knots.clone(), points, None).unwrap()
+    };
+    let fresh = || EdgeGap {
+        surface: &surface,
+        curve: &curve,
+        width: 1e-7,
+        over: span(0.0, 1.0),
+        asked: false,
+        last: f64::INFINITY,
+        previous: None,
+        poles: Vec::new(),
+        priorities: None,
+        proving: Proving::Every,
+        deferred: false,
+        bend: None,
+    };
+    let stop = Stop::new();
+    let mut gap = fresh();
+    let round = |g: &mut EdgeGap<'_>, y, limit| {
+        let mut budget = Budget::new(limit);
+        let result = g.certify(&fit(y), &spans, 1e-6, &mut budget, &stop);
+        (result, budget.used())
+    };
+    let work = 64 * u64::from(SEEN);
+    let first = round(&mut gap, 0.5, work);
+    let previous = gap.previous.as_ref().unwrap();
+    assert!(previous.get(&fit(0.8), spans[30]).is_some());
+    assert!(previous.get(&fit(0.8), spans[31]).is_none());
+    let next = round(&mut gap, 0.8, work);
+    assert_ne!(first.0.unwrap(), *next.0.as_ref().unwrap());
+    assert_eq!(next, round(&mut fresh(), 0.8, work));
+    assert_eq!(next.1, work);
+    let short = round(&mut gap, 0.8, work - 1);
+    assert_eq!(short, round(&mut fresh(), 0.8, work - 1));
+    assert!(matches!(short.0, Err(PcurveFitError::Exhausted(_))));
+    assert_eq!(short.1, work);
+    stop.set();
+    assert_eq!(
+        round(&mut gap, 0.8, work),
+        (Err(PcurveFitError::Stopped), 0)
+    );
+}
+
+/// A sample rounded up to a knot reads the piece on its other side.
+#[test]
+fn samples_rounded_onto_the_next_piece_are_read_again() {
+    let a = 1.0_f64;
+    let b = a.next_up();
+    let over = span(a, b);
+    let knots = KnotVector::new(1, vec![a, a, b, 2.0, 2.0]).unwrap();
+    let fit = NurbsCurve::new(knots, vec![[0.0; 2], [1.0; 2], [2.0; 2]], None).unwrap();
+    let seen = Seen {
+        reach: 0.0,
+        at: a,
+        rank: 0.0,
+    };
+    let previous = PreviousSamples {
+        fit: Arc::new(fit.clone()),
+        spans: vec![(over, seen)],
+    };
+    assert!(sample_parameters(over).any(|t| t == b));
+    assert!(previous.get(&fit, over).is_none());
 }
 
 /// Row PF8096: a face's own knot lines are met the same way as the edge's knots. The line's image
@@ -2076,6 +2155,7 @@ fn a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds() {
         over,
         asked: false,
         last: f64::INFINITY,
+        previous: None,
         poles: Vec::new(),
         priorities: None,
         proving: Proving::Every,
