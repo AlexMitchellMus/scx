@@ -174507,6 +174507,7 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 
 ## PF10509 as built (12-27): what an imported solid was made from (PR #841, first step of issue #705)
 - **What it adds.** `Built::source_solid`, a `SourceSolid`: the primitive or sweep a STEP file gives the body by, in millimetres and radians in the frame of its part, and the entity that gives it. For a `CSG_SOLID` that is the primitive that is its tree, so several bodies may name one entity. `None` for a body given by its faces.
+- **Trees and copies** (since PF10132, PR #726): for a tree with operations the `Solid::Boolean` at its root, for a copy its `Solid::Replica`, each with what it is made of by entity id. The copy is not followed to what it copies, whose place would be another. `None` for a `CSG_SOLID` whose root is a solid by its faces.
 - **It fits the finished body.** The sizes are those the constructor was given. Where the build moves an axis into the plane or closes a turn, the file's own axis and angle are kept beside the turn that was built, and the note says how far the body is from them. A body the import-time heal changed has none.
 - Where a copy is, mirrored or scaled, is in `ProductTree::placements_of`. A sweep names its area or face by entity id: the caller keeps the `Exchange`.
 - The writer isn't touched: it writes the faces. The pin's reader knows none of these solids.
