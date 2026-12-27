@@ -81,6 +81,31 @@ wall at both ends. If both walls meet at one apex, `Preview::pinched`
 is true. The two fans there have distinct indices at the same point.
 Treat that as self-contact even when the indexed closure check passes.
 
+## Guided tube previews
+
+Use `sections::preview(field, guide, settings, budget, stop)` for a solid
+tube with a known open path and flat end caps. Supply a slice of
+`scx_num::frame::Frame` in path order, with Z pointing along the path.
+X sets the first spoke of each ring. Transport X smoothly so matching
+spokes turn less than 90 degrees between stations.
+
+Each cross section must be star-shaped about its frame origin, with
+one zero per ray before `sections::Settings::outer_radius`. Choose this
+radius outside the local profile and short of any neighbouring turn.
+The field supplies each crossing by metered samples. Choose the station
+spacing and spoke count to resolve bends and angular features. The
+radial tolerance controls only the bisection. At each cap the search
+uses the specified inward offset, then places the rim on the cap plane.
+The cap fan and the side triangles share the same vertex indices.
+
+The mesher charges one work unit per rim vertex before allocation,
+then one per station, sample and triangle, plus the provider's own
+charges. It refuses missing brackets, inconsistent cap samples and
+local fold evidence. Failure discards all triangles. These checks can
+miss extra crossings, hidden components and self-intersections. No
+octree cells are visited, so an empty `unresolved` list says nothing
+about field coverage. Audit the resulting mesh independently.
+
 ## Shared work limits
 
 Use `mesh_with_budget`, `mesh_refined_with_budget` or
