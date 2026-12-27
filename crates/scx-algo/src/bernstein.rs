@@ -146,8 +146,9 @@ fn pascal_wide() -> &'static [Vec<f64>] {
     })
 }
 
-/// `C(n, k)` as `f64` (Pascal's sums, rounded past `2^53`), for `n <= 2 * MAX_WIDE_DEGREE`;
-/// zero for `k > n` or a larger `n`.
+/// `C(n, k)` as `f64`, for `n <= 2 * MAX_WIDE_DEGREE`: exact for `n <= 56`, past it Pascal's
+/// sums, each rounded (an enclosure that takes it as exact needs `n <= 56`). Zero for `k > n` or
+/// a larger `n`, so a quotient by it is no number there.
 #[must_use]
 pub fn binomial(n: usize, k: usize) -> f64 {
     let common = pascal();

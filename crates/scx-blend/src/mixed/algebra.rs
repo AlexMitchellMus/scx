@@ -32,7 +32,7 @@
 //! |------------------------------|---------------------------------------|
 //! | [`V4`], [`Bez`], [`Crv`], [`Srf`] | `SmMxV4`, `SmMxBez`, `SmMxCrv`, `SmMxSrf` |
 //! | [`add`], [`sub`], [`mul`], [`lerp`], [`point`], [`dir`], [`project`] | `sm_MxAdd`, `sm_MxSub`, `sm_MxMul`, `sm_MxLerp`, `sm_MxPoint`, `sm_MxDir`, `sm_MxProject` |
-//! | `choose` (private)           | `sm_MxChoose`                         |
+//! | [`binomial`] (`scx-algo`'s)  | `sm_MxChoose`                         |
 //! | `bez_eval`, `bez_split`, `bez_elevate`, `bez_deriv`, `bez_times` (private) | `sm_MxBezEval`, `sm_MxBezSplit`, `sm_MxBezElevate`, `sm_MxBezDeriv`, `sm_MxBezTimes` |
 //! | [`eval`], [`elevate`], [`refine`], `union` (private), [`common`], [`sum`], [`times`], [`deriv`], [`map`] | `sm_MxEval`, `sm_MxElevate`, `sm_MxRefine`, `sm_MxUnion`, `sm_MxCommon`, `sm_MxSum`, `sm_MxTimes`, `sm_MxDeriv`, `sm_MxMap` |
 //! | `hermite` (private), [`constant`], [`unit_weights`], [`c1`] | `sm_MxHermite`, `sm_MxConst`, `sm_MxUnitWeights`, `sm_MxC1` |

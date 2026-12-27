@@ -520,7 +520,7 @@ solidcore::develop::flat::cell_curvature	solidcore-develop	develop/flat.rs	404	1
 solidcore::develop::flat::restrict	solidcore-develop	develop/flat.rs	420	18	sheetmetal	ported	scx_sheetmetal::spline_flat::restrict		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::same_plane	solidcore-develop	develop/flat.rs	444	12	sheetmetal	ported	scx_sheetmetal::spline_flat::same_plane		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::positive_on_line	solidcore-develop	develop/flat.rs	465	26	sheetmetal	ported	scx_sheetmetal::spline_flat::positive_on_line		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
-solidcore::develop::flat::binomial	solidcore-develop	develop/flat.rs	493	3	sheetmetal	ported	scx_sheetmetal::spline_flat::binomial		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::binomial	solidcore-develop	develop/flat.rs	493	3	sheetmetal	ported	scx_algo::bernstein::binomial		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::bernstein_on_unit	solidcore-develop	develop/flat.rs	500	22	sheetmetal	ported	scx_sheetmetal::spline_flat::bernstein_on_unit		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::de_casteljau_half	solidcore-develop	develop/flat.rs	524	17	sheetmetal	ported	scx_sheetmetal::spline_flat::de_casteljau_half		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::crease_at	solidcore-develop	develop/flat.rs	544	15	sheetmetal	ported	scx_sheetmetal::spline_flat::crease_at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
@@ -13394,7 +13394,7 @@ solidcore_nurbs::span::basis_ders	solidcore-nurbs	span.rs	57	5	curve	replaced	sc
 solidcore_nurbs::span::basis_ders_into	solidcore-nurbs	span.rs	66	47	curve	replaced	scx_nurbs::KnotVector::basis_derivs	JUDGED	PI-curve	WGJ-2 (12-06): the form evaluator reads scx-nurbs bases (NurbsSurface::jet)
 solidcore::eval::pole::cancellation	solidcore-kernel	eval/pole.rs	39	3	surface	replaced	direct call of `gamma` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::eval::pole::zero_collapsed	solidcore-kernel	eval/pole.rs	50	15	surface	ported	scx_nurbs_surface::collapse::NurbsSurface::pole_normal	JUDGED	PT64	PT64 built 12-02.
-solidcore::eval::pole::binomial	solidcore-kernel	eval/pole.rs	66	3	surface	ported	scx_nurbs_surface::collapse::binomial	JUDGED	PT64	PT64 built 12-02.
+solidcore::eval::pole::binomial	solidcore-kernel	eval/pole.rs	66	3	surface	ported	scx_algo::bernstein::binomial	JUDGED	PT64	PT64 built 12-02.
 solidcore::eval::pole::factorial	solidcore-kernel	eval/pole.rs	70	3	surface	replaced	scx_nurbs_surface::collapse::NurbsSurface::pole_normal	JUDGED	PT64	PT64 built 12-02. N_k is scaled by k!, no factorial needed
 solidcore::eval::pole::directional	solidcore-kernel	eval/pole.rs	75	13	surface	ported	scx_nurbs_surface::collapse::NurbsSurface::pole_normal	JUDGED	PT64	PT64 built 12-02.
 solidcore::eval::pole::limit_along	solidcore-kernel	eval/pole.rs	95	56	surface	ported	scx_nurbs_surface::collapse::NurbsSurface::pole_normal	JUDGED	PT64	PT64 built 12-02. interval sums in place of error sums
@@ -32566,7 +32566,7 @@ solidcore::geom::rim_coincidence::native_spans	solidcore-kernel	geom/rim_coincid
 solidcore::geom::rim_coincidence::insert_native_knot	solidcore-kernel	geom/rim_coincidence.rs	333	45	num	ported	scx_nurbs_surface::rim_coincidence::insert_native_knot	JUDGED	PF858	Forms slice 2 (12-04); stale at pin ba1011fe0d (repin3): gone from the pin
 solidcore_nurbs::rim_coincidence::split	solidcore-nurbs	rim_coincidence.rs	392	33	num	ported	scx_nurbs_surface::rim_coincidence::split	JUDGED	PF858	Forms slice 2 (12-04)
 solidcore_nurbs::rim_coincidence::restrict	solidcore-nurbs	rim_coincidence.rs	426	35	num	ported	scx_nurbs_surface::rim_coincidence::restrict	JUDGED	PF858	Forms slice 2 (12-04)
-solidcore_nurbs::rim_coincidence::choose	solidcore-nurbs	rim_coincidence.rs	462	5	num	ported	scx_nurbs_surface::rim_coincidence::choose	JUDGED	PF858	Forms slice 2 (12-04)
+solidcore_nurbs::rim_coincidence::choose	solidcore-nurbs	rim_coincidence.rs	462	5	num	ported	scx_algo::bernstein::binomial	JUDGED	PF858	Forms slice 2 (12-04)
 solidcore_nurbs::rim_coincidence::difference	solidcore-nurbs	rim_coincidence.rs	468	34	num	ported	scx_nurbs_surface::rim_coincidence::difference	JUDGED	PF858	Forms slice 2 (12-04)
 solidcore_nurbs::rim_coincidence::distance	solidcore-nurbs	rim_coincidence.rs	503	15	num	ported	scx_nurbs_surface::rim_coincidence::distance	JUDGED	PF858	Forms slice 2 (12-04)
 solidcore_nurbs::rim_coincidence::qualify	solidcore-nurbs	rim_coincidence.rs	519	27	num	ported	scx_nurbs_surface::rim_coincidence::qualify	JUDGED	PF858	Forms slice 2 (12-04)
