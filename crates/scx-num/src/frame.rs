@@ -28,7 +28,7 @@ use core::fmt;
 
 use crate::error::ErrorKind;
 use crate::interval::Ivl;
-use crate::math::{Affine, EFF_ZERO};
+use crate::math::{Affine, EFF_ZERO, square_range};
 use crate::vector2d::{Point2, UnitVec2, Vec2};
 use crate::vector3d::{Point3, UnitVec3, Vec3};
 
@@ -473,7 +473,13 @@ impl Frame {
         let x = ax * (self.x.length_any_order() / ax.length_any_order());
         let z = az * (sense.sign() * self.z.length_any_order() / az.length_any_order());
         let tol = IMAGE_SQUARE;
-        // An infinite length would let any z pass for square to `A y`.
+        // An infinite length would let any z pass for square to `A y`: past the range of its
+        // square, `A y` is taken smaller.
+        let ay = if ay.length_squared().is_finite() {
+            ay
+        } else {
+            ay * square_range(&[ay])
+        };
         let across = ay.length();
         let fits = origin.is_finite()
             && x.is_finite()
@@ -1035,6 +1041,31 @@ mod tests {
                 assert_eq!(Frame::WORLD.transformed(&a), Some((Frame::WORLD, expected)));
             }
         }
+    }
+
+    /// A map that keeps the axes square has its frame however far apart its stretches are,
+    /// also where the square of the length of the image of y overflows.
+    #[test]
+    fn a_very_long_image_of_y_keeps_a_square_frame() {
+        for (x, y) in [(1e-13, 1e155), (1.0, 1e200), (1e-140, 1e300)] {
+            for (z, expected) in [(1.0, Sense::Forward), (-1.0, Sense::Reversed)] {
+                let a = Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN);
+                assert_eq!(Frame::WORLD.transformed(&a), Some((Frame::WORLD, expected)));
+            }
+        }
+    }
+
+    /// An image past the largest number is not an image, though the other two axes have theirs.
+    #[test]
+    fn an_image_of_y_past_the_range_has_no_frame() {
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        // y is (h, h, 0), and the map takes it to (0, h 3e308, 0) or so.
+        let x = Vec3::new(half, -half, 0.0);
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let (big, unit) = (Vec3::Y * 1.5e308, Vec3::X);
+        let a = Affine::from_axes(big + unit, big - unit, Vec3::Z, Point3::ORIGIN);
+        assert!(!a.apply_vec(*f.y()).is_finite() && a.apply_vec(*f.x()).is_finite());
+        assert_eq!(f.transformed(&a), None);
     }
 
     /// A singular map gives no frame at these scales, though the rounding of its images can
