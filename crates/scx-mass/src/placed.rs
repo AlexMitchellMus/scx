@@ -58,6 +58,8 @@
 //! With `L` the reach about the reference, a volume moment of degree `k` has a field within
 //! `L^(k+1)` whose divergence is within `L^k`: it changes by at most `L^k (swept + L walls)`.
 
+use core::convert::Infallible;
+
 use scx_brep::{Brep, Face, FaceSide};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
@@ -1027,7 +1029,11 @@ impl Placement {
         // identical charts only that frame moves. Bound the exact map G F^-1
         // by (G - M F) F^-1, retaining M as the requested move. Require the
         // same reading at both ends, and still compare every record below.
-        let axial = match (Axial::of(source), Axial::of(copy)) {
+        let read = |b: &Brep| match Axial::of(b, || Ok::<(), Infallible>(())) {
+            Ok(own) => own,
+            Err(e) => match e {},
+        };
+        let axial = match (read(source), read(copy)) {
             (None, None) => None,
             (Some(p), Some(q)) if p.id == q.id => {
                 let (shift, turn) = off_frame(map, &p.frame, &q.frame);

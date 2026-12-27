@@ -2914,6 +2914,48 @@ fn close_corner(
     Ok(())
 }
 
+/// What a wall `place` off its own place adds to the flux through a patch read in its own frame:
+/// the wall's area below the trim, its height the trim's. Read on the chords between the trims'
+/// samples, so an estimate, as [`rim`] is.
+fn walls_off(
+    surface: &Surface,
+    trims: impl Iterator<Item = impl Iterator<Item = Point2>>,
+    set: Set,
+    (place, size): (f64, f64),
+    error: &mut [f64; MAX_COMPONENTS],
+) {
+    let mut wall = 0.0;
+    for trim in trims {
+        let points: Vec<Point3> = trim.map(|q| surface.point(q)).collect();
+        for w in points.windows(2) {
+            if let [p, q] = w {
+                wall += p.z.abs().max(q.z.abs()) * p.distance(*q);
+            }
+        }
+    }
+    let powers = set.powers();
+    for (e, k) in error.iter_mut().zip(powers).skip(set.volume_start()) {
+        if k > 0 {
+            *e += (1..k).fold(place * wall, |a, _| a * size);
+        }
+    }
+}
+
+/// The size, reference and sides of a patch read in its own frame, from its box there over the
+/// `uv` the rules run on: the same in every pose. Its floor and walls carry no flux only while `z`
+/// is read from the frame's origin, so the reference moves along `x` and `y` alone and the size
+/// is no less than the farthest `z`. `most` stands in for a box that cannot be enclosed.
+fn local_scale(surface: &Surface, most: f64, [u, v]: [(f64, f64); 2]) -> (f64, Point3, Vec3) {
+    let uv = Extent2d::from_bounds(u.0, v.0, u.1, v.1);
+    let Some(b) = uv.and_then(|uv| surface.box_over_whole_arcs(uv)) else {
+        return (most, Point3::ORIGIN, Vec3::new(most, most, most));
+    };
+    let (lo, hi) = (b.min(), b.max());
+    let size = b.max_length().max(lo.z.abs()).max(hi.z.abs());
+    let mid = reference(b.mid(), size);
+    (size, Point3::new(mid.x, mid.y, 0.0), hi - lo)
+}
+
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
 /// to the error, the surface evaluated about `near`'s net where there is one and the closure as
 /// it says, the inner integrals' error read by the outer rule as `inner_error` says.
@@ -2935,12 +2977,9 @@ fn attempt(
     let bbox = face
         .bounding_box()
         .ok_or(MassError::Unsupported(MassUnsupported::NoBox { at }))?;
-    let (surface, size, reference, sides) = if let Some((s, d)) = native {
-        (s, d, Point3::ORIGIN, Vec3::new(d, d, d))
-    } else {
-        let size = bbox.max_length();
-        let at = reference(bbox.mid(), size);
-        (face.surface(), size, at, bbox.max() - bbox.min())
+    let surface = match native {
+        Some((s, _)) => s,
+        None => face.surface(),
     };
     let domain = surface.domain();
     let periods = (domain.u.period(), domain.v.period());
@@ -2982,7 +3021,10 @@ fn attempt(
     let mut area_owed = None;
     if pieces.is_empty() || !(u_lo <= u_hi && v_lo <= v_hi) {
         return Ok(FaceIntegral {
-            reference,
+            reference: match native {
+                Some(_) => Point3::ORIGIN,
+                None => reference(bbox.mid(), bbox.max_length()),
+            },
             value,
             error,
             edges: 0.0,
@@ -2996,6 +3038,22 @@ fn attempt(
         .map(|(pts, _)| Extent::of(pts.iter().map(|(_, q)| *q)))
         .collect();
     let base = base_v(surface, &extents);
+    let (size, reference, sides) = if let Some((s, d)) = native {
+        local_scale(s, d, [(u_lo, u_hi), (v_lo.min(base), v_hi.max(base))])
+    } else {
+        let size = bbox.max_length();
+        (size, reference(bbox.mid(), size), bbox.max() - bbox.min())
+    };
+    let place = match native {
+        Some(_) => Terms::of(face.surface()).stored().length(),
+        None => 0.0,
+    };
+    if place > 0.0 {
+        let read = sampled.iter().map(|(pts, _)| pts.len() as u64).sum();
+        meter.charge(read).map_err(|f| fail(at, f))?;
+        let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
+        walls_off(surface, trims, set, (place, size), &mut error);
+    }
     let area = area_estimate(sides);
     let powers = set.powers();
     let mut scale = [0.0; MAX_COMPONENTS];
@@ -3018,7 +3076,9 @@ fn attempt(
     let (evaluated, origin, off) = match (local, &near.surface) {
         (Some(l), _) => (&l.net, world + l.c, still),
         (None, Some((moved, off))) => (moved, reference, *off + Terms::of(surface).stored()),
-        (None, None) => (surface, world, still),
+        // Read in its own frame, a patch is known no better for it: the body's faces are each
+        // stored where the body lies.
+        (None, None) => (surface, world, Vec3::new(place, place, place)),
     };
     // A moved net's derivatives are bounded from its polygon, and its inner rule reads that
     // bound (74 `MR2a` as built). A net in place does so only in a stuck face's last

@@ -54,7 +54,13 @@ fn moved(b: &Brep, a: &Affine, doc: Document) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
-fn copies(b: &Brep, doc: Document, exact: f64) -> Mass {
+/// How far apart two faces may stand that are each stored at `far`: some last places of it.
+fn stored(a: &Affine) -> f64 {
+    8.0 * f64::EPSILON * a.translation_part().length()
+}
+
+/// `open` is the area over which a face off its place moves the volume.
+fn copies(b: &Brep, doc: Document, exact: f64, open: f64) -> Mass {
     let acc = RelAccuracy::new(1e-9).unwrap();
     let spec = MassSpec::new(acc);
     let (own, work) = measure(b, &spec);
@@ -88,8 +94,11 @@ fn copies(b: &Brep, doc: Document, exact: f64) -> Mass {
             && (v.value - m.volume).abs() <= m.error.volume + v.error
             && (m.volume - own.volume).abs() <= own.error.volume
             && (m.volume - exact).abs() <= m.error.volume
-            && m.error.volume <= 2.0 * own.error.volume
-            && kept.is_some_and(|p| p.volume == own.volume)
+            && m.error.volume <= 2.0 * own.error.volume + stored(&a) * open
+            && (stored(&a) == 0.0 || m.error.volume > own.error.volume)
+            && kept.is_some_and(|p| {
+                p.volume == own.volume && p.error.volume <= 2.0 * own.error.volume
+            })
             && full.is_clean();
         if !good {
             failures.push(format!(
@@ -125,7 +134,12 @@ fn the_ring_left_at_the_base_of_a_cone() {
         // Integrate 2 pi x h (1 - x/r) from the stored bore radius to r.
         let g = r - bore;
         let exact = PI * h * g * g * (1.0 - 2.0 * g / (3.0 * r));
-        let m = copies(&cut(&outer.body, &tool.body, doc), doc, exact);
+        let m = copies(
+            &cut(&outer.body, &tool.body, doc),
+            doc,
+            exact,
+            4.0 * PI * r * g,
+        );
         // At height w u the section is an annulus of width g (1 - u).
         // Integrate its area, and pi (outer^4 - inner^4) / 4 for each
         // transverse second moment. Factor out g before evaluating.
@@ -158,7 +172,12 @@ fn the_notch_beside_a_pole() {
             let tool = block(&at, sizes, &mut cx).unwrap();
             // Three quarters of the ball plus the signed integral of half-discs.
             let exact = PI * (r * r * r + 0.5 * g * (r * r - g * g / 3.0));
-            copies(&cut(&ball.body, &tool.body, doc), doc, exact);
+            copies(
+                &cut(&ball.body, &tool.body, doc),
+                doc,
+                exact,
+                8.0 * PI * r * r,
+            );
         }
     }
 }
@@ -207,5 +226,111 @@ fn the_bored_plate_keeps_its_principal_moments() {
             }
         }
         assert!(own.placed(&at, RelAccuracy::new(1e-16).unwrap()).is_none());
+    }
+}
+
+/// The countersink's cone is known by its mouth, far narrower than the body, and the cap stands
+/// off the ball's axis: neither the mouth nor the ball's middle is the patch's own size or place.
+#[test]
+fn a_patch_is_read_at_its_own_size_and_place() {
+    let doc = Document::default();
+    let mut kit = PlainCx::new();
+    let mut cx = kit.cx(&doc);
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let own = up(0.0, 0.0, 0.0);
+    let (r, h, mouth) = (20.0, 30.0, 1e-4);
+    let round = cylinder(&own, mm(r), mm(h), &mut cx).unwrap();
+    let sink = cone(&own, [mm(mouth), mm(30.0)], mm(h), &mut cx).unwrap();
+    // The two meet at the height w. Integrate pi (r^2 - q^2), q from the mouth to r.
+    let w = h * (r - mouth) / (30.0 - mouth);
+    let exact = PI * w * (r * r - (r * r + r * mouth + mouth * mouth) / 3.0);
+    let (m, work) = measure(&cut(&round.body, &sink.body, doc), &spec);
+    assert!((m.volume - exact).abs() <= 1e-13 * exact, "{m:?} {exact}");
+    assert!(work < 40_000, "{work}");
+
+    let (r, s) = (1e4, 1.0);
+    let ball = sphere(&own, mm(r), &mut cx).unwrap();
+    let rest = block(
+        &up(-2.0 * r, -2.0 * r, -2.0 * r),
+        [3.0 * r - s, 4.0 * r, 4.0 * r].map(mm),
+        &mut cx,
+    );
+    let cap = cut(&ball.body, &rest.unwrap().body, doc);
+    let exact = PI * s * s * (r - s / 3.0);
+    // Integrate pi q^4 / 4 with q^2 = t (2 r - t), t the depth under the top.
+    let across = PI / 4.0 * (s * s * s) * (4.0 * r * r / 3.0 - r * s + s * s / 5.0);
+    let along = PI * (s * s * s) * (2.0 * r / 3.0 - s / 4.0);
+    let deep = PI * (s * s * s * s) * (r / 2.0 - s / 5.0);
+    let mean = along / exact;
+    let (m, _) = measure(&cap, &spec);
+    assert!((m.volume - exact).abs() <= m.error.volume, "{m:?} {exact}");
+    let i = m.inertia().unwrap();
+    assert!((i.xx - 2.0 * across).abs() <= 1e-9 * i.xx, "{i:?} {across}");
+    let side = across + deep - exact * mean * mean;
+    for (t, u) in [(i.yy, side), (i.zz, side)] {
+        assert!((t - u).abs() <= 1e-9 * u, "{t} {u}");
+    }
+}
+
+/// A body made far out is stored to the rounding there: what its faces miss each other by is in
+/// the stated error, though each patch is read in its own frame.
+#[test]
+fn a_ring_made_far_out_states_where_it_is_stored() {
+    let doc = Document::default();
+    let mut kit = PlainCx::new();
+    let mut cx = kit.cx(&doc);
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let (r, h, bore) = (0.3, 0.4, 0.3 - 2e-5);
+    let g = r - bore;
+    let exact = PI * h * g * g * (1.0 - 2.0 * g / (3.0 * r));
+    for a in motions() {
+        let at = |z: f64| Frame::new(a.apply(Point3::new(0.0, 0.0, z)), a.z_axis(), a.x_axis());
+        let outer = cone(&at(0.0).unwrap(), [mm(r), mm(0.0)], mm(h), &mut cx).unwrap();
+        let tool = cylinder(&at(-0.1).unwrap(), mm(bore), mm(0.6), &mut cx).unwrap();
+        let (m, _) = measure(&cut(&outer.body, &tool.body, doc), &spec);
+        let off = (m.volume - exact).abs();
+        assert!(off <= m.error.volume, "{a:?} {off} {m:?}");
+        assert!(m.error.volume <= 1e-3 * exact, "{a:?} {m:?}");
+    }
+}
+
+/// A copy is given the source's mass for its own motion and no other: a map farther off than the
+/// accuracy allows, a mirror, a scaling and another body's copy have none.
+#[test]
+fn a_copy_placed_by_another_motion_has_no_mass_from_its_source() {
+    let doc = Document::default();
+    let mut kit = PlainCx::new();
+    let mut cx = kit.cx(&doc);
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    let ball = sphere(&up(0.0, 0.0, 0.0), mm(10.0), &mut cx).unwrap();
+    let mut make = |g: f64| {
+        let at = up(0.0, g, -20.0);
+        let tool = block(&at, [mm(20.0), mm(20.0 - g), mm(40.0)], &mut cx).unwrap();
+        cut(&ball.body, &tool.body, doc)
+    };
+    let (b, other) = (make(3.0), make(3.0 + 1e-6));
+    let (own, _) = measure(&b, &MassSpec::new(acc));
+    let from = |copy: &Brep, a: &Affine| {
+        Placement::between(&b, copy, a).and_then(|at| own.placed(&at, acc))
+    };
+    for a in motions() {
+        let copy = moved(&b, &a, doc);
+        let (x, y, z, o) = (a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part());
+        let at = |x, y, z, o: Vec3| Affine::from_axes(x, y, z, Point3::ORIGIN + o);
+        let true_centre = a.apply(own.centroid().unwrap());
+        // The reach is some 17 mm: a slip of 1e-9 mm is allowed, and in the errors; 1e-7 is not.
+        let slip = |d: f64| at(x, y, z, o + x * d);
+        let near = from(&copy, &slip(1e-9)).unwrap();
+        let c = near.centroid().unwrap();
+        let allowed = near.error.first.length() / near.volume;
+        assert!(c.distance(true_centre) <= allowed, "{a:?} {near:?}");
+        assert!(allowed >= 1e-9, "{a:?} {near:?}");
+        assert!(from(&copy, &slip(1e-7)).is_none(), "{a:?}");
+        let turned = at(x + y * 1e-7, y - x * 1e-7, z, o);
+        assert!(from(&copy, &turned).is_none(), "{a:?}");
+        assert!(from(&copy, &at(x, y, -z, o)).is_none(), "{a:?}");
+        let k = 1.0 + 1e-8;
+        assert!(from(&copy, &at(x * k, y * k, z * k, o)).is_none(), "{a:?}");
+        assert!(from(&moved(&other, &a, doc), &a).is_none(), "{a:?}");
     }
 }
