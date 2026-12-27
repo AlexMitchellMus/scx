@@ -214,6 +214,7 @@ mod g2_boss_rim;
 mod g2_corner_insert;
 mod g2_corner_truth;
 mod g2_hook;
+mod g2_pocket_floor;
 mod g2_round_over_hole;
 mod g2_turn_mitre;
 mod gable_rim_turn;
