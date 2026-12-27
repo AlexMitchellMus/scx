@@ -5732,15 +5732,16 @@ fn lattice(
             }
             let Some(e) = rules.spacing([lo.y, hi.y]) else {
                 cone_rows(rules, r0, slope, lo.y, hi.y, &mut rows);
-                // A cone with rows of its own, shaped to a smallest angle: rows about
-                // isometric instead ([`cylinder_rows`], at its wider rim), the triangulation
-                // shaping ends near. The cone's rows are far apart (a radius ratio between
+                // A cone shaped to a smallest angle or trimmed across its rows needs
+                // about isometric spacing ([`cylinder_rows`], at its wider rim).
+                // The cone's rows are far apart (a radius ratio between
                 // them), right for the chord alone, but a node shaping asks on its seam then
                 // lies between two of them and is fanned to many points of each by triangles
                 // over several steps in `u`, past the chord; each round's centroids run a front
                 // round the face, past its rounds (PF3167). Between rows a step apart a node
-                // is joined to its neighbours only.
-                if s.shape.is_some() && !rows.is_empty() {
+                // is joined to its neighbours only. A slanted rim puts boundary nodes
+                // between the rows in the same way (#740).
+                if !rows.is_empty() && (s.shape.is_some() || slanted_rim(s, scale, rules.zone)) {
                     return cylinder_rows(rules, surface, lo, hi, scale, s);
                 }
                 for row in &mut rows {
@@ -6288,6 +6289,17 @@ impl RoundRows {
         }
         dphi
     }
+}
+
+/// In the cone's scaled chart, a level rim changes only u and a ruling
+/// (including the seam) changes only v. Ignore noise within the resolution.
+fn slanted_rim(s: &Points, scale: (f64, f64), zone: f64) -> bool {
+    s.segments.iter().any(|&[a, b]| {
+        let (Some(a), Some(b)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
+            return false;
+        };
+        (a.x - b.x).abs() * scale.0 > zone && (a.y - b.y).abs() * scale.1 > zone
+    })
 }
 
 /// A cylinder face's rows: about isometric, each row's step the angle the chord allows (a
@@ -7311,6 +7323,27 @@ mod tests {
         );
         assert_eq!(first.len(), 6);
         assert_eq!(s.chart_triangles(&first).unwrap(), before);
+    }
+
+    #[test]
+    fn level_rims_and_split_rulings_keep_the_sparse_cone_rows() {
+        let chart = |rise| Points {
+            uv: vec![
+                Point2::new(0., 0.),
+                Point2::new(TAU, 0.),
+                Point2::new(TAU, 3.),
+                Point2::new(TAU, 8.),
+                Point2::new(PI, 8. + rise),
+                Point2::new(0., 8.),
+            ],
+            segments: vec![[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]],
+            ..Points::default()
+        };
+        let zone = 1e-6;
+        let scale = (5., 1.25);
+        assert!(!slanted_rim(&chart(0.), scale, zone));
+        assert!(!slanted_rim(&chart(0.5 * zone), scale, zone));
+        assert!(slanted_rim(&chart(-1.), scale, zone));
     }
 
     #[test]
