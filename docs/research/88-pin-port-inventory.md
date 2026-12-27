@@ -171651,3 +171651,15 @@ on its rim, which the kernel's search has already read.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10247 as built (12-27)
+
+PR #801 (donmahallem, issue #787): fifteen private binomials are `scx_algo::bernstein::binomial`. No crate gains a dependency.
+
+- **Range.** The shared one is exact to degree 56, rounded sums to 1024, zero past that. The callers stay below it: products of nets and spans of at most degree 31, the rim proof 32, the deviation's products 48, a rational dome's star test 92. The mixed corner's `compose` could pass it on paper (a surface of degrees 31 and 31 under an edge of degree 17); the private form overflowed there too, from degree 1021.
+- **What changes.** `canal.rs` and `path_plane/law.rs` from degree 11, where their products of rounded quotients were off by up to 1.5 units in the last place at degree 31 and 5.5 at 48. The other thirteen agree with the shared one to degree 54, and differ in the last digits past it. No bound was derived from the old error: the canal's and the law's margins count far more roundings than the binomials had.
+- **Cost.** Through the table alone the quotient step of a rational surface's partials took twice as long, and a whole second-order jet 9 % more. The rows to degree 6 are now read in the caller, and the step costs what it did (6.6 ns at first order, 26.4 against 25.0 at second, 56.4 against 59.0 at third).
+- **Left as they are:** scx-nurbs, below scx-algo; scx-paths, which does not depend on it; those that give an interval, an integer or a whole row at a time (scx-boolean `tangent_wall`, scx-make `screw::fold`, scx-forms `fill::regularity`, scx-ssi `parallel::fine`, scx-sheetmetal `seg`); and scx-surface's two private tables (`intersect`, to degree 9, and `certificate::span`).
+- **Open, on main as before:** scx-sheetmetal `spline_flat` takes `C(n, k)` as exact in an enclosure, which is not so where the line's polynomial passes degree 56 (a sheet of degree 10 or more along the line).
+- Tests: scx-algo `binomials_are_exact_to_degree_56`.
+- sampled, retries, slow-downs, forgone: none.
