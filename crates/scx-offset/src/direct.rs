@@ -127,7 +127,9 @@ pub fn move_faces(
 /// A bevel across the end arc of a round takes both of its
 /// triangular ends with it when they close on the tangent walls, and a
 /// chord chamfer there each end that closes. Each one not picked is
-/// said ([`scx_brep::op::WarningKind::FaceUsedUp`]). An end not shown
+/// said ([`scx_brep::op::WarningKind::FaceUsedUp`], or
+/// [`EndWentWithBlend`](scx_brep::op::WarningKind::EndWentWithBlend)
+/// where it is the chamfer's own flat end). An end not shown
 /// to be closed over whole (a hole or an edge more of its own, a part
 /// that reaches past the round) is not taken, and where the heal fails
 /// there the refusal names it.
