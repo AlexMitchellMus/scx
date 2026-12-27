@@ -7417,7 +7417,7 @@ fn run<R: Reach>(
         Size::Chamfer(_) => {
             let [r0, r1] = at.offsets;
             let measured = asked
-                .held(e.named(), reading.faces, theta, section)
+                .held(e.named(), own_faces, theta, section)
                 .map_err(size_err)?
                 .is_some_and(|held| {
                     let [d0, d1] = held.setbacks.map(Length::mm);

@@ -279,6 +279,27 @@ fn twin_nearer(a: &Support, b: &Support, fa: f64, ra: f64) -> bool {
     past > -unclear
 }
 
+/// Whether the chamfer of `distance` along the first face, at `angle` to it, is the one pair of
+/// offsets its feet on the faces' curves have: there is one, it belongs to no feet nearer the edge
+/// ([`twin_nearer`]), and the straight section it is read back on holds the angle.
+pub(crate) fn offsets_hold_angle(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> bool {
+    angle + wedge < core::f64::consts::PI
+        && angle_twinned(wedge, kappa, distance, angle) == Some(false)
+}
+
+/// Whether the offsets of that chamfer belong to feet nearer the edge too; `None` where it has none.
+fn angle_twinned(wedge: f64, kappa: [f64; 2], distance: f64, angle: f64) -> Option<bool> {
+    let asked = Asked::DistanceAngle { distance, angle };
+    let Section::Fits {
+        offsets: [ra, _], ..
+    } = offsets(wedge, kappa, asked)
+    else {
+        return None;
+    };
+    let [a, b] = supports(wedge, kappa);
+    Some(twin_nearer(&a, &b, distance, ra))
+}
+
 /// The arc length along `b` where the ray from `from` along the unit `dir` meets it first.
 fn ray_meets(b: &Support, from: Vec2, dir: Vec2) -> Option<f64> {
     let k = b.kappa;
@@ -1266,7 +1287,7 @@ type Bends = ([Vec3; 2], [f64; 2]);
 ///
 /// [`TraceError::NotTwoFaces`] where a face is missing, [`TraceError::NoFoot`] where its
 /// curvature does not read.
-fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
+pub(crate) fn bends_at(body: &Brep, e: EdgeId, r: &Reading) -> Result<Option<Bends>, TraceError> {
     let [b0, b1] = r.into;
     let towards = [unit(b1 - b0 * b0.dot(b1)), unit(b0 - b1 * b1.dot(b0))];
     let [Some(m0), Some(m1)] = towards else {
