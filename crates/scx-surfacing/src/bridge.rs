@@ -1557,8 +1557,17 @@ fn chain_lines<'b>(
         };
         let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
         let res = cx.doc.resolution();
-        ChainLine::new(s.body, s.chain, closed, toward, how, MIN_IN_PLANE, res)
-            .map_err(BridgeError::Frames)
+        ChainLine::new(
+            s.body,
+            s.chain,
+            closed,
+            toward,
+            how,
+            MIN_IN_PLANE,
+            s.order,
+            res,
+        )
+        .map_err(BridgeError::Frames)
     };
     Ok((line(a, ma, mb)?, line(b, mb, ma)?))
 }
