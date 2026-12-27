@@ -195,27 +195,10 @@ impl NetShape {
     }
 }
 
-/// The spans of positive length of `knots` for `count` control points of degree `p`, each
-/// by the index `s` of its first knot.
-fn spans(knots: &[f64], p: usize, count: usize) -> Vec<usize> {
-    (p..count)
-        .filter(|&s| matches!((knots.get(s), knots.get(s + 1)), (Some(a), Some(b)) if a < b))
-        .collect()
-}
-
 impl<const D: usize> PatchTree<D> {
     fn build(surface: &NurbsSurface<D>) -> Self {
-        let points = surface.points();
-        let us = spans(
-            surface.knots(ParamAxis::U),
-            surface.degree(ParamAxis::U),
-            points.nrows(),
-        );
-        let vs = spans(
-            surface.knots(ParamAxis::V),
-            surface.degree(ParamAxis::V),
-            points.ncols(),
-        );
+        let us: Vec<usize> = surface.knot_vector(ParamAxis::U).span_indices().collect();
+        let vs: Vec<usize> = surface.knot_vector(ParamAxis::V).span_indices().collect();
         let patches: Vec<[usize; 2]> = us
             .iter()
             .flat_map(|&su| vs.iter().map(move |&sv| [su, sv]))

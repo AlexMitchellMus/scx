@@ -8,8 +8,8 @@
 //! `2a14f1be`, `src/dyadic/log.rs` and `src/dyadic/fast.rs`). The steps of `atanh` are also those
 //! of Rattle's `ln_of_quotient` (<https://github.com/anthropics/rattle>, commit `3237c149`,
 //! `log.rt`). `docs/06-licence-and-source.md` and `NOTICE` record this. The code from `of_root` to
-//! `atanh` is the text that has a proof: research note 70, section 4.2a, says where it is and what
-//! it covers.
+//! `atanh` is the text that has a proof, and so are the functions of `hyper.rs`: research note 70,
+//! section 4.2a, says where the proof is and what it covers.
 //!
 //! Each product that [`two_prod_err`] takes is in its range: `a` and `x` are in `[2^-12, 2^400]`,
 //! the root of `of_root` is in `[2^-5, 2^401]`, and in `atanh` the quotient is in `[1, 2^54]` and
@@ -18,8 +18,7 @@
 //! The speed, before and after, MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one
 //! core pinned: `asinh` in `[-10, 10]` 70 ns and 22 ns, `acosh` in `[1, 20]` 53 ns and 22 ns,
 //! `atanh` in `(-1, 1)` 52 ns and 20 ns (wasm32: 77 ns and 24 ns, 63 ns and 25 ns, 73 ns and 26 ns).
-//!
-//! The slowest call seen: 34 µs, as before (research note 70, section 4.2a).
+//! Research note 70, section 4.2a, has the time of the slowest calls.
 
 use super::hyper::{acosh_rare, asinh_rare, atanh_rare};
 use super::log::fast_ln;
@@ -120,12 +119,12 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// One function: with the fast path, as it was before (now its `*_rare`), its last phase, and
-    /// where the last phase and the fast path have a value.
+    /// One function: with the fast path, its rare path alone, its last phase, and where the last
+    /// phase and the fast path have a value.
     struct Inverse {
         name: &'static str,
         now: fn(f64) -> f64,
-        before: fn(f64) -> f64,
+        rare: fn(f64) -> f64,
         last: fn(f64) -> f64,
         /// The finite arguments whose result is not 0.
         domain: fn(f64) -> bool,
@@ -142,7 +141,7 @@ mod tests {
         Inverse {
             name: "asinh",
             now: asinh,
-            before: asinh_rare,
+            rare: asinh_rare,
             last: accurate::asinh,
             domain: |x| x != 0.0 && x.is_finite(),
             passes: |x| {
@@ -155,7 +154,7 @@ mod tests {
         Inverse {
             name: "acosh",
             now: acosh,
-            before: acosh_rare,
+            rare: acosh_rare,
             last: accurate::acosh,
             domain: |x| x > 1.0 && x.is_finite(),
             passes: |x| {
@@ -167,7 +166,7 @@ mod tests {
         Inverse {
             name: "atanh",
             now: atanh,
-            before: atanh_rare,
+            rare: atanh_rare,
             last: accurate::atanh,
             domain: |x| x != 0.0 && x.abs() < 1.0,
             passes: |x| {
@@ -183,9 +182,9 @@ mod tests {
     ];
 
     impl Inverse {
-        /// Checks the function bit for bit against the one before the fast path.
+        /// Checks the function bit for bit against its rare path.
         fn check(&self, x: f64) {
-            let (got, want) = ((self.now)(x), (self.before)(x));
+            let (got, want) = ((self.now)(x), (self.rare)(x));
             assert_eq!(got.to_bits(), want.to_bits(), "{}({x:e})", self.name);
         }
 
@@ -268,8 +267,8 @@ mod tests {
         run(count(100_000_000));
     }
 
-    /// The vendored worst cases of CORE-MATH, with both signs: the last phase gives the result that
-    /// the function had before. The fast path leaves those outside its range and those beside a
+    /// The vendored worst cases of CORE-MATH, with both signs: the last phase gives the result of
+    /// the function. The fast path leaves those outside its range and those beside a
     /// halfway point; the others lie beside a double, for the directed roundings.
     #[test]
     fn the_worst_cases_reach_the_last_phase() {

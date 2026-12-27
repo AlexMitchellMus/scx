@@ -20,6 +20,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
+- [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
 - [`ball-dish-film-loses-its-filling`](#ball-dish-film-loses-its-filling): a ball's dish filled again by a ball one resolution smaller loses the filling, and the body is called a solid.
 - [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
 - [`bar-resized-to-a-flat-s-chord-loses-the-flat`](#bar-resized-to-a-flat-s-chord-loses-the-flat): a round bar whose flat ends short of one end, given a smaller radius, comes out without the flat or too large.
@@ -318,6 +320,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`circles-cross-near-centres`](#circles-cross-near-centres): two circles of nearly one radius with near centres are said to cross up to half the centres' distance off.
 - [`bridge-offset-inward-broken-loop`](#bridge-offset-inward-broken-loop): a sheet closed on itself with a slight corner across its seam, offset to the corner's hollow side, has a loop that does not close and no area.
 - [`offset-quadric-ignores-its-bases-lean`](#offset-quadric-ignores-its-bases-lean): an offset face whose base lies within the tolerance of a plane is taken for the plane's offset, though the base leans at its end and the offset lies 8e-4 from it, 160 times the tolerance.
+- [`section-frames-read-past-a-trim-on-a-knot`](#section-frames-read-past-a-trim-on-a-knot): the frames of a blend out of a face trimmed at a knot of its surface take the bend of the part cut away.
 
 **Solver, boxes and queries**
 
@@ -352,7 +355,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`interval-overflow-passes-exclusion`](#interval-overflow-passes-exclusion): an interval that overflows becomes NaN, so a test meant to rule something out passes wrongly.
 - [`small-arcs-lose-accuracy`](#small-arcs-lose-accuracy): arcs, fillet centres and unit directions in 2-D are refused or wrong for small or thin input.
 - [`conic-evaluation-through-degrees`](#conic-evaluation-through-degrees): points on circles and ellipses lose digits as the angle grows.
+- [`svd-split-keeps-the-rotated-entry`](#svd-split-keeps-the-rotated-entry): the singular values of a matrix with an exact 0 in its bidiagonal form are wrong.
 - [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
+- [`jacobi-short-tangent-by-size`](#jacobi-short-tangent-by-size): eigenvalues of a symmetric matrix of 4 or more rows can be wrong, or NaN, where a tiny entry stands between equal diagonal ones.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
 - [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
@@ -3247,6 +3252,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Row: PF6442. Evidence: the test named above.
 - Seen: pin 784a872481.
 
+### `section-frames-read-past-a-trim-on-a-knot`
+
+**The frames of a blend out of a face trimmed at a knot of its surface take the bend of the part cut away.**
+
+- Input: a bicubic sheet, `x = 10 u - 5 v`, `y = 10 v`, `u, v` in `[0, 2]` with a double knot at 1 in each, flat for `u <= 1` and `v >= 1` and bent past them; the face `u` in `[0, 1]`, `v` in `[1, 2]`; its edge `u = 1` left along (2, 1, 0).
+- Truth: 0, the face is flat.
+- solidcore (pin e1f9a0303d, every fix on, run): `section_frames` bends by 0.375 /mm at each of five stations. `section_frames_outward` gives 0 (fixed there by #36048), and 0.375 again for the face trimmed 2.2e-16 past the knot.
+- scx (PF10452): 0 from both for a trim on the knot. A trim a rounding past it still gives 0.375 (open, PF10515).
+- Evidence: scx-make `sheet_blend::within::tests::a_trim_on_a_knot_is_read_on_the_face_s_side`. Seen: pin e1f9a0303d.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -3426,7 +3441,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Truth: exact arithmetic.
 - solidcore: 0, NaN or infinity as an answer.
 - scx: right, or refuses.
-- Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_two_planes`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`.
+- Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_two_planes`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`; `tr_inverse` for the inverse of a map scaled by 1e-310; `v3_rotate_vec_about_axis` for a turn about an axis of the length 1e300.
 - Seen: current pin.
 
 ### `axis-lengths-leave-the-range`
@@ -3517,6 +3532,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Evidence: `conic_defects!` in `pin_defects.rs` (`curve_circle_point`, `curve_circle_jet`, `curve_ellipse_point`, `curve_ellipse_jet` and the 2-D ones).
 - Seen: current pin.
 
+### `svd-split-keeps-the-rotated-entry`
+
+**The singular value decomposition does not give the matrix back where its bidiagonal form has an exact 0 on the diagonal.**
+
+- Input: rows `(0, 1, 0)`, `(0, 1, 1)`, `(0, 0, 0)`: a zero column.
+- Truth: the product `U W Vᵀ` is the matrix, to some roundings.
+- solidcore: `sv_decompose` turns the entry beside the 0 away with a rotation, but leaves the entry itself in the array. The next steps use it again. The product is wrong by 0.2 for this matrix, and there is no error.
+- scx: right. It writes the turned entry back, and stops the loop when the entry is below the rounding of the largest one.
+- Evidence: `pin_defects::mx_svd`; scx-num `truth_svd_tv4::a_zero_on_the_diagonal_is_split_off`; issue #878.
+- Seen: current pin.
+
 ### `bernstein-roots-inexact-and-repeated`
 
 **Roots of a Bernstein polynomial lose digits, repeat or come out of order.**
@@ -3527,6 +3553,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: right.
 - Evidence: `pin_defects::bern_roots`, `bern_roots_shapes`, `bern_roots_known`.
 - Seen: current pin for the lost digits. The repeated root on a split point is fixed in the pin at #33577 (pin 6ead6f50ca), as scx does it; its test is ported as scx-algo `bernstein_algebra::a_bernstein_root_on_a_split_point_is_given_once`.
+
+### `jacobi-short-tangent-by-size`
+
+**The Jacobi eigen solver takes the short form of a rotation's tangent, `a_pq / h`, wherever `a_pq` is small, not where it is small beside `h`.**
+
+- Input: a symmetric matrix of 4 or more rows with an entry below about 1e-14 between two equal, or nearly equal, diagonal entries, while larger entries elsewhere keep the sweeps going. Example, 5 rows: 1 and 1 on the diagonal with 9.9999e-15 between them, beside a block of three rows with entries near 3e-7.
+- Truth: that pair turns by an eighth of a turn, and its eigenvalues are 1 + 9.9999e-15 and 1 - 9.9999e-15.
+- solidcore: the test is `is_zero((|h| + 100 |a_pq|) - |h|)`, true for each sum that grows by less than 1e-12. With `h = 0` the tangent is infinite and the solver ends without an answer, its sum NaN; with `h` near `a_pq` it answers wrong values without an error. Read in its source; run on scx's port of it, which was the same line.
+- scx: right. It asks whether the sum loses `100 |a_pq|` altogether. Of 14.4 million matrices of 4, 5 and 8 rows the old line gave 52 wrong answers and 123,329 refusals, now none.
+- Evidence: PR #970; test `jacobi_small_entry_between_equal_diagonals`; research 88, PF10710.
 
 ### `polynomial-roots-miscounted`
 
@@ -9656,3 +9692,44 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
 - scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
 - Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
+
+### `twisted-flute-on-the-bar-s-wall-refused-one-way-round`
+
+**A twisted flute cut from a bar whose wall it touches is refused for one direction of the twist, and built for the other.**
+
+- Input: a cylinder r 6, 10 high, less a tool: the section bounded by the lines from (4, 0) to the two points of the circle r 6 at 20 degrees either side of the x axis and by the arc between them, carried 10 up the cylinder's axis and turned by -343.8 degrees on the way.
+- Truth: a turn about the axis keeps the area of every section, so the volume is (36 pi - (4 pi - 24 sin 20)) 10 = 1087.394484, whichever way it turns.
+- solidcore (pin 1551075095, as SolidCraft runs it, recorded twice): refused, the result is not a closed solid. Turned by +343.8, +30 and -30 degrees it builds, 1087.394484 each. At pin 58b1877ee3 it built all four. Which change lost it was not traced.
+- scx: builds all four.
+- Evidence: the recorded booleans of scx-difftest (`booleans_pin_tests_pin.txt`, `pt-6c290c44f1f2ed28`; its mirror `pt-2140cdd3a4a96456`). Row: none (scx right).
+
+### `wall-at-a-fold-s-corner-moved-loses-a-wedge`
+
+**A wall moved beside an inside corner of two walls, where the top or the floor folds at that corner, comes out short of a small wedge there, with no word.**
+
+- Input: a block over x 0 to 40, its back at y 30, its front the wall y = 0 up to x = 20 and from there a wall falling away at a slope of 0.5, so that the two meet in an inside corner; the floor z = 0; the top 40 high at x = 20, falling 0.3 per mm to the left of it and rising 0.4 to the right, so that it folds in the line x = 20. The first wall moved out by 1.5 with Offset Face.
+- Truth: every face keeps its plane and is carried on to its neighbours. The two walls then meet beside x = 20, and the fold runs on over the piece between. By the areas across x, 58114.233333; moved by 0.3, 56994.940533.
+- solidcore (pin 1551075095, as SolidCraft runs it): 58112.658333, valid, 1.575 short; by 0.3, 0.0126 short, so the loss grows as the cube of the move. Of 32 such cases (four pairs of folds in the top and the floor, either wall, by -1.5, -0.3, 0.3 and 1.5) 16 are short by 0.009 to 2.36, 10 are refused and 6 right. A change that moved such faces right came in at pin 58b1877ee3 and is taken out again here.
+- Where the second wall leans back instead, so that the corner stands out, all 32 are right.
+- scx: refuses the 32 at the inside corner by name (`TopologyChange`, row `PF10432`), right on the other 32.
+- Row: PF10432.
+
+### `rounds-that-cross-beside-an-off-centre-hole-refused`
+
+**solidcore refuses to round both rims of an off-centre hole where the wall is thinner than two radii.**
+
+- Input: a disc of radius 15 and height 5, a through hole of radius 5 whose axis is 9.9 or 9.4 off the disc's; both top rims rounded 0.5. Seams of disc and hole at 0/0, 180/0, 180/180, 0/180, 90/90, 37/37 and 0/90 degrees.
+- Truth: 3135.087086 at 9.9, by quadrature over the height of the disc's area less what the hole takes of it, in closed form.
+- solidcore (pin 58b1877ee3, every fix on, run): 9.9 fails at six pairs (status 1001, a blend past its faces does not sew) and is `TooLarge` with size 0 at 37/37; 9.4 is `TooLarge` with size 0 at all seven. 9 and 5 are right at all.
+- scx: 9.9 right at all; 9.4 right at some seams, `TooLarge` naming 0.3 at others.
+- Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9841.
+
+### `loop-offset-past-its-waist`
+
+**`offset_loop` gives a loop that crosses itself: a waist moved inward past its half width, a slot's mouth moved outward past its own.**
+
+- Input: four smooth arcs, discs of radius 3 about (-5, 0) and (5, 0) with sides of radius 5 sqrt(2) - 3 about (0, -5) and (0, 5), moved by -1. Two blocks 4 x 6 joined by a neck 4 long and 1 wide, moved by -0.6.
+- Truth: the waist is 8 - 5 sqrt(2) = 0.92893 to each side, the neck 0.5: past that the offset is two loops, so no loop with the same segments.
+- solidcore's kernel crate at the pin (58b1877ee3, `kernel-solidcore/src/build.rs`, read, not run): the arc branch asks each arc's radius and sweep and nothing of the loop; the other branch compares the sign of the area, which stays while the two ends outweigh the part turned over. Both come back `Ok`.
+- scx (PF10597): refused, the waist `LoopOffsetError::Crosses` with the two segments, the neck and the slot `LoopOffsetError::Folds` with a point the loop goes round twice or the wrong way.
+- Evidence: scx-planar `loop_offset::a_waist_of_arcs_that_has_crossed_is_refused_while_the_area_keeps_its_sign`, `a_ring_s_ends_that_have_grown_into_each_other_are_refused`, `a_neck_and_a_slot_s_mouth_of_lines_that_have_crossed_are_refused`.

@@ -10493,7 +10493,9 @@ fn a_vertex_on_a_circle_off_its_cap_covers_its_gap_from_the_cap() {
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('lifted cap',#{shell})"));
     let s = built(&w.file_in(&[solid], 1e-5, false));
     assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{:?}", s.notes);
-    lifted_edges_raised(&s, lift, 1);
+    // The lift the file's plane holds, `10 + lift` rounded, 5.5e-16 under 1e-3, as in the test above:
+    // the gap from the circle's stored centre is read to its last digits (PF10536).
+    lifted_edges_raised(&s, (10.0 + lift) - 10.0, 1);
     let (want, cap) = (PI * 25.0 * 10.0, PI * 25.0 * lift);
     assert!((vol(&s) - want).abs() <= cap * (1.0 + 1e-9), "{}", vol(&s));
 }

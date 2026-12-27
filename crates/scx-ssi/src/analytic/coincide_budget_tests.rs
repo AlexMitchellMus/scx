@@ -93,6 +93,7 @@ fn under(proofs: Proofs) -> (bool, bool) {
         res,
         Rims::default(),
         ThinLens::Touch,
+        super::Places::AsStored,
         Beyond::default(),
     )
     .settle_with(|_| marked = true);

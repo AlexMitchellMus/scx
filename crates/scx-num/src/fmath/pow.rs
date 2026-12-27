@@ -1,19 +1,18 @@
 // Written for solidcorex. Apache-2.0.
-//! `powf`, and the slow path of `powi`, whose fast path is in `whole_power`.
-
+//! `powf`, and the rare path of `powi`, whose fast path is in `whole_power`. All of them follow a
+//! version with a proof: research note 70, section 4.6, says where it is and what it covers.
+//!
 //! # The fast path of `powf`
 //!
 //! [`powf`] first tries [`fast_power`], which joins the fast paths of `ln` and `exp`. MEASURED
 //! 2026-12-26, off the repository, on a Ryzen 9 3900X, one core pinned, before and after:
-//! 59 ns and 26 ns for `x` in `[0, 10]` and `y` in `[-10, 10]` (wasm32: 88 ns and 36 ns). The
-//! slowest call seen: 32 µs, as before (research note 70, section 4.6). `y = 0` and `x = 1` have
-//! their result at once, in 3 ns (before: 2 ns). `powf` is slower than before where the fast path
-//! gives nothing: 64 ns for a negative `x` with a whole `y` (before: 61 ns), and 35 ns for an
-//! overflow or an underflow (before: 24 ns). The figures for `powf` in the docs of `fmath` are of
-//! the function before.
+//! 59 ns and 26 ns for `x` in `[0, 10]` and `y` in `[-10, 10]` (wasm32: 88 ns and 36 ns). `y = 0`
+//! and `x = 1` have their result at once, in 3 ns (before: 2 ns). The same section has the times
+//! where the fast path gives nothing, and the time of the slowest calls. The figures for `powf`
+//! in the docs of `fmath` are of the function before.
 
 use super::accurate;
-use super::dd::{self, pow2, round_scaled_or};
+use super::dd::{self, pow2, round_scaled_if};
 use super::exp::{exp_core, fast_exp};
 use super::log::{fast_ln, ln_dd};
 use crate::eft::{fast_two_sum, two_prod, two_prod_err};
@@ -29,79 +28,107 @@ const ABOVE: f64 = 2.5822498780869086e120;
 #[cold]
 #[inline(never)]
 pub(super) fn powi_rare(x: f64, n: i32) -> f64 {
-    let odd = n & 1 == 1;
-    let neg = x.is_sign_negative() && odd;
+    let below = x.is_sign_negative() && n & 1 == 1;
     let a = x.abs();
     if a == 0.0 || a == f64::INFINITY {
         let big = (a == 0.0) == (n < 0);
-        let r = if big { f64::INFINITY } else { 0.0 };
-        return if neg { -r } else { r };
+        return signed(if big { f64::INFINITY } else { 0.0 }, below);
     }
+    let r = match powi_phase(a, n) {
+        Some(v) => v,
+        None => accurate::powi(x, n),
+    };
+    signed(r, below)
+}
+
+/// `-r` if `below`, else `r`.
+#[inline]
+fn signed(r: f64, below: bool) -> f64 {
+    if below { -r } else { r }
+}
+
+/// `a^n` rounded, for a finite positive `a` and a nonzero `n`, where the rounding test passes.
+#[inline]
+fn powi_phase(a: f64, n: i32) -> Option<f64> {
+    let (p, pe) = raised(a, n.unsigned_abs());
+    // 1/(p 2^pe), with 1/p near the band
+    let (v, e) = if n < 0 { (dd::recip(p), -pe) } else { (p, pe) };
+    // v.0 is between 2^-401 and 2^401.
+    if e > 2000 {
+        return Some(f64::INFINITY);
+    }
+    if e < -2000 {
+        return Some(0.0);
+    }
+    round_scaled_if(v.0, v.1, powi_err(n), e as i32)
+}
+
+/// `a^count` as `(v, e)` for `(v.0 + v.1) 2^e`, for a finite positive `a`.
+#[inline]
+fn raised(a: f64, count: u32) -> ((f64, f64), i64) {
     // a = m 2^e with m in [1, 2), exactly (also for e = 1023 and the subnormals).
     let mut base = (dd::mantissa(a), 0.0);
     let mut base_e = i64::from(dd::exponent(a));
     let mut acc = (1.0, 0.0);
     let mut acc_e = 0i64;
-    let mut k = n.unsigned_abs();
-    // Renormalise a double-double to hi in [1, 2), moving the power of two out, once it
-    // leaves [2^-400, 2^400] (a product of two such stays far inside the normal range).
-    let norm = |v: (f64, f64), ve: i64| -> ((f64, f64), i64) {
-        if (BELOW..=ABOVE).contains(&v.0) {
-            return (v, ve);
-        }
-        let s = dd::exponent(v.0);
-        let p = pow2(-s);
-        ((v.0 * p, v.1 * p), ve + i64::from(s))
-    };
-    loop {
+    let mut k = count;
+    while k > 0 {
         if k & 1 == 1 {
-            (acc, acc_e) = norm(dd::mul(acc, base), acc_e + base_e);
+            let (v, e) = in_band(dd::mul(acc, base), acc_e + base_e);
+            acc = v;
+            acc_e = e;
         }
         k >>= 1;
-        if k == 0 {
-            break;
+        if k > 0 {
+            let (v, e) = in_band(dd::mul(base, base), 2 * base_e);
+            base = v;
+            base_e = e;
         }
-        (base, base_e) = norm(dd::mul(base, base), 2 * base_e);
     }
-    if n < 0 {
-        // 1/(acc 2^acc_e), with 1/acc inside the band again.
-        acc = dd::recip(acc);
-        acc_e = -acc_e;
-    }
-    let e = acc_e.clamp(-4000, 4000) as i32;
-    let r = round_scaled_or(acc.0, acc.1, powi_err(n), e, || accurate::powi(x, n));
-    if neg { -r } else { r }
+    (acc, acc_e)
 }
 
-/// The relative error radius of [`powi_rare`]'s double-double, twice its bound of
-/// `(|n| + 1) 2^-103`. Each [`dd::mul`] of normalised pairs is within `2^-103` (the
-/// dropped `lo lo` and five roundings of terms below `2^-52` of the product), and the
-/// renormalisations are exact. Squaring doubles a relative error, so the `j`-th square
-/// of the exact `x` is within `(2^j - 1) 2^-103`; the products of those for the set
-/// bits of `|n|`, one multiplication each, sum to at most `|n| 2^-103`, and the
-/// reciprocal adds one more (second-order terms, below `n^2 2^-206`, are far inside the
-/// rounding of the constant).
+/// `(v, e)` with `v.0` in `[2^-400, 2^400]`: a pair outside moves to `[1, 2)`, exactly. So a
+/// product of two such pairs stays far inside the normal range.
+#[inline]
+fn in_band(v: (f64, f64), e: i64) -> ((f64, f64), i64) {
+    if BELOW <= v.0 && v.0 <= ABOVE {
+        return (v, e);
+    }
+    let s = dd::exponent(v.0);
+    let p = pow2(-s);
+    ((v.0 * p, v.1 * p), e + i64::from(s))
+}
+
+/// The relative error radius of [`powi_phase`]'s double-double, for its proved bound of
+/// `(|n| + 1) (2^-103 + 2^-142)`; the test accepts 7/8 of the radius. Each [`dd::mul`] of
+/// normalised pairs is within `2^-103 + 2^-143` (the dropped `lo lo` and five roundings of terms
+/// below `2^-52` of the product), and the renormalisations are exact. Squaring doubles a relative
+/// error, so the `j`-th square of the exact `x` is within `2^j - 1` such errors; the products of
+/// those for the set bits of `|n|`, one multiplication each, sum to at most `|n|`, and the
+/// reciprocal adds one more.
 fn powi_err(n: i32) -> f64 {
-    (f64::from(n.unsigned_abs()) + 1.0) * 1.972_152_263_052_529_5e-31 // 2^-102
+    let size = f64::from(n.unsigned_abs());
+    (size + 1.0) * 1.972_152_263_052_529_5e-31 // 2^-102
 }
 
-/// Whether a finite `y` is an integer, and whether it is odd.
-fn integer_parity(y: f64) -> (bool, bool) {
-    if y != y.trunc() {
-        (false, false)
-    } else if y.abs() >= 9_007_199_254_740_992.0 {
-        (true, false)
-    } else {
-        (true, (y as i64) & 1 == 1)
-    }
+/// Whether a finite `y` is an integer.
+#[inline]
+fn is_whole(y: f64) -> bool {
+    y.trunc() == y
+}
+
+/// Whether an integer `y` that is not 0 is odd: `y / 2` is exact, and is no integer.
+#[inline]
+fn is_odd(y: f64) -> bool {
+    let half = y * 0.5;
+    !is_whole(half)
 }
 
 // The estimate of `fast_power` has the form of `pow_t` and `fast_pow_near` in Fushimi
 // (https://github.com/mattiasgronlund/fushimi, commit 2a14f1be, `src/dyadic/pow.rs`), with
-// `fast_ln` as its logarithm. The upper limit and the rounding test are not Fushimi's. The code
-// from here to `powf` follows a version with a proof (research note 70, section 4.6, says where
-// it is and what it covers): a value that `fast_power` returns is `x^y` rounded to nearest, ties
-// to even.
+// `fast_ln` as its logarithm. The upper limit and the rounding test are not Fushimi's. A value
+// that `fast_power` returns is `x^y` rounded to nearest, ties to even, with a proof.
 
 const ONE: f64 = 1.0;
 /// `2^-60` and 700: between these, `|y ln x|` is in the range of [`fast_power`].
@@ -157,82 +184,112 @@ pub(super) fn powf(x: f64, y: f64) -> f64 {
 #[cold]
 #[inline(never)]
 fn powf_rare(x: f64, y: f64) -> f64 {
+    if let Some(v) = special_power(x, y) {
+        return v;
+    }
+    // Here y is whole if x is below 0.
+    let below = x < 0.0 && is_odd(y);
+    let a = x.abs();
+    let r = match powf_phase(a, y) {
+        Some(v) => v,
+        None => accurate::pow(x, y),
+    };
+    signed(r, below)
+}
+
+/// C99's special values. `None` for finite `x` and `y` that are not 0, with a whole `y` if `x` is
+/// below 0.
+#[inline]
+fn special_power(x: f64, y: f64) -> Option<f64> {
     if y == 0.0 || x == 1.0 {
-        return 1.0;
+        return Some(1.0);
     }
     if x.is_nan() || y.is_nan() {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
     let a = x.abs();
-    if y.is_infinite() {
-        return if a == 1.0 {
+    if y.abs() == f64::INFINITY {
+        return Some(if a == 1.0 {
             1.0
         } else if (a < 1.0) == (y > 0.0) {
             0.0
         } else {
             f64::INFINITY
-        };
+        });
     }
-    let (int, odd) = integer_parity(y);
-    let neg = x.is_sign_negative() && odd;
-    let sign = |r: f64| if neg { -r } else { r };
     if a == 0.0 || a == f64::INFINITY {
         let big = (a == 0.0) == (y < 0.0);
-        return sign(if big { f64::INFINITY } else { 0.0 });
+        let below = x.is_sign_negative() && is_whole(y) && is_odd(y);
+        return Some(signed(if big { f64::INFINITY } else { 0.0 }, below));
     }
-    if x < 0.0 && !int {
-        return f64::NAN;
+    if x < 0.0 && !is_whole(y) {
+        return Some(f64::NAN);
     }
-    // z = y ln(a) as a double-double, then e^z.
+    None
+}
+
+/// `a^y` rounded, for a finite positive `a` and a finite nonzero `y`, where the rounding test
+/// passes: z = y ln(a) as a double-double, then e^z.
+#[inline]
+fn powf_phase(a: f64, y: f64) -> Option<f64> {
     let (lh, ll) = ln_dd(a);
     // Range first, so no product below overflows: e^710 > MAX and e^-746 < 2^-1075.
     let z = y * lh;
     if z > 710.0 {
-        return sign(f64::INFINITY);
+        return Some(f64::INFINITY);
     }
     if z < -746.0 {
-        return sign(0.0);
+        return Some(0.0);
     }
-    let (zh, ze) = two_prod(y, lh);
-    let (zh, zl) = fast_two_sum(zh, ze + y * ll);
+    let (p, pe) = two_prod(y, lh);
+    let (zh, zl) = fast_two_sum(p, pe + y * ll);
     let ((h, l), m) = exp_core(zh, zl);
-    // The error radius, twice the bound: exp_core's 2^-68 relative, and z's absolute
-    // error, which is e^z's relative one: ln_dd's (within 2^-73.5 absolute plus 2^-100
-    // relative) times |y|, and z's own roundings (2^-104 |z|). With |z| <= 746 the
-    // relative terms fold into the constant.
+    // exp_core is within 3 2^-70, relative. The absolute error of z is a relative one of e^z:
+    // that of ln_dd, at most 9.4 2^-76 (2^-72.76), times |y|, and z's own roundings, below 2^-90.
     let err = POW_ERR + POW_ERR_LN * y.abs();
     if err > POW_ERR_MAX {
-        return sign(pow_wide(x, y, lh, zh, (h, l), m));
+        return pow_wide(y, lh, zh, h, l, m);
     }
-    sign(round_scaled_or(h, l, err, m, || accurate::pow(x, y)))
+    round_scaled_if(h, l, err, m)
 }
 
-/// [`powf_rare`] for `|y|` above about `2^16.5`, where the absolute bound on `ln_dd` is too
-/// weak. Near 1 (`|ln a| < 2^-9`, so `c = 1` and `|r| < 2^-8.99`) the error of `ln_dd`
-/// is the tail's `2^-52.5 |r|^3`, at most `2^-52.5 r^2 / (1 - |r|) |ln a| < 2^-70.4
-/// |ln a|` (with the `2^-100` of the sums), so that of `z` within `2^-70.4 |z|`; elsewhere
-/// the multi-precision fallback.
+/// [`powf_phase`] for `|y|` above about `2^15.5`, where the absolute bound on `ln_dd` is weak.
+/// Near 1 (`|ln a| < 2^-9`) the error of `ln_dd` is at most `2.4 2^-53 |ln a|^3 + 2^-75 |ln a|`,
+/// below `2^-69.69 |ln a|`, so that of `z` is within `2^-69.69 |z|`.
+///
+/// Elsewhere the error `d` is large. With the radius `r`, the test accepts an error of
+/// `r / (1 + 2^54 r)`, which is 7/8 of a small `r`, but only 4/5 of `2^-56`. So the radius here is
+/// `d (1 + 4/3 2^54 d)`, which is enough for each `d` up to `2^-56`.
 #[cold]
 #[inline(never)]
-fn pow_wide(x: f64, y: f64, lh: f64, zh: f64, (h, l): (f64, f64), m: i32) -> f64 {
-    let err = POW_ERR + POW_ERR_NEAR * zh.abs();
-    if lh.abs() < POW_NEAR_1 && err <= POW_ERR_MAX {
-        round_scaled_or(h, l, err, m, || accurate::pow(x, y))
-    } else {
-        accurate::pow(x, y)
+fn pow_wide(y: f64, lh: f64, zh: f64, h: f64, l: f64, m: i32) -> Option<f64> {
+    if lh.abs() < POW_NEAR_1 {
+        return round_scaled_if(h, l, POW_ERR + POW_ERR_NEAR * zh.abs(), m);
     }
+    let d = POW_BOUND + POW_BOUND_LN * y.abs();
+    if d > POW_BOUND_MAX {
+        return None;
+    }
+    round_scaled_if(h, l, d * (1.0 + d * POW_SPREAD), m)
 }
 
-/// `2^-66.9`: twice `2^-68` plus `2^-100 + 2^-104` of `|z| <= 746`.
+/// `2^-66.9`. The proved error is `3 2^-70` (`2^-68.4`), and a bit for the roundings of z.
 const POW_ERR: f64 = 7.262_619_478_088_474e-21;
-/// `2^-72.5`, twice `2^-73.5`.
+/// `2^-72.5`, for the proved bound `9.4 2^-76` (`2^-72.76`).
 const POW_ERR_LN: f64 = 1.497_356_852_229_857_6e-22;
+/// `2^-57`. A radius below it accepts 7/8 of itself as the error.
+const POW_ERR_MAX: f64 = 6.938_893_903_907_228e-18;
 /// `2^-9`.
 const POW_NEAR_1: f64 = 0.001_953_125;
-/// `2^-69.4`, twice `2^-70.4`.
+/// `2^-69.4`, for the proved bound `2^-69.69`. The radius is below `2^-59`, as `|z| <= 746`.
 const POW_ERR_NEAR: f64 = 1.283_861_870_533_466_3e-21;
-/// `2^-56`, the largest radius [`dd::round_scaled_or`] takes.
-const POW_ERR_MAX: f64 = 1.387_778_780_781_445_7e-17;
+/// `3.25 2^-70` and `9.5 2^-76`: the proved error of the power, and a bit more.
+const POW_BOUND: f64 = 2.752_857_078_576_476e-21;
+const POW_BOUND_LN: f64 = 1.257_314_531_080_602e-22;
+/// `2^-56`.
+const POW_BOUND_MAX: f64 = 1.387_778_780_781_445_7e-17;
+/// `4/3 2^54`.
+const POW_SPREAD: f64 = 24_019_198_012_642_644.0;
 
 #[cfg(test)]
 mod tests {
@@ -241,7 +298,7 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// `powf` bit for bit against the function before the fast path, which is now [`powf_rare`].
+    /// `powf` bit for bit against its rare path, [`powf_rare`].
     fn same(x: f64, y: f64) {
         let (got, want) = (powf(x, y), powf_rare(x, y));
         assert_eq!(got.to_bits(), want.to_bits(), "powf({x:e}, {y:e})");
@@ -399,7 +456,7 @@ mod tests {
 
     /// The vendored worst cases of CORE-MATH: the rounding test leaves those beside a halfway
     /// point (the others lie beside a double, for the directed roundings), and the last phase
-    /// gives the result of before.
+    /// gives the same result.
     #[test]
     fn the_worst_cases_reach_the_slow_path() {
         let text = include_str!("../../tests/data/core-math/pow.wc");

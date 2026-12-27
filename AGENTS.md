@@ -17,6 +17,9 @@ the one you would take. Carry on with the parts that don't depend on the answer,
 and keep the pull request in draft while a question that could change its design
 is open.
 
+To find something to work on, and to ask for it, see
+[issue tracking](docs/15-issue-tracking.md).
+
 ## Sending a pull request for review
 
 **Ready for review puts a PR in the review and landing queue.** A draft stays

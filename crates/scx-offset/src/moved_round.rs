@@ -5,6 +5,14 @@
 //! the moved supports at a recorded size, so it is not made again; it stays tangent to them
 //! along its moved rails, so the body keeps its topology.
 //!
+//! **A coaxial round.** A ball rolled round the common axis of its supports is its section turned
+//! about that axis (a ring, horn or spindle torus), and moved it is the moved section turned about
+//! the same axis. Such a round goes on that net, a few exact rational spans whatever its size,
+//! at the same `uv` ([`crate::surface::revolved_round`], row `PF10176`): proved within its
+//! rounding, so it owes nothing of its own. Decided from the round's definition; one the move
+//! takes past its axis is fitted as below, where the fold is read. Every other round is fitted to
+//! an aim in mm, so its net, and all that reads it, still grows with its size.
+//!
 //! **The net.** The round's own net can hold a hundred thousand points (a pipe's branch), and a
 //! certified offset of it does not finish. The moved round is fitted instead from its points
 //! ([`approximate_sampled`]), a tenth of the zone from them: the face goes on that net. The fit
@@ -82,6 +90,8 @@ const DEGREE: usize = 3;
 pub(crate) struct MovedRound {
     /// The net the face goes on.
     pub net: Surface,
+    /// Whether the net is the moved round to its rounding, proved, and not a fit judged at points.
+    pub proved: bool,
     /// The round's rails on it.
     pub rails: BTreeMap<EdgeId, Curve>,
     /// The round's own surface moved along its normals, read from its definition
@@ -116,6 +126,16 @@ pub(crate) fn moved_round(
             clamped(scx_surface::grown_by(round, b, margin), &round.domain())
         })
         .ok_or(OffsetSurfaceError::NoBox)?;
+    if let Some(net) = crate::surface::revolved_round(round, d, AIM * aim, budget, stop)? {
+        let over = net.domain();
+        return Ok(Ok(MovedRound {
+            rails: rails(face, &net),
+            net: Surface::Nurbs(net),
+            proved: true,
+            exact: implicit(round, along, over)?,
+            over,
+        }));
+    }
     let moved = Moved { round, d, over };
     let aim = SurfaceAim {
         within: AIM * aim,
@@ -162,6 +182,7 @@ pub(crate) fn moved_round(
     Ok(Ok(MovedRound {
         net: Surface::Nurbs(Arc::new(net)),
         rails,
+        proved: false,
         exact: implicit(round, along, over)?,
         over,
     }))
@@ -438,9 +459,9 @@ fn along_from(o: Point3, dir: Vec3, [x, y, z]: [Ivl; 3]) -> Ivl {
 /// How far a net runs on past its open ends over a box in uv, from its point on the end nearest in
 /// uv: at most, and at most along the direction asked.
 #[derive(Clone, Copy)]
-struct RunOn {
-    far: f64,
-    along: f64,
+pub(crate) struct RunOn {
+    pub(crate) far: f64,
+    pub(crate) along: f64,
 }
 
 /// The part of `over` inside the open ends of `net`, and how far the net runs on past them over
@@ -450,7 +471,11 @@ struct RunOn {
 /// direction with a period the pieces are the net's own, whichever copy `over` is on. `None`
 /// where nothing of `over` is inside, a piece is not enclosed, or a period, rounded, does not
 /// end on the net's last knot ([`NurbsSurface::period_meets_knots`]).
-fn run_on(net: &NurbsSurface<3>, over: &Extent2d, dir: Vec3) -> Option<(Extent2d, RunOn)> {
+pub(crate) fn run_on(
+    net: &NurbsSurface<3>,
+    over: &Extent2d,
+    dir: Vec3,
+) -> Option<(Extent2d, RunOn)> {
     // the pieces of one axis, each with its way past an end, and the range inside the ends
     type Pieces = (Vec<(Ivl, Ivl)>, [f64; 2]);
     let pieces = |axis: ParamAxis, x: Extent1d| -> Option<Pieces> {

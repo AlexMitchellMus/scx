@@ -213,14 +213,46 @@ pub(super) fn end_of_link(body: &Brep, f: FaceId) -> bool {
     if middle.length() <= PARALLEL {
         return false;
     }
-    turns_past_half(face, c, middle) || larger_end(body, f, c, [s1, s2], [r1, r2])
+    turns_past_half(face, c, middle)
+        || full_round(face) && larger_end(body, f, c, [s1, s2], [r1, r2])
+}
+
+/// Whether the cylinder face `f` is the small round end of a link though another face, a bar's or a
+/// slot's, cuts its rails: [`end_of_link`] for the two planes it is tangent to, among the more it
+/// touches. A rail that is covered from end to end is not found again.
+pub(super) fn end_of_cut_link(body: &Brep, f: FaceId) -> bool {
+    let Some(face) = body.face(f) else {
+        return false;
+    };
+    let Surface::Cylinder(c) = face.surface() else {
+        return false;
+    };
+    let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    let mut contacts: BTreeMap<FaceId, Vec3> = BTreeMap::new();
+    for u in face
+        .uses()
+        .filter(|u| rules(face.surface(), u.edge().shape()))
+    {
+        let to = outward(c, u.edge().start().point() - c.frame().origin());
+        for n in u.edge().fins().filter(|n| n.face != f) {
+            let along = plane_of(body, n.face).map(|p| p.frame().z().as_vec().dot(to));
+            if along.is_some_and(|d| d * c.sense().sign() >= 1.0 - slack) {
+                contacts.entry(n.face).or_insert(to);
+            }
+        }
+    }
+    let on: Vec<(FaceId, Vec3)> = contacts.into_iter().collect();
+    let &[(s1, r1), (s2, r2)] = on.as_slice() else {
+        return false;
+    };
+    (r1 + r2).length() > PARALLEL && larger_end(body, f, c, [s1, s2], [r1, r2])
 }
 
 /// Whether the cylinder face `face` of `c`, touched at the directions whose sum is `middle`, turns
 /// through more than half a circle. An arc of under half a turn keeps every point on the contacts'
 /// side of the axis; one of more, in however many edges, has the middle or an end of one of them
 /// on the other.
-fn turns_past_half(face: Face<'_>, c: &Cylinder, middle: Vec3) -> bool {
+pub(super) fn turns_past_half(face: Face<'_>, c: &Cylinder, middle: Vec3) -> bool {
     face.uses().any(|u| match u.edge().shape() {
         EdgeShape::Curve { curve, interval } => [0.0, 0.5, 1.0].iter().any(|s| {
             let p = curve.point(interval.min() + s * interval.length());
@@ -258,9 +290,6 @@ fn larger_end(
     sides: [FaceId; 2],
     contacts: [Vec3; 2],
 ) -> bool {
-    if !body.face(f).is_some_and(full_round) {
-        return false;
-    }
     let tol = body.resolution().zone().mm();
     let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
     let axis = c.frame().z().as_vec();

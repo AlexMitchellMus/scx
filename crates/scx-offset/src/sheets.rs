@@ -828,7 +828,7 @@ impl Sheet<'_> {
             let (surface, map) = (&made.offset.surface, &made.offset.map);
             let image =
                 rail::image(surface, map, one, *interval, aim, budget, stop).map_err(fail)?;
-            let two = crate::smooth::mapped(two, map).ok_or_else(|| fail(Rail::Unmapped))?;
+            let two = map.carried(two).ok_or_else(|| fail(Rail::Unmapped))?;
             let tube = Aim::Decide {
                 allowance: 2.0 * zone,
                 width: zone / 64.0,
@@ -1064,8 +1064,11 @@ impl Sheet<'_> {
         let UseGeom::Pcurve { curve, interval } = &u.geom else {
             return Ok(());
         };
-        let pcurve =
-            crate::smooth::mapped(curve, &made.offset.map).ok_or(OffsetSheetsError::Edge {
+        let pcurve = made
+            .offset
+            .map
+            .carried(curve)
+            .ok_or(OffsetSheetsError::Edge {
                 face: made.face,
                 edge: u.edge,
                 why: EdgeImage::Rail(Rail::Unmapped),

@@ -56,6 +56,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Fin, Origin, RegionId, ShellId, VertexId,
 };
 use scx_curve::Curve;
+use scx_num::budget::Budget;
 use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -158,6 +159,63 @@ fn drop_unused(draft: &mut scx_brep::Draft, body: &Brep, faces: &BTreeSet<FaceId
             draft.remove_vertex(v.id());
         }
     }
+}
+
+/// `body` without the solid pieces `gone`, each with its faces: their faces, shells and regions
+/// removed in one edit, what lies beside them untouched. `None` where a face of them bounds two
+/// solids, or a shell of the space beside them is not their own.
+///
+/// What it reads and edits is charged to `budget`, and the stop polled between the scans.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`]; [`OffsetDefect::Finish`].
+pub(crate) fn without_lumps(
+    body: &Brep,
+    gone: &BTreeMap<RegionId, BTreeSet<FaceId>>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, OffsetError> {
+    let own: BTreeSet<FaceId> = gone.values().flatten().copied().collect();
+    let mut shells: BTreeSet<ShellId> = BTreeSet::new();
+    let mut kept: BTreeSet<FaceId> = BTreeSet::new();
+    for f in body.faces() {
+        crate::between::read(budget, 1, cx.stop)?;
+        if !own.contains(&f.id()) {
+            kept.insert(f.id());
+            continue;
+        }
+        let sides = [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back];
+        let solid = sides.map(|side| f.shell(side).region().is_solid());
+        if solid[0] == solid[1] {
+            return Ok(None);
+        }
+        shells.extend(f.record().sides);
+    }
+    for f in body.faces() {
+        crate::between::read(budget, 1, cx.stop)?;
+        if kept.contains(&f.id()) && f.record().sides.iter().any(|s| shells.contains(s)) {
+            return Ok(None);
+        }
+    }
+    // The edit reads every edge and vertex, and the finish all that is left.
+    let all = body.faces().len() + body.edges().len() + body.vertices().len();
+    crate::between::read(budget, all, cx.stop)?;
+    let mut d = body.edit();
+    for &f in &own {
+        d.remove_face(f);
+    }
+    for &s in &shells {
+        d.remove_shell(s);
+    }
+    for &lump in gone.keys() {
+        d.remove_region(lump);
+    }
+    drop_unused(&mut d, body, &kept);
+    crate::between::read(budget, kept.len(), cx.stop)?;
+    let made = d.finish(cx.doc);
+    made.map(Some)
+        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
 }
 
 /// The solid `body`'s outer shell bounds: every cavity's faces, shells and region removed.

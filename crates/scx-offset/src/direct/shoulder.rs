@@ -283,7 +283,7 @@ pub(super) fn prism(
 }
 
 /// The lump whose stock lies behind `face`.
-pub(super) fn lump(face: Face<'_>) -> Option<RegionId> {
+pub(crate) fn lump(face: Face<'_>) -> Option<RegionId> {
     [FaceSide::Front, FaceSide::Back]
         .map(|side| face.shell(side).region())
         .into_iter()
@@ -292,7 +292,7 @@ pub(super) fn lump(face: Face<'_>) -> Option<RegionId> {
 }
 
 /// The lumps that hold any face of `own`.
-pub(super) fn lumps(b: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<RegionId> {
+pub(crate) fn lumps(b: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<RegionId> {
     own.iter()
         .filter_map(|&f| b.face(f).and_then(lump))
         .collect()

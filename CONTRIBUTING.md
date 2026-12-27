@@ -14,5 +14,7 @@ Reports, questions and pull requests are welcome.
 We look at every new issue: we check whether it is already known, try to reproduce
 it, label it, and say what we found. Where the right behaviour isn't settled, a
 maintainer decides, and the answer is posted on the issue or pull request.
+[Issue tracking](docs/15-issue-tracking.md) explains the labels, how to find something
+to work on and how to ask for it.
 
 The [project notes](docs/README.md) explain the design and the reading order.

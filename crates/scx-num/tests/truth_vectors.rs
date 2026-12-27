@@ -34,7 +34,7 @@ use scx_num::matrix::Matrix;
 use scx_num::small_matrix::mult_4x4;
 use scx_num::transform::Transform;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Alignment, Axis, Point3, Vec3};
+use scx_num::vector3d::{Alignment, Axis, Point3, UnitVec3, Vec3};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// SplitMix64 (Steele, Lea and Flood 2014).
@@ -275,24 +275,24 @@ fn perspective_projection_lies_on_the_plane_along_the_ray() {
 
 /// Rotation about an axis (Rodrigues): the length and the part along the axis are kept, the
 /// turn adds, a full turn and a zero turn are the identity, a quarter turn about Z takes X
-/// to Y, and a vector along the axis does not move. The axis need not be unit.
+/// to Y, and a vector along the axis does not move.
 #[test]
 fn rotation_about_an_axis_is_rodrigues() {
     assert!(vnear(
-        Vec3::X.rotate_vec_about_axis(Vec3::new(0.0, 0.0, 7.0), FRAC_PI_2),
+        Vec3::X.rotate_vec_about_axis(UnitVec3::Z, FRAC_PI_2),
         Vec3::Y,
         1e-15
     ));
     assert!(vnear(
-        Vec3::Y.rotate_vec_about_axis(Vec3::Z, FRAC_PI_2),
+        Vec3::Y.rotate_vec_about_axis(UnitVec3::Z, FRAC_PI_2),
         -Vec3::X,
         1e-15
     ));
     let mut r = Rng(15);
     for _ in 0..CASES {
-        let (axis, a) = (v(r.nonzero(9)), v(r.ivec(30)));
+        let (axis, a) = (v(r.nonzero(9)).normalized().unwrap(), v(r.ivec(30)));
         let (t, u) = (r.uniform(-7.0, 7.0), r.uniform(-7.0, 7.0));
-        let k = axis.normalized().unwrap().as_vec();
+        let k = axis.as_vec();
         let ra = a.rotate_vec_about_axis(axis, t);
         let tol = 1e-12;
         assert!(near(ra.length(), a.length(), tol));
@@ -508,7 +508,7 @@ fn angles_between_constructed_directions() {
             turn > -FRAC_PI_2 - 1e-12 && turn <= FRAC_PI_2 + 1e-12,
             "{turn}"
         );
-        let turned = normal.rotate_vec_about_axis(Vec3::Z, turn);
+        let turned = normal.rotate_vec_about_axis(UnitVec3::Z, turn);
         assert!(turned.dot(line).abs() <= 1e-12, "{phi} {turn}");
     }
     assert!(Vec3::Z.square_turn(Vec3::Z, Vec3::X).is_err());
@@ -1063,7 +1063,28 @@ fn placed_bodies_read_outer_directions_in_their_own_frame() {
     assert!(math::axis_along_own_axes(&Affine::IDENTITY, Vec3::new(0.0, -9.0, 0.0)).unwrap());
     assert!(math::axis_along_own_axes(&Affine::IDENTITY, Vec3::ZERO).is_err());
     let flat = Affine::from_axes(Vec3::X, Vec3::X, Vec3::Z, Point3::ORIGIN);
-    assert!(math::axis_along_own_axes(&flat, Vec3::X).is_err());
+    assert_eq!(
+        math::axis_along_own_axes(&flat, Vec3::X),
+        Err(math::AxisRefusal::FlatMap)
+    );
+    // regular, but its inverse is past the range; and a shift far past the scale, which a
+    // direction does not see
+    let sized = |k: f64, x: f64| {
+        Affine::from_axes(
+            Vec3::X * k,
+            Vec3::Y * k,
+            Vec3::Z * k,
+            Point3::new(x, 0.0, 0.0),
+        )
+    };
+    assert_eq!(
+        math::axis_along_own_axes(&sized(1e-310, 0.0), Vec3::X),
+        Err(math::AxisRefusal::NotFinite)
+    );
+    assert_eq!(
+        math::axis_along_own_axes(&sized(1e-200, 1e200), Vec3::X),
+        Ok(true)
+    );
 
     let mut r = Rng(27);
     for _ in 0..CASES {

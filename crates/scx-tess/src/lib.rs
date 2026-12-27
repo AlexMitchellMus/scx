@@ -42,9 +42,9 @@ pub use scx_tess_model::{
     GuideFault, GuidedMesh, IsoLine, MAX_ANGLE_BOUNDARY, MAX_ISOPARMS, MAX_MESH_MIN_ANGLE,
     MAX_PLAN_DEGREE, MAX_PLAN_KNOTS, MAX_PLAN_POINTS, MAX_RELAX, MESH_MIN_ANGLE, MIN_DISPLAY_ANGLE,
     Mesh, MeshTolerance, NoForm, NodeMesh, OverChord, PinchedSide, PlanStats, PlanSurface,
-    PlanarFaces, PoleNode, PoleRule, PreviewBudget, RefineCap, RefusedEdge, RefusedFace,
-    SHADER_AGREEMENT, ShapeLimit, SizeField, TessDefect, TessError, TessPlan, TessRefusal,
-    TessSpec, TessUnsupported, Unshaped,
+    PlanarFaces, PoleNode, PoleRule, PreviewBudget, RefineCap, RefinementCell, RefinementCheck,
+    RefusedEdge, RefusedFace, SHADER_AGREEMENT, ShapeLimit, SizeField, TessDefect, TessError,
+    TessPlan, TessRefusal, TessSpec, TessUnsupported, Unshaped,
 };
 
 mod boundary;

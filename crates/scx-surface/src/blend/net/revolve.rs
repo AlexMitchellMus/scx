@@ -44,6 +44,7 @@ use core::f64::consts::TAU;
 use scx_curve::arcs::Arcs;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 
@@ -193,6 +194,21 @@ impl Blend {
         self.revolution(along).is_some()
     }
 
+    /// Whether this circular round, its section turned about its supports' common axis
+    /// ([`Blend::revolves`]), stays wholly on one side of that axis at its own radius, at `radius`
+    /// about the same centre circle, and so at every radius between: moved from the one to the
+    /// other along its normals, no point of it passes the axis and the round does not fold there.
+    /// `false` for a round that reaches the axis or lies on both sides of it, for a `radius` not
+    /// above zero, and for a blend that is no such revolution.
+    ///
+    /// A point of the section stands `centre + r cos` from the axis, `cos` that of its direction
+    /// from the ball's centre, which the move keeps: it is linear in `r` and in `cos`, so the two
+    /// radii at the arc's least and largest `cos` tell for all between.
+    #[must_use]
+    pub fn keeps_off_axis(&self, radius: Length) -> bool {
+        revolved(self).is_some_and(|r| r.conic.is_none() && off_axis(&r, radius.mm()))
+    }
+
     /// The revolved section with its form and control points, where the blend is in the
     /// class and its section is not half a turn. A run past one turn (a face run on past
     /// its ends, row PF1008) takes the quarter arcs on round the turn again, as the Hermite
@@ -205,6 +221,29 @@ impl Blend {
         let (u0, u1) = (arcs.parameter(along.min()), arcs.parameter(along.max()));
         (u0 < u1).then_some((rev, layout, section))
     }
+}
+
+/// [`Blend::keeps_off_axis`] of the ball's arc `r`, moved to the radius `to`.
+pub(super) fn off_axis(r: &Revolved, to: f64) -> bool {
+    let [a, b] = r.feet.map(|f| f - r.centre);
+    // where the chord between the feet passes the centre's height, the shorter arc passes the
+    // direction square to the axis on that side
+    let across = if a.y * b.y > 0.0 {
+        0.0
+    } else if a.y == b.y {
+        return false;
+    } else {
+        (a.x * b.y - b.x * a.y) / (b.y - a.y)
+    };
+    let least = if across < 0.0 {
+        -r.radius
+    } else {
+        a.x.min(b.x)
+    } / r.radius;
+    let most = if across > 0.0 { r.radius } else { a.x.max(b.x) } / r.radius;
+    let stands = [r.radius, to].map(|x| [r.centre.x + x * least, r.centre.x + x * most]);
+    let all = |side: f64| stands.iter().flatten().all(|x| side * x > r.tol);
+    to > 0.0 && (all(1.0) || all(-1.0))
 }
 
 /// A section's control points in the meridian, `(rho, h)` with their weights.

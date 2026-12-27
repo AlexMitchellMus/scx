@@ -1,0 +1,39 @@
+name: Wrong result
+description: 'SCX returns a wrong body, number or answer'
+labels: ['type: wrong result', 'state: needs triage']
+body:
+  - type: textarea
+    id: shape
+    attributes:
+      label: 'Smallest shape that shows it'
+      description: 'Plain sizes, positions and angles, or a short program. Please don''t attach a design you can''t make public.'
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 'Right answer'
+      description: 'A volume, a face count or another number if you have one, and how you worked it out.'
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 'What SCX gives'
+      description: 'The wrong number or what is wrong with the body. Did any check or warning notice it?'
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: 'Commit'
+      description: 'The scx commit or version you tested.'
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: 'Anything else'
+      description: 'Other sizes that work or fail, related issues, what you already tried.'
+    validations:
+      required: false

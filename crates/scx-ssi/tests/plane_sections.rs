@@ -1696,6 +1696,7 @@ fn a_seam_beside_a_touch_line_parts_the_touch_and_not_the_crossing() {
                 res,
                 analytic::Rims::default(),
                 analytic::ThinLens::Touch,
+                analytic::Places::AsStored,
                 beyond,
             );
             match got.as_solved() {
@@ -1820,6 +1821,7 @@ fn a_gap_past_a_seam_leaves_the_crossing() {
                 res,
                 analytic::Rims::default(),
                 analytic::ThinLens::Touch,
+                analytic::Places::AsStored,
                 beyond,
             );
             match got.as_solved() {
@@ -2024,6 +2026,7 @@ fn a_hole_on_a_touch_line_leaves_both_crossings() {
                         res,
                         analytic::Rims::default(),
                         analytic::ThinLens::Touch,
+                        analytic::Places::AsStored,
                         beyond,
                     );
                     match got.as_solved() {
@@ -2098,6 +2101,7 @@ fn a_step_across_a_touch_line_leaves_both_crossings() {
                 res,
                 analytic::Rims::default(),
                 analytic::ThinLens::Touch,
+                analytic::Places::AsStored,
                 beyond,
             );
             let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
@@ -2148,6 +2152,7 @@ fn two_errors_within_the_tolerance_do_not_hide_a_deeper_crossing() {
                         res,
                         analytic::Rims::default(),
                         analytic::ThinLens::Touch,
+                        analytic::Places::AsStored,
                         beyond,
                     );
                     match got.as_solved() {
