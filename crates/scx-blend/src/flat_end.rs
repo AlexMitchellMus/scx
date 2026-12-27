@@ -100,7 +100,8 @@ pub fn with_flat_ends(
 
 /// [`with_flat_ends`] of a person's pick: a chord chamfer's own end goes with it only where both faces
 /// beside the chamfer are proved to cover it whole ([`scx_local::chord_ends`], rows `PF9761` and
-/// `PF9234`). One that is not stays, and the deletion that then fails names it.
+/// `PF9234`). One that is not stays, and the deletion that then fails names it. A chord chamfer that
+/// is a plain net has no such proof, so its ends stay too ([`cut_straight`]).
 ///
 /// # Errors
 ///
@@ -111,10 +112,30 @@ pub fn with_flat_ends_covered(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
     let chords = scx_local::chord_ends(body, faces, cx)?;
+    let tol = cx.doc.resolution().zone().mm();
     let goes = |end: &crate::SquareEnd| {
-        !chords.chamfers.contains(&end.blend) || end.faces().all(|f| chords.covered.contains(&f))
+        let chord = chords.chamfers.contains(&end.blend) || cut_straight(body, end, tol);
+        !chord || end.faces().all(|f| chords.covered.contains(&f))
     };
     with_ends_that(body, faces, goes, cx)
+}
+
+/// Whether the blend of `end` is a chamfer that no closed form gives: neither plane nor cone, and
+/// cut by its end in straight edges. A round's is an arc there.
+fn cut_straight(body: &Brep, end: &crate::SquareEnd, tol: f64) -> bool {
+    let Some(blend) = body.face(end.blend) else {
+        return false;
+    };
+    let last = end.over.unwrap_or(end.blend);
+    let mut cuts = body
+        .face(end.face)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .map(scx_brep::Use::edge)
+        .filter(|e| e.fins().any(|n| n.face == last));
+    !blend.surface().is_analytic()
+        && plane_of(blend.surface(), tol).is_none()
+        && cuts.all(|e| crate::side_trim::straight(body, e.id(), tol))
 }
 
 /// [`with_flat_ends`], of the square ends those that `goes` tells.
