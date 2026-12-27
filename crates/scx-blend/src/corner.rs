@@ -9277,8 +9277,12 @@ pub(crate) fn mitre(
     .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
     let (m, gap) = (two.point, two.gap);
     // the axes pass apart, by unlike walls either side of a crossed turn, far enough to move
-    // the seam off the mitre plane: the rounds meet in their own section
+    // the seam off the mitre plane: the rounds meet in their own section. Axes no further apart
+    // than twice the tolerance are refused below: the intersector cuts the section at a
+    // parameter line of each cylinder, those two lie the axes' gap apart along it, and a piece
+    // that short may be left with a bend the body check finds (PF10238)
     if !(two.drift <= reach)
+        && gap > 2.0 * res.approx().mm()
         && two.unplaced <= reach
         && ca.radius() == cb.radius()
         && !shares_support(all, [a, b])?
