@@ -151,7 +151,7 @@ fn leaning(rad: f64, beta: f64, x0: f64, lean: f64) -> (scx_brep::Brep, scx_brep
         .find(|e| match e.shape() {
             scx_brep::EdgeShape::Curve { curve, interval } => {
                 matches!(
-                    curve.invert_within(p, Some(interval), &mut scx_num::budget::Budget::unlimited(), &scx_num::budget::Stop::new()),
+                    curve.invert_within(p, Some(interval), &mut scx_num::budget::Budget::unlimited(), &Stop::new()),
                     Ok(scx_curve::Inversion::Inside(f)) if f.distance < 1e-6
                 )
             }
@@ -271,7 +271,6 @@ fn the_crest_stands_at_the_balls_place_at_any_seam() {
         let out = blend(&b, &[ask], cx).unwrap().done.body;
         for p in want {
             let off = (out.vertices().map(|v| v.point().distance(p))).fold(f64::MAX, f64::min);
-            println!("OFF {seam} {proofs:?} {off:e}");
             assert!(off < 1e-6, "seam {seam}, {proofs:?}: {off:e} from {p:?}");
         }
     }
