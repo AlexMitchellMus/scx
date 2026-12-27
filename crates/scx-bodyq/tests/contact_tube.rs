@@ -13,13 +13,13 @@
     clippy::indexing_slicing
 )]
 
-use scx_bodyq::{Interiors, contact, faces_contact};
+use scx_bodyq::{ContactError, Interiors, contact, faces_contact};
 use scx_brep::{Brep, Document, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Aim;
+use scx_surface::{Aim, Short};
 use scx_testkit::bodies::made::torus;
 
 /// The rings' major radius and the first ring's minor radius, at size 1.
@@ -140,5 +140,25 @@ fn linked_rings_are_apart() {
                 assert!(units <= SPLIT + 100, "{what}: {units} units");
             }
         }
+    }
+}
+
+/// A search cut short while its first pairs are still being queued has proved nothing: from 0, with no upper end and
+/// no witness, whether the budget or the stop ends it.
+#[test]
+fn a_search_cut_in_its_first_split_has_proved_nothing() {
+    let (a, b) = linked(&Frame::WORLD, 1.0, 14.0);
+    let stopped = Stop::new();
+    stopped.set();
+    for (units, stop, by_stop) in [(3, Stop::new(), false), (WORK, stopped, true)] {
+        let mut spent = Budget::new(units);
+        let got = faces_contact(&a, &faces(&a), &b, &faces(&b), aim(1.0), &mut spent, &stop);
+        let Err(ContactError::Short { reached, why }) = got else {
+            panic!("{units}: {got:?}")
+        };
+        assert_eq!(reached.gap.lower(), 0.0);
+        assert_eq!(reached.gap.upper(), f64::INFINITY);
+        assert!(reached.witness.is_none());
+        assert_eq!(matches!(why, Short::Stopped), by_stop, "{why:?}");
     }
 }

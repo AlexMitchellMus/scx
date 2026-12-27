@@ -311,13 +311,21 @@ fn split_min(
     if !(scale.is_finite() && k1.r > 0.0 && k2.r > 0.0) {
         return Ok(None);
     }
-    budget.charge(START as u64 / ARCS_A_UNIT)?;
+    // before each block of arcs: a split that ends soon has asked too, and none is worked out unpaid
+    let mut begin = |made: usize| -> Result<(), BodyqError> {
+        if (made as u64).is_multiple_of(ARCS_A_UNIT) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        Ok(())
+    };
     let eps = 2e-9 * (1.0 + scale).sqrt();
     let slack = 64.0 * f64::EPSILON * scale;
     let mut best = f64::INFINITY;
     let mut heap = BinaryHeap::new();
     let half = core::f64::consts::PI / START as f64;
     for i in 0..START {
+        begin(i)?;
         let mid = (2 * i + 1) as f64 * half;
         let (lower, at) = arc_lower(k1, k2, mid, half);
         best = best.min(at);
@@ -326,8 +334,10 @@ fn split_min(
     let mut made = START;
     while let Some(a) = heap.pop() {
         if a.lower >= best - eps || made >= MOST || !a.lower.is_finite() {
+            stop.check()?;
             return Ok(a.lower.is_finite().then_some(a.lower.min(best) - slack));
         }
+        begin(made)?;
         let h = 0.5 * a.half;
         for mid in [a.mid - h, a.mid + h] {
             let (lower, at) = arc_lower(k1, k2, mid, h);
@@ -339,10 +349,6 @@ fn split_min(
             });
         }
         made += 2;
-        if (made as u64).is_multiple_of(ARCS_A_UNIT) {
-            stop.check()?;
-            budget.charge(1)?;
-        }
     }
     Ok(None)
 }
@@ -605,6 +611,36 @@ mod tests {
         let stop = Stop::new();
         stop.set();
         assert!(split_min(&a, &b, &mut Budget::new(MOST as u64), &stop).is_err());
+    }
+
+    /// A split is charged for each block of arcs it begins, a part of one too, and asks the stop however soon it
+    /// ends: 282 arcs are five units, and one circle against itself ends with the 256 it starts from, four.
+    #[test]
+    fn a_short_split_is_charged_and_stopped_too() {
+        let flat = |x, r| circle([x, 0.0, 0.0], Vec3::Z, r);
+        let stopped = Stop::new();
+        stopped.set();
+        // (the second circle lies outside the first: 14 between the centres, less 1 and 8)
+        for (a, b, units, want) in [
+            (flat(2.0, 1.0), flat(16.0, 8.0), 5, 5.0),
+            (flat(0.0, 1.0), flat(0.0, 1.0), 4, 0.0),
+        ] {
+            let mut enough = Budget::new(units);
+            let got = split_min(&a, &b, &mut enough, &Stop::new())
+                .unwrap()
+                .unwrap();
+            assert!(got <= want && want - got < 1e-7, "{got} for {want}");
+            assert_eq!(enough.used(), units);
+            let short = split_min(&a, &b, &mut Budget::new(units - 1), &Stop::new());
+            assert!(
+                matches!(short, Err(BodyqError::Exhausted { .. })),
+                "{short:?}"
+            );
+            let mut unspent = Budget::new(units);
+            let cut = split_min(&a, &b, &mut unspent, &stopped);
+            assert!(matches!(cut, Err(BodyqError::Cancelled)), "{cut:?}");
+            assert_eq!(unspent.used(), 0);
+        }
     }
 
     /// A ring torus is bounded by its spine, a horn or spindle one is not; a sphere by its centre.
