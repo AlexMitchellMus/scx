@@ -9,6 +9,8 @@
 //! The volume is a rod's, `80 pi`, less the common part of the two: over each height the
 //! common part of two strips and the slabs between their ends, a polygon, summed over 40000
 //! heights by the substitution `z = r sin t` (the figures of [`CASES`]).
+//!
+//! And two large bars crossing square with their axes a hair apart (issue #804, PF10282).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -144,5 +146,60 @@ fn a_cavity_that_meets_the_wall_along_an_edge_stays_one() {
             .filter(|r| !r.is_solid() && !r.is_outside())
             .count();
         assert_eq!(voids, 1, "{proofs:?}");
+    }
+}
+
+/// Two bars of radius 5000, 30000 long, square to each other with their axes `1e-6` apart (issue
+/// #804). The walls pass each other 0.2 mm apart beside `(0, 0, +-5000)`, so the common part has
+/// one closed edge and two faces, wherever either bar's seam lies. It came back with a third face
+/// and edges 0.13 mm off their walls at every seam but 0.
+///
+/// The volume is `16 r^3 / 3`, which `d` changes by less than `d^2 r` times a small number.
+#[test]
+fn large_bars_a_hair_apart_have_one_common_body_at_every_seam() {
+    let r = 5000.0;
+    let bar = |along: Vec3, up: Vec3, z: f64, seam: f64| {
+        let (s, c) = fmath::sin_cos(seam);
+        let start = Point3::new(0.0, 0.0, z) - along * (3.0 * r);
+        let frame = Frame::new(start, along, up * c + along.cross(up) * s).unwrap();
+        let mm = Length::from_mm;
+        cylinder(&frame, mm(r), mm(6.0 * r), &Document::default())
+            .unwrap()
+            .body
+    };
+    let want = 16.0 * r * r * r / 3.0;
+    let rod = 6.0 * core::f64::consts::PI * r * r * r;
+    for seams in [[0.0, 0.0], [0.1, 0.1], [0.6131, 0.6131], [2.5, 0.3]] {
+        let a = bar(Vec3::X, Vec3::Y, 0.0, seams[0]);
+        let b = bar(Vec3::Y, Vec3::Z, 1e-6, seams[1]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (op, want) in [
+                (BooleanOp::Intersect, want),
+                (BooleanOp::Subtract, rod - want),
+                (BooleanOp::Union, 2.0 * rod - want),
+            ] {
+                let what = format!("seams {seams:?}, {op:?}, {proofs:?}");
+                let body = with(proofs, |cx| boolean(&a, &b, op, cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                if op == BooleanOp::Intersect {
+                    assert_eq!(body.faces().count(), 2, "{what}");
+                }
+                for e in body.edges() {
+                    let off = e.accuracy().map_or(0.0, |a| a.acc.length().mm());
+                    assert!(off <= 1e-5, "{what}: an edge {off:e} off its walls");
+                }
+                let v = volume(
+                    &body,
+                    RelAccuracy::new(1e-9).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .value;
+                assert!((v - want).abs() < 1e-8 * want, "{what}: {v} against {want}");
+            }
+        }
     }
 }

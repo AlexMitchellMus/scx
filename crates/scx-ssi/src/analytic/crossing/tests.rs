@@ -610,3 +610,24 @@ fn the_near_tee_outside_the_crossing_limit_has_both_lobes() {
         }
     }
 }
+
+/// Two bars of 5000, their axes square and `1e-6` apart (issue #804): the branches pass each other
+/// 0.2 mm apart at both necks, so the section is one loop however large the bars are.
+#[test]
+fn large_rods_a_hair_apart_have_one_loop() {
+    for (r, d) in [(5000.0, 1e-6), (5000.0, 1.9e-5), (50_000.0, 1e-6)] {
+        let tag = format!("r {r} d {d:e}");
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, r, 3.0 * r);
+        let b = Rod::new(
+            Point3::new(0.0, d, 0.0),
+            core::f64::consts::FRAC_PI_2,
+            0.0,
+            r,
+            3.0 * r,
+        );
+        let found = curves(&tag, &a, &b);
+        assert_eq!(found.len(), 1, "{tag}");
+        assert!(closed(&found[0]), "{tag}");
+        holds(&tag, &a, &b, &found);
+    }
+}

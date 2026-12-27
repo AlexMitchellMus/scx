@@ -74,8 +74,13 @@ const SHALLOW: f64 = 1.0 / 32.0;
 /// The deepest halving of an arc: its parameter's last bit.
 const DEPTH: u32 = 52;
 
-/// The most cubics of a pair's section, past which the pair goes the general way.
-const MOST: usize = 4096;
+/// The most cubics of one loop: only a stop for halvings that do not end, well past what a section
+/// takes. That grows with about the fourth root of the radius over the goal: at the least resolution
+/// used, 1e-5, axes square to each other `1e-6` apart take 752 cubics at a radius of 5 and 5072 at
+/// 5000, and the most of any pair proved up to a radius of 500,000 was 27,674. A pair sent away here
+/// is traced by the general method, which can close a neck of 0.2 mm into a node (row PF10282).
+// perf: the fit is 7 ms at 5072 cubics and 38 ms at 27,674.
+const MOST: usize = 1 << 15;
 
 /// The share of the tolerance, and of a neck, the curve may stand from the section.
 const SHARE: f64 = 1.0 / 16.0;
