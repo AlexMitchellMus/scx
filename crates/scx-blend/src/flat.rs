@@ -2033,7 +2033,7 @@ pub(crate) fn flatten(
         Some(first) => first.then(done.changes, &done.body, |o| o),
         None => done.changes,
     };
-    whole(body, with, done.body, changes, tol)
+    held_still(body, with, done.body, changes, tol)
 }
 
 /// [`flatten`] of faces put on planes alone, their edges kept as `given` ([`kept_lines`]).
@@ -2049,11 +2049,11 @@ pub(crate) fn flatten_given(
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
     let done = scx_local::replace_faces_given(body, with, given, cx)?;
-    whole(body, with, done.body, done.changes, tol)
+    held_still(body, with, done.body, done.changes, tol)
 }
 
 /// `at`, `body` with the faces `with` on their planes, where no edge or face moved past `tol`.
-fn whole(
+fn held_still(
     body: &Brep,
     with: &[(FaceId, Surface)],
     at: Brep,

@@ -1264,7 +1264,7 @@ mod tests {
             let [x, y] = corners[k % corners.len()];
             Point2::new(x, y)
         };
-        let outer = (0..corners.len()).map(|k| Segment::line(at(k), at(k + 1)).unwrap());
+        let outer = (0..corners.len()).map(|k| Segment::line(at(k), at(k + 1)));
         let region = Region::new(outer.collect(), Vec::new(), doc.resolution()).unwrap();
         let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(high));
         scx_make::extrude(&region, frame, span, &mut cx)
@@ -1309,7 +1309,7 @@ mod tests {
         let &[e] = hinges.as_slice() else {
             panic!("{hinges:?}");
         };
-        let faces = cut.edge(e).unwrap().fins().map(|f| f.face).to_vec();
+        let faces: Vec<FaceId> = cut.edge(e).unwrap().fins().map(|f| f.face).collect();
         for &f in &faces {
             let corners: BTreeSet<VertexId> = (cut.face(f).unwrap().uses())
                 .flat_map(|u| u.edge().ends())
