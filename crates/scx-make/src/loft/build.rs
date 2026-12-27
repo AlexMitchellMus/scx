@@ -71,6 +71,7 @@ use scx_brep::{Brep, Document, EdgeId, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{norm3_upper, round_up};
 use scx_num::vector3d::{Point3, Vec3};
@@ -803,13 +804,56 @@ const fn sizes(v: Vec3) -> Vec3 {
     Vec3::new(v.x.abs(), v.y.abs(), v.z.abs())
 }
 
-/// A circle of a section, placed: its centre, its radius, its plane's normal along the loft, and
-/// `off`, what the rounding of its numbers may move the centre by along each axis of space.
+/// What rounding took off `a b + c d` as the machine sums it: the exact value less the rounded one.
+fn lost_of_two([a, b]: [f64; 2], [c, d]: [f64; 2]) -> f64 {
+    let ((p, e), (q, f)) = (two_prod(a, b), two_prod(c, d));
+    e + f + two_sum(p, q).1
+}
+
+/// How far, at most, the circle `(x, y)`, `radius` in the plane of `frame` stands, read exactly from
+/// the numbers stored, from the one of that radius about the centre as summed, square to the
+/// frame's normal. A plane drawn far from its circle rounds two products as long as the way between
+/// them, and what they lose is seen in no number of the sum once they have cancelled.
+fn placing_lost(frame: &scx_num::frame::Frame, [x, y]: [f64; 2], radius: f64) -> f64 {
+    let (a, b, n) = (*frame.x(), *frame.y(), *frame.z());
+    // The sum's three terms, in the order `Ring::of` takes them.
+    let along = |o: f64, a: f64, b: f64| {
+        let ((p, e), (q, f)) = (two_prod(a, x), two_prod(b, y));
+        let (s, g) = two_sum(o, p);
+        let h = two_sum(s, q).1;
+        // the parts themselves are summed with a few roundings of theirs
+        (e + f + g + h).abs() + gamma(4) * (e.abs() + f.abs() + g.abs() + h.abs())
+    };
+    // The second axis is not stored but the product of the other two, rounded.
+    let turned = Vec3::new(
+        lost_of_two([n.y, a.z], [-n.z, a.y]),
+        lost_of_two([n.z, a.x], [-n.x, a.z]),
+        lost_of_two([n.x, a.y], [-n.y, a.x]),
+    );
+    let o = frame.origin();
+    let centre = norm3_upper([
+        along(o.x, a.x, b.x),
+        along(o.y, a.y, b.y),
+        along(o.z, a.z, b.z),
+    ]);
+    // The axes are square and of length one within what a frame takes.
+    let askew = (a.dot(a) - 1.0).abs()
+        + (b.dot(b) - 1.0).abs()
+        + a.dot(b).abs()
+        + a.dot(n).abs()
+        + b.dot(n).abs();
+    round_up(centre + turned.length() * (y.abs() + radius) * (1.0 + gamma(8)) + askew * radius)
+}
+
+/// A circle of a section, placed: its centre, its radius, its plane's normal along the loft, `off`,
+/// what the rounding of its numbers may move the centre by along each axis of space, and `lost`, how
+/// far it stands from the circle drawn ([`placing_lost`]).
 struct Ring {
     centre: Point3,
     radius: f64,
     normal: Vec3,
     off: Vec3,
+    lost: f64,
 }
 
 impl Ring {
@@ -829,14 +873,17 @@ impl Ring {
             radius: *radius,
             normal: placed.n,
             off,
+            lost: placing_lost(&section.frame, [centre.x, centre.y], *radius),
         })
     }
 
-    /// How far, at most, this circle's points stand from those at the same angles on the circle of
-    /// `radius` about `centre` square to `axis`: the way between the centres, the way between the
-    /// radii, and the radius carried by the least turn of the one normal onto the other.
+    /// How far, at most, the points of this circle as drawn stand from those at the same angles on
+    /// the circle of `radius` about `centre` square to `axis`: what placing it lost, the way between
+    /// the centres, the way between the radii, and the radius carried by the least turn of the one
+    /// normal onto the other.
     fn from(&self, centre: Point3, radius: f64, axis: Vec3) -> f64 {
-        (centre - self.centre).length()
+        self.lost
+            + (centre - self.centre).length()
             + (radius - self.radius).abs()
             + (axis - self.normal).length() * self.radius
     }
@@ -871,7 +918,7 @@ fn holds_rim_walls(a: &Ring, b: &Ring, h: f64, zone: f64) -> bool {
 }
 
 /// The uncapped loft of two circles on one axis as the side of a cone, and how far its wall and
-/// rims stand from the skin; `None` for any other pair, which keeps the skin's net.
+/// rims stand from the sections drawn; `None` for any other pair, which keeps the skin's net.
 /// What the face's writer refuses is the loft's refusal.
 ///
 /// Two free circles are matched at the same directions in their carried frames.

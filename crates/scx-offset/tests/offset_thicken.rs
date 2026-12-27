@@ -568,6 +568,76 @@ mod circular_sections {
         }
     }
 
+    /// A plane drawn far from its circle: its origin `l` away and the centre `l` back, along (3, 4) / 5.
+    /// The products round before they cancel, so the circle drawn is not about the axis its summed
+    /// centre is on, by up to 5e-7 at 1e10: the loft states at least that, not the rounding of the
+    /// small numbers left. The displacement here is by whole numbers, apart from the loft's own.
+    #[test]
+    fn a_circle_drawn_far_from_its_origin_states_what_placing_it_lost() {
+        // `x l + o` exactly: x is m / 2^53, and `l` and `o` are whole.
+        let exact = |x: f64, l: f64, o: f64| {
+            let two53 = 9_007_199_254_740_992.0;
+            let m = (x * two53) as i128;
+            assert_eq!((m as f64) / two53, x);
+            assert_eq!((o as i128) as f64, o);
+            let sum = m * (l as i128) + (o as i128) * (two53 as i128);
+            sum as f64 / two53
+        };
+        let near = made(&[circle(0.0, 20.0), circle(16.0, 8.0)]);
+        assert!(near.1 < 1e-12);
+        let mut most = 0.0_f64;
+        for l in [1e4, 1e6, 1e8, 1e10, 1e11] {
+            let mut off = 0.0_f64;
+            let far = [(0.0, 20.0), (16.0, 8.0)].map(|(z, radius)| {
+                let o = [-0.6 * l, -0.8 * l, z];
+                let f = frame(o, [0.0, 0.0, 1.0], [0.6, 0.8, 0.0]);
+                let x = *f.x();
+                off = off.max(scx_num::fmath::hypot(
+                    exact(x.x, l, o[0].round()),
+                    exact(x.y, l, o[1].round()),
+                ));
+                assert_eq!([o[0].round(), o[1].round()], [o[0], o[1]]);
+                let mut s = circle(z, radius);
+                s.frame = f;
+                if let [Segment::Circle { centre, .. }] = s.segments.as_mut_slice() {
+                    *centre = Point2::new(l, 0.0);
+                }
+                s
+            });
+            let (sheet, through) = made(&far);
+            // Past a quarter of the zone the circles keep their net.
+            assert_eq!(cone(&sheet), off <= 2.5e-6, "{l}: {off} {through}");
+            if !cone(&sheet) {
+                continue;
+            }
+            assert!(
+                off <= through && through <= off + 1e-12,
+                "{l}: {off} {through}"
+            );
+            assert!(through <= 2.5e-6);
+            most = most.max(off);
+            // The rims and the thickened body are the near one's.
+            for e in sheet.edges() {
+                if let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } = e.shape()
+                {
+                    let o = c.frame().origin();
+                    assert!(scx_num::fmath::hypot(o.x, o.y) <= off + 1e-12, "{l} {o:?}");
+                }
+            }
+            let how = Thicken::Out(Length::from_mm(2.0));
+            let volume = |b: &Brep| {
+                vol(&with_cx(|cx| thicken(b, how, Join::Extend, cx))
+                    .unwrap()
+                    .body)
+            };
+            assert!((volume(&sheet) - volume(&near.0)).abs() <= 1e-6, "{l}");
+        }
+        assert!(most > 4.9e-7, "{most}");
+    }
+
     /// The sheet and the distance stated of it.
     fn made(sections: &[Section]) -> (Brep, f64) {
         let made = with_cx(|cx| loft_uncapped(sections, &Loft::default(), cx)).unwrap();
