@@ -233,6 +233,63 @@ struct Stretch {
     /// How many turns, one after another, `end` was carried through from the section given
     /// ([`Self::share`]).
     turns: u32,
+    /// How far (mm) a point of the sections given may lie from where it is meant, for what was
+    /// lost before the stretch was made ([`Given`]).
+    off: f64,
+}
+
+/// A section, and how far (mm) its points may lie from where they are meant: past the rounding
+/// of its own coordinates, what was lost on the way to it. A stretch is made from two of them
+/// and keeps the larger, so that a section carried on is never taken for an exact one.
+#[derive(Debug, Clone, Copy)]
+struct Given {
+    place: Place,
+    off: f64,
+}
+
+impl Given {
+    /// The section of the axes `x, y` at the `k`th of a path's stations, its turn put together
+    /// from those of the `k` pieces before it and of the corners between them.
+    fn station(k: usize, s: &Station, (x, y): (Vec3, Vec3), drawn: &Drawn<'_>) -> Self {
+        let place = Place::station(s, x, y);
+        #[allow(clippy::cast_precision_loss)] // a count of pieces
+        let turns = 32.0 * k as f64;
+        Self {
+            place,
+            off: turns * f64::EPSILON * drawn.reach(&place),
+        }
+    }
+
+    /// The same section as `other`, come to another way: it may be off by as much as `other`,
+    /// itself off by `off`, and what lies between the two.
+    fn against(self, other: &Place, off: f64, drawn: &Drawn<'_>) -> Self {
+        let (a, b) = (&self.place, other);
+        let between = (a.at - b.at).length()
+            + drawn.farthest * ((a.ex - b.ex).length() + (a.ey - b.ey).length());
+        Self {
+            off: self.off.max(off + between),
+            ..self
+        }
+    }
+
+    /// The section moved along the unit `t` onto the plane through `at` square to `n`
+    /// ([`Place::onto`]). A plane that leans moves a point by up to `1 / |t . n|` of what it was
+    /// off by, and so it does with the rounding of the way there; the plane itself is as given.
+    fn onto(&self, t: Vec3, at: Point3, n: Vec3, drawn: &Drawn<'_>) -> Self {
+        let grown = 1.0 + 1.0 / t.dot(n).abs();
+        let reach = drawn.reach(&self.place);
+        let near = (at - self.place.at).length() + reach;
+        let lost = far(at) + far(self.place.at) + reach + near * grown;
+        Self {
+            place: Place::onto(&self.place, t, at, n),
+            off: grown * (self.off + 16.0 * f64::EPSILON * lost),
+        }
+    }
+}
+
+/// The sum of a point's coordinates, whatever their signs.
+fn far(p: Point3) -> f64 {
+    p.x.abs() + p.y.abs() + p.z.abs()
 }
 
 /// What two stretches are read by: the profile's outer loop (or chain), its box and its reach.
@@ -255,6 +312,11 @@ impl<'s> Drawn<'s> {
             hi: Point2::new(x.1, y.1),
             farthest: farthest(segments),
         }
+    }
+
+    /// A bound on how far the profile placed at `place` reaches from its centre.
+    fn reach(&self, place: &Place) -> f64 {
+        self.farthest * (place.ex.length() + place.ey.length())
     }
 
     /// A bound on the least and the most of the profile placed at `place` along `d`, from its
@@ -312,21 +374,22 @@ fn nearest(a: [Point3; 2], b: [Point3; 2]) -> [Point3; 2] {
 }
 
 impl Stretch {
-    fn straight(piece: usize, start: Place, end: Place) -> Self {
+    fn straight(piece: usize, start: Given, end: Given) -> Self {
         Self {
             piece,
-            start,
-            end,
+            start: start.place,
+            end: end.place,
             turn: None,
             turns: 0,
+            off: start.off.max(end.off),
         }
     }
 
-    /// The arc from the section `start`, itself carried through `turns` turns, turning `angle`
-    /// about `axis` through `centre`.
+    /// The arc from the section `start`, itself carried through `turns` turns from one given,
+    /// turning `angle` about `axis` through `centre`.
     fn arc(
         piece: usize,
-        (start, turns): (Place, u32),
+        (Given { place: start, off }, turns): (Given, u32),
         (centre, axis, angle): (Point3, UnitVec3, f64),
     ) -> Self {
         let turn = Rotation::about(axis, angle);
@@ -342,22 +405,33 @@ impl Stretch {
             end,
             turn: Some((centre, axis, angle)),
             turns: turns + 1,
+            off,
         }
+    }
+
+    /// The section an arc ends in, and the turns it was carried through: where its next part
+    /// starts.
+    fn ended(&self) -> (Given, u32) {
+        let end = Given {
+            place: self.end,
+            off: self.off,
+        };
+        (end, self.turns)
     }
 
     /// The two halves of an arc.
     fn halves(&self) -> Option<[Self; 2]> {
         let (centre, axis, angle) = self.turn?;
+        let start = Given {
+            place: self.start,
+            off: self.off,
+        };
         let first = Self::arc(
             self.piece,
-            (self.start, self.turns.saturating_sub(1)),
+            (start, self.turns.saturating_sub(1)),
             (centre, axis, 0.5 * angle),
         );
-        let second = Self::arc(
-            self.piece,
-            (first.end, first.turns),
-            (centre, axis, 0.5 * angle),
-        );
+        let second = Self::arc(self.piece, first.ended(), (centre, axis, 0.5 * angle));
         Some([first, second])
     }
 
@@ -448,15 +522,14 @@ impl Stretch {
     /// few units in the last place of the sections' coordinates and the reach. An arc's end was
     /// carried round its centre, [`Self::turns`] times (each halving adds one, and their number
     /// has no small bound, [`HALVINGS`]), each time off by a few units in the last place of the
-    /// coordinates and the centre's.
+    /// coordinates and the centre's. What the sections given were off by comes on top.
     fn share(&self, drawn: &Drawn<'_>) -> f64 {
-        let sum = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
         let size = self
             .sections()
-            .map(|p| sum(p.at) + drawn.farthest * (p.ex.length() + p.ey.length()))
+            .map(|p| far(p.at) + drawn.reach(&p))
             .fold(0.0, f64::max);
-        let centre = self.turn.map_or(0.0, |(centre, ..)| sum(centre));
-        (64.0 + 16.0 * f64::from(self.turns)) * f64::EPSILON * (size + centre)
+        let centre = self.turn.map_or(0.0, |(centre, ..)| far(centre));
+        self.off + (64.0 + 16.0 * f64::from(self.turns)) * f64::EPSILON * (size + centre)
     }
 
     /// More than the rounding in a [`Self::gap`] of the two along a unit direction.
@@ -515,12 +588,13 @@ fn parted(
 /// run's first and last pieces go on straight to them.
 pub(in crate::sweep) type CutAt = [Option<(Point3, Vec3)>; 2];
 
-/// `path`'s pieces as stretches in path order, the section `drawn` in the axes `x, y` at the
+/// `path`'s pieces as stretches in path order, the section `drawn` in the axes `axes` at the
 /// path's start carried by `stations` (one at each piece's start and one at the end), the run
 /// going on to the planes `cut`. None for a path with a helix, which has no such walls.
 fn stretches(
     path: &Path,
-    (x, y): (Vec3, Vec3),
+    drawn: &Drawn<'_>,
+    axes: (Vec3, Vec3),
     stations: &[Station],
     closed: bool,
     cut: CutAt,
@@ -553,22 +627,25 @@ fn stretches(
         let (Some(s), Some(&(from, to))) = (stations.get(k), ends.get(k)) else {
             return Err(missing());
         };
-        let start = Place::station(s, x, y);
+        let start = Given::station(k, s, axes, drawn);
         if let (0, Some((at, normal))) = (k, cut[0]) {
             out.push(Stretch::straight(
                 k,
-                Place::onto(&start, from, at, normal),
+                start.onto(from, at, normal, drawn),
                 start,
             ));
         }
         match piece {
             Piece::Line { from: a, to: b } => {
-                let end = Place {
-                    at: start.at + (b - a),
+                let end = Given {
+                    place: Place {
+                        at: start.place.at + (b - a),
+                        ..start.place
+                    },
                     ..start
                 };
-                let on = |place: Place, at: Point3, normal: Option<Vec3>| {
-                    normal.map_or(place, |n| Place::onto(&place, from, at, n))
+                let on = |given: Given, at: Point3, normal: Option<Vec3>| {
+                    normal.map_or(given, |n| given.onto(from, at, n, drawn))
                 };
                 out.push(Stretch::straight(
                     k,
@@ -589,21 +666,34 @@ fn stretches(
                 let mut at = (start, 0);
                 for _ in 0..parts {
                     let part = Stretch::arc(k, at, (centre, axis, angle / f64::from(parts)));
-                    at = (part.end, part.turns);
+                    at = part.ended();
                     out.push(part);
                 }
             }
             Piece::Helix { .. } => return Ok(Vec::new()),
         }
-        if let (true, Some((at, normal)), Some(&last)) = (k + 1 == n, cut[1], out.last()) {
-            out.push(Stretch::straight(
-                k,
-                last.end,
-                Place::onto(&last.end, to, at, normal),
-            ));
+        if let (true, Some((at, normal)), Some(last)) = (k + 1 == n, cut[1], out.last()) {
+            let s = stations.get(n).ok_or_else(missing)?;
+            let end = Given::station(n, s, axes, drawn);
+            let exit = exit(last, end, (to, at, normal), drawn);
+            out.push(exit);
         }
     }
     Ok(out)
+}
+
+/// The straight way on from the path's last stretch `last` along the unit `t` to the plane through
+/// `at` square to `n`. It starts, as the wall built there does, from the section `end` of the
+/// path's own last station; that and the end `last` was carried to are one section, so it is off by
+/// all `last` is and by what lies between them.
+fn exit(
+    last: &Stretch,
+    end: Given,
+    (t, at, n): (Vec3, Point3, Vec3),
+    drawn: &Drawn<'_>,
+) -> Stretch {
+    let end = end.against(&last.end, last.share(drawn), drawn);
+    Stretch::straight(last.piece, end, end.onto(t, at, n, drawn))
 }
 
 /// Where a path comes back near itself: its pieces as stretches, looked up by their boxes.
@@ -682,7 +772,7 @@ impl<'s> Back<'s> {
         let drawn = Drawn::new(segments);
         // a path of one piece comes back to no other
         let stretches = if path.joints().nth(1).is_some() {
-            stretches(path, axes, &joint_stations(path)?, closed, cut)?
+            stretches(path, &drawn, axes, &joint_stations(path)?, closed, cut)?
         } else {
             Vec::new()
         };
@@ -948,14 +1038,20 @@ mod tests {
             .collect()
     }
 
-    /// A bar along x, its section's axes y and z, its centre line at `y`.
-    fn bar(y: f64) -> Stretch {
-        let place = |x: f64| Place {
-            at: Point3::new(x, y, 0.0),
-            ex: Vec3::Y,
+    /// An exact section at `at`, its axes `ex` and z.
+    fn section(at: Point3, ex: Vec3) -> Given {
+        let place = Place {
+            at,
+            ex,
             ey: Vec3::Z,
             rigid: true,
         };
+        Given { place, off: 0.0 }
+    }
+
+    /// A bar along x, its section's axes y and z, its centre line at `y`.
+    fn bar(y: f64) -> Stretch {
+        let place = |x: f64| section(Point3::new(x, y, 0.0), Vec3::Y);
         Stretch::straight(0, place(0.0), place(10.0))
     }
 
@@ -1009,7 +1105,7 @@ mod tests {
     fn a_halved_arc_carries_its_turns() {
         let segments = square(1.0);
         let drawn = Drawn::new(&segments);
-        let start = bar(0.0).start;
+        let start = section(Point3::ORIGIN, Vec3::Y);
         let axis = UnitVec3::Z;
         let arc = |r: f64| Stretch::arc(0, (start, 0), (Point3::new(0.0, r, 0.0), axis, 1.0));
         assert!(arc(1e6).share(&drawn) > 1e3 * arc(10.0).share(&drawn));
@@ -1017,6 +1113,84 @@ mod tests {
         for turns in 2..40 {
             last = last.halves().unwrap()[1];
             assert_eq!(last.turns, turns);
+        }
+    }
+
+    /// The straight way on from an arc to a leaning mitre plane is as far off as the arc's end it
+    /// goes on from: a bar beside it by a little less than the resolution is found by the boxes and
+    /// not shown apart by the hulls, whether the end was carried in one turn or in two; one
+    /// farther off than the rounding is not found.
+    #[test]
+    fn the_way_on_from_an_arc_is_as_far_off_as_its_end() {
+        let (zone, angle) = (1e-5, 1.6);
+        let segments = square(1.0);
+        let drawn = Drawn::new(&segments);
+        let beside = |y: f64| {
+            let at = |x: f64| section(Point3::new(x, y, 0.0), Vec3::Y);
+            Stretch::straight(0, at(0.5), at(10.0))
+        };
+        for (h, y) in [
+            (16384.0, 2.000_010_000_000_455),
+            (33_554_432.0, 2.000_010_000_931_322_6),
+            (8_589_934_592.0, 2.000_010_238_418_579),
+        ] {
+            let centre = Point3::new(0.0, h, 0.0);
+            let (sin, cos) = fmath::sin_cos(angle);
+            let back = Rotation::about(UnitVec3::Z, -angle).apply(Vec3::Y);
+            let start = section(Point3::new(-h * sin, h - h * cos, 0.0), back);
+            let arc = |from: (Given, u32), angle: f64| {
+                Stretch::arc(1, from, (centre, UnitVec3::Z, angle))
+            };
+            let whole = arc((start, 0), angle);
+            let first = arc((start, 0), 0.5 * angle);
+            let second = arc(first.ended(), 0.5 * angle);
+            let at = whole.end.at;
+            let t = Vec3::Z.cross(at - centre).normalized().unwrap().as_vec();
+            let n = (Vec3::X - Vec3::Y).normalized().unwrap().as_vec();
+            let station = Given {
+                place: whole.end,
+                off: 0.0,
+            };
+            // from the path's own end, and from the end carried in two parts
+            for end in [station, second.ended().0] {
+                let way = exit(&second, end, (t, at, n), &drawn);
+                assert!(way.share(&drawn) > second.share(&drawn), "{h}");
+                let found = |other: Stretch| {
+                    let all = [other, first, second, way].map(|s| s.bounds(&drawn));
+                    let near = Near::new(all.to_vec()).after(0, zone);
+                    (near.contains(&3), way.apart(&other, &drawn, zone))
+                };
+                assert_eq!(found(beside(y)), (true, false), "{h}");
+                let past = y + 2.0 * zone + 4.0 * way.rounding(&beside(y), &drawn);
+                assert_eq!(found(beside(past)), (false, true), "{h}");
+            }
+        }
+    }
+
+    /// What a section is off by grows with the lean of the plane it is moved onto, and a stretch
+    /// keeps the larger of its two ends'.
+    #[test]
+    fn a_leaning_plane_moves_a_section_by_more() {
+        let segments = square(1.0);
+        let drawn = Drawn::new(&segments);
+        let from = Given {
+            off: 1e-6,
+            ..section(Point3::ORIGIN, Vec3::Y)
+        };
+        let mut before = from.off;
+        for lean in [0.0, 1.0, 10.0, 1000.0] {
+            let n = Vec3::new(1.0, lean, 0.0).normalized().unwrap().as_vec();
+            let on = from.onto(Vec3::X, Point3::ORIGIN, n, &drawn);
+            assert!(on.off > before && on.off >= lean * from.off, "{lean}");
+            before = on.off;
+            assert_eq!(
+                Stretch::straight(0, from, on).off.to_bits(),
+                on.off.to_bits()
+            );
+            assert_eq!(
+                Stretch::straight(0, on, from).off.to_bits(),
+                on.off.to_bits()
+            );
         }
     }
 
