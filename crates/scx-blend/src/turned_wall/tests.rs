@@ -19,7 +19,7 @@ use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made;
 
-use super::{Contacts, contacts, noted};
+use super::{Beside, Contacts, beside, contacts, noted};
 use crate::flat::Flats;
 use crate::{BlendAsk, BlendOptions, Chamfer, InsertError, Size};
 
@@ -395,4 +395,47 @@ fn beside_an_arc_a_loss_after_a_stretch_not_read_names_no_size() {
         matches!(got, Contacts::Unread | Contacts::Lost(_, None)),
         "{got:?}"
     );
+}
+
+/// A stretch that passes in the box of a corner of wide accuracy is read as beside the corner as built
+/// (row `PF10178`): in the void, in the material, and in a face, with the angle under it or outside.
+#[test]
+fn a_loose_corner_hides_nothing_beside_a_line() {
+    let plain = part(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+    let corner = plain
+        .vertices()
+        .find(|v| v.point() == Point3::ORIGIN)
+        .unwrap()
+        .id();
+    let doc = Document::default();
+    let mut draft = plain.edit();
+    draft.vertex_mut(corner).unwrap().accuracy =
+        Some(std::sync::Arc::new(scx_num::cert::Recorded {
+            acc: scx_num::units::Accuracy::new(mm(1.0)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        }));
+    let loose = draft.finish(&doc).unwrap().0;
+    let m = 0.95;
+    for body in [&plain, &loose] {
+        for (at, y, want) in [
+            ([-m, -m, -m], 1.0, Beside::Nothing),
+            ([m, m, m], 1.0, Beside::Material),
+            ([m, 0.0, m], 1.0, Beside::Material),
+            ([m, 0.0, m], -1.0, Beside::Nothing),
+        ] {
+            let at = Point3::new(at[0], at[1], at[2]);
+            let ends = [1.0, -1.0].map(|z| at + Vec3::new(0.0, y, z));
+            let mut plain = PlainCx::new();
+            let got = beside(
+                body,
+                (at, Vec3::X),
+                ends,
+                1.0,
+                &mut Flats::default(),
+                &mut Budget::unlimited(),
+                &plain.cx(&doc),
+            );
+            assert_eq!(got.unwrap(), want, "{at:?} {y}");
+        }
+    }
 }

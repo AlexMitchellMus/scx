@@ -332,6 +332,26 @@ fn a_vertex_can_reach_past_the_boxes_of_its_edges() {
         class(&body, [-4.5 * C, p[1], p[2]]),
         PointClass::In(RegionId::OUTSIDE)
     );
+    // A stretch or a piece that passes there is where its own points are: never on the vertex.
+    for (p, want) in [
+        ([-2. * C; 3], PointClass::In(RegionId::OUTSIDE)),
+        (
+            [2. * C; 3],
+            PointClass::In(body.regions().find(|r| r.is_solid()).unwrap().id()),
+        ),
+        ([2. * C, 2. * C, 0.], class(&cube, [2. * C, 2. * C, 0.])),
+        ([3. * C, 0., 0.], class(&cube, [3. * C, 0., 0.])),
+    ] {
+        let got = scx_bodyq::classify_witness_under(
+            &body,
+            pt(p),
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(got, Ok(want), "{p:?}");
+        assert_eq!(class(&body, p), PointClass::On(vertex), "{p:?}");
+    }
 }
 
 /// Where the records of several corners reach a point, the lowest id wins, whichever edge holds

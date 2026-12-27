@@ -9,6 +9,18 @@ use scx_num::vector3d::Point3;
 use crate::error::BodyqError;
 use crate::geom::{coincidence, edge_foot, face_foot, may_reach, recorded};
 
+/// What is asked of a point near the boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// Where the point itself is: on a vertex, else an edge, else a face.
+    Point,
+    /// The vertex or edge the point itself is on: no face's foot is searched.
+    Rim,
+    /// Where the open stretch or piece the point was taken from lies: on an edge, else a face.
+    /// A vertex holds a point, never a stretch, so none is an answer.
+    Witness,
+}
+
 /// The vertex, else the edge, else the face `p` lies on within coincidence, each the lowest
 /// id of its dimension; `None` when it lies on none.
 ///
@@ -17,23 +29,14 @@ use crate::geom::{coincidence, edge_foot, face_foot, may_reach, recorded};
 /// is `Inside` it. A foot only `Near` the face's boundary gives `On` through that boundary's
 /// edge, when the edge is within coincidence (72 §12.4 row 2). A wire edge or a lone
 /// vertex bounds no face and is not found.
-pub(crate) fn on_entity(
-    body: &Brep,
-    p: Point3,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Entity>, BodyqError> {
-    on_kinds(body, None, p, true, budget, stop)
-}
-
-/// [`on_entity`], read of the faces of the shell `only` alone (every face when `None`), and its
-/// face asked for only where `faces`: else `None` for a point on a face
-/// alone, and no face's foot is searched.
+///
+/// Read of the faces of the shell `only` alone, every face when `None`, for what is `asked`:
+/// `None` too where the point is on none of the kinds that can answer it.
 pub(crate) fn on_kinds(
     body: &Brep,
     only: Option<ShellId>,
     p: Point3,
-    faces: bool,
+    asked: Asked,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Entity>, BodyqError> {
@@ -58,7 +61,7 @@ pub(crate) fn on_kinds(
             continue;
         }
         edges.extend(face.uses().map(|u| u.edge().id()));
-        if !faces || on_face.is_some() {
+        if asked == Asked::Rim || on_face.is_some() {
             continue;
         }
         // The face's own accuracy: a point near a boundary entity is found through that
@@ -87,7 +90,8 @@ pub(crate) fn on_kinds(
         let Some(edge) = body.edge(id) else { continue };
         // A curve box covers its own record. Either end can reach farther.
         // Keep the lowest matching id without sorting a second list of the whole rim.
-        for end in edge.ends() {
+        let ends = (asked != Asked::Witness).then(|| edge.ends());
+        for end in ends.into_iter().flatten() {
             if on_vertex.is_some_and(|best| best <= end) {
                 continue;
             }

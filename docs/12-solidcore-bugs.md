@@ -3337,7 +3337,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Input: `BrepQuery::point_3d_classify` on a point near a body's corner, off it by 0.7 of the tolerance along each axis.
 - Truth: the point is 1.21 times the tolerance from the vertex, so it is not on it within the tolerance.
 - solidcore: `TopologySolver::brep_point_solve` (Intersect) keeps a vertex whose box overlaps the point's box grown by the tolerance (`may_contain_answer`), and `solve_point_vertex` checks nothing more. The point is classified on the vertex.
-- scx: the same, carried for parity (`scx_bodyq` `on_entity`, `within_box_band`). SolidCraft's `classify_points_handles_hollow_tube_boundary_grid_and_tolerance_band` depends on it. A Euclidean band is row PF4709 (X).
+- scx: the same, carried for parity (`scx_bodyq` `on_kinds`, `within_box_band`). SolidCraft's `classify_points_handles_hollow_tube_boundary_grid_and_tolerance_band` depends on it. A Euclidean band is row PF4709 (X).
 - Evidence: scx-bodyq `classify::a_point_within_the_zone_of_a_corner_along_each_axis_is_on_its_vertex`.
 - Seen: current pin.
 
