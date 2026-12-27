@@ -86,6 +86,8 @@
 //!   `Draw`, `AssertValid`, `operator=` / `operator==` are not ported (`Clone`
 //!   covers assignment).
 
+use std::collections::BTreeSet;
+
 use scx_num::error::{Invalid, Limit};
 use scx_num::extent3d::Extent3d;
 use scx_num::math::Point3;
@@ -126,13 +128,6 @@ fn voxel_along(offset: f64, step: f64, n: usize) -> usize {
         0
     } else {
         ((offset / step.abs()) as usize).min(n - 1)
-    }
-}
-
-/// `SmTArray::AddUnique` on a bucket-index list.
-fn add_unique(list: &mut Vec<usize>, v: usize) {
-    if !list.contains(&v) {
-        list.push(v);
     }
 }
 
@@ -785,7 +780,17 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
             item,
             placed: Some(Placed { point, zone_tol }),
         };
-        self.place(pi, v, &mut updated)?;
+        // The voxels of one call are all different: only the caller's entries can repeat one.
+        let held: BTreeSet<usize> = updated.iter().flat_map(|u| u.iter().copied()).collect();
+        let mut note = |voxel: usize| {
+            if let Some(u) = updated.as_deref_mut()
+                && !held.contains(&voxel)
+            {
+                u.push(voxel);
+            }
+        };
+        self.place(pi, v)?;
+        note(v);
         let [xs, ys, zs] = self.reached(&bbox, point, zone_tol);
         for iz in zs {
             for iy in ys.clone() {
@@ -797,7 +802,8 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
                     if self.point_items.len() == self.point_capacity {
                         self.inc_max_item_count();
                     }
-                    self.place(pi, voxel, &mut updated)?;
+                    self.place(pi, voxel)?;
+                    note(voxel);
                 }
             }
         }
@@ -835,19 +841,11 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
     }
 
     /// Appends one point item and enters it in `voxel`.
-    fn place(
-        &mut self,
-        pi: PointItem<T>,
-        voxel: usize,
-        updated: &mut Option<&mut Vec<usize>>,
-    ) -> Result<()> {
+    fn place(&mut self, pi: PointItem<T>, voxel: usize) -> Result<()> {
         // the bucket first: a refusal leaves no point item without a voxel
         let idx = self.point_items.len();
         self.hash.add(idx, voxel, idx)?;
         self.point_items.push(pi);
-        if let Some(u) = updated.as_deref_mut() {
-            add_unique(u, voxel);
-        }
         Ok(())
     }
 
@@ -1265,6 +1263,22 @@ mod tests {
         assert!(v.add(1_u32, Point3::new(0.9, 0.5, 0.5), 0.0, None).is_err());
         assert!(v.is_empty());
         assert_eq!(v.hash_table().total_bucket_item_count(), 0);
+    }
+
+    /// The entries of the caller stay, and each voxel reached is in the list once.
+    #[test]
+    fn a_wide_placement_lists_each_voxel_once() {
+        let n = 40;
+        let mut v = ObjsInVoxels::new(n, n, n, Some(&unit_box()), 0).unwrap();
+        let mut updated = vec![7, 3];
+        let middle = Point3::new(0.5, 0.5, 0.5);
+        for item in [1_u32, 2] {
+            let at = v.add(item, middle, 1.0, Some(&mut updated)).unwrap();
+            assert_eq!(updated[..3], [7, 3, at.unwrap()]);
+            let mut all = updated.clone();
+            all.sort_unstable();
+            assert!(all.into_iter().eq(0..n * n * n));
+        }
     }
 
     #[test]
