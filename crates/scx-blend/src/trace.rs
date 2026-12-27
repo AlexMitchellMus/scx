@@ -8581,7 +8581,9 @@ fn run<R: Reach>(
     // pin reads its law at the edge's station. The centre curve runs by its own length and is made
     // of the balls of the middle's radius, so a station's parameter on it is another place of the
     // edge: 1 to 1.5 along a parabola 10.7 long was up to 0.068 mm off its law. Such a round is
-    // traced in the edge's planes, whose march refuses where they fold.
+    // traced in the edge's planes, whose march refuses where they fold. That their not folding is
+    // unproved is owed (`Owed::FoldUnproved`) only where the route is decided below; a start on
+    // the roll across a seam goes to the march without that decision.
     let varies = law.as_ref().is_some_and(Law::varies);
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
         // a length a turn left of a proof does not say the curve is a fit (row PF8011)
@@ -8751,7 +8753,8 @@ fn run<R: Reach>(
                             stop,
                         )?,
                     };
-                    // a varying radius stays on the edge's planes, and owes that they do not fold
+                    // a varying radius stays on the edge's planes, and owes that they do not fold where
+                    // this decision says that they may
                     fold_unproved = owed || (folds && varies);
                     decided = Some((folds, owed));
                     folds && !varies
