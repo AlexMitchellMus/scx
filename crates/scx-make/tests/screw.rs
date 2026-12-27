@@ -1495,6 +1495,67 @@ fn a_round_wire_overlaps_or_just_touches_in_one_and_a_half_turns() {
     }
 }
 
+/// #805 for profiles that are no rectangle, each many pitches high at pitch 1 over 1.5 turns:
+/// where a column of the profile is one stretch of a pitch or more, a half-plane holds half a
+/// pitch more of it on average; a stretch under a pitch is there 1.5 times.
+#[test]
+fn tall_profiles_of_other_shapes_close_in_one_and_a_half_turns() {
+    // A stem 5 high on a foot half a pitch high: 41 x 5.5 + 88 x 0.75.
+    let ell = [
+        [20.0, 0.0],
+        [23.0, 0.0],
+        [23.0, 0.5],
+        [21.0, 0.5],
+        [21.0, 5.0],
+        [20.0, 5.0],
+    ];
+    assert_union(&[polygon(&ell)], 1.0, 1.0, 1.5, 291.5 * PI);
+    // A stem 4 high under a half disc of radius 0.5: 41 x 4.5, and the half disc once.
+    let stadium = vec![
+        Seg::Line([20.0, 0.0], [21.0, 0.0]),
+        Seg::Line([21.0, 0.0], [21.0, 4.0]),
+        Seg::Arc([20.5, 4.0], [21.0, 4.0], [20.0, 4.0], true),
+        Seg::Line([20.0, 4.0], [20.0, 0.0]),
+    ];
+    let want = PI * (41.0 * 4.5 + 41.0 * PI / 8.0);
+    assert_union(&[stadium], 1.0, 1.0, 1.5, want);
+    // A tube 4 high, its bore in the lowest pitch: open at the start, it runs one turn, to where
+    // the first turn covers the second's: 176 x 4.5 - 88 x 0.5.
+    let outer = polygon(&[[20.0, 0.0], [24.0, 0.0], [24.0, 4.0], [20.0, 4.0]]);
+    let bore = |lo: f64, hi: f64| polygon(&[[21.0, lo], [21.0, hi], [23.0, hi], [23.0, lo]]);
+    let low = [outer.clone(), bore(0.25, 0.75)];
+    assert_union(&low, 1.0, 1.0, 1.5, 748.0 * PI);
+    // In the middle the neighbours leave 1 of its 2 all the way round and cover both its ends.
+    assert_eq!(
+        refusal(&[outer, bore(1.0, 3.0)], &motion(1.0, 1.5, &[])),
+        ScrewFault::Meeting(MeetingFault::Hollow)
+    );
+}
+
+/// Two arms of a stem 4 high whose points meet only where a copy two turns away is there too:
+/// over 1.5 turns none is, and the coil builds (stem 41 x 4.5, arms 97 / 12 each, twice, 1.5
+/// times); over 3 turns they touch at a point.
+#[test]
+fn a_tall_profile_touching_a_turn_that_is_not_there_builds() {
+    let arms = [polygon(&[
+        [20.0, 0.0],
+        [22.0, 0.0],
+        [22.0, 0.5],
+        [21.0, 0.25],
+        [21.0, 2.75],
+        [22.0, 2.5],
+        [22.0, 3.0],
+        [21.0, 3.0],
+        [21.0, 4.0],
+        [20.0, 4.0],
+    ])];
+    assert_union(&arms, 1.0, 1.0, 1.5, 233.0 * PI);
+    assert_eq!(
+        refusal(&arms, &motion(1.0, 3.0, &[])),
+        ScrewFault::Meeting(MeetingFault::Touch)
+    );
+}
+
 /// PF969 (the conformance coil `e3ff`, docs/12 `coil-overlapping-itself`): a 1 wide
 /// rectangle 1.6626 high screwed two turns at pitch 0.5489. Its height spans three pitches,
 /// while the arrangement meets only the two turns' copies. Each half-plane holds two copies
