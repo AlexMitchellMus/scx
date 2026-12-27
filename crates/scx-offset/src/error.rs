@@ -505,6 +505,10 @@ pub enum BlendWhy {
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
     Chain,
+    /// Three rounds or more meet in one point with no other face there, so that one blend of them all may
+    /// give another corner ([`BlendWhy::Chain`]), and which of them each new edge belongs to is not told:
+    /// alike rounds between the same two faces, whose pieces of the edge can't be matched (row `PF9234`).
+    WhichEdge,
     /// The blend's supports are not one face on each side.
     Supports,
     /// The blend's size is a law, offsets or setbacks: reblending those is not built.
@@ -1433,6 +1437,7 @@ impl scx_brep::Located for BlendWhy {
             | Self::NotExact
             | Self::OtherPatch
             | Self::Chain
+            | Self::WhichEdge
             | Self::Supports
             | Self::Size
             | Self::NoEdge

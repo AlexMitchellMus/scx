@@ -27,6 +27,8 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::math::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
@@ -543,14 +545,38 @@ fn one_surface(body: &Brep, o: EdgeId) -> bool {
         let (Surface::Plane(p), Surface::Plane(q)) = (f.surface(), g.surface()) else {
             return false;
         };
-        let (Some(across), Some(at)) = (g.bounding_box(), g.uses().next()) else {
-            return false;
-        };
-        let (n, m) = (Vec3::from(p.frame().z()), Vec3::from(q.frame().z()));
-        let off = (at.start().point() - p.frame().origin()).dot(n).abs();
-        off + n.cross(m).length() * (across.max() - across.min()).length() <= tol
+        g.bounding_box()
+            .is_some_and(|within| height_over(p, q, &within) <= tol)
     };
     over(f, g) && over(g, f)
+}
+
+/// At least how far any point of the plane `q` inside the box `within` is from the plane `p`, in enclosed
+/// arithmetic. Told from the two planes as they are stored, by no vertex: those may stand off both.
+///
+/// `p`'s normal is `a` times `q`'s and a rest `t`, and a point `x` of `q` has no height over `q`'s own origin
+/// along `q`'s normal: its height over `p` is `q`'s origin's and `(x - origin) . t`.
+fn height_over(p: &Plane, q: &Plane, within: &Extent3d) -> f64 {
+    let of = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+    let dot = |a: [Ivl; 3], b: [Ivl; 3]| {
+        let [x, y, z] = [0, 1, 2].map(|i: usize| match (a.get(i), b.get(i)) {
+            (Some(&s), Some(&t)) => s.mul_ulp(t),
+            _ => Ivl::whole(),
+        });
+        x.add_ulp(y).add_ulp(z)
+    };
+    let (n, m) = (Vec3::from(p.frame().z()), Vec3::from(q.frame().z()));
+    let (o, c) = (p.frame().origin(), q.frame().origin());
+    let (lo, hi) = (within.min(), within.max());
+    let a = Ivl::from(n.dot(m));
+    let rest = [(n.x, m.x), (n.y, m.y), (n.z, m.z)]
+        .map(|(n, m)| Ivl::from(n).sub_ulp(a.mul_ulp(Ivl::from(m))));
+    let from = [(c.x, o.x), (c.y, o.y), (c.z, o.z)].map(|(c, o)| Ivl::difference(c, o));
+    let reach = [(lo.x, hi.x, c.x), (lo.y, hi.y, c.y), (lo.z, hi.z, c.z)]
+        .map(|(lo, hi, c)| Ivl::new(lo, hi).sub_ulp(Ivl::from(c)));
+    let n = of(n);
+    let high = dot(from, n).add_ulp(dot(reach, rest));
+    high.div_ulp(dot(n, n).sqrt_ulp()).mag()
 }
 
 /// The walk from the piece `e` past its end `v`, on to the next piece where nothing parts the two but edges
@@ -1319,6 +1345,55 @@ mod tests {
         // the half with no other corner; the drum's seam ends on the other
         assert_eq!(faces.iter().map(corners).min(), Some(2));
         assert!(!one_surface(&cut, e));
+    }
+
+    /// A wall parted by a line, the planes of its two halves moved apart along their normal: one surface where
+    /// they are within the tolerance of each other, two where not, wherever the loops start. The line and its
+    /// ends stand half way between the planes, so a corner is no point of either: 0.75 of the zone apart
+    /// each is 0.375 off, and the tolerance is half the zone.
+    #[test]
+    fn two_level_planes_are_told_by_the_planes_and_not_by_a_corner() {
+        let doc = Document::default();
+        let corners = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
+        let b = prism(&corners, &Frame::WORLD, 1.0);
+        let half = |x: f64| {
+            let on = |f: &scx_brep::Face<'_>| {
+                f.uses().all(|u| {
+                    let p = u.edge().start().point();
+                    p.y.abs() < 1e-9 && (p.x - x).abs() < 0.6
+                })
+            };
+            b.faces().find(on).unwrap().id()
+        };
+        let halves = [half(0.5), half(1.5)];
+        let line = b
+            .edges()
+            .find(|e| halves.iter().all(|h| e.fins().any(|f| f.face == *h)))
+            .unwrap()
+            .id();
+        let zone = b.resolution().zone().mm();
+        assert!((b.resolution().approx().mm() - 0.5 * zone).abs() < 1e-12 * zone);
+        for (apart, one) in [(0.0, true), (0.25, true), (0.75, false), (-0.75, false)] {
+            for turns in 0..4 {
+                let mut d = b.edit();
+                for (f, side) in halves.into_iter().zip([-0.5, 0.5]) {
+                    let face = d.face_mut(f).unwrap();
+                    let Surface::Plane(p) = &face.surface else {
+                        panic!("no plane");
+                    };
+                    let (at, z) = (p.frame().origin(), Vec3::from(p.frame().z()));
+                    let at = at + Vec3::Y * (side * apart * zone);
+                    let frame = Frame::new(at, z, p.frame().x().as_vec()).unwrap();
+                    face.surface = Surface::Plane(Plane::new(frame));
+                    for l in &mut face.loops {
+                        let n = l.uses.len();
+                        l.uses.rotate_left(turns % n);
+                    }
+                }
+                let moved = d.finish(&doc).unwrap().0;
+                assert_eq!(one_surface(&moved, line), one, "{apart} zones, {turns}");
+            }
+        }
     }
 
     /// An edge stored in 60 pieces, its wall parted at each: the walk along it takes in all of them, pays for

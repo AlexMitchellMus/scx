@@ -10,63 +10,156 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::BlendAsk;
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Use, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Use, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{PIN_TANGENCY_DEG, rules};
+use crate::error::{BlendWhy, OffsetError};
 use crate::features::{full_round, hollow_round};
 
 /// Under this the sum of the unit directions to the two contacts is rounding: a half round
 /// between parallel faces, which blends no edge either way (`at_an_angle`).
 const PARALLEL: f64 = 1e-6;
 
-/// A round that meets two others or more at one point of `body`, no other face there, where all their edges
-/// asked of `sharp` meet in one vertex again. Two rims mitred over an upright edge's round are such a point:
-/// the rims and the upright were made one after the other, either first. One blend of all three gives the corner of three rounds, another shape, so the
-/// edit is refused by this round before it is made. Told from the part and the asks alone. Chamfers meet in
-/// a point by themselves and are left out. `owners` has the blends each asked edge is the edge of.
-pub(super) fn parted(
+/// A round that meets two others or more at one point of `body`, no other face there, where three edges asked
+/// of `sharp`, of three of those rounds, meet in one vertex again. Two rims mitred over an upright edge's
+/// round are such a point: the rims and the upright were made one after the other, either first. One blend of
+/// all three gives the corner of three rounds, another shape, so the edit is refused by this round before it is
+/// made ([`BlendWhy::Chain`]). Told from the part and the asks alone. Chamfers meet in a point by themselves
+/// and are left out.
+///
+/// `whose` gives the blends an asked edge may be the edge of. Where it gives several, and three edges are of
+/// three rounds only by one choice of them, that is refused too, by its own name ([`BlendWhy::WhichEdge`]).
+///
+/// One unit of `budget` for each use of a round's face, each edge at a point of three rounds, each owner of
+/// each asked edge and each edge read at a vertex they come to; nothing for fewer than three rounds.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
+pub(super) fn parted<'a>(
     body: &Brep,
     sharp: &Brep,
-    owners: &BTreeMap<EdgeId, Vec<FaceId>>,
     asks: &[BlendAsk],
-) -> Option<FaceId> {
-    // each asked edge of a round, with the rounds it may be of
-    let edges = || {
-        asks.iter()
-            .filter(|a| a.section != Section::Chord)
-            .flat_map(|a| &a.edges)
-            .filter_map(|e| Some((*e, owners.get(e)?)))
+    whose: impl Fn(EdgeId) -> Option<&'a Vec<FaceId>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, BlendWhy)>, OffsetError> {
+    let mut pay = |n: usize| {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(n as u64).map_err(|_| OffsetError::Exhausted)
     };
+    // each asked edge of a round, with the rounds it may be of
+    let edges: Vec<(EdgeId, &[FaceId])> = asks
+        .iter()
+        .filter(|a| a.section != Section::Chord)
+        .flat_map(|a| &a.edges)
+        .filter_map(|&e| Some((e, whose(e)?.as_slice())))
+        .collect();
+    let rounds: BTreeSet<FaceId> = edges.iter().flat_map(|(_, of)| *of).copied().collect();
+    if rounds.len() < 3 {
+        return Ok(None);
+    }
     let mut met: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
-    for &f in edges().flat_map(|(_, of)| of) {
-        for v in body.face(f)?.uses().flat_map(|u| u.edge().ends()) {
-            met.entry(v).or_default().insert(f);
-        }
-    }
-    met.retain(|_, rounds| rounds.len() > 2);
-    for e in body.edges() {
-        for v in e.ends() {
-            if met
-                .get(&v)
-                .is_some_and(|rounds| e.fins().any(|n| !rounds.contains(&n.face)))
-            {
-                met.remove(&v);
+    for f in rounds.iter().filter_map(|&f| body.face(f)) {
+        for u in f.uses() {
+            pay(1)?;
+            for v in u.edge().ends() {
+                met.entry(v).or_default().insert(f.id());
             }
         }
     }
-    met.values().find_map(|rounds| {
-        let mut again: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
-        for (e, of) in edges() {
-            let of = of.iter().filter(|f| rounds.contains(f));
-            for v in sharp.edge(e)?.ends() {
-                again.entry(v).or_default().extend(of.clone());
+    // the points where three meet and nothing else does
+    let mut bare: Vec<BTreeSet<FaceId>> = Vec::new();
+    for (v, rounds) in met.into_iter().filter(|(_, r)| r.len() > 2) {
+        let mut alone = true;
+        for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+            pay(1)?;
+            alone &= e.fins().all(|n| rounds.contains(&n.face));
+        }
+        if alone {
+            bare.push(rounds);
+        }
+    }
+    if bare.is_empty() {
+        return Ok(None);
+    }
+    // the asked edges at each vertex of `sharp`, and the vertices each round's edges come to
+    let mut at: BTreeMap<VertexId, BTreeMap<EdgeId, &[FaceId]>> = BTreeMap::new();
+    let mut comes: BTreeMap<FaceId, BTreeSet<VertexId>> = BTreeMap::new();
+    for &(e, of) in &edges {
+        pay(of.len())?;
+        for v in sharp.edge(e).into_iter().flat_map(Edge::ends) {
+            at.entry(v).or_default().insert(e, of);
+            for &f in of {
+                comes.entry(f).or_default().insert(v);
             }
         }
-        again.values().find(|r| r.len() > 2)?.first().copied()
+    }
+    let mut untold = None;
+    for rounds in &bare {
+        let again: BTreeSet<VertexId> = rounds
+            .iter()
+            .filter_map(|f| comes.get(f))
+            .flatten()
+            .copied()
+            .collect();
+        for here in again.iter().filter_map(|v| at.get(v)) {
+            pay(here.len())?;
+            let mut sure: BTreeSet<FaceId> = BTreeSet::new();
+            let mut may: Vec<Vec<FaceId>> = Vec::new();
+            for of in here.values() {
+                if let [f] = of
+                    && rounds.contains(f)
+                {
+                    sure.insert(*f);
+                }
+                may.push(of.iter().filter(|f| rounds.contains(f)).copied().collect());
+            }
+            let first = rounds.first().copied();
+            if sure.len() > 2 {
+                return Ok(first.map(|f| (f, BlendWhy::Chain)));
+            }
+            if untold.is_none() && three_apart(&may) {
+                untold = first.map(|f| (f, BlendWhy::WhichEdge));
+            }
+        }
+    }
+    Ok(untold)
+}
+
+/// Whether three edges can be given three different rounds, each one of those it may be of (`may`).
+fn three_apart(may: &[Vec<FaceId>]) -> bool {
+    // the edge that has each round so far; an edge gives its round up where it can have another
+    fn give(
+        i: usize,
+        may: &[Vec<FaceId>],
+        has: &mut BTreeMap<FaceId, usize>,
+        tried: &mut BTreeSet<FaceId>,
+    ) -> bool {
+        for &f in may.get(i).into_iter().flatten() {
+            if !tried.insert(f) {
+                continue;
+            }
+            let free = match has.get(&f).copied() {
+                None => true,
+                Some(j) => give(j, may, has, tried),
+            };
+            if free {
+                has.insert(f, i);
+                return true;
+            }
+        }
+        false
+    }
+    let mut has = BTreeMap::new();
+    (0..may.len()).any(|i| {
+        give(i, may, &mut has, &mut BTreeSet::new());
+        has.len() > 2
     })
 }
 
@@ -281,7 +374,7 @@ fn shared(a: &[[f64; 2]], b: &[[f64; 2]]) -> Vec<[f64; 2]> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::PlainCx;
@@ -293,7 +386,13 @@ mod tests {
     use scx_planar::{Region, Segment, Sense};
     use scx_surface::Surface;
 
-    use super::end_of_link;
+    use scx_blend::{BlendAsk, Size};
+    use scx_brep::EdgeId;
+    use scx_num::budget::{Budget, Stop};
+    use scx_surface::blend::Section;
+
+    use super::{end_of_link, parted};
+    use crate::error::{BlendWhy, OffsetError};
 
     fn prism(outline: Vec<Segment>, from: f64, to: f64) -> Brep {
         let doc = Document::default();
@@ -511,5 +610,173 @@ mod tests {
             let b = pocket(&b, false, [lower[1], 9.0]);
             assert!(small(&b), "{lower:?}");
         }
+    }
+
+    /// `n` cubes of 20 in a row, the same with an upright of 2 and two rims of 1.25 mitred over it on each, and
+    /// for each cube its rounds, one along each axis, each with the sharp edge it is of.
+    #[allow(clippy::type_complexity)]
+    fn mitred(n: u32) -> (Brep, Brep, Vec<[(FaceId, EdgeId); 3]>) {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let at = |k: u32| 40.0 * f64::from(k);
+        let cube = |k: u32| {
+            let p = |x: f64, y: f64| Point2::new(at(k) + x, y);
+            let corners = [p(0.0, 0.0), p(20.0, 0.0), p(20.0, 20.0), p(0.0, 20.0)];
+            let sides = corners.iter().zip(corners.iter().cycle().skip(1));
+            prism(
+                sides.map(|(a, b)| Segment::line(*a, *b)).collect(),
+                0.0,
+                20.0,
+            )
+        };
+        let sharp = (1..n).fold(cube(0), |b, k| with(&b, &cube(k), BooleanOp::Union));
+        let edge = |b: &Brep, k: u32, axis: Vec3| {
+            let corner = Point3::new(at(k), 0.0, 20.0);
+            let middle = corner + axis * 10.0;
+            b.edges()
+                .find(|e| {
+                    let [p, q] = [e.start().point(), e.end().point()];
+                    (p + (q - p) * 0.5).distance(middle) < 1.5
+                        && (q - p).unit().is_some_and(|d| d.dot(axis).abs() > 0.99)
+                })
+                .unwrap()
+                .id()
+        };
+        let round = |b: &Brep, axes: &[Vec3], r: f64, own: &mut PlainCx| {
+            let edges = (0..n).flat_map(|k| axes.iter().map(move |a| (k, *a)));
+            let ask = BlendAsk {
+                edges: edges.map(|(k, a)| edge(b, k, a)).collect(),
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            scx_blend::blend(b, &[ask], &mut own.cx(&doc))
+                .unwrap()
+                .done
+                .body
+        };
+        let b = round(&sharp, &[-Vec3::Z], 2.0, &mut own);
+        let b = round(&b, &[Vec3::X, Vec3::Y], 1.25, &mut own);
+        let of = (0..n)
+            .map(|k| {
+                [Vec3::X, Vec3::Y, -Vec3::Z].map(|axis| {
+                    let on = |f: &scx_brep::Face<'_>| {
+                        matches!(f.surface(), Surface::Cylinder(c) if c.frame().z().as_vec().dot(axis).abs() > 0.99
+                                && f.bounding_box().is_some_and(|x| {
+                                    x.min().x > at(k) - 1.0 && x.max().x < at(k) + 21.0
+                                }))
+                    };
+                    (b.faces().find(on).unwrap().id(), edge(&sharp, k, axis))
+                })
+            })
+            .collect();
+        (sharp, b, of)
+    }
+
+    fn asked(edges: &[EdgeId], section: Section) -> BlendAsk {
+        BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(Length::from_mm(1.0)),
+            section,
+        }
+    }
+
+    type Owned = std::collections::BTreeMap<EdgeId, Vec<FaceId>>;
+
+    fn told(sharp: &Brep, b: &Brep, asks: &[BlendAsk], owners: &Owned) -> Option<BlendWhy> {
+        let mut budget = Budget::unlimited();
+        parted(
+            b,
+            sharp,
+            asks,
+            |e| owners.get(&e),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+        .map(|(_, why)| why)
+    }
+
+    /// Three edges of three rounds that met at a point are refused. Two edges are not, however many rounds each
+    /// may be of; three whose rounds are not told apart are refused by their own name.
+    #[test]
+    fn rounds_that_met_at_a_point_are_told_by_three_edges() {
+        let (sharp, b, of) = mitred(1);
+        let [(x, ex), (y, ey), (z, ez)] = of[0];
+        let all = [asked(&[ex, ey, ez], Section::Circle)];
+        let own = |lists: &[(EdgeId, &[FaceId])]| -> Owned {
+            lists.iter().map(|(e, f)| (*e, f.to_vec())).collect()
+        };
+        let one = own(&[(ex, &[x]), (ey, &[y]), (ez, &[z])]);
+        assert_eq!(told(&sharp, &b, &all, &one), Some(BlendWhy::Chain));
+        // two edges of three possible rounds
+        let two = [asked(&[ex, ey], Section::Circle)];
+        let lists = own(&[(ex, &[x, y]), (ey, &[z])]);
+        assert_eq!(told(&sharp, &b, &two, &lists), None);
+        let lists = own(&[(ex, &[x, y, z]), (ey, &[x, y, z])]);
+        assert_eq!(told(&sharp, &b, &two, &lists), None);
+        // three edges of two rounds
+        let lists = own(&[(ex, &[x, y]), (ey, &[x, y]), (ez, &[x])]);
+        assert_eq!(told(&sharp, &b, &all, &lists), None);
+        // three that may be of three
+        let lists = own(&[(ex, &[x, y]), (ey, &[x, y]), (ez, &[z])]);
+        assert_eq!(told(&sharp, &b, &all, &lists), Some(BlendWhy::WhichEdge));
+        // the third is a chamfer, or no blend's
+        let chord = [
+            asked(&[ex, ey], Section::Circle),
+            asked(&[ez], Section::Chord),
+        ];
+        assert_eq!(told(&sharp, &b, &chord, &one), None);
+        let lists = own(&[(ex, &[x]), (ey, &[y])]);
+        assert_eq!(told(&sharp, &b, &all, &lists), None);
+        // an edge of a blend that does not meet the others at their point
+        let side = b
+            .faces()
+            .find(|f| f.uses().all(|u| u.edge().start().point().z.abs() < 1e-9));
+        let lists = own(&[(ex, &[x]), (ey, &[y]), (ez, &[side.unwrap().id()])]);
+        assert_eq!(told(&sharp, &b, &all, &lists), None);
+    }
+
+    /// Many points of three rounds whose edges meet no more: read in work that grows as their number, on
+    /// the caller's balance, and stopped when asked.
+    #[test]
+    fn many_points_of_three_rounds_are_read_once_each() {
+        let read = |n: u32| {
+            let (sharp, b, of) = mitred(n);
+            // each round's edge is on another cube than the two it met
+            let mut owners = Owned::new();
+            let m = of.len();
+            for (k, rounds) in of.iter().enumerate() {
+                for (i, (f, _)) in rounds.iter().enumerate() {
+                    owners.insert(of[(k + i) % m][i].1, vec![*f]);
+                }
+            }
+            let edges: Vec<EdgeId> = owners.keys().copied().collect();
+            (sharp, b, [asked(&edges, Section::Circle)], owners)
+        };
+        let run =
+            |(sharp, b, asks, owners): &(Brep, Brep, [BlendAsk; 1], Owned),
+             budget: &mut Budget,
+             stop: &Stop| { parted(b, sharp, asks, |e| owners.get(&e), budget, stop) };
+        let work = |of: &(Brep, Brep, [BlendAsk; 1], Owned)| {
+            let mut budget = Budget::unlimited();
+            assert_eq!(run(of, &mut budget, &Stop::new()).unwrap(), None);
+            budget.used()
+        };
+        let (few, many) = (read(4), read(16));
+        let (a, w) = (work(&few), work(&many));
+        assert!(a > 0 && w <= 4 * a, "{a} and {w}");
+        assert!(run(&many, &mut Budget::new(w), &Stop::new()).is_ok());
+        for less in [w - 1, w / 2, 1] {
+            let mut budget = Budget::new(less);
+            let got = run(&many, &mut budget, &Stop::new());
+            assert!(
+                matches!(got, Err(OffsetError::Exhausted)),
+                "{less}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = run(&many, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(OffsetError::Stopped)), "{got:?}");
     }
 }

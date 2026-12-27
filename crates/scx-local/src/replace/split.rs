@@ -201,8 +201,9 @@ impl Flat {
 /// derivatives `d1` and `d2`: 1 over it, -1 under it, 0 in it. Told at that point alone, so that it is one
 /// answer wherever the curve ends or is split. Its direction tells it, and its bend only where the direction
 /// is in the plane: within [`TANGENT_ANGLE`], or so near that a line would leave the plane by no more
-/// than `tol` across a part of `size`. `None` where the two tell against each other and the curve is back in
-/// the plane before it has risen by `tol`: within the tolerance it is on neither side.
+/// than `tol` across a part of `size`. `None` where the two tell against each other and, by the
+/// curve's quadratic at that point, it is back in the plane before it has risen by `tol`. That is a local
+/// estimate: how high a general curve rises before it comes back, no two derivatives at one end bound.
 fn side_left_to(out: Vec3, [d1, d2]: [Vec3; 2], size: f64, tol: f64) -> Option<i8> {
     let speed = d1.length();
     if speed.is_nan() || speed <= 0.0 {
