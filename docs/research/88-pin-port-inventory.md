@@ -174189,3 +174189,13 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - sampled: none new. retries: none new (PF1216's fallback stays, better written).
 - slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
   Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.
+
+## PF10569 as built (12-27), #900: `Chain::of` without recursion
+
+- `scx_algo::geom::chain::Chain::of` keeps its search on the heap, one entry a piece at most. On 1,000,000 generated sets (open, closed, one
+  piece, gaps, branches, ambiguous, short pieces) it measures the same ends in the same order as before and gives the same answer to the bit,
+  but for 58 whose length overflows.
+- A length whose sum is not finite is `NotOnePath::TooLong`.
+- Open (PF10605): the branch test compares each end with every other and the search walks the pieces left one by one; 60,000 pieces take 42 s.
+- slow-downs, instructions a call for 1 to 6 pieces: 1,432 to 1,558, 3,649 to 3,821, 4,203 to 4,915, 5,499 to 6,144, 7,744 to 8,306, 9,628 to
+  9,965. 100 pieces take 6% less, 2,000 7% less.
