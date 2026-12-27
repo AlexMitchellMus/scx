@@ -124,7 +124,8 @@
 //! body lies on one side of a plane.
 //!
 //! **Either side of a plane.** [`meet_at_rims_on_a_plane`] proves that two curved faces lie on
-//! either side of a plane both have a rim on, so that they meet nowhere but along those rims.
+//! either side of a plane both have a rim on, so that they meet nowhere but beside those rims, and
+//! [`rims_show`] that the rims show every place where they do.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -263,7 +264,9 @@ pub use edge_projection::{
     end_tangent_circle_projection, project_edges, projected_edge,
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
-pub use either_side::meet_at_rims_on_a_plane;
+pub use either_side::{
+    EdgeLies, RimsKnown, RimsShow, meet_at_rims_on_a_plane, reads_rims_on, rims_show,
+};
 pub use error::{
     BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,
 };

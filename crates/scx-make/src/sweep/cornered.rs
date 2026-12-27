@@ -132,7 +132,9 @@
 
 use std::collections::BTreeMap;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean_all, boolean_with, trim};
+use scx_boolean::{
+    BooleanError, BooleanOp, Fact, Incidences, boolean_all, boolean_given_with, trim,
+};
 use scx_brep::op::MergeFaces;
 use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
@@ -2102,6 +2104,9 @@ pub(super) struct AtCorner {
     corner: usize,
     /// A lead's wall, by `(loop, segment)`, or `None` for a face on the mitre plane.
     lead: Option<(usize, usize)>,
+    /// Whether the mitre's own cut of a run left it there: every such face of one corner was made by one
+    /// plane.
+    cut: bool,
     face: FaceId,
 }
 
@@ -3467,6 +3472,7 @@ fn swept(
                         leads.push(AtCorner {
                             corner: m.corner,
                             lead: Some((l, g)),
+                            cut: false,
                             face,
                         });
                     }
@@ -3483,6 +3489,7 @@ fn swept(
                 leads.extend(faces.iter().map(|&face| AtCorner {
                     corner: m.corner,
                     lead: None,
+                    cut: false,
                     face,
                 }));
             }
@@ -3616,6 +3623,7 @@ fn swept(
                                     AtCorner {
                                         corner: m.corner,
                                         lead: Some((l, g)),
+                                        cut: false,
                                         face,
                                     }
                                 }));
@@ -3633,6 +3641,7 @@ fn swept(
                         at_corners.push(AtCorner {
                             corner: m.corner,
                             lead: None,
+                            cut: false,
                             face,
                         });
                     }
@@ -3670,6 +3679,7 @@ fn swept(
                             mitres.push(AtCorner {
                                 corner,
                                 lead: None,
+                                cut: true,
                                 face: *face,
                             });
                         }
@@ -3872,6 +3882,7 @@ fn swept(
                         .map(|f| AtCorner {
                             corner,
                             lead: None,
+                            cut: false,
                             face: f.id(),
                         })
                         .collect(),
@@ -4182,12 +4193,32 @@ pub(super) fn unite(
     bury: &dyn Fn(usize, usize, usize) -> bool,
     cx: &mut Cx<'_>,
 ) -> Result<Part, MakeError> {
+    // the faces the two hold of one mitre's cut: one plane made both, whatever their coordinates say
+    let cut = |p: &Part| {
+        let mut by_corner: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+        for c in p.at_corners.iter().filter(|c| c.cut) {
+            let face = p.body.face(c.face);
+            if face.is_some_and(|f| matches!(f.surface(), Surface::Plane(_))) {
+                by_corner.entry(c.corner).or_default().push(c.face);
+            }
+        }
+        by_corner
+    };
+    let (of_a, of_b) = (cut(&a), cut(&b));
+    let mut facts = Vec::new();
+    for (corner, faces) in &of_a {
+        for &g in of_b.get(corner).into_iter().flatten() {
+            facts.extend(faces.iter().map(|&f| Fact::OneCut { a: f, b: g }));
+        }
+    }
+    let facts: Incidences = facts.into_iter().collect();
     // both pieces are the sweep's own: merge across their construction edges
-    let done = boolean_with(
+    let done = boolean_given_with(
         &a.body,
         &b.body,
         BooleanOp::Union,
         MergeFaces::AcrossOperandEdges,
+        &facts,
         cx,
     )
     .map_err(joined)?;
@@ -4236,6 +4267,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+    use scx_boolean::boolean_with;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
 

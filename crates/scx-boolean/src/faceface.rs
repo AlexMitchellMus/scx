@@ -350,6 +350,8 @@ pub(crate) struct Touch {
 pub(crate) struct FaceFace {
     /// The kept curve pieces.
     pub(crate) sections: Vec<Section>,
+    /// The pairs left untraced as one cut made the rims of both ([`crate::Fact::OneCut`]).
+    pub(crate) by_cut: Vec<[FaceId; 2]>,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
     pub(crate) lying: Vec<Lying>,
     /// The coincident pairs.
@@ -8455,6 +8457,99 @@ fn reached(
     }
 }
 
+/// The stretches of each edge that stage 2 proved to lie on a face of the other side, by side, edge and
+/// face. Read once for all pairs: a pair then visits its own.
+pub(crate) struct LyingRuns(BTreeMap<(Side, EdgeId, FaceId), Vec<[f64; 2]>>);
+
+impl LyingRuns {
+    /// One unit a span. A span the pin's drop read ([`Span::ranged`]) is sampled, and proves nothing.
+    pub(crate) fn of<'s>(
+        spans: impl IntoIterator<Item = &'s Span>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BooleanError> {
+        let mut runs: BTreeMap<_, Vec<[f64; 2]>> = BTreeMap::new();
+        for s in spans {
+            stop.check()?;
+            budget.charge(1)?;
+            if !s.ranged {
+                let own = runs.entry((s.side, s.edge, s.face)).or_default();
+                own.push([s.t.min(), s.t.max()]);
+            }
+        }
+        Ok(Self(runs))
+    }
+
+    /// Where `side`'s `edge` lies on `face` at both ends: a bound on how far a place of it can be from a
+    /// place that a stretch holds. That is nought where the stretches cover it, and else the size of the
+    /// largest gap between two of them, as where the face's own seam parts them. A closed edge has its
+    /// ends in one gap. `None` where no stretch reaches an end, however short the edge.
+    ///
+    /// perf: a few units a stretch of this edge on this face, and one a point of the curve's net for each
+    /// gap.
+    pub(crate) fn gap(
+        &self,
+        (side, edge, face): (Side, Edge<'_>, FaceId),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BodyqError> {
+        let mut spend = |units: u64| {
+            stop.check().map_err(|_| BodyqError::Cancelled)?;
+            budget
+                .charge(units)
+                .map_err(|e| BodyqError::Exhausted { limit: e.limit })
+        };
+        let (EdgeShape::Curve { curve, interval }, Some(held)) =
+            (edge.shape(), self.0.get(&(side, edge.id(), face)))
+        else {
+            return Ok(None);
+        };
+        let closed = edge.start().id() == edge.end().id();
+        // a stretch across a closed edge's vertex stands a period past its interval
+        let turns: &[f64] = if closed { &[-1.0, 0.0, 1.0] } else { &[0.0] };
+        let (first, last) = (interval.min(), interval.max());
+        let mut runs = Vec::new();
+        for [lo, hi] in held {
+            for turn in turns {
+                spend(1)?;
+                let by = turn * interval.length();
+                if hi + by >= first && lo + by <= last {
+                    runs.push([lo + by, hi + by]);
+                }
+            }
+        }
+        runs.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        let net = match curve {
+            Curve::Nurbs(n) => n.points().len() as u64,
+            _ => 1,
+        };
+        // the size of the piece between two places, both of which it holds
+        let mut size = |from: f64, to: f64| {
+            if to <= from {
+                return Ok::<f64, BodyqError>(0.0);
+            }
+            spend(net)?;
+            let ball = curve.piece_ball(from, to);
+            Ok(ball.map_or(f64::INFINITY, |(_, r)| 2.0 * r))
+        };
+        let Some(&[start, mut to]) = runs.first() else {
+            return Ok(None);
+        };
+        let mut gap = 0.0_f64;
+        for &[lo, hi] in &runs {
+            gap = gap.max(size(to, lo)?);
+            to = to.max(hi);
+        }
+        if closed {
+            let over = Ivl::from(size(first, start)?) + Ivl::from(size(to, last)?);
+            gap = gap.max(over.hi);
+        } else if start > first || to < last {
+            return Ok(None);
+        }
+        Ok(gap.is_finite().then_some(gap))
+    }
+}
+
 /// [`stage`], the branch points made merged points into `added` (numbered after
 /// `found`'s).
 #[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
@@ -8505,6 +8600,8 @@ fn pairs<'o>(
         beside.extend(seed.spans.iter().copied());
     }
     let mut readings = found.readings.clone();
+    // made for the first pair that asks
+    let mut lying_runs: Option<LyingRuns> = None;
     let twins = crate::twin_faces::TwinFaces::of(ops, &found.pairs);
     // A rim past half the coincidence off the other wall stands for their section only in a
     // selection that keeps no part of one operand cut off by the other (row PF7452: a cone
@@ -8914,14 +9011,37 @@ fn pairs<'o>(
                 continue;
             }
             // Two walls either side of a plane that the rims of both lie on, as two runs of a sweep
-            // cut at a mitre are (issue 753): a common point is beside a rim within the reach of the
-            // other wall, which stage 2 answers. Their surfaces cross past the plane, where neither
-            // face is.
+            // cut at a mitre are (issue 753), whose rims show every common point: stage 2 has them.
+            // Their surfaces cross past the plane, where neither face is. Two walls that lap over each
+            // other within the reach may cross from the one's rim to the other's: traced, unless their
+            // rims lie on the other wall all the way, or the caller made both by one cut
+            // ([`Fact::OneCut`](crate::Fact::OneCut)), which the result then owes.
             // perf: the cells of two faces for a pair of analytic walls about to be traced; a disc
             // swept over two arcs at a corner of 0.1 rad 6.8 s -> 0.14 s, at 0.001 rad refused after
             // 92 s -> built in 0.35 s.
-            match scx_bodyq::meet_at_rims_on_a_plane(face_a, face_b, reach, budget, stop) {
-                Ok(Some(_)) => continue,
+            let shown = if scx_bodyq::reads_rims_on(sa) && scx_bodyq::reads_rims_on(sb) {
+                let runs = match &mut lying_runs {
+                    Some(runs) => &*runs,
+                    none => none.insert(LyingRuns::of(&found.spans, budget, stop)?),
+                };
+                let known = scx_bodyq::RimsKnown {
+                    cuts: &found.cuts,
+                    lies: &|k, edge, budget, stop| {
+                        let (side, face) = if k == 0 { (Side::A, fb) } else { (Side::B, fa) };
+                        runs.gap((side, edge, face), budget, stop)
+                    },
+                };
+                scx_bodyq::rims_show(face_a, face_b, reach, known, budget, stop)
+            } else {
+                Ok(None)
+            };
+            match shown {
+                Ok(Some(why)) => {
+                    if why == scx_bodyq::RimsShow::ByCut {
+                        out.by_cut.push([fa, fb]);
+                    }
+                    continue;
+                }
                 Err(BodyqError::Exhausted { limit }) => {
                     return Err(BooleanError::Exhausted { limit });
                 }
