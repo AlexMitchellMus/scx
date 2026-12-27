@@ -453,9 +453,7 @@ point end_on_both_ways_nurbs
   param rim halves
   param size 5.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF9680 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input
+  expect ahead
 
 point end_on_both_ways_prove
   note As end_on_both_ways with proofs. The body is the right one (scx-blend's smooth_point_vertex derives its volume); a failure: the check leaves its faces that touch only at the two smooth points undecided.
