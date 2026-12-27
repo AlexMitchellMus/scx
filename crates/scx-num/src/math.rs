@@ -722,16 +722,17 @@ impl Affine {
     /// `A⁻¹`'s rows are `b × c`, `c × a` and `a × b` over `a · (b × c)`, its translation
     /// `-A⁻¹ t`. A mirror in a plane through the origin square to an axis is its own inverse
     /// exactly. `None` for an entry not finite, for a determinant not proved apart from 0, and
-    /// where an entry of the inverse, or a product that its translation sums, is past the
-    /// range of a double.
+    /// where an entry of the inverse, or a product or a sum on the way to its translation, is
+    /// past the range of a double. Also `None` where the rounded determinant is 0 for a map
+    /// proved regular, which is almost singular.
     ///
     /// The products of three entries leave that range long before the inverse does (at a
     /// uniform scale of 1e-103 or 1e103). So the columns `j` and rows `i` of `A` are first
     /// scaled by powers of two, `a_ij = 2^(r_i + k_j) b_ij` with every `|b_ij| < 2` and one of
-    /// each row at least 1, and `(A⁻¹)_ji = 2^(-r_i - k_j) (B⁻¹)_ji`. This changes no bit of an
-    /// inverse whose products stay in the range without it. An entry below `2^-1022` of the
-    /// others in its row and column loses digits, and so do the entries of the inverse that
-    /// follow from it alone.
+    /// each row at least 1, and `(A⁻¹)_ji = 2^(-r_i - k_j) (B⁻¹)_ji`. An inverse whose products
+    /// stay in the range without this changes only where an entry or a product of `B` is below
+    /// `2^-1022`: that number loses digits or becomes 0, and so do the entries of the inverse
+    /// that follow from it alone.
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         use crate::fmath::dd::{exponent, scale};
