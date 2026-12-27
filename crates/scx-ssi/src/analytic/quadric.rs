@@ -140,8 +140,9 @@ pub(super) struct Parallel {
     pub(super) r: [f64; 2],
     /// The tilt's reach: the farthest the axes' angle moves a point of `b`'s extent.
     pub(super) delta: f64,
-    /// `b`'s centre in `a`'s axes, at `b`'s origin: every reading of the two walls, over whatever parts of
-    /// them, is off this one section.
+    /// `b`'s centre in `a`'s axes, halfway up the heights both extents share (at `b`'s origin where they
+    /// share none, or the axes are one direction): the one section every reading of the two walls is
+    /// off, wherever along its axis either wall is stored from.
     pub(super) c: Point2,
     /// How the two circles meet.
     pub(super) meet: Option<Meet>,
@@ -150,6 +151,15 @@ pub(super) struct Parallel {
     pub(super) depth: Depth,
     /// The heights both extents share. `None` where they share none.
     shared: Option<Shared>,
+    /// The two axes are one direction as stored ([`same_axis`]): one section all along.
+    one: bool,
+}
+
+/// Whether two stored axes are one direction or opposite ones, bit for bit. No lean is small enough to
+/// be let by for its size: beside a small crossing angle it moves the crossing many times as far, and
+/// how long the walls' unused parts are says nothing of that.
+fn same_axis(za: Vec3, zb: Vec3) -> bool {
+    za == zb || za == -zb
 }
 
 /// The heights the extents of two cylinders on nearly parallel axes share, in the first's axes,
@@ -165,6 +175,12 @@ struct Shared {
 }
 
 impl Shared {
+    /// The second's centre halfway between.
+    fn middle(&self) -> Point2 {
+        let [p, q] = self.ends;
+        p + (q - p) * 0.5
+    }
+
     fn of(ra: &Revolution, rb: &Revolution, r2: f64) -> Option<Self> {
         let [x, y, hb] = ra.axes.local(rb.axes.o);
         let [dx, dy, cos] = ra.axes.local_vec(rb.axes.z);
@@ -198,8 +214,13 @@ impl Parallel {
         if delta > tol {
             return None;
         }
+        let shared = Shared::of(ra, rb, r2);
+        let one = same_axis(za, zb);
         let [x, y, _] = ra.axes.local(rb.axes.o);
-        let c = Point2::new(x, y);
+        let c = match &shared {
+            Some(s) if !one => s.middle(),
+            _ => Point2::new(x, y),
+        };
         // `c` is `b`'s origin less `a`'s (each coordinate rounded by a unit in the last place
         // of the difference `v`) dotted with `a`'s x and y (three more units of `|v|`), axes
         // unit and square within a few units ([`Frame`](scx_num::frame::Frame)): within
@@ -224,21 +245,17 @@ impl Parallel {
             c,
             meet,
             depth,
-            shared: Shared::of(ra, rb, r2),
+            shared,
+            one,
         })
     }
 
-    /// Whether the crossings `at` of the section at `b`'s origin stand for the walls' crossings over the
-    /// heights both extents share, or the pair leans too far to be read as parallel (row PF9413). Each is
-    /// one ruling where no shared height has the crossing farther off it than the tolerance
-    /// ([`stands`]).
-    ///
-    /// One pair keeps its lines, or its band (PF670), though its crossings run: walls that face the
-    /// same way there, the crescents between them as wide at every shared height as in the section, to
-    /// the tolerance along the wall. Those are two cylinders of nearly one size a hair off one another,
-    /// a shank in its hole. Their crossings turn about the axis together, and each line stands on both
-    /// walls to the run of the centre; the general method finds no seed between such walls. A bore a
-    /// hair out of a larger disc is none: its crescent narrows as the root of its depth.
+    /// Whether the crossings `at` of the section stand for the walls' crossings over the heights both
+    /// extents share, or the pair leans too far to be read as parallel (row PF9413). Axes of one
+    /// direction have one section all along. Else each crossing is one ruling where no shared height has
+    /// the crossing farther off it than the tolerance ([`stands`]), or it is no place but a band
+    /// (PF670, [`super::band::banded`]): there the walls are one surface over a strip wider than the
+    /// tolerance, at every shared height to the lean's reach, which the band's bounds carry.
     pub(super) fn lines_stand(
         &self,
         ra: &Revolution,
@@ -246,30 +263,18 @@ impl Parallel {
         at: &[Point2],
         tol: f64,
     ) -> bool {
-        let Some(s) = self.shared else {
+        let (false, Some(s)) = (self.one, self.shared) else {
             return true;
         };
         let [r1, r2] = self.r;
-        let [p, q] = s.ends;
-        let c = self.c;
-        // Axes whose lean moves nothing past the rounding of the section have one section all along.
-        let size = r1 + r2 + c.to_vec().length() + ra.reach + rb.reach;
-        if (q - c).length().max((p - c).length()) <= gamma(8) * size {
-            return true;
-        }
-        // Half the crescent on `a`'s wall, `b`'s centre `d` off.
-        let half = |d: f64| {
-            let cos = 0.5 * (d + (r1 - r2) * (r1 + r2) / d) / r1;
-            (cos.abs() <= 1.0).then(|| r1 * fmath::acos(cos))
-        };
-        let [near, far] = reach_of([p, q]);
-        let alike = half(c.to_vec().length()).is_some_and(|w| {
-            [near, far]
-                .into_iter()
-                .all(|d| half(d).is_some_and(|v| (v - w).abs() <= tol))
-        });
+        let mut band = None;
         at.iter().all(|&x| {
-            alike && x.to_vec().dot(x - c) > 0.0 || stands((ra, r1), (rb, r2), x, s.heights, tol)
+            stands((ra, r1), (rb, r2), x, s.heights, tol)
+                || band
+                    .get_or_insert_with(|| {
+                        super::band::banded((ra, r1), (rb, r2), self.c, at, tol, self.delta)
+                    })
+                    .contains(&x)
         })
     }
 
@@ -397,6 +402,7 @@ fn parallel(
         meet,
         depth,
         shared,
+        ..
     } = pair;
     let za = ra.axes.z;
     let Some(Meet::Points(points)) = meet else {
@@ -433,7 +439,7 @@ fn parallel(
     // A touch in that section stands for the pair only where the lens is proved under the zone at its deepest
     // over the heights both extents share too (row PF9413). Walls that lean 5e-7 and overlap by 1.1
     // zones at one end of a height of 6 do so by 0.8 at the other, and by less than the zone in the
-    // middle, where a net's origin is. A union keeps a lens under the zone too where the axes lean too far to be parallel
+    // middle, where the section is. A union keeps a lens under the zone too where the axes lean too far to be parallel
     // ([`ThinLens::Cross`]), which the longer of the two tells. Such a pair is the leaning readings'
     // and the general method's, as one whose crossings run is ([`Parallel::lines_stand`]).
     if let Some(s) = shared

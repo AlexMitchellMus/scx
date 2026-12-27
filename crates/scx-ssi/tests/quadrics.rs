@@ -1066,14 +1066,19 @@ fn a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read() {
 }
 
 /// The pair above, the second of radius 6: no closed form is left where a ruling does not stand, and
-/// none is given that does not.
+/// none is given that does not. Where the second's axis is stored from says nothing.
 #[test]
 fn a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands() {
     let (r1, r2, lean, tol) = (10.0, 6.0, 4e-7_f64, 1e-5);
     let foot = r1 + r2 - 3.6e-5;
     let (sin, cos) = (fmath::sin(lean), fmath::cos(lean));
     let (za, zb, x) = (v(0.0, 0.0, 1.0), v(sin, 0.0, cos), v(1.0, 0.0, 0.0));
-    for (tall, from, stands) in [(0.01, 10.0, true), (0.01, 0.0, false), (10.0, 10.0, false)] {
+    for (tall, from, stands) in [
+        (0.01, 10.0, true),
+        (0.01, 0.0, true),
+        (10.0, 10.0, false),
+        (10.0, 0.0, false),
+    ] {
         let a = cylinder(
             frame(p(0.0, 0.0, 10.0), za, x),
             r1,
@@ -1089,6 +1094,112 @@ fn a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands() {
             stands,
             "{tall} tall, b from {from}: {ans:?}"
         );
+    }
+}
+
+/// Review 1338J: a line two leaning cylinders are answered by is the walls' crossing at every height,
+/// to the tolerance along the wall it is a ruling of, in either order and wherever the axes are
+/// stored from. A lean of 7e-9 beside a crossing 0.019 off the line of centres moves it 1.9e-5 in ten
+/// (a long unused part of the first cylinder made that look like rounding); a lean across the offset
+/// moves both crossings one way, 2e-4 in ten, the crescents' width the same all along.
+#[test]
+fn a_leaning_pairs_lines_are_the_crossing_all_along_the_wall() {
+    let (r, tol, far) = (10.0, 1e-5, 134_217_728.0);
+    let x = v(1.0, 0.0, 0.0);
+    // (name, the second's radius, origin and lean, whether it has lines)
+    let pairs = [
+        ("unused length", 10.0, 19.999_964, [7e-9, 0.0], true),
+        ("sideways, 9.9", 9.9, 0.100_05, [0.0, 2e-7], false),
+        ("sideways, 9", 9.0, 1.000_05, [0.0, 2e-7], false),
+        ("sideways, 9, less", 9.0, 1.000_05, [0.0, 2e-8], true),
+        ("sideways, side by side", 9.0, 18.999_95, [0.0, 2e-7], false),
+    ];
+    for (name, small, off, [dx, dy], lines) in pairs {
+        let n = (1.0 + dx * dx + dy * dy).sqrt();
+        let (za, zb) = (v(0.0, 0.0, 1.0), v(dx / n, dy / n, 1.0 / n));
+        for (from, at) in [(0.0, 0.0), (0.0, 7.0), (-far, 0.0)] {
+            let a = cylinder(
+                frame(p(0.0, 0.0, from), za, x),
+                r,
+                Sense::Forward,
+                TURN,
+                [-from, 10.0 - from],
+            );
+            let f = frame(p(off, 0.0, 0.0) + zb * at, zb, x);
+            let b = cylinder(f, small, Sense::Forward, TURN, [-at, 10.0 - at]);
+            for turned in [false, true] {
+                let name = format!("{name}, a from {from}, b from {at}, b first {turned}");
+                let ans = if turned {
+                    solve_at(&b, &a, tol)
+                } else {
+                    solve_at(&a, &b, tol)
+                };
+                if from == 0.0 {
+                    assert_eq!(matches!(ans, Closed::Solved(_)), lines, "{name}: {ans:?}");
+                }
+                let Closed::Solved(ans) = ans else { continue };
+                let (curves, _) = pieces(&name, Closed::Solved(ans));
+                assert_eq!(curves.len(), 2, "{name}");
+                // The wall ruled, its axis, and the other's.
+                let (home, axis) = (p(0.0, 0.0, 0.0), p(off, 0.0, 0.0));
+                let (rule, other) = if turned {
+                    ((axis, zb, small), (home, za, r))
+                } else {
+                    ((home, za, r), (axis, zb, small))
+                };
+                for q in curves.iter().flat_map(|c| samples(c, 8)) {
+                    let (o, z, s) = rule;
+                    let w = q - o;
+                    let foot = o + z * w.dot(z);
+                    let out = (q - foot) / (q - foot).length();
+                    let across = z.cross(out);
+                    let beside = |u: f64| {
+                        let on = foot + (out * fmath::cos(u) + across * fmath::sin(u)) * s;
+                        (on - other.0).cross(other.1).length() - other.2
+                    };
+                    let u = 1.001 * tol / s;
+                    assert!(
+                        beside(u) * beside(-u) < 0.0,
+                        "{name}: {q:?} is off the crossing"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two walls a hair off one another all along are one band (PF670), a lean in the offset's direction or
+/// across it: its bounds stand off neither wall by more than they record.
+#[test]
+fn a_thin_band_keeps_its_bounds_under_a_lean() {
+    let (r, half, x) = (1.0, 2.0, v(1.0, 0.0, 0.0));
+    for [dx, dy] in [[2e-7, 0.0], [0.0, 2e-7], [0.0, 1e-6]] {
+        let n = (1.0 + dx * dx + dy * dy).sqrt();
+        let (za, zb) = (v(0.0, 0.0, 1.0), v(dx / n, dy / n, 1.0 / n));
+        let (oa, ob) = (p(0.0, 0.0, 0.0), p(1.5 * TOL, 0.0, 0.0));
+        let a = cylinder(frame(oa, za, x), r, Sense::Forward, TURN, [-half, half]);
+        let b = cylinder(frame(ob, zb, x), r, Sense::Forward, TURN, [-half, half]);
+        for (name, s, t) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+            let name = format!("{name}, lean {dx:e} {dy:e}");
+            let Closed::Solved(Intersection::Mixed {
+                overlaps, curves, ..
+            }) = solve(s, t)
+            else {
+                panic!("{name}: no band")
+            };
+            assert!(!overlaps.is_empty(), "{name}");
+            assert_eq!(curves.len(), 4, "{name}");
+            for c in &curves {
+                for q in samples(c, 8) {
+                    let gap = off(q, oa, za, r).max(off(q, ob, zb, r));
+                    assert!(
+                        gap <= c.near.mm(),
+                        "{name}: {q:?} {gap:e} {:e}",
+                        c.near.mm()
+                    );
+                }
+            }
+        }
     }
 }
 

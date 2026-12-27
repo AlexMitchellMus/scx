@@ -292,6 +292,28 @@ fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64,
     (x0.min(x1), x0.max(x1))
 }
 
+/// The `crossings` that [`bands`] makes bands of and not lines: none where the pair is [`resolved`],
+/// else those under the bar.
+pub(super) fn banded(
+    (ra, r1): (&Revolution, f64),
+    (rb, r2): (&Revolution, f64),
+    c: Point2,
+    crossings: &[Point2],
+    tol: f64,
+    delta: f64,
+) -> Vec<Point2> {
+    let over = shared(ra, rb, r2, c, delta);
+    if resolved(r1, r2, c, tol, delta, over.as_deref()) {
+        return Vec::new();
+    }
+    let rounding = rounding_of(r1, r2, c);
+    crossings
+        .iter()
+        .copied()
+        .filter(|&q| ends(r1, r2, c, q, tol, rounding).is_some())
+        .collect()
+}
+
 /// Whether `p`, a point of `a`'s cross-section (in `a`'s axes) on both walls, lies in a band
 /// [`bands`] makes of the same crossings: the pair is not [`resolved`], and `p`'s angle on
 /// `a` is within the band about a crossing under the bar. An edge of either wall crossing the
@@ -375,7 +397,8 @@ pub(super) fn bands(
         return Some(out);
     }
     for (i, &q) in crossings.iter().enumerate() {
-        let Some([(m0, n0), (m1, n1)]) = ends(r1, r2, c, q, tol, rounding) else {
+        // The walls lean by up to `delta` off the section the ends are placed in.
+        let Some([(m0, n0), (m1, n1)]) = ends(r1, r2, c, q, tol, rounding + delta) else {
             out.plain.push(i);
             continue;
         };
