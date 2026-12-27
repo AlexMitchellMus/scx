@@ -1171,7 +1171,7 @@ mod tests {
     /// not take a period whole, and are refused.
     #[test]
     fn numerators_that_cancel_do_not_move_a_side_along_its_wall() {
-        let (big, half) = (151_182_848_820.300_57, 0.5_f64.powi(38));
+        let (big, half) = (151_182_848_820.300_57, 16_384.0 * f64::EPSILON);
         let one = [0.0, 1.0];
         let over = [0.5 - half, 0.5 + half];
         let spline = |h: Vec<[f64; 2]>| {
