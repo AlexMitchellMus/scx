@@ -2505,6 +2505,38 @@ fn a_rails_corner_is_the_same_however_its_legs_are_drawn() {
     }
 }
 
+/// The line through `a`, `b` and `c` at degree 2, its inner control points the shares `f` and `g` of
+/// the way from `b` to `a` and to `c`: at 0 it comes to a stand at `b` on that side.
+fn paced(f: f64, g: f64) -> impl Fn(&[[f64; 3]]) -> NurbsCurve<3> {
+    move |p| {
+        let part = |q: [f64; 3], f: f64| [0, 1, 2].map(|i| p[1][i] + f * (q[i] - p[1][i]));
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let net = vec![p[0], part(p[0], f), p[1], part(p[2], g), p[2]];
+        NurbsCurve::new(knots, net, None).unwrap()
+    }
+}
+
+// Nor does how fast the line is run through: rails that stand still at the corner, on both sides or
+// on one, have no tangent there, and the walls ran smooth past it (four, 120.0004). Straight rails
+// that stand at a section are no corner.
+#[test]
+fn a_rail_that_stands_still_at_its_corner_still_turns_there() {
+    let bent = [[1.0, 1.0, 0.0], [1.0, 2.0, 10.0], [1.0, 1.0, 20.0]];
+    let straight = [[1.0, 1.0, 0.0], [1.0, 1.0, 10.0], [1.0, 1.0, 20.0]];
+    for (levels, walls, want) in [(bent, 8, 120.0), (straight, 4, 80.0)] {
+        let sections = rectangles(&levels);
+        for (f, g) in [(0.5, 0.5), (1e-5, 1e-5), (0.0, 0.0), (0.0, 0.5), (0.5, 0.0)] {
+            let tag = format!("{want}: {f}, {g}");
+            let rails = corner_rails(&levels, paced(f, g));
+            let m = railed(&sections, &rails, 2e-3).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            full_clean(&m.body, &tag);
+            assert_eq!(m.faces.walls.len(), walls, "{tag}");
+            let v = volume_of(&m.body);
+            assert!((v - want).abs() <= 1e-9 * want, "{tag}: {v}");
+        }
+    }
+}
+
 // The control: the parabola in 80 chords, each chord cut in two, and at degree 2, still creases
 // no wall.
 #[test]

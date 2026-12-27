@@ -264,9 +264,9 @@ pub(super) fn turned_sections(
 /// through the ends of equal chords stands off them. It is a choice of what to model, not a proof
 /// that the rail was, or was not, drawn from a curve: the rail is held within `tol` either way, by
 /// an edge or by a wall that runs smooth. A leg runs on to where the rail next turns
-/// ([`leg`]), so neither a point put in on a straight leg nor the degree it is stored at changes
-/// the answer.
-// perf: a point per breakpoint within `tol` of the rail's point, two tangents at each full one, and
+/// ([`leg`]), so neither a point put in on a straight leg, nor the degree it is stored at, nor how fast it
+/// is run through changes the answer.
+// perf: a point per breakpoint within `tol` of the rail's point, a control point either side of each full one, and
 // a leg's length either side of one that turns, each charged.
 fn corner_at(
     rail: &NurbsCurve<3>,
@@ -283,7 +283,7 @@ fn corner_at(
             if Point3::from_array(rail.point(k, Approach::Above)?).distance(at) > tol {
                 break;
             }
-            let angle = turn_at(rail, k, m)?;
+            let angle = turn_at(rail, k, m, budget, stop)?;
             if angle <= CORNER {
                 continue;
             }
@@ -320,19 +320,83 @@ fn read(budget: &mut Budget, stop: &Stop) -> Result<(), LoftError> {
 }
 
 /// The angle (radians) `rail` turns by at its breakpoint `k` of multiplicity `m`, 0 at its ends and
-/// where the knot is not full.
-fn turn_at(rail: &NurbsCurve<3>, k: f64, m: usize) -> Result<f64, LoftError> {
+/// where the knot is not full. A full knot is where it can turn, not where it must.
+fn turn_at(
+    rail: &NurbsCurve<3>,
+    k: f64,
+    m: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, LoftError> {
     let (first, last) = rail.knot_vector().ends();
     if m < rail.degree() || k <= first || last <= k {
         return Ok(0.0);
     }
-    let [_, below] = rail.derivs::<2>(k, Approach::Below)?;
-    let [_, above] = rail.derivs::<2>(k, Approach::Above)?;
-    Ok(turn(below, above))
+    let back = way_out(rail, k, false, budget, stop)?;
+    let on = way_out(rail, k, true, budget, stop)?;
+    Ok(match (back, on) {
+        // The way in is the way back turned round.
+        (Some((back, _)), Some((on, _))) => turn((-back).to_array(), on.to_array()),
+        _ => 0.0,
+    })
 }
 
-/// The length of `rail` from its breakpoint `k`, `up` or down, to where it next turns a corner or
-/// ends.
+/// The control point `rail` is at at its full knot `k`, seen from the span above it (`up`) or below.
+fn control_at(rail: &NurbsCurve<3>, k: f64, up: bool) -> Option<usize> {
+    let knots = rail.knots();
+    if up {
+        knots
+            .partition_point(|&x| x <= k)
+            .checked_sub(rail.degree() + 1)
+    } else {
+        knots.partition_point(|&x| x < k).checked_sub(1)
+    }
+}
+
+/// The direction `rail` leaves its full knot `k` in, `up` or down, and the control point that
+/// says so: the first on that side that is not the knot's own. While `n` of them are, the first `n`
+/// derivatives are 0 and the next is along the way to that point, so a rail that comes to a stand at
+/// `k`, or stands there over whole spans, still has its direction, which its velocity has not.
+/// `None` where it stands to its end. No speed is taken for standing: a point a rounding away from the
+/// knot's gives the direction it is stored in, which may be the rounding's, and at most a crease more
+/// (the rail is held either way).
+// perf: one control point at a knot the rail passes at speed; each read is charged.
+fn way_out(
+    rail: &NurbsCurve<3>,
+    k: f64,
+    up: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Vec3, usize)>, LoftError> {
+    let bad = LoftError::Defect(LoftDefect::Matching);
+    let points = rail.points();
+    let own = control_at(rail, k, up).ok_or(bad)?;
+    let at = Point3::from_array(*points.get(own).ok_or(bad)?);
+    let mut i = own;
+    loop {
+        read(budget, stop)?;
+        let next = if up {
+            i.checked_add(1)
+        } else {
+            i.checked_sub(1)
+        };
+        let Some((n, &q)) = next.and_then(|n| Some((n, points.get(n)?))) else {
+            return Ok(None);
+        };
+        // Over its largest part, so that its square is neither lost nor too large; however near the
+        // point is, it is another.
+        let to = Point3::from_array(q) - at;
+        let most = to.to_array().iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if most > 0.0 {
+            return Ok(Some((to * (1.0 / most), n)));
+        }
+        i = n;
+    }
+}
+
+/// The length of `rail` from its full knot `k`, `up` or down, to where it next turns a corner or
+/// ends: exact on straight pieces, an estimate on a curved one ([`way`]). A knot it has not yet left
+/// `k` by, standing still from the one to the other, is the same corner and ends no leg.
 fn leg(
     rail: &NurbsCurve<3>,
     k: f64,
@@ -340,12 +404,19 @@ fn leg(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, LoftError> {
+    let Some((_, gone)) = way_out(rail, k, up, budget, stop)? else {
+        return Ok(0.0);
+    };
     let (mut long, mut from) = (0.0, k);
     for (x, m) in breakpoints(rail, k, up).skip(1) {
         read(budget, stop)?;
         long += way(rail, from, x)?;
         from = x;
-        if turn_at(rail, x, m)? > CORNER {
+        if turn_at(rail, x, m, budget, stop)? <= CORNER {
+            continue;
+        }
+        let here = control_at(rail, x, !up);
+        if here.is_some_and(|i| if up { i >= gone } else { i <= gone }) {
             break;
         }
     }
@@ -1024,6 +1095,51 @@ mod tests {
                 &Stop::new(),
             );
             assert_eq!(got, Ok(want), "{tol} {drawn}");
+        }
+    }
+
+    /// A rail that comes to a stand at a knot turns there by what its line does: at speed 0 on both
+    /// sides, on either alone, twice over (degree 3, its first two derivatives 0 there), or standing
+    /// at a doubled vertex. A straight one that stands turns nowhere, and its leg runs on.
+    #[test]
+    fn a_rail_that_stands_at_a_knot_turns_as_its_line_does() {
+        let (a, b, bent, on) = ([0.0, 0.0], [0.0, 10.0], [2.0, 20.0], [0.0, 20.0]);
+        let part = |p: [f64; 2], q: [f64; 2], f: f64| [0, 1].map(|i| p[i] + f * (q[i] - p[i]));
+        let rail = |degree: usize, knots: Vec<f64>, points: &[[f64; 2]]| {
+            let net = points.iter().map(|&[x, z]| [x, 0.0, z]).collect();
+            NurbsCurve::new(KnotVector::new(degree, knots).expect("knots"), net, None)
+                .expect("a clamped rail")
+        };
+        let two = |c, f: f64, g: f64| {
+            let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+            rail(2, knots, &[a, part(b, a, f), b, part(b, c, g), c])
+        };
+        let three = |c| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+            rail(3, knots, &[a, b, b, b, b, b, c])
+        };
+        let doubled = |c| polyline(&[a, b, b, c]).expect("a clamped polyline");
+        for (c, corner) in [(bent, true), (on, false)] {
+            for (how, r) in [
+                ("at speed", two(c, 0.5, 0.5)),
+                ("all but standing", two(c, 1e-5, 1e-5)),
+                ("both", two(c, 0.0, 0.0)),
+                ("coming in", two(c, 0.0, 0.5)),
+                ("going out", two(c, 0.5, 0.0)),
+                ("twice", three(c)),
+                ("doubled", doubled(c)),
+            ] {
+                // drawn: the turn, 0.197, by the shorter leg, 10, over 8 is 0.247
+                for (tol, drawn, want) in [
+                    (0.24, true, corner),
+                    (0.25, true, false),
+                    (1e-3, false, corner),
+                ] {
+                    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                    let got = corner_at(&r, 1.0, tol, drawn, budget, stop);
+                    assert_eq!(got, Ok(want), "{how}, {corner}, {tol}, {drawn}");
+                }
+            }
         }
     }
 }
