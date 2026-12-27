@@ -34,10 +34,10 @@ fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-/// Frames at the origin and up to 1.3e5 from it, square and turned.
+/// Frames at the origin and up to 1.3e6 from it, square and turned.
 fn frames() -> Vec<Frame> {
     let mut all = Vec::new();
-    for k in [0.0, 1e3, 1e5] {
+    for k in [0.0, 1e3, 1e5, 1e6] {
         for (z, x) in [
             (Vec3::Z, Vec3::X),
             (Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0), Vec3::X),
