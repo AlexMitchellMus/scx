@@ -508,8 +508,8 @@ const BOXES_PER_UNIT: usize = 64;
 
 /// How far the nearest of `points` is from `p`, infinite where there is none; `tree` is over
 /// their boxes. `group` is called before each [`BOXES_PER_UNIT`] boxes looked at, to charge
-/// them and to ask the stop; its error ends the walk. Points all as far from `p` are all
-/// looked at.
+/// them and to ask the stop; its error ends the walk. Points all as far from `p` can make
+/// the walk long.
 ///
 /// To the bit what a loop over the points gives: a box's gap is summed as the distance is, and
 /// is no more than that of any point in it, so only what can't be nearer is passed over.
@@ -558,8 +558,8 @@ fn nearest(
 /// any coincidence, no face left out is nearer or as near.
 ///
 /// Otherwise every face is measured: at once on a body with no vertex, and for a point so far
-/// off that a distance's rounding is no longer small beside the coincidence (some 70 km at the
-/// default resolution), where the reach rounds away and an exact tie would look settled; and
+/// off that a distance's rounding is no longer small beside the coincidence (64 epsilons of the
+/// largest number, so about 704 km at the default resolution), where the reach rounds away and an exact tie would look settled; and
 /// after the near ones where the nearest vertex is on no face (a wire's), or where the foot a
 /// face is measured to is not its nearest point (a net's, or a torus's from inside its hole).
 fn near_faces(

@@ -677,8 +677,10 @@ fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
 }
 
 /// Whether each seam of `face` that ends at `v` is one its turn closes at: `face` a surface of
-/// revolution, the seam's two uses half a turn or more apart along `u` (they are one turn apart)
-/// and at one `v`. `false` where one is the generator's own seam, its uses apart along `v`.
+/// revolution, the middles of the seam's two uses strictly more than half a turn apart along `u`
+/// and strictly less than half the range of `v` apart. That tells the seams of a sound chart apart:
+/// it does not test that both uses are at one `v`, nor prove the period, which is the surface's
+/// own. `false` where one is the generator's own seam, its uses apart along `v`.
 fn seam_of_turn(body: &Brep, v: VertexId, face: FaceId) -> bool {
     let (Some(x), Some(f)) = (body.vertex(v), body.face(face)) else {
         return false;
