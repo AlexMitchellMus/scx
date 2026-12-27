@@ -200,6 +200,8 @@ mod flat_nut_groove_rounds;
 mod flat_run;
 mod flat_side_pocket;
 mod foot_features;
+mod foot_over_a_dome_seam;
+mod foot_over_dome_seams;
 mod foot_over_drawn_lines;
 mod foot_past_top;
 mod foot_round_then_edge;

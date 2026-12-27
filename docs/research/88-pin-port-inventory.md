@@ -174680,3 +174680,11 @@ Each repair is the author's commit, with ours after it where named.
 - slow-downs, instructions a call: `Ball::enclosing` of 1, 4, 8, 100 and 10,000 points 240 to 337, 1,445 to 1,570, 2,969 to 3,132, 18,298 to
   19,337, 20.28 M to 20.38 M; `Ball::holds` 33 to 135; `fit_primary` of 10, 100 and 10,000 points 1.3%, 2.9% and 3.5% more; `flush_gap` of 4
   and 40 points 736 to 790, 4,300 to 4,066.
+
+## PF10570 as built (12-27): a rail leaves a ball over its smooth seam (PR #903, issue #902)
+- A pipe's foot over the seam of a tank's wall and its dome: the round's rail on the dome leaves it over the seam before the foot's own vertex. The dome touches the wall along the seam, so the wall's form has a double root there and the crossing is read on the edge's fence. A sphere had none.
+- **Now** (`leave/fence.rs`, `circle_fence`): a circle within its edge's accuracy of the sphere has its own plane, which holds the whole circle and cuts the sphere at the angle whose sine is the circle's radius over the sphere's. Where that sine is small the plane's own cut can stand off the edge by the accuracy over the sine; the crossing is still held to the edge's span afterwards, so such a one is refused and never taken wrongly.
+- pin: builds all five cases of the issue at the same volumes (its rail is cut by the side edge itself, `SM_FV_RAIL_X_EDGEUSE`).
+- **Measured** against main's reading in one build, 1,535 rounds and chamfers: half balls, balls on cones and dished ends, feet, bored walls and pipes inside a hollow tank, leaning, turned, mirrored, on nets with promotion off, both proof modes. 106 more build, 83 of them in Prove, all clean and at the volume of a separate integration; none is lost, none is wrong.
+- **Open.** A foot on one side of the seam whose round dips over it and back (issue #904, PF10572).
+- Tests: `foot_over_a_dome_seam.rs` (the author's, Prove), `foot_over_dome_seams.rs` (Sample: a small circle, a torus beside the ball, a mouth, a mirrored chamfer), `fence::tests`. sampled: none new. retries: none.
