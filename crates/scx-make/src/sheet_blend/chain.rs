@@ -184,7 +184,13 @@ impl<'b> ChainLine<'b> {
                 None => walk.own_support(body, run, toward, min_in_plane),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let out = walk.leaves_outward(body, &faces, toward)?;
+        let out = match leave {
+            Leave::Along => true,
+            Leave::Across => {
+                let faces: Vec<_> = faces.iter().copied().map(Some).collect();
+                walk.leaves_outward(body, &faces, toward)?
+            }
+        };
         let mut starts = vec![0.0];
         let mut total = 0.0;
         for r in &walk.runs {

@@ -226,9 +226,10 @@ pub fn section_frames(
 /// square to the chain on the side `toward` points to (the pin's `Leave::Across`): as
 /// [`section_frames`], with the leave direction at each station the face's direction across
 /// the chain (`n x t`, `n` the face's normal and `t` the chain's tangent there), out of the face
-/// or over it all along the chain: the side `toward` lies on for the chain as a whole. A blend through these frames
-/// carries the face on past its edge and meets faces that run square to the chain without a
-/// corner, wherever the other side stands along the chain.
+/// or over it all along the chain: the side `toward` lies on for the chain as a whole, out where
+/// it lies on neither (a flat ring). A blend through these frames carries the face on past its
+/// edge and meets faces that run square to the chain without a corner, wherever the other side
+/// stands along the chain.
 ///
 /// The support face is chosen as [`section_frames`] chooses it, by how much of `toward` its
 /// tangent plane keeps.
@@ -287,16 +288,31 @@ fn frames_leaving(
     } else {
         Some(walk.support(body, &walk.faces, &walk.first_middle(), leave, min_in_plane)?)
     };
+    // a run no station falls on need not have a face that holds enough of `leave`
     let faces = (0..walk.runs.len())
-        .map(|run| common.map_or_else(|| walk.own_support(body, run, leave, min_in_plane), Ok))
+        .map(|run| match common {
+            Some(f) => Ok(Some(f)),
+            None => match walk.own_support(body, run, leave, min_in_plane) {
+                Ok(f) => Ok(Some(f)),
+                Err(e) if stations.iter().any(|s| s.run == run) => Err(e),
+                Err(_) => Ok(None),
+            },
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let out = walk.leaves_outward(body, &faces, leave)?;
+    let out = match how {
+        Leave::Along => true,
+        Leave::Across => walk.leaves_outward(body, &faces, leave)?,
+    };
     stations
         .iter()
         .map(|s| {
-            let face = *faces.get(s.run).ok_or(SheetBlendError::Defect {
-                why: "a station's run",
-            })?;
+            let face = faces
+                .get(s.run)
+                .copied()
+                .flatten()
+                .ok_or(SheetBlendError::Defect {
+                    why: "a station's support face",
+                })?;
             let on = walk.on_face(body, face, s)?;
             let w = match how {
                 Leave::Along => leave,
@@ -465,12 +481,11 @@ impl Within {
 /// How near an edge's end a station counts as on it, in lengths of the edge's interval.
 const AT_END: f64 = 1e-9;
 
-/// The least part of a chain's length, turned towards the other side, that says a blend goes back
-/// over its face: below it the chain faces both ways alike.
-
 /// How far a chain's parts that face one way and those that face the other can differ, as a part
-/// of them all, and still cancel out: the chain then faces both ways alike.
-const EVEN: f64 = 1e-3;
+/// of them all, and still cancel out: the chain then faces both ways alike. A round rim that runs
+/// all but round (past about 330 degrees) is so left as the whole ring is, and not over its face
+/// for the sake of its gap.
+const EVEN: f64 = 0.15;
 
 /// The angle off a chain (radians) that is only rounding: a direction no further to one side runs
 /// along the chain.
@@ -714,18 +729,19 @@ impl Walk {
     }
 
     /// Whether a blend that leaves the chain square to it goes out of the faces `faces` (one a
-    /// run), and not back over them: the side that `toward` lies on along the chain as a whole.
+    /// run; a run without one is passed over), and not back over them: the side that `toward` lies on along the chain as a whole.
     /// One side for all of it: a rim that turns past a quarter from `toward` still leaves its
     /// face the same way there. Out where neither side is more towards it (a whole ring in a
-    /// plane).
+    /// plane, [`EVEN`]).
     pub(super) fn leaves_outward(
         &self,
         body: &Brep,
-        faces: &[FaceId],
+        faces: &[Option<FaceId>],
         toward: Vec3,
     ) -> Result<bool, SheetBlendError> {
         let (mut sum, mut size, mut length) = (0.0, 0.0, 0.0);
         for (run, (r, &face)) in self.runs.iter().zip(faces).enumerate() {
+            let Some(face) = face else { continue };
             for k in 0..PIECES {
                 let (a, b) = piece_ends(r.interval, r.backwards, k);
                 let t = 0.5 * (a + b);

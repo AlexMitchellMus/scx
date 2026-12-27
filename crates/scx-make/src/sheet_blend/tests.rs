@@ -1649,8 +1649,178 @@ fn a_chain_s_side_holds_over_edges_walked_backwards() {
         for chain in [[p0, p1], [p1, p0]] {
             let walk = Walk::new(&a, &chain.map(|q| edge_at(&a, q))).unwrap();
             let toward = n0 + n1;
-            assert!(walk.leaves_outward(&a, &[f, f], toward).unwrap());
-            assert!(!walk.leaves_outward(&a, &[f, f], -toward).unwrap());
+            assert!(walk.leaves_outward(&a, &[Some(f); 2], toward).unwrap());
+            assert!(!walk.leaves_outward(&a, &[Some(f); 2], -toward).unwrap());
+        }
+    }
+}
+
+/// The flat ring sheet between the radii 5 and 10 about z from the angle `from` through `turn`,
+/// its arcs in `parts` edges, or the whole ring where `turn` is a whole turn: the sheet and its
+/// rim of radius `r` in order.
+fn rim(r: f64, from: f64, turn: f64, parts: usize) -> (Brep, Vec<EdgeId>) {
+    let at = |r: f64, a: f64| Point2::new(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a));
+    let o = Point2::new(0.0, 0.0);
+    let cut = |i: usize| from + turn * f64::from(u32::try_from(i).unwrap()) / parts as f64;
+    let arcs = |r: f64, back: bool| -> Vec<Segment> {
+        (0..parts)
+            .map(|i| {
+                if back {
+                    let i = parts - i;
+                    Segment::arc(o, at(r, cut(i)), at(r, cut(i - 1)), Sense::Reversed)
+                } else {
+                    Segment::arc(o, at(r, cut(i)), at(r, cut(i + 1)), Sense::Forward)
+                }
+            })
+            .collect()
+    };
+    let whole = turn >= TAU;
+    let region = if whole {
+        Region::new(arcs(10.0, false), vec![arcs(5.0, true)], doc().resolution())
+    } else {
+        let mut outer = arcs(10.0, false);
+        outer.push(Segment::line(at(10.0, from + turn), at(5.0, from + turn)));
+        outer.extend(arcs(5.0, true));
+        outer.push(Segment::line(at(5.0, from), at(10.0, from)));
+        Region::new(outer, vec![], doc().resolution())
+    };
+    let b = face(
+        &Surface::Plane(Plane::new(Frame::WORLD)),
+        &Bound::Region(region.unwrap()),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let edges = (0..parts)
+        .map(|i| {
+            let m = at(r, 0.5 * (cut(i) + cut(i + 1)));
+            edge_at(&b, p(m.x, m.y, 0.0))
+        })
+        .collect();
+    (b, edges)
+}
+
+/// Whether the frames across `chain` all leave away from the axis (`true`) or all towards it.
+fn away(b: &Brep, chain: &[EdgeId], toward: Vec3) -> bool {
+    let f = section_frames_across(b, chain, toward, 65, 0.2).unwrap();
+    let out: Vec<f64> = f
+        .iter()
+        .map(|f| f.leave.dot(f.p - Point3::new(0.0, 0.0, 0.0)) / f.p.to_vec().length())
+        .collect();
+    for o in &out {
+        close(o.abs(), 1.0, 1e-9);
+        assert!((o * out[0]) > 0.0, "the side flips: {out:?}");
+    }
+    out[0] > 0.0
+}
+
+/// A whole flat ring faces every way alike: the outer rim is left outward and the inner one into
+/// the hole, whatever way is asked, wherever the chain starts, whichever way it runs and however
+/// its edges are split.
+#[test]
+fn a_whole_rim_is_left_out_of_its_face_whatever_is_asked() {
+    for parts in [2, 3, 7] {
+        for from in [0.0, 0.4, 2.0] {
+            for (r, want) in [(10.0, true), (5.0, false)] {
+                let (b, ring) = rim(r, from, TAU, parts);
+                for turn in 0..12 {
+                    let a = f64::from(turn) * 0.55;
+                    for z in [0.0, 1.0, -3.0] {
+                        let toward = v(scx_num::fmath::cos(a), scx_num::fmath::sin(a), z);
+                        for start in 0..parts {
+                            let mut c = ring.clone();
+                            c.rotate_left(start);
+                            assert_eq!(away(&b, &c, toward), want, "{parts} {from} {r} {toward:?}");
+                            c.reverse();
+                            assert_eq!(away(&b, &c, toward), want, "reversed {toward:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An open rim is left on one side all along it: the side the other sheet lies on for the rim as
+/// a whole, and out of its face, as a whole ring is, once its gap is small.
+#[test]
+fn an_open_rim_is_left_on_one_side_past_a_half_and_nearly_a_whole_turn() {
+    for degrees in [
+        30.0_f64, 100.0, 179.0, 181.0, 200.0, 270.0, 300.0, 340.0, 359.0,
+    ] {
+        for parts in [1, 2, 5] {
+            let turn = degrees.to_radians();
+            for (r, out) in [(10.0, true), (5.0, false)] {
+                let (b, chain) = rim(r, -0.5 * turn, turn, parts);
+                let mut back = chain.clone();
+                back.reverse();
+                for c in [&chain, &back] {
+                    let nearly = degrees > 330.0;
+                    // towards the rim's middle, then over its gap
+                    let ways = [v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0)].map(|t| away(&b, c, t));
+                    let want = if nearly { [out; 2] } else { [true, false] };
+                    assert_eq!(ways, want, "{degrees} {parts} {r}");
+                }
+            }
+        }
+    }
+}
+
+/// A rim that lies wholly on one side of the way asked keeps that side, over its face too.
+#[test]
+fn a_rim_that_never_turns_away_is_left_the_way_it_is_asked() {
+    for parts in [1, 3] {
+        let (b, chain) = rim(10.0, -1.2, 2.4, parts);
+        for a in [-0.3_f64, 0.0, 0.3] {
+            let toward = v(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.5);
+            assert!(away(&b, &chain, toward));
+            assert!(!away(&b, &chain, -toward));
+        }
+    }
+}
+
+/// A sheet straight above has no side the rim leaves towards.
+#[test]
+fn a_rim_asked_straight_up_is_refused() {
+    let (b, chain) = rim(10.0, 0.0, TAU, 2);
+    for z in [1.0, -1.0] {
+        assert!(matches!(
+            section_frames_across(&b, &chain, v(0.0, 0.0, z), 9, 0.2),
+            Err(SheetBlendError::Refused(SheetBlendRefusal::NoSupport))
+        ));
+    }
+}
+
+/// A closed rim whose curve runs at an uneven speed is a whole ring too: it is left out of its
+/// face whatever way is asked.
+#[test]
+fn a_closed_rim_of_uneven_speed_is_left_out_of_its_face() {
+    let at = |x, y| Point2::new(x, y);
+    let outer = vec![
+        Segment::cubic(
+            at(-10.0, 0.0),
+            at(-10.0, -1.0),
+            at(-9.0, -10.0),
+            at(10.0, -10.0),
+        ),
+        Segment::line(at(10.0, -10.0), at(10.0, 0.0)),
+        Segment::line(at(10.0, 0.0), at(-10.0, 0.0)),
+    ];
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    let b = face(
+        &Surface::Plane(Plane::new(Frame::WORLD)),
+        &Bound::Region(region),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let chain: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    for turn in 0..12 {
+        let a = f64::from(turn) * 0.55;
+        let toward = v(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0);
+        for f in section_frames_across(&b, &chain, toward, 33, 0.2).unwrap() {
+            let from_inside = f.p - p(3.0, -3.0, 0.0);
+            assert!(f.leave.dot(from_inside) > 0.0, "{toward:?}: {f:?}");
         }
     }
 }
