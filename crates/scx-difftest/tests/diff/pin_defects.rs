@@ -95,6 +95,52 @@ pub fn tr_concat() -> PinDefect<(M, M), scx_num::math::Affine> {
     }
 }
 
+/// `Affine::inverse`, by its definition: with the rows `a`, `b`, `c` of the linear part each
+/// over its largest entry, the columns `b x c`, `c x a` and `a x b` over the determinant, each
+/// over that entry again, and the translation carried back by them. `None` is right for an
+/// entry not finite, no determinant, and where one of these numbers is not finite.
+/// `bug:utilities-overflow-silently`.
+pub fn tr_inverse() -> PinDefect<(M,), Option<scx_num::math::Affine>> {
+    PinDefect {
+        reason: "the pin's determinant, or its inverse, leaves the range of a double",
+        applies: Applies::Disagreeing,
+        check: |(t,), r| {
+            let t = &crate::facade::affine_part(*t);
+            let row = |i: usize| [t[i][0], t[i][1], t[i][2]];
+            let sizes = [0, 1, 2].map(|i| biggest(&row(i)));
+            let known = t.iter().all(|r| finite(r)) && sizes.iter().all(|s| *s > 0.0);
+            let [a, b, c] = [0, 1, 2].map(|i| row(i).map(|x| x / sizes[i]));
+            let cofactors = [cross3(b, c), cross3(c, a), cross3(a, b)];
+            let det = dot3(a, cofactors[0]);
+            // the inverse's columns, then for each `i` the products its translation sums
+            let columns = [0, 1, 2].map(|j| cofactors[j].map(|x| x / det / sizes[j]));
+            let shift = columns.map(|v| [0, 1, 2].map(|j| -t[3][j] * v[j]));
+            let fits = columns.iter().chain(&shift).all(|v| finite(v));
+            match r {
+                None if !known || det.abs() < 1e-15 || !fits => Ok(()),
+                None => Err(format!("the inverse has the columns {columns:?}")),
+                Some(_) if !known => Err("an inverse of a map without one".to_owned()),
+                Some(m) => {
+                    let got: M = (*m).into();
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            let (g, want) = (got[i][j], columns[j][i]);
+                            if past(g - want, 1e-12 * biggest(&columns[j])) {
+                                return Err(format!("entry [{i}][{j}] is {g:e}, not {want:e}"));
+                            }
+                        }
+                        let want: f64 = shift[i].iter().sum();
+                        if past(got[3][i] - want, 1e-12 * biggest(&shift[i])) {
+                            return Err(format!("shift {i} is {:e}, not {want:e}", got[3][i]));
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        },
+    }
+}
+
 /// The linear part's nine entries.
 fn linear(t: &M) -> impl Iterator<Item = f64> + '_ {
     t.iter().take(3).flat_map(|r| r.iter().take(3).copied())
@@ -465,6 +511,41 @@ pub fn v3_make_unit_ortho_vectors()
     }
 }
 
+/// `Vec3::rotate_vec_about_axis` about an axis whose squared length is not finite: the pin
+/// divides a long axis by an infinite length, so that the vector is shortened and not turned,
+/// and an axis that is not a number gives no number. scx takes a unit vector, which the
+/// comparison makes with `Vec3::normalized`, or Z where the axis has no direction. The check:
+/// the answer is the turn of the vector by Rodrigues' formula, to 1e-12 of its largest
+/// coordinate. `bug:utilities-overflow-silently`.
+pub fn v3_rotate_vec_about_axis() -> PinDefect<(V, V, f64), scx_num::vector3d::Vec3> {
+    PinDefect {
+        reason: "the pin does not turn about an axis whose squared length overflows",
+        applies: Applies::Inputs(|(_, axis, _)| !square3(axis).is_finite()),
+        check: |(a, axis, angle), r| {
+            let got = [r.x, r.y, r.z];
+            let size = biggest(a);
+            // A vector whose own squared length overflows has no right answer in either body.
+            if !(square3(a).is_finite() && angle.is_finite()) {
+                return Ok(());
+            }
+            if size == 0.0 {
+                return near3("the turned zero", got, [0.0; 3], 0.0);
+            }
+            let k = dir3(*axis).unwrap_or([0.0, 0.0, 1.0]);
+            // the part square to the axis is no more than nothing: unchanged, by its doc
+            if got == *a && len3(cross3(k, *a)) < NO_LENGTH * (1.0 + 1e-12) {
+                return Ok(());
+            }
+            let v = a.map(|x| x / size);
+            let (sin, cos) = scx_num::fmath::sin_cos(*angle);
+            let along = dot3(k, v) * (1.0 - cos);
+            let side = cross3(k, v);
+            let want: V = core::array::from_fn(|i| v[i] * cos + side[i] * sin + k[i] * along);
+            near3("the turned vector", got.map(|x| x / size), want, 1e-12)
+        },
+    }
+}
+
 /// Within one unit of the last place of `w` (or both NaN).
 fn ulp_close(v: f64, w: f64) -> bool {
     v == w || (v.is_nan() && w.is_nan()) || (v - w).abs() <= f64::EPSILON * w.abs()
@@ -511,6 +592,10 @@ const NO_LENGTH: f64 = 1e-12;
 
 fn finite(a: &[f64]) -> bool {
     a.iter().all(|c| c.is_finite())
+}
+/// Whether the difference `d` is past `tol`; a NaN is.
+fn past(d: f64, tol: f64) -> bool {
+    d.is_nan() || d.abs() > tol
 }
 fn biggest(a: &[f64]) -> f64 {
     a.iter().fold(0.0_f64, |m, c| m.max(c.abs()))
@@ -780,8 +865,13 @@ fn own_axis(t: &M, axis: V) -> Result<Option<V>, scx_num::math::AxisRefusal> {
     if !(t.iter().all(|r| finite(r)) && finite(&axis)) {
         return Err(Ax::NotFinite);
     }
-    let map = Map::try_from(*t).unwrap();
-    let inverse = map.inverse().ok_or(Ax::FlatMap)?;
+    // a direction does not see the translation
+    let linear = [t[0], t[1], t[2], [0.0, 0.0, 0.0, 1.0]];
+    let map = Map::try_from(linear).unwrap();
+    if !map.is_regular(0.0).is_yes() {
+        return Err(Ax::FlatMap);
+    }
+    let inverse = map.inverse().ok_or(Ax::NotFinite)?;
     let a = dir3(axis).ok_or(Ax::ZeroAxis)?;
     let own = inverse.apply_vec(vec(a)).to_array();
     if !finite(&own) {
@@ -996,6 +1086,51 @@ pub fn mx_eigen() -> PinDefect<(crate::harness::MatR,), Eigen> {
                 q,
                 "compute_3x3_eigen_vectors",
             )
+        },
+    }
+}
+
+type Svd = (
+    scx_num::Result<(Vec<f64>, scx_num::matrix::Matrix)>,
+    scx_num::matrix::Matrix,
+);
+
+/// `Matrix::sv_decompose`: `U W Vᵀ` is the matrix, `V` is orthogonal and no singular value is
+/// below 0, each to `1e-13` of the largest entry.
+/// `bug:svd-split-keeps-the-rotated-entry`.
+pub fn mx_svd() -> PinDefect<(crate::harness::MatR,), Svd> {
+    PinDefect {
+        reason: "the pin splits off a zero singular value with the entries beside it not rotated",
+        applies: Applies::Disagreeing,
+        check: |(a,), (r, u)| {
+            let (w, v) = answer(r)?;
+            let (rows, cols) = (a.0, a.1);
+            let at = |m: &scx_num::matrix::Matrix, i, j| m.at(i, j).unwrap();
+            let sum = |f: &dyn Fn(usize) -> f64| (0..cols).map(f).sum::<f64>();
+            if let Some(x) = w.iter().find(|x| x.is_nan() || **x < 0.0) {
+                return Err(format!("a singular value {x:e}"));
+            }
+            let tol = 1e-13 * biggest(&a.2);
+            for i in 0..rows {
+                for j in 0..cols {
+                    let got = sum(&|k| at(u, i, k) * w[k] * at(v, j, k));
+                    let want = a.2[i * cols + j];
+                    if past(got - want, tol) {
+                        return Err(format!(
+                            "entry ({i}, {j}) of the product is {got}, not {want}"
+                        ));
+                    }
+                }
+            }
+            for i in 0..cols {
+                for j in 0..cols {
+                    let got = sum(&|k| at(v, k, i) * at(v, k, j));
+                    if past(got - f64::from(u8::from(i == j)), 1e-13) {
+                        return Err(format!("columns {i} and {j} of V: {got}"));
+                    }
+                }
+            }
+            Ok(())
         },
     }
 }

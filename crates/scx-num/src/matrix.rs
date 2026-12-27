@@ -1043,27 +1043,31 @@ impl Matrix {
                 }
 
                 if flag {
-                    // cancellation of rv1[ll] if ll > 1 (upstream also sets c = 0, which
-                    // is never read)
+                    // cancellation of rv1[ll] if ll > 1: each rotation of the columns nm and
+                    // i1 moves what is left of it one row on, and scales the entry it passes
+                    c = 0.0;
                     s = 1.0;
 
                     for i1 in ll..=kk {
-                        f = s * vget(&rv1, i1, OP)?;
+                        let passed = vget(&rv1, i1, OP)?;
+                        f = s * passed;
+                        vset(&mut rv1, i1, c * passed, OP)?;
+                        if f.abs() + anorm == anorm {
+                            break;
+                        }
 
-                        if f.abs() + anorm != anorm {
-                            g = vget(&w, i1, OP)?;
-                            h = pythag(f, g);
-                            vset(&mut w, i1, h, OP)?;
-                            h = 1.0 / h;
-                            c = g * h;
-                            s = -f * h;
+                        g = vget(&w, i1, OP)?;
+                        h = pythag(f, g);
+                        vset(&mut w, i1, h, OP)?;
+                        h = 1.0 / h;
+                        c = g * h;
+                        s = -f * h;
 
-                            for j1 in 0..m {
-                                y = a.get(j1, nm, OP)?;
-                                z = a.get(j1, i1, OP)?;
-                                a.put(j1, nm, y * c + z * s, OP)?;
-                                a.put(j1, i1, z * c - y * s, OP)?;
-                            }
+                        for j1 in 0..m {
+                            y = a.get(j1, nm, OP)?;
+                            z = a.get(j1, i1, OP)?;
+                            a.put(j1, nm, y * c + z * s, OP)?;
+                            a.put(j1, i1, z * c - y * s, OP)?;
                         }
                     }
                 }

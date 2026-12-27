@@ -721,25 +721,63 @@ impl Affine {
     /// `p = A⁻¹ (p' - t)`. With `a`, `b`, `c` the images of the axes (the columns of `A`),
     /// `A⁻¹`'s rows are `b × c`, `c × a` and `a × b` over `a · (b × c)`, its translation
     /// `-A⁻¹ t`. A mirror in a plane through the origin square to an axis is its own inverse
-    /// exactly. `None` for an entry not finite or a determinant not proved apart from 0.
+    /// exactly. `None` for an entry not finite, for a determinant not proved apart from 0, and
+    /// where an entry of the inverse, or a product that its translation sums, is past the
+    /// range of a double.
+    ///
+    /// The products of three entries leave that range long before the inverse does (at a
+    /// uniform scale of 1e-103 or 1e103). So the columns `j` and rows `i` of `A` are first
+    /// scaled by powers of two, `a_ij = 2^(r_i + k_j) b_ij` with every `|b_ij| < 2` and one of
+    /// each row at least 1, and `(A⁻¹)_ji = 2^(-r_i - k_j) (B⁻¹)_ji`. This changes no bit of an
+    /// inverse whose products stay in the range without it. An entry below `2^-1022` of the
+    /// others in its row and column loses digits, and so do the entries of the inverse that
+    /// follow from it alone.
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
+        use crate::fmath::dd::{exponent, scale};
         if !self.is_regular(0.0).is_yes() {
             return None;
         }
+        // a zero is below every other entry of its row, whatever its column's scale
+        let size = |x: f64| if x == 0.0 { -10_000 } else { exponent(x) };
+        let sizes = self.axes.map(|v| v.to_array().map(size));
+        let [ka, kb, kc] = sizes.map(|[x, y, z]| x.max(y).max(z));
+        let [ea, eb, ec] = sizes;
+        let row = |a: i32, b: i32, c: i32| (a - ka).max(b - kb).max(c - kc);
+        let (rx, ry, rz) = (
+            row(ea[0], eb[0], ec[0]),
+            row(ea[1], eb[1], ec[1]),
+            row(ea[2], eb[2], ec[2]),
+        );
+        let scaled = |v: Vec3, k: i32| {
+            Vec3::new(
+                scale(v.x, -rx - k),
+                scale(v.y, -ry - k),
+                scale(v.z, -rz - k),
+            )
+        };
         let [a, b, c] = self.axes;
+        let (a, b, c) = (scaled(a, ka), scaled(b, kb), scaled(c, kc));
         let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
         let s = 1.0 / a.dot(bc);
+        let image = |x: f64, y: f64, z: f64, r: i32| {
+            Vec3::new(
+                scale(x * s, -ka - r),
+                scale(y * s, -kb - r),
+                scale(z * s, -kc - r),
+            )
+        };
         let linear = Self::from_axes(
-            Vec3::new(bc.x, ca.x, ab.x) * s,
-            Vec3::new(bc.y, ca.y, ab.y) * s,
-            Vec3::new(bc.z, ca.z, ab.z) * s,
+            image(bc.x, ca.x, ab.x, rx),
+            image(bc.y, ca.y, ab.y, ry),
+            image(bc.z, ca.z, ab.z, rz),
             Point3::ORIGIN,
         );
-        Some(Self {
+        let inverse = Self {
             shift: -linear.apply_vec(self.shift),
             ..linear
-        })
+        };
+        inverse.is_finite().then_some(inverse)
     }
 
     /// Not upstream: how far the linear part of this map (no translation) takes the point
@@ -1103,7 +1141,7 @@ pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> O
 /// Why [`box_extent_along`], [`axis_along_own_axes`] and [`plane_offset_square_to`] refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AxisRefusal {
-    /// A number of the map, the axis or the box is not finite.
+    /// A number of the map, of its inverse, of the axis or of the box is not finite.
     NotFinite,
     /// The axis has no direction (it is zero, or too short to unitize).
     ZeroAxis,
@@ -1117,7 +1155,17 @@ fn own_direction(placement: &Affine, axis: Vec3) -> Result<Vec3, AxisRefusal> {
     if !placement.is_finite() || !axis.is_finite() {
         return Err(AxisRefusal::NotFinite);
     }
-    let inverse = placement.inverse().ok_or(AxisRefusal::FlatMap)?;
+    let linear = Affine {
+        shift: Vec3::ZERO,
+        ..*placement
+    };
+    let inverse = linear.inverse().ok_or_else(|| {
+        if linear.is_regular(0.0).is_yes() {
+            AxisRefusal::NotFinite
+        } else {
+            AxisRefusal::FlatMap
+        }
+    })?;
     // The unit axis: a long one would overflow through the map, and only its direction counts.
     let axis = axis.normalized().ok_or(AxisRefusal::ZeroAxis)?;
     let own = inverse.apply_vec(*axis);
@@ -3320,6 +3368,91 @@ mod tests {
         // a flattening has none
         let flat = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::ZERO, Point3::ORIGIN);
         assert_eq!(flat.inverse(), None);
+    }
+
+    /// The products of three entries underflow at a scale of 1e-103 and overflow at 1e103,
+    /// and the inverse is in the range at both. Past about 5.6e-309 no inverse is.
+    #[test]
+    fn a_map_of_any_size_has_its_inverse_while_a_double_holds_it() {
+        let map = |a: [f64; 3], b: [f64; 3], c: [f64; 3], t: [f64; 3]| {
+            Affine::from_axes(
+                Vec3::from_array(a),
+                Vec3::from_array(b),
+                Vec3::from_array(c),
+                Point3::from_array(t),
+            )
+        };
+        let near = |got: f64, want: f64| {
+            (got - want).abs() <= 4.0 * f64::EPSILON * want.abs() + f64::from_bits(1)
+        };
+        for k in [1e-300, 1e-103, 1e-3, 1.0, 1e103, 1e300] {
+            // the third of a turn about (1, 1, 1), scaled: the inverse is the turn back
+            let m = map(
+                [0.0, k, 0.0],
+                [0.0, 0.0, k],
+                [k, 0.0, 0.0],
+                [k, 2.0 * k, 3.0 * k],
+            );
+            let [a, b, c] = m.inverse().unwrap().axes.map(Vec3::to_array);
+            let t = m.inverse().unwrap().shift.to_array();
+            for (got, one) in [(a, 2), (b, 0), (c, 1)] {
+                for (i, x) in got.into_iter().enumerate() {
+                    let want = if i == one { 1.0 / k } else { 0.0 };
+                    assert!(near(x, want), "scale {k:e}: {x:e}, not {want:e}");
+                }
+            }
+            for (x, want) in t.into_iter().zip([-2.0, -3.0, -1.0]) {
+                assert!(near(x, want), "scale {k:e}: a shift of {x}, not {want}");
+            }
+        }
+        // two small axes, along the frame's own and in a shear: the determinant is 1e-320
+        let e = 1e-160;
+        let small = map([1.0, 0.0, 0.0], [0.0, e, 0.0], [0.0, 0.0, e], [0.0; 3]);
+        let shear = map([1.0, 0.0, 0.0], [1.0, e, 0.0], [1.0, 0.0, e], [0.0; 3]);
+        let shear_back = [
+            [1.0, 0.0, 0.0],
+            [-1.0 / e, 1.0 / e, 0.0],
+            [-1.0 / e, 0.0, 1.0 / e],
+        ];
+        // a row far below the others, which only its own scale keeps from the subnormals
+        let low = map(
+            [1e300, 1e-20, 0.0],
+            [1e300, 1e-10, 0.0],
+            [0.0, 0.0, 1e300],
+            [0.0; 3],
+        );
+        let d = 1.0 - 1e-10;
+        let low_back = [
+            [1e-300 / d, -1e-310 / d, 0.0],
+            [-1e10 / d, 1e10 / d, 0.0],
+            [0.0, 0.0, 1e-300],
+        ];
+        for (m, want) in [
+            (
+                small,
+                [[1.0, 0.0, 0.0], [0.0, 1.0 / e, 0.0], [0.0, 0.0, 1.0 / e]],
+            ),
+            (shear, shear_back),
+            (low, low_back),
+        ] {
+            let got = m.inverse().unwrap().axes.map(Vec3::to_array);
+            for (x, want) in got.iter().flatten().zip(want.iter().flatten()) {
+                assert!(near(*x, *want), "{x:e}, not {want:e}");
+            }
+        }
+        // 1e310 is not a double, nor is a shift of 1e200 / 1e-200
+        let k = 1e-310;
+        let tiny = map([k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, k], [0.0; 3]);
+        assert!(tiny.is_regular(0.0).is_yes());
+        assert_eq!(tiny.inverse(), None);
+        let k = 1e-200;
+        let far = map(
+            [k, 0.0, 0.0],
+            [0.0, k, 0.0],
+            [0.0, 0.0, k],
+            [1e200, 0.0, 0.0],
+        );
+        assert_eq!(far.inverse(), None);
     }
 
     #[test]

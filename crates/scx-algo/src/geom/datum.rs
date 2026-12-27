@@ -708,8 +708,7 @@ pub fn plane_at_angle(p: &Frame, axis: &Line, angle: f64) -> Result<Frame> {
         return Err(DatumError::NotFinite);
     }
     check_finite(&[axis.origin], &[])?;
-    let d = *axis.direction;
-    let turn = |v: Vec3| v.rotate_vec_about_axis(d, angle);
+    let turn = |v: Vec3| v.rotate_vec_about_axis(axis.direction, angle);
     let origin = axis.origin + turn(p.origin() - axis.origin);
     frame(
         origin,
