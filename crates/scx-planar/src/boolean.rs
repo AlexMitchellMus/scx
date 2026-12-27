@@ -2185,6 +2185,8 @@ pub(crate) struct Vertices {
     /// Only looked up, never walked, so a hash map (the fixed hash) holds them.
     grid: HashMap<(i64, i64), Vec<usize>, FixedState>,
     apart: Vec<usize>,
+    /// The most vertices filed in one cell ([`Vertices::reads`]).
+    crowd: usize,
 }
 
 /// Up to this many vertices the scan in order is cheaper than the grid.
@@ -2201,7 +2203,20 @@ impl Vertices {
             tol,
             grid: HashMap::with_hasher(FixedState),
             apart: Vec::new(),
+            crowd: 0,
         }
+    }
+
+    /// At most how many vertices [`Vertices::find`] reads for `p`, and the cells it looks in:
+    /// all of them up to `SCAN_LIMIT` or off the grid.
+    pub(crate) fn reads(&self, p: Point2) -> u64 {
+        let all = self.reps.len();
+        let most = if all <= SCAN_LIMIT || self.cell(p).is_none() {
+            all
+        } else {
+            9 + (9 * self.crowd + self.apart.len()).min(all)
+        };
+        most as u64
     }
 
     /// The cell holding `p`, or `None` when `p` or the zone is outside the grid.
@@ -2218,7 +2233,11 @@ impl Vertices {
     /// Files vertex `id` at `p` in the grid, or apart.
     fn file(&mut self, id: usize, p: Point2) {
         match self.cell(p) {
-            Some(key) => self.grid.entry(key).or_default().push(id),
+            Some(key) => {
+                let ids = self.grid.entry(key).or_default();
+                ids.push(id);
+                self.crowd = self.crowd.max(ids.len());
+            }
             None => self.apart.push(id),
         }
     }
