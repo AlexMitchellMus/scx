@@ -45329,7 +45329,7 @@ solidcore::blend::band_islands::WatchedIsland::what	solidcore-blend	blend/band_i
 solidcore::blend::band_islands::watch_islands	solidcore-blend	blend/band_islands.rs	557	79	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::band_islands::lost_island	solidcore-blend	blend/band_islands.rs	643	13	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::band_islands::in_material	solidcore-blend	blend/band_islands.rs	685	17	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::blend_corner::join_gap::over_square	solidcore-blend	blend/blend_corner/join_gap.rs	204	3	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::blend::blend_corner::join_gap::over_square	solidcore-blend	blend/blend_corner/join_gap.rs	204	3	blend	ported	scx_blend::join_gap::over_square	JUDGED	PI-blend	PF10560 (PR #897), 12-27: with its test; new at pin c72e97cac7 (repin-c30)
 solidcore::blend::blend_corner::mixed_saddle::eq_r	solidcore-blend	blend/blend_corner/mixed_saddle.rs	418	3	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::blend_corner::mixed_saddle::ends_of_picks	solidcore-blend	blend/blend_corner/mixed_saddle.rs	423	16	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::blend_corner::mixed_saddle::picked_corner	solidcore-blend	blend/blend_corner/mixed_saddle.rs	442	49	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)

@@ -537,3 +537,51 @@ fn an_ellipse_s_bend_is_never_below_its_curvature() {
         }
     }
 }
+
+/// The bound over a square is at least the exact quotient and next to it, and none is stated
+/// where the square is lost below the doubles (the pin's
+/// `a_curvature_over_a_square_is_bounded_from_above`).
+#[test]
+fn a_curvature_over_a_square_is_bounded_from_above() {
+    use scx_num::eft::two_prod;
+    for den in (1..=200_u32).map(f64::from) {
+        for num in [1.0, 2.0, 3.0, 7.0, 10.0, 0.1, 1e-3, 123.456, 1e9] {
+            let bound = over_square(num, den);
+            // `den^2` is an integer, so the sign of `bound den^2 - num` is exact
+            let (h, l) = two_prod(bound, den * den);
+            assert!((h - num) + l >= 0.0, "{num} / {den}^2 <= {bound}");
+            assert!(
+                bound <= num / (den * den) * (1.0 + 1e-14),
+                "{num} / {den}^2"
+            );
+        }
+    }
+    assert_eq!(over_square(1e-320, 1e-160), f64::INFINITY);
+}
+
+/// A parabola leaving its vertex square to its axis: `(x, y) = (b t, a t^2)` has the curvature
+/// `2 a / b^2` there, its largest, and the spline's bound is that number: never below it, for
+/// the exact quotient.
+#[test]
+fn a_spline_s_bend_is_never_below_its_curvature() {
+    use scx_num::eft::two_prod;
+    let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    for i in 1..200_u32 {
+        for a in [0.5, 1.5, 3.0, 40.0] {
+            // the first leg is along x and `b / 2`, the second hodograph point is `2 a` long
+            let b = f64::from(2 * i);
+            let points = vec![[0.0; 3], [0.5 * b, 0.0, 0.0], [b, a, 0.0]];
+            let c = NurbsCurve::new(knots(), points, None).unwrap();
+            let (bound, far) = spline_curvature(&c, 0.0, true, Vec3::X).unwrap();
+            assert_eq!(far, 1.0);
+            let (h, l) = two_prod(bound, b * b);
+            assert!((h - 2.0 * a) + l >= 0.0, "2 {a} / {b}^2: {bound}");
+            // each hodograph point is let off by at most 11 roundings of its length: twice over
+            // the lead `b`, and with the difference's own over `2 a`
+            let q = fmath::hypot(b, 2.0 * a);
+            let margin = 50.0 * unit_error() * (q / b + q / (2.0 * a));
+            let loose = bound * (b * b) / (2.0 * a) - 1.0;
+            assert!(loose < margin, "2 {a} / {b}^2: {bound}, {loose:e} above");
+        }
+    }
+}
