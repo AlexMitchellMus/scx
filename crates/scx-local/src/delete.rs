@@ -11289,13 +11289,16 @@ fn meet_edge(
     // the one whose middle is nearest the middle of either run's gap edge. One run's gap edge
     // may run far along the strip, its middle off the arc's side (a plane run along a slot
     // whose bore is the other run: extended_surface_7_LShape_I); the bore's own rim is on it.
+    // Of a run of several edges the middle one is read: its first may be the short foot of a stop
+    // at the arc's end, nearer the arc the other way round (a deep chamfer three quarters round a
+    // post, PF10718).
     // The junctions' centroid is not that side when the strip turns more than half way round
     // (a round of three quarters of a post's rim, the pin's #17650): its ends' centroid lies
     // off the short arc's middle. With seams carried, the arc through their new points.
     let (curve, ivl) = if lifted.is_empty() {
         let near = [
-            edge_middle(body, gap_edge)?,
-            edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
+            run_mid(body, nth(runs, t)?)?,
+            run_mid(body, nth(runs, at(t + 2))?)?,
         ];
         let Some(a) = arc_near(work, &pc.curve, pb, pa, &near)? else {
             return Ok(None);

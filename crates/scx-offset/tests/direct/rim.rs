@@ -1141,3 +1141,109 @@ fn the_arc_ends_at_the_same_station_on_a_turned_corner() {
         assert!((valid(&got.body, cx) - valid(&flat.body, cx)).abs() < 1e-7);
     }
 }
+
+/// The three faces are lost at one distance and touch, so they are told of once, on the new cap.
+/// The top may move in the same edit.
+#[test]
+fn the_arcs_lost_faces_are_told_once() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, cap) = corner_stock(2., 0.5, cx);
+    let area = 20. * 23. - (1. - core::f64::consts::FRAC_PI_4) * 4.;
+    let top = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().z - 17.).abs() < 1e-9))
+        .unwrap()
+        .id();
+    for (picks, depth, height) in [
+        (vec![cap], 0.5, 16.5),
+        (vec![cap], 0.75, 16.25),
+        (vec![cap, top], 0.75, 15.5),
+        (vec![top, cap], 0.75, 15.5),
+    ] {
+        let done = direct::move_faces(&b, &picks, Motion::Offset(mm(-depth)), cx).unwrap();
+        assert_eq!(done.body.faces().len(), 7);
+        assert!((valid(&done.body, cx) - area * height).abs() < 1e-7);
+        let [w] = &done.report.warnings[..] else {
+            panic!("{depth}: {:?}", done.report.warnings)
+        };
+        let WarningKind::FaceUsedUp {
+            at,
+            after: Some(after),
+            others: 2,
+            ..
+        } = w.kind
+        else {
+            panic!("{depth}: {w:?}")
+        };
+        assert!((after.mm() - 0.5).abs() < 1e-8);
+        // at an end of the arc, on the cap it has now
+        let Surface::Cylinder(c) = b.face(wall(&b)).unwrap().surface() else {
+            unreachable!()
+        };
+        let o = c.frame().origin();
+        let [x, y, z] = at.map(Mm::mm);
+        assert!((z - depth).abs() < 1e-8, "{depth}: {at:?}");
+        let off = [x - o.x, y - o.y].map(f64::abs);
+        assert!((off[0].max(off[1]) - 2.).abs() < 1e-8 && off[0].min(off[1]) < 1e-8);
+    }
+}
+
+/// A post of radius 2 drawn as three quarters of a circle and its two tangents, which meet at
+/// `(2, 2)`. A chamfer nearly as deep as the radius goes with its stops, in a move and on its
+/// own: the arc put back is the long way round, also where the short way is nearer the stops.
+#[test]
+fn a_deep_chamfer_three_quarters_round_a_post_closes_the_long_way() {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::Segment;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let [o, p, q, tip] = [[0., 0.], [0., 2.], [2., 0.], [2., 2.]].map(|[x, y]| Point2::new(x, y));
+    let sides = vec![
+        Segment::arc(o, p, q, Sense::Forward),
+        Segment::line(q, tip),
+        Segment::line(tip, p),
+    ];
+    let region = scx_planar::Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.), mm(10.));
+    let post = scx_make::extrude(&region, &Frame::WORLD, span, cx)
+        .unwrap()
+        .body;
+    let cap = post
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+        .unwrap()
+        .id();
+    let arc = post
+        .face(cap)
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.fins().any(|f| f.face == wall(&post)))
+        .unwrap()
+        .id();
+    let area = 3. * core::f64::consts::PI + 4.;
+    for width in [0.5, 1.8] {
+        let chamfer = BlendAsk {
+            edges: vec![arc],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+            section: Section::Chord,
+        };
+        let b = scx_blend::blend(&post, &[chamfer], cx).unwrap().done.body;
+        let depth = width + 0.1;
+        let done = direct::move_faces(&b, &[cap], Motion::Offset(mm(-depth)), cx).unwrap();
+        assert_eq!(done.body.faces().len(), 5, "{width}");
+        assert!((valid(&done.body, cx) - area * (10. - depth)).abs() < 1e-7);
+        let new: Vec<_> = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| post.face(f).is_none())
+            .collect();
+        assert_eq!(new.len(), 3);
+        let whole = scx_local::delete_picks_alone(&b, &new, cx).unwrap();
+        assert!((valid(&whole.body, cx) - area * 10.).abs() < 1e-7);
+    }
+}

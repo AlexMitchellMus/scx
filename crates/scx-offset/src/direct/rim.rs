@@ -385,7 +385,6 @@ fn passed(
                 curve: scx_curve::Curve::Circle(c),
                 ..
             } = edge.shape()
-                && faces.len() == 1
             {
                 Some(c)
             } else {
@@ -406,6 +405,15 @@ fn passed(
                 let Some(s) = sector(body, land, id, edge.id(), n, tick) else {
                     continue;
                 };
+                // Another cap may move with this one. What bounds the
+                // sector may not: it would not close where it is read.
+                let [a, b] = &s.tips;
+                if [other, s.wall, a.face, b.face, a.side, b.side]
+                    .iter()
+                    .any(|f| faces.contains(f))
+                {
+                    continue;
+                }
                 (s.rim, s.wall, s.ring, Some(s.tips))
             } else {
                 let Some((rim, wall, ring)) = other_end(land, edge.id(), n, tick) else {
@@ -472,7 +480,9 @@ fn passed(
                     let used = UsedUp {
                         face: tip.face,
                         at: [p.x, p.y, p.z].map(Mm::new),
-                        met: vec![id, tip.side],
+                        // all three, so that it is said at their corner and not
+                        // half way along the side
+                        met: vec![id, tip.side, wall.id()],
                         asked: None,
                     };
                     gone.insert(tip.face, (used, reach));
