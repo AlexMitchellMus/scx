@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 use super::*;
 use core::f64::consts::TAU;
-use scx_num::fmath::atan2;
+use scx_num::fmath::{atan2, hypot};
 
 struct Scalar<F>(F);
 
@@ -295,6 +295,107 @@ fn long_tightly_spaced_helix_uses_each_local_turn() -> Result<(), Error> {
             assert!((v.length() - radius).abs() < opts.radial_tolerance.mm());
             assert!(v.dot(frame.z().as_vec()).abs() < 1e-12);
         }
+    }
+    Ok(())
+}
+
+// An arc of a round tube about Z, the frame's X pointing away from the axis.
+fn elbow(major: f64, step: f64, count: u32) -> Result<Vec<Frame>, Error> {
+    (0..=count)
+        .map(|i| {
+            let (s, c) = sin_cos(step * f64::from(i));
+            Frame::new(
+                Point3::new(major * c, major * s, 0.),
+                Vec3::new(-s, c, 0.),
+                Vec3::new(c, s, 0.),
+            )
+            .ok_or(Error::Invalid)
+        })
+        .collect()
+}
+
+fn volume(mesh: &Mesh) -> f64 {
+    mesh.triangles
+        .iter()
+        .filter_map(|&ids| mesh.triangle(ids).ok())
+        .map(|t| {
+            let [a, b, c] = t.map(Point3::from);
+            let o = Point3::new(0., 0., 0.);
+            (a - o).dot((b - o).cross(c - o)) / 6.
+        })
+        .sum()
+}
+
+#[test]
+fn volumes_match_hand_figures() -> Result<(), Error> {
+    // The twelve spokes meet the ellipse x^2 + 4 y^2 = s^2 at s / sqrt(cos^2 + 4 sin^2),
+    // and s runs from 1 to 1.5. Similar sections make a frustum, whose
+    // volume is the first section times the integral of s^2 over the height.
+    let guide = [Frame::WORLD, axial(1., Vec3::X)?, axial(2., Vec3::X)?];
+    let run = |field: &dyn Field, guide: &[Frame], opts| {
+        preview(field, guide, opts, &mut Budget::unlimited(), &Stop::new())
+    };
+    let mesh = run(&Scalar(|p| Ok(ellipse(p))), &guide, settings())?;
+    let spoke = |j: u32| {
+        let (s, c) = sin_cos(TAU * f64::from(j) / 12.);
+        1. / (c * c + 4. * s * s).sqrt()
+    };
+    let section: f64 = (0..12).map(|j| 0.25 * spoke(j) * spoke(j + 1)).sum();
+    assert!((volume(&mesh) - section * (1.5 * 1.5 * 1.5 - 1.) / 0.75).abs() < 5e-5);
+
+    // Turning a section by the angle d about an axis at distance R from its
+    // centroid and joining the corners by chords sweeps area * R * sin(d).
+    // The bend leaves 0.01 between the tube and the axis.
+    let (major, minor, step) = (0.41, 0.4, TAU / 24.);
+    let bend = Scalar(|[x, y, z]: [f64; 3]| {
+        let r = hypot(hypot(x, y) - major, z) - minor;
+        Ok(r.max(-x).max(-y))
+    });
+    let mesh = run(&bend, &elbow(major, step, 6)?, settings())?;
+    assert!(mesh.is_closed_preview());
+    let want = 6. * sin_cos(step).0 * 3. * minor * minor * major;
+    assert!((volume(&mesh) - want).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn refuses_a_path_that_bends_tighter_than_its_tube() -> Result<(), Error> {
+    // Three quarters of a turn, with the axis inside the tube. A ray towards
+    // the axis runs on into the far side and leaves the material there.
+    let (major, minor) = (0.3, 0.4);
+    let field = Scalar(|[x, y, z]: [f64; 3]| {
+        let r = hypot(hypot(x, y) - major, z) - minor;
+        Ok(r.max(x.min(-y)))
+    });
+    let guide = elbow(major, TAU / 24., 18)?;
+    for outer in [0.45, 0.9, 1.5] {
+        let opts = Settings {
+            outer_radius: Length::from_mm(outer),
+            ..settings()
+        };
+        let mesh = preview(&field, &guide, opts, &mut Budget::unlimited(), &Stop::new());
+        assert_eq!(mesh.err(), Some(Error::Unknown), "{outer}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_coarse_radial_tolerance_still_leaves_the_centre() -> Result<(), Error> {
+    // Both widths are met while the bracket still starts at the centre.
+    let guide = [Frame::WORLD, axial(2., Vec3::X)?];
+    for tolerance in [1.5, 1.] {
+        let opts = Settings {
+            radial_tolerance: Length::from_mm(tolerance),
+            ..settings()
+        };
+        let mesh = preview(
+            &Scalar(|p| Ok(ellipse(p))),
+            &guide,
+            opts,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )?;
+        assert!(mesh.is_closed_preview());
     }
     Ok(())
 }

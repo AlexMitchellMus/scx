@@ -65,7 +65,9 @@ impl Sampler<'_> {
         if self.sample(origin + direction * high)? <= 0. {
             return Err(Error::Unknown);
         }
-        while high - low > settings.radial_tolerance.mm() {
+        // A bracket that still starts at the centre holds no radius yet,
+        // however coarse the tolerance.
+        while low == 0. || high - low > settings.radial_tolerance.mm() {
             let mid = low.midpoint(high);
             if mid <= low || mid >= high {
                 return Err(Error::Unknown);
@@ -75,9 +77,6 @@ impl Sampler<'_> {
             } else {
                 high = mid;
             }
-        }
-        if low == 0. {
-            return Err(Error::Unknown);
         }
         Ok(low.midpoint(high))
     }
@@ -188,9 +187,16 @@ fn connect(
 ///
 /// # Errors
 ///
-/// Invalid dimensions, more than [`MAX_RIM_VERTICES`] rim vertices,
-/// missing sign brackets, local fold evidence, degenerate triangles,
-/// errors from [`Field::sample_with`], exhaustion or cancellation.
+/// - [`Error::Invalid`]: fewer than two frames or three spokes, or a
+///   length that is not positive, finite and in order.
+/// - [`Error::Limit`]: more than [`MAX_RIM_VERTICES`] rim vertices, or an
+///   exhausted budget.
+/// - [`Error::Unknown`]: the samples contradict the guide. A missing sign
+///   bracket, a cap that is not there, a value that is not finite, a path
+///   that bends tighter than its tube, a twist of a right angle or more,
+///   a degenerate triangle, or a radius below the coordinates' resolution.
+/// - [`Error::Cancelled`], and whatever [`Field::sample_with`] returns.
+///
 /// The operation discards all partial output on failure.
 pub fn preview(
     field: &dyn Field,

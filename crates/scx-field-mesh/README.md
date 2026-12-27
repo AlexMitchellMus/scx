@@ -16,6 +16,7 @@ mesh does and does not show.
 - `mesh`, `mesh_refined`, `mesh_adaptive`, `mesh_with_bounds`.
 - `mesh_with_budget` and the other `_with_budget` forms, for a shared work limit.
 - `panel::preview` for a known grid of straight through-holes.
+- `sections::preview` for a tube along a known open path.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
@@ -121,8 +122,9 @@ The cap fan and the side triangles share the same vertex indices.
 The mesher charges one work unit per rim vertex before allocation,
 then one per station, sample and triangle, plus the provider's own
 charges. It refuses missing brackets, inconsistent cap samples and
-local fold evidence. Failure discards all triangles. These checks can
-miss extra crossings, hidden components and self-intersections. No
+local fold evidence, such as a path that bends tighter than its tube.
+Failure discards all triangles. These checks can miss extra crossings,
+hidden components and self-intersections. No
 octree cells are visited, so an empty `unresolved` list says nothing
 about field coverage. Audit the resulting mesh independently.
 
