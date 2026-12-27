@@ -84,7 +84,7 @@ use scx_nurbs_surface::NurbsSurface;
 use super::build::{LoftCertificate, LoftEnd, creases, skin_between};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
-use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds, turned_sections};
+use super::guide::{Around, Rounds, Start, WireAt, check_tolerance, rounds, turned_sections};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
     met_on, one_way, owe_choices, section_normals, slab_between,
@@ -556,7 +556,8 @@ fn held(
     // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)).
     if closed {
         let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
-        let corners = turned_sections(rails, v.len(), met, tolerance.length().mm())?;
+        let tol = tolerance.length().mm();
+        let corners = turned_sections(rails, v.len(), met, tol, budget, stop)?;
         if !corners.is_empty() {
             plain = skin_of(&compatible, &v, &corners)?.surface;
         }
@@ -596,8 +597,13 @@ fn held(
             v: vk,
         });
     }
+    let around = if closed {
+        Around::Closed { creases: true }
+    } else {
+        Around::Open
+    };
     let mut done = rounds(
-        start, 1.0, &guides, tolerance, &skin_of, closed, budget, stop,
+        start, 1.0, &guides, tolerance, &skin_of, around, budget, stop,
     )?;
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();

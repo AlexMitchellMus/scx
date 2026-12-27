@@ -422,9 +422,12 @@ pub struct RailSpan {
     pub rail: usize,
     /// The span's wires, in order across the skin.
     pub wires: [usize; 2],
-    /// The rail's nodes on them: its parameter and the skin's.
+    /// The nodes the bound was proved from: the rail's parameter and the skin's at each wire. Both at
+    /// one `u` for a rail along an edge of the walls, measured against that edge
+    /// ([`line_bound`](scx_surface::certificate::line_bound)); of several, the one it is farthest from.
     pub nodes: [Node; 2],
-    /// What [`span_bound`](scx_surface::certificate::span_bound) proved.
+    /// What was proved: [`line_bound`](scx_surface::certificate::line_bound)'s for a rail along an
+    /// edge, else [`span_bound`](scx_surface::certificate::span_bound)'s.
     pub bound: SpanBound,
 }
 
@@ -782,11 +785,8 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
         faces: LoftFaces {
             start: faces.start,
             end: faces.end,
+            sources: faces.sources(&plan.sources),
             walls: faces.walls,
-            sources: banded(
-                faces.cuts.sources(&plan.sources),
-                plan.corners.len() + plan.necks.len() + 1,
-            ),
             collapsed: faces.collapsed,
             certificate: LoftCertificate {
                 through: if faces.moved > 0.0 {
@@ -893,6 +893,9 @@ pub(super) struct Written {
     pub(super) walls: Vec<FaceId>,
     /// Where the walls are cut into faces ([`Plan::cuts`]).
     pub(super) cuts: Cuts,
+    /// The faces each piece of `cuts` is written as, one after another in `walls`: one per band
+    /// across the sections, on every lobe.
+    pub(super) bands: usize,
     /// The walls collapsed onto an edge the caps share ([`LoftFaces::collapsed`]).
     pub(super) collapsed: Vec<(usize, EdgeId)>,
     /// The vertices two lobes of the loft share alone, and where they are ([`Plan::necks`]).
@@ -900,6 +903,14 @@ pub(super) struct Written {
     /// How far (mm) the walls as written are from the skin given at most, at the same parameters:
     /// 0 for a loft that is not in lobes.
     pub(super) moved: f64,
+}
+
+impl Written {
+    /// [`LoftFaces::sources`] of `walls`, from the plan's `sources` (one entry per wall for each
+    /// section).
+    pub(super) fn sources(&self, sources: &[Vec<Vec<usize>>]) -> Vec<Vec<Vec<usize>>> {
+        banded(self.cuts.sources(sources), self.bands)
+    }
 }
 
 /// Where a skin's walls are cut into faces: at every wall's ends and inside a wall where the
@@ -942,7 +953,7 @@ impl Cuts {
     }
 
     /// `sources` ([`LoftFaces::sources`], one entry per wall for each section) with one entry
-    /// per face: each face names its wall's.
+    /// per piece the walls are cut into along the sections: each names its wall's.
     pub(super) fn sources(&self, sources: &[Vec<Vec<usize>>]) -> Vec<Vec<Vec<usize>>> {
         sources
             .iter()
@@ -1321,6 +1332,7 @@ impl Plan {
             omitted = made.omitted;
         }
         // Column after column, each from the first band to the last, across the lobes.
+        let bands = faces.iter().map(|(n, _)| n).sum();
         let walls = match faces.as_mut_slice() {
             [(_, only)] => core::mem::take(only),
             lobes => (0..cuts.of.len())
@@ -1352,6 +1364,7 @@ impl Plan {
             end,
             walls,
             cuts,
+            bands,
             collapsed,
             necks,
             moved,

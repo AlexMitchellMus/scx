@@ -356,9 +356,9 @@ fn loft_centerline_within(
         faces: LoftFaces {
             start: faces.start,
             end: faces.end,
+            sources: faces.sources(&s.plan.sources),
             walls: faces.walls,
             collapsed: faces.collapsed,
-            sources: faces.cuts.sources(&s.plan.sources),
             certificate: s.certificate,
             warnings: s.plan.warnings,
         },

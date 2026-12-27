@@ -32,8 +32,11 @@
 //
 // Counts: each side makes three walls and two caps close them, 14 faces, 28 edges, however a
 // section is drawn: one nurbs curve round it is cut at the square's corners (solidcore 6 and 12).
-// At the lowest rises a rim turns by less than the loft's tolerance shows, as a smooth rail drawn
-// in chords does, and stays smooth; so the counts and the volume are asked from rise 0.5 up.
+// At a low rise a rim whose rails turn by an angle a runs smooth where 10 a / 8, about what a smooth
+// curve through it would leave the 10 mm either side by, is within the loft's tolerance (1e-4 of the
+// size of the rails' box): four walls and eight edges fewer for each. On four rails both
+// rims do up to a rise of 0.158, the first alone up to 0.317. The volume is then the frustums' within that
+// tolerance over the walls, which run all but level.
 
 describe("dish_loft_rails", "Shallow dish lofted through four level squares on corner rails, its middle starting level");
 
@@ -76,16 +79,23 @@ for i in 0..4 {
 
 let body = rail_loft(frames, squares, guides, #{ wires: wires });
 expect(body, #{ check: "clean" });
-if rise >= 0.5 {
-    expect(body, #{ faces: 14, edges: 28 });
-    let v = 0.0;
-    for k in 0..3 {
-        let a = 4.0 * h[k] * h[k];
-        let b = 4.0 * h[k + 1] * h[k + 1];
-        v += (z[k + 1] - z[k]) * (a + b + 4.0 * h[k] * h[k + 1]) / 3.0;
-    }
-    expect(body, #{ volume: [v, 1e-6] });
+let wide = h[3] * 2.0 * sqrt(2.0);
+if rails < 2.0 { wide = (h[3] - h[0]) * sqrt(2.0); }
+let tol = 0.0001 * sqrt(wide * wide + rise * rise);
+let cut = 0;
+for k in 0..2 {
+    let turn = asin((z[k + 2] - z[k + 1]) / 10.0) - asin((z[k + 1] - z[k]) / 10.0);
+    if 10.0 * turn / 8.0 > tol { cut += 1; }
 }
+expect(body, #{ faces: 6 + 4 * cut, edges: 12 + 8 * cut });
+let v = 0.0;
+for k in 0..3 {
+    let a = 4.0 * h[k] * h[k];
+    let b = 4.0 * h[k + 1] * h[k + 1];
+    v += (z[k + 1] - z[k]) * (a + b + 4.0 * h[k] * h[k + 1]) / 3.0;
+}
+let near = if cut == 2 { 1e-6 } else { 4.0 * tol * (h[3] * h[3] - h[0] * h[0]) };
+expect(body, #{ volume: [v, near] });
 show(body);
 
 if top > 0.0 || bot > 0.0 {
@@ -101,12 +111,14 @@ if top > 0.0 || bot > 0.0 {
     show(out);
 }
 
-sweep("rise", #{ rise: [0.1, 0.5, 0.9, 1.1, 2.0, 5.0], rails: [3.0, 4.0], wires: ["pieces", "nurbs"] });
+sweep("rise", #{ rise: [0.05, 0.1, 0.2, 0.5, 0.9, 1.1, 2.0, 5.0], rails: [3.0, 4.0], wires: ["pieces", "nurbs"] });
 sweep("rails", #{ rails: [1.0, 2.0, 3.0, 4.0], rise: [0.5, 5.0], down: ["off", "on"] });
 sweep("rims", #{ top: [0.0, 0.5, 1.0], bot: [0.0, 1.0, 2.0], rise: [5.0, 12.0] });
 
 gate(#{});
 gate(#{ rise: 0.9 });
+gate(#{ rise: 0.1 });                                 // both rims run smooth
+gate(#{ rise: 0.2 });                                 // the first alone
 gate(#{ rise: 5.0 });
 gate(#{ down: "on" });
 gate(#{ wires: "nurbs" });

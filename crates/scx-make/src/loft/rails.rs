@@ -158,7 +158,7 @@ pub(super) fn loft_rails_within(
     };
     let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
     plan.owe(cx);
-    ready(&mut plan, rails, tolerance)?;
+    ready(&mut plan, rails, tolerance, budget, stop)?;
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
@@ -231,7 +231,7 @@ fn loft_rails_to_point_within(
         stop,
     )?;
     plan.owe(cx);
-    ready(&mut plan, rails, tolerance)?;
+    ready(&mut plan, rails, tolerance, budget, stop)?;
     let res = doc.resolution().zone().mm();
     let reach = Reach::new(res, tolerance);
     let guides = Railed::new(&plan, rails, crossed, fit, reach, budget, stop)?;
@@ -259,10 +259,17 @@ pub(super) fn owe_choices(choices: &[Owed], body: &mut Brep, cx: &mut Cx<'_>) {
 /// so the sections (and the apex's collapsed row) take the spans the warp needs first
 /// (SolidCraft's `refined_for_rails`); and where a rail turns a corner at a section, so does the
 /// plain loft, whose rows the stations are ([`guide`](super::guide), "A rail that turns a corner").
-fn ready(plan: &mut Plan, rails: &[NurbsCurve<3>], tolerance: Accuracy) -> Result<(), LoftError> {
+fn ready(
+    plan: &mut Plan,
+    rails: &[NurbsCurve<3>],
+    tolerance: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LoftError> {
     if plan.ends.iter().all(LoftEnd::is_free) {
         let met = |rail: usize, k: usize| Some(plan.crossings.get(rail)?.get(k)?.t);
-        plan.corners = turned_sections(rails, plan.v.len(), met, tolerance.length().mm())?;
+        let tol = tolerance.length().mm();
+        plan.corners = turned_sections(rails, plan.v.len(), met, tol, budget, stop)?;
     }
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;

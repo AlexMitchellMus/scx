@@ -19,8 +19,8 @@ use scx_brep::op::Scratch;
 use scx_brep::op::{Cx, NoTrace, Outcome, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    Loft, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, Section, WireAt, loft_rails,
-    loft_rails_to_point,
+    Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, RailNode, Section, Wire,
+    WireAt, loft_guided, loft_rails, loft_rails_to_point,
 };
 use scx_make::{Made, MakeError};
 use scx_make::{RailFault, RailFit};
@@ -2184,7 +2184,7 @@ fn a_drawn_spline_through_a_circle_to_a_point_is_one_wall() {
     let plain = scx_make::loft::loft_to_point(
         &sections,
         apex,
-        scx_make::loft::LoftEnd::Free,
+        LoftEnd::Free,
         &mut PlainCx::new().cx(&fine()),
     )
     .unwrap();
@@ -2434,4 +2434,238 @@ fn a_smooth_rail_drawn_as_chords_creases_no_wall() {
     assert_eq!(m.faces.walls.len(), 4);
     let v = volume_of(&m.body);
     assert!((v - 400.0 / 3.0).abs() <= 2e-3 * 80.0, "{v}");
+}
+
+/// [`polyline`] stored at degree 2: the same line, every vertex a double knot.
+fn raised(points: &[[f64; 3]]) -> NurbsCurve<3> {
+    let mid = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]));
+    let mut net = vec![points[0]];
+    let mut knots = vec![0.0; 3];
+    for (i, w) in points.windows(2).enumerate() {
+        net.extend([mid(w[0], w[1]), w[1]]);
+        knots.extend([(i + 1) as f64; 2]);
+    }
+    knots.push((points.len() - 1) as f64);
+    NurbsCurve::new(KnotVector::new(2, knots).unwrap(), net, None).unwrap()
+}
+
+/// `rails` through the corners of rectangles `2 x` by `2 y` wide at `along`, each `drawn`.
+fn corner_rails(
+    along: &[[f64; 3]],
+    drawn: impl Fn(&[[f64; 3]]) -> NurbsCurve<3>,
+) -> Vec<NurbsCurve<3>> {
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .iter()
+        .map(|&(a, b)| {
+            let at: Vec<[f64; 3]> = along.iter().map(|&[x, y, z]| [a * x, b * y, z]).collect();
+            drawn(&at)
+        })
+        .collect()
+}
+
+fn rectangles(levels: &[[f64; 3]]) -> Vec<Section> {
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    levels
+        .iter()
+        .map(|&[x, y, z]| Section::new(level(z), polygon(&corners.map(|(a, b)| (a * x, b * y)))))
+        .collect()
+}
+
+// The walls are the line's, not its drawing's: a point put in anywhere on a straight leg, the other
+// way along it, or the line stored at degree 2 leave the eight faces and the 120 they were. Counted
+// by the chord beside the corner alone, a point 5 / 64 mm from it made them four smooth ones.
+#[test]
+fn a_rails_corner_is_the_same_however_its_legs_are_drawn() {
+    let levels = [[1.0, 1.0, 0.0], [1.0, 2.0, 10.0], [1.0, 1.0, 20.0]];
+    let sections = rectangles(&levels);
+    let near = |f: f64| [1.0, 2.0 - f, 10.0 - 10.0 * f];
+    let past = |f: f64| [1.0, 2.0 - f, 10.0 + 10.0 * f];
+    let (a, b, c) = (levels[0], levels[1], levels[2]);
+    let drawings = [
+        vec![a, b, c],
+        vec![a, near(1.0 / 64.0), b, c],
+        vec![a, near(1.0 / 128.0), b, c],
+        // nearer than the tolerance, both sides
+        vec![a, near(1e-2), near(1e-5), b, past(1e-5), past(0.5), c],
+    ];
+    for (i, line) in drawings.iter().enumerate() {
+        let back: Vec<[f64; 3]> = line.iter().rev().copied().collect();
+        for (how, rails) in [
+            ("drawn", corner_rails(line, polyline)),
+            ("degree 2", corner_rails(line, raised)),
+            ("reversed", corner_rails(&back, polyline)),
+        ] {
+            let tag = format!("{i}, {how}");
+            let m = railed(&sections, &rails, 2e-3).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            full_clean(&m.body, &tag);
+            assert_eq!(m.faces.walls.len(), 8, "{tag}");
+            let v = volume_of(&m.body);
+            assert!((v - 120.0).abs() <= 1e-9 * 120.0, "{tag}: {v}");
+        }
+    }
+}
+
+// The control: the parabola in 80 chords, each chord cut in two, and at degree 2, still creases
+// no wall.
+#[test]
+fn a_smooth_rails_chords_cut_in_two_crease_no_wall() {
+    let y = |z: f64| 1.0 + z * (20.0 - z) / 100.0;
+    let chords: Vec<[f64; 3]> = (0..=80)
+        .map(|i| 0.25 * f64::from(i))
+        .map(|z| [1.0, y(z), z])
+        .collect();
+    let mut cut = Vec::new();
+    for w in chords.windows(2) {
+        cut.push(w[0]);
+        cut.push([0, 1, 2].map(|i| 0.5 * (w[0][i] + w[1][i])));
+    }
+    cut.push(chords[80]);
+    let sections = rectangles(&[0.0, 10.0, 20.0].map(|z| [1.0, y(z), z]));
+    for (how, rails) in [
+        ("cut", corner_rails(&cut, polyline)),
+        ("degree 2", corner_rails(&chords, raised)),
+    ] {
+        let m = railed(&sections, &rails, 2e-3).unwrap();
+        assert_valid(&m.body);
+        assert_eq!(m.faces.walls.len(), 4, "{how}");
+        let v = volume_of(&m.body);
+        assert!((v - 400.0 / 3.0).abs() <= 2e-3 * 80.0, "{how}: {v}");
+    }
+}
+
+/// A rail up the corner (1, 1) of a square prism that leaves it by half a millimetre halfway, and
+/// stations that are the skin's own rows, the rail where it meets them: inside the wall x = 1.
+struct Loose([NurbsCurve<3>; 1]);
+
+impl Guides for Loose {
+    fn rails(&self) -> &[NurbsCurve<3>] {
+        &self.0
+    }
+
+    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+        let [_, _, z] = wire.curve.point(0.0, Approach::Above)?;
+        let t = z / 10.0;
+        let [_, y, _] = self.0[0].point(t, Approach::Above)?;
+        Ok(vec![RailNode {
+            t,
+            u: 1.0 + (y + 1.0) / 2.0,
+        }])
+    }
+
+    fn station(&self, _: usize, _: f64, skin: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
+        Ok(skin.clone())
+    }
+}
+
+// A guide that puts each station's node inside the flat wall does not free the edge the rail runs
+// along from section to section: the prism of volume 80 left it by 0.5 mm without a word. Free ends
+// and square ones go through the one certificate.
+#[test]
+fn stations_inside_a_wall_do_not_free_the_edge_a_rail_runs_along() {
+    let sections = rectangles(&[[1.0, 1.0, 0.0], [1.0, 1.0, 20.0]]);
+    let rail = polyline(&[[1.0, 1.0, 0.0], [1.0, 0.5, 10.0], [1.0, 1.0, 20.0]]);
+    let square = LoftEnd::Square {
+        weight: 1.0,
+        order: 1,
+    };
+    for how in [Loft::new(), Loft::new().with_ends(square, square)] {
+        let made = loft_guided(
+            &sections,
+            &how,
+            &Loose([rail.clone()]),
+            tol(2e-3),
+            &mut PlainCx::new().cx(&fine()),
+        );
+        let e = made.map(|m| volume_of(&m.body)).unwrap_err();
+        let MakeError::Loft(LoftError::Refused(LoftRefusal::RailPastStationCap {
+            rail,
+            reached,
+            ..
+        })) = e
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(rail, 0);
+        assert!((reached - 0.5).abs() <= 1e-2, "{reached}");
+    }
+}
+
+// The sides x = -1 and 1 each have joints 0.5 um from their corners, where they run straight on, and
+// the rails run between the two, 0.1 um from the joint. The guide has the rail on neither, so both
+// edges are held where the rails turn halfway between the sections.
+#[test]
+fn a_joint_nearer_a_rail_than_the_corner_does_not_hide_it() {
+    let d = 5e-4;
+    let corners = [
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, -1.0 + d),
+        (1.0, 1.0 - d),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0 - d),
+        (-1.0, -1.0 + d),
+    ];
+    let sections = [0.0, 20.0].map(|z| Section::new(level(z), polygon(&corners)));
+    let e = 4e-4;
+    let line = [
+        [1.0, 1.0 - e, 0.0],
+        [1.0, 2.0 - e, 10.0],
+        [1.0, 1.0 - e, 20.0],
+    ];
+    let rails = corner_rails(&line, polyline);
+    let m = railed(&sections, &rails, 2e-3).unwrap();
+    assert_valid(&m.body);
+    let v = volume_of(&m.body);
+    // the tolerance over the two walls the rails move
+    assert!((v - 120.0).abs() <= 2.5e-3 * 80.0, "{v}");
+    for s in &m.faces.certificate.spans {
+        // held by an edge, and the nodes given are the ones it was held at
+        assert_eq!(s.nodes[0].uv.x, s.nodes[1].uv.x);
+        assert_eq!(s.nodes[0].uv.x.fract(), 0.0);
+    }
+}
+
+// Each face is named after the section's segment it runs over: a wall cut into faces at a rail's
+// corner has an entry for each of them, in the order the faces are given.
+#[test]
+fn every_face_of_a_wall_cut_at_a_corner_names_its_segment() {
+    let apex = Point3::new(0.0, 0.0, 30.0);
+    let levels = [
+        [1.0, 1.0, 0.0],
+        [2.0, 2.0, 10.0],
+        [2.5, 2.5, 20.0],
+        [1.0, 1.0, 30.0],
+    ];
+    let boxed = |n: usize| boxed(&levels[..n], &levels[..n], 2e-3).0.unwrap();
+    let pointed = {
+        let mut line = levels[..2].to_vec();
+        line.push([0.0, 0.0, 30.0]);
+        let rails = corner_rails(&line, polyline);
+        through_to_point(&rectangles(&levels[..2]), apex, &rails, 2e-3).unwrap()
+    };
+    // (loft, sections, faces a wall)
+    for (m, n, bands) in [(boxed(3), 3, 2), (boxed(4), 4, 3), (pointed, 2, 2)] {
+        assert_eq!(m.faces.walls.len(), 4 * bands);
+        let want: Vec<Vec<usize>> = (0..4 * bands).map(|f| vec![f / bands]).collect();
+        assert_eq!(m.faces.sources.len(), n);
+        for sources in &m.faces.sources {
+            assert_eq!(sources, &want);
+        }
+        // and the face is where that segment is: band b of a wall holds its segment of section b
+        for (f, &id) in m.faces.walls.iter().enumerate() {
+            let [x, y, z] = levels[f % bands];
+            let ends = [(-x, -y), (x, -y), (x, y), (-x, y), (-x, -y)];
+            let surface = m.body.face(id).unwrap().surface();
+            for (a, b) in [ends[f / bands], ends[f / bands + 1]] {
+                let p = Point3::new(a, b, z);
+                let off = surface
+                    .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .into_foot()
+                    .distance;
+                assert!(off <= 1e-9, "face {f}: {off}");
+            }
+        }
+    }
 }

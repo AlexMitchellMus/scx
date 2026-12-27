@@ -1610,6 +1610,46 @@ fn rails_carry_a_dish_whose_middle_starts_level() {
     }
 }
 
+/// The same dish at the rises where a rim is too slight for the tolerance to show: its walls run
+/// smooth through a rim whose rails turn by an angle `a`, ten either side of it, with `10 a / 8`
+/// within the tolerance, and are cut at the other. The rails are held within the tolerance, and the
+/// volume is the three frustums' but for the tolerance over the walls.
+#[test]
+fn a_dish_too_shallow_to_crease_at_a_rim_runs_smooth_there() {
+    for (rise, faces) in [(0.05, 6), (0.1, 6), (0.2, 10), (0.4, 14)] {
+        let d = dish(rise);
+        let truth: f64 = d
+            .windows(2)
+            .map(|w| {
+                let ((z0, a), (z1, b)) = (w[0], w[1]);
+                (z1 - z0) / 3.0 * 4.0 * (a * a + a * b + b * b)
+            })
+            .sum();
+        let lean = |k: usize| fmath::asin((d[k + 1].0 - d[k].0) / 10.0);
+        for n in [4, 1] {
+            let (sides, _, rails) = dish_operands(&d, 0.0, n);
+            let tol = tol(section_points(&sides).iter().chain(rails.iter().flatten()));
+            let tol = tol.length().mm();
+            let cut = (0..2)
+                .filter(|&k| 10.0 * (lean(k + 1) - lean(k)) / 8.0 > tol)
+                .count();
+            let tag = format!("rise {rise}, {n} rails");
+            assert_eq!(6 + 4 * cut, faces, "{tag}");
+            let b =
+                railed(&sides, &rails, RailFit::Scale).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            assert_full(&b, &tag);
+            assert_eq!(b.faces().count(), faces, "{tag}");
+            let w = worst(&b, rails.iter().flatten());
+            assert!(w <= tol, "{tag}: a rail is {w} off");
+            let v = volume(&b);
+            // the tolerance over the walls, which run all but level; exact where both rims are cut
+            let over = 4.0 * (d[3].1 * d[3].1 - d[0].1 * d[0].1);
+            let near = if cut == 2 { 1e-9 * truth } else { tol * over };
+            assert!((v - truth).abs() <= near, "{tag}: volume {v} for {truth}");
+        }
+    }
+}
+
 /// PF7396's controls: sections sharing one middle have no direction anywhere, and a loft that
 /// starts level and then turns back below its first section has no way to run: both stay
 /// refused, with a rail up each corner.
