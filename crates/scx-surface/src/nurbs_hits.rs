@@ -516,8 +516,8 @@ fn intersect_core(
             }
         }
         // A run that ends at the cut goes on in the next part, and neither part's reading of its
-        // own piece is one of the whole: as points, the pieces are asked nothing above. Only a
-        // proved run that holds the piece answers for it.
+        // own piece is one of the whole: a piece told as points is asked nothing above. Only a
+        // proved run that holds it answers for it.
         let gate = Gate { c, tol, stop };
         for piece in open {
             let mut held = false;
@@ -2176,11 +2176,11 @@ struct Search<'a> {
     seams: [Option<f64>; 2],
     /// Those of [`Self::seams`] the extent goes on across ([`joined_seams`]).
     joined: [Option<f64>; 2],
-    /// Where asked for, each run of the answer that is not shown to end within the extent: at one end
-    /// it reaches neither the curve's end nor a side or a crease, and the curve is not proved to
-    /// leave the tolerance there; or its feet there are not proved short of the cut
-    /// ([`Self::this_side_of_cut`]). A cut parts it from the next part's ([`intersect_core`]), and
-    /// is no end of the run.
+    /// Where asked for, each run told as points, not as an overlap, and not shown to end within the
+    /// extent: at one end it reaches neither the curve's end nor a side or a crease, and the curve
+    /// is not proved to leave the tolerance there; or its feet there are not proved short of the
+    /// cut ([`Self::this_side_of_cut`]). A cut parts it from the next part's ([`intersect_core`]),
+    /// and is no end of the run.
     open: Option<Vec<Ivl>>,
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
@@ -5243,16 +5243,15 @@ impl<'a> Search<'a> {
                 Some(at_crease.reduce(pick).or_else(|| from_stretch.reduce(pick)))
             };
             let whole = self.closed && !wraps && reaches(run, true) && reaches(run, false);
-            if let Some(open) = &mut open {
+            // told as an overlap, below, the run is the caller's to prove; told else, this is asked
+            let ends_here = open.is_none() || whole || {
                 let ends = |at_lo: bool| {
                     let bound = if at_lo { lo } else { hi };
                     (side(at_lo, false).is_some() || self.sign_past(bound, at_lo).is_some())
                         && self.this_side_of_cut(run, bound, at_lo)
                 };
-                if !(whole || ends(true) && ends(false)) {
-                    open.push(Ivl::new(lo, hi));
-                }
-            }
+                ends(true) && ends(false)
+            };
             let inside = |t: f64| place_in((lo, hi), wraps, t).is_some();
             // A run with a possible turning point whose end stretches have feet on a side line
             // of the extent within its coincidence, and that reaches neither the curve's end,
@@ -5310,6 +5309,9 @@ impl<'a> Search<'a> {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
+                if let Some(open) = open.as_mut().filter(|_| !ends_here) {
+                    open.push(Ivl::new(lo, hi));
+                }
                 hits.push(hit);
                 continue;
             }
@@ -5362,6 +5364,9 @@ impl<'a> Search<'a> {
                 }
                 hits.push(CurveSurfaceHit::Overlap { t });
                 continue;
+            }
+            if let Some(open) = open.as_mut().filter(|_| !ends_here) {
+                open.push(Ivl::new(lo, hi));
             }
             let turning = run
                 .iter()
