@@ -173,6 +173,50 @@ fn bound_a_single_step_of_drift_and_require_room_for_both_caps() -> Result<(), E
     Ok(())
 }
 
+/// Far from the origin one step of drift is large enough to see. Controls
+/// on a plane, two of them moved by `e` along an axis, move the join between
+/// them by `e` and leave its height. The affine plane is then higher there by
+/// `e` times the slope. The end controls stand half as far apart as the
+/// inner ones, so the derivative bound is twice the slope.
+#[test]
+fn the_bound_holds_the_true_error_of_each_direction() -> Result<(), Error> {
+    const AT: f64 = 1_073_741_824.;
+    let stop = Stop::new();
+    let e = 2. * (AT.next_up() - AT);
+    let offsets = [0., 0.5, 1.5, 2.5, 3.5, 4.];
+    let plate = |axis: Axis, [dx, dy]: [f64; 2], lift: f64| {
+        let at = |i: usize, d: f64| AT + offsets[i] + if i == 2 || i == 3 { d } else { 0. };
+        let mut points = Vec::new();
+        for i in 0..6 {
+            for j in 0..6 {
+                let h = offsets[i] + 0.5 * offsets[j] + lift;
+                points.push(axis.cyclic_from_last([at(i, dx), at(j, dy), h]));
+            }
+        }
+        let net = Net::new(6, 6, points).map_err(|_| Error::Defect)?;
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 2., 3., 4., 4., 4.])
+            .map_err(|_| Error::Defect)?;
+        Cap::new(knots.clone(), knots, net, None).map_err(|_| Error::Defect)
+    };
+    for axis in Axis::ALL {
+        let base = plate(axis, [0., 0.], -0.75)?;
+        for drift in [[e, 0.], [0., e], [e, e]] {
+            let top = plate(axis, drift, 0.)?;
+            let true_error = drift[0] + 0.5 * drift[1];
+            let p = top.point([2., 2.], [Above; 2]).map_err(|_| Error::Defect)?;
+            for pair in [[&top, &base], [&base.swapped(), &top.swapped()]] {
+                let field = graph_between_caps(pair, axis, &mut Budget::unlimited(), &stop)?;
+                let eval = Evaluator::new(&field.graph, None)?;
+                let value = eval.sample_with(p, &mut Budget::unlimited(), &stop)?;
+                assert!((value + true_error).abs() < 1e-12, "{drift:?} {value}");
+                let ratio = field.height_error / (2. * true_error);
+                assert!((1. ..1. + 1e-12).contains(&ratio), "{drift:?} {ratio}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_half_inch_plate_from_repeated_bisection_has_a_bounded_height_error() -> Result<(), Error> {
     use Node::{Constant, Sub, X, Z};
@@ -264,6 +308,32 @@ fn valid_pair_can_exceed_the_graph_node_limit() -> Result<(), Error> {
     assert_eq!(
         graph_between_caps([&a, &b], Axis::Z, &mut Budget::unlimited(), &Stop::new()),
         Err(Error::Limit)
+    );
+    Ok(())
+}
+
+#[test]
+fn reject_other_footprints_open_knots_and_an_overflowing_width() -> Result<(), Error> {
+    let check = |x: &Cap, y: &Cap| {
+        graph_between_caps([x, y], Axis::Z, &mut Budget::unlimited(), &Stop::new())
+    };
+    let a = surface(Axis::Z, &XS, &YS, false, false)?;
+    let shifted = below(
+        &surface(Axis::Z, &XS.map(|x| x + 1.), &YS, false, false)?,
+        Axis::Z,
+    )?;
+    assert_eq!(check(&a, &shifted), Err(Error::Unsupported));
+    let wide = surface(Axis::Z, &[-1.5e308, 0., 1.5e308], &YS, false, false)?;
+    assert_eq!(
+        check(&wide, &below(&wide, Axis::Z)?),
+        Err(Error::Unsupported)
+    );
+    let one = surface(Axis::Z, &[0., 1., 2.], &[-1., 0., 1.], false, false)?;
+    let open = || KnotVector::new(2, vec![0., 1., 2., 3., 4., 5.]).map_err(|_| Error::Defect);
+    let open = Cap::new(open()?, open()?, one.points().clone(), None).map_err(|_| Error::Defect)?;
+    assert_eq!(
+        check(&open, &below(&open, Axis::Z)?),
+        Err(Error::Unsupported)
     );
     Ok(())
 }
