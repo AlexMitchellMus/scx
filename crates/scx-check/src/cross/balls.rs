@@ -85,7 +85,7 @@ pub(super) fn apart(
 
 /// How far `u`'s trim lies from its edge's curve at most, by what is stated of it: its allowance, or
 /// a record where one is larger. [`trim_bound_charged`] is never more.
-fn stated(u: Use<'_>, zone: f64) -> f64 {
+pub(super) fn stated(u: Use<'_>, zone: f64) -> f64 {
     [u.bound(), u.edge().accuracy()]
         .into_iter()
         .flatten()
