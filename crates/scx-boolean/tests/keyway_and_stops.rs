@@ -151,7 +151,7 @@ fn a_keyway_that_touches_a_bushing_s_wall_along_a_line() {
             [8, 18, 12],
             &format!("the bore, seams at {clock}"),
         );
-        let ends: Vec<Point3> = (open.vertices().map(|v| v.point()))
+        let ends: Vec<Point3> = (open.vertices().map(scx_brep::Vertex::point))
             .filter(|p| p.y.abs() < 1.0 && (p.x - 8.0).abs() < 1e-3)
             .collect();
         assert_eq!(ends.len(), 4, "seams at {clock}: {ends:?}");
