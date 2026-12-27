@@ -4906,7 +4906,7 @@ fn opened_void(
     let mut spent = 0;
     let (mut moved, mut to) = (None, Changes::default());
     if !whole.is_empty() {
-        let next = scx_local::delete_faces(&void.body, &whole, cx)
+        let next = scx_local::delete_picks_alone(&void.body, &whole, cx)
             .map_err(|e| refuse(KeepError::Mouth(e)))?;
         spent += next.report.work;
         to = next.changes;
