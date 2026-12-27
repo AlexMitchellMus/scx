@@ -173210,3 +173210,12 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - What the tests far from the origin show: the two controls moved there (20 and 200 stretches) test the sum of the widths, not where the crossings lie. The test of a fraction counts the places for the cuts found; it shows no crossing's exact place far out.
 - Tests: scx-offset `hollow_corner.rs`, `shells_meet/tests.rs`, scx-step `repin_c20_round_trip.rs`. sampled: none. retries: none. slow-downs: the distance of near faces of two shells, on bodies with a hollow or more than one lump; a pair whose edges show it clear of the other's plane, cylinder or ball is not asked. Instructions of
   the move without and with it, release: a block with a hollow and a pocket 3.82 M and 3.94 M, 30 hollows 30.9 M and 31.6 M, the end of a hollow cylinder 3.19 M and 3.26 M (11.4 M before that short cut), the same on nets 4203 M and 4512 M.
+
+### PF10068 as built (12-27)
+
+**The cutoffs of `Ivl::mul`'s direct product are a constant** (PR #724): the same two powers, the same half-open range and the same comparison, worked out when the code is compiled. No result changes.
+
+- What it is for: a `const fn` called in ordinary code may be called at run time. The PR's author found eight such calls to `pow2` a product in an incremental test build of another crate. A build without incremental compilation, release or test, folds them already; it has none on the main before this change.
+- Measured, release build, instructions: 18 steps and models (rounds, Booleans, full checks, STEP files, lab cases) within 0.1% of before, one 0.6% dearer (4 million instructions); two rounds of a tapered bore the same, in release and in the dev profile without incremental compilation. So it is no gain for a user or for CI.
+- The same bits: 313 million pairs of intervals through ten operations on x86-64 and x86-64-v3, 23 million on wasm32 and aarch64.
+- pin: not compared; no operation or route changes. sampled: none. retries: none. slow-downs: none.
