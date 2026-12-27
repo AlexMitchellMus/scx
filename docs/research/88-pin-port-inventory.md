@@ -174424,3 +174424,22 @@ Faults of nets met while PR #602 (row `PF9581`) was judged and reviewed. All are
 - PF9485's rule in scx-ssi `general/loops.rs` takes touching seed boxes at the floor on a bound as one run, and refuses a run wider than its reach, `sqrt(tol * size)`. `size` was that of the piece in hand. Where two rounds end on one tip along one tangent, the piece there is a sliver (0.044 mm), its reach 6.6e-4 mm, and the lines stay within half the floor for about 1.7e-3 mm: the crossing was refused and the Full check left the two faces of a lens of two posts undecided, proved. It came with the merge of PF9359 and PF9485 (PR #566).
 - The reach is that of the longer of the two whole surfaces now: the longest side of the box round its cells (`Candidates::length`), kept beside the cells, so nothing more is walked. It says only when the solve stops: each box is still read against the piece's own reach, and each root kept is its own box. A short border shared by long surfaces is taken as one run.
 - Tests: scx-ssi `a_long_shared_border_in_short_pieces_ends`, scx-blend `lens_net_top.rs` (the lens proved, the Full check with nothing undecided, the volume against an integral worked out apart). sampled: none. retries: none. slow-downs: none expected, not measured.
+
+## PF9191 and PF9273 (its leaning pairs) as built (2026-12-26)
+
+- Near a touch the two surfaces lie within coincidence of each other over millimetres. A seam, or a line a face was split along, that crosses
+  that patch was read as lying on the other body and imprinted there as a contact: a loop that closes nowhere (`pcurve_loop_winds`), or a second pinch.
+- `seam_strip::beside_contact`: such an edge bounds nothing, so its lying pieces go where the pair's own answer is whole without them: one touch
+  and no section, the strip from the touch to the edge proved within coincidence (`strip_to`, cylinders alone), or sections that run on past the pieces. A piece that stands for a crossing itself stays. A touch on the edge cuts it there.
+  Each connected stretch of an edge on a face is read on its own evidence (`runs`, `run_on`); a piece along a boundary edge, or of a seam a section was joined into, is in none.
+- A seam's end on its rim, a whole circle, goes only where that rim touches the other wall's rim, a line or a circle, at a point of the same pair's touch: the wall from the
+  touch to that point (`joined`) and the two rims from there to the seam's end (`arcs_together`) are proved within coincidence. A rim of another shape keeps its seam's end.
+- `one_crossing`: a section crossing such an edge at a small angle was cut at two points; they are joined up to the capture distance.
+- `apply` is the one renumbering of stage 4's points, for joined and left out ones: it moves the ends, the touches, `dips` and `shared_corners` by one map.
+- Not where a section of the pair turns tighter than its trace can show to be the walls' own (`Tight`, by `turns_under`): a lens 0.1 degrees and 2.5e-6 deep
+  ends on a radius of 2e-6, and a body bounded by that curve has a `CurveShape` finding. The pieces stay there, and the answer is what it was.
+- Planes, cylinders and tori only (`read_here`), and nets answered as one. Cones stay as they were: stage 3 has no point where a second cone's seam crosses the
+  first one's wall at a small angle, so without the first seam's pieces the union was built with the other seam across the section (`LoopsCross`).
+- Left: rods on nets that are not read as cylinders and cones leaning a hair (refused as before); near-coincident rods joined in turn with their seams on top (`Defect(Seeds)`); an edge exactly one zone beside the touch.
+- pin (d917cbe37f): two parallel rods with a seam 0.001 beside the touch are refused (status 1001); leaning 0.1 to 0.5 degrees, some unions fail its own check.
+- Tests: scx-boolean `seam_beside_touch`; `seam_strip` unit tests for the renumbering and the stretches.
