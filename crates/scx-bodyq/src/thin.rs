@@ -15,8 +15,9 @@
 //! than `below` cannot be thin and is passed over. The others are named face by
 //! face, on a body of many faces by a tree of the boxes, so that not every pair is looked at and
 //! only one face's are held; 16 tests of a pair or steps in the tree are a unit of work, and so is
-//! each box in it. Pairs are visited in face id order under one budget,
-//! so the same body gives the same places and the same work.
+//! each box in it. A small budget can so end before any pair is close enough to search. Pairs are
+//! visited in face id order under one budget, so the same body gives the same places and the same
+//! work.
 //!
 //! **Which side.** The witness joins a point of each face. The region its midpoint lies in
 //! ([`classify_point`]) says whether the place is across material (a thin wall) or across
@@ -101,7 +102,8 @@ pub struct Cut {
     pub reached: BoundaryGap,
     /// Why it ended.
     pub why: Short,
-    /// The places found before it, in order.
+    /// The places found before it ended, in order: with the last pair searched where it ended
+    /// between two searches and that pair is thin.
     pub found: Vec<ThinPlace>,
 }
 
@@ -109,7 +111,8 @@ pub struct Cut {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThinError {
     /// One pair's search, or the classification after it, ended before it decided (the
-    /// budget ran out, the caller stopped it, or the bracket could not be cut finer).
+    /// budget ran out, the caller stopped it, or the bracket could not be cut finer), or it ended
+    /// between two searches, on the way to the next pair.
     Short(Box<Cut>),
     /// The query itself failed: a refused request or a body it cannot read.
     Query(BodyqError),
@@ -143,8 +146,8 @@ impl core::error::Error for ThinError {}
 ///
 /// # Errors
 ///
-/// [`ThinError::Short`] when a pair's search ends before it decides, with the places found
-/// before it; [`ThinError::Query`] with [`BodyqError::Exhausted`] or [`BodyqError::Cancelled`]
+/// [`ThinError::Short`] when a pair's search ends before it decides, or between two searches,
+/// with the places found until then ([`Cut`]); [`ThinError::Query`] with [`BodyqError::Exhausted`] or [`BodyqError::Cancelled`]
 /// when it ends among the boxes, before the first pair is searched, with [`BodyqRefusal::Tolerance`] for a
 /// `below` that is not finite and above zero, [`BodyqRefusal::EmptyBody`] for a body with no
 /// face, and the searches' and the classification's own errors.
