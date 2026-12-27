@@ -1902,6 +1902,37 @@ pub(super) fn seam_point(
     })
 }
 
+/// The point of the intersection on the plane across the chord from `a` to `b` at its middle
+/// (each its uv on both surfaces and its point), solved from the middle of their uvs at the
+/// coincidence `tol`: its uv on both surfaces. `None` where it will not solve, or solves no
+/// nearer the chord's middle than a quarter of the chord (another stretch of the curve). A unit of
+/// the budget, and what a net's copies cost where its extent is off its own knots.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn middle_point(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    [a, b]: [([Point2; 2], Point3); 2],
+    tol: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, SsiError> {
+    budget.charge(1)?;
+    stop.check()?;
+    let chord = b.1 - a.1;
+    let Some(n) = chord.normalized().map(Vec3::from) else {
+        return Ok(None);
+    };
+    let x0 = a.1 + chord * 0.5;
+    let ([ua, va], [ub, vb]) = (a.0, b.0);
+    let uv = [ua + (ub - ua) * 0.5, va + (vb - va) * 0.5];
+    let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop)?;
+    Ok(match m.correct(uv, Fix::Plane { x0, n }) {
+        Corr::Done(st) if (st.p - x0).length() <= 0.25 * chord.length() => Some(st.uv),
+        _ => None,
+    })
+}
+
 /// A march over `surfaces` that only reads: what [`span_residuals`] asks its enclosures of.
 pub(super) fn reader<'a, 'b>(
     surfaces: [&'a Surface; 2],

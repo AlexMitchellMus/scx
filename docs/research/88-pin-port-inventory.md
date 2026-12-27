@@ -173264,7 +173264,6 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
-
 ## PF9872 as built (2026-12-26): a round stored as a net goes back at its new radius
 
 Offset Face on a round stored as a NURBS net and asked itself moved the net onto its offset surface, which keeps the
@@ -174137,3 +174136,56 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - **Measured** against a build of the base: 80,640 pairs about the tolerance apart and 181,632 on opposite halves, both orders. Every cone answer is the same to the bit. Every cylinder answer that is new agrees with sampled places of the walls. Cylinders on parallel axes 1e-5 or less apart are all decided; on tilted axes 1,840 of 12,480 pairs still go to the search one way round at least.
 - **Open.** Rims across the tolerance where the floors are within it (PF10212). Two orders that differ (PF10327).
 - Tests: scx-ssi `analytic::coaxial::tests` (5), scx-boolean `thin_at_the_zone.rs`. sampled: none new. retries: none. slow-downs: none known.
+
+- **Before:** a cup with a notch in its rim, beside the wall's seam. The inset moves the notch's corner past the seam. The seam's end stood on an arc of the rim that is then gone, and the replacement was refused (`SeamPassed`). A wall whose seam stands alone was then turned clear of the notch and the replacement run again. The wall's seam of a cup with a rounded bottom stands on the round's and is not turned, so the four walls asked were refused.
+- **Now** (`scx_local::replace::seam_end`): the seam stays where it is, and its end goes on along the outline of its face. The rim's two arcs become one from the corner that passed, and the edge the seam now meets (the notch's floor, or the rim where a notch shrinks) is cut there. So too where the seam stood at the notch's corner, and where the corner lands on the seam. Decided from the moved curves and corners before anything is built.
+- pin `periodic_boundary_end`, `reconstruct_periodic_boundaries` -> `Work::seam_ends`, `seam_end::build` (replaced). Traced at 0b976da3bc with the seam 10 degrees from the notch: the four walls ask `periodic_boundary_end`, and no boundary plan is applied. The pin goes through the offset twice, its seams turned in between (`seams_clear_of_loops`), and builds on the second. Here no seam is turned for them.
+- Only a straight seam (a cylinder's or cone's ruling), followed the way the old one ran, and only where it meets its outline once. A side of the notch that lies along the seam is one meeting: each corner on it is joined to the next by a straight edge. A second meeting beyond, or a seam that leaves its face whole, is refused as before, and a wall whose seam turns is tried again as before. A seam on a circle keeps its old path: both ways round lead to its old end.
+- Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
+- Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
+- sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF4051 as built (12-26): the dense cubic follows a tight bend
+
+- A round of radius `r` run on past an arc against a wall kinked in by `eps` cuts that wall in a curve that turns beside the arc's end with radius about `r |eps|` (`5e-6` to `1e-2`).
+  Where the march's proof of the cut refuses, the field path writes its own cubic (`Owed::ScxRetry`, PF1216). It wrote chords there instead, 1 to 42 degrees at a knot: `CurveShape Kink`.
+- Cause, not the vertices: all lie within `5e-9` of the curve. The cubic was drawn, and its bound refused, so the whole run became chords. The bound weighed a pcurve's step along
+  either axis by the larger first partial (a thin round's `u` runs a hundred times as fast in space as its `v`), and added the worst chord anywhere to the worst cubic anywhere.
+- Cure 1, `field::spans_off`: each axis by its own partial, each span's chord and cubic together, over the run's box and then over halves of the run. All upper bounds as before.
+  A span is measured from its exact chord by the controls as stored (`field::swerve_of`), a chord's too: they round where they lie on the chart, which the chord's length does not tell. On the flat
+  net `(u - H, v, 0)` at `H = 2^39` a unit chord's pcurve stands `1.144e-5` off, and the branch said 0. A vertex a double knot implies counts, by the spans' lengths as the knots hold them.
+- Cure 2, `field::bent_through`: where a span is still left a chord and the run turns there past the check's degree, both spans at the vertex are halved at a point the corrector solves on both surfaces.
+  A unit of the budget a point, 14 rounds at most, no work where nothing turns. A vertex whose turn does not fall by a quarter is left: halving does not help it, which proves no crease.
+  A chord no longer than its ends' distance bounds gives no turn: Viviani's node 1000 mm out, known to `8.1e-6` and `3.0e-6` past the last vertex, read as 15 degrees, and the point added there
+  widened the whole curve's bound past what the check could decide (`FacesCross`). The arcs' own bounds hold on for every span that is not a half.
+- Cure 3, scx-blend `geom::onto_knots`: a traced cut's end within the check's inner-pole zone (`1e-6`) of a knot stands on the knot. The rail's foot and the intersector's vertex are one place found twice,
+  `1e-12` to `1e-15` apart, and the span between them failed (`StartPoles`, `Sharp`). The end moves only where the curve to the knot is certified no longer than the zone (a knot near in space
+  can be far along the curve), the rail whose foot the end is (not whichever is nearer) is still in reach, and both pcurves' images are on the curve there.
+- Cure 4, scx-brep `pcurve::joints_laid`: a net ball's cut a hair past its poles (PF7719's test, radius 0.975, tilt `2e-5`) was 4767 chords and is now one smooth cubic, and the trim fitted to it
+  failed (`Sharp`): the certificate that clears the small reading beside the pole refused a corner of `8.5e-13` at a joint both pieces leave in one direction. On the chords the same joint turns `5.5e-13`,
+  just inside its rule. The trim was made at `u` near 1.18 and moved a period down to 0.18 (`pcurve::shifted`), its points keeping the rounding of 1.18, `6e-13` over that leg. Now a joint moved nearer 0
+  keeps its point, and the two points beside it are laid on a line through it, along the moved axis alone and each by no more than half an ulp of its own coordinate as stored before the move. That such a line exists is proved first, with every difference and product enclosed. Where no
+  line does that (a leg level with the axis, a turn of the curve's own) the points stay as moved. Unmoved coordinates are never written, and the check is untouched.
+- Table: arc radius 10 and 5, twelve kinks from `-5e-2` to `1e-3`, up to 15 radii from 0.05 to 1.9, plain and far tilted: 408 rounds in each mode, Full check.
+
+| | Prove, before | after | Sample, before | after |
+|---|---|---|---|---|
+| clean | 366 | 403 | 356 | 366 |
+| with a finding | 42 | 5 | 52 | 42 |
+
+  Before is main ab25196efe. None lost, no round refused, every volume the same to `1e-7`.
+- Left in Prove: `r = 0.05` at `eps = -1e-5` (four; the march's own curve, no fallback, the bend shorter than the least edge) and world `r = 0.1` at `-1e-3` (`Kink` before, `Radius` now, at a knot
+  `6.9e-6` before the cut's end). The intersector's vertices stand `3.5e-6` apart there and are good to about `5e-9`: over so short a span that can be a third of the bend's own curvature (reckoned, not measured), the likely cause. Which round
+  this meets moves with the last digits: on an earlier main it was world `r = 0.3` at `-4e-4`. Row PF10356: such vertices solved to the rounding, or thinned.
+- Left in Sample: 42, all with a finding before too. No knot turns in any of them (nine did: they were `Kink`, and are now `Sharp`, most with `Radius`). `Insert` cuts a rib's tight
+  end bend off as its own edge (PF4052), but leaves a decided crossing whole for the check to pass over its knee (PF2147), and here the check does not pass it: the bend as written is a fifth to a
+  half off the true radius. Every rib under the sampled rule is decided. Row PF10355: leave it whole only where the check's own reading (`knee::true_knee`) passes it.
+- The pin's recorded answers (an earlier pin, not run again here) build the `r = 0.3` and `r = 1` kinks from `-1e-6` to `-1e-2` at the same volumes.
+- Tests: scx-blend `kinked_wall_past_arc`, scx-ssi `field::tests::{a_tight_bend_s_chords_are_halved_on_the_curve, a_crease_s_vertex_is_left,
+  a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound, a_vertex_a_double_knot_implies_is_in_the_span_s_bound}`, scx-blend `geom::tests::{an_end_moves_onto_a_knot_only_along_a_short_way,
+  an_end_moves_only_within_reach_of_its_own_rail}`, scx-brep
+  `pcurve::joints_laid_tests::{a_joint_moved_a_period_keeps_its_legs_in_line, a_turn_across_the_moved_axis_is_the_curves_own,
+  a_turn_no_line_undoes_is_left_though_the_rounded_points_fit}`.
+- sampled: none new. retries: none new (PF1216's fallback stays, better written).
+- slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
+  Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.
