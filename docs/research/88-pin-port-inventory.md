@@ -172980,3 +172980,13 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+### PF10254 as built (12-27)
+
+**Nearest places: boxes made when asked for, corner normals on the caller's budget, a cone's apex by its best line** (PR #769, after #540). `least.rs` hands the search its boxes one at a time, in the order the whole list was taken before. `slide.rs` passes the caller's `Work` to the normal at a corner, one unit more a face there, and an exhausted budget or a set stop is passed on. The most a line of a cone gains out of its apex is read in closed form over the lines the face has (its collapsed edge), in place of 64 lines tried.
+
+- Against main: 900 pairs of solids (cylinders, cones, balls, tori, some halved, pointed cones among them) at three margins, 2700 lists, the same to the last digit printed; 0.09 percent more units in all, 6.5 percent at most in one question.
+- Truth at an apex: 600 cones, whole, half, a quarter and three quarters, half-angles 0.3 to 1.2, turned and moved, a ball 60 away leaning 3e-4 to 0.2 off a line's normal, both ways round. The apex is listed exactly where none of 20001 lines tried, nor a flat side, leads nearer: 1200 of 1200, main 1192.
+- **Far from the origin** the lines out of an apex are read from the cone's axes and slope, not from points of it: those of a cone half a micron high, 131 m out, are rounded by more than a slope that counts, and a true place at the apex was left out.
+- **Left, on main before too (row PF10398):** on so small a rim far out the slopes beside a place are read at its rounded point, and a true place on the rim can be taken for one that slides nearer and left out. Of 800 questions about cones 0.3 microns to 0.5 mm high up to 200 m out, 60 lists miss the place beside the ball. The test of the short cone counts such lists.
+- Nothing outside the crate calls it. pin: no such query. sampled: none. retries: none. slow-downs: the units above.
