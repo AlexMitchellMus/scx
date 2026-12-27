@@ -2157,12 +2157,27 @@ pub(super) struct Joined {
 /// rounding wide (a square cut between a net side's bound and a knot a rounding from it,
 /// 23492 #6 and #10): it holds no length and is dropped, and an end on a grid line one with
 /// the rim's is on the rim. With nothing left the floors are refused.
+///
+/// Each floor's end is paid for as its partner is looked for, and each floor as it is joined; the
+/// caller's budget and stop are the error.
 pub(super) fn chains(
     ne: &Extent2d,
     floors: &[Floor],
     mut node: impl FnMut(&Extent2d) -> Option<usize>,
     mut past: impl FnMut(&Extent2d) -> bool,
-) -> Option<Joined> {
+    work: &mut Meter<'_>,
+) -> Result<Option<Joined>, SsiError> {
+    joined(ne, floors, &mut node, &mut past, work).transpose()
+}
+
+/// [`chains`], a refusal outermost.
+fn joined(
+    ne: &Extent2d,
+    floors: &[Floor],
+    node: &mut impl FnMut(&Extent2d) -> Option<usize>,
+    past: &mut impl FnMut(&Extent2d) -> bool,
+    work: &mut Meter<'_>,
+) -> Option<Result<Joined, SsiError>> {
     let floors: Vec<&Floor> = floors.iter().filter(|f| !f.sliver()).collect();
     if floors.is_empty() {
         return None;
@@ -2202,6 +2217,9 @@ pub(super) fn chains(
     // The partner of each end, by its index in `ends`.
     let mut partner: Vec<Option<usize>> = vec![None; ends.len()];
     for (i, (fi, _, a)) in ends.iter().enumerate() {
+        if let Err(e) = work.pay(1) {
+            return Some(Err(e));
+        }
         if on_rim(a) {
             continue;
         }
@@ -2292,6 +2310,9 @@ pub(super) fn chains(
         let mut long = false;
         let closed;
         loop {
+            if let Err(e) = work.pay(1) {
+                return Some(Err(e));
+            }
             let fl = floors.get(f)?;
             *used.get_mut(f)? = true;
             sag = sag.max(fl.sag);
@@ -2348,7 +2369,7 @@ pub(super) fn chains(
             });
         }
     }
-    Some(out)
+    Some(Ok(out))
 }
 
 /// A floor that leaves a knot line beside the crossings it forks into (row PF2444, ruled
@@ -2572,7 +2593,7 @@ impl Floor {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Floor, FloorEnd, MAX_STATIONS, Margins, asked, chains};
+    use super::{Floor, FloorEnd, Joined, MAX_STATIONS, Margins, asked};
     use crate::error::SsiError;
     use crate::general::feet::{Feet, Meter, Stretch};
     use crate::general::field::long_node;
@@ -2586,6 +2607,20 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::{Cylinder, Surface};
     use std::cell::OnceCell;
+
+    /// [`super::chains`] with no limit of work.
+    fn chains(
+        ne: &Extent2d,
+        floors: &[Floor],
+        node: impl FnMut(&Extent2d) -> Option<usize>,
+        past: impl FnMut(&Extent2d) -> bool,
+    ) -> Option<Joined> {
+        let mut work = Meter {
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+        };
+        super::chains(ne, floors, node, past, &mut work).unwrap()
+    }
 
     fn floor(u: [f64; 2]) -> Floor {
         let end = |fixed| FloorEnd {
@@ -2826,8 +2861,9 @@ mod tests {
     }
 
     /// Row PF10239: thousands of touch lines, each a long floor between two nodes, and as many
-    /// crossing runs of which the last alone leaves one of those nodes. Each run is paid for once,
-    /// before any is read.
+    /// crossing runs of which the last alone leaves one of those nodes. Each run is paid for once, as
+    /// it is come to: a hit on the first takes one unit. The lines' joining is paid for too, three
+    /// units a line, and leaves at a short grant and at a stop.
     #[test]
     fn a_late_run_among_thousands_is_found_in_one_pass() {
         let ne = Extent2d::from_bounds(-1.0, -1.0, 2.0, 1.0).unwrap();
@@ -2844,12 +2880,36 @@ mod tests {
                 f
             })
             .collect();
-        let mut next = 0;
-        let node = |_: &Extent2d| {
-            next += 1;
-            Some(next - 1)
+        let join = |grant: u64, stop: &Stop| {
+            let mut next = 0;
+            let node = |_: &Extent2d| {
+                next += 1;
+                Some(next - 1)
+            };
+            let mut budget = Budget::new(grant);
+            let mut work = Meter {
+                budget: &mut budget,
+                stop,
+            };
+            let got = super::chains(&ne, &floors, node, |_| false, &mut work);
+            // The nodes asked for are the ends come to.
+            (got, next, budget.used())
         };
-        let joined = chains(&ne, &floors, node, |_| false).unwrap();
+        let all = u64::try_from(3 * n).unwrap();
+        let (joined, _, used) = join(all, &Stop::new());
+        let joined = joined.unwrap().unwrap();
+        assert_eq!(used, all);
+        for grant in [0, 1, 100, all / 2, all - 1] {
+            let (got, asked, used) = join(grant, &Stop::new());
+            assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}");
+            assert_eq!(used, grant + 1);
+            assert!(u64::try_from(asked).unwrap() <= grant, "{grant}: {asked}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (got, asked, _) = join(all, &stop);
+        assert!(matches!(got, Err(SsiError::Stopped)));
+        assert_eq!(asked, 0);
         assert_eq!((joined.chains.len(), joined.long_nodes.len()), (n, 2 * n));
         let look = |runs: &[Chain], grant: u64, stop: &Stop| {
             let mut budget = Budget::new(grant);
@@ -2874,7 +2934,11 @@ mod tests {
         ));
         let stop = Stop::new();
         stop.set();
-        assert_eq!(look(&runs, paid, &stop).0, Err(SsiError::Stopped));
+        assert_eq!(look(&runs, paid, &stop), (Err(SsiError::Stopped), 1));
+        // The first run a hit: one unit buys it, and the rest are not come to.
+        *runs.first_mut().unwrap() = from_node(0);
+        assert_eq!(look(&runs, 1, &go), (Ok(hit), 1));
+        assert!(matches!(look(&runs, 0, &go).0, Err(SsiError::Budget(_))));
     }
 
     /// The stretches a chord lies on, read in one pass over the chords, are those of the whole list.

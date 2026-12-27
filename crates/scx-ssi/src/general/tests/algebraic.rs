@@ -444,14 +444,86 @@ fn a_short_grant_or_a_stop_ends_the_search_for_a_touch_line_s_chords() {
         let grant = used * k / 32;
         let (got, spent) = search(Budget::new(grant), &go);
         assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}: {got:?}");
-        // Asked for before the boxes are read, four at a time at most.
-        assert!(spent > grant && spent <= grant + 4, "{grant}: {spent}");
+        // Asked for before each box is read, these of one part each.
+        assert_eq!(spent, grant + 1);
     }
     let stop = Stop::new();
     stop.set();
     let (got, spent) = search(Budget::unlimited(), &stop);
-    assert_eq!(got, Err(SsiError::Stopped));
-    assert!(spent <= 4, "{spent}");
+    assert_eq!((got, spent), (Err(SsiError::Stopped), 1));
+}
+
+/// A field side of many knot spans in the box of one piece: each read is paid for by the spans it
+/// takes, and past the most one read may take none is made. The line is then spaced as where no
+/// bend is proved, from the net side's own, for next to nothing.
+#[test]
+fn a_crowded_field_side_is_paid_for_by_its_spans_or_not_read() {
+    use scx_num::budget::{Budget, Stop};
+
+    // The unit square, in `n` spans of `u`.
+    let sheet = |n: usize| {
+        #[allow(clippy::cast_precision_loss)]
+        let at = |i: usize| i as f64 / n as f64;
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(at));
+        knots.push(1.0);
+        let points = (0..=n)
+            .flat_map(|i| [0.0, 1.0].map(|v| [at(i), v, 0.0]))
+            .collect();
+        let s = scx_nurbs_surface::NurbsSurface::<3>::new(
+            scx_nurbs::KnotVector::new(1, knots).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(n + 1, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(s))
+    };
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let net = sheet(1);
+    let search = |n: usize, blind: f64, grant: u64, stop: &Stop| {
+        let field = as_net(&sheet(n), &whole);
+        let feet = Feet::new((&net, whole), field.as_ref(), whole, 1e-6);
+        let mut budget = Budget::new(grant);
+        let mut work = Meter {
+            budget: &mut budget,
+            stop,
+        };
+        let line = ([0.0, 1.0], [0.0, 1.0]);
+        let got = feet.stretches(true, line, [0.0, 1.0], 1e-6, blind, &mut work);
+        (
+            got.map(|s| s.iter().map(|s| s.chords).collect::<Vec<_>>()),
+            budget.used(),
+        )
+    };
+    let go = Stop::new();
+    let read = [1, 16, 256].map(|n| {
+        let (got, used) = search(n, 1.0, u64::MAX, &go);
+        // Proved flat: one chord.
+        assert_eq!(got, Ok(vec![1]), "{n}");
+        used
+    });
+    assert!(read[1] >= 8 * read[0] && read[2] >= 8 * read[1], "{read:?}");
+    for n in [257, 1024, 4096] {
+        // `sqrt(1 / (4 * 1e-6))` chords, and one unit for each of the parts asked about.
+        let (got, used) = search(n, 1.0, u64::MAX, &go);
+        let chords: usize = got.unwrap().iter().sum();
+        assert!((500..=505).contains(&chords), "{n}: {chords}");
+        assert!(used <= 5, "{n}: {used}");
+        assert_eq!(search(n, 1e-6, 1, &go), (Ok(vec![1]), 1), "{n}");
+        assert!(matches!(search(n, 1.0, 0, &go).0, Err(SsiError::Budget(_))));
+    }
+    // A short grant ends before the read it does not buy.
+    for grant in (0..read[2]).step_by(7) {
+        let (got, used) = search(256, 1.0, grant, &go);
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}: {got:?}");
+        assert!(used <= grant + 256, "{grant}: {used}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    for n in [256, 4096] {
+        assert_eq!(search(n, 1.0, u64::MAX, &stop), (Err(SsiError::Stopped), 1));
+    }
 }
 
 /// The same pair whole: a grant short of what it takes is out of budget wherever it runs out, its
@@ -712,5 +784,52 @@ fn a_fitted_form_s_touches_are_kept_past_the_sides_reading() {
                 assert_eq!(here.count(), 1, "{x}: {:?}", t.touches);
             }
         }
+    }
+}
+
+/// Two bowls that touch at one point, traced against a fitted form at every grant below what they
+/// take. The first charge a grant does not buy ends the trace, one unit past it: a touch whose foot
+/// is not paid for is not taken for one that is no isolated contact, which the valleys are asked about.
+#[test]
+fn a_touch_at_a_short_grant_leaves_at_the_first_charge_not_bought() {
+    use scx_num::budget::{Budget, Stop};
+
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    // `(t - c)^2` over `[-1, 1]` as a quadratic.
+    let square = |c: f64| [(1.0 + c) * (1.0 + c), c * c - 1.0, (1.0 - c) * (1.0 - c)];
+    let bowl = |up: f64| {
+        let points = (0..3_u8)
+            .flat_map(|i| (0..3_u8).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let z = square(0.1)[usize::from(i)] + square(-0.2)[usize::from(j)];
+                [f64::from(i) - 1.0, f64::from(j) - 1.0, up * z]
+            })
+            .collect();
+        bezier(2, 2, points)
+    };
+    let (a, b) = (bowl(1.0), bowl(-1.0));
+    let run = |mut budget: Budget| {
+        let got = trace(
+            [&a.0, &b.0],
+            [&a.1, &b.1],
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            true,
+            &mut budget,
+            &Stop::new(),
+        );
+        (got, budget.used())
+    };
+    let (got, used) = run(Budget::unlimited());
+    let Ok(Some(Formed::Whole(t))) = got else {
+        panic!("not answered");
+    };
+    assert_eq!((t.touches.len(), t.branches.len()), (1, 0));
+    assert!(used > 50, "{used}");
+    for grant in 0..used {
+        let (got, spent) = run(Budget::new(grant));
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}");
+        assert_eq!(spent, grant + 1);
     }
 }

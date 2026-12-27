@@ -8036,7 +8036,8 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
 /// the march, as it was when a floor was proved in a small square only.
 ///
 /// Kept narrow: it says nothing of a short floor, nor of one a [`knot_fork`] took. `nodes` come from the
-/// floors as they were joined ([`valley::Joined::long_nodes`]), so the chains' ends alone are read.
+/// floors as they were joined ([`valley::Joined::long_nodes`]), so the chains' ends alone are read,
+/// each chain's paid for as it is come to.
 pub(super) fn long_node(
     chains: &[Chain],
     nodes: &BTreeSet<usize>,
@@ -8045,9 +8046,14 @@ pub(super) fn long_node(
     if nodes.is_empty() {
         return Ok(None);
     }
-    work.pay(chains.len())?;
-    let mut ends = chains.iter().flat_map(node_ends);
-    Ok(ends.find_map(|(n, at)| at.filter(|_| nodes.contains(&n))))
+    for c in chains {
+        work.pay(1)?;
+        let hit = node_ends(c).find_map(|(n, at)| at.filter(|_| nodes.contains(&n)));
+        if hit.is_some() {
+            return Ok(hit);
+        }
+    }
+    Ok(None)
 }
 
 /// The nodes a chain ends at, each with the chain's vertex there.
@@ -8887,6 +8893,8 @@ pub(super) fn traced(
     let stood = standing(&near, &live);
     let found = match touches(&out, &stood, &arcs, tol, budget, stop) {
         Ok(t) => t,
+        // The caller's budget and stop are no word on the touches.
+        Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => return Err(e),
         Err(e) => {
             // Touches that do not make isolated contacts: the pieces that gave only
             // touches, as valleys, else the refusal stands.
@@ -8925,7 +8933,8 @@ pub(super) fn traced(
             &floors,
             |e| node_join(e, &abouts, &chains, base),
             |e| out.apart_over(*e).is_some(),
-        )
+            &mut Meter { budget, stop },
+        )?
     };
     // Floors refused: a fork on a knot line (row PF2444) is tried on them, else the refusal
     // stands.
@@ -8939,7 +8948,8 @@ pub(super) fn traced(
             &floors,
             |e| node_join(e, &abouts, &chains, base).or_else(|| knot.at(e)),
             |e| out.apart_over(*e).is_some(),
-        );
+            &mut Meter { budget, stop },
+        )?;
     }
     let valley::Joined {
         chains: tangent,

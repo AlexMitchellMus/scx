@@ -15,7 +15,8 @@
 //! reads the field side's own steps, distance and box over each chord again.
 //! One box over a whole line pairs the slowest place of an uneven side with its fastest, so the
 //! line is cut into stretches while that asks for fewer chords ([`Feet::stretches`]). Every box
-//! read is paid for before it is made ([`Meter`]).
+//! read is paid for before it is made, by the parts it reads ([`Meter`], [`size`]); over a box of
+//! more than [`MOST`] the bend is not looked for, and is taken as where none is proved.
 
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::field::{jet_bounds, quarters};
@@ -41,13 +42,42 @@ pub(super) struct Meter<'b> {
 }
 
 impl Meter<'_> {
-    /// Pays for `work` box reads or stations before they are made, and reads the stop.
+    /// Pays for `work` parts read or stations before they are, and reads the stop.
     pub(super) fn pay(&mut self, work: usize) -> Result<(), SsiError> {
         self.budget
             .charge(u64::try_from(work).unwrap_or(u64::MAX))?;
         self.stop.check()?;
         Ok(())
     }
+
+    /// Pays for one read of `s` over `at` by its [`size`]. `false`, for one unit, where it has none:
+    /// the read is not to be made.
+    fn pay_read(&mut self, s: &Surface, at: Extent2d) -> Result<bool, SsiError> {
+        let units = size(s, at);
+        self.pay(units.unwrap_or(1))?;
+        Ok(units.is_some())
+    }
+}
+
+/// The most units one box read may take ([`size`]).
+const MOST: usize = 256;
+
+/// The poles read for one unit: a bicubic part's.
+const POLES: usize = 16;
+
+/// The units one read of `s` over `at` takes, a box or partials: the parts it is cut into at the knot
+/// lines, each copy of a period counted ([`Surface::jet_parts`]), by the poles of each. `None` for
+/// more than [`MOST`], told by a search of the knots no longer than that. The box of a net's
+/// control points reads no more poles than its parts have.
+fn size(s: &Surface, at: Extent2d) -> Option<usize> {
+    let each = match s {
+        Surface::Nurbs(n) => {
+            let order = |axis| n.knot_vector(axis).degree() + 1;
+            (order(ParamAxis::U) * order(ParamAxis::V)).div_ceil(POLES)
+        }
+        _ => 1,
+    };
+    Some(s.jet_parts(at, MOST / each)? * each)
 }
 
 /// A surface as its NURBS form over an extent, in its own uv.
@@ -268,6 +298,12 @@ impl<'a> Feet<'a> {
         let Some(part) = part else {
             return Ok(blind);
         };
+        // A box over many knot spans (the field side's pieces near a piece may lie far apart) is not
+        // read: the parts of this line's cuts have the same box to start from.
+        if size(net, part).is_none() || size(&field.0, over).is_none() {
+            work.pay(1)?;
+            return Ok(blind);
+        }
         let Some(over) = trimmed((net, part), (&field.0, over), self.tol, work)? else {
             // No contact over it.
             return Ok(of(over, [0.0; 3], true));
@@ -303,20 +339,23 @@ fn trimmed(
     tol: f64,
     work: &mut Meter<'_>,
 ) -> Result<Option<Extent2d>, SsiError> {
-    work.pay(2)?;
+    if !work.pay_read(ns, at)? {
+        return Ok(Some(over));
+    }
     let Some(target) = ns.box_over(at) else {
         return Ok(Some(over));
     };
-    let apart = |q: Extent2d| {
-        fs.box_over(q)
-            .is_some_and(|b| boxes_apart(&b, &target, tol))
+    let mut apart = |q: Extent2d| -> Result<bool, SsiError> {
+        Ok(work.pay_read(fs, q)?
+            && fs
+                .box_over(q)
+                .is_some_and(|b| boxes_apart(&b, &target, tol)))
     };
-    if apart(over) {
+    if apart(over)? {
         return Ok(None);
     }
     let mut over = over;
     for _ in 0..TRIMS {
-        work.pay(4)?;
         let before = over;
         for side in 0..4 {
             let (x0, x1, y0, y1) = (over.x_min(), over.x_max(), over.y_min(), over.y_max());
@@ -330,7 +369,7 @@ fn trimmed(
             let part =
                 |[a, b, c, d]: [f64; 4]| Extent2d::hull([Point2::new(a, b), Point2::new(c, d)]);
             if let (Some(off), Some(kept)) = (part(off), part(kept))
-                && apart(off)
+                && apart(off)?
             {
                 over = kept;
             }
@@ -356,23 +395,31 @@ fn bends(
     let Some(d) = steps(net, (fs, n, over), DEPTH, work)? else {
         return Ok(None);
     };
-    work.pay(3)?;
-    Ok(bends_by(n, over, d))
-}
-
-/// [`bends`] for the steps `du` and `dv`.
-fn bends_by(n: &NurbsSurface<3>, over: Extent2d, [du, dv]: [[Ivl; 2]; 2]) -> Option<[f64; 3]> {
     let at = [
         Ivl::new(over.x_min(), over.x_max()),
         Ivl::new(over.y_min(), over.y_max()),
     ];
-    let bend = |d| path_bend(n, at, d, [Ivl::from(0.0); 2]);
+    let [du, dv] = d;
+    let mut bend = |d| -> Result<Option<f64>, SsiError> {
+        let read = work.pay_read(fs, over)?;
+        Ok(read
+            .then(|| path_bend(n, at, d, [Ivl::from(0.0); 2]))
+            .flatten())
+    };
+    let (Some(along_u), Some(along_v)) = (bend(du)?, bend(dv)?) else {
+        return Ok(None);
+    };
     // The two steps' mixed term, by the bounds of the partials.
-    let (_, k) = jet_bounds(n, Some(over))?;
+    if !work.pay_read(fs, over)? {
+        return Ok(None);
+    }
+    let Some((_, k)) = jet_bounds(n, Some(over)) else {
+        return Ok(None);
+    };
     let ([a, b], [c, d]) = (du.map(Ivl::mag), dv.map(Ivl::mag));
     let mixed = up(k[0] * a * c + k[1] * (a * d + b * c) + k[2] * b * d);
-    let out = [bend(du)?, mixed, bend(dv)?];
-    out.iter().all(|x| x.is_finite()).then_some(out)
+    let out = [along_u, mixed, along_v];
+    Ok(out.iter().all(|x| x.is_finite()).then_some(out))
 }
 
 /// The field side's uv velocity along a contact for the net side's `(1, 0)` and for its `(0, 1)`,
@@ -388,8 +435,10 @@ fn steps(
     depth: u32,
     work: &mut Meter<'_>,
 ) -> Result<Option<[[Ivl; 2]; 2]>, SsiError> {
-    work.pay(2)?;
-    if let Some(d) = solved((ns, at), (fs, n, over)) {
+    if work.pay_read(ns, at)?
+        && work.pay_read(fs, over)?
+        && let Some(d) = solved((ns, at), (fs, n, over))
+    {
         return Ok(Some(d));
     }
     let (Some(depth), Some(parts)) = (depth.checked_sub(1), quarters(&over)) else {
