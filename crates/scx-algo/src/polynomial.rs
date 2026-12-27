@@ -587,7 +587,7 @@ fn cubic_roots(c: &Poly<4>, finish: bool) -> (Roots, Roots) {
     let three_c3 = 3.0 * c3;
     let inflection = -c2 / three_c3;
     // p'(x) = 3 c3 x^2 + 2 c2 x + c1, whose discriminant over four is `disc`
-    let disc = derivative_discriminant(c1, c2, c3);
+    let disc = derivative_discriminant(c);
     let mut samples = Roots::new();
     let extremum = disc > 0.0;
     if extremum {
@@ -606,9 +606,11 @@ fn cubic_roots(c: &Poly<4>, finish: bool) -> (Roots, Roots) {
     (roots, samples)
 }
 
-/// `c2^2 - 3 c3 c1`, in twice the working precision when it cancels badly (a near-triple
-/// root), so that its sign is right.
-fn derivative_discriminant(c1: f64, c2: f64, c3: f64) -> f64 {
+/// `c2^2 - 3 c3 c1` of the cubic `c`, in twice the working precision when it cancels badly
+/// (a near-triple root), so that its sign is right. The `lo` parts count there: without
+/// them, a quartic's derivative with no critical point can seem to have two.
+fn derivative_discriminant(c: &Poly<4>) -> f64 {
+    let ([_, c1, c2, c3], [_, l1, l2, l3]) = (c.hi, c.lo);
     let (a, b) = (c2 * c2, c3 * c1);
     let disc = a - 3.0 * b;
     // `2^-26`: far above the `3u` relative error of the plain form
@@ -620,7 +622,8 @@ fn derivative_discriminant(c1: f64, c2: f64, c3: f64) -> f64 {
     let (s1, e1) = two_sum(ah, -bh);
     let (s2, e2) = two_sum(s1, -bh);
     let (s3, e3) = two_sum(s2, -bh);
-    s3 + ((e1 + e2 + e3) + (al - 3.0 * bl))
+    let lo = 2.0 * c2 * l2 - 3.0 * (c3 * l1 + l3 * c1);
+    s3 + ((e1 + e2 + e3) + (al - 3.0 * bl) + lo)
 }
 
 /// A sample point of a polynomial: where it is, the sign of the value there (zero when the
