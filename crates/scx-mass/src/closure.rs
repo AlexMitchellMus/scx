@@ -56,7 +56,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::math::Affine;
+use scx_num::math::{Affine, square_range};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -218,12 +218,15 @@ fn may_fold(p: &scx_surface::Procedural, uv: Extent2d) -> bool {
 
 /// The scale of a similarity, a mirror among them; `None` for any other map.
 fn similar_scale(a: &Affine) -> Option<f64> {
-    let [x, y, z] = [a.x_axis(), a.y_axis(), a.z_axis()];
+    // the squares are taken where they fit: two infinite or two vanished ones would compare equal
+    let axes = [a.x_axis(), a.y_axis(), a.z_axis()];
+    let by = square_range(&axes);
+    let [x, y, z] = axes.map(|v| v * by);
     let k = x.length();
     let near = |v: f64, to: f64| (v - to).abs() <= 1e-12 * k * k;
     let square = near(y.dot(y), k * k) && near(z.dot(z), k * k);
     let right = near(x.dot(y), 0.0) && near(y.dot(z), 0.0) && near(z.dot(x), 0.0);
-    (k > 0.0 && square && right).then_some(k)
+    (k > 0.0 && square && right).then_some(k / by)
 }
 
 /// The most the normal of `n` turns, added up over the knot lines strictly inside `uv` where its
@@ -1198,6 +1201,22 @@ pub(crate) fn model_error(set: Set, volume: f64, reach: f64, error: &mut [f64]) 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    /// The scale of a placement is told at any size, also where the squares do not fit.
+    #[test]
+    fn a_placements_scale_is_read_at_any_size() {
+        use scx_num::vector3d::{Point3, Vec3};
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74).unwrap();
+        let [x, y, z] = [turn.x_axis(), turn.y_axis(), turn.z_axis()];
+        for k in [
+            1e-300, 1e-170, 1e-162, 1e-3, 1.0, 1e6, 1e153, 1e154, 1e160, 1e300,
+        ] {
+            let map = |s: f64| Affine::from_axes(x * k, y * (s * k), z * k, Point3::ORIGIN);
+            let got = similar_scale(&map(1.0)).unwrap();
+            assert!((got / k - 1.0).abs() < 1e-15, "{k:e}: {got:e}");
+            assert_eq!(similar_scale(&map(1.5)), None, "{k:e}");
+        }
+    }
 
     use scx_num::domain::ParamDomain;
     use scx_num::extent1d::Extent1d;
