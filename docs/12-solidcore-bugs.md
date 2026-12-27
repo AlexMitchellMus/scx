@@ -98,6 +98,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`ball-rim-chamfer-on-nets`](#ball-rim-chamfer-on-nets): a ball pocket's rim chamfered in a plate whose planes are nets takes off too much or too little.
 - [`chamfer-held-at-feet-short-on-a-round`](#chamfer-held-at-feet-short-on-a-round): an equal chamfer on a closed rim that crosses onto a round is built much smaller than asked on the round.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
+- [`foot-chamfer-over-rim-rounds-lost-at-the-seam`](#foot-chamfer-over-rim-rounds-lost-at-the-seam): a chamfer at a pipe's foot, over the rounded rims of the drum it stands on, comes out far too small at some places of the drum's seam, and passes the check.
 - [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
 - [`chamfer-open-chain-one-offset`](#chamfer-open-chain-one-offset): an equal chamfer along an open chain of several edges keeps one pair of offsets, so its size changes with the angle between the faces.
 - [`chamfer-single-edge-one-offset`](#chamfer-single-edge-one-offset): an equal chamfer of one edge comes out as one fixed offset gives it, far wider than asked where the faces' angle opens, and nothing says so.
@@ -9142,6 +9143,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): refused, `Status(1001)`, all six.
 - scx builds them, and the way back.
 - Row: PF9467. Evidence: crates/scx-offset/tests/direct/taper.rs.
+
+### `foot-chamfer-over-rim-rounds-lost-at-the-seam`
+
+**A chamfer at the foot of a pipe on a drum's side, wide enough to run onto the drum's rounded rims, comes out far too small at some places of the drum's seam, with no failure.**
+
+- Input: a cylinder of radius 50 and height 40 about z, turned from its section in the plane `s` degrees round from x, both rims rounded 6; a pipe of radius 12 along y through (35, *, h), up to y = 90, joined to it; its foot chamfered `d`.
+- Truth: where the seam stands does not change the solid, so each `h` and `d` has one volume. solidcore itself gives it at four other places of the seam (270, 0, 90 and, where it builds, 30), and on the drum with its far part cut away: 334661.517016 at h 20, d 2; 334891.977254 at h 20, d 3; 334663.346731, 334887.438785, 335211.749759 and 335638.203694 at h 21.5, d 2 to 5; 335211.749759 at h 18.5, d 4. The body with the plain foot has 334491.387758.
+- solidcore (pin 58b1877ee3, every fix on, run): at s = 200, h 20, d 2 it gives 334562.668324. At s = 45 it gives 334651.447176 (h 20, d 3), 334561.926138, 334647.558989, 334764.299378 and 334910.546379 (h 21.5, d 2 to 5) and 334764.299378 (h 18.5, d 4). The check finds nothing. Of 180 blends (rounds and chamfers of 1 to 5, h 20, 21.5 and 18.5, six places of the seam) these 7 are wrong and 17 are refused, 12 at s = 45 and 5 at s = 30, where the seam runs through the foot.
+- scx: one volume at every place of the seam it builds. Its chamfers are smaller than solidcore's by the ruling in `chamfer-section-chord-setback` (334862.665997 at h 20, d 3). Rounds agree with solidcore to 1e-6.
+- Row: PF10533. Evidence: crates/scx-blend/tests/foot_off_a_closed_side.rs.
 
 ### `chamfer-past-a-tangent-arc-doubled`
 
