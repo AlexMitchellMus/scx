@@ -118,24 +118,18 @@ impl Side<'_> {
         Some(q)
     }
 
-    /// The knot values strictly inside the extent on `axis`.
-    fn lines(&self, axis: usize) -> Vec<f64> {
+    /// The knot lines strictly inside the extent on `axis`, on whichever copies of a closed net
+    /// it lies ([`scx_nurbs_surface::NurbsSurface::knot_lines`]); `None` where they cannot be told.
+    fn lines(&self, axis: usize) -> Option<Vec<f64>> {
         let Surface::Nurbs(n) = self.s else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let (at, lo, hi) = if axis == 0 {
             (ParamAxis::U, self.e.x_min(), self.e.x_max())
         } else {
             (ParamAxis::V, self.e.y_min(), self.e.y_max())
         };
-        let kv = n.knot_vector(at);
-        let d = kv.domain();
-        let (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
-        kv.breakpoints_from(lo)
-            .take_while(|&(at, _)| at < hi)
-            .filter(|&(at, _)| at > lo)
-            .map(|(at, _)| at)
-            .collect()
+        Some(n.knot_lines(at, lo, hi)?.map(|l| l.at).collect())
     }
 }
 
@@ -863,10 +857,11 @@ impl Writer<'_> {
         let z = if closed { a } else { end(last, t1)? };
         // The crossings of the interior knot lines, in order.
         let mut stops = vec![(0, a)];
-        let lines: Vec<(bool, usize, Vec<f64>)> = [(false, self.net), (true, self.field)]
+        let lines: Option<Vec<(bool, usize, Vec<f64>)>> = [(false, self.net), (true, self.field)]
             .into_iter()
-            .flat_map(|(f, s)| [0, 1].map(|axis| (f, axis, s.lines(axis))))
+            .flat_map(|(f, s)| [0, 1].map(|axis| Some((f, axis, s.lines(axis)?))))
             .collect();
+        let lines = lines.ok_or(first)?;
         for (i, w) in pts.windows(2).enumerate() {
             let [p, r] = w else { continue };
             if !(clear(p) || i == 0 || clear(r) || i + 1 == last) {

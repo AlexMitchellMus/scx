@@ -502,3 +502,127 @@ fn parts_of_two_widths_share_their_apexes() {
     let along = pair(torus([1.3, -0.7, 2.1 + 1e-3], up, BIG, SMALL));
     assert!(!along.alike(zone) && !along.share_an_apex(zone));
 }
+
+/// Two spindles leaning by a slope of 0.0005, 45 degrees apart about z, each net's cut on the side it leans to.
+fn hair_apart() -> [Lemon; 2] {
+    let s = 0.0005_f64;
+    let c = (1.0 - s * s).sqrt();
+    let h = 0.5_f64.sqrt();
+    [(1.0, 0.0), (h, h)].map(|(x, y)| {
+        let z = Vec3::new(s * x, s * y, c);
+        let f = Frame::new(Point3::ORIGIN, z, Vec3::new(c * x, c * y, -s)).unwrap();
+        let mm = Length::from_mm;
+        let p = SpindlePart::new(&f, mm(BIG), mm(SMALL), TorusPart::Lemon).unwrap();
+        let Definition::Revolution(r) = p.surface().definition() else {
+            panic!("a revolution");
+        };
+        let t = r.spindle_torus(&p.over()).unwrap();
+        (Surface::Nurbs(Arc::new(p.to_nurbs().unwrap())), p.over(), t)
+    })
+}
+
+/// `s` over the box `[u0, u1, v0, v1]`, in shares of its whole extent, `u` moved by `turns`.
+fn boxed(s: &Lemon, [u0, u1, v0, v1]: [f64; 4], turns: f64) -> Lemon {
+    let (e, wide) = (s.1, s.1.x_length());
+    let u = |x: f64| e.x_min() + wide * (x + turns);
+    let v = |y: f64| e.y_min() + e.y_length() * y;
+    let over = Extent2d::from_bounds(u(u0), v(v0), u(u1), v(v1)).unwrap();
+    (s.0.clone(), over, s.2)
+}
+
+/// The length of the branches of `t`, each on both spindles within the bar asked for.
+fn length_on(t: &Traced, [a, b]: [&SpindleTorus; 2]) -> f64 {
+    let mut sum = 0.0;
+    for br in &t.branches {
+        let d = br.curve.domain();
+        let at = |k: i32| {
+            let q = br
+                .curve
+                .point(d.min() + d.length() * f64::from(k) / 64.0, Approach::Above)
+                .unwrap();
+            let p = Point3::new(q[0], q[1], q[2]);
+            assert!(off(a, p) <= 1e-5 && off(b, p) <= 1e-5, "{p:?}");
+            p
+        };
+        sum += (0..64).map(|k| at(k).distance(at(k + 1))).sum::<f64>();
+    }
+    sum
+}
+
+/// The curve two spindles share is in the answer whichever copy of a closed net a box lies on,
+/// either operand first (row PF10451: of the first box, on another copy, the whole curve was left
+/// out with no debt, as every foot came on the net's own copy).
+#[test]
+fn a_box_on_another_copy_of_a_net_keeps_its_curve() {
+    let [a, b] = hair_apart();
+    let (low, high) = (0.5 - 1.652e-7, 0.5 + 1.8e-7);
+    // The share of `a`'s turn, and the length of the curves there. The first is the box the
+    // check asked: the curve runs beside the widest circles, 2e-4 mm inside the box.
+    for (share, curves) in [([0.0, 0.0021596], 1), ([0.0, 0.2], 1), ([0.0, 0.7], 2)] {
+        let [u0, u1] = share;
+        let half = boxed(&a, [u0, u1, 0.0, low], 0.0);
+        let own = boxed(&b, [0.0, 1.0, high, 1.0], 0.0);
+        let (t, _) = cross(&half, &own, Proofs::Sample).unwrap();
+        let whole = length_on(&t, [&a.2, &b.2]);
+        assert_eq!(t.branches.len(), curves);
+        for [m, n] in [[-1.0, 0.0], [0.0, -1.0], [-1.0, -1.0], [2.0, -3.0]] {
+            let x = boxed(&a, [u0, u1, 0.0, low], m);
+            let y = boxed(&b, [0.0, 1.0, high, 1.0], n);
+            for (x, y) in [(&x, &y), (&y, &x)] {
+                let (t, _) = cross(x, y, Proofs::Sample).unwrap();
+                assert_eq!(t.debts().count(), 0, "{share:?} {m} {n}");
+                assert_eq!(t.branches.len(), curves, "{share:?} {m} {n}");
+                let l = length_on(&t, [&a.2, &b.2]);
+                assert!((l - whole).abs() <= 2e-5, "{share:?} {m} {n}: {l} {whole}");
+            }
+        }
+        // A box over the cut holds what its two parts hold.
+        let half = |k: f64| boxed(&b, [0.5 * k, 0.5 * (k + 1.0), high, 1.0], 0.0);
+        let parts: f64 = [half(0.0), half(1.0)]
+            .iter()
+            .map(|y| {
+                let x = boxed(&a, [u0, u1, 0.0, low], 0.0);
+                length_on(&cross(&x, y, Proofs::Sample).unwrap().0, [&a.2, &b.2])
+            })
+            .sum();
+        assert!((parts - whole).abs() <= 2e-5, "{share:?}: {parts} {whole}");
+        let over = boxed(&b, [-0.5, 0.5, high, 1.0], 0.0);
+        let x = boxed(&a, [u0, u1, 0.0, low], 0.0);
+        let (t, _) = cross(&x, &over, Proofs::Sample).unwrap();
+        let l = length_on(&t, [&a.2, &b.2]);
+        assert!((l - whole).abs() <= 2e-5, "{share:?}: {l} {whole}");
+    }
+}
+
+/// How far inside a box's side a curve is found: a hundredth of the tolerance, on any copy. A side
+/// as far on the curve's other side holds none.
+#[test]
+fn a_curve_is_found_a_hundredth_of_the_tolerance_inside_a_side() {
+    let [a, b] = hair_apart();
+    let e = a.1;
+    // The curve's height at `a`'s cut: on the plane through the centre square to the two axes' sum.
+    let cut = |v: f64| a.0.point(Point2::new(e.x_min(), v)) - Point3::ORIGIN;
+    let sum = a.2.axis + b.2.axis;
+    let (mut lo, mut hi) = (e.y_min(), e.y_max());
+    let rises = cut(lo).dot(sum) < cut(hi).dot(sum);
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        if (cut(mid).dot(sum) < 0.0) == rises {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let tall = 20.0 / e.y_length();
+    for (d, found) in [(1e-4, 1), (1e-5, 1), (1e-7, 1), (-1e-7, 0), (-1e-5, 0)] {
+        for n in [0.0, -1.0] {
+            let side = lo + d / tall;
+            let (u, w) = (e.x_min(), e.x_length());
+            let x = Extent2d::from_bounds(u, e.y_min(), u + 1e-5 * w, side).unwrap();
+            let x = (a.0.clone(), x, a.2);
+            let y = boxed(&b, [0.0, 1.0, 0.5, 1.0], n);
+            let (t, _) = cross(&x, &y, Proofs::Sample).unwrap();
+            assert_eq!(t.branches.len(), found, "{d} {n}");
+        }
+    }
+}

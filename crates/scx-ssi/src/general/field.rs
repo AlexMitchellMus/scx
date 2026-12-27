@@ -2657,6 +2657,29 @@ fn feet_on(fs: &Surface, fe: &Extent2d) -> Option<(Surface, f64)> {
     Some((Surface::Nurbs(Arc::new(part)), off))
 }
 
+/// The foot `at` of a point on the net `fs`, on the copy of a closed net nearest the extent `fe`.
+/// The search of a net's foot answers on the net's own copy, the one its knots are written on, and
+/// a face may lie on another, or over the cut between two (row PF10451: a spindle's half over
+/// `u` in -1..0 has every foot in 0..1, so each crossing of it was read as past its side and left
+/// out with nothing said). An analytic kind's own inversion does the same. A foot in the extent
+/// and one on a surface that is no closed net stay as they are, bit for bit.
+fn on_copy(fs: &Surface, fe: &Extent2d, at: Point2) -> Point2 {
+    let Surface::Nurbs(n) = fs else {
+        return at;
+    };
+    let moved = |axis, t: f64, lo: f64, hi: f64| match n.period(axis) {
+        Some(p) if t < lo || t > hi => {
+            let turns = ((lerp(lo, hi, 0.5) - t) / p).round();
+            if turns == 0.0 { t } else { t + turns * p }
+        }
+        _ => t,
+    };
+    Point2::new(
+        moved(ParamAxis::U, at.x, fe.x_min(), fe.x_max()),
+        moved(ParamAxis::V, at.y, fe.y_min(), fe.y_max()),
+    )
+}
+
 /// How near the field side a point is taken as its own foot there ([`Out::foot_beside`]), over the bar.
 const BESIDE: f64 = 1.0 / 64.0;
 
@@ -2704,6 +2727,7 @@ impl Out<'_> {
         let Some(at) = self.fs.point_near(p, from, budget, stop)? else {
             return Ok(None);
         };
+        let at = on_copy(self.fs, self.fe, at);
         let near = |q: Point2, d: f64| (self.fs.point(q) - p).length() <= d;
         if !near(at, BESIDE * self.bar) {
             return Ok(None);
@@ -2775,6 +2799,19 @@ impl Out<'_> {
                 .invert(p, near, Some(self.fe), budget, stop)
                 .map_err(refused)?;
             (inv, None)
+        };
+        // A net's foot comes on the net's own copy, the face may lie on another (row PF10451).
+        let inv = match inv {
+            Inversion::Outside(f) => {
+                let at = on_copy(self.fs, self.fe, f.at);
+                let f = Foot { at, ..f };
+                if self.fe.contains_point(at, 0.0) {
+                    Inversion::Inside(f)
+                } else {
+                    Inversion::Outside(f)
+                }
+            }
+            inside @ Inversion::Inside(_) => inside,
         };
         // A cone's implicit form has the other nappe too. The foot of a point there is the
         // apex, which the cone's extent may end at, so it reads as inside; it is not on the
@@ -3171,7 +3208,13 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
     ];
     let mut past = 0;
     for (bit, (on, axis, out)) in sides.into_iter().enumerate() {
-        if !on {
+        // A closed net runs on over its cut.
+        let around = if axis == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        if !on || n.period(around).is_some() {
             continue;
         }
         // The one-sided partial from inside the domain.
