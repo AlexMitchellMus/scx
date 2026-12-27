@@ -3432,3 +3432,292 @@ fn a_bevel_closes_in_two_steps_on_a_turned_block() {
         assert!((valid(&out.body, cx) - whole).abs() < near);
     }
 }
+
+/// Moving the walls can separate the openings of a stationary recess.
+/// A third mouth on X can leave the top in two pieces before the move.
+#[test]
+fn walls_pass_a_stationary_recess_at_a_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (dims, centre, r, travel) in [
+        ([20., 20., 20.], frame(0., 7., 6.), 5.5, 1.),
+        ([23., 23.5, 18.], frame(6., 5., 8.), 7., 0.2),
+        ([23., 23.5, 18.], frame(6., 5., 8.), 7., 0.4),
+    ] {
+        let ball = scx_make::sphere(&centre, mm(r), cx).unwrap().body;
+        // Scaling the cut also scales the recorded reach of its straight trims.
+        for k in [1., 2.] {
+            for group in 0..3 {
+                let fresh = |y: f64, cx: &mut Cx<'_>| {
+                    let x = if group > 0 { y } else { 0. };
+                    let [w, h, l] = dims;
+                    let block = scx_make::block(
+                        &frame(-0.5 * w - x, -0.5 * h, -0.5 * l),
+                        [w + x, h + y, l].map(mm),
+                        cx,
+                    )
+                    .unwrap()
+                    .body;
+                    let made =
+                        scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                            .unwrap()
+                            .body
+                            .compact()
+                            .0;
+                    if k == 1. {
+                        return made;
+                    }
+                    let mut draft = made.edit();
+                    draft
+                        .transform(&Affine::uniform_scaling(Point3::ORIGIN, k).unwrap(), &doc)
+                        .unwrap();
+                    draft.finish(&doc).unwrap().0
+                };
+                let mut b = fresh(0., cx);
+                for (by, at) in [(travel, travel), (-travel, 0.)] {
+                    let id = |n| {
+                        b.faces()
+                        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99))
+                        .unwrap()
+                        .id()
+                    };
+                    let mut ids = vec![id(Vec3::Y)];
+                    if group > 0 {
+                        ids.push(id(-Vec3::X));
+                    }
+                    if group == 2 {
+                        ids.reverse();
+                    }
+                    let made =
+                        direct::move_faces(&b, &ids, Motion::Offset(mm(k * by)), cx).unwrap();
+                    no_tool(&made.changes);
+                    for i in ids {
+                        assert_eq!(made.changes.faces.kept(i).len(), 1);
+                    }
+                    let sphere = b
+                        .faces()
+                        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+                        .unwrap()
+                        .id();
+                    let kept = made.changes.faces.kept(sphere);
+                    assert_eq!(kept.len(), 1);
+                    assert!(
+                        matches!(made.body.face(kept[0]).unwrap().surface(),Surface::Sphere(s) if s.frame().origin() == Point3::ORIGIN + (centre.origin()-Point3::ORIGIN)*k && s.radius() == mm(k*r))
+                    );
+                    b = made.body.compact().0;
+                    let want = fresh(at, cx);
+                    assert!((valid(&b, cx) - valid(&want, cx)).abs() < 1e-6);
+                    assert_eq!(b.faces().len(), want.faces().len());
+                    assert_eq!(b.edges().len(), want.edges().len());
+                    for p in want.vertices() {
+                        assert!(b.vertices().any(|q| q.point().distance(p.point()) < 1e-6));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The block from `lo` to `hi` less the ball about `c`.
+fn balled(
+    [lx, ly, lz]: [f64; 3],
+    [hx, hy, hz]: [f64; 3],
+    [x, y, z]: [f64; 3],
+    r: f64,
+    cx: &mut Cx<'_>,
+) -> Brep {
+    let size = [hx - lx, hy - ly, hz - lz].map(mm);
+    let block = scx_make::block(&frame(lx, ly, lz), size, cx).unwrap();
+    let ball = scx_make::sphere(&frame(x, y, z), mm(r), cx).unwrap();
+    scx_boolean::boolean(
+        &block.body,
+        &ball.body,
+        scx_boolean::BooleanOp::Subtract,
+        cx,
+    )
+    .unwrap()
+    .body
+    .compact()
+    .0
+}
+
+/// The faces of `b` that look along `n`.
+fn looking(b: &Brep, n: Vec3) -> Vec<FaceId> {
+    b.faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99),
+        )
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A ball across a narrow block parts its top. Picked whole, the top goes up
+/// past the two ridges and is one wall with a window, and comes down into two
+/// again. One of its pieces is not the wall.
+#[test]
+fn a_top_the_recess_has_parted_moves_whole_past_its_ridges() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (lo, hi, c, r) = ([-10., -4., -10.], [10., 4., 10.], [0., 0., 6.], 6.);
+    let b = balled(lo, hi, c, r, cx);
+    let start = valid(&b, cx);
+    let top = looking(&b, Vec3::Z);
+    assert_eq!(top.len(), 2);
+    // Three windows apart from each other: the ball less three caps.
+    let pi = std::f64::consts::PI;
+    let cap = |depth: f64| pi * (r - depth) * (r - depth) * (2. * r + depth) / 3.;
+    let open = 20. * 8. * 21. - (4. / 3. * pi * r * r * r - 2. * cap(4.) - cap(5.));
+    for ids in [vec![top[0], top[1]], vec![top[1], top[0]]] {
+        let up = direct::move_faces(&b, &ids, Motion::Offset(mm(1.)), cx).unwrap();
+        no_tool(&up.changes);
+        assert!((valid(&up.body, cx) - open).abs() < 1e-6);
+        let one = looking(&up.body, Vec3::Z);
+        assert_eq!(one.len(), 1);
+        for &i in &top {
+            assert_eq!(up.changes.faces.kept(i), one);
+        }
+        let down = direct::move_faces(&up.body, &one, Motion::Offset(mm(-1.)), cx).unwrap();
+        assert!((valid(&down.body, cx) - start).abs() < 1e-6);
+        let mut two = down.changes.faces.kept(one[0]);
+        two.sort_unstable();
+        assert_eq!(two, looking(&down.body, Vec3::Z));
+        assert_eq!(two.len(), 2);
+
+        // By planes of their own, which a step apart are no one wall.
+        let to = |i: FaceId, d: f64| {
+            let by = Affine::translation(Vec3::Z * d);
+            (i, b.face(i).unwrap().surface().transformed(&by).unwrap().0)
+        };
+        let level = [to(ids[0], 1.), to(ids[1], 1.)];
+        let up = direct::replace_faces(&b, &level, cx).unwrap();
+        assert!((valid(&up.body, cx) - open).abs() < 1e-6);
+        assert_eq!(looking(&up.body, Vec3::Z).len(), 1);
+        let step = [to(ids[0], 1.), to(ids[1], 1.001)];
+        assert!(direct::replace_faces(&b, &step, cx).is_err());
+        assert!(direct::move_faces(&b, &ids[..1], Motion::Offset(mm(1.)), cx).is_err());
+    }
+}
+
+/// The wall goes in past the end of a slanted one, which is gone, and past two
+/// ridges the ball then opens. The healed stock cannot follow that, and the
+/// recess as it is can.
+#[test]
+fn a_wall_joins_two_windows_and_uses_up_a_slanted_neighbour() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (c, r) = ([5., -6., 6.], 4.5);
+    let whole = balled([-10.; 3], [10.; 3], c, r, cx);
+    let n = Vec3::new(1., 1., 0.) * 0.5_f64.sqrt();
+    let at = Frame::new(Point3::new(9., 9., -20.), n, Vec3::Z).unwrap();
+    let at = Frame::new(at.origin() - at.y().as_vec() * 20., n, Vec3::Z).unwrap();
+    let tool = scx_make::block(&at, [40., 40., 20.].map(mm), cx).unwrap();
+    let b = scx_boolean::boolean(&whole, &tool.body, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    assert_eq!(b.faces().len(), 8);
+    let wall = looking(&b, Vec3::X);
+    let made = direct::move_faces(&b, &wall, Motion::Offset(mm(-3.2)), cx).unwrap();
+    let want = balled([-10.; 3], [6.8, 10., 10.], c, r, cx);
+    assert_eq!(made.body.faces().len(), want.faces().len());
+    assert!((valid(&made.body, cx) - valid(&want, cx)).abs() < 1e-6);
+}
+
+/// The straight edges of a scaled cut carry a measured allowance. It says how far
+/// an edge may be off, not that it is: a corner that is off by more than the
+/// resolution keeps the recess from being cut anew, near the ball or far from it.
+#[test]
+fn an_allowance_does_not_hide_a_corner_that_is_off() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let made = balled([-10.; 3], [10.; 3], [0., 7., 6.], 5.5, cx);
+    let mut draft = made.edit();
+    draft
+        .transform(&Affine::uniform_scaling(Point3::ORIGIN, 2.).unwrap(), &doc)
+        .unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    let walls = [side_at(&b, Vec3::Y), side_at(&b, -Vec3::X)];
+    for at in [Point3::new(20., 20., 20.), Point3::new(-20., -20., -20.)] {
+        for (off, builds) in [(0., true), (2e-6, true), (3e-4, false)] {
+            let v = b
+                .vertices()
+                .find(|v| v.point().distance(at) < 1e-6)
+                .unwrap();
+            let id = v.id();
+            let mut draft = b.edit();
+            let wide = std::sync::Arc::new(scx_num::cert::Recorded {
+                acc: scx_num::Accuracy::new(mm(1e-3)).unwrap(),
+                basis: scx_num::cert::Basis::Measured,
+            });
+            for e in b.edges().filter(|e| e.ends().contains(&id)) {
+                draft.edge_mut(e.id()).unwrap().accuracy = Some(wide.clone());
+            }
+            let corner = draft.vertex_mut(id).unwrap();
+            corner.point = at + Vec3::new(off, 0., 0.);
+            corner.accuracy = Some(wide);
+            let b = draft.finish(&doc).unwrap().0;
+            let made = direct::move_faces(&b, &walls, Motion::Offset(mm(2.)), cx);
+            assert_eq!(made.is_ok(), builds, "{at:?} {off}: {:?}", made.err());
+            if let Ok(made) = made {
+                let want = balled([-22., -20., -20.], [20., 22., 20.], [0., 14., 12.], 11., cx);
+                assert!((valid(&made.body, cx) - valid(&want, cx)).abs() < 5e-3);
+            }
+        }
+    }
+}
+
+/// The pieces of a parted wall go to planes a hair apart, or to one plane on
+/// two frames. The wall is one, on one of the two planes, whichever piece was
+/// picked first, and the body is the one cut there.
+#[test]
+fn a_parted_wall_takes_one_plane_whatever_the_order_of_its_picks() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (c, r) = ([0., 0., 6.], 6.);
+    let b = balled([-10., -4., -10.], [10., 4., 10.], c, r, cx);
+    let top = looking(&b, Vec3::Z);
+    let &[one, two] = top.as_slice() else {
+        panic!("{top:?}")
+    };
+    let to = |i: FaceId, x: f64, z: f64| {
+        let by = Affine::translation(Vec3::new(x, 0., z));
+        (i, b.face(i).unwrap().surface().transformed(&by).unwrap().0)
+    };
+    // The second piece is sent above and below the first, and across on its plane.
+    for (x, z) in [(0., 1.000_009), (0., 0.999_991), (2., 1.), (-2., 1.000_001)] {
+        let ask = [to(one, 0., 1.), to(two, x, z)];
+        let [first, second] = [[0, 1], [1, 0]].map(|order| {
+            let ask = order.map(|i: usize| ask.get(i).unwrap().clone());
+            let made = direct::replace_faces(&b, &ask, cx).unwrap();
+            let new = looking(&made.body, Vec3::Z);
+            assert_eq!(new.len(), 1);
+            for old in [one, two] {
+                assert_eq!(made.changes.faces.kept(old), new);
+            }
+            let plane = made.body.face(*new.first().unwrap()).unwrap();
+            let plane = plane.surface().clone();
+            assert!(ask.iter().any(|(_, s)| *s == plane), "{plane:?}");
+            let Surface::Plane(p) = &plane else { panic!() };
+            let high = p.frame().origin().z;
+            let want = balled([-10., -4., -10.], [10., 4., high], c, r, cx);
+            assert!((valid(&made.body, cx) - valid(&want, cx)).abs() < 1e-8);
+            (plane, made)
+        });
+        assert_eq!(first.0, second.0, "{x} {z}");
+        assert_eq!(first.1.changes, second.1.changes, "{x} {z}");
+        let at = |m: &Done<Moved>| -> Vec<_> {
+            m.body.vertices().map(|v| (v.id(), v.point())).collect()
+        };
+        assert_eq!(at(&first.1), at(&second.1), "{x} {z}");
+    }
+    // A step apart they are no one wall, in either order.
+    for order in [[0, 1], [1, 0]] {
+        let ask = [to(one, 0., 1.), to(two, 0., 1.000_03)];
+        let ask = order.map(|i: usize| ask.get(i).unwrap().clone());
+        assert!(direct::replace_faces(&b, &ask, cx).is_err());
+    }
+}

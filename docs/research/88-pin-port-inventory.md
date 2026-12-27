@@ -171893,3 +171893,26 @@ Two patches of one cone or cylinder, their straight divider ending on a face tha
 - Left: a vertex on a fixed arc of a curved face prefers a crossing on the arc's old run to a much nearer one just past its end (`OnRun::First`, row PF10042), so a round face
   moved sideways can take the far crossing of the recess's mouth and is refused, divided or not; the pin builds it. Nets: a divider of a net is not followed.
 - Tests: scx-local `round_divider.rs`, the PRs' own, and the two-pin line, a long cycle and its walk in `replace.rs`. sampled: none new. retries: none.
+
+## PF9896 as built (12-26, PR #682)
+
+Flat walls moved past a stationary ball recess, so that a notch over a ridge parts into two windows or two windows join.
+`direct/feature/ridge/shift.rs` heals the ball out of the stock, moves the walls together and cuts the same ball again, as
+PF9522 does for a ball that moves itself.
+
+- **Decided from the input.** Filter: the ball's distance to the lines of two walls changes sign. Then on the healed stock,
+  before it is moved (`stands`): convex, plane faces only, each corner in its new place on its own three walls and inside
+  all others. Then the ridges as segments, before and after, with every corner, wall and ridge off the ball by more than the
+  zone. Any of these missing: the ordinary edit, as before. Once the ball is cut its answer is final, a refusal too.
+- **A wall in pieces** (the ball has parted the top) is one wall of the healed stock. All its pieces picked and sent to one
+  plane move it; one piece, or pieces sent a step apart, are left to the ordinary edit. Planes apart within the resolution,
+  or on two frames, are one: the least face id's serves the cut and the chart, whatever the order of the picks.
+- **Allowances.** A scaled body's straight edges carry `Measured` records, and the healed ridge needs plain ones.
+  `measured_lines` takes a record off only where the stored line is within the zone of both walls and both vertices, by
+  enclosures: rounding far from the origin counts against it. An edge that is really off keeps the body out of this route.
+- **Out of scope**, answered as before: contact, a corner in the ball, a ball in two faces (a tip cut loose), any other
+  curved face, a stock that is not convex or loses a wall, one piece of a parted wall.
+- **Table:** 300 random blocks, a third with a slanted wall, 16 edits each, asked in both pick orders where they move more
+  than one face: 8060 requests. Of the 3767 that part or join at a ridge main
+  builds 397 right, now 2529; none that main builds is lost or has another volume. Truth: slices of the half-spaces less the
+  ball. Tests: scx-offset `tests/direct/vanish.rs`. sampled: none. retries: none.
