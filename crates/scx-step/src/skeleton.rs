@@ -256,8 +256,11 @@ fn plain_face(ex: &Exchange, id: u64) -> Result<FacePlan> {
     })
 }
 
+/// Asked before each face of a shell is read; what it gives ends the read.
+type Each<'a> = &'a mut dyn FnMut() -> Result<()>;
+
 /// A shell's plan: `CLOSED_SHELL`, `OPEN_SHELL`, or an `ORIENTED_*_SHELL` of one.
-fn shell(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
+fn shell(ex: &Exchange, id: u64, role: ShellRole, each: Each<'_>) -> Result<ShellPlan> {
     let e = get(ex, id)?;
     if let Some(p) = e
         .record("ORIENTED_CLOSED_SHELL")
@@ -275,11 +278,11 @@ fn shell(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
         })?;
         // One level only: an oriented shell of an oriented shell is not a shell, and this
         // keeps a cycle of them from recursing.
-        let mut s = plain(ex, inner, role).map_err(|x| x.within(id))?;
+        let mut s = plain(ex, inner, role, each).map_err(|x| x.within(id))?;
         s.reversed ^= !same;
         return Ok(s);
     }
-    plain(ex, id, role)
+    plain(ex, id, role, each)
 }
 
 /// The shells that the body `e` lists, each without the `ORIENTED_*_SHELL` that turns it, and the list
@@ -319,7 +322,7 @@ pub(crate) fn bounds_listed(ex: &Exchange, id: u64) -> Option<(u64, usize)> {
 }
 
 /// A `CLOSED_SHELL` or `OPEN_SHELL`, or the `CONNECTED_FACE_SET` they are kinds of.
-fn plain(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
+fn plain(ex: &Exchange, id: u64, role: ShellRole, each: Each<'_>) -> Result<ShellPlan> {
     let e = get(ex, id)?;
     let (p, closed) = if let Some(p) = e.record("CLOSED_SHELL") {
         (p, true)
@@ -335,7 +338,10 @@ fn plain(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     let ids = refs(id, p, 1)?;
     let faces = ids
         .into_iter()
-        .map(|f| face(ex, f).map_err(|x| x.within(id)))
+        .map(|f| {
+            each()?;
+            face(ex, f).map_err(|x| x.within(id))
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok(ShellPlan {
         entity: id,
@@ -357,15 +363,26 @@ pub(crate) fn body(
     kind: BodyKind,
     closed_models: ClosedModels,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
+    body_while(ex, id, kind, closed_models, &mut || Ok(()))
+}
+
+/// [`body`], which ends with what `each` gives before a face where that is an error.
+pub(crate) fn body_while(
+    ex: &Exchange,
+    id: u64,
+    kind: BodyKind,
+    closed_models: ClosedModels,
+    each: Each<'_>,
+) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     let e = get(ex, id)?;
     let p = e.params();
     match kind {
         BodyKind::ManifoldSolidBrep | BodyKind::FacetedBrep | BodyKind::BrepWithVoids => {
-            let mut shells =
-                vec![shell(ex, reference(id, p, 1)?, ShellRole::Outer).map_err(|x| x.within(id))?];
+            let outer = shell(ex, reference(id, p, 1)?, ShellRole::Outer, each);
+            let mut shells = vec![outer.map_err(|x| x.within(id))?];
             if kind == BodyKind::BrepWithVoids {
                 for v in refs(id, p, 2)? {
-                    shells.push(shell(ex, v, ShellRole::Void).map_err(|x| x.within(id))?);
+                    shells.push(shell(ex, v, ShellRole::Void, each).map_err(|x| x.within(id))?);
                 }
             }
             Ok((SolidOrSheet::Solid, shells))
@@ -373,7 +390,7 @@ pub(crate) fn body(
         BodyKind::ShellBasedSurfaceModel => {
             let mut shells = refs(id, p, 1)?
                 .into_iter()
-                .map(|s| shell(ex, s, ShellRole::Model).map_err(|x| x.within(id)))
+                .map(|s| shell(ex, s, ShellRole::Model, each).map_err(|x| x.within(id)))
                 .collect::<Result<Vec<_>>>()?;
             if closed_models == ClosedModels::Surfaces && shells.iter().all(|s| s.closed) {
                 for s in &mut shells {
@@ -393,7 +410,7 @@ pub(crate) fn body(
                 faces: Vec::new(),
             };
             for set in refs(id, p, 1)? {
-                let set = shell(ex, set, ShellRole::Surface).map_err(|x| x.within(id))?;
+                let set = shell(ex, set, ShellRole::Surface, each).map_err(|x| x.within(id))?;
                 all.faces.extend(set.faces.into_iter().map(|mut f| {
                     f.reversed ^= set.reversed;
                     f
@@ -532,7 +549,10 @@ pub(crate) fn unlisted_body(
             } else {
                 ShellRole::Model
             };
-            Ok((SolidOrSheet::Sheet, vec![shell(ex, id, role)?]))
+            Ok((
+                SolidOrSheet::Sheet,
+                vec![shell(ex, id, role, &mut || Ok(()))?],
+            ))
         }
         Unlisted::Face => Ok((
             SolidOrSheet::Sheet,

@@ -117,16 +117,70 @@ pub(crate) struct Met {
     again: usize,
 }
 
+/// How many entries of lists, or nodes gone through again, are one unit of a build's work.
+const ENTRIES: usize = 64;
+
+/// The build that a tree is read again for.
+struct Again<'a> {
+    /// What is left of its budget.
+    work: &'a mut Budget,
+    /// Whether it is to stop.
+    stopped: &'a dyn Fn() -> bool,
+    /// The entries charged for that are not read yet.
+    ahead: usize,
+    /// What ended the read, where the data did not.
+    ended: Option<BuildError>,
+}
+
 /// What is read for the tree of one solid, counted with that of those before.
 pub(super) struct Count<'a> {
     met: &'a mut Met,
     /// The solid.
     of: u64,
+    /// None where a file is read, which has limits of its own and no budget.
+    build: Option<Again<'a>>,
 }
 
-impl Count<'_> {
-    /// Counts the node `#id`, before it is read.
+impl<'a> Count<'a> {
+    /// The count of the solid `#of` where its file is read.
+    pub(super) const fn of_file(of: u64, met: &'a mut Met) -> Self {
+        let build = None;
+        Self { met, of, build }
+    }
+
+    /// Charges a build for `entries` before they are read, and asks whether it is to stop.
+    ///
+    /// # Errors
+    ///
+    /// Any, where the build ends here: [`Again::ended`] has why, and [`read_again`] gives that.
+    fn charge(&mut self, entries: usize) -> Result<(), P21Error> {
+        let Some(build) = &mut self.build else {
+            return Ok(());
+        };
+        let ended = if (build.stopped)() {
+            BuildError::Cancelled
+        } else {
+            let units = entries.saturating_sub(build.ahead).div_ceil(ENTRIES);
+            let paid = build.ahead.saturating_add(units.saturating_mul(ENTRIES));
+            build.ahead = paid.saturating_sub(entries);
+            match build.work.charge(u64::try_from(units).unwrap_or(u64::MAX)) {
+                Ok(()) => return Ok(()),
+                Err(why) => BuildError::Exhausted(why),
+            }
+        };
+        build.ended = Some(ended);
+        let (id, limit) = (self.of, entries);
+        Err(Limit::TooManyInstances { id, limit }.into())
+    }
+
+    /// Asks a build whether it is to stop, before an entry that is counted is read.
+    pub(super) fn go_on(&mut self) -> Result<(), P21Error> {
+        self.charge(0)
+    }
+
+    /// Counts the node `#id`, before it is read. It is a unit of a build's work.
     fn node(&mut self, id: u64) -> Result<(), P21Error> {
+        self.charge(ENTRIES)?;
         let first = self.met.nodes.insert(id);
         self.add(usize::from(!first))
     }
@@ -134,7 +188,9 @@ impl Count<'_> {
     /// Counts the list of the entity `#id`, before its `length` entries are read: the bounds of a face,
     /// the edges of a loop, the segments of a composite curve or the faces of a shell. The first time it
     /// is no more than the file has. Two faces may list one loop, so it is not the area that is counted.
+    /// A build is charged for it each time.
     pub(super) fn list(&mut self, id: u64, length: usize) -> Result<(), P21Error> {
+        self.charge(length)?;
         let first = self.met.lists.insert(id);
         self.add(if first { 0 } else { length })
     }
@@ -181,20 +237,54 @@ pub(super) fn read(
     ex: &Exchange,
     id: u64,
     context: &Resolved,
-    met: &mut Met,
+    count: &mut Count<'_>,
 ) -> Result<Tree, P21Error> {
-    let tree = nodes(ex, id, context, met).and_then(Tree::joined);
+    let tree = nodes(ex, id, context, count).and_then(|tree| tree.joined(count));
     tree.map_err(|e| e.within(id))
 }
 
-fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tree, P21Error> {
+/// The tree of `body`, read again for its build on what is left of `work`, which ends once it is
+/// `stopped`: that is asked, and the work charged, before each node, list and entry of a list.
+///
+/// # Errors
+///
+/// [`BuildError::Cancelled`], [`BuildError::Exhausted`], and [`BuildError::Malformed`] as [`read()`].
+pub(super) fn read_again(
+    ex: &Exchange,
+    body: &ImportedBody,
+    stopped: &dyn Fn() -> bool,
+    work: &mut Budget,
+) -> Result<Tree, BuildError> {
+    let mut count = Count {
+        met: &mut Met::default(),
+        of: body.entity,
+        build: Some(Again {
+            work,
+            stopped,
+            ahead: 0,
+            ended: None,
+        }),
+    };
+    let tree = read(ex, body.entity, &body.context, &mut count);
+    match count.build.and_then(|build| build.ended) {
+        Some(why) => Err(why),
+        None => Ok(tree?),
+    }
+}
+
+fn nodes(
+    ex: &Exchange,
+    id: u64,
+    context: &Resolved,
+    count: &mut Count<'_>,
+) -> Result<Tree, P21Error> {
     let mut reader = Reader::new(ex, context.units);
-    let mut count = Count { met, of: id };
     let mut tree = Tree { nodes: Vec::new() };
     // The place of each node, none while what it is made of is still read.
     let mut placed: BTreeMap<u64, Option<usize>> = BTreeMap::new();
     let mut steps = vec![Step::Read(id)];
     while let Some(step) = steps.pop() {
+        count.go_on()?;
         let node = match step {
             Step::Read(node) => node,
             Step::Place(node, made) => {
@@ -226,7 +316,7 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
             None => placed.insert(node, None),
         };
         count.node(node)?;
-        let made = if let Some(shells) = shells(ex, node, &mut count)? {
+        let made = if let Some(shells) = shells(ex, node, count)? {
             What::Shells(shells)
         } else {
             match reader.solid(node)? {
@@ -261,17 +351,14 @@ fn nodes(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> Result<Tr
                     steps.extend([Step::Read(second), Step::Read(first)]);
                     continue;
                 }
-                solid => {
-                    let count = &mut count;
-                    What::Solid(super::planned(
-                        ex,
-                        node,
-                        &solid,
-                        &mut reader,
-                        context,
-                        count,
-                    )?)
-                }
+                solid => What::Solid(super::planned(
+                    ex,
+                    node,
+                    &solid,
+                    &mut reader,
+                    context,
+                    count,
+                )?),
             }
         };
         let place = tree.add(node, made);
@@ -297,12 +384,15 @@ fn shells(
                 // And the shell itself.
                 count.list(shell, faces.len() + 1)?;
                 for id in faces.iter().filter_map(Param::as_ref_id) {
+                    count.go_on()?;
                     if let Some((face, bounds)) = skeleton::bounds_listed(ex, id) {
                         count.list(face, bounds)?;
                     }
                 }
             }
-            Ok(Some(skeleton::body(ex, id, kind, ClosedModels::Solids)?.1))
+            let each = &mut || count.go_on();
+            let read = skeleton::body_while(ex, id, kind, ClosedModels::Solids, each)?;
+            Ok(Some(read.1))
         }
         Some(BodyKind::ShellBasedSurfaceModel | BodyKind::FaceBasedSurfaceModel) => {
             let why = EntityCause::WrongType {
@@ -375,11 +465,14 @@ impl Tree {
 
     /// The tree with each operation whose first operand is one of the same kind, that nothing else
     /// is made of, joined with that: `(a - b) - c` is `a` less both.
-    fn joined(mut self) -> Result<Self, P21Error> {
+    fn joined(mut self, count: &mut Count<'_>) -> Result<Self, P21Error> {
+        // Each node is gone through for its uses, here and for the build, and to join it.
+        count.charge(self.nodes.len().saturating_mul(3))?;
         let uses = self.uses();
         // How many operations stand one on the other up to each node.
         let mut heights = vec![0; self.nodes.len()];
         for at in 0..self.nodes.len() {
+            count.go_on()?;
             let (done, open) = self.nodes.split_at_mut(at);
             let Some(Node { entity, what }) = open.first_mut() else {
                 continue;
@@ -725,7 +818,8 @@ fn side_of(
     Ok((Some(part.0), work))
 }
 
-/// What `operation` makes on what is `left`.
+/// What `operation` makes on what is `left`. All that it spent has to be left, whatever its own report
+/// has of that.
 fn metered(
     cx: &mut Cx<'_>,
     left: &mut Left<'_>,
@@ -739,11 +833,14 @@ fn metered(
     ));
     // What a refused operation spent is in no report.
     let unreported = cx.scratch.take_unreported(before);
-    for of in [&mut *left.all, &mut left.operations] {
-        of.record(unreported);
-        of.record(done.as_ref().map_or(0, |(_, work)| *work));
+    let spent = unreported.saturating_add(done.as_ref().map_or(0, |(_, work)| *work));
+    // Both have it, whichever ran out.
+    let within = [left.all.charge(spent), left.operations.charge(spent)];
+    let made = done?.0;
+    for fits in within {
+        fits?;
     }
-    Ok(done?.0)
+    Ok(made)
 }
 
 fn of_boolean(node: u64, cause: BooleanError) -> BuildError {
@@ -755,6 +852,9 @@ fn of_boolean(node: u64, cause: BooleanError) -> BuildError {
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::fmt::Write as _;
+
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_check::Undecided;
     use scx_num::budget::Stop;
@@ -823,8 +923,106 @@ mod tests {
         let (made, used) = done(MAX_TREE_WORK);
         assert_eq!(made, Ok(true));
         assert!(used > 0);
-        let why = done(0).0.unwrap_err();
-        assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
-        assert!(matches!(why, BuildError::Tree { entity: 7, .. }), "{why:?}");
+        assert_eq!(done(used).0, Ok(true));
+        for limit in [0, used - 1] {
+            let why = done(limit).0.unwrap_err();
+            assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
+            assert!(matches!(why, BuildError::Tree { entity: 7, .. }), "{why:?}");
+        }
+    }
+
+    /// An operation that is done counts with what it spent and does not report, for both limits, and
+    /// is refused where the two are more than one of them has.
+    #[test]
+    fn what_an_operation_does_not_report_has_to_fit_too() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut done = |all: u64, operations: u64| {
+            let (mut all, operations) = (Budget::new(all), Budget::new(operations));
+            let mut left = Left {
+                all: &mut all,
+                operations,
+            };
+            let made = metered(&mut cx, &mut left, |cx| {
+                cx.scratch.note_unreported(3);
+                Ok((None, 4))
+            });
+            assert_eq!([left.all.used(), left.operations.used()], [7, 7]);
+            made.map(|_| ())
+        };
+        assert_eq!(done(7, 7), Ok(()));
+        let short = Err(BooleanError::Exhausted { limit: 6 });
+        assert_eq!(done(6, 7), short);
+        assert_eq!(done(7, 6), short);
+    }
+
+    /// The build's own read of a tree ends where it is stopped, before anything more is read, and
+    /// where its budget does, each said as what it is: down a long chain of operations, and along the
+    /// faces of one shell.
+    #[test]
+    fn a_read_for_a_build_ends_where_the_build_does() {
+        const LONG: usize = 3_000;
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let block = primitive(Primitive::Block(Frame::WORLD, [1.0; 3]), &mut cx).unwrap();
+        let listed = [Body::new("block", &block)];
+        let file = write_bodies("part", &listed, &WriteOptions::default(), &mut cx).unwrap();
+        let text = file.into_parts().0.text;
+        let parse = |text: &str| scx_p21::parse(text).unwrap().exchange;
+        let first = crate::read(&parse(&text), &crate::ReadOptions::default()).unwrap();
+        let of = &first.bodies[0];
+        let (solid, face) = (of.entity, of.shells[0].faces[0].entity);
+
+        let mut chain = String::new();
+        for id in 900_001..=900_000 + LONG {
+            let before = if id == 900_001 { solid } else { id as u64 - 1 };
+            writeln!(
+                chain,
+                "#{id}=BOOLEAN_RESULT('',.UNION.,#{before},#{solid});"
+            )
+            .unwrap();
+        }
+        let faces = vec![format!("#{face}"); LONG].join(",");
+        let wide = format!(
+            "#900001=CLOSED_SHELL('',({faces}));\n#900002=MANIFOLD_SOLID_BREP('',#900001);\n"
+        );
+        // How often each asks at least: before each node; and before each face, for its bounds and to
+        // read it.
+        for (records, entity, least) in [
+            (chain, 900_000 + LONG as u64, LONG),
+            (wide, 900_002, 2 * LONG),
+        ] {
+            let (head, tail) = text.rsplit_once("ENDSEC;").unwrap();
+            let ex = parse(&format!("{head}{records}ENDSEC;{tail}"));
+            let body = ImportedBody {
+                entity,
+                ..of.clone()
+            };
+            // The read that is stopped when it asks for the time `at`, on a budget of `limit`: what it
+            // gives, how often it asked and what it spent.
+            let read = |at: usize, limit: u64| {
+                let asked = AtomicUsize::new(0);
+                let stopped = || asked.fetch_add(1, Ordering::Relaxed) >= at;
+                let mut work = Budget::new(limit);
+                let tree = read_again(&ex, &body, &stopped, &mut work);
+                (tree.map(|_| ()), asked.into_inner(), work.used())
+            };
+            let (whole, asked, used) = read(usize::MAX, u64::MAX);
+            assert_eq!(whole, Ok(()));
+            assert!(asked > least, "{asked}");
+            assert_eq!(read(usize::MAX, used).0, Ok(()));
+            for at in [0, 1, asked / 2, asked - 1] {
+                let (made, times, spent) = read(at, u64::MAX);
+                assert_eq!((made, times), (Err(BuildError::Cancelled), at + 1));
+                assert!(spent <= used && (at > 0 || spent == 0), "{spent}");
+            }
+            for limit in [0, 1, used / 2, used - 1] {
+                let (made, times, _) = read(usize::MAX, limit);
+                assert_eq!(made, Err(BuildError::Exhausted(Exhausted { limit })));
+                assert!(times < asked, "{times}");
+            }
+        }
     }
 }

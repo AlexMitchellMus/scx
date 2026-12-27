@@ -138,7 +138,10 @@ fn of_surface(
     if boolean(id, p, 3)? || curves.iter().filter(outer).count() > 1 {
         return Err(fail(id, EntityCause::Invalid(InvalidValue::SolidBoundary)));
     }
-    let mut counted = |id, segments| count.list(id, segments);
+    let mut counted = |id, segments| match segments {
+        Some(segments) => count.list(id, segments),
+        None => count.go_on(),
+    };
     curves::check(ex, &curves, &mut counted).map_err(|e| e.within(id))?;
     let bound = |entity| Bound { entity, up: true };
     Ok(curves.into_iter().map(bound).collect())
@@ -193,6 +196,7 @@ fn of_loop(
     }
     count.list(entity, own).map_err(|e| e.within(id))?;
     for oriented in refs(entity, p, 1)? {
+        count.go_on()?;
         let e = get(ex, oriented)?;
         // (name, edge_start, edge_end, edge_element, orientation)
         let p = e

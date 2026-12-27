@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 use std::fmt::Write;
 
 use scx_brep::op::Removal;
+use scx_num::budget::Exhausted;
 use scx_num::error::ErrorKind;
 use scx_p21::P21Error;
 use scx_p21::error::Limit;
@@ -567,15 +568,7 @@ fn a_build_that_does_not_end() {
     build(all, false).0.unwrap();
     let mut nodes = Vec::new();
     for part in 0..20 {
-        let why = match build(all * part / 20, false).0 {
-            Err(why) => why,
-            // An operation may end a little past the limit it is given: then it is done, all of it.
-            Ok(b) => {
-                let volume = 2000.0 - 4.5 * PI;
-                near(measure(&b.body).volume, volume, volume, "volume");
-                continue;
-            }
-        };
+        let why = build(all * part / 20, false).0.unwrap_err();
         assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
         if let BuildError::Tree { entity, .. } = why {
             nodes.push(entity);
@@ -584,6 +577,24 @@ fn a_build_that_does_not_end() {
     // The further the budget reaches, the nearer to the root.
     nodes.dedup();
     assert_eq!(nodes, [43, 42, 41]);
+}
+
+/// The build reads a tree again on its own budget: a long one ends there, before a body is made.
+#[test]
+fn a_build_that_ends_while_it_reads() {
+    let long = 4_000;
+    let root = format!("BOOLEAN_RESULT('',.UNION.,#{},#51)", 999 + long);
+    let ex = exchange(&rooted(&root, &chain(vec!["UNION"; long], true)));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let body = read.bodies.iter().find(|b| b.entity == 40).unwrap();
+    let (doc, stop, limit) = (Document::default(), Stop::new(), 1_000);
+    let settings = Settings::new().with_budget(limit);
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let why = scx_step::build(&ex, body, &mut cx).unwrap_err();
+    assert_eq!(why, BuildError::Exhausted(Exhausted { limit }));
+    // A unit for each node, and the one that is not there.
+    assert_eq!(scratch.charged(), limit + 1);
 }
 
 /// The operations #1000 and on, one for each of `operators`, each done on the one before (the first

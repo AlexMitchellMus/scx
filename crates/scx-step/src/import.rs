@@ -345,7 +345,8 @@ pub enum BuildError {
     /// steps decided before they saw the stop (the pin's `STEP import cancelled`, #25377).
     Cancelled,
     /// The caller's budget ran out during the build's own counted work (the seam pass's
-    /// count of a sphere face's slit uses and their removal, row PF5714).
+    /// count of a sphere face's slit uses and their removal, row PF5714; the read of a solid's tree
+    /// for its build).
     Exhausted(scx_num::budget::Exhausted),
 }
 

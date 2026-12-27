@@ -729,7 +729,8 @@ pub(crate) fn near(context: &Resolved) -> f64 {
 }
 
 /// Whether every composite curve that the curves `ids` are made of is there, and none is made of
-/// itself. Each is gone through once, and `counted` with how many segments it has before that.
+/// itself. Each is gone through once. `counted` is asked before each curve is looked at, and with how
+/// many segments a composite one has before they are read.
 ///
 /// # Errors
 ///
@@ -738,15 +739,16 @@ pub(crate) fn near(context: &Resolved) -> f64 {
 pub(crate) fn check(
     ex: &Exchange,
     ids: &[u64],
-    counted: &mut dyn FnMut(u64, usize) -> Result<(), P21Error>,
+    counted: &mut dyn FnMut(u64, Option<usize>) -> Result<(), P21Error>,
 ) -> Result<(), P21Error> {
     fn walk(
         ex: &Exchange,
         id: u64,
         path: &mut Vec<u64>,
         done: &mut BTreeSet<u64>,
-        counted: &mut dyn FnMut(u64, usize) -> Result<(), P21Error>,
+        counted: &mut dyn FnMut(u64, Option<usize>) -> Result<(), P21Error>,
     ) -> Result<(), P21Error> {
+        counted(id, None)?;
         if path.contains(&id) {
             return Err(P21Error::entity(id, EntityCause::Cycle));
         }
@@ -758,7 +760,8 @@ pub(crate) fn check(
             if path.len() >= MAX_DEPTH {
                 return Err(wrong(e, id, DEEP));
             }
-            counted(id, p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len))?;
+            let segments = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
+            counted(id, Some(segments))?;
             path.push(id);
             for segment in refs(id, p, 1)? {
                 parent_of(ex, segment)

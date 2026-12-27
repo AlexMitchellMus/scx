@@ -208,7 +208,8 @@ pub(crate) fn plan(
     context: &Resolved,
     met: &mut Met,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>), P21Error> {
-    tree::read(ex, id, context, met).map(|_| (SolidOrSheet::Solid, Vec::new()))
+    let mut count = Count::of_file(id, met);
+    tree::read(ex, id, context, &mut count).map(|_| (SolidOrSheet::Solid, Vec::new()))
 }
 
 /// The body of `body`, a solid given by its construction, on what is left of `work`, and what of
@@ -216,7 +217,7 @@ pub(crate) fn plan(
 ///
 /// # Errors
 ///
-/// [`BuildError::Malformed`] as [`tree::read()`], and the errors of [`tree::build()`].
+/// Those of [`tree::read_again()`] and of [`tree::build()`].
 pub(crate) fn build(
     ex: &Exchange,
     body: &ImportedBody,
@@ -224,7 +225,7 @@ pub(crate) fn build(
     cx: &mut Cx<'_>,
     work: &mut Budget,
 ) -> Result<(Brep, Assembled), BuildError> {
-    let tree = tree::read(ex, body.entity, &body.context, &mut Met::default())?;
+    let tree = tree::read_again(ex, body, &|| cx.stop.is_set(), work)?;
     tree::build(ex, body, tree, by_faces, cx, work)
 }
 
