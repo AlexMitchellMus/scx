@@ -28,7 +28,7 @@
 use std::f64::consts::{PI, TAU};
 
 use scx_curve::Curve;
-use scx_num::certified::gamma;
+use scx_num::certified::{above, gamma};
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -163,8 +163,7 @@ fn shared(
     }
     let near = r2 - c.to_vec().length();
     let delta = delta + rounding_of(0.0, r2, c);
-    // (written to accept: a NaN takes the whole)
-    if !(near > delta) {
+    if !above(near, delta) {
         return whole();
     }
     // `a`'s axis is inside `b`'s circle, so a point of `b`'s wall is seen from it less than a quarter
