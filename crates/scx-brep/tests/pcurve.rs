@@ -42,8 +42,9 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{
-    Aim, Closed, Cone, Cylinder, Definition, Extrusion, GapRoute, Offset, Plane, Procedural,
-    Sphere, Surface, Torus, pcurve_gap_route, pcurve_of,
+    Aim, Closed, Cone, Cylinder, Definition, Extrusion, GapRoute, Offset, PcurveError, Plane,
+    Procedural, Sphere, Surface, Torus, curve_surface_gap, pcurve_gap_route, pcurve_of,
+    pcurve_standing,
 };
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::topology::{dog_leg, jumps, passes_pole};
@@ -3153,6 +3154,65 @@ fn measured(r: f64) -> Option<Arc<Recorded>> {
     })
 }
 
+/// A rim whose gap from its plane is within the reach by less than a coordinate rounds 10 m up
+/// (row PF10536): the writer reads it at rounded points, some of them past the reach. With no
+/// record on the edge it is near where its gap is proved within, and off where the samples read it
+/// past and no proof says otherwise. With a record it is near up to the record and no further.
+#[test]
+fn a_rim_proved_within_the_reach_is_near_though_its_samples_read_past_it() {
+    const LEAN: f64 = 1.4e-6;
+    const RADIUS: f64 = 5.0;
+    let res = doc().resolution();
+    let zone = res.zone().mm();
+    let leaning =
+        |o: Point3, s: f64| Frame::new(o, Vec3::new(s, 0.0, 1.0), Vec3::new(1.0, 0.0, -s)).unwrap();
+    for o in [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(0.0, 0.0, 1e4),
+        Point3::new(3e3, -2e3, 1e4),
+    ] {
+        for record in [None, measured(1.5 * zone)] {
+            let re = record.as_ref().map_or(zone, |r| r.acc.length().mm());
+            // Rims proved within the reach that a sample reads past it.
+            let mut past = 0;
+            for k in -40..=40 {
+                let gap = re + f64::from(k) * 5e-14;
+                let rim = Circle::new(leaning(o, LEAN), mm(RADIUS), FWD).unwrap();
+                let rim = Curve::Circle(rim);
+                let cap = Surface::Plane(Plane::new(leaning(o, LEAN - gap / RADIUS)));
+                let turn = span(0.0, TAU);
+                let what = format!("{o:?} reach {re:e} step {k}");
+                let miss = match pcurve_standing(&rim, &cap, turn, res) {
+                    Err(PcurveError::NotOnSurface { miss, .. }) => miss,
+                    got => panic!("{what}: {got:?}"),
+                };
+                let (mut work, stop) = (Budget::new(10_000), Stop::new());
+                let within =
+                    curve_surface_gap(&rim, &turn, &cap, Aim::Against(re), &mut work, &stop)
+                        .is_ok_and(|b| b.exceeds(re) == Some(false));
+                past += usize::from(within && miss > re);
+                let near = miss <= re || (record.is_none() && within);
+
+                let (mut d, _) = solid();
+                let v = vertex(&mut d, rim.point(0.0));
+                let e = edge(&mut d, rim, turn, [v, v]);
+                d.edge_mut(e).unwrap().accuracy = record.clone();
+                let got = d.exact_loops(&cap, &[vec![(e, FWD)]], &doc()).unwrap_err();
+                let want = if near {
+                    matches!(got, PcurveWriteError::NeedsFit { edge } if edge == e)
+                } else {
+                    matches!(got, PcurveWriteError::OffSurface { edge, miss: m, .. }
+                        if edge == e && m == miss)
+                };
+                assert!(want, "{what}: within {within}, miss {miss:e}: {got:?}");
+                let off = d.off_surface_miss(e, &cap, res);
+                assert_eq!(off, (!near).then_some(miss), "{what}");
+            }
+            assert!(o.z == 0.0 || past > 0, "{o:?} reach {re:e}: none read past");
+        }
+    }
+}
+
 /// A rim that starts `h` past the seam of a net closed with no period, as a marched edge ends
 /// near a seam and not on it (row `PF7262`): the square tube of side 1, `u` once round it, the
 /// loop up the seam and back down. Within the zone the rim's pcurve starts on the seam and
@@ -3842,8 +3902,7 @@ fn a_parallel_inside_a_thick_ring_covers_what_its_radius_rounds_off() {
             let v = 0.5 - f64::from(k) * fmath::powi(2.0, -30);
             let p = s.point(Point2::new(0.0, v));
             let c = ring(p.x, p.z);
-            let (pc, standing) =
-                scx_surface::pcurve_standing(&c, &s, over, doc().resolution()).ok()?;
+            let (pc, standing) = pcurve_standing(&c, &s, over, doc().resolution()).ok()?;
             if standing != scx_surface::Standing::Exact {
                 return None;
             }
