@@ -2572,7 +2572,8 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
 
 /// Whether the wall of each of `rounds` at the plane `face` reaches down past the round's foot all
 /// round: every edge of it but the rim and its seam is further than that from the plane. A floor, a
-/// step or a slanted bottom above it needs end checks of its own.
+/// step or a slanted bottom above it needs end checks of its own. Every use visited is charged and
+/// polls the stop, and a curve read by pieces is charged those besides.
 ///
 /// # Errors
 ///
@@ -2601,6 +2602,9 @@ fn walls_past(
         };
         let below = foot.dot(Vec3::from(top.z())) < 0.0;
         for e in wall.uses().map(scx_brep::Use::edge) {
+            // before anything of the use is read, whether it counts or not
+            stop.check()?;
+            budget.charge(1)?;
             let seam = body.edge_face_pair(e.id()).is_some_and(|[f, g]| f == g);
             if e.id() == r.edge || seam {
                 continue;
@@ -2842,14 +2846,23 @@ fn cut_rounds(
     // over the face (a narrow flat both swallow), which their two cut regions do not build,
     // so the regions are proved apart below
     let mut near = None;
+    // the flat last asked whether its two rims return to it, and the answer: the same for both
+    let mut returning: Option<(FaceId, bool)> = None;
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = o else {
             continue;
         };
-        if !fill
-            && returning_rims(body, &rounds, *face, zone)
-            && walls_past(body, &rounds, *face, zone, budget, cx.stop)?
-        {
+        let taken = match returning {
+            _ if fill => false,
+            Some((asked, taken)) if asked == *face => taken,
+            _ => {
+                let taken = returning_rims(body, &rounds, *face, zone)
+                    && walls_past(body, &rounds, *face, zone, budget, cx.stop)?;
+                returning = Some((*face, taken));
+                taken
+            }
+        };
+        if taken {
             continue;
         }
         let Some(f) = body.face(*face) else {
@@ -13152,6 +13165,106 @@ mod tests {
         }
         assert!(!is(&arc(2.0, 1.0, 1.0 + TAU), Sense::Reversed));
         assert!(!is(&arc(2.1, 1.0, 1.0 + TAU), same));
+    }
+
+    /// Every use of both walls is paid for and polls the stop, the rims and seams passed over among
+    /// them, though a circle's heights cost nothing (row `PF9841`): on a disc with a blind hole 3
+    /// deep, both top rims whole, the disc's lower one in 20 arcs. A round of 1 clears both floors;
+    /// for one of 4 the hole's floor, the last edge that counts, is too high.
+    #[test]
+    fn the_walk_down_two_walls_is_charged_a_use_and_polls_the_stop() {
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut post = |x: f64, z: f64, r: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            scx_make::cylinder(&f, mm(r), mm(5.0), &mut cx)
+                .unwrap()
+                .body
+        };
+        let (disc, hole) = (post(0.0, 0.0, 15.0), post(9.9, 2.0, 5.0));
+        let bored = boolean(&disc, &hole, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let circle = |z: f64, r: f64| {
+            let at_height = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => c.frame().origin().z == z && c.radius() == mm(r),
+                _ => false,
+            };
+            bored.edges().find(at_height).unwrap()
+        };
+        let rims = [circle(5.0, 15.0).id(), circle(5.0, 5.0).id()];
+        let low = circle(0.0, 15.0);
+        let EdgeShape::Curve { interval, .. } = low.shape() else {
+            unreachable!()
+        };
+        let mut draft = bored.edit();
+        for k in (1..20).rev() {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 20.0;
+            draft.split_edge(low.id(), t).unwrap();
+        }
+        let body = draft.finish(&doc).unwrap().0;
+        let top = body
+            .faces()
+            .find(|f| rims.iter().all(|r| f.uses().any(|u| u.edge().id() == *r)))
+            .unwrap()
+            .id();
+        let rounds = |size: f64| -> Vec<Round> {
+            let ask = BlendAsk {
+                edges: rims.to_vec(),
+                size: Size::Radius(mm(size)),
+                section: Section::Circle,
+            };
+            let one = |(i, &e): (usize, &EdgeId)| {
+                let (nets, mut flats) = (Nets::default(), Flats::default());
+                let mut free = Budget::unlimited();
+                section(
+                    &body, i, 0, &ask, e, true, &nets, &mut flats, &mut free, &cx,
+                )
+                .unwrap()
+                .unwrap()
+            };
+            rims.iter().enumerate().map(one).collect()
+        };
+        let walls = body.faces().filter(|f| f.id() != top);
+        let uses: usize = walls
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(|f| f.uses().count())
+            .sum();
+        assert!(uses >= 25, "{uses}");
+        for (size, clears) in [(1.0, true), (4.0, false)] {
+            let rounds = rounds(size);
+            let walk = |budget: &mut Budget, stop: &Stop| {
+                walls_past(&body, &rounds, top, 1e-5, budget, stop)
+            };
+            let mut free = Budget::unlimited();
+            assert_eq!(walk(&mut free, &stop), Ok(clears), "{size}");
+            let paid = free.used();
+            if clears {
+                assert_eq!(paid, uses as u64);
+            } else {
+                // all of the disc's wall, and the hole's down to its floor
+                assert!(paid > 20 && paid <= uses as u64, "{paid} of {uses}");
+            }
+            assert_eq!(walk(&mut Budget::new(paid), &stop), Ok(clears), "{size}");
+            // short by one and by all of it: never an answer
+            for grant in [paid - 1, 0] {
+                let short = walk(&mut Budget::new(grant), &stop);
+                assert!(
+                    matches!(short, Err(InsertError::Exhausted(_))),
+                    "{size}: {short:?}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            let mut free = Budget::unlimited();
+            assert_eq!(walk(&mut free, &set), Err(InsertError::Stopped), "{size}");
+            assert_eq!(free.used(), 0);
+        }
     }
 
     /// The side of a cylinder of radius 5 and height 2 is what a net end's cylinder made at the end
