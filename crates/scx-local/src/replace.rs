@@ -5796,20 +5796,25 @@ impl Work<'_, '_> {
                     };
                     let picked = c.picks().map(|ps| {
                         ps.try_pick(id, |ps| {
-                            let kept = self.pieces_at_corner(ps, (v, old), third)?;
-                            let ps = kept.as_deref().unwrap_or(ps);
-                            let near = nearest_piece_toward(
-                                ps,
-                                old,
-                                (&prefer, way, self.tol),
-                                &mut self.feet,
-                                self.budget,
-                                self.stop,
-                            )?;
-                            let Some(near) = near else {
-                                return Ok(None);
+                            let pick = |work: &mut Self, ps: &[IntersectionCurve]| {
+                                let near = nearest_piece_toward(
+                                    ps,
+                                    old,
+                                    (&prefer, way, work.tol),
+                                    &mut work.feet,
+                                    work.budget,
+                                    work.stop,
+                                )?;
+                                let Some(near) = near else {
+                                    return Ok(None);
+                                };
+                                Ok(Some(work.along(e, v, ps)?.unwrap_or(near)))
                             };
-                            Ok(Some(self.along(e, v, ps)?.unwrap_or(near)))
+                            let near = pick(self, ps)?;
+                            match self.pieces_at_corner(ps, near.as_ref(), (v, old), third)? {
+                                Some(kept) => pick(self, &kept),
+                                None => Ok(near),
+                            }
                         })
                     });
                     if let Some(pc) = picked.transpose()?.flatten() {
@@ -6162,7 +6167,8 @@ impl Work<'_, '_> {
     }
 
     /// Of two or more sections `ps` of an edge at the vertex `v`, those through the place its
-    /// faces' moves take it to ([`moved_corner`]); `None` where that is not told.
+    /// faces' moves take it to ([`moved_corner`]); `None` where that is not told, and where the one
+    /// nearest the old corner, `near`, is also the nearest to where the moves point.
     ///
     /// # Errors
     ///
@@ -6170,26 +6176,45 @@ impl Work<'_, '_> {
     fn pieces_at_corner(
         &mut self,
         ps: &[IntersectionCurve],
+        near: Option<&Curve>,
         (v, old): (VertexId, Point3),
         faces: Option<[FaceId; 3]>,
     ) -> Result<Option<Vec<IntersectionCurve>>, LocalError> {
-        let (true, Some(faces)) = (ps.len() > 1, faces) else {
+        let (true, Some(near), Some(faces)) = (ps.len() > 1, near, faces) else {
             return Ok(None);
         };
+        let Some(toward) = self.pointed_corner(v, old, faces)? else {
+            return Ok(None);
+        };
+        // perf: the path is proved only where it could change the choice.
+        let to = self.far_from(ps, toward)?;
+        let own = ps.iter().zip(&to).find(|(p, _)| p.curve == *near);
+        let Some((_, &own)) = own else {
+            return Ok(None);
+        };
+        if to.iter().all(|&d| d >= own) {
+            return Ok(None);
+        }
         let Some(place) = self.moved_corner(v, old, faces)? else {
             return Ok(None);
         };
-        let mut far = Vec::with_capacity(ps.len());
-        for p in ps {
-            let inv = self
-                .feet
-                .invert(&p.curve, place.at, None, self.budget, self.stop)?;
-            far.push(inv.foot().distance);
-        }
+        let far = self.far_from(ps, place.at)?;
         Ok(place.tells(&far).map(|kept| {
             let kept = ps.iter().zip(kept).filter(|(_, kept)| *kept);
             kept.map(|(p, _)| p.clone()).collect()
         }))
+    }
+
+    /// How far each of the sections `ps` passes from `p`.
+    fn far_from(&mut self, ps: &[IntersectionCurve], p: Point3) -> Result<Vec<f64>, LocalError> {
+        let mut far = Vec::with_capacity(ps.len());
+        for piece in ps {
+            let inv = self
+                .feet
+                .invert(&piece.curve, p, None, self.budget, self.stop)?;
+            far.push(inv.foot().distance);
+        }
+        Ok(far)
     }
 
     /// Of two or more sections `ps` joined through a crossing node, which pass about as near the
@@ -6432,9 +6457,29 @@ impl Work<'_, '_> {
                 .min_by(|a, b| a.1.distance(q).total_cmp(&b.1.distance(q)))
                 .copied()
         };
-        // perf: the corner's path is followed only where a choice is to be made.
+        let tol = self.tol;
+        let choose = |mut tied: Vec<(f64, Point3, HitContact)>| {
+            let mut best = nearest(&tied, old);
+            let mut by = old;
+            for &q in prefer {
+                let Some((_, b, _)) = best else {
+                    break;
+                };
+                let near = b.distance(by);
+                tied.retain(|(_, p, _)| p.distance(by) <= near + tol);
+                best = nearest(&tied, q);
+                by = q;
+            }
+            best
+        };
+        // perf: the corner's path is proved only where a choice is to be made, and another crossing
+        // than the one chosen without it is nearer to where the moves point.
         if tied.len() > 1
             && let Some((v, faces)) = corner
+            && let Some((_, own, _)) = choose(tied.clone())
+            && let Some(toward) = self.pointed_corner(v, old, faces)?
+            && let near = own.distance(toward)
+            && tied.iter().any(|(_, p, _)| p.distance(toward) < near)
             && let Some(place) = self.moved_corner(v, old, faces)?
         {
             let far: Vec<f64> = tied.iter().map(|(_, p, _)| p.distance(place.at)).collect();
@@ -6443,18 +6488,7 @@ impl Work<'_, '_> {
                 tied.retain(|_| kept.next().unwrap_or(true));
             }
         }
-        let mut best = nearest(&tied, old);
-        let mut by = old;
-        for &q in prefer {
-            let Some((_, b, _)) = best else {
-                break;
-            };
-            let near = b.distance(by);
-            tied.retain(|(_, p, _)| p.distance(by) <= near + self.tol);
-            best = nearest(&tied, q);
-            by = q;
-        }
-        Ok(best)
+        Ok(choose(tied))
     }
 
     /// The two moved faces of `faces` (those given new surfaces) where they are exactly two
