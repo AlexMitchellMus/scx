@@ -33,7 +33,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Surface, pcurve_of};
 
 /// The samples of each use a loop's turn in uv is read at.
@@ -124,13 +124,19 @@ fn moved_whole(
             let (p, q) = (a.origin(), b.origin());
             a.direction() == b.direction() && apart(of([p.x, p.y]), of([q.x, q.y]))
         }
-        // each point is a mean of the control points, so its step is one of theirs
+        // within the knots each point is a mean of the control points, so its step is one of
+        // theirs; past them the end pieces run on, and it is a mean no more
         (Curve2::Nurbs(a), Curve2::Nurbs(b)) => {
-            a.points().len() == b.points().len()
+            let within = a.domain();
+            within.min() <= over.min()
+                && over.max() <= within.max()
+                && a.knots() == b.knots()
+                && a.points().len() == b.points().len()
                 && a.points()
                     .iter()
                     .zip(b.points())
                     .all(|(p, q)| apart(of(*p), of(*q)))
+                && numerators_moved(a, b, by, periods)
         }
         (Curve2::OnChart(a), Curve2::OnChart(b)) => {
             a.periods_on(b, over.min(), over.max()) == Some(by)
@@ -143,6 +149,38 @@ fn moved_whole(
                 apart(at(was), at(now))
             }),
     }
+}
+
+/// Whether the stored numerators `w P` of `now` are those of `was` moved by `by` whole `periods`, to
+/// [`MOVE_ROUNDINGS`] of the weight's share: a rational curve's points are read from them, and each
+/// is rounded by itself, which for a weight near the smallest numbers is part of a period (review
+/// 1329J). Along an axis with no period the share is of the numerator itself, which is only rounded
+/// again. A curve with no weights has none.
+fn numerators_moved(
+    was: &NurbsCurve<2>,
+    now: &NurbsCurve<2>,
+    by: [f64; 2],
+    periods: [Option<f64>; 2],
+) -> bool {
+    let (from, to) = match (was.weighted_points(), now.weighted_points()) {
+        (None, None) => return true,
+        (Some(from), Some(to)) => (from, to),
+        _ => return false,
+    };
+    let Some(weights) = was.weights().filter(|w| now.weights() == Some(*w)) else {
+        return false;
+    };
+    from.iter().zip(to).zip(weights).all(|((a, b), &w)| {
+        a.iter()
+            .zip(b)
+            .zip(by.iter().zip(periods))
+            .all(|((&a, &b), (&k, period))| {
+                let step = Ivl::from(k) * Ivl::from(period.unwrap_or(0.0)) * Ivl::from(w);
+                let share = period.map_or(a.abs(), |p| p * w);
+                (Ivl::from(b) - Ivl::from(a) - step).mag() <= MOVE_ROUNDINGS * share
+                    || (a == b && k == 0.0)
+            })
+    })
 }
 
 /// A loop's uses as placed, and the edge of the first use whose turn is not decided, if any.
@@ -1041,6 +1079,81 @@ mod tests {
             (straight([-0.5, 0.0], [0.0, 0.0]), one, Sense::Forward),
         ];
         assert_eq!(placed(&cone(), &round).err(), refused(0));
+    }
+
+    /// Review 1329J: a rational side is read from its numerators, so those have to be stored moved
+    /// too. With a middle weight of three times the smallest number the middle numerator rounds to
+    /// two thirds of a turn, and far out at 1.3 to a few roundings too many; weights and places as
+    /// they come are moved whole, both ways round.
+    #[test]
+    fn a_weighted_side_has_to_have_its_numerators_moved_whole() {
+        let one = [0.0, 1.0];
+        let round = |x: f64, w: Option<f64>, over: [f64; 2]| {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0], [x, 1.0], [0.0, 2.0]];
+            let side = NurbsCurve::new(knots, points, w.map(|w| vec![1.0, w, 1.0])).unwrap();
+            let side = Curve2::Nurbs(Arc::new(side));
+            let forward = [
+                (straight([0.75, 0.0], [1.0, 0.0]), one, Sense::Forward),
+                (side, over, Sense::Forward),
+                (straight([1.0, 2.0], [0.75, 2.0]), one, Sense::Forward),
+                (straight([0.75, 2.0], [0.75, 0.0]), one, Sense::Forward),
+            ];
+            // the same loop run back, from the side before the weighted one
+            let [a, b, c, d] = forward
+                .clone()
+                .map(|(pc, over, _)| (pc, over, Sense::Reversed));
+            [placed(&cone(), &forward), placed(&cone(), &[c, b, a, d])]
+        };
+        for (x, w) in [
+            (0.5, None),
+            (0.5, Some(3.0)),
+            (0.3, Some(1.3)),
+            (-0.7, Some(0.1)),
+            (49.4375, None),
+        ] {
+            for got in round(x, w, one) {
+                let (got, open) = got.unwrap_or_else(|e| panic!("{x} {w:?}: {e:?}"));
+                assert_eq!(open, None);
+                let mid = got[1].point(0.5);
+                assert!(
+                    (mid.x - (x + 1.0)).abs() < 1e-14 && mid.y == 1.0,
+                    "{x} {w:?}"
+                );
+            }
+        }
+        let refused = Some(RegionError::Turns { face: 4, edge: 1 });
+        for (x, w) in [(0.5, f64::from_bits(3)), (49.4375, 1.3)] {
+            for got in round(x, Some(w), one) {
+                assert_eq!(got.err(), refused, "{x} {w}");
+            }
+        }
+        // past its knots a side is no mean of its control points
+        for got in round(0.5, None, [0.0, 1.0 + f64::EPSILON]) {
+            assert_eq!(got.err(), refused);
+        }
+        // a numerator that is not its point's product to the last bit, as a cut curve's may be, is
+        // rounded again along the axis that does not move, and no more
+        let by_parts = |v: f64| {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let h = vec![[0.3, v], [0.4, 2.0 * v]];
+            let c = NurbsCurve::from_homogeneous(knots, h, vec![0.7, 1.1]).unwrap();
+            Curve2::Nurbs(Arc::new(c))
+        };
+        let periods = [Some(1.0), None];
+        let mut again = 0;
+        for n in 1..200 {
+            let was = by_parts(0.01 * f64::from(n));
+            let now = shifted(&was, [1.0, 0.0], periods).unwrap();
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            assert!(moved_whole(&was, &now, [1.0, 0.0], periods, over), "{n}");
+            let (Curve2::Nurbs(a), Curve2::Nurbs(b)) = (&was, &now) else {
+                panic!("a spline moves to a spline");
+            };
+            let v = |c: &NurbsCurve<2>| c.weighted_points().unwrap()[0][1];
+            again += usize::from(v(a) != v(b));
+        }
+        assert!(again > 0);
     }
 
     #[test]
