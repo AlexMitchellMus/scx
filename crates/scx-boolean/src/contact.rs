@@ -5544,8 +5544,8 @@ fn on_face(
                 // A hit on a read face is only located by the reading: a crossing is refined
                 // onto the net by the certified curve-net solve from the reading's `t` and the
                 // net's foot there (PF2242 ruling: hits left on the read cylinder lay up to
-                // its bound off the net, and the loops built on them crossed); one proved
-                // within roundings of an end of the edge is at that end. A hit at an end of
+                // its bound off the net, and the loops built on them crossed); one past an end
+                // of the edge is at that end where the end is proved within the reach (PF10049). A hit at an end of
                 // the edge (the vertex, on the read face within its gap, places it) and a
                 // tangent hit (no crossing to prove) keep their point; their uv is the net's
                 // foot. The route is the hit's kind, decided before any solve; an unproved
@@ -5568,7 +5568,12 @@ fn on_face(
                             && t != interval.max()
                         {
                             budget.charge(1)?;
-                            let x = scx_surface::net_crossing(curve, *interval, net, t, foot)
+                            let x = scx_surface::net_crossing(curve, *interval, net, t, foot, reach)
+                                // one at an end is the vertex there: only within the reach
+                                .filter(|x| {
+                                    (interval.min() < x.t && x.t < interval.max())
+                                        || x.bound <= reach
+                                })
                                 .ok_or(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
                                     operand,
                                     at: Entity::Face(f),
