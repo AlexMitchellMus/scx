@@ -303,6 +303,101 @@ fn walls_stop_at_the_first_body_in_their_way() {
     assert_eq!(half.faces().len(), 6);
 }
 
+/// A level sheet at `z` over `x0..x1` and `y0..y1`: it crosses the walls (y = 0) without cutting a
+/// piece off them where it ends inside their width.
+fn level(x0: f64, x1: f64, y0: f64, y1: f64, z: f64) -> Brep {
+    sheet(&[(
+        &[[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+        [0.0, 0.0, 1.0],
+    )])
+}
+
+/// A sheet over part of the wall's width, at z 17 below a sheet over all of it at z 36: from one
+/// side, in the middle or up to the side, the wall beside it runs on to z 36 and the wall over it
+/// stops at 17, which no connected piece says. Refused as a partial shadow, whichever sheet is
+/// given first and in one body with the other, for a surface extrude and for an extension; a
+/// surface extrude with nothing behind the part is refused too (its far end stays only where
+/// nothing is met), where an extension is still clear. Over all of the width the wall stops on it:
+/// 10 x 17.
+#[test]
+fn a_sheet_over_part_of_the_width_is_a_partial_shadow() {
+    let w = wall(0.0, 10.0, 0.0, 0.0, 50.0);
+    let short = wall(0.0, 10.0, 0.0, 0.0, 2.0);
+    let starts = edges_at(&w, 0.0);
+    let high = level(-3.0, 13.0, -4.0, 4.0, 36.0);
+    let parts = [[-3.0, 4.0], [3.0, 7.0], [6.0, 13.0], [6.0, 10.0]];
+    for reach in [Reach::Walls, Reach::Extension { original: &short }] {
+        for [x0, x1] in parts {
+            let part = level(x0, x1, -4.0, 4.0, 17.0);
+            let mut both = high.edit();
+            both.append(&part).unwrap();
+            let both = both.finish(&Document::default()).unwrap().0;
+            for bodies in [&[&part, &high][..], &[&high, &part], &[&both]] {
+                let c = cause(go(&w, &starts, UP, reach, bodies));
+                assert!(
+                    matches!(c, ToNextCause::PartialShadow(_)),
+                    "{x0}..{x1}: {c:?}"
+                );
+            }
+            let alone = go(&w, &starts, UP, reach, &[&part]);
+            if matches!(reach, Reach::Walls) {
+                assert!(matches!(cause(alone), ToNextCause::PartialShadow(_)));
+            } else {
+                clear(&alone);
+            }
+        }
+        let whole = level(0.0, 10.0, -4.0, 4.0, 17.0);
+        let (area, top) = stopped(&w, reach, &[&whole, &high]);
+        close(area, 170.0);
+        close(top, 17.0);
+    }
+}
+
+/// Sheets that end inside the wall and stop none of it, below the sheet at z 36 it stops on
+/// (10 x 36): one standing upright, met along the way the wall runs (and leaning so little that it
+/// spans less than the resolution of the width), one with its edge on the wall, one behind the
+/// stop, one that crosses only the surface the extension starts from, or its rim. Leaning by a tenth, the
+/// upright one stops 1.1 of the width and is refused.
+#[test]
+fn a_sheet_that_stops_no_width_leaves_the_walls() {
+    let w = wall(0.0, 10.0, 0.0, 0.0, 50.0);
+    let high = level(-3.0, 13.0, -4.0, 4.0, 36.0);
+    let upright = |lean: f64| folded(&[[4.0, 12.0], [4.0 + 11.0 * lean, 23.0]], 8.0);
+    let short = wall(0.0, 10.0, 0.0, 0.0, 2.0);
+    for reach in [Reach::Walls, Reach::Extension { original: &short }] {
+        for part in [
+            upright(0.0),
+            upright(1e-9),
+            level(3.0, 7.0, 0.0, 4.0, 17.0),
+            level(3.0, 7.0, -4.0, 4.0, 41.0),
+        ] {
+            for bodies in [[&part, &high], [&high, &part]] {
+                let (area, top) = stopped(&w, reach, &bodies);
+                close(area, 360.0);
+                close(top, 36.0);
+            }
+        }
+        let c = cause(go(
+            &w,
+            &edges_at(&w, 0.0),
+            UP,
+            reach,
+            &[&upright(0.1), &high],
+        ));
+        assert!(matches!(c, ToNextCause::PartialShadow(_)), "{c:?}");
+    }
+    let tall = wall(0.0, 10.0, 0.0, 0.0, 9.0);
+    let ext = Reach::Extension { original: &tall };
+    for z in [5.0, 9.0] {
+        let (area, _) = stopped(&w, ext, &[&level(3.0, 7.0, -4.0, 4.0, z), &high]);
+        close(area, 360.0);
+    }
+    // Reaching out of it by a corner, the sheet hides the width there.
+    let out = folded(&[[3.0, 5.0], [7.0, 13.0]], 8.0);
+    let c = cause(go(&w, &edges_at(&w, 0.0), UP, ext, &[&out, &high]));
+    assert!(matches!(c, ToNextCause::PartialShadow(_)), "{c:?}");
+}
+
 /// A cylinder across the wall (axis along y through x 5, z 40, radius 8) cuts it in an arc:
 /// the wall below keeps `10 x 40` less the circle's segment over `x` 0..10, and its top is
 /// where the arc meets the wall's sides. The side is proved along the curved cut.

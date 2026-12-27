@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-cone-notched-to-its-tip-unsound`](#step-cone-notched-to-its-tip-unsound): a STEP cone with a notch that ends at its tip comes in as a body that fails the check, or is refused, by where its rim's vertex is.
 - [`step-sphere-face-round-a-pole-unasked`](#step-sphere-face-round-a-pole-unasked): a STEP sphere face whose loop is the wrong way round and goes round a pole of its sphere comes in as the rest of the sphere.
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
+- [`pin-walls-run-through-a-sheet-over-part-of-them`](#pin-walls-run-through-a-sheet-over-part-of-them): a surface extruded up to a body runs through a sheet that crosses only part of its width, with no word.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
 - [`pin-skewed-corner-thickened-without-the-walls-foot`](#pin-skewed-corner-thickened-without-the-walls-foot): a sheet of a floor and a wall whose seam is not square to the floor's sides, thickened into the corner, lacks a corner of the sheet itself.
 - [`threaded-bore-shelled-heavy-at-the-groove-s-ends`](#threaded-bore-shelled-heavy-at-the-groove-s-ends): a closed shell of a block with a threaded bore holds a little too much at the groove's two ends, more the thicker the wall.
@@ -524,6 +525,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`no-round-with-a-law-for-each-chain`](#no-round-with-a-law-for-each-chain): solidcore's application operations have no call that rounds several edges or chains in one feature, each by a law of its own.
 
 ## Wrong solids
+
+### `pin-walls-run-through-a-sheet-over-part-of-them`
+
+**A surface extruded up to the next bodies runs straight through a sheet that crosses only part of its width.**
+
+- Input: the wall x 0 to 10, y 0, drawn up from z 0 to 50, stopped by a level sheet over all of it at z 36 and by a second one at z 17 over x -3 to 4, 3 to 7 or 6 to 13.
+- Truth: over the lower sheet the wall stops at 17, beside it at 36: areas 284, 284 and 284 for the three (360 less 19 x 4).
+- solidcore (pin 58b1877ee3, every fix on, `stop_at_bodies`): 360 for each, whichever sheet is given first, as if the lower one were not there; the lower sheet alone stops nothing. A sheet leaning by a tenth from x 4 (z 12 to 23) is passed through as well. Over all of the width it is right (170). The lower sheet as a fold of the upper one, in one body, is refused; so is a sheet over x 3 to 7 that only stands on the wall with its edge and crosses nothing.
+- scx: refuses each by name (`partial_shadow`), one body or two; 360 where the sheet only touches or stands along the way the wall runs. Before PF10630 it gave 360 for all.
+- Evidence: crates/scx-prismatic/tests/to_next.rs (`a_sheet_over_part_of_the_width_is_a_partial_shadow`, `a_sheet_that_stops_no_width_leaves_the_walls`).
 
 ### `sheet-crossing-its-solid-stitched-valid`
 

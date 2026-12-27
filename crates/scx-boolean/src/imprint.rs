@@ -176,6 +176,8 @@ pub(crate) struct Imprint {
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]): a piece
     /// of one between the mouth's edges lies within the zone of the other (PF2786).
     pub(crate) opened: BTreeSet<[FaceId; 2]>,
+    /// Whether a cut of one of `a`'s faces was dropped as dangling ([`Dangling::Dropped`]).
+    pub(crate) dangled: bool,
 }
 
 /// The faces of `pieces` whose uv box holds one of `uvs`, in their order; every one where some
@@ -624,6 +626,7 @@ pub(crate) fn imprint(
         bridged,
         reached: core::mem::take(&mut b.reached),
         spurs: core::mem::take(&mut b.spurs),
+        dangled: b.dropped.iter().any(|&(_, s)| s == Side::A.operand()),
         sampled,
         runs,
         retried,

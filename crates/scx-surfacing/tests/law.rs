@@ -887,6 +887,81 @@ fn a_turning_law_extension_past_a_bodys_side_is_refused() {
     );
 }
 
+/// A flat sheet of straight sides in the plane through `o` square to `n`, x along `x`.
+fn flat(o: Point3, n: Vec3, x: Vec3, pts: &[(f64, f64)]) -> Brep {
+    let region = Region::new(polygon(pts), Vec::new(), Document::default().resolution()).unwrap();
+    with_cx(|cx| scx_make::sheet(&[region], &Frame::new(o, n, x).unwrap(), cx))
+        .unwrap()
+        .body
+}
+
+/// The solid `a` and the sheet `b` in one body, not united.
+fn with_sheet(a: &Brep, b: &Brep) -> Brep {
+    let mut d = a.edit();
+    d.append(b).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// A sheet over part of a law strip, in front of the slab the whole strip stops on: refused as a
+/// partial shadow, for the square's straight edge (the side proved along the rulings) and for the
+/// quarter cylinder's arc (the side sampled). Standing along the rulings it stops nothing: the
+/// strips run past it to the slab, the square to x = 17 (170) and the cylinder to z = 30
+/// (5 pi 30).
+#[test]
+fn a_law_extension_through_a_sheet_over_part_of_it_is_refused() {
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let strip = |lo: f64, hi: f64| [(lo, -4.0), (hi, -4.0), (hi, 4.0), (lo, 4.0)];
+    let refused = |r: Result<Brep, LawError>| {
+        assert!(
+            matches!(
+                &r,
+                Err(LawError::Stop(scx_boolean::stop::StopError {
+                    cause: scx_boolean::stop::StopCause::PartialShadow(_),
+                    ..
+                }))
+            ),
+            "{r:?}"
+        );
+    };
+
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let wall = cuboid(p(17.0, -5.0, -5.0), [7.0, 20.0, 10.0]);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    // Across the way at x = 13, over y 6 to 12; along it at y = 6, over x 12 to 15.
+    let across = flat(p(13.0, 0.0, 0.0), x, y, &strip(6.0, 12.0));
+    let on_way = flat(
+        p(0.0, 6.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        x,
+        &strip(12.0, 15.0),
+    );
+    refused(up_to_body(&s, &e, 0.0, &with_sheet(&wall, &across)));
+    let out = up_to_body(&s, &e, 0.0, &with_sheet(&wall, &on_way)).unwrap();
+    assert!(rel(area_of(&out), 170.0) < 1e-9, "{}", area_of(&out));
+
+    let c = quarter_cylinder();
+    let d = fmath::cos(FRAC_PI_4);
+    let top = [edge_at(&c, p(10.0 * d, 10.0 * d, 20.0))];
+    let slab = cuboid(p(-1.0, -1.0, 30.0), [15.0, 15.0, 7.0]);
+    // Level at z = 25 over x past 5; upright through the axis at 45 degrees, z 22 to 28.
+    let across = flat(
+        p(0.0, 0.0, 25.0),
+        z,
+        x,
+        &[(5.0, -1.0), (14.0, -1.0), (14.0, 14.0), (5.0, 14.0)],
+    );
+    let on_way = flat(
+        p(0.0, 0.0, 25.0),
+        Vec3::new(d, -d, 0.0),
+        z,
+        &[(-3.0, 6.0), (3.0, 6.0), (3.0, 14.0), (-3.0, 14.0)],
+    );
+    refused(up_to_body(&c, &top, 0.0, &with_sheet(&slab, &across)));
+    let out = up_to_body(&c, &top, 0.0, &with_sheet(&slab, &on_way)).unwrap();
+    assert!(rel(area_of(&out), 150.0 * PI) < 1e-9, "{}", area_of(&out));
+}
+
 /// The law strip off the quarter cylinder's top arc at -60 degrees, `length` long, stopped by
 /// `body` ([`scx_boolean::stop::stop_extension`]): seeded on the cylinder's face, its far edges
 /// the strip's edges of one face use with neither end on the cylinder (z above 20).
