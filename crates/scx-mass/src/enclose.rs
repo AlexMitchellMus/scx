@@ -4779,8 +4779,6 @@ mod tests {
         );
     }
 
-    /// The moments of `dt^i` over `[-1, 2]` hold `(2^(i+1) - (-1)^(i+1)) / (i + 1)`, and
-    /// those of `|dt|^i` `(2^(i+1) + 1) / (i + 1)`.
     /// Both middles a run is read about lie in it and before its end, for a range of any size
     /// and place: one float wide, subnormal, or so wide that its length overflows.
     #[test]
@@ -5059,6 +5057,8 @@ mod tests {
         assert!((a + Ivl::new(0.0, 0.5) * (b - a)).lo < 0.1);
     }
 
+    /// The moments of `dt^i` over `[-1, 2]` hold `(2^(i+1) - (-1)^(i+1)) / (i + 1)`, and
+    /// those of `|dt|^i` `(2^(i+1) + 1) / (i + 1)`.
     #[test]
     fn moments_hold_their_closed_forms() {
         let (p, a) = moments(Ivl::from(-1.0), Ivl::from(2.0), 5);
