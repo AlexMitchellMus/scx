@@ -171551,7 +171551,8 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
   about the contact every operation is the truth's to 2e-10 mm3, the lens 4.6e-6.
 - pin 0b976da3bc: refuses one order and gives the other the parallel reading's lens (docs/12 `leaning-cylinders-lens-past-the-resolution-by-order`), so no guide.
 - Tests: scx-ssi `quadrics.rs` `a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read`, `a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands`,
-  `a_leaning_pairs_lines_are_the_crossing_all_along_the_wall`, `a_thin_band_keeps_its_bounds_under_a_lean`; scx-boolean `interference.rs`
+  `a_leaning_pairs_lines_are_the_crossing_all_along_the_wall`, `a_thin_band_keeps_its_bounds_under_a_lean`,
+  `a_ruling_near_both_walls_is_no_crossing_where_the_crossing_runs_off_it`; scx-boolean `interference.rs`
   `a_screw_leaning_so_its_crevice_narrows_is_joined_in_both_orders`; `zone_depth.rs`
   `two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on`, `a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall`, `a_short_rod_far_up_a_leaning_one_shares_the_lens_where_it_stands`,
   `a_rod_beside_a_ring_joins_it_wherever_the_ring_is_cut`, and `a_bar_driven_into_a_ring...` with the ring's cut in three places; scx-make `bend_drill.rs` at the zone and just under it.

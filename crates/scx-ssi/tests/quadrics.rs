@@ -1170,6 +1170,46 @@ fn a_leaning_pairs_lines_are_the_crossing_all_along_the_wall() {
     }
 }
 
+/// Two rods of one size five zones apart, one leaning 1e-8 across the offset: the section's rulings stay
+/// within 4.1e-8 of both walls, yet the crossing runs 4e-3 along the wall over the height, 200 zones off
+/// them at either end. Cut at x = -0.001 the crossing leaves the wall at height 2.05 and the ruling never
+/// does. So neither the whole rods nor the cut ones have lines, whichever is given first (review 1341P).
+#[test]
+fn a_ruling_near_both_walls_is_no_crossing_where_the_crossing_runs_off_it() {
+    let (r, d, k, tol, half): (f64, f64, f64, f64, f64) = (2.5, 5e-5, 1e-8, 1e-5, 4.0);
+    let x = v(1.0, 0.0, 0.0);
+    let n = (1.0 + k * k).sqrt();
+    let (za, zb) = (v(0.0, 0.0, 1.0), v(0.0, k / n, 1.0 / n));
+    let (oa, ob) = (p(0.0, 0.0, 0.0), p(d, 0.0, 0.0));
+    // The crossing's x on the side of positive y at height h, from the line of the two circles' centres.
+    let truth = |h: f64| {
+        let y = k * h;
+        let off = (d * d + y * y).sqrt();
+        0.5 * d - y / off * (r * r - 0.25 * off * off).sqrt()
+    };
+    assert!((truth(half) + 1.974_999_4e-3).abs() < 1e-9);
+    assert!((truth(-half) - 2.024_999_4e-3).abs() < 1e-9);
+    // The ruling through the middle section's crossing: near both walls, 200 zones off the crossing.
+    let q = p(0.5 * d, (r * r - 0.25 * d * d).sqrt(), 0.0);
+    for h in [-half, half] {
+        let on = q + za * h;
+        let gap = ((on - ob).cross(zb).length() - r).abs();
+        assert!(gap < 4.1e-8, "{gap:e}");
+        assert!((q.x - truth(h)).abs() > 199.0 * tol);
+    }
+    let cut = fmath::acos(-0.001 / r);
+    let b = cylinder(frame(ob, zb, x), r, Sense::Forward, TURN, [-20.0, 20.0]);
+    for (name, turn) in [("whole", TURN), ("cut at x = -0.001", [-cut, cut])] {
+        let a = cylinder(frame(oa, za, x), r, Sense::Forward, turn, [-half, half]);
+        for (order, ans) in [
+            ("a, b", solve_at(&a, &b, tol)),
+            ("b, a", solve_at(&b, &a, tol)),
+        ] {
+            assert_eq!(ans, Closed::General, "{name}, {order}");
+        }
+    }
+}
+
 /// Two walls a hair off one another all along are one band (PF670), a lean in the offset's direction or
 /// across it: its bounds stand off neither wall by more than they record.
 #[test]
