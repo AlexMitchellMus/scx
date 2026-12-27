@@ -80,7 +80,6 @@ pub(crate) mod along;
 pub(crate) mod blend_end;
 mod end;
 mod feature;
-pub(crate) use feature::construction;
 mod lip;
 pub(crate) mod pull;
 mod return_bevel;
@@ -1233,42 +1232,6 @@ fn without_corners(
         Request::Motion(Motion::Translate(v)) => Some(v),
         Request::Motion(_) => None,
     };
-    // The end of a notch or a rib used up on its way ends where its walls meet, as the face
-    // offset ends it (row PF9725).
-    if let Some(asks) = levels(body, faces, request)
-        && let Some(mut made) =
-            cx.metered(remaining, |cx| crate::tip::end_ahead(body, &asks, true, cx))?
-    {
-        cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
-        let mut made: Done<Moved> = made.kind();
-        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
-        if !parted.is_empty() {
-            return Err(OffsetError::Local(
-                LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
-            ));
-        }
-        made.report = scx_brep::op::Report {
-            work: remaining.used(),
-            ..made.report
-        };
-        return Ok(made);
-    }
-    // Moved with faces beside it, it is the face offset's.
-    if let Some(asks) = levels(body, faces, request)
-        && cx
-            .metered(remaining, |cx| crate::tip::end_beside(body, &asks, cx))?
-            .is_some()
-    {
-        let prior = remaining.used();
-        let made: Done<Moved> = stage(
-            cx,
-            remaining,
-            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
-            |d| Some(&d.report),
-        )?
-        .kind();
-        return Ok(include(followed(made), prior));
-    }
     // An end of a body of planes that passes the floor of a hole in it, or
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
@@ -1777,12 +1740,6 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
             .unwrap()
             .is_none()
     );
-    let asks = levels(&cut, &[id], request).unwrap();
-    assert!(
-        crate::tip::end_ahead(&cut, &asks, true, &mut scan.cx(&doc))
-            .unwrap()
-            .is_none()
-    );
     // And the one for edges of a bar that may leave its wall: this body has none.
     let shared = end::corner::shared::of(&cut, &[id], &mut scan.cx(&doc), &mut unmetered).unwrap();
     assert!(shared.is_empty());
@@ -1874,12 +1831,6 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(strip.is_none() && end.is_none() && recess.is_none());
-    let asks = levels(&cut, &[id], request).unwrap();
-    assert!(
-        crate::tip::end_ahead(&cut, &asks, true, &mut scan.cx(&doc))
-            .unwrap()
-            .is_none()
-    );
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
