@@ -3175,7 +3175,7 @@ fn ruled_within(
     let apex = match face.surface() {
         Surface::Plane(_) | Surface::Cylinder(_) => true,
         Surface::Cone(c) => {
-            let down = Ivl::from(c.radius().mm()) / Ivl::from(c.slope());
+            let down = Ivl::from(c.radius().mm()) / Ivl::from(c.slope_along_z());
             let axis = exact(c.frame().z().as_vec()).map(|x| x * down);
             point(at(c.frame().origin()) - axis, Ivl::from(0.0))
         }

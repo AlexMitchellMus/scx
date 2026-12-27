@@ -2464,6 +2464,51 @@ fn a_plane_with_a_far_origin_is_not_shown_beside_a_box_it_cuts() {
     assert!(!all(&d, &plane(at + n * 0.002 + along)));
 }
 
+/// A cone's apex is on the side its wall narrows to in a mirrored body too: 10 wide at the foot and 5
+/// at the height 10, it is at 20. Read along the frame's z with the slope as stored, it was at -20.
+#[test]
+fn a_mirrored_cones_apex_is_where_it_narrows_to() {
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &upright(),
+        [10.0, 5.0].map(mm),
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let image = |n: Vec3| {
+        let mut draft = made.edit();
+        let mirror = Affine::reflection(Point3::ORIGIN, n).unwrap();
+        draft.transform(&mirror, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    let bodies = [
+        (made.clone(), 1.0),
+        (image(Vec3::Y), 1.0),
+        (image(Vec3::Z), -1.0),
+    ];
+    for (b, up) in &bodies {
+        let wall = (b.faces())
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        // every point of the cone from its foot to `top`, and its rims' heights
+        let within = |top: f64| {
+            super::ruled_within(
+                wall,
+                5e-6,
+                |p, by| {
+                    let h = p.z * Ivl::from(*up);
+                    (h - by).lo > -0.1 && (h + by).hi < top
+                },
+                |c, _| (-0.1..top).contains(&(c.frame().origin().z * up)),
+            )
+        };
+        assert!(within(20.1), "{up}");
+        assert!(!within(19.9), "{up}");
+    }
+}
+
 /// Two cylinders of radius 1 are shown apart by where they stand, not by where their axes are written
 /// down (1313C on row PF9445). With origins some 2^43 out, plain numbers put axes 1.9997 apart 2.001
 /// apart. By origins near by the same pair is not shown apart either, and a pair 2.001 apart is.
