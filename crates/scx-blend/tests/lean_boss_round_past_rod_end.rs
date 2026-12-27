@@ -61,6 +61,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
@@ -516,6 +517,110 @@ fn on_walls_that_are_nets_the_round_is_cut_by_the_end_disc_too() {
     see((28.0, 5.0), low, 1, all, None);
     see((28.0, 355.0), low, 1, ([false, true], false), None);
     see((30.5, 45.0), one, 1, all, None);
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// [`joined`] at `lean`, the disc at `x = 3` on a net of degree 2 up the disc that leaves the disc's
+/// plane over the top `h` of the net's height, by `bow` at its end, along `x`.
+fn on_a_bowed_disc(lean: f64, h: f64, bow: f64) -> Brep {
+    let exact = joined(lean);
+    let disc = exact.faces().find(|f| {
+        let b = f.bounding_box().unwrap();
+        matches!(f.surface(), Surface::Plane(_)) && b.min().x > LA / 2.0 - 1e-3
+    });
+    let disc = disc.unwrap().id();
+    let body = scx_bodyq::nurbs_twin_of(&exact, &[disc]).unwrap().body;
+    let net = body.faces().find_map(|f| match f.surface() {
+        Surface::Nurbs(n) => Some((f.id(), Arc::clone(n))),
+        _ => None,
+    });
+    let (id, net) = net.unwrap();
+    let d = net.domain();
+    let (lo, hi) = (d.min(), d.max());
+    let flat = Surface::Nurbs(net);
+    let at = |u: f64, v: f64| flat.point(Point2::new(u, v));
+    // the parameter that runs up the disc, and which end of it is the top
+    let up = [
+        at(hi.x, lo.y).z - at(lo.x, lo.y).z,
+        at(lo.x, hi.y).z - at(lo.x, lo.y).z,
+    ];
+    let along_u = up[0].abs() > up[1].abs();
+    let (run, side, rises) = if along_u {
+        ([lo.x, hi.x], [lo.y, hi.y], up[0] > 0.0)
+    } else {
+        ([lo.y, hi.y], [lo.x, hi.x], up[1] > 0.0)
+    };
+    let [a, b] = run;
+    let k = if rises {
+        b - h * (b - a)
+    } else {
+        a + h * (b - a)
+    };
+    // the control points of the plane itself, but for the last at the top
+    let rows = [a, 0.5 * (a + k), 0.5 * (k + b), b];
+    let top = if rises { b } else { a };
+    let point = |w: f64, s: f64| {
+        let p = if along_u { at(w, s) } else { at(s, w) };
+        [p.x + if w == top { bow } else { 0.0 }, p.y, p.z]
+    };
+    let two = KnotVector::new(2, vec![a, a, a, k, b, b, b]).unwrap();
+    let one = KnotVector::new(1, vec![side[0], side[0], side[1], side[1]]).unwrap();
+    let (u, v, net): (_, _, Vec<Vec<[f64; 3]>>) = if along_u {
+        let net = rows.map(|w| side.map(|s| point(w, s)).to_vec());
+        (two, one, net.to_vec())
+    } else {
+        let net = side.map(|s| rows.map(|w| point(w, s)).to_vec());
+        (one, two, net.to_vec())
+    };
+    let net = scx_nurbs_surface::Net::new(net.len(), net[0].len(), net.concat()).unwrap();
+    let surface = scx_nurbs_surface::NurbsSurface::new(u, v, net, None).unwrap();
+    let mut draft = body.edit();
+    draft
+        .edit_face(id, |r| r.surface = Surface::Nurbs(Arc::new(surface)))
+        .unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// Row `PF6205`: an end disc flat over the disc to within its resolution, whose net bows away from the
+/// plane where the round makes it run on, as `4e-6 ((d + 2h) / 2h)^2` at `d` mm past the rim. With a
+/// last span of a tenth of its height it strays little there, and the round is cut by it as by the
+/// plane. With one of a thousandth it is 0.01 mm off a tenth of a millimetre on and 0.25 mm half a
+/// millimetre on: the plane's sides say nothing of the net's there, and the round is refused.
+#[test]
+fn an_end_disc_that_bows_past_its_rim_is_cut_only_where_its_sides_are_sure() {
+    let mut failed = Vec::new();
+    for (h, builds) in [(0.1, true), (0.001, false)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (lean, want) = (29.0, 20.406_363_258_026 + 0.013_775_284_950);
+            let body = on_a_bowed_disc(lean, h, 4e-6);
+            let mut settings = Settings::new().with_proofs(proofs);
+            settings.disable_geometry_promotion = true;
+            let doc = Document::default();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let ask = BlendAsk {
+                edges: joint(&body, lean),
+                size: Size::Radius(mm(0.1)),
+                section: Section::Circle,
+            };
+            let got = blend(&body, &[ask], &mut cx);
+            let as_said = match &got {
+                Err(InsertError::Unrolled { .. }) => !builds,
+                Err(_) => false,
+                Ok(b) => {
+                    let report = scx_check::check(&b.done.body, &mut cx, Scope::Full).unwrap();
+                    let v = vol(&b.done.body);
+                    builds && report.list.is_empty() && (v - want).abs() <= SAMPLED
+                }
+            };
+            let got = got
+                .map(|b| vol(&b.done.body) - want)
+                .map_err(|e| format!("{e:?}"));
+            if !as_said {
+                failed.push(format!("h {h} {proofs:?}: {got:?}"));
+            }
+        }
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
