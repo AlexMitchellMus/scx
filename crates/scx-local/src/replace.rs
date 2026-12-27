@@ -1826,8 +1826,8 @@ fn replace_core(
     for f in faces.iter().chain(&capping) {
         let ridge = plan.splits.iter().filter(|s| s.fits());
         let ridge = ridge.flat_map(|s| &s.ridge).any(|(g, _, _)| g == f);
-        let near = ridge || plan.reshape.fitted(*f) || stepped.contains(f) || through.contains(f);
-        if near || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
+        let near = ridge || stepped.contains(f) || through.contains(f);
+        if near || plan.reshape.bends(*f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
@@ -3682,21 +3682,15 @@ impl Work<'_, '_> {
             };
             vertices.insert(v, p);
         }
-        // Edges between planes whose new ends meet or cross (the pin's #1126, [`flip`]).
+        // Edges whose new ends meet or cross (the pin's #1126, [`flip`]).
         vertices.extend(steps.iter().flat_map(step::Step::places));
         // A vertex a split or a step places is decided there: no edge it ends is squeezed
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
         self.came_back(&vertices)?;
-        let reshape = self.reshape(
-            &curves,
-            corners.as_ref(),
-            &touched,
-            &changed,
-            &mut vertices,
-            &decided,
-        )?;
+        let found = (&curves, corners.as_ref());
+        let reshape = self.reshape(&touched, &changed, &mut vertices, &decided, found)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // A far end not originally moved can now be part of a
         // squeeze or a flip. Recut just its incident edges.
