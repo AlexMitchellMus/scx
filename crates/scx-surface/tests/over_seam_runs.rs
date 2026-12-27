@@ -12,7 +12,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
+use scx_surface::{Contact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 const TOL: f64 = 1e-6;
 
@@ -137,5 +137,53 @@ fn a_curve_that_leaves_a_strip_past_a_slight_bend_is_not_told_as_lying_on_it() {
             matches!(found, Err(SurfaceError::Undecided { .. })),
             "{wide}: {found:?}"
         );
+    }
+}
+
+/// A curve that rises through the wall's level once, just past its top end, `at` tolerances along the
+/// ring from the seam where it has the height `h`, `0.02` a tolerance: it crosses 16 tolerances and more
+/// past the seam. The part before the seam is nearest it at the seam, for the part ends there: that is
+/// no touch, and beside the crossing it was told as one (row `PF9162`).
+#[test]
+fn a_curve_that_crosses_once_past_the_seam_does_not_also_touch_at_it() {
+    for (h, tilt) in [(-0.8, 0.02), (0.4, -0.02), (0.05, -0.02), (-0.4, 0.02)] {
+        for (ring, up) in [(-0.6, 0.05), (-0.1, 0.7), (0.1, 0.3)] {
+            for back in [1.0, -1.0] {
+                let way = [back, 0.0, back * tilt];
+                let points = about_the_top([ring, up, h], way, 1e-3, [0.0; 4]);
+                let found = hits(points, &tube(2.0, 2.0, None), -0.25);
+                assert!(
+                    match &found {
+                        Ok(v) => matches!(
+                            v[..],
+                            [CurveSurfaceHit::Point {
+                                contact: Contact::Crossing,
+                                ..
+                            }]
+                        ),
+                        Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+                    },
+                    "{h} {ring} {up} {back}: {found:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A bow that comes nearest the wall over the seam or a third of a tolerance beside it: a part is nearest
+/// it at the cut, and the next one tells the same touch.
+#[test]
+fn a_bow_least_at_the_seam_is_one_touch_there() {
+    for ring in [0.0, 0.3, -0.3] {
+        for back in [1.0, -1.0] {
+            let bow = [300.0, -100.0, -100.0, 300.0];
+            let points = about_the_top([ring, -4.0, 0.5], [back, 0.0, 0.0], 1e-3, bow);
+            let found = hits(points, &tube(2.0, 2.0, None), -0.25);
+            assert!(
+                matches!(found.as_deref(), Ok([CurveSurfaceHit::Point { t, contact: Contact::Tangent, .. }])
+                    if (t - 0.5).abs() < 1e-6),
+                "{ring} {back}: {found:?}"
+            );
+        }
     }
 }
