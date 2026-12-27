@@ -1067,7 +1067,10 @@ fn within(budget: &mut Budget) -> Result<(), OffsetError> {
 
 /// `done`, every step of which is on `budget`: its report says that work, which is within the
 /// limit.
-fn settled(mut done: Done<Offset>, budget: &mut Budget) -> Result<Done<Offset>, OffsetError> {
+pub(crate) fn settled(
+    mut done: Done<Offset>,
+    budget: &mut Budget,
+) -> Result<Done<Offset>, OffsetError> {
     within(budget)?;
     done.report = Report {
         work: budget.used(),

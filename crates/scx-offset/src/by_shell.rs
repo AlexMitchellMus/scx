@@ -56,6 +56,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Fin, Origin, RegionId, ShellId, VertexId,
 };
 use scx_curve::Curve;
+use scx_num::budget::Budget;
 use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -160,48 +161,60 @@ fn drop_unused(draft: &mut scx_brep::Draft, body: &Brep, faces: &BTreeSet<FaceId
     }
 }
 
-/// `body` without the solid piece `lump`, whose faces are `own`: its faces, shells and region
-/// removed, what lies beside it untouched. `None` where a face of it bounds two solids, or a shell
-/// of the space beside it is not its own.
-pub(crate) fn without_lump(
+/// `body` without the solid pieces `gone`, each with its faces: their faces, shells and regions
+/// removed in one edit, what lies beside them untouched. `None` where a face of them bounds two
+/// solids, or a shell of the space beside them is not their own.
+///
+/// What it reads and edits is charged to `budget`, and the stop polled between the scans.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`]; [`OffsetDefect::Finish`].
+pub(crate) fn without_lumps(
     body: &Brep,
-    lump: RegionId,
-    own: &BTreeSet<FaceId>,
+    gone: &BTreeMap<RegionId, BTreeSet<FaceId>>,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
+    let own: BTreeSet<FaceId> = gone.values().flatten().copied().collect();
     let mut shells: BTreeSet<ShellId> = BTreeSet::new();
+    let mut kept: BTreeSet<FaceId> = BTreeSet::new();
     for f in body.faces() {
-        let sides = f.record().sides;
+        crate::between::read(budget, 1, cx.stop)?;
         if !own.contains(&f.id()) {
+            kept.insert(f.id());
             continue;
         }
-        let into = [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back]
-            .map(|side| f.shell(side).region().id() == lump);
-        if into[0] == into[1] {
+        let sides = [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back];
+        let solid = sides.map(|side| f.shell(side).region().is_solid());
+        if solid[0] == solid[1] {
             return Ok(None);
         }
-        shells.extend(sides);
+        shells.extend(f.record().sides);
     }
-    let kept: BTreeSet<FaceId> = body
-        .faces()
-        .filter(|f| !own.contains(&f.id()))
-        .map(scx_brep::Face::id)
-        .collect();
-    let shared = |f: scx_brep::Face<'_>| f.record().sides.iter().any(|s| shells.contains(s));
-    if body.faces().any(|f| kept.contains(&f.id()) && shared(f)) {
-        return Ok(None);
+    for f in body.faces() {
+        crate::between::read(budget, 1, cx.stop)?;
+        if kept.contains(&f.id()) && f.record().sides.iter().any(|s| shells.contains(s)) {
+            return Ok(None);
+        }
     }
+    // The edit reads every edge and vertex, and the finish all that is left.
+    let all = body.faces().len() + body.edges().len() + body.vertices().len();
+    crate::between::read(budget, all, cx.stop)?;
     let mut d = body.edit();
-    for &f in own {
+    for &f in &own {
         d.remove_face(f);
     }
     for &s in &shells {
         d.remove_shell(s);
     }
-    d.remove_region(lump);
+    for &lump in gone.keys() {
+        d.remove_region(lump);
+    }
     drop_unused(&mut d, body, &kept);
-    d.finish(cx.doc)
-        .map(Some)
+    crate::between::read(budget, kept.len(), cx.stop)?;
+    let made = d.finish(cx.doc);
+    made.map(Some)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
 }
 

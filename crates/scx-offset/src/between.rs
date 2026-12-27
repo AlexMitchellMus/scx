@@ -43,7 +43,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, Vertex, VertexId,
+    Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, RegionId,
+    Vertex, VertexId,
 };
 use scx_curve::Curve;
 use scx_local::{GapCause, LocalDefect, LocalError, Offsetting};
@@ -53,7 +54,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{OffsetError, OffsetUnsupported, TopologyCause};
-use crate::join::{Offset, counted, extend_resolved, resolve};
+use crate::join::{Offset, counted, extend_resolved, resolve, settled};
 use crate::read_nets::OwnSurfaces;
 use crate::used_up::{farthest, one_distance};
 
@@ -255,7 +256,7 @@ pub(crate) fn first(
 }
 
 /// `n` more things read of the body: charged, and the stop polled.
-fn read(budget: &mut Budget, n: usize, stop: &Stop) -> Result<(), OffsetError> {
+pub(crate) fn read(budget: &mut Budget, n: usize, stop: &Stop) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     budget.charge(n as u64).map_err(|_| OffsetError::Exhausted)
 }
@@ -609,55 +610,77 @@ fn meets_there(
 }
 
 /// `body` without the pieces and holes whose sides `whole` are, which have no width left before the
-/// move ends: a piece goes with its ends, a hole is filled.
+/// move ends: the pieces go with their ends, in one edit, and the holes are filled. The report says
+/// all that it cost, and where it fails that is noted as unreported.
 ///
 /// # Errors
 ///
 /// [`OffsetError::NoSolid`] where nothing is left; the refusal naming the face where its piece does
-/// not go with it, or its hole cannot be filled.
+/// not go with it, or its hole cannot be filled; [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
 fn emptied(
+    by: &Makes<'_>,
     body: &Brep,
     whole: &[Shut],
     moved: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    cx.own_budget(|budget, cx| {
+        let done = emptied_on(by, body, whole, moved, budget, cx)?;
+        settled(done, budget)
+    })
+}
+
+/// [`emptied`], its work on `budget`.
+fn emptied_on(
+    by: &Makes<'_>,
+    body: &Brep,
+    whole: &[Shut],
+    moved: &[FaceId],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    read(budget, whole.len(), cx.stop)?;
     let sides: BTreeSet<FaceId> = whole.iter().map(|s| s.face).collect();
     let refuse = || {
         whole
             .first()
             .map_or(OffsetError::NoSolid, |s| closes(Some(s.face), &[]))
     };
-    let mut done: Option<Done<Offset>> = None;
-    let mut holes: BTreeSet<FaceId> = sides.clone();
-    for lump in crate::direct::shoulder::lumps(body, &sides) {
-        let own: BTreeSet<FaceId> = body
-            .faces()
-            .filter(|&f| crate::direct::shoulder::lump(f) == Some(lump))
-            .map(Face::id)
+    // The faces of each solid that one of the sides bounds, and whether it goes whole: its other
+    // faces are ends then, each bounded by sides that close alone.
+    let mut pieces: BTreeMap<RegionId, (BTreeSet<FaceId>, bool)> =
+        crate::direct::shoulder::lumps(body, &sides)
+            .into_iter()
+            .map(|lump| (lump, (BTreeSet::new(), true)))
             .collect();
-        // Its other faces are ends, each bounded by the sides that close alone.
-        let bounded = |f: Face<'_>| across(f).all(|g| sides.contains(&g));
-        let ends = |f: &FaceId| sides.contains(f) || body.face(*f).is_some_and(bounded);
-        if !own.iter().all(ends) {
-            continue;
-        }
-        holes.retain(|f| !own.contains(f));
-        if body.lumps().nth(1).is_none() {
+    for f in body.faces() {
+        read(budget, 1 + f.uses().count(), cx.stop)?;
+        let piece = crate::direct::shoulder::lump(f).and_then(|lump| pieces.get_mut(&lump));
+        let Some((own, all)) = piece else { continue };
+        own.insert(f.id());
+        *all &= sides.contains(&f.id()) || across(f).all(|g| sides.contains(&g));
+    }
+    let gone: BTreeMap<RegionId, BTreeSet<FaceId>> = pieces
+        .into_iter()
+        .filter_map(|(lump, (own, all))| all.then_some((lump, own)))
+        .collect();
+    let mut holes = sides;
+    for f in gone.values().flatten() {
+        holes.remove(f);
+    }
+    let mut done: Option<Done<Offset>> = None;
+    if !gone.is_empty() {
+        if body.lumps().count() == gone.len() {
             return Err(OffsetError::NoSolid);
         }
-        let cur = done.as_ref().map_or(body, |d| &d.body);
-        let (made, changes) =
-            crate::by_shell::without_lump(cur, lump, &own, cx)?.ok_or_else(refuse)?;
-        let made = Done::new(made, changes, Report::empty(0));
-        done = Some(match done {
-            Some(before) => before.then(made),
-            None => made,
-        });
+        let (made, changes) = (by.without)(body, &gone, budget, cx)?.ok_or_else(refuse)?;
+        done = Some(Done::new(made, changes, Report::empty(0)));
     }
     if !holes.is_empty() {
         let cur = done.as_ref().map_or(body, |d| &d.body);
         let holes: Vec<FaceId> = holes.into_iter().collect();
-        let made = crate::passes::deleted(cur, &holes, moved, cx)?;
+        let filled = |cx: &mut Cx<'_>| (by.deleted)(cur, &holes, moved, cx);
+        let made = counted(budget, cx, filled, |d| Some(&d.report))??;
         done = Some(match done {
             Some(before) => before.then(made),
             None => made,
@@ -694,12 +717,21 @@ fn refuses(e: &OffsetError) -> bool {
     }
 }
 
-/// What the walk makes a body with: `crate::passes::deleted`, and [`step`] on the budget given.
+/// What the walk makes a body with: `crate::passes::deleted`, and on the budget given
+/// `crate::by_shell::without_lumps` and [`step`].
 struct Makes<'a> {
+    without: &'a Removes<'a>,
     deleted: &'a Deletes<'a>,
     step: &'a Steps<'a>,
 }
 
+type Removes<'a> = dyn Fn(
+        &Brep,
+        &BTreeMap<RegionId, BTreeSet<FaceId>>,
+        &mut Budget,
+        &Cx<'_>,
+    ) -> Result<Option<(Brep, Changes)>, OffsetError>
+    + 'a;
 type Deletes<'a> =
     dyn Fn(&Brep, &[FaceId], &[FaceId], &mut Cx<'_>) -> Result<Done<Offset>, OffsetError> + 'a;
 type Steps<'a> = dyn Fn(
@@ -728,6 +760,7 @@ pub(crate) fn staged(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let by = Makes {
+        without: &crate::by_shell::without_lumps,
         deleted: &crate::passes::deleted,
         step: &step,
     };
@@ -754,7 +787,7 @@ fn staged_by(
     let body = analytic.as_ref().unwrap_or(body);
     let far = farthest(asks);
     let way = Way::of(body, asks);
-    let zone = body.resolution().zone().mm();
+    let (zone, stop) = (body.resolution().zone().mm(), cx.stop);
     // A step names faces the caller does not have: the refusal names the one that closes, and the
     // faces asked, as the body given has them.
     let given = |done: &Option<Done<Offset>>, f: FaceId| match done {
@@ -763,6 +796,21 @@ fn staged_by(
             .map(Face::id)
             .find(|&g| d.changes.faces.kept(g).contains(&f)),
         None => Some(f),
+    };
+    // The first of the faces that closed which the body given has: that body is read once for all.
+    let first_given = |done: &Option<Done<Offset>>, shut: &[Shut], budget: &mut Budget| {
+        let Some(d) = done else {
+            return Ok(shut.first().map(|s| s.face));
+        };
+        let mut from: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+        for f in body.faces().map(Face::id) {
+            let kept = d.changes.faces.kept(f);
+            self::read(budget, 1 + d.changes.faces.merged.len(), stop)?;
+            for g in kept {
+                from.entry(g).or_insert(f);
+            }
+        }
+        Ok::<_, OffsetError>(shut.iter().find_map(|s| from.get(&s.face).copied()))
     };
     let refuse = |done: &Option<Done<Offset>>, face: Option<FaceId>| {
         closes(face.and_then(|f| given(done, f)), asks)
@@ -791,7 +839,7 @@ fn staged_by(
             let made = counted(
                 budget,
                 cx,
-                |cx| emptied(cur, &whole, &moved, cx),
+                |cx| emptied(by, cur, &whole, &moved, cx),
                 |d| Some(&d.report),
             )?
             .map_err(|e| named(&done, face, e))?;
@@ -828,12 +876,13 @@ fn staged_by(
                 .map_err(|e| named(&done, Some(face), e))?;
                 way.later(&mut made, rest);
                 if !open {
-                    last = next.shut.iter().find_map(|s| given(&done, s.face)).or(last);
+                    last = first_given(&done, &next.shut, budget)?.or(last);
                     let gone = way.events(cur, &next.shut, &left, rest);
                     made.report.closed.extend(gone);
                 }
                 let pieces = made.changes.faces.kept(face);
-                let go = still(cur, &made, &left, part).ok_or_else(|| refuse(&done, Some(face)))?;
+                let go = still(cur, &made, &left, part, budget, stop)?
+                    .ok_or_else(|| refuse(&done, Some(face)))?;
                 done = Some(match done {
                     Some(before) => before.then(made),
                     None => made,
@@ -862,8 +911,8 @@ fn staged_by(
             break;
         };
         cut.report.closed = way.events(cur, &shut, &left, rest);
-        last = shut.iter().find_map(|s| given(&done, s.face)).or(last);
-        left = match (still(cur, &cut, &left, 0.0), shut.first()) {
+        last = first_given(&done, &shut, budget)?.or(last);
+        left = match (still(cur, &cut, &left, 0.0, budget, stop)?, shut.first()) {
             (Some(go), _) => go,
             (None, Some(s)) => return Err(refuse(&done, Some(s.face))),
             (None, None) => break,
@@ -993,32 +1042,39 @@ impl Way {
 /// Where the faces of `left` are in `made`, a step that moved them by the part `went` of that from
 /// `body`, and how far each still has to go: `None` where one is joined with a face that goes on
 /// otherwise, as the rest of the move cannot part them, or where a face stands on its plane that
-/// the step does not name as made of it.
+/// the step does not name as made of it. Each face is read against all that were joined, which is
+/// charged and polled face by face.
 fn still(
     body: &Brep,
     made: &Done<Offset>,
     left: &[(FaceId, Length)],
     went: f64,
-) -> Option<Vec<(FaceId, Length)>> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(FaceId, Length)>>, OffsetError> {
     let faces = &made.changes.faces;
+    let each = 1 + faces.merged.len();
     let zone = body.resolution().zone().mm();
-    let gone = left.iter().filter(|a| faces.kept(a.0).is_empty());
-    let lost: Vec<_> = gone
-        .filter_map(|&(f, d)| {
-            let (o, n) = scx_local::flat_face(body.face(f)?, zone)?;
-            Some((n, o.to_vec().dot(n) + d.mm() * went))
-        })
-        .collect();
-    if !lost.is_empty() && stands_unnamed(body, made, &lost) {
-        return None;
+    let mut lost = Vec::new();
+    for &(f, d) in left {
+        read(budget, each, stop)?;
+        if faces.kept(f).is_empty()
+            && let Some((o, n)) = body.face(f).and_then(|f| scx_local::flat_face(f, zone))
+        {
+            lost.push((n, o.to_vec().dot(n) + d.mm() * went));
+        }
+    }
+    if !lost.is_empty() && stands_unnamed(body, made, &lost, budget, stop)? {
+        return Ok(None);
     }
     let left = share(left, 1.0 - went);
     let by: BTreeMap<FaceId, Length> = left.iter().copied().collect();
     let mut on: BTreeMap<FaceId, Length> = BTreeMap::new();
     for (f, d) in left {
+        read(budget, each, stop)?;
         for g in faces.kept(f) {
             if on.insert(g, d).is_some_and(|e| e != d) {
-                return None;
+                return Ok(None);
             }
         }
     }
@@ -1032,27 +1088,46 @@ fn still(
         });
         taken.chain(named).all(|f| by.contains_key(f))
     };
-    on.keys().all(alone).then(|| on.into_iter().collect())
+    for g in on.keys() {
+        read(budget, each, stop)?;
+        if !alone(g) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(on.into_iter().collect()))
 }
 
 /// Whether a face of `made` that is none of the faces of `body` lies on one of `planes`, each its
 /// outward normal and height along it.
-fn stands_unnamed(body: &Brep, made: &Done<Offset>, planes: &[(Vec3, f64)]) -> bool {
+fn stands_unnamed(
+    body: &Brep,
+    made: &Done<Offset>,
+    planes: &[(Vec3, f64)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
     let zone = body.resolution().zone().mm();
-    let named: BTreeSet<FaceId> = body
-        .faces()
-        .flat_map(|f| made.changes.faces.kept(f.id()))
-        .collect();
-    let fresh = made.body.faces().filter(|f| !named.contains(&f.id()));
-    fresh
-        .filter_map(|f| scx_local::flat_face(f, zone))
-        .any(|(o, m)| {
-            planes.iter().any(|&(n, h)| {
-                n.dot(m) > 0.0
-                    && n.cross(m).length() <= scx_local::TANGENT_ANGLE
-                    && (o.to_vec().dot(n) - h).abs() <= zone
-            })
-        })
+    let faces = &made.changes.faces;
+    let mut named: BTreeSet<FaceId> = BTreeSet::new();
+    for f in body.faces() {
+        read(budget, 1 + faces.merged.len(), stop)?;
+        named.extend(faces.kept(f.id()));
+    }
+    for f in made.body.faces().filter(|f| !named.contains(&f.id())) {
+        read(budget, 1 + planes.len(), stop)?;
+        let Some((o, m)) = scx_local::flat_face(f, zone) else {
+            continue;
+        };
+        let on = |&(n, h): &(Vec3, f64)| {
+            n.dot(m) > 0.0
+                && n.cross(m).length() <= scx_local::TANGENT_ANGLE
+                && (o.to_vec().dot(n) - h).abs() <= zone
+        };
+        if planes.iter().any(on) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -1065,7 +1140,7 @@ mod tests {
     use scx_bodyq::{BodyqDefect, BodyqError, BodyqRefusal};
     use scx_boolean::BooleanError;
     use scx_brep::Document;
-    use scx_brep::op::PlainCx;
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_local::LocalRefusal;
     use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
@@ -1163,6 +1238,7 @@ mod tests {
         let asks = [tread, riser].map(|f| (f, Length::from_mm(2.4)));
         let steps = AtomicU32::new(0);
         let by = Makes {
+            without: &crate::by_shell::without_lumps,
             deleted: &|b, faces, moved, cx| match at {
                 None => Err(fault.clone()),
                 Some(_) => crate::passes::deleted(b, faces, moved, cx),
@@ -1224,5 +1300,115 @@ mod tests {
         );
         let refused = unread(&BodyqError::Refused(BodyqRefusal::NotFinite), shut);
         assert_eq!(refused, closes(Some(riser), &[]));
+    }
+
+    /// The step, and beside it `n` separate prisms on triangles, their sides moved in by
+    /// twice the way to the axis; the step's riser closes later on the same move.
+    fn step_and_prisms(n: u32) -> (Brep, Vec<(FaceId, Length)>) {
+        let (doc, mut plain) = (Document::default(), PlainCx::new());
+        let (mut b, ..) = step_part();
+        for k in 0..n {
+            // Each side 2 from the axis.
+            let at = |i: u32| {
+                let (s, c) = scx_num::fmath::sin_cos(TAU * f64::from(i) / 3.0 + 0.1);
+                Point2::new(40.0 + 12.0 * f64::from(k) + 4.0 * c, 4.0 * s)
+            };
+            let one = prism(&[at(0), at(1), at(2)]);
+            let both = scx_boolean::BooleanOp::Union;
+            b = scx_boolean::boolean(&b, &one, both, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
+        }
+        let mut asks = Vec::new();
+        for f in b.faces() {
+            let (o, m) = scx_local::flat_face(f, 1e-6).unwrap();
+            let h = o.to_vec().dot(m);
+            let is = |n: Vec3, at: f64| (m - n).length() < 1e-9 && (h - at).abs() < 1e-9;
+            let far = f.uses().all(|u| u.start().point().x > 30.0);
+            if is(Vec3::Y, 5.0) || is(Vec3::X, 15.0) {
+                asks.push((f.id(), Length::from_mm(2.4)));
+            } else if far && m.z.abs() < 0.5 {
+                asks.push((f.id(), Length::from_mm(-4.0)));
+            }
+        }
+        (b, asks)
+    }
+
+    /// Prisms that run down to their axes together, before the riser of a step beside them closes,
+    /// go in one edit, and the step comes out as it does alone.
+    #[test]
+    fn pieces_that_close_together_go_in_one_edit() {
+        let made = |n: u32| {
+            let (b, asks) = step_and_prisms(n);
+            assert_eq!(b.lumps().count(), 1 + n as usize);
+            let edits = AtomicU32::new(0);
+            let by = Makes {
+                without: &|b, gone, budget, cx| {
+                    edits.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(gone.len(), n as usize);
+                    crate::by_shell::without_lumps(b, gone, budget, cx)
+                },
+                deleted: &crate::passes::deleted,
+                step: &step,
+            };
+            let (doc, mut plain) = (Document::default(), PlainCx::new());
+            let mut cx = plain.cx(&doc);
+            let mut budget = cx.budget();
+            let own = OwnSurfaces::new();
+            let done = staged_by(&by, &b, &own, &asks, &mut budget, &mut cx).unwrap();
+            let body = done.unwrap().body;
+            let rel = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
+            let volume = scx_mass::volume(&body, rel, &mut s, &mut n, &Stop::new()).unwrap();
+            (edits.into_inner(), body.faces().len(), volume.value)
+        };
+        let (alone, one, five) = (made(0), made(1), made(5));
+        assert_eq!((alone.0, one.0, five.0), (0, 1, 1));
+        for m in [one, five] {
+            assert_eq!(m.1, alone.1);
+            assert!((m.2 - alone.2).abs() < 1e-9 * alone.2);
+        }
+    }
+
+    /// Taking them out says what it cost: at every smaller limit it is a spent budget, and a stop set
+    /// once the edit has begun ends it.
+    #[test]
+    fn pieces_that_go_are_charged_and_polled() {
+        let (b, asks) = step_and_prisms(4);
+        let moved: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
+        let shut = first(&b, &asks, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!((shut.shut.len(), shut.whole.len()), (1, 12));
+        let doc = Document::default();
+        let made = |limit: Option<u64>, stops: bool| {
+            let settings = limit.map_or_else(Settings::new, |n| Settings::new().with_budget(n));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let by = Makes {
+                without: &|b, gone, budget, cx| {
+                    if stops {
+                        cx.stop.set();
+                    }
+                    crate::by_shell::without_lumps(b, gone, budget, cx)
+                },
+                deleted: &crate::passes::deleted,
+                step: &step,
+            };
+            let made = emptied(&by, &b, &shut.whole, &moved, &mut cx).map(|d| {
+                let report = &d.report;
+                report.work
+            });
+            (made, scratch.unreported())
+        };
+        let work = made(None, false).0.unwrap();
+        // Each face is read three times, once with its edges, and each edge and vertex once.
+        let size = b.faces().len() + b.edges().len() + b.vertices().len();
+        assert!(work > size as u64, "{work} for {size}");
+        assert_eq!(made(Some(work), false), (Ok(work), 0));
+        for limit in 0..work {
+            let (e, spent) = made(Some(limit), false);
+            assert_eq!(e, Err(OffsetError::Exhausted), "{limit} of {work}");
+            assert!(spent > limit, "{spent} noted at {limit}");
+        }
+        assert_eq!(made(None, true).0, Err(OffsetError::Stopped));
     }
 }

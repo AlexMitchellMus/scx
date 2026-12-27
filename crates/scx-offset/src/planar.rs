@@ -85,6 +85,7 @@ use scx_surface::{Plane, Surface};
 
 pub(crate) use ends::{At, across, at, outer, past_ends, stock_behind};
 
+use crate::between::read;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 
 /// What the winding path built.
@@ -219,7 +220,7 @@ pub(crate) fn planar_offset(
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
-    let slabs = Slabs::of(body, &ins, asks);
+    let slabs = Slabs::of(body, &ins, asks, budget, cx.stop)?;
     let built = assemble(body, &outs, tol, asks, slabs.as_ref(), budget, cx)?;
     if let Some(slabs) = &slabs
         && slabs.lost_unsaid(body, &outs, asks, budget, cx.stop)?
@@ -376,50 +377,102 @@ impl Slab {
     ///
     /// # Errors
     ///
-    /// [`OffsetError::Exhausted`]: every pair of sides on the plane is charged.
+    /// [`OffsetError::Exhausted`]: every pair of sides on the plane is charged;
+    /// [`OffsetError::Stopped`].
     fn closed_over(
         &self,
         body: &Brep,
         made: &BTreeMap<FaceId, Vec<&Out>>,
         tol: f64,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<bool, OffsetError> {
-        let round = |f: FaceId| -> BTreeSet<FaceId> {
-            let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
-            uses.flat_map(|u| u.edge().fins().map(|x| x.face))
-                .filter(|&g| g != f)
-                .collect()
+        let round = |f: FaceId, budget: &mut Budget| {
+            let mut at: BTreeSet<FaceId> = BTreeSet::new();
+            for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+                read(budget, 1, stop)?;
+                at.extend(u.edge().fins().map(|x| x.face).filter(|&g| g != f));
+            }
+            Ok::<_, OffsetError>(at)
         };
         let on = |v: Vec3| (self.h - self.n.dot(v) - self.depth).abs() <= tol;
-        // The sides each neighbour has on the plane.
-        let mut sides: Vec<(FaceId, Vec3, Vec3)> = Vec::new();
-        for f in round(self.face) {
+        // The sides each neighbour has on the plane, and the neighbours of each that has one.
+        let mut sides: Vec<Side> = Vec::new();
+        let mut beside: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+        for f in round(self.face, budget)? {
+            let before = sides.len();
             for l in made.get(&f).into_iter().flatten().flat_map(|o| &o.loops) {
-                budget.charge(l.len() as u64).map_err(exhausted)?;
+                read(budget, l.len(), stop)?;
                 let ends = l.iter().zip(l.iter().cycle().skip(1));
                 let ends = ends.filter(|e| on(*e.0) && on(*e.1));
                 sides.extend(ends.map(|(&a, &b)| (f, a, b)));
             }
+            if sides.len() > before {
+                beside.insert(f, round(f, budget)?);
+            }
         }
-        let pairs = sides.len() * sides.len().saturating_sub(1) / 2;
-        budget.charge(pairs as u64).map_err(exhausted)?;
-        let same = |a: Vec3, b: Vec3| (a - b).length() <= tol;
-        Ok(sides.iter().enumerate().any(|(i, &(p, a, b))| {
-            sides.iter().skip(i + 1).any(|&(q, c, d)| {
-                p != q
-                    && !same(a, b)
-                    && (same(a, d) && same(b, c) || same(a, c) && same(b, d))
-                    && !round(p).contains(&q)
-            })
-        }))
+        shared_by_strangers(&sides, &beside, tol, budget, stop)
     }
 }
 
+/// A side of a face of the result: the face of the body it is made of, and its ends.
+type Side = (FaceId, Vec3, Vec3);
+
+/// How many pairs of sides are compared between two polls of the stop.
+const PAIRS: usize = 1024;
+
+/// Whether two of `sides` are one, of two faces that are not `beside` each other. Every pair is
+/// charged before it is read, [`PAIRS`] at most at a time.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+fn shared_by_strangers(
+    sides: &[Side],
+    beside: &BTreeMap<FaceId, BTreeSet<FaceId>>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let same = |a: Vec3, b: Vec3| (a - b).length() <= tol;
+    let mut rest = sides;
+    while let Some((&(p, a, b), others)) = rest.split_first() {
+        rest = others;
+        let near = beside.get(&p);
+        for some in others.chunks(PAIRS) {
+            read(budget, some.len(), stop)?;
+            if same(a, b) {
+                continue;
+            }
+            let shared = some.iter().any(|&(q, c, d)| {
+                p != q
+                    && (same(a, d) && same(b, c) || same(a, c) && same(b, d))
+                    && !near.is_some_and(|n| n.contains(&q))
+            });
+            if shared {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl Slabs {
-    /// `None` when some distance is outward or none inward.
-    fn of(body: &Brep, ins: &[In], asks: &[(FaceId, Length)]) -> Option<Self> {
+    /// `None` when some distance is outward or none inward. Each face is charged the edges that end
+    /// at its corners.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn of(
+        body: &Brep,
+        ins: &[In],
+        asks: &[(FaceId, Length)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, OffsetError> {
         if asks.iter().any(|a| a.1.mm() > 0.0) || asks.iter().all(|a| a.1.mm() == 0.0) {
-            return None;
+            return Ok(None);
         }
         let planes: BTreeMap<FaceId, &In> = ins.iter().map(|i| (i.id, i)).collect();
         let goes = |v: scx_brep::Vertex<'_>| {
@@ -440,13 +493,18 @@ impl Slabs {
             if me.d >= 0.0 {
                 continue;
             }
+            for u in face.uses() {
+                read(budget, u.start().edges().count(), stop)?;
+            }
             let o = me.n * me.h;
             let hint = if me.n.x.abs() < 0.6 {
                 Vec3::new(1.0, 0.0, 0.0)
             } else {
                 Vec3::new(0.0, 1.0, 0.0)
             };
-            let frame = Frame::new(o.to_point(), me.n, hint)?;
+            let Some(frame) = Frame::new(o.to_point(), me.n, hint) else {
+                return Ok(None);
+            };
             let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
             let loops = face
                 .loops()
@@ -473,11 +531,11 @@ impl Slabs {
                 loops,
             });
         }
-        Some(Self {
+        Ok(Some(Self {
             faces,
             of_face: ins.iter().map(|i| (i.id, i.of)).collect(),
             tol: body.resolution().zone().mm(),
-        })
+        }))
     }
 
     /// Whether a face that has something left at the plane it was asked to go to is in none of
@@ -500,6 +558,7 @@ impl Slabs {
         let far = crate::used_up::farthest(asks);
         let mut made: BTreeMap<FaceId, Vec<&Out>> = BTreeMap::new();
         for o in outs {
+            read(budget, o.srcs.len(), stop)?;
             for s in &o.srcs {
                 if let Src::Face(f) = s {
                     made.entry(*f).or_default().push(o);
@@ -507,14 +566,18 @@ impl Slabs {
             }
         }
         for f in &self.faces {
-            stop.check().map_err(|_| OffsetError::Stopped)?;
-            if !made.contains_key(&f.face)
-                && f.left(self.tol)
-                && f.closed_over(body, &made, self.tol, budget)?
-                && body.face(f.face).is_some_and(|face| {
-                    crate::used_up::closing(body, face, asks, far, false).is_none()
-                })
+            let corners = f.loops.iter().map(Vec::len).sum::<usize>();
+            read(budget, corners, stop)?;
+            if made.contains_key(&f.face)
+                || !f.left(self.tol)
+                || !f.closed_over(body, &made, self.tol, budget, stop)?
             {
+                continue;
+            }
+            // The closing looks each neighbour up among the asks.
+            read(budget, corners.saturating_mul(asks.len()), stop)?;
+            let closes = |face| crate::used_up::closing(body, face, asks, far, false);
+            if body.face(f.face).is_some_and(|face| closes(face).is_none()) {
                 return Ok(true);
             }
         }
@@ -2447,12 +2510,11 @@ fn assemble(
                     }
                 })
                 .collect();
-            let inner: Vec<bool> = outs
-                .iter()
-                .zip(&comp)
-                .filter(|&(_, &c)| c == s)
-                .map(|(o, _)| slabs.holds(o.inside - o.n * eps, &of))
-                .collect();
+            let mut inner: Vec<bool> = Vec::new();
+            for (o, _) in outs.iter().zip(&comp).filter(|&(_, &c)| c == s) {
+                read(budget, slabs.faces.len(), cx.stop)?;
+                inner.push(slabs.holds(o.inside - o.n * eps, &of));
+            }
             if inner.iter().all(|&b| b) {
                 for (d, &c) in drop.iter_mut().zip(&comp) {
                     *d |= c == s;
@@ -3074,5 +3136,44 @@ mod tests {
             chain(&kept, 1e-9, &mut Budget::unlimited(), &stop),
             Err(OffsetError::Stopped)
         ));
+    }
+
+    /// The sides on a plane are compared pair by pair, each pair charged and the stop polled between
+    /// batches: `n` of them cost `n (n - 1) / 2`, and one that two faces share is found unless they
+    /// lie beside each other.
+    #[test]
+    fn sides_are_compared_on_the_budget_and_stop() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let size = [1.0; 3].map(Length::from_mm);
+        let cube = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
+        let mut ids = cube.body.faces().map(scx_brep::Face::id);
+        let (f, g) = (ids.next().unwrap(), ids.next().unwrap());
+        let n = 3 * PAIRS;
+        let at = |i: usize| Vec3::new(i as f64, 0.0, 0.0);
+        let mut sides: Vec<Side> = (0..n)
+            .map(|i| (if i % 2 == 0 { f } else { g }, at(2 * i), at(2 * i + 1)))
+            .collect();
+        let apart = BTreeMap::new();
+        let run = |sides: &[Side], beside: &_, limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let found = shared_by_strangers(sides, beside, 1e-6, &mut budget, stop);
+            (found, budget.used())
+        };
+        let (go, all) = (Stop::new(), (n * (n - 1) / 2) as u64);
+        assert!(matches!(run(&sides, &apart, all, &go), (Ok(false), used) if used == all));
+        let (short, used) = run(&sides, &apart, all - 1, &go);
+        assert!(matches!(short, Err(OffsetError::Exhausted)) && used == all);
+        // A small limit ends it within one batch, not after the whole count.
+        assert!(run(&sides, &apart, 10, &go).1 <= 10 + PAIRS as u64);
+        let stopped = Stop::new();
+        stopped.set();
+        let (ended, used) = run(&sides, &apart, all, &stopped);
+        assert!(matches!(ended, Err(OffsetError::Stopped)) && used == 0);
+        // The last side is the first one's, seen from the other face.
+        *sides.last_mut().unwrap() = (g, at(1), at(0));
+        assert!(matches!(run(&sides, &apart, all, &go).0, Ok(true)));
+        let beside = BTreeMap::from([(f, BTreeSet::from([g])), (g, BTreeSet::from([f]))]);
+        assert!(matches!(run(&sides, &beside, all, &go).0, Ok(false)));
     }
 }

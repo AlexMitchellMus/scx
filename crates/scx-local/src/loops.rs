@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Stop, Stopped};
+use scx_num::eft::two_prod;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -195,8 +196,12 @@ fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Opti
     let points = net.weighted_points().unwrap_or_else(|| net.points());
     let weights = net.weights().map(|w| w.points().iter().copied());
     let mut weights = weights.into_iter().flatten();
+    let point = Ivl::from;
+    let along = |v: [Ivl; 3]| v[0] * point(n.x) + v[1] * point(n.y) + v[2] * point(n.z);
     // What `off` in each homogeneous coordinate moves a height by, before the weight is divided out.
-    let off_height = off * (n.x.abs() + n.y.abs() + n.z.abs() + o.to_vec().dot(n).abs());
+    let foot = along([o.x, o.y, o.z].map(point)).mag();
+    let lengths = point(n.x.abs()) + point(n.y.abs()) + point(n.z.abs());
+    let off_height = point(off) * (lengths + point(foot));
     let mut most = 0.0_f64;
     for &[x, y, z] in points.points() {
         let w = if net.is_rational() {
@@ -204,9 +209,19 @@ fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Opti
         } else {
             1.0
         };
-        let least = w - off;
-        let h = ((Vec3::new(x, y, z) - o.to_vec() * w).dot(n).abs() + off_height) / least;
-        if !(least > 0.0 && h.is_finite()) {
+        // The point over its weight less `o`, times the weight. The product is taken exactly: far
+        // from the origin its rounding alone is over the zone.
+        let from = |stored: f64, o: f64| {
+            let (product, rest) = two_prod(o, w);
+            Ivl::difference(stored, product) - point(rest)
+        };
+        let least = Ivl::difference(w, off);
+        if !least.is_positive() {
+            return None;
+        }
+        let height = along([from(x, o.x), from(y, o.y), from(z, o.z)]).mag();
+        let h = ((point(height) + off_height) / least).mag();
+        if !h.is_finite() {
             return None;
         }
         most = most.max(h);
@@ -4182,8 +4197,9 @@ mod tests {
             let trim = Extent2d::from_bounds(0.0, 0.0, u, 1.0).unwrap();
             net_height(net, trim, Point3::ORIGIN, Vec3::Z)
         };
-        // The figures' own roundings: a product, a difference, a division and the points' sums.
-        let near = 8.0 * f64::EPSILON;
+        // The figures' own roundings, the enclosure's among them: under ten operations, each two
+        // roundings wide at most.
+        let near = 20.0 * f64::EPSILON;
         for (net, w) in [(net(None), 1.0), (net(Some([2.0; 3])), 2.0)] {
             assert!((height(&net, 1.0).unwrap() - 0.9 * T).abs() <= 0.9 * T * near);
             // Each point run on is within `off` of the exact one, which the height counts in: once
@@ -4197,5 +4213,27 @@ mod tests {
         }
         assert!(height(&net(Some([1.0, 1.0, 0.1])), 1.0).is_some());
         assert_eq!(height(&net(Some([1.0, 1.0, 0.1])), 1.5), None);
+    }
+
+    /// Far from the origin a weighted point's own rounding is over the zone: the points of a net all
+    /// at one height, times their weights, are stored off it, and the height says by how much.
+    #[test]
+    fn a_far_net_is_no_flatter_than_its_stored_points() {
+        let far = f64::from(1_u32 << 19) * f64::from(1_u32 << 19) + 1.0;
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 0.5, 1.0].iter();
+        let points = points.flat_map(|&x| [[x, 0.0, far], [x, 1.0, far]]);
+        let points = Net::new(3, 2, points.collect()).unwrap();
+        let weights = Net::new(3, 2, vec![1.1, 1.1, 1.4, 1.4, 1.1, 1.1]).unwrap();
+        let net = NurbsSurface::new(u, v, points, Some(weights)).unwrap();
+        let trim = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let height = net_height(&net, trim, Point3::new(0.0, 0.0, far), Vec3::Z).unwrap();
+        // The stored numerator at u = 0 less the exact 1.1 far, over 1.1, in whole numbers.
+        let want = 2.219_460_227_280_801_6e-5;
+        assert!(
+            (want..=want * (1.0 + 1e-12)).contains(&height),
+            "{height:e}"
+        );
     }
 }
