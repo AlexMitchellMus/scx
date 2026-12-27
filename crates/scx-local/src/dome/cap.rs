@@ -20,7 +20,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use super::outline::{Outline, Piece};
-use super::spline::{self, Hom, JoinFault};
+use super::spline::{self, JoinFault};
 use super::star::dot;
 use super::{DomeDefect, DomeRefusal, DomeUnsupported, Profile};
 use crate::error::{LocalDefect, LocalError};
@@ -93,17 +93,25 @@ pub(super) fn meridian(
     }
 }
 
-/// The cap's weighted control point on meridian point `[x, y, mw]` over the outline's
+/// The cap's control point and weight on meridian point `[x, y, mw]` over the outline's
 /// Cartesian control point `p` of weight `w`: `C + x (p - C) + y n`, weight `mw w`.
-fn cap_point(p: [f64; 3], w: f64, centre: [f64; 3], normal: [f64; 3], [x, y, mw]: [f64; 3]) -> Hom {
+/// The point is not made by way of its weighted coordinates: divided again, those of the apex
+/// differ in a last bit from row to row, and a side that is one point only to rounding is
+/// refused by an offset (`ProceduralError::PoleUnstated`).
+fn cap_point(
+    p: [f64; 3],
+    w: f64,
+    centre: [f64; 3],
+    normal: [f64; 3],
+    [x, y, mw]: [f64; 3],
+) -> ([f64; 3], f64) {
     let lane = |p: f64, c: f64, n: f64| c + x * (p - c) + y * n;
-    let weight = mw * w;
     let q = [
         lane(p[0], centre[0], normal[0]),
         lane(p[1], centre[1], normal[1]),
         lane(p[2], centre[2], normal[2]),
     ];
-    (q.map(|v| v * weight), weight)
+    (q, mw * w)
 }
 
 /// The pieces' runs: a run ends where the outline turns a corner, a joint whose tangents are
@@ -313,23 +321,23 @@ fn cap_surface(
     let rows = outline.points().len();
     let (points, knots) = meridian.parts();
     let cols = points.len();
-    let mut weighted = Vec::with_capacity(rows * cols);
+    let mut net = Vec::with_capacity(rows * cols);
     let mut weights = Vec::with_capacity(rows * cols);
     for (p, w) in spline::cartesian(outline) {
         for &m in points {
-            let (h, weight) = cap_point(p, w, centre, normal, m);
-            weighted.push(h);
+            let (point, weight) = cap_point(p, w, centre, normal, m);
+            net.push(point);
             weights.push(weight);
         }
     }
     let u =
         KnotVector::new(outline.degree(), outline.knots().to_vec()).map_err(DomeDefect::Nurbs)?;
     let v = KnotVector::new(2, knots.to_vec()).map_err(DomeDefect::Nurbs)?;
-    NurbsSurface::from_homogeneous(
+    NurbsSurface::new(
         u,
         v,
-        Net::new(rows, cols, weighted).map_err(DomeDefect::Surface)?,
-        Net::new(rows, cols, weights).map_err(DomeDefect::Surface)?,
+        Net::new(rows, cols, net).map_err(DomeDefect::Surface)?,
+        Some(Net::new(rows, cols, weights).map_err(DomeDefect::Surface)?),
     )
     .map_err(DomeDefect::Surface)
 }
@@ -343,9 +351,10 @@ fn meridian_curve(
     meridian: &Meridian,
 ) -> Result<NurbsCurve<3>, DomeDefect> {
     let (controls, knots) = meridian.parts();
-    let points: Vec<Hom> = controls
+    let (points, weights) = controls
         .iter()
         .map(|&m| cap_point(p, 1.0, centre, normal, m))
-        .collect();
-    spline::from_homogeneous(2, knots.to_vec(), &points).map_err(DomeDefect::Nurbs)
+        .unzip();
+    let knots = KnotVector::new(2, knots.to_vec()).map_err(DomeDefect::Nurbs)?;
+    NurbsCurve::new(knots, points, Some(weights)).map_err(DomeDefect::Nurbs)
 }
