@@ -173648,3 +173648,12 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - The seam records its certificate's bound (`turn::traced_rounds`), also where `exact_side_turn` calls it.
 - Left: where the axes pass within twice the approximation tolerance the turn is refused by name (`blend_near_straight`), as before. The fitted seam can hold a span as short as that gap, and the full check finds its bend. The pin builds these (row `PF10372`).
 - Against main: 3611 requests (leans, turns, folds, places, sizes, mirrored, NURBS twins), volumes from an integral of their own, the full check on each. No body of main's is lost or changed, none has a finding, and an end has one answer whatever stands at the far end.
+
+## PF7284 as built (12-27): a star of spindles, its Full check and its rounded valleys
+
+User instructions, one thread, Sample; "check" is the Full check of the saved body.
+
+- **Flat, asked once.** Whether a net's patch is flat is kept in the store beside its cells, by surface, frame and extent. The star of four: 598.8 to 256.7 G, the same work and the same entries.
+- **The ball's foot from the last one.** `Surface::foot_near` on a wall of revolution or a blend takes Newton's foot from the last foot where it is proved the whole surface's only nearest point; otherwise it searches as before. The rounded star builds in 81.1 G instead of 107.4.
+- **The search certifies the foot's distance, not its place.** On the rounded star the proved foot is within 7.3e-11 mm of the true one at the three places where the two differ most, the searched one 3.5e-8 to 3.7e-8 mm off, its distance right to 8e-16 (60 digits). The body moves by up to 1.35e-8 mm for it.
+- **Not cured here.** The crossing search between the walls near the shared pole, 256.7 G on the star of four. Two spindles 0.02 degrees apart: the general crossing search is the wrong method for them (row PF8661). The speed they had before PF7502 was a proof about the wrong surface.
