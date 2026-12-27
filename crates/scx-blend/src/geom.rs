@@ -3591,6 +3591,61 @@ fn lift_over(
     }
 }
 
+/// `over`, a traced cut's between its rails' feet, with an end that stands beside a knot of
+/// `curve`, inside it, moved onto the knot. A foot falls where it falls: where the intersector
+/// has a vertex of its curve there too, the two stand a rounding apart, and the span between
+/// them, its points one place to the curve check ([`scx_curve::INNER_POLE_ZONE`]), reads as
+/// two poles that coincide or a trim turning on itself (row PF4051). An end moves only where the
+/// curve between it and the knot is certified no longer than that zone: a knot near in space can
+/// be far along the curve, and what lies between would be lost. Each end keeps to its own
+/// rail, the one whose foot it is (`rails`, start to end, and their reach): the knot must lie
+/// within reach of that one, however near the other is. And the knot must do for the pcurves
+/// (`images`). On any doubt an end stays, and so do both where nothing would be left between
+/// them.
+fn onto_knots(
+    curve: &Curve,
+    over: Extent1d,
+    ([first, last], reach): ([Point3; 2], f64),
+    images: &dyn Fn(f64) -> bool,
+) -> Extent1d {
+    let Curve::Nurbs(n) = curve else {
+        return over;
+    };
+    let (lo, hi) = (over.min(), over.max());
+    let kv = n.knot_vector();
+    let near = |end: f64, k: f64, rail: Point3| {
+        let zone = INNER_POLE_ZONE;
+        (curve.point(k) - curve.point(end)).length() <= zone
+            && Extent1d::new(end.min(k), end.max(k)).is_some_and(|run| {
+                matches!(
+                    curve.length_at_most(run, zone, TRAVEL_PIECES),
+                    Ok(Some(true))
+                )
+            })
+            && (curve.point(k) - rail).length() <= reach
+            && images(k)
+    };
+    let inside = |k: &f64| *k > lo && *k < hi;
+    let up = kv.breakpoints_from(lo).map(|(k, _)| k).find(|&k| k > lo);
+    let down = kv
+        .breakpoints_down_from(hi)
+        .map(|(k, _)| k)
+        .find(|&k| k < hi);
+    let start = up
+        .filter(inside)
+        .filter(|&k| near(lo, k, first))
+        .unwrap_or(lo);
+    let end = down
+        .filter(inside)
+        .filter(|&k| near(hi, k, last))
+        .unwrap_or(hi);
+    if start < end {
+        Extent1d::new(start, end).unwrap_or(over)
+    } else {
+        over
+    }
+}
+
 /// Pieces a certified length takes for an end's travel ([`ends_meet`]): a reach's run of a
 /// curve settles in a few; where it does not, the end stays.
 const TRAVEL_PIECES: usize = 64;
@@ -7058,6 +7113,19 @@ enum CutArc {
 }
 
 impl CutArc {
+    /// The rails whose feet this arc's ends are, start to end, where `rails` are those of
+    /// `over`, the stretch between the feet: the other way round for any arc but that one,
+    /// which starts at `over`'s end and closes to its start (a foot at the closing point is
+    /// at either end of the domain).
+    fn rails(self, over: Extent1d, [a, b]: [Point3; 2]) -> [Point3; 2] {
+        if self.same(over) { [a, b] } else { [b, a] }
+    }
+
+    /// Whether this is the stretch `over` between the feet itself.
+    fn same(self, over: Extent1d) -> bool {
+        matches!(self, Self::Between(x) if x == over)
+    }
+
     /// Its length in the parameter of a curve closing over `dom`.
     fn length(self, dom: Extent1d) -> f64 {
         match self {
@@ -11278,14 +11346,16 @@ impl Ctx<'_> {
             else {
                 continue;
             };
-            through.push((piece, over));
+            // the rail whose foot each end is
+            let rails = if ta <= tb { p } else { [p[1], p[0]] };
+            through.push((piece, over, rails));
         }
         // a closed cut parted at both feet (the end face's own seam runs through them, row
         // `PF9222`) comes as two open pieces that each join them: the one wanted leaves each
         // foot toward the other, as of a closed one ([`Self::inner_arc`])
         // perf: PF9222: two feet and two directions a piece, only where two pieces hold both feet
         let rivals = through.len() > 1;
-        for (piece, over) in through {
+        for (piece, over, rails) in through {
             if rivals {
                 match self.leaves_toward(&piece.curve, over, surface, re, f, budget) {
                     Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
@@ -11295,6 +11365,7 @@ impl Ctx<'_> {
                 }
             }
             let arc = self.inner_arc(&piece.curve, over, [surface, fs], [re, &raw], f, budget)?;
+            let rails = arc.rails(over, rails);
             let (piece, over) = match arc {
                 CutArc::Between(over) => (piece, over),
                 // perf: PF9039: only where the wanted arc runs past the closing point, one split
@@ -11304,6 +11375,21 @@ impl Ctx<'_> {
                     .closed_at(over, [surface, fs], self.tol, self.res, budget, self.stop)
                     .map_err(|e| self.off(f, self.tol, e))?
                     .ok_or(general)?,
+            };
+            let over = match &piece.traced {
+                Some(images) => {
+                    let had = piece.stands.map_or(self.tol, |s| s.mm().max(self.tol));
+                    // both images at the knot where the curve is (a cut split or folded onto
+                    // another turn)
+                    let images = |k: f64| {
+                        [surface, fs].iter().zip(images).all(|(s, pc)| {
+                            pc.domain().holds(k)
+                                && (s.point(pc.point(k)) - piece.curve.point(k)).length() <= had
+                        })
+                    };
+                    onto_knots(&piece.curve, over, (rails, reach), &images)
+                }
+                None => over,
             };
             if piece.loose {
                 let at = piece.curve.point(over.min());
@@ -18647,5 +18733,87 @@ mod closed_at_tests {
             }
         }
         assert_eq!(short, []);
+    }
+
+    /// Row PF4051: a cut's end moves onto a knot a zone along the curve from it, and not onto
+    /// one near in space whose stretch of curve runs out and back.
+    #[test]
+    fn an_end_moves_onto_a_knot_only_along_a_short_way() {
+        use super::onto_knots;
+        let far = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 5e-7, 0.0],
+            [0.0, -1.0, 1.0],
+            [0.0, -2.0, 2.0],
+            [0.0, -3.0, 3.0],
+        ];
+        let mut short = far;
+        short[1] = [0.0, 1e-7, 0.0];
+        short[2] = [0.0, 3e-7, 0.0];
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let curve = |c: Vec<[f64; 3]>| {
+            let kv = KnotVector::new(3, knots.to_vec()).unwrap();
+            let n = NurbsCurve::new(kv, c, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let back = |c: [[f64; 3]; 7]| c.into_iter().rev().collect::<Vec<_>>();
+        let whole = Extent1d::new(0.0, 2.0).unwrap();
+        let ends = |c: &Curve, ok: bool| {
+            let rails = [c.point(0.0), c.point(2.0)];
+            let x = onto_knots(c, whole, (rails, 1e-5), &|_| ok);
+            (x.min(), x.max())
+        };
+        assert_eq!(ends(&curve(far.to_vec()), true), (0.0, 2.0));
+        assert_eq!(ends(&curve(back(far)), true), (0.0, 2.0));
+        assert_eq!(ends(&curve(short.to_vec()), true), (1.0, 2.0));
+        assert_eq!(ends(&curve(back(short)), true), (0.0, 1.0));
+        assert_eq!(ends(&curve(short.to_vec()), false), (0.0, 2.0));
+    }
+
+    /// Row PF4051: an end keeps to the rail whose foot it is. A cut 16 micrometres long whose
+    /// first knot is 0.8 along, a rail 19.8 before its start and one at its end, reach 20: the
+    /// knot is 20.6 from the first rail, so the end stays, though the other rail is nearer to
+    /// both. With the first rail 19 off it moves. Both ways round, and by the arc taken.
+    #[test]
+    fn an_end_moves_only_within_reach_of_its_own_rail() {
+        use super::{CutArc, onto_knots};
+        let um = |x: f64| [x * 1e-6, 0.0, 0.0];
+        let at = |x: f64| Point3::new(x * 1e-6, 0.0, 0.0);
+        let there = [0.0, 0.2, 0.5, 0.8, 5.0, 10.0, 16.0].map(um);
+        let back = {
+            let mut c = there;
+            c.reverse();
+            c
+        };
+        let curve = |c: [[f64; 3]; 7]| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+            let kv = KnotVector::new(3, knots).unwrap();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(kv, c.to_vec(), None).unwrap()))
+        };
+        let whole = Extent1d::new(0.0, 2.0).unwrap();
+        let ends = |c: [[f64; 3]; 7], rails: [Point3; 2]| {
+            let x = onto_knots(&curve(c), whole, (rails, 2e-5), &|_| true);
+            (x.min(), x.max())
+        };
+        let (far, near, other) = (at(-19.8), at(-19.0), at(16.0));
+        assert_eq!(ends(there, [far, other]), (0.0, 2.0));
+        assert_eq!(ends(back, [other, far]), (0.0, 2.0));
+        assert_eq!(ends(there, [near, other]), (1.0, 2.0));
+        assert_eq!(ends(back, [other, near]), (0.0, 1.0));
+
+        // the stretch between the feet keeps their order, every other arc turns it
+        let over = Extent1d::new(0.5, 1.5).unwrap();
+        let rest = Extent1d::new(1.5, 2.0).unwrap();
+        assert_eq!(
+            CutArc::Between(over).rails(over, [far, other]),
+            [far, other]
+        );
+        assert_eq!(
+            CutArc::Between(rest).rails(over, [far, other]),
+            [other, far]
+        );
+        assert_eq!(CutArc::Past(over).rails(over, [far, other]), [other, far]);
     }
 }

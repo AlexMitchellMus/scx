@@ -1,7 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids a file gives by their construction alone, not by their faces: the primitives of
-//! ISO 10303-42 (`BLOCK`, `SPHERE`, ...), and the areas and faces swept along a line or round an
-//! axis (`EXTRUDED_AREA_SOLID`, ...).
+//! ISO 10303-42 (`BLOCK`, `SPHERE`, ...), the areas and faces swept along a line or round an
+//! axis (`EXTRUDED_AREA_SOLID`, ...), and the solid of a tree (`CSG_SOLID`) that is one primitive.
+//!
+//! In a `CSG_SHAPE_REPRESENTATION` the schema has a primitive stand only as the tree of a
+//! `CSG_SOLID`. The body is the `CSG_SOLID`, which has the name and the colour, and a fault is that
+//! of the node of the tree that has it. A tree with an operation in it (`BOOLEAN_RESULT`) is
+//! skipped, with the number of the operation.
 //!
 //! `scx-make` makes each of them, so what is here only says how the sizes and the placement of
 //! the file are those of its constructors, and [`area`] says what region is swept. The read decides
@@ -80,14 +85,33 @@ enum Primitive {
     Wedge(Frame, [f64; 3], f64),
 }
 
-/// The solid `#id` in millimetres, its placement made a frame.
+/// The solid `#id` in millimetres, its placement made a frame, and the entity that says so: `#id`,
+/// or the root of its tree.
 ///
 /// # Errors
 ///
 /// What the data has wrong, at the entity that has it: [`Reader::solid`]'s causes, those of the
 /// area ([`area::read`]), a placement whose directions make no frame, and an area that is moved
-/// along its plane or turned about an axis outside it.
-fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
+/// along its plane or turned about an axis outside it. The root of a tree that is no primitive
+/// this crate builds is [`Unsupported`](P21Error::Unsupported).
+fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<(u64, Plan), P21Error> {
+    let mut reader = Reader::new(ex, context.units);
+    let (node, solid) = match reader.solid(id)? {
+        Solid::Csg { root } => (root, reader.solid(root).map_err(|e| e.within(id))?),
+        solid => (id, solid),
+    };
+    let plan = planned(ex, node, &solid, &mut reader, context);
+    Ok((node, plan.map_err(|e| e.within(id))?))
+}
+
+/// `solid`, the entity `#id`, as `scx-make` is asked for it.
+fn planned(
+    ex: &Exchange,
+    id: u64,
+    solid: &Solid,
+    reader: &mut Reader,
+    context: &Resolved,
+) -> Result<Plan, P21Error> {
     let invalid = |why| P21Error::entity(id, EntityCause::Invalid(why));
     let placed = |p: Option<Frame>| p.ok_or_else(|| invalid(InvalidValue::SolidPlacement));
     let at = |p: &Placement| placed(frame(p));
@@ -98,9 +122,7 @@ fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
             ref_direction: None,
         }))
     };
-    let mut reader = Reader::new(ex, context.units);
-    let solid = reader.solid(id)?;
-    let primitive = match solid {
+    let primitive = match *solid {
         Solid::Block { position, size } => Primitive::Block(at(&position)?, size),
         Solid::Cylinder {
             position,
@@ -143,7 +165,7 @@ fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
             direction,
             depth,
         } => {
-            let area = area::read(ex, swept, &mut reader).map_err(|e| e.within(id))?;
+            let area = area::read(ex, swept, reader).map_err(|e| e.within(id))?;
             let by = area.moved(direction, depth);
             let by = by.ok_or_else(|| invalid(InvalidValue::SolidDirection))?;
             return Ok(Plan::Extruded(area, by));
@@ -154,7 +176,7 @@ fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<Plan, P21Error> {
             angle,
             written,
         } => {
-            let area = area::read(ex, swept, &mut reader).map_err(|e| e.within(id))?;
+            let area = area::read(ex, swept, reader).map_err(|e| e.within(id))?;
             let about = area.about(&axis, near(context));
             let area = about.ok_or_else(|| invalid(InvalidValue::SolidAxis))?;
             return Ok(Plan::Revolved(area, angle, written));
@@ -192,14 +214,15 @@ pub(crate) fn plan(
 /// [`BuildError::Malformed`] as [`read()`], and for an axis that leaves the plane along an area as
 /// large as the one it turns ([`Area::off_plane`]); the faults of the curves round a swept area and
 /// of that ([`Area::region`]); [`BuildError::RingCloses`]; and [`BuildError::Solid`] with the constructor's refusal: a size within
-/// the document's resolution, an area on both sides of the axis it turns about.
+/// the document's resolution, an area on both sides of the axis it turns about. Each names the
+/// node of the tree that has it.
 pub(crate) fn build(
     ex: &Exchange,
     body: &ImportedBody,
     cx: &mut Cx<'_>,
     work: &mut Budget,
 ) -> Result<(Brep, Vec<Note>), BuildError> {
-    let plan = read(ex, body.entity, &body.context)?;
+    let (node, plan) = read(ex, body.entity, &body.context)?;
     let (context, mut notes) = (&body.context, Vec::new());
     let made = match plan {
         Plan::Primitive(of) => {
@@ -207,7 +230,7 @@ pub(crate) fn build(
                 let (hole, zone) = (major - minor, cx.doc.resolution().zone().mm());
                 // `torus` makes one of these a horn torus.
                 if hole <= zone {
-                    let (entity, hole) = (body.entity, Some(hole));
+                    let (entity, hole) = (node, Some(hole));
                     return Err(BuildError::RingCloses { entity, hole, zone });
                 }
             }
@@ -223,7 +246,7 @@ pub(crate) fn build(
             let off = area.off_plane(reach);
             if off.is_nan() || off > near(context) {
                 let why = EntityCause::Invalid(InvalidValue::SolidAxis);
-                return Err(P21Error::entity(body.entity, why).into());
+                return Err(P21Error::entity(node, why).into());
             }
             // What cannot move a point by more than the zone is no difference in the document.
             let (solid, zone) = (body.entity, cx.doc.resolution().zone().mm());
@@ -257,7 +280,7 @@ pub(crate) fn build(
             return BuildError::Cancelled;
         }
         BuildError::Solid {
-            entity: body.entity,
+            entity: node,
             cause: Box::new(cause),
         }
     })

@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The solids a file gives by their construction alone, not by their faces: the primitives of
-//! ISO 10303-42 (`block`, `right_circular_cylinder`, ...), and the areas and faces swept along a
-//! line or round an axis (`extruded_area_solid`, ...), read into [`Solid`].
+//! ISO 10303-42 (`block`, `right_circular_cylinder`, ...), the areas and faces swept along a
+//! line or round an axis (`extruded_area_solid`, ...), and the solids of trees (`csg_solid`), read
+//! into [`Solid`].
 //!
 //! What the data alone refuses is refused here: a size that is not above zero, sizes that
 //! contradict one another. A size too small for a body, directions that make no frame, and how a
@@ -11,11 +12,31 @@ use std::f64::consts::TAU;
 
 use super::super::geom::{Axis1, Placement, Solid, Swept};
 use super::{Fields, MAX_SEMI_ANGLE, Reader, Result, entity, invalid, positive, unsupported};
-use crate::error::InvalidValue;
+use crate::P21Error;
+use crate::error::{EntityCause, InvalidValue};
 
 /// How far, in radians, an angle may be from a whole turn and be one: 360 degrees times a degree
 /// written to six figures is less from it than this.
 const WHOLE_TURN: f64 = 1e-5;
+
+/// What the root of a tree may be (`csg_select`): the primitives, those read here first, and the
+/// result of an operation. Any other solid stands in a tree only as an operand.
+const ROOTS: [&str; 14] = [
+    "BLOCK",
+    "RIGHT_ANGULAR_WEDGE",
+    "RIGHT_CIRCULAR_CONE",
+    "RIGHT_CIRCULAR_CYLINDER",
+    "SPHERE",
+    "TORUS",
+    "BOOLEAN_RESULT",
+    "CONVEX_HEXAHEDRON",
+    "CYCLIDE_SEGMENT_SOLID",
+    "ECCENTRIC_CONE",
+    "ELLIPSOID",
+    "FACETED_PRIMITIVE",
+    "RECTANGULAR_PYRAMID",
+    "TETRAHEDRON",
+];
 
 impl Reader<'_> {
     /// The solid `#id`, one given by its construction.
@@ -23,7 +44,7 @@ impl Reader<'_> {
     /// # Errors
     ///
     /// The solid's fault, or that of what it is placed by; [`Unsupported`] for an entity of
-    /// another kind.
+    /// another kind. The root of a tree is not read, only told to be one.
     ///
     /// [`Unsupported`]: crate::P21Error::Unsupported
     pub fn solid(&self, id: u64) -> Result<Solid> {
@@ -115,6 +136,19 @@ impl Reader<'_> {
                     axis: self.axis1(f.reference(2)?).map_err(|e| e.within(id))?,
                     swept: swept(name, f.reference(1)?),
                 })
+            }
+            // (name, tree_root_expression)
+            "CSG_SOLID" => {
+                let root = f.reference(1)?;
+                let of = entity(self.ex, root).map_err(|e| e.within(id))?;
+                if !ROOTS.contains(&of.name()) {
+                    let why = EntityCause::WrongType {
+                        expected: "a primitive or a BOOLEAN_RESULT",
+                        found: of.name().to_owned(),
+                    };
+                    return Err(P21Error::entity(root, why).within(id));
+                }
+                Ok(Solid::Csg { root })
             }
             name => Err(unsupported(id, name)),
         }

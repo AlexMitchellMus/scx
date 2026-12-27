@@ -162,7 +162,7 @@ const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 /// of others too, and the frames of views and symbols: what holds
 /// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
 /// geometry. A point and a direction refer to nothing.
-pub(crate) const THROUGH: [&str; 44] = [
+pub(crate) const THROUGH: [&str; 45] = [
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
@@ -174,6 +174,7 @@ pub(crate) const THROUGH: [&str; 44] = [
     "COMPOSITE_CURVE_SEGMENT",
     "CONNECTED_EDGE_SET",
     "CONNECTED_FACE_SET",
+    "CSG_SOLID",
     "DEFINITIONAL_REPRESENTATION",
     "DEGENERATE_PCURVE",
     "EVALUATED_DEGENERATE_PCURVE",
@@ -208,6 +209,9 @@ pub(crate) const THROUGH: [&str; 44] = [
     "VERTEX_SHELL",
     "VIEW_VOLUME",
 ];
+
+/// The nodes of a solid's tree that are made of other solids, whichever kind these are.
+const OPERATIONS: [&str; 2] = ["BOOLEAN_RESULT", "SOLID_REPLICA"];
 
 /// The kinds that give a record an identifier, their last attribute the records that have it. The
 /// readers take a document's from them, its file and version; one of anything else, as the number
@@ -513,7 +517,7 @@ impl<'a> Kinds<'a> {
     fn group(&self, id: u64, e: &'a Instance) -> Option<Group<'a>> {
         if let Some(kind) = e.records().iter().find_map(|r| body_kind(&r.name)) {
             // A solid by construction that is no part's is an operand of one no reader takes, or
-            // stands as those do.
+            // stands as those do. One in the tree of a solid taken is used ([`Self::used`]).
             let constructed = self.constructed.filter(|_| kind.is_constructed());
             let group = constructed.map_or(Group::Bodies, Group::Table);
             return (!self.taken.bodies.contains(&id)).then_some(group);
@@ -624,13 +628,31 @@ impl<'a> Kinds<'a> {
         self.walk(outside.into_iter().rev(), used).0
     }
 
-    /// What the construction geometry listed is made of and, where the file lists geometry by
-    /// itself that may be among it, the bodies taken.
+    /// What the construction geometry listed is made of, the trees of the solids taken with the
+    /// bodies they are done on and, where the file lists geometry by itself that may be among it,
+    /// the other bodies taken.
     pub(crate) fn used(&mut self) -> HashSet<u64, FixedState> {
         let among = !self.placed.is_empty();
-        let taken = self.taken;
-        let bodies = taken.bodies.iter().filter(|_| among);
-        self.made_of(bodies.chain(&taken.listed).copied())
+        let (ex, taken) = (self.ex, self.taken);
+        // A tree is made of solids, which would be said to be unused.
+        let tree = |id: &u64| ex.get(*id).is_some_and(|e| e.has("CSG_SOLID"));
+        let bodies = taken.bodies.iter().filter(|id| among || tree(id));
+        let mut used = self.made_of(bodies.chain(&taken.listed).copied());
+        // A solid by faces is a body wherever it stands ([`Self::held`]), but what a tree is done on
+        // is the tree's, read or skipped, and so is what that is made of.
+        let nodes = used.iter().filter_map(|id| {
+            let e = ex.get(*id)?;
+            OPERATIONS.into_iter().find_map(|k| e.record(k))
+        });
+        let by_faces = |id: &u64| {
+            let kind = ex.get(*id).and_then(|e| body_kind(e.name()));
+            kind.is_some_and(|k| !k.is_constructed())
+        };
+        let operands = nodes.flatten().filter_map(Param::as_ref_id);
+        let operands: BTreeSet<u64> = operands.filter(by_faces).collect();
+        used.extend(self.made_of(operands.iter().copied()));
+        used.extend(operands);
+        used
     }
 
     /// What `items` are made of.

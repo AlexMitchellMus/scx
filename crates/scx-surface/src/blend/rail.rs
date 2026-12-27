@@ -3832,7 +3832,17 @@ impl Blend {
                 .get(i)
                 .and_then(|r| r.get(FOURTH))
                 .map_or(f64::INFINITY, |v| v.mag());
-            let own = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
+            let series = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
+            // the exact foot stays in the box proved over the span, and the stored cubic among
+            // its coefficients, so neither leaves the box that holds both (row PF10326). Between
+            // two knots of the spine a rounding apart the fourth derivative is the rounding of
+            // the curve's stored points over that length to the fourth, and `h^4` of it the same
+            // however short a step is
+            let root = at4i(ov.root, i);
+            let (lo, hi) = (stored.iter().map(|c| at4(*c, i)))
+                .fold((root.lo, root.hi), |(lo, hi), c| (lo.min(c), hi.max(c)));
+            let both = Ivl::from(hi) - Ivl::from(lo);
+            let own = if both.hi < series.hi { both } else { series };
             // where the foot's parameter on the home arc runs past the arc's end, how far its
             // own parameter is from it
             let moved = homes.get(i).copied().flatten().map_or(0.0, |h| {
