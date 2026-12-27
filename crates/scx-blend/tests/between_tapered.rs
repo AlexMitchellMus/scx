@@ -193,8 +193,8 @@ impl Pair {
     }
 
     /// The area at the height `z` between the walls, the plane through both axes and the ball
-    /// in front.
-    fn area(&self, r: f64, z: f64, rule: &[[f64; 2]]) -> f64 {
+    /// in front, `opens` the height the middle opens at.
+    fn area(&self, r: f64, z: f64, opens: f64, rule: &[[f64; 2]]) -> f64 {
         // how far the filling reaches in front of the walls and of the plane
         let deep = |x: f64| {
             let wall = [x, self.apart - x].into_iter().enumerate();
@@ -210,7 +210,7 @@ impl Pair {
         });
         let [a, b] = [self.at(0, z), self.apart - self.at(1, z)];
         let (middle, waist) = self.waist(r, z);
-        let open = waist < 0.0 && self.lowest(r) < z;
+        let open = waist < 0.0 && opens < z;
         let parts = if open {
             // the middle is open: a corner is left at each wall, up to where it runs out
             let out = |from: f64| {
@@ -255,14 +255,14 @@ impl Pair {
     }
 
     /// The volume the ball of `r` leaves in front between the heights `from` and `to`, or up to
-    /// where it leaves nothing.
-    fn half(&self, r: f64, [from, to]: [f64; 2]) -> f64 {
+    /// where it leaves nothing. The middle opens at the height `opens`.
+    fn half(&self, r: f64, opens: f64, [from, to]: [f64; 2]) -> f64 {
         let rule = gauss(24);
         let mut cuts = vec![from];
         if self.fall[0] + self.fall[1] > 0.0 {
             // where the middle opens, and where each wall is left
             let s = self.saddle(r);
-            cuts.extend([self.lowest(r), s - self.below(0, r), s - self.below(1, r)]);
+            cuts.extend([opens, s - self.below(0, r), s - self.below(1, r)]);
         }
         cuts.push(to);
         cuts.retain(|z| *z >= from && *z <= to);
@@ -277,7 +277,7 @@ impl Pair {
                     .iter()
                     .map(|[t, q]| {
                         let (s, ds) = (t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t));
-                        q * ds * self.area(r, w[0] + (w[1] - w[0]) * s, &rule)
+                        q * ds * self.area(r, w[0] + (w[1] - w[0]) * s, opens, &rule)
                     })
                     .sum();
                 part * (w[1] - w[0])
@@ -287,7 +287,14 @@ impl Pair {
 
     /// The volume between the balls of `front` and `behind`, over `levels`.
     pub(crate) fn volume(&self, [front, behind]: [f64; 2], levels: [f64; 2]) -> f64 {
-        self.half(front, levels) + self.half(behind, levels)
+        // Two sizes are filled only where they stay apart, so the middle is closed all the way up,
+        // also where one of them reaches past the plane.
+        let opens = if front.to_bits() == behind.to_bits() {
+            self.lowest(front)
+        } else {
+            f64::INFINITY
+        };
+        self.half(front, opens, levels) + self.half(behind, opens, levels)
     }
 
     /// The bosses from the plate up to `tops`, on a plate or, `None`, joined by a thin bar far

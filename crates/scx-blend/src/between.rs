@@ -83,7 +83,7 @@ use std::sync::Arc;
 
 use scx_bodyq::{ContactError, PointClass, classify_point_under, faces_contact};
 use scx_boolean::{BooleanError, BooleanOp, Tool, boolean, split};
-use scx_brep::op::{Cx, Done, Outcome, Warning};
+use scx_brep::op::{Cx, Done, Outcome, Warning, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::{Curve, Line};
 use scx_make::{ExtrudeFaces, Made, Span, extrude};
@@ -298,10 +298,14 @@ fn filled_all(
                 kept.into_iter().collect()
             }
         });
-        let filled = fill(&at, &here, &gap.asks, asks, budget, cx).map_err(|e| match &changes {
-            None => e,
-            Some(c) => in_asked(e, body, c, &made, gap),
-        })?;
+        let mark = cx.scratch.owed_mark();
+        let mut filled =
+            fill(&at, &here, &gap.asks, asks, budget, cx).map_err(|e| match &changes {
+                None => e,
+                Some(c) => in_asked(e, body, c, &made, gap),
+            })?;
+        // on this gap's own body, whose faces the notes name: the next gap may number them anew
+        warnings.extend(settle(&mut filled.body, cx.scratch, mark));
         let source = |f: FaceId| changes.as_ref().and_then(|c| asked_face(body, c, f));
         made.extend(filled.made.into_iter().map(|m| MadeBetween {
             between: m.between.map(|f| source(f).unwrap_or(f)),

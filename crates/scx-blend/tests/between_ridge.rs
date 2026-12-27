@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 use scx_blend::{BetweenError, BlendedBetween, MadeBetween, MadeBlend};
 use scx_bodyq::{PointClass, Tangency, classify_point, tangent_all_along};
 use scx_brep::op::{Outcome, Settings, WarningKind, sampled_warnings};
-use scx_brep::{Brep, EdgeShape, FaceId, Located, RegionId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, Located, RegionId};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -301,7 +301,7 @@ fn a_later_round_runs_along_the_foot() {
 }
 
 /// Ridges the Full check does not decide: which round lies in front near the ridge's tip, where it
-/// opens by about 2 to 3.3 degrees, and once whether two faces cross. Each is built
+/// opens by about 2 to 3.3 degrees (row `PF10248`), and once whether two faces cross. Each is built
 /// with the right volume and nothing found wrong. The volumes are added up on a grid, apart from
 /// [`Pair::volume`]. A finding or a volume off is a fault; a body that comes out clean is not.
 #[test]
@@ -389,7 +389,28 @@ fn the_wings_owe_their_nets() {
             .collect();
         assert_eq!(out.made.len(), 6, "{proofs:?}");
         assert_eq!(owing.len(), 4, "{proofs:?}: {owing:?}");
+        assert!(owing.iter().all(|w| out.done.report.warnings.contains(w)));
+        // the two rounds' own nets come first
+        let wings = out.made.get(2..).unwrap();
+        for w in owing {
+            let Entity::Edge(e) = w.entity else {
+                panic!("{proofs:?}: {w:?}");
+            };
+            let mut round = out.body().edge(e).unwrap().fins().map(|f| f.face);
+            assert!(round.any(|f| wings.iter().any(|m| m.face() == f)), "{w:?}");
+        }
     }
+    // one round with no ridge owes nothing of the kind
+    let pair = Pair::alike(25.0, 0.5, 60.0);
+    let b = pair.body([30.0; 2], true);
+    let out = run(&b, &[ask(&pair.sides(&b), 12.0)]).unwrap();
+    let wing = |w: &scx_brep::op::Warning| {
+        w.kind
+            == WarningKind::Sampled {
+                owed: Owed::RidgeWingNet,
+            }
+    };
+    assert!(!out.done.report.warnings.iter().any(wing));
 }
 
 /// Balls much larger than the bosses, one of whose edges does not lie on its round: refused as a
