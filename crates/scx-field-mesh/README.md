@@ -40,9 +40,17 @@ Pass a padded domain, maximum cell diagonal (mm), and a node budget to
 `mesh`. The octree skips cells whose conservative intervals exclude zero.
 Unknown intervals force subdivision. Active leaves share a depth so that
 every crossing has four incident cells. The mesher bisects each crossing
-once, reuses it across all incident cells, and fits a constrained vertex to
-the available tangent planes. Without normals it uses a centroid, which
-can round sharp edges. The field must remain stable throughout the call.
+once and reuses it across all incident cells. Each contour cycle on a
+cell boundary gets its own vertex, fitted to the available tangent planes.
+Without normals the fit uses a centroid, which can round sharp edges.
+
+When a face has four crossings, both cells use the field sign at its
+center to choose how to pair them. If two separate arcs would join the
+same two vertices, the mesher bisects from the face center toward each
+opposite-sign corner to give each arc a distinct vertex. This prevents
+four triangles from sharing one indexed edge. The field must stay stable
+throughout the call. These choices are for display. Cells with disconnected
+corner signs remain unresolved, even when all triangle edges pair up.
 
 Use `Mesh::is_closed_preview` before displaying a mesh as closed. It rejects
 empty data, unresolved cells, invalid indices, degenerate triangles,
@@ -64,7 +72,8 @@ Use `mesh_with_budget`, `mesh_refined_with_budget` or
 `mesh_with_bounds_and_budget` with one SCX `Budget` and `Stop` for the
 operation. These APIs call only the field's budget-aware query methods.
 They charge one unit for each visited cell, extra refinement query,
-crossing bisection, fit iteration and assembled edge ring. Providers
+crossing bisection, saddle center query, shared saddle processing step,
+fit iteration and assembled edge ring. Providers
 charge their own bounds, samples and gradients to the same counter.
 Two-way coverage also charges one unit per link allocation, triangle
 check, link traversal, traversed arc and triangle distance enclosure.
