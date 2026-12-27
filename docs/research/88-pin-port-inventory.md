@@ -174762,3 +174762,14 @@ Each repair is the author's commit, with ours after it where named.
 - 60,000 lines on 400 tubes with one to three bent joins (1e-3 to 2 degrees) within 2,000 tolerances of the seam on each side: 1,433 from undecided to right, none to wrong; units 49.7 M and 53.2 M. With the proof switched off 74 of them turn wrong.
 - Not taken: leaving the check out. It keeps back wrong answers of the search beside creases, poles and on tori: 56 undecided lines of the table turned wrong without it in every certified call, 20 of 8,000 more over a seam without it over parts, 8 of those with the feet held on every net.
 - Tests: scx-surface `over_seam_runs.rs`. sampled: none new. retries: none. slow-downs: a second check and the proof of its run, only for a curve that was refused before.
+
+## PF9853 as built (12-27), #657: a thin ring's two seams each take their own step
+
+- A proved mesh of a whole torus at chord alone laid triangles as short as its tube is thin all the way round the axis. Now, where `R + r >= 9r`, the seam round the axis takes a halved quarter turn whose sag on the
+  widest parallel is two thirds of the chord at most, the seam round the tube the chord that leaves, and the grid is the two seams' cuts crossed (`curved::RingGrid`, `ring_lattice`).
+- Each triangle is still held by a proved bound (`apart_sag`): its corners turned into one meridian lie on one arc of the tube, so their hull stands off it by that arc's sag at most; the turning takes the widest corner parallel's sag. The sum is asked against the chord once.
+- A display mesh keeps the pin's grid: 11,776 triangles at R 10, r 1, chord 0.0057, where the proved steps give 16,384. So do an angle, a length, a smallest angle, a size field, a trimmed torus and a thicker ring.
+- R 10, chord 0.0057, proved, r 1 to 0.001, triangles before and now: 42,752 to 16,384; 44,974 to 4,096; 56,196 to 2,048; 160,382 to 2,048; 512,772 to 1,024; 1,571,070 to 1,024. The pin's display: 11,264; 4,096; 2,048; 1,024; 1,024; 1,024.
+- The change at `R = 8r` is a step in the number of triangles (to 0.02 to 0.55 of before), not in what is proved.
+- Open: under a turning bound a proved mesh of such a ring is still laid by the tube's size (1,366,144 triangles at r 0.003); the display has 8,192, as the pin.
+- Tests: scx-offset `torus_shell::thin_ring`, scx-tess `the_seam_grid_is_only_for_thin_rings_at_chord_alone`. sampled: none. retries: none. slow-downs: none.
