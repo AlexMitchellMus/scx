@@ -261,9 +261,189 @@ fn a_requirement_in_another_document_is_named_by_both() {
     let [a, b] = one(&r) else { panic!("{r:?}") };
     assert_eq!(a.requirement.item, there(55));
     assert_eq!(a.requirement.nominal, None);
+    assert_eq!(a.requirement.nominal_path, None);
     assert_eq!(b.requirement.item, here(3));
     assert_eq!(b.requirement.nominal, Some(there(44)));
+    assert_eq!(b.requirement.nominal_path, None);
     assert_eq!(b.requirement.uuid, Some(uuid(9)));
+}
+
+/// Two position items with their own references. Neither external document is supplied.
+fn positions(first: &str, second: &str, measurements: &[String]) -> String {
+    let before = format!(
+        r#"<ExternalQIFReferences n="2">
+          <ExternalQIFDocument id="7"><QPId>{}</QPId><URI>assembly.qif</URI></ExternalQIFDocument>
+          <ExternalQIFDocument id="8"><QPId>{PLAN}</QPId></ExternalQIFDocument>
+        </ExternalQIFReferences>{STANDARD}"#,
+        uuid(7)
+    );
+    let characteristics = format!(
+        r#"<Characteristics><FormalStandardId>800</FormalStandardId>
+        <CharacteristicDefinitions n="1"><PositionCharacteristicDefinition id="25">
+          <ToleranceValue>0.100</ToleranceValue><MaterialCondition>NONE</MaterialCondition>
+          <ZoneShape><DiametricalZone/></ZoneShape>
+        </PositionCharacteristicDefinition></CharacteristicDefinitions>
+        <CharacteristicNominals n="1"><PositionCharacteristicNominal id="55">
+          <CharacteristicDefinitionId>25</CharacteristicDefinitionId>
+        </PositionCharacteristicNominal></CharacteristicNominals>
+        <CharacteristicItems n="2">
+          <PositionCharacteristicItem id="101">{first}</PositionCharacteristicItem>
+          <PositionCharacteristicItem id="102">{second}</PositionCharacteristicItem>
+        </CharacteristicItems></Characteristics>"#
+    );
+    text(MM, &before, &characteristics, &all(measurements))
+}
+
+/// Two occurrences of nominal 55. The item determines the path, in either measurement order.
+#[test]
+fn each_item_keeps_its_own_path_to_the_same_nominal() {
+    let mut list = [
+        measured("Position", 202, "FAIL", &item(102), "<Value>0.102</Value>"),
+        measured("Position", 201, "PASS", &item(101), "<Value>0.060</Value>"),
+    ];
+    let mut expected = [(202, 102, 0.102, 72), (201, 101, 0.060, 71)];
+    for name in ["nominal_paths", "nominal_paths_reversed"] {
+        let r = read(
+            name,
+            positions(
+                r#"<CharacteristicNominalId asmPathId="7" asmPathXId="71">55</CharacteristicNominalId>"#,
+                r#"<CharacteristicNominalId asmPathId="7" asmPathXId="72">55</CharacteristicNominalId>"#,
+                &list,
+            ),
+        );
+        assert_eq!(r.skipped, []);
+        assert!(r.components.is_empty());
+        assert_eq!(one(&r).len(), expected.len());
+        for (m, (id, item, value, path)) in one(&r).iter().zip(expected) {
+            assert_eq!((m.id, m.value, m.component), (id, Some(value), None));
+            assert_eq!(m.requirement.item, here(item));
+            assert_eq!(m.requirement.nominal, Some(here(55)));
+            assert_eq!(
+                m.requirement.nominal_path,
+                Some(Reference {
+                    document: Some(uuid(7)),
+                    id: path,
+                })
+            );
+        }
+        list.reverse();
+        expected.reverse();
+    }
+}
+
+/// The nominal is in document 8. Its path may be here or in a third document.
+#[test]
+fn the_nominal_and_its_path_name_their_documents_independently() {
+    let list = [101, 102].map(|i| measured("Position", i + 100, "PASS", &item(i), ""));
+    let t = positions(
+        r#"<CharacteristicNominalId xId="44" asmPathId="71">8</CharacteristicNominalId>"#,
+        r#"<CharacteristicNominalId xId="44" asmPathId="7" asmPathXId="72">8</CharacteristicNominalId>"#,
+        &list,
+    );
+    let r = results(t.as_bytes()).unwrap();
+    assert_eq!(r.skipped, []);
+    let [a, b] = one(&r) else { panic!("{r:?}") };
+    for m in [a, b] {
+        assert_eq!(
+            m.requirement.nominal,
+            Some(Reference {
+                document: Some(scx_qif::Uuid::new(PLAN).unwrap()),
+                id: 44,
+            })
+        );
+    }
+    assert_eq!(a.requirement.nominal_path, Some(here(71)));
+    assert_eq!(
+        b.requirement.nominal_path,
+        Some(Reference {
+            document: Some(uuid(7)),
+            id: 72,
+        })
+    );
+}
+
+/// A bad path is named for each affected measurement. Neither a bad nor an absent path
+/// borrows the measured part's place in the assembly.
+#[test]
+fn a_bad_nominal_path_leaves_the_value_and_the_part_alone() {
+    let list = [(201, 101), (202, 102), (203, 101)].map(|(id, i)| {
+        let on = format!("{}<ActualComponentId>951</ActualComponentId>", item(i));
+        measured("Position", id, "PASS", &on, "<Value>0.060</Value>")
+    });
+    for bad in [
+        r#"asmPathXId="71""#,
+        r#"asmPathId="99" asmPathXId="71""#,
+        r#"asmPathId="""#,
+        r#"asmPathId="0""#,
+        r#"asmPathId="bad" asmPathXId="71""#,
+        r#"asmPathId="7" asmPathXId="""#,
+        r#"asmPathId="7" asmPathXId="01""#,
+        r#"asmPathId="7" asmPathXId="4294967296""#,
+    ] {
+        let t = positions(
+            &format!("<CharacteristicNominalId {bad}>55</CharacteristicNominalId>"),
+            "<CharacteristicNominalId>55</CharacteristicNominalId>",
+            &list,
+        )
+        .replacen(
+            "</Results>",
+            r#"<ActualComponentSets n="1"><ActualComponentSet n="1">
+              <ActualComponent id="951"><AsmPathId>12</AsmPathId></ActualComponent>
+            </ActualComponentSet></ActualComponentSets></Results>"#,
+            1,
+        );
+        let r = results(t.as_bytes()).unwrap();
+        assert_eq!(r.components[0].path, Some(here(12)));
+        assert_eq!(one(&r).len(), 3);
+        for m in one(&r) {
+            assert_eq!((m.component, m.value), (Some(951), Some(0.060)));
+            assert_eq!(m.requirement.nominal, Some(here(55)));
+            assert_eq!(m.requirement.nominal_path, None, "{bad}");
+        }
+        assert_eq!(
+            r.skipped,
+            [201, 203].map(|measurement| Skipped::NominalPath {
+                set: 900,
+                measurement,
+            }),
+            "{bad}"
+        );
+    }
+}
+
+/// Looking at a long path attribute again counts against the shared item's work limit.
+#[test]
+fn repeated_looks_at_a_long_nominal_path_are_bounded() {
+    let list =
+        [201, 202].map(|i| measured("Position", i, "PASS", &item(101), "<Value>0.060</Value>"));
+    let t = positions(
+        &format!(
+            r#"<CharacteristicNominalId asmPathId="7" asmPathXId="{}">55</CharacteristicNominalId>"#,
+            "1".repeat(1024)
+        ),
+        "<CharacteristicNominalId>55</CharacteristicNominalId>",
+        &list,
+    );
+    let mut options = ReadOptions::default();
+    options.limits.work = 32;
+    let r = scx_qif::read::results(t.as_bytes(), &options).unwrap();
+    let [m] = one(&r) else { panic!("{r:?}") };
+    assert_eq!((m.id, m.value), (201, Some(0.060)));
+    assert_eq!(m.requirement.nominal_path, None);
+    assert_eq!(
+        r.skipped,
+        [
+            Skipped::NominalPath {
+                set: 900,
+                measurement: 201
+            },
+            Skipped::Measurement {
+                set: 900,
+                id: Some(202),
+                why: Unreadable::Limit
+            },
+        ]
+    );
 }
 
 /// Values are given in mm and radians whatever the document's units: a PMI unit goes before the
@@ -1366,7 +1546,6 @@ fn what_is_said_beside_a_value_is_named() {
                 &[]
             ),
             part(set, "Bonus", &[201, 203]),
-            part(set, "CharacteristicNominalId/asmPathId", &[201, 203]),
             part(set, "Description", &[202]),
             part(set, "MaxValue/combinedUncertainty", &[201]),
             part(set, "Value/meanError", &[201]),
@@ -1381,6 +1560,9 @@ fn what_is_said_beside_a_value_is_named() {
     );
     assert_eq!(one(&r).len(), 3);
     assert_eq!(one(&r)[0].uncertainty, Some(0.01));
+    assert_eq!(one(&r)[0].requirement.nominal_path, Some(here(3)));
+    assert_eq!(one(&r)[1].requirement.nominal_path, None);
+    assert_eq!(one(&r)[2].requirement.nominal_path, Some(here(3)));
 }
 
 /// What is absent and what cannot be read are told apart, and nothing is chosen from two.

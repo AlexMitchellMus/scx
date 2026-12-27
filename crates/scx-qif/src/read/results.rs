@@ -147,6 +147,10 @@ pub struct Requirement {
     pub item: Reference,
     /// The characteristic nominal it stands for; `None` where the item is in another document.
     pub nominal: Option<Reference>,
+    /// The assembly path on the item's `CharacteristicNominalId`, independent of the nominal's
+    /// document and of [the measured part's path](Component::path). The path is not followed.
+    /// An unreadable path is [reported](Skipped::NominalPath) and left out.
+    pub nominal_path: Option<Reference>,
     /// Its designator: the item's, or else the nominal's.
     pub designator: Option<String>,
     /// The nominal's designator, where that is another than `designator`.
@@ -202,6 +206,14 @@ pub enum Skipped {
     Path {
         /// The part's number.
         component: u32,
+    },
+    /// The item's nominal assembly path has an invalid number, an `asmPathXId` without
+    /// `asmPathId`, or names an unlisted document. The measurement is read without the path.
+    NominalPath {
+        /// The result set's number.
+        set: u32,
+        /// The measurement's number.
+        measurement: u32,
     },
     /// An identifier of a requirement that is no UUID. The measurement is read without it.
     Uuid {
@@ -674,17 +686,7 @@ impl<'t, 'a> Reader<'t, 'a> {
         let at = required(m, "CharacteristicItemId")?;
         let part = once(m, "ActualComponentId")?;
         let taken = once(m, "TimeStamp")?;
-        let mut wrong = Vec::new();
-        let (requirement, on_path) = self.requirement(at, kind, &mut wrong)?;
-
-        for (of, text) in wrong {
-            lost.push(Skipped::Uuid {
-                set,
-                measurement: id,
-                of,
-                text,
-            });
-        }
+        let requirement = self.requirement(at, kind, set, id, lost)?;
         let component = part.and_then(|c| {
             self.component(c)
                 .map_err(|named| {
@@ -708,9 +710,6 @@ impl<'t, 'a> Reader<'t, 'a> {
                     unread.add(Some(v.name()), a, Some(id));
                 }
             }
-        }
-        if on_path {
-            unread.add(Some("CharacteristicNominalId"), "asmPathId", Some(id));
         }
         Ok(Measurement {
             id,
@@ -752,41 +751,59 @@ impl<'t, 'a> Reader<'t, 'a> {
         Ok(Some((x, factor, v)))
     }
 
-    /// The requirement that a measurement of `kind` answers with the reference `r`, and whether
-    /// that is one in an assembly's own place. Identifiers that are none go to `wrong`.
+    /// The requirement that a measurement of `kind` answers with the reference `r`.
+    /// Report missing details only once the measurement can be read.
     fn requirement(
         &mut self,
         r: At<'t, 'a>,
         kind: &str,
-        wrong: &mut Vec<(Characteristic, String)>,
-    ) -> Result<(Requirement, bool), Unreadable> {
+        set: u32,
+        measurement: u32,
+        lost: &mut Vec<Skipped>,
+    ) -> Result<Requirement, Unreadable> {
         use Characteristic::{Item, Nominal};
         let named = self.reference(r).ok_or(Unreadable::Dangling(Item, None))?;
         let mut out = Requirement {
             item: named.clone(),
             nominal: None,
+            nominal_path: None,
             designator: None,
             nominal_designator: None,
             uuid: None,
             item_uuid: None,
         };
         if named.document.is_some() {
-            return Ok((out, false));
+            return Ok(out);
         }
+        let mut wrong = Vec::new();
         let item = self.element(named, Item, kind)?;
-        let of_item = self.mark(item, Item, wrong)?;
+        let of_item = self.mark(item, Item, &mut wrong)?;
         let r = required(item, "CharacteristicNominalId")?;
-        let on_path = r
-            .given("asmPathId")
-            .or_else(|| r.given("asmPathXId"))
-            .is_some();
         let named = self
             .reference(r)
             .ok_or(Unreadable::Dangling(Nominal, None))?;
         let mut of_nominal = Mark::default();
         if named.document.is_none() {
             let nominal = self.element(named.clone(), Nominal, kind)?;
-            of_nominal = self.mark(nominal, Nominal, wrong)?;
+            of_nominal = self.mark(nominal, Nominal, &mut wrong)?;
+        }
+        for (of, text) in wrong {
+            lost.push(Skipped::Uuid {
+                set,
+                measurement,
+                of,
+                text,
+            });
+        }
+        // QIFReferenceFullType gives the path its own pair of numbers, even for an
+        // external nominal. A lone asmPathXId cannot identify its document.
+        let path = r.given("asmPathId");
+        let external = r.given("asmPathXId");
+        if path.is_some() || external.is_some() {
+            out.nominal_path = path.and_then(|p| self.resolve(p, external));
+            if out.nominal_path.is_none() {
+                lost.push(Skipped::NominalPath { set, measurement });
+            }
         }
         out.nominal = Some(named);
         out.designator = of_item
@@ -799,7 +816,7 @@ impl<'t, 'a> Reader<'t, 'a> {
             .map(str::to_owned);
         out.uuid = of_nominal.uuid.or_else(|| of_item.uuid.clone());
         out.item_uuid = of_item.uuid.filter(|u| Some(u) != out.uuid.as_ref());
-        Ok((out, on_path))
+        Ok(out)
     }
 
     /// What `e` calls itself. An identifier that is none goes to `wrong`.
@@ -902,16 +919,24 @@ impl<'t, 'a> Reader<'t, 'a> {
     /// What `r` refers to: the number it holds, or with an `xId` that number in the external
     /// document it holds the number of (`QIFReferenceType`).
     fn reference(&self, r: At<'t, 'a>) -> Option<Reference> {
-        let own = id(r.text())?;
-        match r.given("xId") {
+        self.resolve(r.text(), r.given("xId"))
+    }
+
+    /// A local number alone names the element. With a second number it names its document.
+    fn resolve(&self, local: &str, external: Option<&str>) -> Option<Reference> {
+        let own = id(local)?;
+        match external {
             None => Some(Reference {
                 document: None,
                 id: own,
             }),
-            Some(x) => Some(Reference {
-                document: Some(self.others.get(&own)?.clone()),
-                id: id(x)?,
-            }),
+            Some(x) => {
+                let id = id(x)?;
+                Some(Reference {
+                    document: Some(self.others.get(&own)?.clone()),
+                    id,
+                })
+            }
         }
     }
 }
