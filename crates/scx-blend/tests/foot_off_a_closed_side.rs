@@ -13,7 +13,7 @@
 
 use std::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -62,16 +62,17 @@ fn along(b: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 }
 
 fn rounded(b: &Brep, r: f64, edges: Vec<EdgeId>) -> Brep {
+    try_rounded(b, r, edges).unwrap_or_else(|e| panic!("round {r}: {e:?}"))
+}
+
+fn try_rounded(b: &Brep, r: f64, edges: Vec<EdgeId>) -> Result<Brep, InsertError> {
     assert!(!edges.is_empty(), "no edge picked");
     let ask = BlendAsk {
         edges,
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
-    let made = with_cx(|cx| blend(b, &[ask], cx));
-    made.unwrap_or_else(|e| panic!("round {r}: {e:?}"))
-        .done
-        .body
+    with_cx(|cx| blend(b, &[ask], cx)).map(|made| made.done.body)
 }
 
 const fn is(a: f64, b: f64) -> bool {
@@ -103,6 +104,10 @@ fn near_part(disc: &Brep) -> Brep {
 /// `disc` with the pipe of radius 12 along Y at `x = 35` and height `z`, its foot rounded `r`,
 /// and the volume the round added.
 fn piped(disc: &Brep, z: f64, r: f64) -> (Brep, f64) {
+    try_piped(disc, z, r).unwrap_or_else(|e| panic!("z {z} round {r}: {e:?}"))
+}
+
+fn try_piped(disc: &Brep, z: f64, r: f64) -> Result<(Brep, f64), InsertError> {
     let at = Frame::new(Point3::new(35.0, 0.0, z), Vec3::Y, Vec3::X).unwrap();
     let pipe = with_cx(|cx| scx_make::cylinder(&at, mm(12.0), mm(90.0), cx))
         .unwrap()
@@ -113,9 +118,9 @@ fn piped(disc: &Brep, z: f64, r: f64) -> (Brep, f64) {
     let foot = along(&body, |p| {
         is(fmath::hypot(p.x - 35.0, p.z - z), 12.0) && p.y > 10.0 && p.y < 60.0
     });
-    let round = rounded(&body, r, foot);
+    let round = try_rounded(&body, r, foot)?;
     let added = volume_of(&round) - volume_of(&body);
-    (round, added)
+    Ok((round, added))
 }
 
 /// What a round of `r` adds at the foot, by its section integrated along the foot: between walls
@@ -265,4 +270,38 @@ fn a_side_the_round_only_notches_keeps_its_seam() {
     assert!(found.is_clean(), "{found:?}");
     assert_eq!(side_and_seams(&b), (1, 1));
     assert!((volume_of(&b) - 334_682.031_992).abs() < 2e-5);
+}
+
+/// The ball of 24 is regular along the foot, on the pipe and the side, and folds over itself where
+/// it rolls on the rim's round: refused there by name, on the whole disc and on its near part, which
+/// has no seam. The radius named builds clean, and so does 23, just under the fold.
+#[test]
+fn a_foot_round_that_folds_on_the_rims_round_is_refused() {
+    let disc = disc();
+    let near = near_part(&disc);
+    let clean = |b: &Brep| {
+        let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+        assert!(found.is_clean(), "{found:?}");
+    };
+    for body in [&disc, &near] {
+        let refused = try_piped(body, 21.5, 24.0);
+        let Err(InsertError::Plan(PlanError::Trace {
+            cause:
+                TraceError::BallFolds {
+                    radius,
+                    fits: Some(fits),
+                    ..
+                },
+            ..
+        })) = refused
+        else {
+            panic!("a round that folds: {refused:?}");
+        };
+        assert!(is(radius, 24.0));
+        assert!(fits > 22.0 && fits < 23.13, "{fits}");
+        clean(&piped(body, 21.5, fits).0);
+    }
+    let (whole, _) = piped(&disc, 21.5, 23.0);
+    clean(&whole);
+    assert!((volume_of(&whole) - 339_940.756_517).abs() < 2e-5);
 }
