@@ -63,6 +63,7 @@ mod ellipse_kind;
 mod equator_ends;
 mod far_balls_mass;
 mod far_cylinders;
+mod far_trim_sign;
 mod figure_eight_far;
 mod fitted_pcurves;
 mod flush_joins;
