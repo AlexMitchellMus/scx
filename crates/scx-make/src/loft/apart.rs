@@ -58,6 +58,10 @@ pub(super) fn named(
     stop: &Stop,
     free: impl FnOnce(&mut Budget) -> Result<Plan, LoftError>,
 ) -> LoftError {
+    // Not every body is made with a look at the stop.
+    if let Err(stopped) = stop.check() {
+        return LoftError::Stopped(stopped);
+    }
     let LoftError::Refused(LoftRefusal::WallsCross {
         at,
         how: Crossed::Walls,
@@ -109,10 +113,12 @@ pub(super) fn named(
 /// `Err` where `e` is the end of the work, by the budget or the stop, and not an answer about the
 /// loft.
 fn ended(e: LoftError) -> Result<(), LoftError> {
-    match e.kind() {
-        ErrorKind::Exhausted | ErrorKind::Cancelled => Err(e),
-        _ => Ok(()),
-    }
+    if ends(e.kind()) { Err(e) } else { Ok(()) }
+}
+
+/// Whether an error of this kind is the end of the work, by the budget or the stop.
+pub(super) const fn ends(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::Exhausted | ErrorKind::Cancelled)
 }
 
 /// The loft with other angles.
@@ -143,13 +149,14 @@ impl Tried<'_> {
             self.zone,
             self.stop,
         );
-        let clear = if turned.is_ok() {
-            match self.plan.crossing(self.zone, self.budget, self.stop) {
-                Ok(_) => Ok(true),
-                Err(e) => ended(e).map(|()| false),
-            }
-        } else {
-            Ok(false)
+        let read = turned.and_then(|()| {
+            self.plan
+                .crossing(self.zone, self.budget, self.stop)
+                .map(drop)
+        });
+        let clear = match read {
+            Ok(()) => Ok(true),
+            Err(e) => ended(e).map(|()| false),
         };
         self.plan.plain = free;
         clear
