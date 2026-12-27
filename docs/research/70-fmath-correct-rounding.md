@@ -52,8 +52,9 @@ The tests, in `dd.rs`:
   result is subnormal, it tries the ball of the scaled ends (`#[cold]`). It is
   `#[inline(always)]`, which saved 7 instructions on `powf`.
 
-Every radius is at least twice the proven bound, so the tests' own roundings (under `2^-107`
-relative) sit inside the margin. A passing test keeps the double the phase computed. Where the old
+Every radius is larger than the proven bound by more than the tests' own roundings (under `2^-107`
+relative). Most radii are about twice the bound; §4 names those with a smaller margin. The proof
+(§4.0) has each margin. A passing test keeps the double the phase computed. Where the old
 code was already correct, the bits are the same; no pinned hash changed (§7).
 
 ## 3. Determinism
@@ -67,9 +68,31 @@ golden hashes (`fmath_pin`, `xplat_pin`) pass unchanged on x86_64, and under was
 ## 4. Bounds
 
 "Bound" is the proven error of the phase against the true value. "Radius" is what the test
-receives (twice the bound, or more). "Seen" is the largest error a probe measured against
+receives (about twice the bound, if the text does not say otherwise). "Seen" is the largest error a probe measured against
 `scx_testkit::mp` on random and worst-case inputs, where one was run. All values are relative
 unless marked absolute.
+
+### 4.0 The proof of the slow paths
+
+**12-27: the last phase has a proof.** `big.rs`, `accurate.rs` and `dd.rs` now have the text of a version that is
+proved in Rattle (<https://github.com/anthropics/rattle>). The proof is in
+<https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`: `proofs/fmath_big` and `proofs/fmath_base` for the
+numbers, `proofs/fmath_dd` for the rounding tests, and one folder `proofs/fmath_*_last` for each family of functions.
+The results have the same bits as before.
+
+- **What is proved of a last phase.** For each argument in its domain, it ends, without a panic and without an
+  overflow. The result is the rounding of a number within one part in `2^465` of the true value. So it is the nearest
+  double, but for a value that is so near a midpoint. A power that is a double or a midpoint is found exactly.
+- **What is not proved.** The last phases of `erfc` and `ln_gamma` keep their text of before. `unit2` has no proof.
+- **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
+  reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
+  have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
+- **Time.** MEASURED 2026-12-27 on a Ryzen 9 3900X, one core pinned. On the vendored worst cases, a call takes 14 to
+  27% less time than before on x86-64 and 15 to 41% less on wasm32, for each function that has these paths. The
+  slowest set is `acos`: 18.8 to 14.3 µs on x86-64 and 69.6 to 55.0 µs on wasm32.
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part slow-last --scx SCX` compares
+  the two texts; it needs only Python. The parts `slow-log`, `slow-exp`, `slow-trig` and `slow-inverse` compare the
+  other slow paths. `proofs/check.sh RATTLE` checks the proofs.
 
 ### 4.1 `exp`, `exp2`, `sinh`, `cosh`, `tanh`
 
