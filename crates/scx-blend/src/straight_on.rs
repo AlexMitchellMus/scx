@@ -490,7 +490,7 @@ fn on_planes(
     // every piece is found on the body as given, before any is cut
     let mut pieces = Vec::with_capacity(runs.len());
     for (k, (end, run)) in runs.iter_mut().enumerate() {
-        let end = &At { end: *end, since };
+        let end = &At { end, since };
         let piece = if run.out.concave {
             filled(body, run, size, end, cx)?
         } else {
@@ -549,7 +549,7 @@ fn on_planes(
         let Some((end, run)) = runs.get(*k) else {
             continue;
         };
-        let end = &At { end: *end, since };
+        let end = &At { end, since };
         let how = if run.out.concave {
             BooleanOp::Union
         } else {
