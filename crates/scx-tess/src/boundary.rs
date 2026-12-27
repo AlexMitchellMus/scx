@@ -26,9 +26,10 @@
 //!   part of its loop inside out by more than the chord is not put in, so edges that cross at
 //!   an angle stay refused. A curved face has no pinch: its node, off the surface, would have
 //!   the faces on that edge meet otherwise than along it.
-//! - **A curved rim tangent to a line.** A vertex of another loop can lie inside a
-//!   straight side. Where the whole rim stays on one side of the line within the zone,
-//!   put the vertex into the shared polyline, charging its distance as for a spike.
+//! - **A rim that touches a line at its own vertex.** On a planar face a vertex of another loop
+//!   lies inside a straight side, which has no point there. Where that whole loop is proved on
+//!   one side of the line, to within the zone, the vertex goes into the side's polyline, its
+//!   distance added to the chord as a spike's: the boundary passes it twice, a pinch.
 //! - **A touch at a node.** On a planar face, a sample of one curve (not a vertex) lies within
 //!   the zone, in space, of a node of another: one point of the body, as where two loops touch
 //!   at one's seam vertex and the other is sampled there too. Two points a rounding apart, their
@@ -604,13 +605,25 @@ fn rim_on_line(
     let Some(ring) = face.loops().nth(rim.ring) else {
         return Ok(None);
     };
+    // Heights are measured from the line beside the vertex: rounding grows with the distance.
+    let Some(from) = wire
+        .positions
+        .get(vertex as usize)
+        .map(|p| on.curve.point(line.closest(*p).at))
+    else {
+        return Ok(None);
+    };
     let edges = ring.uses().map(|u| u.edge().shape());
-    Ok(supported(edges, line.origin(), axis, zone, budget, stop)?.then_some(cut))
+    Ok(supported(edges, from, axis, zone, budget, stop)?.then_some(cut))
 }
 
-/// The extreme heights of the rim measured from the line along the in-plane
-/// perpendicular. The bound covers all the trims even when the seam is off
-/// the extremum. An undecided bound leaves the original refusal in place.
+/// Whether the rim of `edges` stays on one side of the line through `from` square to `axis`,
+/// within `zone`, and reaches the line: its heights along `axis`, the in-plane perpendicular. The
+/// bound covers all the trims even when the seam is off the extremum. An undecided bound leaves
+/// the original refusal in place, and so does a straight edge of the rim that lies along the line:
+/// two edges that run together are a spike's to mend, not a touch.
+///
+/// Each edge costs a unit and polls the stop, a spline what its heights cost besides.
 fn supported<'a>(
     edges: impl Iterator<Item = &'a EdgeShape>,
     from: Point3,
@@ -620,27 +633,45 @@ fn supported<'a>(
     stop: &Stop,
 ) -> Result<bool, TessError> {
     let z = zone.mm();
+    // The heights are proved for `from` and `axis` as they are stored. Both are rounded: `from`
+    // off the line by a few units in the last place of its coordinates, `axis` turned by a few
+    // units, which moves a point's height by that much of its distance. Taken off the zone.
+    let size = |p: [f64; 3]| p.into_iter().fold(0.0, |a: f64, c| a + c.abs());
+    let mut reach = size([from.x, from.y, from.z]);
     let mut support = None;
     for edge in edges {
+        budget.charge(1)?;
+        stop.check()?;
         let EdgeShape::Curve { curve, interval } = edge else {
             return Ok(false);
         };
-        if matches!(curve, Curve::Line(_)) {
-            return Ok(false);
-        }
         let h = match curve.heights_over(*interval, from, axis, z / 4.0, budget, stop) {
             Ok(Some(h)) => h,
             Err(CurveError::Exhausted(x)) => return Err(x.into()),
             Err(CurveError::Stopped) => return Err(TessError::Cancelled),
             _ => return Ok(false),
         };
+        let within = |h: Ivl| h.lo <= z && h.hi >= -z;
+        if matches!(curve, Curve::Line(_)) && within(h.least) && within(h.most) {
+            return Ok(false);
+        }
+        let held = curve.enclose_over(interval.min(), interval.max());
+        reach = reach.max(size(
+            [held.x, held.y, held.z].map(|c| c.lo.abs().max(c.hi.abs())),
+        ));
         support = Some(support.map_or(h, |a: scx_curve::HeightReach| a.hull(h)));
     }
+    let z = z - ROUNDED * reach;
     let touches = |h: Ivl| h.lo >= -z && h.hi <= z;
+    let past = zone.mm() + ROUNDED * reach;
     Ok(support.is_some_and(|h| {
-        (touches(h.least) && h.most.lo > z) || (touches(h.most) && h.least.hi < -z)
+        (touches(h.least) && h.most.lo > past) || (touches(h.most) && h.least.hi < -past)
     }))
 }
+
+/// The most a line's foot and perpendicular move a height by rounding, of the size of the
+/// coordinates: the foot's few operations and the cross product's and the norm's.
+const ROUNDED: f64 = 16.0 * f64::EPSILON;
 
 /// The cut making the sample `y` ends at (not a vertex) the node of `x`, another polyline,
 /// within the zone of it in space and of lower index, at the sample's place: a touch at a node
@@ -1021,14 +1052,59 @@ mod tests {
                 let (s, c) = scx_num::fmath::sin_cos(0.001_f64.to_radians());
                 let axis = Vec3::new(sign * c, s, 0.0).normalized().unwrap();
                 assert!(at(6.0 / c, axis, &mut b).unwrap());
-                if spline {
+                // a circle's heights are closed forms: each edge still costs its unit
+                for units in 0..2 {
                     assert!(matches!(
-                        at(6.0, x, &mut Budget::new(0)),
+                        at(6.0, x, &mut Budget::new(units)),
                         Err(TessError::Exhausted { .. })
                     ));
                 }
+                assert_eq!(at(6.0, x, &mut Budget::new(2)).is_ok(), !spline);
             }
         }
+    }
+
+    /// A rim of arcs and straight sides, as a rounded slot's: the line its end arcs touch
+    /// supports it, the line one of its sides lies along does not (two edges that run together),
+    /// nor does the line through its middle. A stop is seen before the first edge.
+    #[test]
+    fn a_line_beside_a_slots_rim_supports_it_only_at_its_ends() {
+        use scx_curve::{Circle, Line};
+        use scx_num::frame::Frame;
+
+        let half = core::f64::consts::FRAC_PI_2;
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let end = |x: f64, a: f64, b: f64| {
+            let f = Frame::new(at(x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            EdgeShape::Curve {
+                curve: Curve::Circle(Circle::new(f, Length::from_mm(5.0), Sense::Forward).unwrap()),
+                interval: Extent1d::new(a, b).unwrap(),
+            }
+        };
+        let side = |y: f64| EdgeShape::Curve {
+            curve: Curve::Line(Line::new(at(-4.0, y), Vec3::X).unwrap()),
+            interval: Extent1d::new(0.0, 8.0).unwrap(),
+        };
+        let rim = [
+            end(4.0, -half, 0.0),
+            end(4.0, 0.0, half),
+            side(5.0),
+            end(-4.0, half, 3.0 * half),
+            side(-5.0),
+        ];
+        let ask = |from, axis: Vec3, stop: &Stop| {
+            let (axis, zone) = (axis.normalized().unwrap(), Length::from_mm(1e-5));
+            supported(rim.iter(), from, axis, zone, &mut Budget::unlimited(), stop)
+        };
+        let go = Stop::new();
+        for sign in [-1.0, 1.0] {
+            assert!(ask(at(9.0, 1.0), Vec3::X * sign, &go).unwrap());
+            assert!(ask(at(-9.0, 1.0), Vec3::X * sign, &go).unwrap());
+            assert!(!ask(at(1.0, 5.0), Vec3::Y * sign, &go).unwrap());
+            assert!(!ask(at(4.0, 0.0), Vec3::X * sign, &go).unwrap());
+        }
+        go.set();
+        assert_eq!(ask(at(9.0, 1.0), Vec3::X, &go), Err(TessError::Cancelled));
     }
 
     /// `on` with the middle sample of its last edge with samples inside it dropped. On
