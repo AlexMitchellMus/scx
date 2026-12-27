@@ -973,9 +973,9 @@ pub(super) fn unit_exact(c: f64, sx: f64, sn: f64, r: f64) -> f64 {
     })
 }
 
-/// Whether the positive subnormal `t = fl(mn / mx)` came from a quotient lying exactly on
-/// a midpoint between subnormals (an odd multiple of `2^-1075`): `mn = mid mx` exactly,
-/// for the midpoint on either side of `t`.
+/// Whether `t = fl(mn / mx)`, positive and at most the least normal, came from a quotient lying
+/// exactly on a midpoint below that number (an odd multiple of `2^-1075`): `mn = mid mx`
+/// exactly, for the midpoint on either side of `t`.
 #[cold]
 #[inline(never)]
 pub(super) fn is_midpoint_ratio(mn: f64, mx: f64, t: f64) -> bool {

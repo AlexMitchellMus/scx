@@ -3295,7 +3295,13 @@ fn built(
             if parted {
                 crate::insert::step_within(&filled, &asked, &whole, cx)
             } else {
-                crate::insert::blend_seams_narrowing(&filled, &asked, &opts, cx)
+                crate::insert::blend_seams_narrowing(
+                    &filled,
+                    &asked,
+                    &opts,
+                    crate::plan::Earlier::default(),
+                    cx,
+                )
             }
         },
         |r| r.as_ref().map_or(0, |b| b.done.report.work),
