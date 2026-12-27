@@ -542,7 +542,9 @@ mod tests {
             .collect();
         let near = if flipped { 0.000_001 } else { 0.999_999 };
         if flipped {
-            rows.iter_mut().for_each(|r| r.reverse());
+            for r in &mut rows {
+                r.reverse();
+            }
         }
         let round = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
         let along = KnotVector::new(1, vec![0.0, 0.0, near, 1.0, 1.0]).unwrap();
