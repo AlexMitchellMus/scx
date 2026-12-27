@@ -174104,7 +174104,7 @@ A plate's side moved in beside a boss whose foot round runs over the rounded cor
 
 ## PF10364 as built (12-27): a boss's foot is not left hanging over a corner that follows its side
 
-Where a plate's corner does come off from under a boss's foot round, it goes back beside the moved side with the foot staying on. Its new round took the plate away from under the foot and left the foot whole, with an underside of its own: 0.001 to 0.033 too large in the sizes seen, with nothing said, by Offset Face and the direct move.
+Where a plate's corner does come off from under a boss's foot round, it goes back beside the moved side with the foot staying on. Its new round took the plate away from under the foot and left the foot whole, with an underside of its own: too large by up to 0.36 (beside a chamfered corner) and down to 5e-7 in the sizes seen, with nothing said, by Offset Face and the direct move.
 
 - **Rule**, the pin's (`hanging_feet`, #39443, #41009) and in its words: such a result is refused, `BlendWhy::Hanging`, naming the foot. It stands until the foot comes off with its corner and goes back last.
 - **Where:** `blends::hanging`, in `rebuild` beside `cuts::held`, where the face offset, the direct move, a replacement and a draft all pass. It is read off the result, once the blends are back: what the blend leaves under a foot is not known before.
