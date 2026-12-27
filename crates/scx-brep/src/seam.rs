@@ -3732,6 +3732,38 @@ mod tests {
         }
     }
 
+    /// Every set of three arcs that start and end on an eighth of a turn (exact in a float): the
+    /// gaps are the runs of eighths no arc covers, one over the seam in one piece, and none where
+    /// the arcs close the circle.
+    #[test]
+    fn the_gaps_of_arcs_on_eighths_are_the_runs_left_uncovered() {
+        let arcs: Vec<(u32, u32)> = (0..8).flat_map(|s| (1..8).map(move |w| (s, w))).collect();
+        let covers = |&(s, w): &(u32, u32)| (0..w).fold(0_u32, |m, i| m | 1 << ((s + i) % 8));
+        let eighths = |n: u32| f64::from(n) / 8.0;
+        for p in &arcs {
+            for q in &arcs {
+                for r in &arcs {
+                    let set = [p, q, r];
+                    let covered = set.iter().fold(0, |m, a| m | covers(a));
+                    let free = |i: u32| covered & 1 << (i % 8) == 0;
+                    let mut want: Vec<(f64, f64)> = (0..8)
+                        .filter(|&i| free(i) && !free(i + 7))
+                        .map(|i| (eighths(i), eighths((1..8).find(|&n| !free(i + n)).unwrap())))
+                        .collect();
+                    let h = Hull {
+                        arcs: set.map(|&(s, w)| (eighths(s), eighths(w))).to_vec(),
+                        ..Hull::new()
+                    };
+                    let mut got: Vec<(f64, f64)> =
+                        h.gaps().iter().map(|g| (g.start, g.width)).collect();
+                    got.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    want.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(got, want, "{set:?}");
+                }
+            }
+        }
+    }
+
     /// A line beside the axis covers the angles between its ends; a ruling one angle.
     #[test]
     fn lines_cover_the_angles_between_their_ends() {
