@@ -9657,8 +9657,9 @@ impl RailCircle {
     /// Where a leave at `p` lies on the circle, the crossing itself anywhere on it within `reach`
     /// of `p`: before the end, or past it and before the end plane, wherever in that stretch it is
     /// and however the angles are rounded. `None` where that is open, off the circle, at the end
-    /// itself, from the end plane on, and further back than the middle of the sweep: the march
-    /// reads each end from the rail's middle out, so a leave there is the other end's.
+    /// itself, from the end plane on, and where the stretch reaches back past the middle of the
+    /// sweep: the march reads each end from the rail's middle out, so a leave there may be the
+    /// other end's.
     fn place(&self, p: Point3, reach: f64, end: &EndPlane) -> Option<TurnedLeave> {
         let (a, off) = self.past(p);
         // the crossing's turn is within `w` of `a`. A comparison with a NaN fails: such a leave,
@@ -9667,7 +9668,7 @@ impl RailCircle {
         let on = off <= reach;
         if on && a - w > 0.0 && a + w < self.past(end.q).0 && self.short_of(a + w, end) {
             Some(TurnedLeave::After)
-        } else if on && a + w < 0.0 && -a <= 0.5 * self.sweep {
+        } else if on && a + w < 0.0 && w - a <= 0.5 * self.sweep {
             Some(TurnedLeave::Before)
         } else {
             None
@@ -14013,6 +14014,10 @@ mod tests {
                 (0.02, 0.06, after),
                 (0.28, 0.06, after),
                 (-0.02, 0.06, before),
+                // short of the middle and the reach on past it: 0.099 back on the turn of 0.2,
+                // whose middle is 0.1 back
+                (0.001 - 0.5 * sweep, 0.06, None),
+                (0.013 - 0.5 * sweep, 0.06, before),
             ] {
                 assert_eq!(circle.place(on(x), reach, &end), want, "{x} past, {what}");
             }
