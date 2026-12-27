@@ -174565,3 +174565,35 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - cost: the vendored worst cases take 2 to 15% fewer instructions. The kernel hardly calls a last phase: 13 times in the largest of eleven whole runs, so the gain is a shorter worst case.
 - ours on top: `dd::scale` keeps its common case inline. As a call it made the helix sweep of `twisted_star_sweeps` 1.5% dearer (645.6 to 655.5 G instructions), through the approximations of exact sums; inline it is 641.9 G.
 - pin: nothing to port. sampled: none. retries: none new. slow-downs: none.
+
+### PF10539 as built (12-27), the slow paths of the logarithms and the powers
+
+**`log.rs` and `pow.rs`: each slow path is a double-double phase that gives a value or none, and then the last phase** (outside PR #862 by Mattias Grönlund). One rounding test of `powf` changed, for a power from about 2^15.5 to 2^16.7 in size, where the radius did not cover the stated bound. No result changes. Research 70, sections 4.0, 4.2, 4.2a and 4.6.
+
+- Compared with the functions before, bit for bit: 500 million inputs of each public function, and 500 million of each slow path called directly, no difference. For `powf`, 500 million more with a power from 2^13 to 2^18 in size, no difference: no wrong result of the old test was found.
+- cost: usual arguments the same. A slow path takes up to 2% fewer instructions (`powf` 453 to 449), `log` of 0, 1, an infinity or a NaN 160 to 67.
+- pin: nothing to port. sampled: none. retries: none new. slow-downs: none.
+
+### PF10539 as built (12-27), the slow paths of the exponentials and the hyperbolic functions
+
+**`hyper.rs` in the same form as `log.rs`; `exp_core` takes its count of steps from the bits of a double** (outside PR #863 by Mattias Grönlund). No series and no radius changed. No result changes. Research 70, sections 4.0, 4.1 and 4.2a.
+
+- Compared with the functions before, bit for bit: 500 million inputs of each public function, and 500 million of each slow path called directly, no difference.
+- cost: usual arguments the same. The slow path of `exp_m1` 178 to 170 instructions, `cosh` 201 to 194, `sinh` 225 to 220, `tanh` 228 to 231; the special values within 3.
+- pin: nothing to port. sampled: none. retries: none new. slow-downs: `tanh` where its fast path gives nothing, 3 instructions.
+
+### PF10539 as built (12-27), `erfc`
+
+**`erfc` in the same form** (outside PR #868 by Mattias Grönlund), with loops in place of `fold`. No table, no radius and no error constant changed. No result changes. Research 70, sections 4.0 and 4.2b.
+
+- Compared with the function before, bit for bit: 300 million inputs, 3 million of the last phase alone and 0.7 million of it at 512 bits only, no difference.
+- cost: 571 to 565 instructions for a usual argument.
+- pin: nothing to port. sampled: none. retries: none new. slow-downs: none.
+
+### PF10539 as built (12-27), `ln_gamma`
+
+**`ln_gamma` in the same form** (outside PR #870 by Mattias Grönlund), the parts of its sums and of its last phase as functions with names. The stated error from 16 on is larger than it was, below 7/8 of the radius, and the radius stays. No result changes. Research 70, sections 4.0 and 4.2b. That the last phase decides next to a zero is tested and not proved.
+
+- Compared with the function before, bit for bit: 300 million inputs, 3 million of the last phase alone and 0.7 million of it at 512 bits only, no difference.
+- cost: 881 to 877 instructions for a usual argument, the vendored worst cases 2.4% fewer.
+- pin: nothing to port. sampled: none. retries: none new. slow-downs: none.

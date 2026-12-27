@@ -100,6 +100,25 @@ The results have the same bits as before.
   most of those with this allowance). `C` allows `2^47`, and `erfc`, with its own constant, needs `2^63` of the `2^71` allowed.
   Every result was the nearest double.
 - **Compared with the text before,** bit for bit: 7 million arguments of each last phase, and 2 million of each with 512 bits
+- **The double-double phases, by hand and measured** (§4.1, §4.2, §4.2a, §4.2b, §4.6). We did not run the proofs of these
+  phases. Our own check of their text: every loop and every special value gives what the text before gave, and each radius
+  covers the bound that the text states. In `pow_wide`, a radius `d (1 + 4/3 2^54 d)` accepts an error `d` exactly as long
+  as `d <= 2^-56`, which is its limit. MEASURED 2026-12-27 against MPFR at 400 bits, on 300,000 to 1 million arguments
+  each, on x86-64 and x86-64-v3, the largest error and the stated bound:
+
+  | Phase | Largest error seen | Bound |
+  |---|---|---|
+  | `ln_dd`, absolute | `2^-73.9` | `2^-72.76` |
+  | `ln_dd`, relative | `2^-66.8` | `2^-65.78` |
+  | `ln_1p_dd`, relative | `2^-67.1` | `2^-65.25` |
+  | `exp_core`, relative | `2^-69.2` | `2^-68.41` |
+  | `G` of `erfc`, relative | `2^-71.6` | `2^-70` |
+  | `ln_gamma` below 16 | 1/4 of the radius | 7/8 of the radius |
+  | `ln_gamma` from 16 on, relative | `2^-73.8` | `2^-72.19` |
+
+  The results of the slow paths alone were compared with MPFR at 1,400 bits: about 61,000 arguments of each function
+  with the vendored worst cases, 31,000 of `erfc` and `ln_gamma`, and 151,000 of `powf` with `|y|` from `2^13` to
+  `2^18`, where its test changed. Every result was the nearest double.
 - **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
   reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
   have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
