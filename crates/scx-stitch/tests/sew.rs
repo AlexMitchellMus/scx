@@ -967,7 +967,12 @@ fn cut_net_bar(n: usize, last: bool, turned: bool) -> (Brep, usize) {
     let mut walls = b
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
-    let wall = if last { walls.next_back() } else { walls.next() }.unwrap();
+    let wall = if last {
+        walls.next_back()
+    } else {
+        walls.next()
+    }
+    .unwrap();
     let over = wall.uv_box().unwrap();
     let mut net = wall.surface().to_nurbs(&over).unwrap();
     if n == 1 {
