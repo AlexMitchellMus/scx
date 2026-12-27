@@ -173262,3 +173262,28 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - Memory: 40 bytes a span and two rounds at once, 327 KB at 4,093 spans.
 - pin: nothing to port. sampled, retries: none. slow-downs: none measured; a span looked up and not found costs the look-up.
 - Not cured here: the fits of 8,187 rounds in that test. Their nets have knots from `2^34`, where one step of a double is 1.2e-4 mm on the face and the aim is 5e-6, so no pcurve can come within it.
+
+## PF10206 as built (12-27): Surface Trim's keep points measure the faces near them (PR #779, donmahallem; issue #777)
+
+- **Before:** `picked_regions` asked for every face within reach of the whole body, so each keep point measured its exact distance to every face of the cut sheet: points times faces.
+- **Now:** the nearest vertex, found through one box tree over the vertices, says how far to look. The faces within that distance and four times the widest coincidence are measured. The point is settled only where the gap from the nearest face found to that reach is at least twice the widest coincidence, subtracted as the ambiguity test subtracts; otherwise every face is measured, as before.
+- **From far off** every face is measured at once: where 64 units in the last place of the largest number a distance is made of are more than the coincidence (some 70 km at the default resolution). There the reach rounds away, and one side of an exact tie was kept without a word (t2, a pick 2^40 mm from two pieces' shared vertex). On the table's picks the gap alone already sufficed; the rule is for a foot whose own rounding puts it outside its face's box.
+- **Why the answer is the same.** A face's box is grown by the widest record of its rim and the resolution, so it holds every point the face is measured to. A face left out has its box or its distance past the reach. It is then farther than the nearest by more than any two faces' coincidence, so it is neither nearer nor as near.
+  The nearest vertex is only where to look: one farther off its faces than it records, or on a wire, can cost a second search, never a wrong pick. A body with no vertex measures every face at once.
+- **The one difference:** a far face that can't be measured, or whose measuring runs past the work limit, no longer refuses the trim. That is right: its box alone shows it can't decide the point.
+- **Charged:** a unit for each 64 vertices put in the tree and for each 64 boxes looked at. The stop is asked before the first scan, after the tree is built, and before each 64 boxes of a walk: points all as far off are all looked at.
+- **Compared, both ways side by side:** 1,478,116 picks on 242 cut sheets (planes, cylinders, cones, balls, tori, nets), as made, with wide edge and vertex records, and with vertices moved inside their records; points on, beside and between faces, out to 1e15 mm, and straight out from shared vertices and edges at 1 to 2^49 mm. The same region or the same refusal every time. At 115,884 of them a work limit between the two costs was set: the old way ran out, the new one picked the same region as without a limit.
+- **Cost**, thousands of instructions for a whole trim (release, a strip of n unit squares cut along its middle):
+
+| squares | points | before | now |
+|---:|---:|---:|---:|
+| 1 | 1 | 771 | 778 |
+| 2 | 1 | 1,326 | 1,330 |
+| 8 | 8 | 5,319 | 4,987 |
+| 32 | 32 | 27,736 | 20,212 |
+| 128 | 128 | 217,512 | 91,008 |
+| 512 | 512 | 2,518,624 | 500,142 |
+
+- pin: `keep_picked` (`solidcore-ops/src/trim.rs`) measures every point to every face; the choice of region is the same.
+- sampled: none. slow-downs: up to 1% on a sheet of one or two faces, and two units of work. retries: none; the second, whole search is for a point the first can't settle, as written above.
+- Tests: `near_faces_pick_as_all_faces_do`, `the_nearest_vertex_is_the_nearest_of_all`, `a_region_within_the_nearest_vertexs_record_is_as_near`, `a_picks_work_does_not_grow_with_the_sheet`, `a_tie_seen_from_far_off_is_ambiguous`, `a_walk_over_equally_far_points_ends_when_told`.
