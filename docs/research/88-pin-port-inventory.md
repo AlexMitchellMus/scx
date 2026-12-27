@@ -173811,3 +173811,61 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - pin: `nurbs_enclosure.rs` keeps every middle it sums, up to 2,048, whatever was asked. This differs from it in what is kept, not in an answer.
 - Tests: scx-nurbs-surface `a_value_box_and_an_expansion_share_the_same_middle_bits`.
 - sampled, retries: none.
+
+### PF9751 as built (12-26): a wall's own edge over the other part's face
+
+- Fault: two drilled parts lapped by a little less than the resolution were refused with a Defect (`UndecidedSpan`). The two
+  partitions are one plane within the coincidence, but the bore meets them at a slant, so their edges in the bore stand
+  farther apart than that (lap 9e-6 at x = 9.75: 1.7e-5). A wall's section with the other part's bore face is that wall's own
+  edge. One end of it was merged with the other part's vertex alone, so no edge held both ends, and the uv test
+  read the middle on the wall's boundary.
+- `across` (faceface.rs) has a rule for a piece whose middle is on a rim within rounding, but only where it is on a rim of
+  every face. A middle inside another face no longer ends the look. The piece is then that rim where
+  - the whole of it lies on the rim's curve within the rounding of copies, by a bound (`line_gap`, `arc_gap`): lines and circles
+    alone (`lies_on`); and
+  - the two parts' edges end together (`edges_end_there`): each end is held on the rim, or at a vertex of the other face, and there
+    no edge of that face, nor of the faces the rim bounds, runs on the way the piece came (`runs_on_past`, within the angle
+    of parallel directions). Only the edges at that vertex are read, each charged. A closed edge, or one with no direction there,
+    counts as running on. Where the merge does not hold the end on the rim itself, the rim is read at the end it comes to
+    going the piece's way (`end_beside`), which must stand within the coincidence of the piece's end along the
+    rim, on a circle about its axis: a small offset along the tangent is had across the circle too (review 1330B).
+- The second condition is there because of a slot cut through the rim of a leaning hole in one part only. The other's
+  closed rim runs on past the cut one's end, and the two leave a lens under the resolution, in no face. Without the condition
+  such a union, refused before, came out with both rims kept as slits (`EdgesWithinCoincidence`, `Slit`). A vertex alone is no end:
+  a first form asked only that no closed edge ends there, and the whole rim stored as two arcs passed it (review 1323R).
+- The uv test is not evidence there: the same piece read Near, Inside or Outside by a rounding far from the origin. Where it read
+  Inside or Outside main built the union, and builds the same one now.
+- Table: laps 1e-6 to 2e-5 and gaps of 5e-6 and 9e-6, 14 sizes, 2 frames, both orders, 56 unions a row; now the same under Sample and Prove:
+
+  | place, cut | refused, before (Sample) | now |
+  |---|---|---|
+  | origin, 9.75 | 24 | 0 |
+  | origin, 9.5 | 14 | 4 |
+  | origin, 8.9 | 0 | 0 |
+  | 630000, 9.75 | 18 | 0 |
+  | 630000, 9.5 | 12 | 4 |
+  | 630000, 8.9 | 0 | 0 |
+
+  Every one built passes a Full check. At cut 9.85, not run before, none is refused.
+- Random parts, the rule on against off in one program: a bore cut by a partition, layers with a leaning hole slotted in both or
+  in one, a partition beside a bore's edge; random lap, shift, frame, place to 1.2e6 mm, nets on one side or both; union, subtraction
+  and intersection, both orders. "Split": one to three edges of each part, circles first, cut in two at a random place.
+
+  | mode, parts | operations | refused before, built now | clean in a Full check | lost or changed |
+  |---|---|---|---|---|
+  | Sample | 22269 | 217 | 217 | 0 |
+  | Sample, split | 28652 | 233 | 233 | 0 |
+  | Prove | 7200 | 51 | 51 | 0 |
+  | Prove, split | 7200 | 43 | 43 | 0 |
+
+- The price of a real end: 16 operations in Sample and one in Prove with a slot in both layers that the first form built stay refused,
+  as before this row. In the three parts traced (14 of the 17) an edge of the other part runs straight on through the vertex the
+  piece ends at.
+- pin (0b976da3bc): builds the union with the right volume, two or three failures of its own check from 8e-6 to 9.9e-6.
+- Left: a gap of 9e-6 at cut 9.5 is `ShorterThanResolution` (row PF9831), refused when the finished draft has an edge too short,
+  which this rule does not reach. A hole slotted in one part only stays as it was.
+- retries: none. sampled: none new. slow-downs: a middle inside one face now looks at the other faces too, for a piece no end decides;
+  not measured.
+- Tests: scx-boolean `seams::drilled_parts_lapped_under_the_resolution_are_the_drilled_block`,
+  `lapped_layers_of_a_leaning_hole_with_a_slot_are_right_or_refused`, `a_whole_rim_beside_a_slotted_one_is_never_kept_twice`
+  (red without the ends' condition); `faceface::end_tests`.
