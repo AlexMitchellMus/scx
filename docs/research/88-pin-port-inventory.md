@@ -172980,3 +172980,13 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF10173, the closed form as built (12-27, issue #770): a ball and a rod a rounding off touching
+
+- **Before:** a rod that touches a ball from inside is answered by Viviani's closed form, asked exactly. A turn of the body rounds the rod's axis by some 2e-12 mm; the pair is then no longer of the class and goes to the general search, which does not settle it near the touch.
+- **Why no closer curve helps:** with the axis off by `g` the section passes the touch at up to `sqrt(2 R g)`, 2e-4 mm for a ball of 10,000, past the tolerance. A little way off it the section is within a rounding of the lobes.
+- **Now** `analytic::near_node` (`nodal::near_sphere_cylinder`) gives the lobes of the pair that touches, stated to within `|g| + e / h` of the section past a height `h` from the touch, and the ball about the touch that they leave out, up to about `h sqrt(R / d) + sqrt(e)` in radius. `h` comes from the tolerance and `g`. The cut is made in the lobe's own angle, and its height is proved at the stored parameter from the exact form. Where a bound fails (from about 1e-10 mm off at that size) there is no answer.
+- **What runs in the ball is real.** Both walls are within the tolerance of each other there, but that does not bound how far they cross along each other. A caller takes the answer only where it proves that none of that stretch matters to it.
+- **Nothing in the kernel asks for it yet**, so no body and no check changes. The Full check is to, as the second part of this row.
+- Tests: scx-ssi `a_ball_and_a_rod_near_the_node_state_how_far` (against the section worked out in the pair's own frame, 1e-12 to 1e-6 mm off along each axis, the stretch left out too), `only_a_ball_and_a_rod_near_the_node_are_read_so`.
+- sampled: none. retries: none. slow-downs: none.
