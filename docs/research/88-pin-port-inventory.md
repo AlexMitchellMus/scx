@@ -174658,3 +174658,44 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+- **`solve_quartic` (#880).** The derivative keeps `3 c3` as a pair, and the discriminant of the derivative's own
+  derivative now reads both halves. Its error is then at most `16 u^2 c2^2`: where the sign can still be wrong the two
+  points are within eight units in the last place. `solve_cubic` keeps every bit. Ours: a critical point is refined by
+  a step longer than `FINE_STEP` only if the slope is smaller after it. A final step within `FINE_STEP` is taken before
+  the slopes are compared, and the Taylor allowance that follows uses the slope at the point kept. Two extrema refined
+  past each other are put in order, and a search towards infinity does not end on a short step outwards. Of 400 million
+  quartics aimed at such places main's answers broke the contract on 222, the author's on 8 of the first 200 million,
+  and none was found that does now (answers that differed or were out of order were judged). Four roots within `1e-5`
+  of each other cost 12% more instructions.
+- **`cdt` (#881).** Where the enclosing triangle the triangulation starts from has a corner past the doubles, the points
+  are refused as `CdtError::TooFar`; the walks and flips did not end there. Another triangle may enclose some of these
+  sets. Ours: the name (a refusal, not `Lost`), and room in the triangle for the rounding of its corners, at least four
+  units in the last place of the centre. With finite corners it then holds every point strictly, so no point is
+  checked. Points on one line far from the origin gave `Lost` at times, and now no triangles.
+- **`Bernstein2::elevate` (#882)** asks its degree bound before it counts coefficients, as the product does.
+- **`global_solve::may_contain` (#883)** widens the distance of `AtDistance` by the tolerance on both sides; it narrowed
+  it, as upstream does (docs/12 `at-distance-tolerance-narrows`). No solve in the kernel uses that operation.
+  `Endless::nearest_of` halves two heights whose difference is too large.
+
+### PF10546 as built (12-27): two repairs in scx-num and scx-algo (PRs #884 and #885)
+
+Each repair is the author's commit, with ours after it.
+
+- **`orthonormal_frame`, `rectangle_three_point` (#884).** A second vector not finite is refused; a cursor on the base's
+  line, by the exact sign, gives no rectangle. Ours: that sign is of the points as given (the author's, and main's for a
+  square, read their rounded differences), the height of `rectangle_three_point_dimensions` is 0 where it is 0, and a
+  height below `2^-20` of its two products is read from the same exact product over the length.
+- **Datum planes (#885).** A direction that is only rounding gives no plane. Ours, four things:
+  - `plane_from_axes`, `plane_new` and `plane_through_points` read the numbers as given. Where the plain product is not
+    clear of its rounding by `2^20`, the exact one gives the normal, right to a few units in the last place at any
+    angle. Refused is only an input that is on the line of the others but for the rounding of its own coordinates, such
+    as a vector and its rounded multiple. Above that angle every accepted frame keeps its bits.
+  - A line with its unit direction is allowed three roundings in each coordinate of it as well
+    (`plane_through_line_and_point`, and two parallel lines).
+  - Two unit directions whose product is only rounding are refused, never taken as parallel: only the tolerance over the
+    extent licenses the plane of parallel inputs. The author's test did both, and gave a plane to two skew lines a
+    millimetre apart over a reach of `1e12` mm.
+  - `midplane` of planes nearly but not quite parallel (a sine below about `1e-9`) is the points the same distance from
+    both, not a plane through their far line, which rounding moves: main's was off the tolerance there on up to three
+    in four pairs over `1e12` mm.
