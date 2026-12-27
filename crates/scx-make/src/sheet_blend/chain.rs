@@ -163,15 +163,12 @@ impl<'b> ChainLine<'b> {
             .map(Vec3::from)
             .ok_or(refused(SheetBlendRefusal::NotFinite))?;
         let walk = Walk::new(body, chain)?;
-        let common = walk
-            .support(
-                body,
-                &walk.faces,
-                &walk.first_middle(),
-                toward,
-                min_in_plane,
-            )
-            .ok();
+        let middle = walk.first_middle();
+        let common = match walk.support(body, &walk.faces, &middle, toward, min_in_plane) {
+            Ok(f) => Some(f),
+            Err(e) if e.is_no_way() => return Err(e),
+            Err(_) => None,
+        };
         let faces = (0..walk.runs.len())
             .map(|run| match common {
                 Some(f) => Ok(f),

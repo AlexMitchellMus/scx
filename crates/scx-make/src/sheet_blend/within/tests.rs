@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_num::extent1d::Extent1d;
 use scx_num::rational::Rational;
 use scx_num::vector2d::Point2;
@@ -14,6 +14,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
+use super::super::frames::Within;
 use super::{told, way_of};
 use crate::sheet_blend::{
     BlendSide, ChainLine, Leave, SheetBlendError, SheetBlendRefusal, blend_edges, section_frames,
@@ -895,6 +896,152 @@ fn a_derivative_that_all_but_cancels_is_read_exactly() {
     assert!(x == 0.0 && y > 0.0, "{x}, {y}");
 }
 
+/// t2's curve (1348B), read past its knots, where its end span goes on: over `[-1, 0]` it stays
+/// below `u = 10` and rises in `v`, though within its knots it runs up in both. The derivative at
+/// -1 is `(-0.8, 0.48)`; and the same reversed.
+#[test]
+fn a_curve_past_its_knots_is_read_where_it_is() {
+    let poles = [[10.0, 3.0], [10.5, 3.5], [11.6, 3.8]];
+    let weights = [1.0, 1.0, 1.25];
+    for back in [false, true] {
+        let (mut p, mut w) = (poles.to_vec(), weights.to_vec());
+        let (ends, t, inside, end, sign) = if back {
+            p.reverse();
+            w.reverse();
+            ([-1.0, 0.0], 1.0, Approach::Below, -1.0, -1.0)
+        } else {
+            ([0.0, 1.0], -1.0, Approach::Above, 1.0, 1.0)
+        };
+        let k = KnotVector::new(2, ends.map(|k| vec![k; 3]).concat()).unwrap();
+        let c = NurbsCurve::<2>::new(k, p, Some(w)).unwrap();
+        let [x, y] = way_of(&c, t, inside).unwrap();
+        assert!(sign * x < 0.0 && sign * y > 0.0, "{back}: {x}, {y}");
+        assert!((x / y + 0.8 / 0.48).abs() < 1e-12, "{back}: {x}, {y}");
+        let within = Within {
+            along: [x, y],
+            end: Some(end),
+        };
+        let sides = within.sides([1.0; 2]);
+        assert_eq!(
+            sides,
+            [Some(Approach::Below), Some(Approach::Above)],
+            "{back}"
+        );
+    }
+}
+
+/// `body`, whose flat face `face` lies in `z = 0`, with that face on the sheet `s` (its `u, v` there
+/// `x, y`) and the pcurve of `edge` standing still at `at`, its middle, for a ten-millionth of its
+/// length to either side. That is within what an edge and its pcurve may be apart.
+fn standing_still(body: &Brep, face: FaceId, edge: EdgeId, s: &Surface, at: [f64; 2]) -> Brep {
+    let mut d = body.edit();
+    d.edit_face(face, |f| {
+        f.surface = s.clone();
+        for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let EdgeShape::Curve {
+                curve: space,
+                interval: over,
+            } = body.edge(u.edge).unwrap().shape()
+            else {
+                continue;
+            };
+            let (a, b) = (over.min(), over.max());
+            let [from, to] = [a, b].map(|t| space.point(t)).map(|p| [p.x, p.y]);
+            let (mut knots, mut poles) = (vec![a, a, b, b], vec![from, to]);
+            if u.edge == edge {
+                let inner = [-1e-7, 1e-7].map(|k| 0.5 * (a + b) + k * (b - a));
+                knots.splice(2..2, inner);
+                poles.splice(1..1, [at, at]);
+            }
+            let k = KnotVector::new(1, knots).unwrap();
+            let c = NurbsCurve::<2>::new(k, poles, None).unwrap();
+            u.geom = UseGeom::Pcurve {
+                curve: scx_curve::Curve2::Nurbs(Arc::new(c)),
+                interval: *over,
+            };
+        }
+    })
+    .unwrap();
+    d.finish(&doc()).unwrap().0
+}
+
+/// Where the way of the first edge is not determined at its middle, on a knot, no support face is
+/// chosen, and that is said by its own name: not that there is no face, and not by taking the
+/// other face of the edge.
+#[test]
+fn a_support_face_is_not_chosen_past_an_undetermined_way() {
+    let no_way = |r: Result<Vec<SectionFrame>, SheetBlendError>, what: &str| {
+        assert!(
+            matches!(r, Err(SheetBlendError::Refused(SheetBlendRefusal::NoWay))),
+            "{what}: {r:?}"
+        );
+    };
+    let ask = |b: &Brep, e: EdgeId, to: Vec3, what: &str| {
+        no_way(section_frames(b, &[e], to, 5, 0.1), what);
+        no_way(section_frames_across(b, &[e], to, 5, 0.1), what);
+        no_way(section_frames_outward(b, &[e], to, 5), what);
+        for leave in [Leave::Along, Leave::Across] {
+            let line = ChainLine::new(b, &[e], false, to, leave, 0.1, doc().resolution());
+            assert!(
+                matches!(
+                    line,
+                    Err(SheetBlendError::Refused(SheetBlendRefusal::NoWay))
+                ),
+                "{what}: a chain"
+            );
+        }
+    };
+    let at = |x, y| Point2::new(x, y);
+    for times in 1..=3 {
+        let s = sheet_over([10.0; 2], times, 0.0, false);
+        // a sheet of one face
+        let corners = [at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)];
+        let sides = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+        let b = curved(&s, sides.collect());
+        let e = edge(&b, &s, [10.0, 5.0]);
+        let f = b.faces().next().unwrap().id();
+        let still = standing_still(&b, f, e, &s, [10.0, 5.0]);
+        ask(&still, e, v(1.0, 0.0, 0.0), "one face");
+
+        // a box: the wall beside the top is a plane, and keeps all of the way asked
+        let size = [10.0; 3].map(scx_num::units::Length::from_mm);
+        let below = scx_num::frame::Frame::new(
+            Point3::new(0.0, 0.0, -10.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let made = crate::block(&below, size, &mut PlainCx::new().cx(&doc())).unwrap();
+        let b = made.body;
+        let near = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let middle = curve.point(0.5 * (interval.min() + interval.max()));
+                middle.distance(Point3::new(10.0, 5.0, 0.0)) < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        };
+        let e = b.edges().find(near).unwrap().id();
+        let top = b
+            .edge(e)
+            .unwrap()
+            .fins()
+            .map(|f| f.face)
+            .find(|f| {
+                let normal = b
+                    .face(*f)
+                    .unwrap()
+                    .surface()
+                    .normal(at(0.5, 0.5), [Approach::Above; 2]);
+                Vec3::from(normal.unwrap()).z.abs() > 0.5
+            })
+            .unwrap();
+        let still = standing_still(&b, top, e, &s, [10.0, 5.0]);
+        for to in [v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)] {
+            ask(&still, e, to, "a box");
+        }
+    }
+}
+
 /// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.
 fn exactly(c: &NurbsCurve<2>, t: &Rational) -> [Rational; 3] {
     let exact = |x: f64| Rational::from_f64(x).unwrap();
@@ -917,8 +1064,8 @@ fn exactly(c: &NurbsCurve<2>, t: &Rational) -> [Rational; 3] {
 }
 
 /// The way of random curves whose first controls are 0 to 4 roundings apart is the one an exact
-/// evaluation `2^-1280` beside the place finds, at both ends and between them, with weights and
-/// without.
+/// evaluation `2^-1280` beside the place finds, at both ends, between them and past them, with
+/// weights and without.
 #[test]
 fn a_way_agrees_with_an_exact_step_along_the_curve() {
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
@@ -952,7 +1099,7 @@ fn a_way_agrees_with_an_exact_step_along_the_curve() {
                 .map(|_| [1.0, 2.0, 3.0, 0.7, 1024.0][usize::try_from(next(5)).unwrap()])
                 .collect()
         });
-        let (t, inside) = match next(4) {
+        let (t, inside) = match next(6) {
             0 => (0.0, Approach::Above),
             1 => {
                 poles.reverse();
@@ -962,6 +1109,9 @@ fn a_way_agrees_with_an_exact_step_along_the_curve() {
                 (1.0, Approach::Below)
             }
             2 => (0.1, Approach::Above),
+            // past the knots
+            3 => (-0.1, Approach::Above),
+            4 => (1.1, Approach::Below),
             _ => (0.5, Approach::Below),
         };
         let ends = [0.0, 1.0].map(|k| vec![k; degree + 1]).concat();

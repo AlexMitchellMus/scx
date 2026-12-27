@@ -362,11 +362,7 @@ pub fn section_frames_outward(
     let middle = walk.first_middle();
     let mut best: Option<(f64, FaceId)> = None;
     for &f in &walk.faces {
-        let Some(out) = walk
-            .on_face(body, f, &middle)
-            .ok()
-            .and_then(|on| on.outward())
-        else {
+        let Some(out) = walk.stands(body, f, &middle)?.and_then(|on| on.outward()) else {
             continue;
         };
         let along = out.dot(toward);
@@ -433,7 +429,7 @@ impl Within {
     /// left; one it does change is passed along the edge, which at an end lies one way only, also
     /// where straight back into the face is past the next edge. `None` for one it changes between
     /// its ends: the face is on both sides.
-    fn sides(&self, scale: [f64; 2]) -> [Option<Approach>; 2] {
+    pub(super) fn sides(&self, scale: [f64; 2]) -> [Option<Approach>; 2] {
         let [u, v] = self.along;
         let (lu, lv) = (u.abs() * scale[0], v.abs() * scale[1]);
         let least = PART * fmath::hypot(lu, lv);
@@ -585,7 +581,7 @@ impl Walk {
     ) -> Result<FaceId, SheetBlendError> {
         let mut best: Option<(f64, FaceId)> = None;
         for &f in from {
-            let keeps = self.on_face(body, f, s).ok().and_then(|on| {
+            let keeps = self.stands(body, f, s)?.and_then(|on| {
                 let n = on.normal()?;
                 Some((leave - n * leave.dot(n)).length())
             });
@@ -669,6 +665,26 @@ impl Walk {
             });
         }
         Ok(out)
+    }
+
+    /// The station `s` on `face`, a face to be chosen from: `None` where it is none for the
+    /// chain.
+    ///
+    /// # Errors
+    ///
+    /// [`SheetBlendRefusal::NoWay`]: the choice is then not decided, and the face is not passed
+    /// over for another.
+    fn stands<'b>(
+        &self,
+        body: &'b Brep,
+        face: FaceId,
+        s: &Station,
+    ) -> Result<Option<On<'b>>, SheetBlendError> {
+        match self.on_face(body, face, s) {
+            Ok(on) => Ok(Some(on)),
+            Err(e) if e.is_no_way() => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 
     /// The station `s` on `face`.

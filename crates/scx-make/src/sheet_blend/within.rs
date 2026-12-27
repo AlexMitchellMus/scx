@@ -37,7 +37,7 @@ pub(super) fn way(
 /// # Errors
 ///
 /// [`SheetBlendRefusal::NoWay`] where `uv` lies on a knot of the surface past which it is another:
-/// which side the face is on there cannot be told, and none is taken for it.
+/// which side the face is on there is not determined, and none is taken for it.
 fn told(way: Option<[f64; 2]>, surface: &Surface, uv: Point2) -> Result<[f64; 2], SheetBlendError> {
     if let Some(way) = way {
         return Ok(way);
@@ -66,8 +66,9 @@ fn told(way: Option<[f64; 2]>, surface: &Surface, uv: Point2) -> Result<[f64; 2]
 /// weights of one sign. The first of that polynomial's Bernstein coefficients from `t` on
 /// that is not zero is that term, but for a positive factor. They are read in exact rationals from
 /// the curve as stored (its numerators and weights, or its poles where it has no weights), so
-/// whether one is zero is not left to rounding. At a clamped end they are the end's control against the next
-/// ones in turn, as cross products with the weights.
+/// whether one is zero is not left to rounding. At a clamped end they are the end's control
+/// against the next ones in turn, as cross products with the weights. Past the knots the end span
+/// goes on, as the curve's point there does.
 ///
 /// `None` for a curve that stands still on the span, a weight of zero at `t`, and numbers past
 /// the rationals' size.
@@ -83,8 +84,7 @@ fn way_of(curve: &NurbsCurve<2>, t: f64, inside: Approach) -> Option<[f64; 2]> {
     let knots = curve.knots();
     let span = curve.knot_vector().span(t, inside).ok()?;
     let (&a, &b) = (knots.get(span)?, knots.get(span + 1)?);
-    let t = t.clamp(a, b);
-    // the terms run from `t` to the span's further end
+    // the terms run from `t` to the span's further end; past the knots the end span goes on
     let onward = t - a <= b - t;
     let [near, far] = [t, if onward { b } else { a }].map(|x| Rational::from_f64(x).ok());
     let (near, far) = (near?, far?);

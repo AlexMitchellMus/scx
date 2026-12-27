@@ -32,9 +32,9 @@ pub enum SheetBlendRefusal {
     NoFace,
     /// No face round the chain has a tangent plane keeping any of the leave direction.
     NoSupport,
-    /// The chain ends, or passes, on a knot of its support face's surface past which that is
-    /// another, and which side of it the face lies on cannot be told there: the edge's curve in
-    /// the surface's parameters stands still.
+    /// On a knot of a face's surface past which that is another, the way an edge of the chain runs
+    /// in the surface's parameters is not determined, and with it which side the face lies on:
+    /// the edge's curve there stands still, or its numbers are past exact arithmetic.
     NoWay,
     /// Fewer than two stations, or fewer than two points of a polyline.
     Stations {
@@ -148,6 +148,12 @@ pub enum SheetBlendError {
 }
 
 impl SheetBlendError {
+    /// Whether this is [`SheetBlendRefusal::NoWay`], which says nothing against the face it was
+    /// met on: a choice between faces that meets it is not decided.
+    pub(super) const fn is_no_way(&self) -> bool {
+        matches!(self, Self::Refused(SheetBlendRefusal::NoWay))
+    }
+
     /// The kind.
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
@@ -224,7 +230,7 @@ impl fmt::Display for SheetBlendRefusal {
                 f.write_str("no face round the chain keeps any of the leave direction")
             }
             Self::NoWay => f.write_str(
-                "an edge of the chain stands still in its face's parameters on a knot of the surface",
+                "the way an edge of the chain runs is not determined on a knot of its face's surface",
             ),
             Self::Stations { count } => write!(f, "{count} stations or points; at least 2"),
             Self::NotFinite => f.write_str("a point or direction is not finite, or has no length"),
