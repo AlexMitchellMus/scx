@@ -11056,7 +11056,8 @@ enum Closing {
 /// Of `pairs`, the junctions `j` for each end, the one that closes the gap on a piece of `found`:
 /// the first, in the order of their moves, that leaves every spoke a length.
 ///
-/// Pairs that move the junctions alike ([`Pair::past`]) are asked together. A crossing on the
+/// Pairs that move the junctions alike with the first on the section ([`Pair::past`]) are asked
+/// together, and no others. A crossing on the
 /// stretch between an end's two old junctions has the least sum, so none of them lies there, and
 /// nothing but closing tells them apart. More than one that closes is [`Closing::Tied`]. Where
 /// none does, the refusal of one is the answer: past it a farther pair closes round the far side
@@ -11084,17 +11085,14 @@ fn closing(
     let mut refused: Option<(Pair, Option<LocalError>)> = None;
     let mut no_length: Option<Pair> = None;
     let mut maybe = false;
+    // The first pair on the section, whatever came of it: those asked are the ones alike with it, and
+    // no later one's outcome lets in a farther pair.
+    let mut nearest: Option<Pair> = None;
     let mut walk = pairs.walk();
     while let Some(pair) = walk.next(work.budget, work.stop)? {
-        // Nor does a farther one stand in where a spoke shrinks to nothing: that closure leaves a
-        // side of the gap no room, and the farther one folds it.
-        let like = kept
-            .as_ref()
-            .map(|k| k.0)
-            .or_else(|| refused.as_ref().map(|r| r.0))
-            .or(no_length);
-        // The rest move them no less.
-        if like.is_some_and(|k| pair.past(&k, tol)) {
+        // The rest move them no less. Nor does a farther one stand in where a spoke shrinks to
+        // nothing: that closure leaves a side of the gap no room, and the farther one folds it.
+        if nearest.is_some_and(|n| pair.past(&n, tol)) {
             break;
         }
         let (pa, pb) = (pair.a, pair.b);
@@ -11107,6 +11105,9 @@ fn closing(
         let on = piece_through(work, found, &[(pa, tol), (pb, tol)])?.is_some();
         if !on && piece_through(work, found, &[(pa, reach(pa)), (pb, reach(pb))])?.is_none() {
             continue;
+        }
+        if on {
+            nearest = nearest.or(Some(pair));
         }
         let moved = BTreeMap::from([(ja[0], pa), (ja[1], pa), (jb[0], pb), (jb[1], pb)]);
         let trial = if on && trimmed && kept.is_none() {

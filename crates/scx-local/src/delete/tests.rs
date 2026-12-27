@@ -39,7 +39,8 @@ use super::{
     net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
     read_as, surface_pieces, within,
 };
-use crate::error::{LocalDefect, LocalError};
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::replace::ReplaceRefusal;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -3333,6 +3334,7 @@ fn a_tie_does_not_turn_on_the_end_named_first() {
 /// place off the section or past the spoke's far end, there is one.
 #[test]
 fn two_places_that_close_as_well_are_rivals() {
+    use super::slide::tests::{Step, with_errors};
     use super::{Closing, Ranked, closing};
     let doc = Document::default();
     let body = block(&upright(), [1.; 3], doc);
@@ -3403,6 +3405,51 @@ fn two_places_that_close_as_well_are_rivals() {
             Closing::None => "none",
         };
         assert_eq!(is, want, "from {from}");
+    }
+    // Three places, each as near as the one before by the tie, the last farther than the first: at the
+    // first nothing is left, at the second the ends pass each other. Those as near as the first are
+    // asked, and the last is not, though it closes. As near as the first it is the answer.
+    let tol = work.tol;
+    let (none, half) = (on(2.), on(0.5));
+    for (step, want) in [(3.5, "refused"), (1.5, "half")] {
+        let (from, mid) = (on(1.25 + step * tol), on(0.5 + step * tol));
+        let at_mid = Step::Moved(a.id(), [mid.x, mid.y, mid.z].map(f64::to_bits));
+        for passed in [
+            ReplaceRefusal::EndsPassed { edge: edge.id() },
+            ReplaceRefusal::SeamPassed { vertex: a.id() },
+        ] {
+            for (swap, trimmed) in [(false, true), (true, true), (false, false), (true, false)] {
+                let (mut old, mut ids) = ([[from; 2], [b.point(); 2]], ids);
+                let (at_a, at_b) = ([half, none, mid], [b.point()]);
+                let mut places = [&at_a[..], &at_b[..]];
+                if swap {
+                    old.reverse();
+                    ids.reverse();
+                    places.reverse();
+                }
+                let mut own = Budget::unlimited();
+                let pairs = Ranked::new(&mut own, &stop, old, ids, places, tol).unwrap();
+                let mut walk = pairs.walk();
+                let mut next = || walk.next(&mut own, &stop).unwrap().unwrap();
+                let [first, second, third] = [next(), next(), next()];
+                assert!([first.a, first.b].contains(&none) && [second.a, second.b].contains(&mid));
+                assert!(!second.past(&first, tol) && !third.past(&second, tol));
+                assert_eq!(third.past(&first, tol), want == "refused");
+                let prior = BTreeMap::new();
+                let given = vec![(at_mid, passed.clone().into())];
+                let got = with_errors(&stop, given, || {
+                    closing(&mut work, &found, &spokes, &prior, ids, &pairs, trimmed)
+                });
+                let is = match &got {
+                    Ok(Closing::One(p, _)) if [p.a, p.b].contains(&half) => "half",
+                    // for the caller's own trims to refuse
+                    Ok(Closing::One(p, None)) if !trimmed && [p.a, p.b].contains(&mid) => "refused",
+                    Err(LocalError::Refused(LocalRefusal::Replace(e))) if *e == passed => "refused",
+                    _ => "another",
+                };
+                assert_eq!(is, want, "{passed:?} {swap} {trimmed}: {got:?}");
+            }
+        }
     }
 }
 
