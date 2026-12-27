@@ -818,33 +818,42 @@ fn frustum(
         let [Segment::Circle { centre, radius, .. }] = s.segments.as_slice() else {
             return None;
         };
+        let o = s.frame.origin();
         Some((
-            s.frame.origin() + *s.frame.x() * centre.x + *s.frame.y() * centre.y,
+            o + *s.frame.x() * centre.x + *s.frame.y() * centre.y,
             *radius,
+            o.max_dimension() + centre.x.abs() + centre.y.abs(),
         ))
     };
-    let (a, r) = circle(first)?;
-    let (b, end) = circle(last)?;
+    let (a, r, far_a) = circle(first)?;
+    let (b, end, far_b) = circle(last)?;
     let [start, finish] = plan.placed.as_slice() else {
         return None;
     };
     let z = start.n;
     let h = z.dot(b - a);
-    // Keep cylinders and unresolved tapers on their existing path. Require
-    // alignment to roundoff even where the modelling zone is much larger.
-    if r.min(end) <= zone || (r - end).abs() <= zone || h <= zone || z != finish.n {
+    // Cylinders and tapers the resolution does not tell from one keep their existing path.
+    if r.min(end) <= zone || (r - end).abs() <= zone || h <= zone {
         return None;
     }
     let seam = Point3::from_array(*plan.plain.surface.points().rows().next()?.first()?);
     let frame = Frame::new(a, z, seam - a)?;
     let angle = scx_num::fmath::atan((end - r) / h);
     let cone = Cone::new(frame, Length::from_mm(r), angle, Sense::Forward).ok()?;
-    // Include the coordinates in the error allowance, but never let a large
-    // translation make an eccentric pair appear coaxial.
-    let scale = r.max(end).max(h);
-    let round = gamma(64) * scale.max(a.max_dimension()).max(b.max_dimension());
-    let drift = (b - a - z * h).length() + (r + h * cone.slope_along_z() - end).abs();
-    if !drift.is_finite() || drift > gamma(64) * scale || round > zone / 4.0 {
+    // One axis as far as the stored numbers tell. A number of a centre is rounded four times at
+    // most (its plane's origin as stored, a product and two sums), two centres are read, and three
+    // numbers make a length under twice the largest: 16 roundings of the numbers read. A unit
+    // normal has no more (a root, a quotient, its own digits), carried `h` along the axis and `end`
+    // across the far circle, nor has the radius the slope comes to. A pair set off by more is
+    // another shape, however little, and keeps its net. What the wall is off the sections is
+    // stated either way.
+    let far = far_a.max(far_b);
+    let wide = r.max(end);
+    let drift = (b - a - z * h).length()
+        + (finish.n - z).length() * end
+        + (r + h * cone.slope_along_z() - end).abs();
+    let round = gamma(64) * wide.max(h).max(far);
+    if !drift.is_finite() || drift > gamma(16) * (far + h + end + wide) || round > zone / 4.0 {
         return None;
     }
     Some((

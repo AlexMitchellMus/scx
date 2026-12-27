@@ -481,6 +481,86 @@ mod circular_sections {
         );
     }
 
+    /// Two sections placed apart hold the numbers of their planes rounded each on its own: the pair is
+    /// one cone wherever it stands, however its planes face, its circles run and their seams stand.
+    #[test]
+    fn a_turned_pair_far_from_the_origin_is_a_cone() {
+        use scx_num::vector3d::Vec3;
+        let n = Vec3::new(0.3, -0.5, 0.8).normalized().unwrap().as_vec();
+        let x = n.cross(Vec3::X).normalized().unwrap().as_vec();
+        let lean = (n + x * 1e-15).normalized().unwrap().as_vec();
+        for at in [[0.0; 3], [1234.5, -987.6, 543.21], [1.0e5, 2.0e5, -0.7e5]] {
+            for turn in 0..8 {
+                let is = |bit: i32| turn & bit != 0;
+                let place = |z: f64, radius: f64, up: Vec3, flip: bool, angle: f64| {
+                    let up = if flip { -up } else { up };
+                    let o = Point3::from_array(at) + n * z;
+                    let frame = frame(o.to_array(), up.to_array(), x.to_array());
+                    let sense = if is(4) {
+                        Sense::Reversed
+                    } else {
+                        Sense::Forward
+                    };
+                    let circle = Segment::Circle {
+                        centre: Point2::new(0.0, 0.0),
+                        radius,
+                        seam: UnitVec2::from_angle(angle).unwrap(),
+                        sense,
+                    };
+                    Section::new(frame, vec![circle])
+                };
+                let sheet = loft(&[
+                    place(0.0, 20.0, n, is(1), 0.7),
+                    place(16.0, 8.0, lean, is(2), -2.0),
+                ]);
+                assert!(cone(&sheet), "{at:?} {turn}");
+                // The front is outward, whichever way the circles run.
+                for (how, want) in [
+                    (Thicken::Out(Length::from_mm(2.0)), 1184.0),
+                    (Thicken::In(Length::from_mm(2.0)), 1056.0),
+                ] {
+                    let body = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx))
+                        .unwrap()
+                        .body;
+                    let want = want * core::f64::consts::PI;
+                    let got = vol(&body);
+                    assert!((got - want).abs() <= 1e-9 * want, "{at:?} {turn}: {got}");
+                }
+            }
+        }
+    }
+
+    /// Centres off one axis by more than their numbers are rounded by are another shape, though the
+    /// resolution does not tell it from a cone: the wall is not moved onto one. The bound is
+    /// 16 roundings of the numbers' sizes, `16 * 2^-53 * (far + h + end + r)`, with `far` the
+    /// larger centre's: 1.1e-13 for the pair at the origin, 3.6e-10 for the one at 2e5.
+    #[test]
+    fn a_pair_drawn_off_axis_by_a_little_is_not_moved() {
+        let pair = |at: f64, off: f64| {
+            let place = |z: f64, x: f64, radius: f64| {
+                let mut s = circle(z, radius);
+                s.frame = frame([at + x, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                s
+            };
+            loft(&[place(0.0, 0.0, 20.0), place(16.0, off, 8.0)])
+        };
+        for (at, inside, outside) in [(0.0, 5e-14, 2e-13), (2.0e5, 2e-10, 6e-10)] {
+            assert!(cone(&pair(at, inside)), "{at}");
+            for off in [outside, 1e-9, 1e-7, 1e-6, 1e-5] {
+                assert!(!cone(&pair(at, off)), "{at} {off}");
+            }
+            // Refused by the thicken, as before the cone (its reader takes the net for one).
+            let how = Thicken::Out(Length::from_mm(2.0));
+            assert!(with_cx(|cx| thicken(&pair(at, outside), how, Join::Extend, cx)).is_err());
+        }
+    }
+
+    fn cone(sheet: &Brep) -> bool {
+        sheet
+            .faces()
+            .all(|f| matches!(f.surface(), Surface::Cone(_)))
+    }
+
     #[test]
     fn no_frustum_for_eccentric_tilted_or_bowed_lofts() {
         let mut shifted = circle(16.0, 8.0);

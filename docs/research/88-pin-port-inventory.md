@@ -174658,3 +174658,11 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+## PR #912 (PF10290) as built (12-27)
+
+- `loft_uncapped` through two coaxial circles of unequal radii writes one `Cone` with circle rims (`build::frustum`), the skin's own surface: the match starts both circles in one direction of the carried frame, so every ruling is a generator. The pin keeps a net and thickens it. The match, the search for crossing walls and the sources stay the skin's; the front stays outward.
+- One axis means within 16 roundings of the numbers read (`frustum`'s comment derives it). The move, with the cone's own rounding, is added to `LoftCertificate::through`. A pair off by more keeps its net.
+- Not changed: a loft with caps, guides, connectors, leaves or a third section, equal radii, radii within the resolution of each other, promotion disabled (its net thickens to the right volumes, slower).
+- Still refused, and built by the pin: thickening a pair 1e-12 to about 1e-7 off axis, or radii 1e-7 to about 1e-4 apart.
+- sampled: none. retries: none. slow-downs: none; the wall is written without its pcurve fit.
