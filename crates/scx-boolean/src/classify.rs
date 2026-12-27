@@ -596,7 +596,7 @@ fn classify_pieces(
                 continue;
             }
         }
-        let (c, on) = by_point(ops, m, side, faces, &met, read, budget, stop)?;
+        let (c, on) = by_point(ops, m, &owner, side, faces, &met, read, budget, stop)?;
         if let Some(Placed { on: g, alone }) = on {
             lying.insert(root, g);
             if alone {
@@ -1091,6 +1091,7 @@ impl<'a> Met<'a> {
 fn by_point(
     ops: Operands<'_>,
     m: &Imprint,
+    owner: &BTreeMap<FaceId, (Side, FaceId)>,
     side: Side,
     faces: &[FaceId],
     met: &Met<'_>,
@@ -1101,7 +1102,7 @@ fn by_point(
     let first = *faces
         .first()
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-    point_class(ops, m, side, faces, met, read, budget, stop)?.ok_or_else(|| {
+    point_class(ops, m, owner, side, faces, met, read, budget, stop)?.ok_or_else(|| {
         BooleanError::Defect(BooleanDefect::Classify {
             operand: side.operand(),
             face: first,
@@ -1148,6 +1149,7 @@ pub(crate) fn check_seed(
 fn point_class(
     ops: Operands<'_>,
     m: &Imprint,
+    owner: &BTreeMap<FaceId, (Side, FaceId)>,
     side: Side,
     faces: &[FaceId],
     met: &Met<'_>,
@@ -1222,16 +1224,13 @@ fn point_class(
             {
                 return Ok(Some(placed));
             }
-            // A seam bounds nothing: the inside point is on the seam's face, and where it stands off
-            // that by a proved height it is on that side, as for a face below (PF9413: a rod sunk by
-            // the zone into a ring, the ring's seam through the middle of their lens).
-            let mine = m
-                .pieces
-                .iter()
-                .find_map(|(&(_, mine), ps)| ps.contains(&first).then_some(mine));
-            if let (Some(g), Some(mine)) = (seam_face(other, e), mine) {
-                let side = exact_side(ops, side, q, mine, g, budget, stop)?;
-                return Ok(side.map(|c| (c, None)));
+            // PF9413: a lone piece whose inside point is on a wall's own seam is on the side of that
+            // wall its height proves, as for a face below.
+            if faces.len() == 1
+                && let Some(&(_, mine)) = owner.get(&first)
+                && let Some(c) = seam_side(ops, side, q, mine, e, budget, stop)?
+            {
+                return Ok(Some((c, None)));
             }
             return Ok(None);
         }
@@ -1264,6 +1263,39 @@ fn point_class(
             })),
         },
     }
+}
+
+/// The side `q`, an inside point of a piece of the face `mine`, stands on of the other operand's wall
+/// whose seam `e` it was found on, by its proved height off it ([`exact_side`]). A seam bounds nothing: the
+/// chart closes there and the wall runs on, with one normal at the foot, so the height tells the side as
+/// anywhere else on the face (PF9413: a rod sunk by the zone into a ring, the ring's seam through the middle
+/// of their lens, where PF9273 leaves the seam out of the imprint).
+///
+/// Held to where that is so without a reading of the surface: the edge is used by one face alone, once each
+/// way, a wrap of its chart apart ([`scx_brep::Edge::closes_face`]), and the face is a cylinder's or a
+/// ring torus's, smooth all over. `None` for any other edge: a slit, an edge used once, or the join of a closed
+/// spline, which may be sharp, where one height does not tell the side of both the walls beside it.
+fn seam_side(
+    ops: Operands<'_>,
+    side: Side,
+    q: Point3,
+    mine: FaceId,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Class>, BooleanError> {
+    let other = ops.of(side.other());
+    let wall = other.edge(e).and_then(scx_brep::Edge::closes_face);
+    let Some(g) = wall.filter(|&g| {
+        other.face(g).is_some_and(|f| match f.surface() {
+            Surface::Cylinder(_) => true,
+            Surface::Torus(t) => t.pole().is_none(),
+            _ => false,
+        })
+    }) else {
+        return Ok(None);
+    };
+    exact_side(ops, side, q, mine, g, budget, stop)
 }
 
 /// PF3434 (ruling 12-12, Q2): the side of the other operand's face `g` that `q` (an

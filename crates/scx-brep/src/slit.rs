@@ -376,6 +376,26 @@ impl<S: Stage> Edge<'_, S> {
         };
         a.face == b.face && slit_in(self.at.t, a.face, self.id())
     }
+
+    /// The face whose chart closes on itself along this edge: the one face using it, twice, once
+    /// each way, at two places of its surface a wrap apart ([`under_half_a_wrap`]). `None` for a
+    /// slit, whose uses are at one place, for an edge used once or by another face too, and where a
+    /// use has no pcurve. It does not say that the surface is smooth there.
+    #[must_use]
+    pub fn closes_face(self) -> Option<FaceId> {
+        let mut fins = self.fins();
+        let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
+            return None;
+        };
+        let rec = self.at.t.faces.get(a.face).filter(|_| a.face == b.face)?;
+        let mut uses = rec.loops.iter().flat_map(|l| &l.uses);
+        let mut next = || uses.by_ref().find(|u| u.edge == self.id());
+        let (Some(p), Some(q), None) = (next(), next(), next()) else {
+            return None;
+        };
+        let [at, back] = places(p, q)?;
+        (p.sense != q.sense && !under_half_a_wrap(&rec.surface, back - at)).then_some(a.face)
+    }
 }
 
 impl Draft {

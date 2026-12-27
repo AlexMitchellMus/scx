@@ -1442,6 +1442,60 @@ fn a_clips_end_is_read_from_the_axes_wherever_the_rods_are() {
     }
 }
 
+/// Review 1352W: nor by how many turns off a wall's own angles start. At `2^30` turns a double's steps are
+/// `1e-6`, and a whole turn between two of them, a hair short of one or over it, holds the same places; so
+/// does a clip put there, to that step. The crescent past the crossing is open by two zones at 0.8411: no
+/// band where the clip starts before it, by a hair or by more, and one where it starts after, in both orders.
+#[test]
+fn a_clip_is_read_the_same_however_many_turns_off_the_angles_start() {
+    let (tol, d) = (1e-5, 3e-5_f64);
+    let len = Length::from_mm(tol);
+    let (z, x) = (v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let q = p(0.5 * d, (1.0 - 0.25 * d * d).sqrt(), 0.0);
+    let two = 1_073_741_824.0;
+    let far = [0.0, 1.0, -1.0, 0.0625 * two, -0.0625 * two, two, -two];
+    // The clip's start, whether it is clear of the crescent's two zones by more than the doubles' steps
+    // there, and whether the pair has a band.
+    for (start, clear, band) in [
+        (0.841_079_750_628_307_9, false, false),
+        (0.841_079_845_628_307_9, false, false),
+        (0.8410, true, false),
+        (0.8412, true, true),
+        (1.56, true, true),
+    ] {
+        for n in far {
+            let moved = [TAU * n, TAU * (n + 1.0)];
+            let [l, h] = [start, 2.7].map(|t| TAU * n + t);
+            let mut pairs = vec![("whole", moved, [start, 2.7])];
+            if clear {
+                pairs.push(("clip", TURN, [l, h]));
+                pairs.push(("both", moved, [l, h]));
+            }
+            for (which, whole, clip) in pairs {
+                let wall = |at: f64, turn| {
+                    let f = frame(p(at, 0.0, 0.0), z, x);
+                    cylinder(f, 1.0, Sense::Forward, turn, [-10.0, 10.0])
+                };
+                let (a, b) = (wall(0.0, whole), wall(d, clip));
+                for (order, s, t) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+                    let on = analytic::in_band(
+                        (&s.surface, &s.extent),
+                        (&t.surface, &t.extent),
+                        q,
+                        len,
+                        len,
+                        Rims::default(),
+                    );
+                    let ans = solve_at(s, t, tol);
+                    let mixed = matches!(ans, Closed::Solved(Intersection::Mixed { .. }));
+                    let name = format!("{which} {n:e} turns off, from {start}, {order}");
+                    assert_eq!([mixed, on], [band; 2], "{name}: {ans:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Two walls a hair off one another all along are one band (PF670), a lean in the offset's direction or
 /// across it: its bounds stand off neither wall by more than they record.
 #[test]

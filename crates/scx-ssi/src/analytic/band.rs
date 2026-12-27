@@ -142,13 +142,33 @@ fn about(ra: &Revolution, rb: &Revolution, c: Point2, p: Point2) -> f64 {
     fmath::atan2(l[1], l[0])
 }
 
-/// The angles on `a`'s wall (its own, as `around`) of the two extents' shared stretch: `a`'s
+/// The window `around` begun within half a turn of zero: the same places of the wall, in angles whose
+/// rounding is a few units of a turn's. An extent may begin any number of turns off, where a double's own
+/// steps are wider than what is asked of the angles here (review 1352W: at `2^30` turns the widening of
+/// [`shared`] was lost in them, and a cover left out the end that opens a crescent). The start is brought
+/// home by its sine and cosine, whose reduction is exact, and the width, the difference of two doubles, is
+/// added to it: each within [`home_off`].
+fn at_home([x0, x1]: [f64; 2]) -> [f64; 2] {
+    let (s, c) = fmath::sin_cos(x0);
+    let l = fmath::atan2(s, c);
+    [l, l + (x1 - x0)]
+}
+
+/// How far an angle of [`at_home`] may be off its place, a window being a turn at most: the sine and
+/// cosine, the arc tangent, the width and the sum, each a rounding of a figure under three half turns; and
+/// the one turn [`in_turn`] may take off it.
+fn home_off() -> f64 {
+    16.0 * gamma(4)
+}
+
+/// The angles on `a`'s wall of the two extents' shared stretch, each window begun within a turn of zero
+/// ([`at_home`]) and not in `a`'s own turn: for the walls' gap alone. `a`'s
 /// extent met with the angles `b`'s extent subtends from `a`'s axis (each point of `b`'s wall
 /// seen along its ray from `a`'s axis, one to one since that axis lies inside `b`'s circle),
-/// widened by the angles' rounding and by `delta`, how far the tilt and the rounding of `c` may move
-/// `b`'s wall (seen from `a`'s axis, at least `r2 - |c|` away), so it is never narrower than the faces
-/// share: all of `a`'s extent where `a`'s axis is no farther inside `b`'s circle than that. `None` where
-/// both extents are whole turns.
+/// both widened by their angles' rounding and `b`'s by `delta`, how far the tilt and the rounding of `c`
+/// may move `b`'s wall (seen from `a`'s axis, at least `r2 - |c|` away), so it is never narrower than the
+/// faces share: all of `a`'s extent where `a`'s axis is no farther inside `b`'s circle than that. `None`
+/// where both extents are whole turns.
 fn shared(
     ra: &Revolution,
     rb: &Revolution,
@@ -157,7 +177,10 @@ fn shared(
     delta: f64,
 ) -> Option<Vec<[f64; 2]>> {
     let full = |[x0, x1]: [f64; 2]| x1 - x0 >= FULL_TURN;
-    let whole = || (!full(ra.around)).then(|| vec![ra.around]);
+    let [a0, a1] = at_home(ra.around);
+    let home = home_off();
+    let mine = [a0 - home, a1 + home];
+    let whole = || (!full(ra.around)).then(|| vec![mine]);
     if full(rb.around) {
         return whole();
     }
@@ -174,13 +197,15 @@ fn shared(
     let y = ra.axes.local_vec(rb.axes.y);
     let way = (x[0] * y[1] - x[1] * y[0]).signum();
     let faces = fmath::atan2(x[1], x[0]);
-    let [y0, y1] = rb.around.map(|xb| {
+    let [y0, y1] = at_home(rb.around).map(|xb| {
         let facing = faces + way * xb;
         let p = seen(ra, (rb, r2), c, xb);
         facing + wrap(fmath::atan2(p.y, p.x) - facing)
     });
-    let pad = gamma(8) * (1.0 + y0.abs().max(y1.abs())) + 2.0 * delta / near;
-    in_turn(y0.min(y1) - pad, y0.max(y1) + pad, ra.around)
+    // `b`'s angle at home, the way it faces and the point seen: `home` for the first, and as much again
+    // for the rest, figures of two turns at most.
+    let pad = 2.0 * home + 2.0 * (delta + r2 * home) / near;
+    in_turn(y0.min(y1) - pad, y0.max(y1) + pad, mine)
 }
 
 /// The radial gap from `a`'s wall at angle `x` to `b`'s wall: `|r1 u(x) - c| - r2`.
@@ -434,6 +459,9 @@ fn undecided(
 ) -> bool {
     let delta = delta + at.off;
     let over = shared(ra, rb, r2, at.c, delta);
+    // The gap moves by no more than `|c|` a radian: past a crossing by the windows' own widening it is
+    // still on it.
+    let delta = delta + 4.0 * home_off() * at.c.to_vec().length();
     !resolved(r1, r2, at.c, tol, delta, over.as_deref())
         && thin(r1, r2, at, tol, delta, over.as_deref())
 }
