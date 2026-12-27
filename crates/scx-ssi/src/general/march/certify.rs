@@ -5676,8 +5676,8 @@ mod tests {
             });
             for pair in [[&floor, &wall], [&wall, &floor]] {
                 for rule in [super::super::Rule::SAMPLED, super::super::Rule::CERTIFIED] {
-                    let mut budget = scx_num::budget::Budget::unlimited();
-                    let stop = scx_num::budget::Stop::new();
+                    let mut budget = Budget::unlimited();
+                    let stop = Stop::new();
                     let (tol, res) = (1e-7, 1e-6);
                     let mut m = March::new(
                         pair,

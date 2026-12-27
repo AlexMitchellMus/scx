@@ -1667,7 +1667,12 @@ mod tests {
         ];
         let run = |p: &'_ crate::Plan| p.chains()[0].trace().unwrap().runs()[0].clone();
         let [one, same, other] = [run(&one), run(&same), run(&other)];
-        let sides = |r: &crate::Run| r.blend().supports().each_ref().map(|s| s.side());
+        let sides = |r: &crate::Run| {
+            r.blend()
+                .supports()
+                .each_ref()
+                .map(scx_surface::blend::Support::side)
+        };
         assert_eq!(one.faces(), other.faces());
         assert_eq!(sides(&one), sides(&other));
         assert!(super::one_blend(&one, &same) && super::one_blend(&same, &one));
