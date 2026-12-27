@@ -9632,3 +9632,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
 - scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
 - Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
+
+### `clipped-bevel-moved-past-its-flat`
+
+**A cap moved out so far that the small circle of its rim's bevel no longer reaches a flat gives a body with a wrong volume, with nothing said.**
+
+- Input: a cylinder of radius 10 and height 17 between flats at x = -9 and x = 9, the bottom rim on the side y < 0 chamfered 0.25, the bottom cap moved out. The small circle touches both flats at a move of 0.75.
+- Truth: the bevel's cone and the wall stand still, so the volume runs on smoothly through the contact. At a move of 0.875 it is 5390.798896.
+- solidcore (58b1877ee3): right up to 0.75. At 0.750001 it is 0.400 too large, at 0.875 0.677 too large. With flats at 9.5 and a chamfer of 0.125 it is 0.048 too small 5e-7 past the contact and 0.074 too large 5e-4 past it. The body passes solidcore's own check. The same bevel cut on the moved stock is refused there (`TooLarge`).
+- scx: right on both sides of the contact, in both directions (PF10735); refused by name where the stop would be about a resolution long.
+- Evidence: crates/scx-offset/tests/direct/reclip.rs.
