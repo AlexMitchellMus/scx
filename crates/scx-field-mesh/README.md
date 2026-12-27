@@ -15,6 +15,8 @@ mesh does and does not show.
 
 - `mesh`, `mesh_refined`, `mesh_adaptive`, `mesh_with_bounds`.
 - `mesh_with_budget` and the other `_with_budget` forms, for a shared work limit.
+- `panel::preview` for a known grid of straight through-holes.
+- `sections::preview` for a tube along a known open path.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
@@ -33,6 +35,27 @@ cargo run --release -p scx-field-mesh --example mesh_bench
 
 - Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
 - Used by [scx-hybrid](../scx-hybrid/README.md).
+
+## Panels with a known layout
+
+Use `panel::preview` when the stock is a rectangular box and each tile in a
+uniform grid contains one straight through-hole. Supply the **unpadded**
+stock, unlike the padded box of the other meshers, with the axis and
+tile counts. Each profile may differ. Every ray from the
+tile centre must leave the void once, before the chosen fraction `reach`
+of the distance to that tile's edge. Material must continue to the edge.
+
+The sampler bisects each ray on the middle slice. Neighbouring tiles share
+corner indices and each rim joins both caps to the bore wall. With `S`
+rays per hole (four times `rays_per_quadrant`), a grid of `X` by `Y` tiles
+uses `X*Y*(4*S+8) + 4*(X+Y)` triangles. Set `max_triangles` to bound output
+size and pass a shared work budget and stop flag.
+
+This preview rejects observed section changes, stock larger than the
+plate, voids that reach a tile's edge and folded cap triangles.
+Sampling can miss extra crossings, small features and changes between slices.
+An empty `unresolved` list here conveys no octree coverage guarantee. Use
+the volumetric mesher if the field does not meet the layout assumptions.
 
 ## How a mesh is made
 
@@ -80,6 +103,32 @@ count targets both the requested sag and one sixteenth of the radial
 wall at both ends. If both walls meet at one apex, `Preview::pinched`
 is true. The two fans there have distinct indices at the same point.
 Treat that as self-contact even when the indexed closure check passes.
+
+## Guided tube previews
+
+Use `sections::preview(field, guide, settings, budget, stop)` for a solid
+tube with a known open path and flat end caps. Supply a slice of
+`scx_num::frame::Frame` in path order, with Z pointing along the path.
+X sets the first spoke of each ring. Transport X smoothly so matching
+spokes turn less than 90 degrees between stations.
+
+Each cross section must be star-shaped about its frame origin, with
+one zero per ray before `sections::Settings::outer_radius`. Choose this
+radius outside the local profile and short of any neighbouring turn.
+The field supplies each crossing by metered samples. Choose the station
+spacing and spoke count to resolve bends and angular features. The
+radial tolerance controls only the bisection. At each cap the search
+uses the specified inward offset, then places the rim on the cap plane.
+The cap fan and the side triangles share the same vertex indices.
+
+The mesher charges one work unit per rim vertex before allocation,
+then one per station, sample and triangle, plus the provider's own
+charges. It refuses missing brackets, inconsistent cap samples and
+local fold evidence, such as a path that bends tighter than its tube.
+Failure discards all triangles. These checks can miss extra crossings,
+hidden components and self-intersections. No
+octree cells are visited, so an empty `unresolved` list says nothing
+about field coverage. Audit the resulting mesh independently.
 
 ## Shared work limits
 

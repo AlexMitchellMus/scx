@@ -16,6 +16,8 @@ pub mod annular;
 mod contour;
 #[cfg(test)]
 mod contour_tests;
+pub mod panel;
+pub mod sections;
 pub mod sheet;
 pub use adaptive::{AdaptiveMesh, Coarsening, mesh_adaptive};
 mod audit;
