@@ -51,7 +51,8 @@ const FAR_STEP: f64 = 1e-3;
 const NODE_TOL: f64 = 0.01;
 
 /// The part of its terms by which a form's determinant is below zero where the form is taken for
-/// a saddle's: far above the rounding of a surface's second derivatives.
+/// a saddle's: far above the rounding of a surface's second derivatives, and above what the place's
+/// own error of a hundredth of the coincidence makes of them at any radius worth a pair.
 const SADDLE: f64 = 1e-6;
 
 /// The point both surfaces reach from the middles of `pair`'s pieces, with its parameters,
@@ -110,48 +111,50 @@ pub(super) fn start(
     (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
 }
 
-/// The second derivatives `[uu, uv, vv]`, in the first surface's parameters, of the height
-/// between two surfaces along their common normal, at a place where they have one: the
-/// difference of their second forms. `None` where the second's tangents are parallel.
-fn height_form(
+/// Whether the height between two surfaces along their common normal, at a place where they have
+/// one, is told to have a saddle there: the determinant of its second derivatives (the difference
+/// of the second forms, in the first surface's parameters) is below zero by more than [`SADDLE`] of
+/// the terms it is taken from. Numbers, not enclosures. Beside zero, as where the surfaces are
+/// nearly tangent along a line, and where the second's tangents are parallel, it is not told.
+fn saddle(
     [au, av]: [Vec3; 2],
     [auu, auv, avv]: [Vec3; 3],
     [bu, bv]: [Vec3; 2],
     [buu, buv, bvv]: [Vec3; 3],
-) -> Option<[f64; 3]> {
-    let n = au.cross(av).normalized()?.as_vec();
+) -> bool {
     // The second surface's parameters along each of the first's tangents.
     let [e, f, g] = [bu.dot(bu), bu.dot(bv), bv.dot(bv)];
     let det = e * g - f * f;
-    if det.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-        return None;
-    }
+    let above = |x: f64| x.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater);
+    let Some(n) = au.cross(av).normalized().filter(|_| above(det)) else {
+        return false;
+    };
+    let n = n.as_vec();
     let along = |t: Vec3| {
         let [p, q] = [t.dot(bu), t.dot(bv)];
         [(g * p - f * q) / det, (e * q - f * p) / det]
     };
     let (cu, cv) = (along(au), along(av));
-    let [l, m, k] = [n.dot(buu), n.dot(buv), n.dot(bvv)];
-    let b = |x: [f64; 2], y: [f64; 2]| {
-        l * x[0] * y[0] + m * (x[0] * y[1] + x[1] * y[0]) + k * x[1] * y[1]
+    // An entry of the form, and the size of the terms it is the difference of: a curvature both
+    // surfaces share cancels in the entry, not in its rounding.
+    let entry = |a: Vec3, x: [f64; 2], y: [f64; 2]| {
+        let (uu, uv, vv) = (x[0] * y[0], x[0] * y[1] + x[1] * y[0], x[1] * y[1]);
+        (
+            n.dot(a) - (n.dot(buu) * uu + n.dot(buv) * uv + n.dot(bvv) * vv),
+            a.length()
+                + buu.length() * uu.abs()
+                + buv.length() * uv.abs()
+                + bvv.length() * vv.abs(),
+        )
     };
-    Some([
-        n.dot(auu) - b(cu, cu),
-        n.dot(auv) - b(cu, cv),
-        n.dot(avv) - b(cv, cv),
-    ])
-}
-
-/// Whether the form `[uu, uv, vv]` takes either sign, past rounding.
-fn saddle([p, q, r]: [f64; 3]) -> bool {
-    let (pr, qq) = (p * r, q * q);
-    pr - qq < -SADDLE * (pr.abs() + qq)
+    let [(p, sp), (q, sq), (r, sr)] = [entry(auu, cu, cu), entry(auv, cu, cv), entry(avv, cv, cv)];
+    p * r - q * q < -SADDLE * (sp * sr + sq * sq)
 }
 
 /// The place near `pair` where one line is normal to both surfaces, by Newton's method from its
 /// pieces' middles: its parameters where they lie in both pieces, a place within `tol` of a
 /// piece's edge counted in it. `None` where the solve leaves them or does not converge,
-/// and at a saddle of the height between the surfaces: a loop surrounds an extreme of it, and
+/// and at a clear [`saddle`] of the height between the surfaces: a loop surrounds an extreme, and
 /// where the surfaces touch at a saddle two curves cross, which the edges beside it would start
 /// anew.
 ///
@@ -189,8 +192,8 @@ pub(super) fn common_normal(
                     && past(q.y, uv.y_min(), uv.y_max()) * dv.length() <= tol
             };
             let inside = held(&pair.a.uv, uv[0], au, av) && held(&pair.b.uv, uv[1], bu, bv);
-            let form = height_form([au, av], [auu, auv, avv], [bu, bv], [buu, buv, bvv])?;
-            return (inside && !saddle(form)).then_some(uv);
+            let saddle = || saddle([au, av], [auu, auv, avv], [bu, bv], [buu, buv, bvv]);
+            return (inside && !saddle()).then_some(uv);
         }
         let d = pa - pb;
         let n = au.cross(av);

@@ -2599,3 +2599,55 @@ fn a_ray_from_a_common_normal_stays_on_its_own_piece() {
         }
     }
 }
+
+/// A common normal at a saddle of the height between two surfaces has no loop about it and is not
+/// taken; one that is not told from a flat place is, as an extreme's is (row PF9787). Two sheets
+/// both curved by 1/6 along `y`, one more than the other by `c`, and curved apart along `x`: at `c`
+/// about 0 they are tangent along a line but for rounding, and the sign of `c` says nothing. Turned
+/// off the axes, so that nothing is exact.
+#[test]
+fn a_common_normal_is_passed_over_at_a_clear_saddle_only() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let turned = frame([3.0, -7.0, 11.0], [0.3, -0.5, 0.8], [1.0, 0.4, 0.1]);
+    // `p x^2 + q y^2 + off` over -1 to 1.
+    let sheet = |p: f64, q: f64, off: f64| {
+        let at = |c: f64, i: i32| if i == 0 { -c } else { c };
+        let points = (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let z = at(p, i) + at(q, j) + off;
+                let w = turned.to_world(Point3::new(f64::from(i), f64::from(j), z));
+                [w.x, w.y, w.z]
+            })
+            .collect();
+        let k = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None);
+        Surface::Nurbs(Arc::new(s.unwrap()))
+    };
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for (c, taken) in [
+        (-0.1, false),
+        (-1e-3, false),
+        (-1e-9, true),
+        (1e-9, true),
+        (1e-3, true),
+        (0.1, true),
+    ] {
+        let (a, b) = (
+            sheet(0.25, 1.0 / 12.0 + c, -1e-3),
+            sheet(0.0, 1.0 / 12.0, 0.0),
+        );
+        for [a, b] in [[&a, &b], [&b, &a]] {
+            let acc = [Accuracy::ZERO; 2];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let survey = super::Survey::new(a, &e, b, &e, acc, res, &mut budget, &stop).unwrap();
+            let found = survey.candidates();
+            let any = (found.pairs().iter()).any(|p| {
+                super::interior::common_normal([a, b], [&e, &e], p, found.tolerance()).is_some()
+            });
+            assert_eq!(any, taken, "c {c}");
+        }
+    }
+}
