@@ -114,3 +114,67 @@ fn shared_arc_limit_and_determinism() -> Result<(), MeshError> {
     ));
     Ok(())
 }
+
+#[test]
+fn disjoint_sphere_fans_stay_apart_with_gradients() -> Result<(), MeshError> {
+    use crate::embedding::Contact;
+    use scx_field::Sphere;
+
+    struct Pair(Sphere, Sphere);
+    impl Field for Pair {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok(self.0.sample(p)?.min(self.1.sample(p)?))
+        }
+
+        fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
+            let a = self.0.sample(p)?;
+            let b = self.1.sample(p)?;
+            if a == b {
+                return Err(Error::Unknown);
+            }
+            if a < b {
+                self.0.gradient(p)
+            } else {
+                self.1.gradient(p)
+            }
+        }
+    }
+
+    // The nearest tangent planes can meet beyond the saddle even
+    // though the two spheres are separated by more than 0.2 mm.
+    for radius in [0.57, 0.6] {
+        for center in [[1., 1., 0.], [0., 1., 1.], [1., 0., 1.]] {
+            let pair = Pair(
+                Sphere {
+                    center: [0.; 3],
+                    radius: 0.6,
+                },
+                Sphere { center, radius },
+            );
+            let m = mesh(&pair, DOMAIN, SETTINGS)?;
+            assert_eq!((m.vertices.len(), m.triangles.len()), (16, 24));
+            assert!(!m.unresolved.is_empty());
+            assert!(!m.is_closed_preview());
+            assert_eq!(m.self_contact(1000)?, Contact::Unresolved);
+            let complex = Mesh {
+                vertices: m.vertices,
+                triangles: m.triangles,
+                ..Mesh::default()
+            };
+            assert!(complex.is_closed_preview());
+            assert_eq!(complex.self_contact(1000)?, Contact::Clear);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn crossed_fit_retreats_only_as_far_as_needed_on_the_dyadic_grid() {
+    let centers = [[0.; 3], [1., 0., 0.], [0., 1., 0.]];
+    let place = |p| separate_fit(p, centers[0], &centers, 0);
+    assert_eq!(place([0.49, 0.49, 0.]), [0.49, 0.49, 0.]);
+    assert_eq!(place([0.5, 0., 0.]), [0.4375, 0., 0.]);
+    assert_eq!(place([0., 0.625, 0.]), [0., 0.46875, 0.]);
+    assert_eq!(place([0.5, 0.75, 0.]), [0.25, 0.375, 0.]);
+    assert_eq!(place([1., 1., 0.]), [0.; 3]);
+}

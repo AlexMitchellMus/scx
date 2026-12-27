@@ -443,8 +443,22 @@ impl Builder<'_, '_> {
                     .push(ring.hit);
             }
         }
-        for hits in groups.into_iter().take(cycles.count()) {
-            let point = fit(self.field, b, &hits, self.work)?;
+        let groups = groups
+            .get(..cycles.count())
+            .ok_or(MeshError::InvalidInput)?;
+        let mut centers = [[0.; 3]; 4];
+        let centers = centers
+            .get_mut(..groups.len())
+            .ok_or(MeshError::InvalidInput)?;
+        for (center, hits) in centers.iter_mut().zip(groups) {
+            *center = centroid(hits)?;
+        }
+        let split = groups.len() > 1;
+        for (i, (hits, &center)) in groups.iter().zip(centers.iter()).enumerate() {
+            let mut point = fit(self.field, b, hits, center, self.work)?;
+            if split {
+                point = separate_fit(point, center, centers, i);
+            }
             if let Some(reverse) = &mut self.reverse {
                 if !point
                     .into_iter()
@@ -482,16 +496,52 @@ fn disconnected(s: [bool; 8], sign: bool) -> bool {
     seen != mask
 }
 
-// Minimize mean squared distance to tangent planes by projected gradient
-// descent. The average normal outer product has spectral norm <= 1.
-// Regularize toward the crossing centroid in underconstrained directions.
-fn fit(field: &dyn Field, b: Aabb, hits: &[Vec3], work: &mut Work) -> Result<Vec3, MeshError> {
+// Two tangent-plane fits can reverse the order of separate sheets.
+// If another crossing centroid is as close or closer, try steps of
+// 1/2, 1/4 and 1/8 toward our own. Stop before crossing a bisector.
+// Use a bounded search and keep the unresolved flag in all cases.
+fn separate_fit(point: Vec3, center: Vec3, centers: &[Vec3], i: usize) -> Vec3 {
+    let outside = |p| {
+        let distance = norm(sub(p, center));
+        centers
+            .iter()
+            .enumerate()
+            .any(|(j, &other)| i != j && norm(sub(p, other)) <= distance)
+    };
+    if !outside(point) {
+        return point;
+    }
+    let mut candidate = center;
+    for _ in 0..3 {
+        let next = mid(point, candidate);
+        if outside(next) {
+            break;
+        }
+        candidate = next;
+    }
+    candidate
+}
+
+fn centroid(hits: &[Vec3]) -> Result<Vec3, MeshError> {
     let mut center = *hits.first().ok_or(MeshError::InvalidInput)?;
     for (i, p) in hits.iter().enumerate().skip(1) {
         for (c, a) in center.iter_mut().zip(p) {
             *c += (a - *c) / (i + 1) as f64;
         }
     }
+    Ok(center)
+}
+
+// Minimize mean squared distance to tangent planes by projected gradient
+// descent. The average normal outer product has spectral norm <= 1.
+// Regularize toward the crossing centroid in underconstrained directions.
+fn fit(
+    field: &dyn Field,
+    b: Aabb,
+    hits: &[Vec3],
+    center: Vec3,
+    work: &mut Work,
+) -> Result<Vec3, MeshError> {
     let mut planes = Vec::new();
     for &p in hits {
         match work.gradient(field, p) {
