@@ -173590,3 +173590,13 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - **Still refused:** 17 of the 480 rims, whose stations beside a net's line run out of work reading their sections (held back with row `PF9581`).
 - Tests: scx-algo `newton_that_goes_round_ends_where_all_its_steps_would_and_asks_once_round`, scx-blend `sc_d3_ball_rims` (four more places). sampled: none new. retries: none. slow-downs: none known (at most 780 pairs
   of iterates compared in a Newton of forty steps).
+
+## PF10188 as built (12-27): the Bezier points of a span share their de Boor levels
+
+- **Before:** `bezier::blossoms` ran a whole de Boor triangle for each of a span's p + 1 Bezier points, though point after point starts with the same levels at the span's start.
+- **Now** (outside PR #780 by brett19): the levels at the start are taken once and kept in the output, and each point copies the row as it stands and finishes at the span's end. A level reads two neighbours and writes the left one, from left to right, so nothing is overwritten before its last use.
+- **Same results:** a full run with the old and the new code side by side, the lab's points included, found no differing bit in a point or its error bound.
+- **Instructions a call of `spans`** (release, 1, 2 and 16 spans): degree 1 takes 24 to 31 percent fewer, degree 3 47 percent, degree 12 64 to 70 percent. `a_loft_thickens_to_just_short_of_its_least_radius` takes 18 percent fewer; the hood corner 1 percent; the groove junctions the same. Peak memory does not move.
+- pin: nothing to port, the change is in how scx's own function works.
+- Tests: scx-nurbs-surface `shared_levels_match_separate_blossoms`: degrees 0 to 4, 11 and 12, inner restrictions, repeated knots and the shifted window of a derivative against a triangle a point, bit for bit.
+- sampled, retries, slow-downs, forgone: none.
