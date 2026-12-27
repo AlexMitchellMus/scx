@@ -172980,3 +172980,16 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF6205 as built (2026-12-27): the crease ring takes a net wall as it stands
+
+- **Before.** The round at a leaning boss's foot, run past the rod's end and cut by its end disc (PF6104), was refused (`blend_unrolled`) on the walls' NURBS images: `crease_ring`'s `taken` read a `Cylinder`, and the cut of rail 1's support read a plane's conic and a straight seam. Seven lab points of `two_cylinders`, `round_past_rod_end*_nurbs`.
+- **The pin.** `trim_at_creases` has one route for every kind of wall: the rolled sheet is sectioned by each target face near it with the general intersector, the pieces in the void are kept and sewn in. It refuses all seven, and their analytic bases, as `TooLarge`. So these are ahead of it on both forms.
+- **Rule**, decided from the plan before anything is built. A wall is a cylinder, or a net that closes on itself (`unroll::closed_axis`). The boss is the wall whose rail stays on its face. No net is put on its cylinder.
+  - Rail 1's support is cut by `scx_ssi::general::intersect` over one turn (`net_cut`). Its two arcs run from the creases' ends to the wall's seam, which is crossed on whatever curve it is. They are the right two where rail 1's start lies between their ends round the wall.
+  - The end disc as a net is continued as the net it is over what the round covers (`CutFace`), and is the face's surface from there on. That it is planar is proved within the resolution (`flat::proved_plane`), and the plane tells the sides of the cut alone.
+  - Not taken: a net boss on a plane, or in a groove. They keep their routes.
+- **Accuracy.** Over a net's own seam every mode traces by the pin's samples (`Owed::TraceAtSeam`; `Owed::TraceContraction` on the rod alone), so Prove's body is as near the truth as Sample's: 3.6e-7 of 20.42 at most, against 1e-9 on the cylinders.
+- **Left.** Lean 30.3, `round_past_rod_end_dip_high_nurbs`, stays refused: the crescent's two vertices stand 1.50e-5 apart, and the reach they must stand past is 1.53e-5 on the nets (1.03e-5 on the cylinders), as the trace over the seam is sampled. A certified trace there would cure it. Lean 30.2 builds. Under Prove one or two face pairs stay undecided on most of these bodies (`SsiRefused`, row PF10318, and at lean 28 with every face a net `FacesCross` at its ceiling); no finding. The analytic round is refused with the boss's seam turned away from the rod's end at leans 28 and 30, and on the mirrored body at 28 and 30: the net's follows it.
+- Tests: `lean_boss_round_past_rod_end.rs` `on_walls_that_are_nets_the_round_is_cut_by_the_end_disc_too`; six of the seven lab points.
+- sampled: none new. retries, splits, forgone: none. slow-downs: one plane recognition for each net face beside a round whose rail leaves its face.

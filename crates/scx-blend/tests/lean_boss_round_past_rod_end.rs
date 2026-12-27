@@ -59,6 +59,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -115,6 +116,11 @@ fn dir(lean: f64) -> Vec3 {
 
 /// The union of `a` and `b`, the frames as the case lab gives them.
 fn joined(lean: f64) -> Brep {
+    joined_spun(lean, 0.0)
+}
+
+/// The same with `b` turned `spin` degrees about its own axis, so its seam stands elsewhere.
+fn joined_spun(lean: f64, spin: f64) -> Brep {
     let doc = Document::default();
     let fa = Frame::new(
         Point3::new(-LA / 2.0, 0.0, 0.0),
@@ -123,12 +129,10 @@ fn joined(lean: f64) -> Brep {
     )
     .unwrap();
     let a = made::cylinder(&fa, mm(RA), mm(LA), &doc).unwrap().body;
-    let fb = Frame::new(
-        Point3::new(0.0, 0.0, 0.0),
-        dir(lean),
-        Vec3::new(1.0, 0.0, 0.0),
-    )
-    .unwrap();
+    let across = Vec3::new(1.0, 0.0, 0.0) - dir(lean) * dir(lean).x;
+    let (sin, cos) = fmath::sin_cos(spin.to_radians());
+    let side = across * (cos / across.length()) + Vec3::new(0.0, sin, 0.0);
+    let fb = Frame::new(Point3::new(0.0, 0.0, 0.0), dir(lean), side).unwrap();
     let lb = RA / fmath::sin(lean.to_radians()) + 2.0;
     let b = made::cylinder(&fb, mm(RB), mm(lb), &doc).unwrap().body;
     within(Proofs::Prove, |cx| boolean(&a, &b, BooleanOp::Union, cx))
@@ -402,6 +406,116 @@ fn just_below_the_dip_s_lower_transition_builds() {
         (29.869_446_3, 20.405_083_821_065, 0.016_432_625_049, 1),
         (29.869_446_32, 20.405_083_821_036, 0.016_432_625_072, 1),
     ]);
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The round of `joined_spun(lean, spin)`, the walls of `nets` (`a`'s, `b`'s) as nets read as
+/// they stand (`Settings::disable_geometry_promotion`) and every flat face too where `flats`, the
+/// body moved by `by` first: how many
+/// faces it adds and its volume. `Err` says what is wrong with it.
+fn round_on_nets(
+    (lean, spin): (f64, f64),
+    nets: [bool; 2],
+    flats: bool,
+    by: Option<&Affine>,
+    proofs: Proofs,
+) -> Result<(usize, f64), String> {
+    let exact = joined_spun(lean, spin);
+    let picked: Vec<_> = exact
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => ([RA, RB].into_iter().zip(nets))
+                .any(|(r, on)| on && (c.radius().mm() - r).abs() < 1e-9),
+            Surface::Plane(_) => flats,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    let twin = scx_bodyq::nurbs_twin_of(&exact, &picked).unwrap();
+    assert_eq!(twin.rewritten.len(), picked.len());
+    let mut body = twin.body;
+    let edges = joint(&body, lean);
+    let doc = Document::default();
+    if let Some(by) = by {
+        let mut d = body.edit();
+        d.transform(by, &doc).unwrap();
+        body = d.finish(&doc).unwrap().0;
+    }
+    let mut settings = Settings::new().with_proofs(proofs);
+    settings.disable_geometry_promotion = true;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(0.1)),
+        section: Section::Circle,
+    };
+    let got = blend(&body, &[ask], &mut cx).map_err(|e| format!("{e:?}"))?;
+    let got = got.done.body;
+    let report = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+    // two nets' section, or where two nets stop short of each other, may stay unproved, never a
+    // finding
+    let unproved = report.undecided.iter().all(|u| {
+        matches!(
+            u,
+            scx_check::Undecided::SsiRefused { .. } | scx_check::Undecided::FacesCross { .. }
+        )
+    });
+    if !report.list.is_empty() || !unproved || report.class != Class::Solid {
+        return Err(format!("{report:?}"));
+    }
+    Ok((got.faces().count() - exact.faces().count(), vol(&got)))
+}
+
+/// Row `PF6205`: the same rounds on the walls as nets: both walls, the rod's alone and the boss's
+/// alone, the flat faces as nets with them or alone, in each of the three ways the disc's plane
+/// cuts the round, and on all moved. The solid
+/// is the same one, so the faces and the derived volumes are too, to [`SAMPLED`] in every mode:
+/// over a net's own seam Prove takes the sampled trace as well (`Owed::TraceAtSeam`).
+#[test]
+fn on_walls_that_are_nets_the_round_is_cut_by_the_end_disc_too() {
+    let mut failed = Vec::new();
+    let mut see =
+        |(lean, spin): (f64, f64), want: f64, more: usize, (nets, flats), by: Option<&Affine>| {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = round_on_nets((lean, spin), nets, flats, by, proofs);
+                // a positive test, so a NaN volume fails
+                if !matches!(got, Ok((n, v)) if n == more && (v - want).abs() <= SAMPLED) {
+                    failed.push(format!(
+                        "lean {lean} spin {spin}, nets {nets:?} {flats} {proofs:?}: {got:?}"
+                    ));
+                }
+            }
+        };
+    for (lean, want, more) in [
+        (30.5, 20.404_204_099_131 + 0.016_321_584_758, 1),
+        (30.7, 20.403_933_062_297 + 0.016_186_638_657, 1),
+        (29.0, 20.406_363_258_026 + 0.013_775_284_950, 1),
+        (28.0, 20.407_938_470_474 + 0.009_813_242_648, 1),
+        (30.0, 20.404_898_463_553 + 0.016_508_433_155, 2),
+    ] {
+        for nets in [[true, true], [true, false], [false, true]] {
+            see((lean, 0.0), want, more, (nets, false), None);
+        }
+        for nets in [[true, true], [false, false]] {
+            see((lean, 0.0), want, more, (nets, true), None);
+        }
+    }
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let turned = Affine::rotation(Point3::ORIGIN, axis, 0.7).unwrap();
+    let away = Affine::translation(Vec3::new(4000.0, -3000.0, 2000.0));
+    let all = ([true, true], true);
+    let (one, two) = (
+        20.404_204_099_131 + 0.016_321_584_758,
+        20.404_898_463_553 + 0.016_508_433_155,
+    );
+    see((30.5, 0.0), one, 1, all, Some(&turned));
+    see((30.0, 0.0), two, 2, all, Some(&away));
+    // the boss's seam beside the rod's end, and elsewhere
+    let low = 20.407_938_470_474 + 0.009_813_242_648;
+    see((28.0, 5.0), low, 1, all, None);
+    see((28.0, 355.0), low, 1, ([false, true], false), None);
+    see((30.5, 45.0), one, 1, all, None);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
