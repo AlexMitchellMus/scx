@@ -625,7 +625,7 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 |---|---|
 | `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest`. The formatting check runs in up to four parts and the checks that only read files up to four at a time; `XTASK_JOBS=1` or `2` lowers that. Every check that fails is named |
 | `tests-build` | on one 32 vCPU Blacksmith runner: builds every test program of `cargo xtask tests` (every library and test kit and xtask, exactly what `cargo xtask fast` tests), packs them for the four machines below and runs the doctests |
-| `tests (1/4)` to `tests (4/4)` | a 32 vCPU Blacksmith runner each: every fourth test of the whole list |
+| `tests (1/4)` to `tests (4/4)` | a 16 vCPU Blacksmith runner each: every fourth test of the whole list |
 | `tests` | the required check: `tests-build` and the four passed, and every test ran exactly once ("Four machines" below) |
 | `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
@@ -726,10 +726,11 @@ artifact of the run that is kept a day. Each of the four machines checks out the
 and runs `cargo nextest run --profile shard --binaries-metadata LIST --partition slice:K/4`: the default profile with
 its start order, and every fourth test of the whole list, so a new test needs no entry anywhere. `tests-build` also writes the name of
 every test that is to run, and each machine the names of those it ran (nextest's JUnit file). `tests` compares them
-(`.github/scripts/ci_tests.py check`): a test that did not run, ran twice or is not in the list, a machine that failed, was
+(`.github/scripts/ci_tests.py check`): a test that did not run, was skipped, ran twice or is not in the list, a machine that failed, was
 cancelled or left no file, or a failed build or doctest is red, with the names. `tests` is skipped only where
 `tests-build` is. On main, when the same tree passed, only `tests-build` works: it builds, for the disk. In a fork that sets `CI_RUNNER`
-it runs all the tests itself. After a lost machine, "Re-run failed jobs" repeats that quarter alone, within the day.
+it runs all the tests itself. After a lost machine, "Re-run failed jobs" repeats that quarter alone, within the day; once an artifact
+is gone the check is red, and all jobs are to be run again.
 
 **Run once** (off unless the repository variable `RUN_ONCE` is set: `on` for every branch, a branch's name for that one alone). A push to a branch of this repository that has an open pull request starts two runs for one commit, the
 push's and the pull request's. After lint the push's run asks GitHub (`once`, `.github/scripts/ci_once.py`): if a pull request run

@@ -60,15 +60,17 @@ def names(answer):
 
 
 def ran(path):
-    """The tests one machine ran: [(program, test)], and those that failed there."""
-    tests, failed = [], []
+    """What one machine's file names: [(program, test)], and of these the failed and the skipped ones."""
+    tests, failed, skipped = [], [], []
     for suite in ET.parse(path).getroot().iter("testsuite"):
         for case in suite.iter("testcase"):
             key = (suite.attrib["name"], case.attrib["name"])
             tests.append(key)
             if case.find("failure") is not None or case.find("error") is not None:
                 failed.append(key)
-    return tests, failed
+            if case.find("skipped") is not None:
+                skipped.append(key)
+    return tests, failed, skipped
 
 
 def check(build, shards, listed, where):
@@ -91,10 +93,10 @@ def check(build, shards, listed, where):
             raise ValueError("empty, or a line twice or without a test")
     except (OSError, ValueError) as e:
         return [*wrong, f"the list of the tests did not read ({e})"]
-    count, failed = collections.Counter(), []
+    count, failed, skipped = collections.Counter(), [], []
     for k in range(1, SHARDS + 1):
         try:
-            tests, bad = ran(os.path.join(where, f"tests-ran-{k}", "junit.xml"))
+            tests, bad, left = ran(os.path.join(where, f"tests-ran-{k}", "junit.xml"))
         except (OSError, ET.ParseError, KeyError) as e:
             wrong.append(f"machine {k} left no list of what it ran ({e!r})")
             continue
@@ -103,7 +105,9 @@ def check(build, shards, listed, where):
         print(f"machine {k}: {len(tests)} tests")
         count.update(tests)
         failed += bad
+        skipped += left
     tell("failed", failed)
+    tell("were to run and were skipped", skipped)  # an ignored test is not in the list, and not in nextest's file
     tell("did not run", want - set(count))
     tell("ran more than once", [k for k, n in count.items() if n > 1])
     tell("ran and are not in the list", set(count) - want)

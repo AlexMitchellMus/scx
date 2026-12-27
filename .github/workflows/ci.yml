@@ -3,7 +3,7 @@
 # The toolchain comes from rust-toolchain.toml; cargo installs it on first use.
 #
 # Wall time is the slowest job. `tests` (the tier-1 tests) and `difftest` (the differential suite)
-# are most of the work: `difftest` has a 32 vCPU Blacksmith runner, `tests` is built on one and run on four more
+# are most of the work: `difftest` has a 32 vCPU Blacksmith runner, `tests` is built on one and run on four of 16
 # (`tests-build`, `tests-shard`), and `bench-compile` (main and the gates) has one;
 # the small jobs have 2 or 4 vCPU ones. `tests-build` and `difftest` keep their target/ on a sticky disk that only main
 # writes (docs/02-testing.md 8.10), and so does `bench-compile` (the bench crate and the recorder, with the pin).
@@ -275,7 +275,7 @@ jobs:
     name: tests (${{ matrix.shard }}/4)
     needs: tests-build
     if: ${{ !cancelled() && needs.tests-build.outputs.packed == 'true' }}
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404 # four of 32 end 1.4 minutes sooner, for 790 core-minutes more a run
     timeout-minutes: 45
     strategy:
       fail-fast: false # one run names every failure

@@ -18,13 +18,13 @@ from test_ci_once import ROOT, workflow
 LISTED = [(p, f"m::t{i}") for p in ("a", "a::all", "b") for i in range(5)]
 
 
-def junit(tests, failed=()):
+def junit(tests, failed=(), skipped=()):
     suites = {}
     for p, t in tests:
         suites.setdefault(p, []).append(t)
     body = "".join(
         f"<testsuite name={quoteattr(p)}>" + "".join(
-            f"<testcase name={quoteattr(t)} classname={quoteattr(p)}>{'<failure/>' if (p, t) in failed else ''}</testcase>" for t in ts) + "</testsuite>"
+            f"<testcase name={quoteattr(t)} classname={quoteattr(p)}>{'<failure/>' if (p, t) in failed else ''}{'<skipped/>' if (p, t) in skipped else ''}</testcase>" for t in ts) + "</testsuite>"
         for p, ts in suites.items())
     return f'<?xml version="1.0" encoding="UTF-8"?><testsuites name="nextest-run">{body}</testsuites>'
 
@@ -108,6 +108,13 @@ class Check(Case):
         q = quarters()
         q[1] = junit(q[1], failed=[("a", "m::t1")])
         self.assertEqual(self.wrong(*q), ["1 failed: a m::t1"])
+
+    def test_a_skipped_test_is_red_and_named(self):
+        q = quarters()
+        q[0] = junit(q[0], skipped=[("a", "m::t0")])
+        self.assertEqual(self.wrong(*q), ["1 were to run and were skipped: a m::t0"])
+        q[1] = junit([*LISTED[1::4], ("a", "m::t0")])  # that it ran on another machine does not mend it
+        self.assertEqual(len(self.wrong(*q)), 2)
 
     def test_a_job_that_did_not_succeed_is_red_whatever_the_files_say(self):
         for how in ("failure", "cancelled", "skipped", ""):
@@ -199,6 +206,13 @@ class Workflow(Case):
         self.assertIn(f"shard: [{', '.join(str(k) for k in range(1, ci_tests.SHARDS + 1))}]", text)
         self.assertIn(f"--partition slice:${{{{ matrix.shard }}}}/{ci_tests.SHARDS}\n", text)
         self.assertIn(f"name: tests (${{{{ matrix.shard }}}}/{ci_tests.SHARDS})\n", text)
+
+    def test_the_document_names_the_runners_ci_yml_asks_for(self):
+        with open(os.path.join(ROOT, "docs/02-testing.md"), encoding="utf-8") as f:
+            rows = dict(re.findall(r"(?m)^\| `(tests[^|]*?) \| [^|]*?([0-9]+) vCPU Blacksmith runner", f.read()))
+        jobs = dict(re.findall(r"(?m)^  (tests[a-z-]*):\n(?:(?!  [a-z-]+:\n).*\n)*?    runs-on: .*?blacksmith-([0-9]+)vcpu", workflow()))
+        self.assertEqual(rows["tests-build`"], jobs["tests-build"])
+        self.assertEqual(rows["tests (1/4)` to `tests (4/4)`"], jobs["tests-shard"])
 
 
 if __name__ == "__main__":
