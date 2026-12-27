@@ -21,8 +21,8 @@ use scx_p21::part42::geom::{Curve as FileCurve, Trim, TrimPreference};
 use scx_p21::{Exchange, P21Error, Param};
 
 use super::{
-    COMPOSITE, DEEP, Fault, MAX_DEPTH, Made, Pieces, Source, Work, between_knots, near, parent_of,
-    weight,
+    COMPOSITE, DEEP, Fault, MAX_DEPTH, Made, Pieces, Source, Work, between_knots, go_on, near,
+    parent_of, weight,
 };
 use crate::BuildError;
 use crate::geom::NotMade;
@@ -149,9 +149,7 @@ fn under(mut c: &FileCurve) -> (&FileCurve, bool) {
 impl Directrix<'_> {
     /// Charges `n` more things that are gone through, before they are.
     fn step(&mut self, n: usize, cx: &Cx<'_>) -> Made<()> {
-        if cx.stop.is_set() {
-            return Err(BuildError::Cancelled.into());
-        }
+        go_on(cx.stop)?;
         let Some(budget) = &mut self.work.budget else {
             return Ok(());
         };
@@ -262,7 +260,7 @@ impl Directrix<'_> {
             }
             let listed = e.record(name).and_then(|p| p.get(1)?.as_list());
             self.step(listed.map_or(0, <[_]>::len), cx)?;
-            let mut segments = self.work.list(id, name, 1)?;
+            let mut segments = self.work.list_while(id, name, 1, || go_on(cx.stop))?;
             if !up {
                 segments.reverse();
             }

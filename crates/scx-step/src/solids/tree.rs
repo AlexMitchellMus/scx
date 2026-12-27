@@ -1035,6 +1035,14 @@ mod tests {
 #900003=COMPOSITE_CURVE('',({list},$),.F.);\n"
                 ),
             ),
+            (
+                "directrix",
+                900_002,
+                format!(
+                    "#900001=SWEPT_DISK_SOLID('',#900002,1.,$,0.,1.);
+#900002=COMPOSITE_CURVE('',({list},$),.F.);\n"
+                ),
+            ),
         ] {
             let read = read_until(&(records + area), 900_001);
             let (whole, asked, _) = read(usize::MAX, u64::MAX);
