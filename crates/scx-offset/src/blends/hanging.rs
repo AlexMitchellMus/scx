@@ -11,56 +11,49 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, Changes, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_brep::{Brep, Changes, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Carried, beside, is_foot_shape, rules, unsupported};
+use super::feet::{beside, is_foot_shape, pay, rims, runs_along};
+use super::{Carried, normal_at_middle, unsupported};
 use crate::error::{BlendWhy, OffsetError};
+use crate::margin::outward_sign;
 use crate::thin::outward_plane;
 
-/// Whether `edge` runs along the blend `round` where it touches a face: a rail of a cylinder or a
-/// torus, or a circle of a cone square to its axis (a chamfer's side). Any edge of a net, whose
-/// rails are not told from its form.
-fn rail(round: &Surface, edge: &EdgeShape) -> bool {
-    match (round, edge) {
-        (
-            Surface::Cone(cone),
-            EdgeShape::Curve {
-                curve: Curve::Circle(c),
-                ..
-            },
-        ) => {
-            let (n, axis) = (c.frame().z().as_vec(), cone.frame().z().as_vec());
-            n.cross(axis).length() <= scx_local::TANGENT_ANGLE
-        }
-        (Surface::Nurbs(_) | Surface::Procedural(_), _) => true,
-        _ => rules(round, edge),
-    }
-}
-
-/// Whether the foot blend `f` of `b` hangs over an edge of what it stands on: along its rails it
-/// has two planes that are one, facing opposite ways, the plate and its own underside.
+/// Whether the foot blend `f` of `b` hangs over an edge of what it stands on: along its rails
+/// ([`runs_along`]) it has two planes that are one, facing opposite ways, the plate and its own
+/// underside. A plane held as a net is read by its normal at the rail.
 fn hangs(b: &Brep, f: FaceId, (budget, stop): (&mut Budget, &Stop)) -> Result<bool, OffsetError> {
     let Some(face) = b.face(f) else {
         return Ok(false);
     };
+    let zone = b.resolution().zone().mm();
     // (a rail in many pieces runs along one face)
-    let mut along: BTreeSet<FaceId> = BTreeSet::new();
+    let mut along: BTreeMap<FaceId, EdgeId> = BTreeMap::new();
     for u in face.uses() {
-        stop.check().map_err(|_| OffsetError::Stopped)?;
-        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-        if rail(face.surface(), u.edge().shape()) {
-            along.extend(u.edge().fins().map(|n| n.face).filter(|&g| g != f));
+        pay((&mut *budget, stop))?;
+        let e = u.edge();
+        if runs_along(face.surface(), e, zone) {
+            for n in e.fins().filter(|n| n.face != f) {
+                along.entry(n.face).or_insert_with(|| e.id());
+            }
         }
     }
-    let planes: Vec<(Point3, Vec3)> = along
-        .into_iter()
-        .filter_map(|g| b.face(g).and_then(outward_plane))
-        .collect();
-    opposed(&planes, b.resolution().zone().mm(), (budget, stop))
+    let mut planes: Vec<(Point3, Vec3)> = Vec::with_capacity(along.len());
+    for (g, e) in along {
+        let Some(on) = b.face(g) else { continue };
+        if !matches!(on.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+            planes.extend(outward_plane(on));
+            continue;
+        }
+        let rims = rims(b, g, (&mut *budget, stop))?;
+        let normal = rims.get(&e).and_then(|u| normal_at_middle(on, *u));
+        let at = b.edge(e).and_then(scx_brep::Edge::middle);
+        planes.extend(at.zip(normal.map(|n| n * outward_sign(on))));
+    }
+    opposed(&planes, zone, (budget, stop))
 }
 
 /// Whether two of `planes` (a point, the way out) are one within `tol`, facing opposite ways.
@@ -74,8 +67,7 @@ fn opposed(
     let mut rest = planes.iter();
     while let Some(&(p, n)) = rest.next() {
         for &(q, m) in rest.clone() {
-            stop.check().map_err(|_| OffsetError::Stopped)?;
-            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+            pay((&mut *budget, stop))?;
             // read either way, as the two normals differ by the rounding of a tangency
             let off = n.dot(p - q).abs().min(m.dot(p - q).abs());
             if n.dot(m) < 0.0 && n.cross(m).length() <= scx_local::TANGENT_ANGLE && off <= tol {
@@ -120,8 +112,7 @@ pub(super) fn refused(
     let mut made: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
     for (n, of) in new {
         for f in of {
-            stop.check().map_err(|_| OffsetError::Stopped)?;
-            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+            pay((&mut *budget, stop))?;
             made.entry(*f).or_default().insert(*n);
         }
     }
