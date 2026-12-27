@@ -171659,3 +171659,10 @@ on its rim, which the kernel's search has already read.
 - Checked on 360 trims over closed tubes and ring tori, smooth and creased, with and without a hole, most of them past the cut: 17,280 questions, 8,183 excluded, none of them with a nearer interior minimum among 72 x 72 samples of the trim.
 - `trimmed_spline_distance` keeps refusing a periodic face by name.
 - Tests: `stationary::tests`, a corner at the cut from both sides, the budget and the stop, a second turn. sampled: none. retries: none. slow-downs: a periodic face that gave up at once is searched now (author's run: 460 units of work at the median for each new answer, 13,036 at most).
+
+## PF10130 as built (12-26): zero stays in a primitive's enclosure at its vertices (PR #749)
+
+- **Before:** the kernel reads a point as on a vertex when it is within the zone along each axis, up to 1.7 zones away (docs/12 `vertex-box-band`). The short cut of `scx-hybrid` for blocks, cylinders and spheres goes by the distance alone, so such a point got a signed distance, and its enclosure left out zero.
+- **Now:** where a cell meets the box of a vertex the enclosure holds zero, and a point there is classified as on any other body. The up to eight corners and the zone are kept when the body is recognised.
+- Checked at 9 bodies (a block and a cylinder at the origin, 2.3 m off and turned, a 4 m block, a sphere at the origin and off), each at its corners, edges, seam, rims, poles and walls, up to 2.5 zones along each axis: 11,972 points on a vertex had a nonzero answer and an enclosure without zero, none has now. Every other count is the same, so no answer off a vertex was lost. 394 of them are at a sphere's poles, at an offset of one whole zone along the axis, which rounds to just over it.
+- Tests: `native::tests`, the band at a block's and a cylinder's corner, and at all eight corners of a block with a gap in its vertex numbers. sampled: none. retries: none. slow-downs: at most eight comparisons a query.
