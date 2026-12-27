@@ -218,8 +218,8 @@
 //! it, from their tangent plane, their curvatures over the ball and their edges' directions,
 //! and a piece whose true points lie in the ball scores at most the disc's bound, so a
 //! piece reaching into the ball is cut on past the certificate's width.
-//! Outside the ball the certificates apply as before. Faces tangent at the vertex that the geometry
-//! there does not separate leave the pair undecided naming it ([`Why::TangentCorner`]).
+//! Outside the ball the certificates apply as before. Faces the check could not separate at the
+//! vertex leave the pair undecided naming it ([`Why::TangentCorner`]).
 //!
 //! **Node runs** (row PF2491). Beside a crossing node, where the faces are tangent, a traced
 //! crossing's spans touching the node are bounded only by their reach from it, while the rest
