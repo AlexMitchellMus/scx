@@ -5,8 +5,12 @@
 //!
 //! **Truth.** The side is `x = 10 - 0.03 y^2 - 1e-4 y w` with `w = z + 10`, `y` from -1 to 3 and `w` from 0 to
 //! 20; the body behind it
-//! up to `x = 14` holds 325.68. The rod of radius 10 stands past it by `1e-4 y w - 0.02 y^2` where `y` is
-//! between 0 and `w / 200`, `w^3 / 2.4e9` for each `w`, `1 / 60000` in all.
+//! up to `x = 14` holds 325.68. The rod of radius 10 stands past it by
+//! `1e-4 y w + 0.03 y^2 - y^2 / (10 + sqrt(100 - y^2))`, from `y = 0` to the second crossing. To second order
+//! in `y` that is `1e-4 y w - 0.02 y^2` up to `y = w / 200`, `w^3 / 2.4e9` for each `w`, `1 / 60000` in all.
+//! That is the value used here. The exact crossing at `w = 20` is at `y = 0.0999937508592`, and the
+//! exact part (integrated over `w` first, then numerically over `y`) is 0.00001666583340866, less than
+//! 8.4e-10 from it: the test allows 2e-6.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 

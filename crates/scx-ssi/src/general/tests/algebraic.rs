@@ -12,8 +12,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Sphere, Surface, Torus};
 
 use super::super::algebraic::{Fitted, Fitter, Formed, monomials, null_vector, trace};
-use super::super::field::periods;
-use super::super::{OnSurface, Traced, intersect, intersect_sampled};
+use super::super::feet::{Feet, Meter, as_net};
+use super::super::field::{periods, trace_by};
+use super::super::implicit::Implicit;
+use super::super::march::Rule;
+use super::super::{OnSurface, Survey, Traced, intersect, intersect_sampled};
+use crate::error::SsiError;
 
 fn frame() -> Frame {
     Frame::new(
@@ -334,44 +338,46 @@ fn a_straight_touch_of_two_long_tubes_takes_a_few_points() {
     }
 }
 
+/// The NURBS image of the arc `turn` about the line along z through `(x, 0)`, from z = -3 to 3 by the
+/// controls `along`.
+fn uneven_tube(x: f64, r: f64, turn: [f64; 2], along: &[f64]) -> (Surface, Extent2d) {
+    let half = 0.5 * (turn[1] - turn[0]);
+    let w = fmath::cos(half);
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for (at, r, w) in [
+        (turn[0], r, 1.0),
+        (turn[0] + half, r / w, w),
+        (turn[1], r, 1.0),
+    ] {
+        for t in along {
+            let z = 6.0 * t - 3.0;
+            points.push([x + r * fmath::cos(at), r * fmath::sin(at), z]);
+            weights.push(w);
+        }
+    }
+    let knots = |d: usize| {
+        let k = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+        scx_nurbs::KnotVector::new(d, k).unwrap()
+    };
+    let n = along.len();
+    let points = scx_nurbs_surface::Net::new(3, n, points).unwrap();
+    let weights = scx_nurbs_surface::Net::new(3, n, weights).unwrap();
+    let s = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(n - 1), points, Some(weights))
+        .unwrap();
+    let e = s.domain();
+    (Surface::Nurbs(std::sync::Arc::new(s)), e)
+}
+
 /// The straight touch of two tubes, one of them held as a net whose parameter runs unevenly along
 /// its axis (a cubic from one end to the other, its controls at 0, 0.05, 0.4 and 1 of the way): the
 /// curve and its pcurve on each net are one point at each parameter, within 2e-5.
 #[test]
 fn a_straight_touch_of_a_tube_of_uneven_speed_stays_on_both_nets() {
     let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
-    // The arc `turn` about the line along z through `(x, 0)`, from z = -3 to 3 by the controls `along`.
-    let tube = |x: f64, r: f64, turn: [f64; 2], along: &[f64]| {
-        let half = 0.5 * (turn[1] - turn[0]);
-        let w = fmath::cos(half);
-        let mut points = Vec::new();
-        let mut weights = Vec::new();
-        for (at, r, w) in [
-            (turn[0], r, 1.0),
-            (turn[0] + half, r / w, w),
-            (turn[1], r, 1.0),
-        ] {
-            for t in along {
-                let z = 6.0 * t - 3.0;
-                points.push([x + r * fmath::cos(at), r * fmath::sin(at), z]);
-                weights.push(w);
-            }
-        }
-        let knots = |d: usize| {
-            let k = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
-            scx_nurbs::KnotVector::new(d, k).unwrap()
-        };
-        let n = along.len();
-        let points = scx_nurbs_surface::Net::new(3, n, points).unwrap();
-        let weights = scx_nurbs_surface::Net::new(3, n, weights).unwrap();
-        let s = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(n - 1), points, Some(weights))
-            .unwrap();
-        let e = s.domain();
-        (Surface::Nurbs(std::sync::Arc::new(s)), e)
-    };
     let pi = core::f64::consts::PI;
-    let wall = tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
-    let round = tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
+    let wall = uneven_tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
+    let round = uneven_tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
     for [a, b] in [[&wall, &round], [&round, &wall]] {
         let (t, _) = intersect_sampled(
             &a.0,
@@ -402,18 +408,101 @@ fn a_straight_touch_of_a_tube_of_uneven_speed_stays_on_both_nets() {
     }
 }
 
+/// The search for the chords of [`a_straight_touch_of_a_tube_of_uneven_speed_stays_on_both_nets`] is
+/// the caller's: a grant below what it takes ends it as out of budget, a stop as stopped. Neither is
+/// taken for a bend that is not known, which would give the line another count and go on.
+#[test]
+fn a_short_grant_or_a_stop_ends_the_search_for_a_touch_line_s_chords() {
+    use scx_num::budget::{Budget, Stop};
+
+    let pi = core::f64::consts::PI;
+    let wall = uneven_tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
+    let round = uneven_tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
+    let field = as_net(&wall.0, &wall.1);
+    let feet = Feet::new((&round.0, round.1), field.as_ref(), wall.1, 1e-6);
+    let search = |grant: Budget, stop: &Stop| {
+        let mut budget = grant;
+        let mut work = Meter {
+            budget: &mut budget,
+            stop,
+        };
+        // Along the round tube's axis, about the middle of its arc.
+        let line = ([0.0, 1.0], [0.45, 0.55]);
+        let got = feet.stretches(false, line, [0.0, 1.0], 1e-6, 100.0, &mut work);
+        (
+            got.map(|s| s.iter().map(|s| s.chords).collect::<Vec<_>>()),
+            budget.used(),
+        )
+    };
+    let go = Stop::new();
+    let (whole, used) = search(Budget::unlimited(), &go);
+    let whole = whole.unwrap();
+    // The uneven side asks for more than one stretch, and for many boxes.
+    assert!(whole.len() > 4 && used > 1000, "{whole:?}, {used}");
+    assert_eq!(search(Budget::new(used), &go), (Ok(whole), used));
+    for k in 0..32 {
+        let grant = used * k / 32;
+        let (got, spent) = search(Budget::new(grant), &go);
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}: {got:?}");
+        // Asked for before the boxes are read, four at a time at most.
+        assert!(spent > grant && spent <= grant + 4, "{grant}: {spent}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (got, spent) = search(Budget::unlimited(), &stop);
+    assert_eq!(got, Err(SsiError::Stopped));
+    assert!(spent <= 4, "{spent}");
+}
+
+/// The same pair whole: a grant short of what it takes is out of budget wherever it runs out, its
+/// vertices' feet included, and is no refusal another method answers.
+#[test]
+fn a_touch_of_uneven_speed_at_a_short_grant_is_out_of_budget() {
+    use scx_num::budget::{Budget, Stop};
+
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let pi = core::f64::consts::PI;
+    let wall = uneven_tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
+    let round = uneven_tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
+    let fitted = |budget: &mut Budget| {
+        trace(
+            [&wall.0, &round.0],
+            [&wall.1, &round.1],
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            true,
+            budget,
+            &Stop::new(),
+        )
+    };
+    let mut all = Budget::unlimited();
+    assert!(matches!(fitted(&mut all), Ok(Some(Formed::Whole(_)))));
+    let used = all.used();
+    assert!(matches!(
+        fitted(&mut Budget::new(used)),
+        Ok(Some(Formed::Whole(_)))
+    ));
+    for k in 0..64 {
+        let grant = used * k / 64;
+        let got = fitted(&mut Budget::new(grant));
+        assert!(matches!(got, Err(SsiError::Budget(_))), "{grant} of {used}");
+    }
+}
+
 /// A sheet that touches a tube along a line and crosses it along another, both from one point on its
 /// side and 1 in 200 apart, is not answered by the fitted trace. The surfaces are first more than the
-/// tolerance apart at `y = 0.0175`, that far from both crossings (`y = 0` and `y = (z + 10) / 200`), and
+/// tolerance apart at `y = 0.0175`, that far from both crossings (`y = 0` and nearly `y = (z + 10) / 200`), and
 /// runs from there would lie up to 6.1e-6 off a surface. A Boolean takes 5e-6 (half its zone) and solves
 /// anything looser for the crossing, which does not reach that point. The march answers the
-/// pair (`scx-make`'s `parting_touch_line` cuts one with the other).
+/// pair (`scx-make`'s `parting_touch_line` cuts one with the other). It is refused at the node the runs
+/// would leave, where the touch line of a floor in a large square ends, and for nothing before that.
 #[test]
 fn a_touch_line_that_parts_into_two_crossings_is_left_to_the_march() {
     let res = scx_num::units::Resolution::new(mm(1e-5)).unwrap();
     let tube = tube_part(0.0, 10.0, -core::f64::consts::PI, [2.5, 3.8], 12.0);
     // `x = 10 - 0.03 y^2 - 1e-4 y (z + 10)`, `y` from -1 to 3 as a cubic, `z` from -10 to 10: on the
-    // tube at `y = 0` and at `y = (z + 10) / 200`.
+    // tube at `y = 0` and, to second order in `y`, at `y = (z + 10) / 200` (at `z = 10`: 0.0999937508592).
     let depth = |y: f64, yy: f64, z: f64| 10.0 - 0.03 * yy - 1e-4 * y * (z + 10.0);
     let points = [
         (-1.0, 1.0),
@@ -425,7 +514,7 @@ fn a_touch_line_that_parts_into_two_crossings_is_left_to_the_march() {
     .flat_map(|(y, yy)| [-10.0, 10.0].map(|z| [depth(y, yy, z), y, z]))
     .collect();
     let sheet = bezier(3, 1, points);
-    for [a, b] in [[&tube, &sheet], [&sheet, &tube]] {
+    for (f, [a, b]) in [(1, [&tube, &sheet]), (0, [&sheet, &tube])] {
         let got = trace(
             [&a.0, &b.0],
             [&a.1, &b.1],
@@ -437,6 +526,35 @@ fn a_touch_line_that_parts_into_two_crossings_is_left_to_the_march() {
             &scx_num::budget::Stop::new(),
         );
         assert!(matches!(got, Ok(None)));
+
+        // The same trace against the sheet's form, with its refusal.
+        let mut fitter = Fitter::new(&sheet.0, &sheet.1).unwrap();
+        let form = (0..8).find_map(|_| fitter.next()).unwrap();
+        let form = Implicit::fitted(form, &sheet.0, &sheet.1).unwrap();
+        let acc = [scx_num::units::Accuracy::ZERO; 2];
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let survey = Survey::new(&a.0, &a.1, &b.0, &b.1, acc, res, &mut budget, &stop).unwrap();
+        let found = survey.candidates();
+        let got = trace_by(
+            found,
+            [&a.0, &b.0],
+            [&a.1, &b.1],
+            Some((f, form)),
+            (found.floor(), res.approx().mm()),
+            &[],
+            Rule::CERTIFIED,
+            &mut budget,
+            &stop,
+        );
+        let Err(SsiError::Unresolved { at, size }) = got else {
+            panic!("{f}: not refused");
+        };
+        assert!((size.mm() - 1e-5).abs() < 1e-9, "{f}: {size:?}");
+        assert!(
+            (at.y - 0.0175).abs() < 1e-4 && at.z.abs() < 9.0,
+            "{f}: {at:?}"
+        );
     }
 }
 

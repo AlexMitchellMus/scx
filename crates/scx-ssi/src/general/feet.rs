@@ -7,13 +7,19 @@
 //! parameter runs unevenly along the line bends much there though the line is straight and the
 //! other side's chords lie on it.
 //!
-//! The field side's step is not read from feet: it is bounded from both sides' partials over
+//! The field side's step is not read from feet: it is taken from both sides' partials over
 //! boxes that hold the contact ([`steps`]), so the chords are placed before any is measured.
+//! For a chord whose ends lie on both sides exactly, in a chart regular over its box, that bounds
+//! the step and so the bend. For feet that are only near, or where the equations have no proved
+//! solution, the count is an estimate. Either way it only spaces the chords: a branch's certificate
+//! reads the field side's own steps, distance and box over each chord again.
 //! One box over a whole line pairs the slowest place of an uneven side with its fastest, so the
-//! line is cut into stretches while that asks for fewer chords ([`Feet::stretches`]).
+//! line is cut into stretches while that asks for fewer chords ([`Feet::stretches`]). Every box
+//! read is paid for before it is made ([`Meter`]).
 
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -26,6 +32,23 @@ use super::field::{jet_bounds, quarters};
 use super::net::up;
 use super::pieces::boxes_apart;
 use super::zeros::{lerp, path_bend};
+use crate::error::SsiError;
+
+/// A caller's balance and stop, for work that a square's own unit does not cover.
+pub(super) struct Meter<'b> {
+    pub(super) budget: &'b mut Budget,
+    pub(super) stop: &'b Stop,
+}
+
+impl Meter<'_> {
+    /// Pays for `work` box reads or stations before they are made, and reads the stop.
+    pub(super) fn pay(&mut self, work: usize) -> Result<(), SsiError> {
+        self.budget
+            .charge(u64::try_from(work).unwrap_or(u64::MAX))?;
+        self.stop.check()?;
+        Ok(())
+    }
+}
 
 /// A surface as its NURBS form over an extent, in its own uv.
 pub(super) type AsNet = (Surface, Arc<NurbsSurface<3>>);
@@ -60,8 +83,8 @@ pub(super) struct Stretch {
     pub(super) from: f64,
     pub(super) to: f64,
     pub(super) chords: usize,
-    /// Bounds of `|S_dd|` of the field side for a net side's uv step there, in the form of
-    /// [`super::field::along`].
+    /// `|S_dd|` of the field side for a net side's uv step there, in the form of
+    /// [`super::field::along`]: bounds where they are proved (module docs), else a guess of its size.
     pub(super) bends: [f64; 3],
 }
 
@@ -117,6 +140,11 @@ impl<'a> Feet<'a> {
     /// end. A stretch is cut in four where that asks for a fifth fewer chords. Where no bound is
     /// proved, `blind` (the net side's largest second partial) is taken for the bend in every
     /// direction.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`], the caller's: never taken for a bend that
+    /// is not known.
     pub(super) fn stretches(
         &self,
         along_u: bool,
@@ -124,7 +152,8 @@ impl<'a> Feet<'a> {
         span: [f64; 2],
         bar: f64,
         blind: f64,
-    ) -> Vec<Stretch> {
+        work: &mut Meter<'_>,
+    ) -> Result<Vec<Stretch>, SsiError> {
         let line = Line {
             along_u,
             across,
@@ -139,15 +168,11 @@ impl<'a> Feet<'a> {
             }
         };
         let mut parts = Vec::new();
-        self.cut(
-            &line,
-            self.part(&line, span.map(at), self.over),
-            CUTS,
-            &mut parts,
-        );
+        let whole = self.part(&line, span.map(at), self.over, work)?;
+        self.cut(&line, whole, CUTS, &mut parts, work)?;
         let count = parts.len();
         let back = |x: f64| ((x - along[0]) / (along[1] - along[0])).clamp(span[0], span[1]);
-        parts
+        Ok(parts
             .into_iter()
             .enumerate()
             .map(|(i, p)| Stretch {
@@ -160,10 +185,17 @@ impl<'a> Feet<'a> {
                 chords: p.chords,
                 bends: p.bends,
             })
-            .collect()
+            .collect())
     }
 
-    fn cut(&self, line: &Line, whole: Part, depth: u32, out: &mut Vec<Part>) {
+    fn cut(
+        &self,
+        line: &Line,
+        whole: Part,
+        depth: u32,
+        out: &mut Vec<Part>,
+        work: &mut Meter<'_>,
+    ) -> Result<(), SsiError> {
         let depth = if whole.proved {
             depth
         } else {
@@ -173,13 +205,12 @@ impl<'a> Feet<'a> {
             let [lo, hi] = whole.range;
             let at =
                 [0.0, 0.25, 0.5, 0.75, 1.0].map(|s| if s == 1.0 { hi } else { lerp(lo, hi, s) });
-            let parts: Vec<Part> = at
-                .windows(2)
-                .filter_map(|w| match w {
-                    [a, b] => Some(self.part(line, [*a, *b], whole.over)),
-                    _ => None,
-                })
-                .collect();
+            let mut parts = Vec::with_capacity(4);
+            for w in at.windows(2) {
+                if let [a, b] = w {
+                    parts.push(self.part(line, [*a, *b], whole.over, work)?);
+                }
+            }
             let sum = parts
                 .iter()
                 .fold(0_usize, |s, p| s.saturating_add(p.chords));
@@ -188,15 +219,22 @@ impl<'a> Feet<'a> {
                 || (!whole.proved && parts.iter().any(|p| p.proved));
             if worth && at.is_sorted_by(|a, b| a < b) {
                 for p in parts {
-                    self.cut(line, p, depth - 1, out);
+                    self.cut(line, p, depth - 1, out, work)?;
                 }
-                return;
+                return Ok(());
             }
         }
         out.push(whole);
+        Ok(())
     }
 
-    fn part(&self, line: &Line, range: [f64; 2], over: Extent2d) -> Part {
+    fn part(
+        &self,
+        line: &Line,
+        range: [f64; 2],
+        over: Extent2d,
+        work: &mut Meter<'_>,
+    ) -> Result<Part, SsiError> {
         let [p, q] = range;
         // The stretches' ends are rounded: a little past them is held too, within the piece (past
         // the net side's own rim nothing is bounded).
@@ -220,7 +258,7 @@ impl<'a> Feet<'a> {
         };
         let blind = of(over, [line.blind; 3], false);
         let (Some(net), Some(field)) = (&self.net, self.field) else {
-            return blind;
+            return Ok(blind);
         };
         let part = if line.along_u {
             Extent2d::from_bounds(p, c, q, d)
@@ -228,16 +266,16 @@ impl<'a> Feet<'a> {
             Extent2d::from_bounds(c, p, d, q)
         };
         let Some(part) = part else {
-            return blind;
+            return Ok(blind);
         };
-        let Some(over) = trimmed((net, part), (&field.0, over), self.tol) else {
+        let Some(over) = trimmed((net, part), (&field.0, over), self.tol, work)? else {
             // No contact over it.
-            return of(over, [0.0; 3], true);
+            return Ok(of(over, [0.0; 3], true));
         };
-        match bends((net, part), field, over) {
+        Ok(match bends((net, part), field, over, work)? {
             Some(b) => of(over, b, true),
             None => Part { over, ..blind },
-        }
+        })
     }
 }
 
@@ -263,19 +301,22 @@ fn trimmed(
     (ns, at): (&Surface, Extent2d),
     (fs, over): (&Surface, Extent2d),
     tol: f64,
-) -> Option<Extent2d> {
+    work: &mut Meter<'_>,
+) -> Result<Option<Extent2d>, SsiError> {
+    work.pay(2)?;
     let Some(target) = ns.box_over(at) else {
-        return Some(over);
+        return Ok(Some(over));
     };
     let apart = |q: Extent2d| {
         fs.box_over(q)
             .is_some_and(|b| boxes_apart(&b, &target, tol))
     };
     if apart(over) {
-        return None;
+        return Ok(None);
     }
     let mut over = over;
     for _ in 0..TRIMS {
+        work.pay(4)?;
         let before = over;
         for side in 0..4 {
             let (x0, x1, y0, y1) = (over.x_min(), over.x_max(), over.y_min(), over.y_max());
@@ -298,7 +339,7 @@ fn trimmed(
             break;
         }
     }
-    Some(over)
+    Ok(Some(over))
 }
 
 /// Bounds of the second derivative of the field side along the uv chord there that goes with a uv
@@ -306,8 +347,21 @@ fn trimmed(
 /// distance from the field side is not counted: a branch's certificate counts it.
 ///
 /// `None` where the steps or the partials have no bound.
-fn bends(net: (&Surface, Extent2d), (fs, n): &AsNet, over: Extent2d) -> Option<[f64; 3]> {
-    let [du, dv] = steps(net, (fs, n, over), DEPTH)?;
+fn bends(
+    net: (&Surface, Extent2d),
+    (fs, n): &AsNet,
+    over: Extent2d,
+    work: &mut Meter<'_>,
+) -> Result<Option<[f64; 3]>, SsiError> {
+    let Some(d) = steps(net, (fs, n, over), DEPTH, work)? else {
+        return Ok(None);
+    };
+    work.pay(3)?;
+    Ok(bends_by(n, over, d))
+}
+
+/// [`bends`] for the steps `du` and `dv`.
+fn bends_by(n: &NurbsSurface<3>, over: Extent2d, [du, dv]: [[Ivl; 2]; 2]) -> Option<[f64; 3]> {
     let at = [
         Ivl::new(over.x_min(), over.x_max()),
         Ivl::new(over.y_min(), over.y_max()),
@@ -332,40 +386,49 @@ fn steps(
     (ns, at): (&Surface, Extent2d),
     (fs, n, over): (&Surface, &NurbsSurface<3>, Extent2d),
     depth: u32,
+    work: &mut Meter<'_>,
+) -> Result<Option<[[Ivl; 2]; 2]>, SsiError> {
+    work.pay(2)?;
+    if let Some(d) = solved((ns, at), (fs, n, over)) {
+        return Ok(Some(d));
+    }
+    let (Some(depth), Some(parts)) = (depth.checked_sub(1), quarters(&over)) else {
+        return Ok(None);
+    };
+    let hull = |[x, y]: [Ivl; 2], [z, w]: [Ivl; 2]| [x.hull(z), y.hull(w)];
+    let mut all: Option<[[Ivl; 2]; 2]> = None;
+    for q in parts {
+        let Some([c, d]) = steps((ns, at), (fs, n, q), depth, work)? else {
+            return Ok(None);
+        };
+        all = Some(all.map_or([c, d], |[a, b]| [hull(a, c), hull(b, d)]));
+    }
+    Ok(all)
+}
+
+/// [`steps`] from the one box `over`; `None` where the maps are not proved independent over it.
+fn solved(
+    (ns, at): (&Surface, Extent2d),
+    (fs, n, over): (&Surface, &NurbsSurface<3>, Extent2d),
 ) -> Option<[[Ivl; 2]; 2]> {
     let mid = over.mid();
     let jet = n.jet::<1>([mid.x, mid.y], [Approach::Above; 2]).ok()?;
     let (s, t) = (Vec3::from(jet.get(1, 0)?), Vec3::from(jet.get(0, 1)?));
     let across = |a: Vec3, b: Vec3| (a - b * (a.dot(b) / b.dot(b))).to_array();
     let maps = [across(s, t), across(t, s), [0.0; 3]];
-    let solved = || {
-        let (m, f) = (
-            ns.jet_over_mapped(at, &maps)?,
-            fs.jet_over_mapped(over, &maps)?,
-        );
-        let det = f.su.x * f.sv.y - f.sv.x * f.su.y;
-        if !det.is_positive() {
-            return None;
-        }
-        let step = |p: Vec3<Ivl>| {
-            [
-                (p.x * f.sv.y - f.sv.x * p.y) / det,
-                (f.su.x * p.y - p.x * f.su.y) / det,
-            ]
-        };
-        Some([step(m.su), step(m.sv)])
-    };
-    if let Some(d) = solved() {
-        return Some(d);
+    let (m, f) = (
+        ns.jet_over_mapped(at, &maps)?,
+        fs.jet_over_mapped(over, &maps)?,
+    );
+    let det = f.su.x * f.sv.y - f.sv.x * f.su.y;
+    if !det.is_positive() {
+        return None;
     }
-    let depth = depth.checked_sub(1)?;
-    let mut parts = quarters(&over)?
-        .into_iter()
-        .map(|q| steps((ns, at), (fs, n, q), depth));
-    let first = parts.next()??;
-    parts.try_fold(first, |[a, b], p| {
-        let [c, d] = p?;
-        let hull = |[x, y]: [Ivl; 2], [z, w]: [Ivl; 2]| [x.hull(z), y.hull(w)];
-        Some([hull(a, c), hull(b, d)])
-    })
+    let step = |p: Vec3<Ivl>| {
+        [
+            (p.x * f.sv.y - f.sv.x * p.y) / det,
+            (f.su.x * p.y - p.x * f.su.y) / det,
+        ]
+    };
+    Some([step(m.su), step(m.sv)])
 }

@@ -197,7 +197,7 @@
 
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
@@ -225,7 +225,7 @@ use scx_surface::{Pole, Sector, Surface, SurfaceError};
 
 use super::coincide;
 use super::difference::SpindlePair;
-use super::feet::{Feet, as_net};
+use super::feet::{Feet, Meter, as_net};
 use super::flat::FlatEdges;
 use super::form_runs::FormRun;
 use super::implicit::Implicit;
@@ -298,6 +298,16 @@ fn unresolved_at(p: Point3, size: f64) -> SsiError {
     SsiError::Unresolved {
         at: p,
         size: Length::from_mm(size),
+    }
+}
+
+/// The refusal of a foot search from `p`: out of budget and stopped stay the caller's own, and any
+/// other cause leaves the point undecided.
+fn no_foot(e: &SurfaceError, p: Point3) -> SsiError {
+    match *e {
+        SurfaceError::Exhausted(e) => e.into(),
+        SurfaceError::Stopped => SsiError::Stopped,
+        _ => unresolved_at(p, 0.0),
     }
 }
 
@@ -2177,7 +2187,7 @@ impl FieldRules<'_> {
             let inv = self
                 .fs
                 .invert(x, None, None, budget, stop)
-                .map_err(|_| unresolved_at(x, 0.0))?;
+                .map_err(|e| no_foot(&e, x))?;
             Ok(inv.into_foot().at)
         };
         let periods = periods(self.fs, self.fe, self.tol);
@@ -2420,7 +2430,7 @@ impl FieldRules<'_> {
             } else {
                 self.ns
                     .invert(p, None, Some(uv), budget, stop)
-                    .map_err(|_| unresolved_at(p, 0.0))?
+                    .map_err(|e| no_foot(&e, p))?
                     .into_foot()
                     .at
             };
@@ -2748,7 +2758,7 @@ impl Out<'_> {
         stop: &Stop,
     ) -> Result<Placed, SsiError> {
         let p = self.ns.point(uv);
-        let refused = |_| unresolved_at(p, 0.0);
+        let refused = |e| no_foot(&e, p);
         let beside = self.foot_beside(p, near, budget, stop).map_err(refused)?;
         let (inv, gap) = if let Some((at, inside)) = beside {
             let point = self.fs.point(at);
@@ -7898,20 +7908,20 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
 /// crossing is known, and a caller that brings it nearer the surfaces solves for the crossing, which
 /// does not reach the node. So the pair is refused here, before a run is built, and left to
 /// the march, as it was when a floor was proved in a small square only.
-fn long_node(chains: &[Chain], tangent: &[Chain], floors: &[valley::Floor]) -> Option<Point2> {
-    let long: Vec<Point2> = (floors.iter())
-        .filter(|f| f.long())
-        .filter_map(valley::Floor::first)
-        .collect();
-    if long.is_empty() {
-        return None;
+///
+/// Kept narrow: it says nothing of a short floor, nor of one a [`knot_fork`] took. `nodes` come from the
+/// floors as they were joined ([`valley::Joined::long_nodes`]), so the chains' ends alone are read.
+pub(super) fn long_node(
+    chains: &[Chain],
+    nodes: &BTreeSet<usize>,
+    work: &mut Meter<'_>,
+) -> Result<Option<Point2>, SsiError> {
+    if nodes.is_empty() {
+        return Ok(None);
     }
-    let holds = |t: &Chain| (t.verts.iter()).any(|v| long.iter().any(|&p| same_bits(p, v.0)));
-    let nodes: Vec<usize> = (tangent.iter())
-        .filter(|t| t.ends.is_some() && holds(t))
-        .flat_map(|t| node_ends(t).map(|(n, _)| n))
-        .collect();
-    (chains.iter().flat_map(node_ends)).find_map(|(n, at)| nodes.contains(&n).then_some(at?))
+    work.pay(chains.len())?;
+    let mut ends = chains.iter().flat_map(node_ends);
+    Ok(ends.find_map(|(n, at)| at.filter(|_| nodes.contains(&n))))
 }
 
 /// The nodes a chain ends at, each with the chain's vertex there.
@@ -8781,7 +8791,7 @@ pub(super) fn traced(
     // A floor's node joins are numbered past every port, whose roots name the crossing nodes.
     let base = ports.len();
     let mut tangent = if floors.is_empty() {
-        Some(Vec::new())
+        Some(valley::Joined::default())
     } else {
         valley::chains(
             ne,
@@ -8804,7 +8814,10 @@ pub(super) fn traced(
             |e| out.apart_over(*e).is_some(),
         );
     }
-    let tangent = tangent.ok_or_else(|| {
+    let valley::Joined {
+        chains: tangent,
+        long_nodes,
+    } = tangent.ok_or_else(|| {
         let at = floors
             .first()
             .and_then(valley::Floor::first)
@@ -8812,7 +8825,7 @@ pub(super) fn traced(
         unresolved_at(ns.point(at), tol)
     })?;
     split_at_joins(&mut chains, &tangent, &abouts, base);
-    if let Some(at) = long_node(&chains, &tangent, &floors) {
+    if let Some(at) = long_node(&chains, &long_nodes, &mut Meter { budget, stop })? {
         return Err(unresolved_at(ns.point(at), tol));
     }
     // Row PF2528: a node group on a cell's inner edge whose edges read no crossing has its
