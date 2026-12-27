@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -14,6 +15,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use super::{AxialExtent, AxialRange};
 use crate::conic::{Circle, Ellipse};
 use crate::curve::Curve;
+use crate::error::CurveError;
 use crate::line::Line;
 
 const TAU: f64 = core::f64::consts::TAU;
@@ -36,6 +38,10 @@ fn bottom(r: f64) -> Curve {
     )
     .unwrap();
     Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+}
+
+fn outward(r: AxialRange) -> Option<[f64; 2]> {
+    r.outward(&mut Budget::unlimited(), &Stop::new()).unwrap()
 }
 
 fn extent(curves: &[(&Curve, Extent1d)], tol: f64) -> AxialExtent {
@@ -189,10 +195,72 @@ fn lines_and_tilted_circles_read_in_closed_form() {
     assert!(e.within_tolerance);
 }
 
-/// A circle square to the axis has one height: no range.
+/// A circle square to the axis has one height: no range, but a place along the axis.
 #[test]
 fn one_height_is_no_range() {
+    let mut level = AxialRange::new(Point3::new(0.0, 0.0, -2.0), up(), 1e-9).unwrap();
+    assert_eq!(outward(level.clone()), None);
+    level.add(&bottom(3.0), ivl(0.0, TAU)).unwrap();
+    let [lo, hi] = outward(level).unwrap();
+    assert!(lo < 2.0 && 2.0 < hi && hi - lo < 3e-9, "{lo} {hi}");
     let e = bottom(3.0).axial_extent(ivl(0.0, TAU), Point3::ORIGIN, up(), 1e-9);
     assert_eq!(e, None);
     assert!(AxialRange::new(Point3::ORIGIN, up(), 0.0).is_none());
+}
+
+/// Two opposite quarters of one cylinder whose heights run into each other by less than the
+/// tolerance: each range met is short of its curve, `[0, 0]` and `[1.2, 1.2]` of the tolerance, and
+/// looks a gap away from the other. The outward ones hold both curves and overlap.
+#[test]
+fn an_outward_range_holds_what_the_range_met_is_short_of() {
+    const TOL: f64 = 1e-5;
+    let d = 2.0_f64.sqrt();
+    let (a, w) = (d / (1.0 + d), (1.0 + d) / 3.0);
+    let quarter = |side: f64, heights: [f64; 4]| {
+        let xy = [[1.0, 0.0], [1.0, a], [a, 1.0], [0.0, 1.0]];
+        let points = xy.iter().zip(heights);
+        let points = points.map(|(p, h)| [side * p[0], side * p[1], h * TOL]);
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let weights = Some(vec![1.0, w, w, 1.0]);
+        let curve = NurbsCurve::new(knots, points.collect(), weights).unwrap();
+        Curve::Nurbs(Arc::new(curve))
+    };
+    let read = |c: &Curve| {
+        let mut r = AxialRange::new(Point3::ORIGIN, up(), TOL).unwrap();
+        r.add(c, ivl(0.0, 1.0)).unwrap();
+        // one height is no range to `extent`, and both are met at one
+        assert_eq!(r.clone().extent(), None);
+        let out = outward(r).unwrap();
+        for i in 0..=64 {
+            let h = c.point(f64::from(i) / 64.0).z;
+            assert!(out[0] <= h && h <= out[1], "{out:?} {h}");
+        }
+        out
+    };
+    let low = quarter(1.0, [0.0, 0.9, 0.9, 0.0]);
+    let high = quarter(-1.0, [1.2, 0.3, 0.3, 1.2]);
+    let middle = [&low, &high].map(|c| c.point(0.5).z / TOL);
+    assert!((middle[0] - 0.636_396_103_1).abs() < 1e-9, "{middle:?}");
+    assert!((middle[1] - 0.563_603_896_9).abs() < 1e-9, "{middle:?}");
+    assert!(read(&low)[1] > read(&high)[0]);
+}
+
+/// Each halving of a span is charged and stopped at.
+#[test]
+fn an_outward_range_is_charged_and_stopped() {
+    let points = vec![[1.0, 0.0, 0.0], [1.0, 0.0, 3.0], [1.0, 0.0, 1.0]];
+    let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+    let arch = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let mut r = AxialRange::new(Point3::ORIGIN, up(), 1e-9).unwrap();
+    r.add(&arch, ivl(0.0, 1.0)).unwrap();
+    let (mut spent, stop) = (Budget::unlimited(), Stop::new());
+    let read = r.clone().outward(&mut spent, &stop).unwrap().unwrap();
+    // 6 t (1 - t) + t^2 is most at t = 3/5
+    assert!((read[1] - 1.8).abs() < 3e-9, "{read:?}");
+    assert!(spent.used() > 1);
+    let short = r.clone().outward(&mut Budget::new(spent.used() - 1), &stop);
+    assert!(matches!(short, Err(CurveError::Exhausted(_))), "{short:?}");
+    stop.set();
+    let out = r.outward(&mut Budget::unlimited(), &stop);
+    assert!(matches!(out, Err(CurveError::Stopped)), "{out:?}");
 }
