@@ -1148,8 +1148,8 @@ fn a_law_on_an_edge_cut_just_past_a_knot_is_never_read_elsewhere() {
 }
 
 /// A straight chain of two edges 10 long, the first held by the middle of a longer line whose
-/// speed is 256 times its own over `2^-50` of its parameter, at the edge's start: 5e-12 mm of its
-/// length. Whichever end the law runs from, its radius goes from 1 to 2 evenly over the 20 mm, so
+/// speed is 256 times its own, or 2 or 8, over `2^-50` of its parameter at either end of the edge:
+/// 5e-12 mm of its length at most. The trace of the rails ends a span at each of the two knots. Whichever end the law runs from, its radius goes from 1 to 2 evenly over the 20 mm, so
 /// the round takes `(1 - pi / 4)` of the integral of its square, 20 * 7 / 3; were the edge's length
 /// its width times the speed at its start, 2,560 mm, the joint would stand at a radius of almost 2.
 /// The body says that it rests on the sampled lengths.
@@ -1178,50 +1178,62 @@ fn a_chain_reads_the_length_of_an_edge_that_starts_fast() {
         [q.x, q.y, q.z]
     };
     // 20 mm a unit of the parameter but between the two knots, the edge from 0.25 to 0.75
-    let stands = [-5.0, 0.0, 5120.0 * h, 15.0];
-    let knots = vec![0.0, 0.0, 0.25, 0.25 + h, 1.0, 1.0];
-    let knots = KnotVector::new(1, knots).unwrap();
-    let curve = NurbsCurve::new(knots, stands.map(along).to_vec(), None).unwrap();
-    let doc = Document::default();
-    let mut draft = plain.edit();
-    draft.edge_mut(first).unwrap().shape = EdgeShape::Curve {
-        curve: Curve::Nurbs(Arc::new(curve)),
-        interval: Extent1d::new(0.25, 0.75).unwrap(),
-    };
-    for f in plain.faces() {
-        draft
-            .write_pcurves_fitting(
-                f.id(),
-                &doc,
-                Proofs::Prove,
-                &mut Budget::unlimited(),
-                &Stop::new(),
+    for (ratio, at_start) in [(256.0, true), (2.0, true), (2.0, false), (8.0, false)] {
+        let d = 20.0 * ratio * h;
+        let (stands, knots) = if at_start {
+            (
+                [-5.0, 0.0, d, 15.0],
+                vec![0.0, 0.0, 0.25, 0.25 + h, 1.0, 1.0],
+            )
+        } else {
+            (
+                [-5.0, 10.0 - d, 10.0, 15.0],
+                vec![0.0, 0.0, 0.75 - h, 0.75, 1.0, 1.0],
+            )
+        };
+        let knots = KnotVector::new(1, knots).unwrap();
+        let curve = NurbsCurve::new(knots, stands.map(along).to_vec(), None).unwrap();
+        let doc = Document::default();
+        let mut draft = plain.edit();
+        draft.edge_mut(first).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            interval: Extent1d::new(0.25, 0.75).unwrap(),
+        };
+        for f in plain.faces() {
+            draft
+                .write_pcurves_fitting(
+                    f.id(),
+                    &doc,
+                    Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+        }
+        let body = draft.finish(&doc).unwrap().0;
+        for from in [[0.0, 0.0, 6.0], [20.0, 0.0, 6.0]] {
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::CrossSection,
+                1,
+                &[0.0, 0.0, 1.0, 1.0],
+                &[mm(1.0), mm(2.0)],
+                vertex_at(&body, from),
             )
             .unwrap();
-    }
-    let body = draft.finish(&doc).unwrap().0;
-    for from in [[0.0, 0.0, 6.0], [20.0, 0.0, 6.0]] {
-        let law = EdgeLaw::bspline(
-            Measure::Radius,
-            LawRound::CrossSection,
-            1,
-            &[0.0, 0.0, 1.0, 1.0],
-            &[mm(1.0), mm(2.0)],
-            vertex_at(&body, from),
-        )
-        .unwrap();
-        let ask = BlendAsk {
-            edges: vec![first, second],
-            size: Size::law(law),
-            section: Section::Circle,
-        };
-        let out = with_cx(|cx| blend_with(&body, &[ask], &BlendOptions::default(), cx))
-            .unwrap_or_else(|e| panic!("{from:?}: {e:?}"))
-            .done
-            .body;
-        let (v, owed) = (vol(&out), owes(&out));
-        if rel(v, truth) > 1e-7 || !owed.contains(&Owed::LawArcLength) {
-            wrong.push((from, v));
+            let ask = BlendAsk {
+                edges: vec![first, second],
+                size: Size::law(law),
+                section: Section::Circle,
+            };
+            let out = with_cx(|cx| blend_with(&body, &[ask], &BlendOptions::default(), cx))
+                .unwrap_or_else(|e| panic!("{ratio} {at_start} {from:?}: {e:?}"))
+                .done
+                .body;
+            let (v, owed) = (vol(&out), owes(&out));
+            if rel(v, truth) > 1e-7 || !owed.contains(&Owed::LawArcLength) {
+                wrong.push((ratio, at_start, from, v));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}, not {truth}");
