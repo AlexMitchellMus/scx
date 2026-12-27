@@ -368,11 +368,86 @@ impl<I: Tracked> EntityChanges<I> {
         out
     }
 
+    /// [`EntityChanges::kept`] for many entities: the records read once, where `kept` searches them
+    /// all for each. `charge` is asked for a unit before each entry is read, so that the caller's
+    /// budget and stop end it between any two.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn kept_index<E>(
+        &self,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<KeptIndex<I>, E> {
+        let mut index = KeptIndex {
+            gone: BTreeSet::new(),
+            to: BTreeMap::new(),
+        };
+        let mut seen: BTreeSet<(Origin, I)> = BTreeSet::new();
+        // In the order `kept` lists them.
+        let mut goes = |from: Origin, to: I| {
+            if seen.insert((from, to)) {
+                index.to.entry(from).or_default().push(to);
+            }
+        };
+        for &id in &self.removed {
+            charge(1)?;
+            index.gone.insert(id);
+        }
+        for m in &self.merged {
+            charge(1)?;
+            for &id in &m.absorbed {
+                charge(1)?;
+                index.gone.insert(id);
+                goes(id.origin(), m.survivor);
+            }
+        }
+        for s in &self.split {
+            charge(1)?;
+            for &piece in &s.pieces {
+                charge(1)?;
+                goes(s.from.origin(), piece);
+            }
+        }
+        for (made, origins) in &self.created {
+            for &from in origins {
+                charge(1)?;
+                goes(from, *made);
+            }
+        }
+        for m in &self.merged {
+            for &from in &m.taken {
+                charge(1)?;
+                goes(from, m.survivor);
+            }
+        }
+        Ok(index)
+    }
+
     /// The split of `from`.
     #[must_use]
     pub fn split_of(&self, from: I) -> Option<&Split<I>> {
         let at = self.split.binary_search_by(|s| s.from.cmp(&from)).ok()?;
         self.split.get(at)
+    }
+}
+
+/// Where the entities of one kind went in an edit ([`EntityChanges::kept_index`]).
+#[derive(Debug, Clone)]
+pub struct KeptIndex<I> {
+    /// Removed or absorbed.
+    gone: BTreeSet<I>,
+    /// What came of each origin, each once.
+    to: BTreeMap<Origin, Vec<I>>,
+}
+
+impl<I: Tracked> KeptIndex<I> {
+    /// What [`EntityChanges::kept`] gives for `id`, in its order.
+    pub fn of(&self, id: I) -> impl Iterator<Item = I> + '_ {
+        let live = (!self.gone.contains(&id)).then_some(id);
+        let to = self.to.get(&id.origin()).map_or(&[][..], Vec::as_slice);
+        let others = to.iter().copied().filter(move |&g| Some(g) != live);
+        live.into_iter().chain(others)
     }
 }
 

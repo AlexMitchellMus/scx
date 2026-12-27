@@ -148,7 +148,7 @@ pub fn offset_faces(
 ) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
-    let done = crate::shells_meet::apart(body, done, cx)?;
+    let done = in_all(crate::shells_meet::apart(body, done, cx)?, cx)?;
     let done = done.say_used_up(body, &picked);
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
@@ -401,7 +401,18 @@ pub(crate) fn offset_faces_by(
     // A boss on a face, its foot past the face's edge at the new place, stays whole (PF8548).
     // The pin leaves it cut open.
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
-    scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)
+    let done =
+        scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)?;
+    in_all(done, cx)
+}
+
+/// `done`, whose last steps each had a budget of their own: [`OffsetError::Exhausted`] where the work
+/// it reports, theirs counted, is past the limit.
+fn in_all(done: Done<Offset>, cx: &Cx<'_>) -> Result<Done<Offset>, OffsetError> {
+    let (mut whole, report) = (cx.budget(), &done.report);
+    whole.record(report.work);
+    within(&mut whole)?;
+    Ok(done)
 }
 
 /// [`offset_faces_by`] for a body offset whole (the pin's shell or solid offset,
@@ -592,12 +603,6 @@ fn joined(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
-    let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
-        body, own, asks, offsetting, cx,
-    )? {
-        Some(made) => Ok(made),
-        None => extend_resolved(body, asks, &[], offsetting, cx),
-    };
     // A branch that the inward offset erodes away whole is taken off first, and the rest
     // offset (the pin's `extinct_branches`, `crate::extinct`).
     if join == Join::Extend
@@ -627,6 +632,54 @@ fn joined(
         let moved = joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx)?;
         return hole.drilled(moved.done, cx).map(Gated::unpassed);
     }
+    // A flat face that closes between others moved with it is taken out where it does, and the
+    // move made in steps (row `PF10121`, `crate::between`). Read before the lens, whose deletion on
+    // the body as given is no place such a move goes through.
+    if join != Join::Extend || !matches!(offsetting, Offsetting::Faces) {
+        return joined_whole(body, own, asks, offsetting, join, cx);
+    }
+    let mut budget = cx.budget();
+    let walked = crate::between::staged(body, own, asks, &mut budget, cx);
+    if walked.is_err() {
+        cx.scratch.note_unreported(budget.used());
+    }
+    if let Some(done) = walked? {
+        return settled(done, &mut budget).map(Gated::unpassed);
+    }
+    // What it read of a closing it leaves to the routes below is counted with them.
+    let read = budget.used();
+    if read == 0 {
+        return joined_whole(body, own, asks, offsetting, join, cx);
+    }
+    let made = counted(
+        &mut budget,
+        cx,
+        |cx| joined_whole(body, own, asks, offsetting, join, cx),
+        |g| Some(&g.done.report),
+    )?;
+    if made.is_err() {
+        cx.scratch.note_unreported(read);
+    }
+    let Gated { done, passed } = made?;
+    let done = settled(done, &mut budget)?;
+    Ok(Gated { done, passed })
+}
+
+/// [`joined`] in one move: nothing closes on the way that the steps of `crate::between` take out.
+fn joined_whole(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
+        body, own, asks, offsetting, cx,
+    )? {
+        Some(made) => Ok(made),
+        None => extend_resolved(body, asks, &[], offsetting, cx),
+    };
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).
@@ -988,7 +1041,7 @@ fn gated(
 /// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported), taken here), as
 /// [`crate::direct::stage`] does. What a failure spent is only recorded: the error is still the
 /// answer, and a route that goes on from it finds the budget spent at its first charge.
-fn counted<T, E, K>(
+pub(crate) fn counted<T, E, K>(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
     op: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
@@ -1014,7 +1067,10 @@ fn within(budget: &mut Budget) -> Result<(), OffsetError> {
 
 /// `done`, every step of which is on `budget`: its report says that work, which is within the
 /// limit.
-fn settled(mut done: Done<Offset>, budget: &mut Budget) -> Result<Done<Offset>, OffsetError> {
+pub(crate) fn settled(
+    mut done: Done<Offset>,
+    budget: &mut Budget,
+) -> Result<Done<Offset>, OffsetError> {
     within(budget)?;
     done.report = Report {
         work: budget.used(),
@@ -1868,7 +1924,7 @@ fn moved_past(e: &LocalError) -> bool {
 /// body is all planes (module docs, step 5); any other refusal stands. A local operation that
 /// was stopped, ran out or failed on a defect of its own refused nothing: its error is the answer
 /// ([`moved_past`], row PF9764).
-fn resolve(
+pub(crate) fn resolve(
     body: &Brep,
     asks: &[(FaceId, Length)],
     refused: OffsetError,

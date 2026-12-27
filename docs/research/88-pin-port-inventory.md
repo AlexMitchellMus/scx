@@ -175283,3 +175283,37 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - Compared with the function before, bit for bit: 300 million inputs, 3 million of the last phase alone and 0.7 million of it at 512 bits only, no difference.
 - cost: 881 to 877 instructions for a usual argument, the vendored worst cases 2.4% fewer.
 - pin: nothing to port. sampled: none. retries: none new. slow-downs: none.
+
+## PF10121 as built (12-27): a flat face that closes between others moved with it goes, or the move is refused by its name (PF10139 too)
+
+- **Before:** the tread and the riser of a step moved out together, the riser's other end on a slant: past the place where the riser has no width left `offset_faces` built a clean body with the riser turned round,
+  a notch under the tread, by either pick order. `direct::move_faces` did too on some bodies. The offset's one join puts each corner where its three planes meet, so past there the riser's two rails have changed sides.
+  The outline crosses itself nowhere, so the gate, the Full check and the winding rule pass it. `scx_local::passes` takes out only faces that stay and close beside one moved plane; the pin's `first_closing` too.
+  PF10139's bent arm is the same cause: three sides in by 5.5393 close four faces in turn, and it was refused or wrong.
+- **Now** (`scx_offset::between`): the corners of three planes go evenly along straight lines, so the length of each edge is linear in the move, and the closings are read off the body before anything is built. The move is one walk from
+  closing to closing, in order of distance: nearly there by the offset's own routes, the face out where its neighbours have a sliver to run on, and on from there. Where a wall runs into another face before
+  the closing, that step goes past it by the winding route, which leaves out what was cut off. A piece run down to an edge goes whole, and so does a hole. Faces that close at one distance go together.
+- A moved face that is used up goes as any other. At its closing it is reported as `FaceUsedUp`, past it as `EndedShort`, how far it came with it.
+- Refused, the face named (`FaceCloses`): one that cannot be taken out, and, where another closing has already brought the walk in, a moved face that closes between two planes facing one way, as neither runs on over it.
+  Such a face alone does not bring the walk in, and the older routes answer as they did. On the prism (0,0) (24,0) (24,12.7) (15,12.7) (15,8.8) (0,8.8), 11 deep, riser and lower tread out by 4.4, `offset_faces` gives 3411.1, which is
+  11 x (10.6 x 13.2 + 13.4 x 12.7), and says `LeftStanding`; `direct::move_faces` refuses (`EdgeVanishes`).
+- **Left to the routes that made them before**, read on the body as given: a face beside a moved plane whose other neighbours stay, where those two meet over it with nothing in the way, if the move ends at the closing or the body has curved faces (the way is read on one line midway along the strip, which certifies nothing of the rest of it, so it is asked under those two conditions only); and
+  the sides of a throat or a post, whose neighbours meet already where they close.
+- Past a closing a refusal of what is left of the move names the face that closed last.
+- `direct::move_faces` hands such a move to the offset, so both entries give one body.
+- Only flat faces with one loop, on planes or on nets within the zone of one, and edges between three planes. A round or a cone beside the closing face leaves the reading silent, and the move goes as before.
+- **The pin** (e5dbdcde30): the same bodies up to the first closing (2370.937742 at 2.3), and a refusal past every one on both rows. No wrong body.
+- **Survey:** 9,032 answers on random sections with slants, one to three faces moved, below, at and past the closings, both signs, pick orders and entries, turned, scaled and far places, nets, both proof modes; the truth is the area of
+  the polygon's own offset. Main had 335 bodies off by more than 1e-3 mm3. None is left: 298 are right (3 of them but for a sliver under the resolution), 37 are refused by name. 4,482 of its refusals are right bodies (12 but for such a sliver), and every
+  right one is kept but for 5, where a sliver under the resolution goes with its warning.
+- **The winding route's removal slabs** (`planar::Slabs`): a shell whose faces all lie where the inward faces passed is a cell turned inside out twice, and one with some there is refused. That place was read square under each face.
+  Beside a kept wall that leans, the wall runs on through it with the body behind, and an arm pushed down past the floor was refused. It is now what the face passes over, its corners going where their three planes lead.
+  A corner of any other number of planes, or of three that meet in no one point, is still read square under itself, so the old fault can remain there. The rule on a face lost unsaid, below, compares its area with its outline and says nothing of its width at a place.
+  A face with a strip left at its plane, thinner than the resolution, that its neighbours close over is refused: nothing would say it has gone. The square place caught the one such body known, and by chance.
+- **A flat net** (`scx_local::flat_face`) is told by its control points, within the zone of the plane square to its middle normal, over the whole trim (a trim past the domain by the points of the net continued over it, with their bound), not by `Implicit::planar`, whose bound is on a net's rounding: one offset far from the origin and run on passes that.
+  It only decides how a move goes.
+- **Cost** (one CI run, least of 15, Prove, nothing closing), the reading alone and its share of the move, 304 faces: one side 0.12 ms, 2.9% by `move_faces` and 1.6% by `offset_faces`; a cap that meets 302 of them 0.24 ms, 15.9% of
+  1.48 ms and 1.7% of 13.98 ms.
+  A move that closes a face costs an offset and a deletion more for each closing. The reading, the steps and the deletions are on one budget and the report says all of it; a stop, a spent budget or a defect in any of them is the answer as it is, never `FaceCloses`.
+- Tests: `crates/scx-offset/tests/closes_between_moved.rs`: volumes worked out by hand, both entries, both pick orders, Prove and Sample; below, at and past the closing; turned, and as nets; two at one distance; PF10139; beside a bore; the refusal by name. `offset_topology.rs`: the arm and its mirror image, an L whose ends and arm turn round, refused, and a post whose sides pass each other both ways, gone from its plate. `direct/vanish.rs`: a bevel gone between a floor and a back moved along, refused before.
+- sampled: none new. retries: none. slow-downs: the reading above (`// perf:` at `between::first`).

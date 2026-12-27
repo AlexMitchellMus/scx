@@ -85,7 +85,7 @@ pub(crate) mod pull;
 mod return_bevel;
 mod rim;
 mod separated;
-mod shoulder;
+pub(crate) mod shoulder;
 mod slide;
 mod step_bevel;
 mod vanish;
@@ -1162,6 +1162,23 @@ fn construct(
     Ok(made)
 }
 
+/// Whether the move of `asks` is made in the steps of `crate::between`. What the reading costs is
+/// charged to the scratch too, whose count the edit reports ([`evaluate`]).
+fn walked(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    remaining: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let (used, charged) = (remaining.used(), cx.scratch.charged());
+    let walked = crate::between::first(body, asks, remaining, cx.stop)
+        .and_then(|next| next.walked(body, asks, remaining, cx));
+    let noted = cx.scratch.charged().saturating_sub(charged);
+    let read = remaining.used().saturating_sub(used);
+    cx.scratch.note_charged(read.saturating_sub(noted));
+    walked
+}
+
 /// [`construct`], where no two flats of a bar are known to part.
 fn without_corners(
     body: &Brep,
@@ -1235,8 +1252,10 @@ fn without_corners(
     // An end of a body of planes that passes the floor of a hole in it, or
     // the top of a boss on it, takes that along, as the face offset does.
     // perf: the offset finds those faces again.
+    // And so does a move that closes a flat face between others moved with it (row `PF10121`).
     if let Some(asks) = levels(body, faces, request)
-        && crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some()
+        && (walked(body, &asks, remaining, cx)?
+            || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some())
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
