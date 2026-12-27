@@ -32,6 +32,9 @@ mod side;
 
 pub use side::{DEPTH, Side, TOUCH, Work, side};
 
+#[cfg(test)]
+mod tests;
+
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,7 +44,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_curve::{Curve, CurveError};
-use scx_num::budget::{Budget, Exhausted, Stopped};
+use scx_num::budget::{self, Budget, Exhausted, Stopped};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -839,18 +842,27 @@ fn none_inside(
             }
             let ends = ends_of(&d.body, edge)
                 .ok_or_else(|| fail(Phase::Select, StopCause::SideUndecided(edge.id())))?;
+            // no curve, no width told
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return Err(fail(Phase::Select, StopCause::SideUndecided(edge.id())));
+            };
+            let drawn = Drawn {
+                curve,
+                interval,
+                ends,
+            };
             let off = recorded(edge, zone);
-            let drawn = match *against {
-                Against::Along(along) => width_across(edge, ends, along, budget)?,
+            let width = match *against {
+                Against::Along(along) => width_across(&drawn, along, budget, cx.stop)?,
                 Against::Nearest { original, faces } => {
-                    width_sampled(edge, ends, (original, faces), budget, cx)?
+                    width_sampled(edge, &drawn, (original, faces), budget, cx)?
                 }
             };
             slits.push(Slit {
                 body: i,
                 edge,
                 ends,
-                width: drawn + 2.0 * off,
+                width: width + 2.0 * off,
                 off,
             });
         }
@@ -901,19 +913,112 @@ fn slit_by(
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))
 }
 
-/// How far from the true section `edge` is recorded to be drawn, 0 where that is within `zone` or
-/// not recorded: a curved wall's section by a plane that leans a little is written as a ruling,
+/// How far from the true section `edge` is recorded to be drawn, 0 where that is within `zone` and
+/// where nothing is recorded, which bounds nothing: the width is then that of the drawn curve and of
+/// the way between the edge's stored ends, not of a section nobody measured. A curved wall's section by a plane that leans a little is written as a ruling,
 /// which runs across nothing itself (PF10709).
 fn recorded(edge: Edge<'_>, zone: f64) -> f64 {
     let off = edge.accuracy().map_or(0.0, |r| r.acc.length().mm());
     if off <= zone { 0.0 } else { off }
 }
 
-/// What the way from the first of `ends` to the second has over the way from one end of the drawn
-/// `curve` to the other: where the curve stands in for the section of its edge, the part of the
-/// section's run it leaves out.
-fn left_out(curve: &Curve, over: &Extent1d, [p, q]: [Point3; 2]) -> Vec3<f64> {
-    (q - p) - (curve.point(over.max()) - curve.point(over.min()))
+/// The curve an edge is drawn as and the stored points it runs between.
+struct Drawn<'a> {
+    curve: &'a Curve,
+    interval: &'a Extent1d,
+    ends: [Point3; 2],
+}
+
+impl Drawn<'_> {
+    /// The way from the first stored end to the second, enclosed.
+    fn way(&self) -> Vec3<Ivl> {
+        let ([p, q], i) = (self.ends, |x: f64| Ivl::from(x));
+        Vec3::new(i(q.x) - i(p.x), i(q.y) - i(p.y), i(q.z) - i(p.z))
+    }
+
+    /// What that way has over the way from one end of the curve to the other: the part of the
+    /// section's run the curve leaves out. The curve's points are enclosed about the first end, not
+    /// rounded to the coordinates' own last places first: far from the origin that rounding can be
+    /// the very difference asked for.
+    fn left_out(&self) -> Vec3<Ivl> {
+        let at = |t: f64| self.curve.point_about(Ivl::from(t), self.ends[0]);
+        self.way() - (at(self.interval.max()) - at(self.interval.min()))
+    }
+}
+
+/// The most of an enclosed vector's length.
+fn most(v: Vec3<Ivl>) -> f64 {
+    let m = |c: Ivl| c.lo.abs().max(c.hi.abs());
+    Vec3::new(m(v.x), m(v.y), m(v.z)).length()
+}
+
+/// `v` as an enclosure of itself alone.
+fn exact(v: Vec3<f64>) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// The most spans of a NURBS curve read between two looks at the stop flag.
+const SPANS_AT_ONCE: usize = 256;
+
+/// `read` over `[a, b]` of `curve` in stretches one after the other, each of at most
+/// [`SPANS_AT_ONCE`] spans, repeated knots counted: before each the stop flag is read and its spans
+/// are charged.
+fn by_spans(
+    curve: &Curve,
+    (a, b): (f64, f64),
+    budget: &mut Budget,
+    stop: &budget::Stop,
+    mut read: impl FnMut(f64, f64),
+) -> Result<(), Error> {
+    let mut from = a;
+    loop {
+        stop.check().map_err(halted(Phase::Select))?;
+        let (mut spans, mut to) = (1, b);
+        if let Curve::Nurbs(n) = curve {
+            let knots = n.knots();
+            let first = knots.partition_point(|&k| k <= from);
+            let past = knots.partition_point(|&k| k < b).saturating_sub(first);
+            spans = SPANS_AT_ONCE.min(past + 1);
+            if past >= SPANS_AT_ONCE
+                && let Some(&k) = knots.get(first + SPANS_AT_ONCE - 1)
+            {
+                to = k;
+            }
+        }
+        budget
+            .charge(u64::try_from(spans).unwrap_or(u64::MAX))
+            .map_err(spent(Phase::Select))?;
+        read(from, to);
+        if to >= b {
+            return Ok(());
+        }
+        from = to;
+    }
+}
+
+/// A box around `curve` over `over`; its spans are charged ([`by_spans`]).
+fn boxed(
+    curve: &Curve,
+    over: &Extent1d,
+    budget: &mut Budget,
+    stop: &budget::Stop,
+) -> Result<Box3, Error> {
+    let mut all: Option<Point3<Ivl>> = None;
+    by_spans(curve, (over.min(), over.max()), budget, stop, |from, to| {
+        let q = curve.enclose_over(from, to);
+        all = Some(all.map_or(q, |a| {
+            Point3::new(a.x.hull(q.x), a.y.hull(q.y), a.z.hull(q.z))
+        }));
+    })?;
+    // no stretch read: a box that holds everything
+    let q = all.unwrap_or_else(|| {
+        let any = Ivl::new(f64::NEG_INFINITY, f64::INFINITY);
+        Point3::new(any, any, any)
+    });
+    Ok([
+        Point3::new(q.x.lo, q.y.lo, q.z.lo),
+        Point3::new(q.x.hi, q.y.hi, q.z.hi),
+    ])
 }
 
 /// The points an edge of `b` runs between.
@@ -987,6 +1092,7 @@ fn wide<'a>(
             .skip(n + 1)
             .take_while(|(x, _, _)| x - at <= zone + off(i) + most)
         {
+            cx.stop.check().map_err(halted(Phase::Select))?;
             budget.charge(1).map_err(spent(Phase::Select))?;
             if (p - q).length() <= zone + off(i) + off(j) {
                 let (a, b) = (root(&mut of, i), root(&mut of, j));
@@ -1034,12 +1140,8 @@ impl Traces {
     fn new(body: Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<Self, Error> {
         let mut all = Vec::with_capacity(body.edges().len());
         for e in body.edges() {
-            cx.stop.check().map_err(halted(Phase::Select))?;
-            budget.charge(1).map_err(spent(Phase::Select))?;
             if let EdgeShape::Curve { curve, interval } = e.shape() {
-                let q = curve.enclose_over(interval.min(), interval.max());
-                let lo = Point3::new(q.x.lo, q.y.lo, q.z.lo);
-                all.push(([lo, Point3::new(q.x.hi, q.y.hi, q.z.hi)], e.id()));
+                all.push((boxed(curve, interval, budget, cx.stop)?, e.id()));
             }
         }
         let axis = widest(all.iter().flat_map(|(b, _)| *b));
@@ -1085,6 +1187,15 @@ impl Traces {
             else {
                 continue;
             };
+            // what the proof reads of the two before its own charges
+            by_spans(
+                curve,
+                (interval.min(), interval.max()),
+                budget,
+                cx.stop,
+                |_, _| {},
+            )?;
+            by_spans(other, (over.min(), over.max()), budget, cx.stop, |_, _| {})?;
             let near = curve.proved_near(interval, other, over, zone, &[], budget, cx.stop);
             match near {
                 Ok(true) => return Ok(true),
@@ -1136,27 +1247,22 @@ const WIDTH_PIECES: u32 = 16;
 /// the product of the lengths (as [`side()`]'s margin).
 const WIDTH_MARGIN: f64 = 1e-13;
 
-/// An upper bound of how far `edge` runs across `along` ([`scaled`]): the length of its tangent's
-/// part square to `along`, enclosed on [`WIDTH_PIECES`] pieces, each times its own length of
-/// parameter, and what the curve leaves out of the run between the edge's `ends`. Infinite where it is not told
-/// (no curve, or a box that is not finite).
+/// An upper bound of how far an edge runs across `along` ([`scaled`]), the greater of two: the way
+/// between its stored ends, across; and the length of its curve's tangent across, enclosed on
+/// [`WIDTH_PIECES`] pieces or more ([`by_spans`]), each times its own length of parameter, with what
+/// the curve leaves out of the run between the ends ([`Drawn::left_out`]). Infinite where it is not
+/// told (a box that is not finite).
 fn width_across(
-    edge: Edge<'_>,
-    ends: [Point3; 2],
+    edge: &Drawn<'_>,
     along: Vec3<f64>,
     budget: &mut Budget,
+    stop: &budget::Stop,
 ) -> Result<f64, Error> {
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(f64::INFINITY);
-    };
-    budget
-        .charge(u64::from(WIDTH_PIECES))
-        .map_err(spent(Phase::Select))?;
-    let len = along.length();
-    let a = Vec3::new(Ivl::from(along.x), Ivl::from(along.y), Ivl::from(along.z));
-    let (lo, hi) = (interval.min(), interval.max());
+    let (len, a) = (along.length(), exact(along));
+    let across = |v: Vec3<Ivl>| most(v.cross(a)) / len * (1.0 + WIDTH_MARGIN);
+    let (lo, hi) = (edge.interval.min(), edge.interval.max());
+    let mut sum = across(edge.left_out());
     let mut from = lo;
-    let mut sum = left_out(curve, interval, ends).cross(along).length() / len;
     for i in 1..=WIDTH_PIECES {
         // Consecutive stored parameters from one end to the other, whatever their rounding.
         let to = if i == WIDTH_PIECES {
@@ -1164,69 +1270,82 @@ fn width_across(
         } else {
             (lo + (hi - lo) * (f64::from(i) / f64::from(WIDTH_PIECES))).clamp(from, hi)
         };
-        let t = curve.enclose_jet_over(from, to).d[0];
-        let bound = |c: Ivl| c.lo.abs().max(c.hi.abs());
-        let most = bound(t.x).max(bound(t.y)).max(bound(t.z));
-        let told = [t.x, t.y, t.z]
-            .iter()
-            .all(|c| c.lo.is_finite() && c.hi.is_finite());
-        if !told {
-            return Ok(f64::INFINITY);
-        }
-        if most > 0.0 {
-            let by = binade(most);
-            let down = |c: Ivl| Ivl {
-                lo: scale_by_pow2(c.lo, -by),
-                hi: scale_by_pow2(c.hi, -by),
-            };
-            let t = Vec3::new(down(t.x), down(t.y), down(t.z));
-            let c = t.cross(a);
-            let part = Vec3::new(bound(c.x), bound(c.y), bound(c.z)).length() / len;
-            let size = Vec3::new(bound(t.x), bound(t.y), bound(t.z)).length();
-            sum += scale_by_pow2((part + WIDTH_MARGIN * size) * (to - from), by);
-        }
+        by_spans(edge.curve, (from, to), budget, stop, |from, to| {
+            let t = edge.curve.enclose_jet_over(from, to).d[0];
+            sum += run_across(t, a, len, to - from);
+        })?;
         from = to;
     }
-    Ok(if sum.is_nan() { f64::INFINITY } else { sum })
+    Ok(told(sum, across(edge.way())))
+}
+
+/// The greater of two bounds; infinite where either is no number.
+fn told(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::INFINITY
+    } else {
+        a.max(b)
+    }
+}
+
+/// `by` times the most the enclosed tangent `t` has across `a`, of length `len`; infinite where `t`
+/// is not finite.
+fn run_across(t: Vec3<Ivl>, a: Vec3<Ivl>, len: f64, by: f64) -> f64 {
+    let bound = |c: Ivl| c.lo.abs().max(c.hi.abs());
+    let largest = bound(t.x).max(bound(t.y)).max(bound(t.z));
+    if ![t.x, t.y, t.z]
+        .iter()
+        .all(|c| c.lo.is_finite() && c.hi.is_finite())
+    {
+        return f64::INFINITY;
+    }
+    if largest <= 0.0 {
+        return 0.0;
+    }
+    let up = binade(largest);
+    let down = |c: Ivl| Ivl {
+        lo: scale_by_pow2(c.lo, -up),
+        hi: scale_by_pow2(c.hi, -up),
+    };
+    let t = Vec3::new(down(t.x), down(t.y), down(t.z));
+    scale_by_pow2((most(t.cross(a)) / len + WIDTH_MARGIN * most(t)) * by, up)
 }
 
 /// How far `edge` runs across the way `original` was extended, read at [`SIDE_SAMPLES`]: at each,
 /// the part of the tangent square to the direction away from the nearest point of `original`; all
-/// of the tangent at a sample on `original` itself, which has no such direction. What the curve
-/// leaves out of the run between the edge's `ends` counts as at the middle. Sampled
+/// of the tangent at a sample on `original` itself, which has no such direction. The way
+/// between the stored ends, and what the curve leaves out of it, count as in [`width_across`], across
+/// the direction at the middle sample. Seven points say nothing of the curve between them: sampled
 /// ([`Owed::ExtensionSide`]).
 fn width_sampled(
     edge: Edge<'_>,
-    ends: [Point3; 2],
+    drawn: &Drawn<'_>,
     (original, faces): (&Brep, &[FaceId]),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<f64, Error> {
     let id = edge.id();
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(f64::INFINITY);
-    };
+    let (curve, interval) = (drawn.curve, drawn.interval);
     let tol = accept(edge, cx);
     let span = interval.max() - interval.min();
-    let (mut sum, mut width) = (0.0, 0.0);
+    let (mut sum, mut left, mut way) = (0.0, 0.0, 0.0);
     for (i, s) in SIDE_SAMPLES.into_iter().enumerate() {
         let t = interval.min() + s * span;
         let p = curve.point(t);
         let foot = foot_on(original, faces, (id, p), budget, cx)?;
-        let across = |v: Vec3<f64>| {
+        let across = |v: Vec3<Ivl>| {
             if foot.distance.mm() <= tol {
-                v.length()
+                most(v)
             } else {
-                v.cross(p - foot.point).length() / foot.distance.mm()
+                most(v.cross(exact(p - foot.point))) / foot.distance.mm()
             }
         };
-        sum += across(curve.jet::<1>(t, Approach::Above).d[0] * span);
+        sum += across(exact(curve.jet::<1>(t, Approach::Above).d[0] * span));
         if 2 * i + 1 == SIDE_SAMPLES.len() {
-            width += across(left_out(curve, interval, ends));
+            (left, way) = (across(drawn.left_out()), across(drawn.way()));
         }
     }
-    width += sum * (1.0 / 7.0);
-    Ok(if width.is_nan() { f64::INFINITY } else { width })
+    Ok(told(left + sum * (1.0 / 7.0), way))
 }
 
 /// How near the original surface a point of `edge` counts as on it.
