@@ -11564,6 +11564,8 @@ fn apply(
     // reach: over the whole continuation of acid test 7's cone a later offset was not certified.
     // Nothing here asks where a net has a pole or an apex, and a net that is not continued so
     // far keeps the whole.
+    // On a net, an edge the face had before, its curve and range unchanged, asks for no more of
+    // it than it had ([`changed_uses`]).
     // perf: such a net's pcurves are fitted a second time, on the surface it keeps.
     for &f in plan.wide.keys() {
         let own = body
@@ -11571,10 +11573,11 @@ fn apply(
             .ok_or_else(|| absent(f.into()))?
             .surface()
             .clone();
+        let changed = changed_uses(body, &draft, f).ok_or_else(|| absent(f.into()))?;
         let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
-        if uses_within(&rec.loops, &own) {
+        if uses_within(&changed, &own) {
             rec.surface = own;
-        } else if let Some(kept) = continued_to_uses(&rec.loops, &own) {
+        } else if let Some(kept) = continued_to_uses(&changed, &own) {
             rec.surface = kept;
             pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
         }
@@ -11897,6 +11900,40 @@ fn can_rewrite_joint(
         }
     }
     Some(())
+}
+
+/// The loops of face `f` of `draft` without the uses that ask for no more of its surface than it
+/// had in `body`: on a net ([`continue_nurbs`]) those of the edges it had there, on the same
+/// curve over the same range. The net's continuation is the same polynomials in the same
+/// parameters, so a pcurve fitted on it holds on the net itself. The fit of an arc that ends
+/// tangent to the net's side weaves over that side by less than its allowance. Read as a use of
+/// the continuation, that asks for a strip under 1e-6 mm wide, whose control points the check
+/// takes for a pole of the net.
+///
+/// Any other surface, a blend's side ([`continue_blend`]), leaves every use in: its continuation
+/// has a formula of its own past the old end, and a pcurve fitted there is bounded by that
+/// formula, not by the side's own.
+///
+/// `None` where either body has no such face.
+fn changed_uses(body: &Brep, draft: &Draft, f: FaceId) -> Option<Vec<LoopRecord>> {
+    let own = body.face(f)?;
+    let had: BTreeSet<EdgeId> = match own.surface() {
+        Surface::Nurbs(_) => own.uses().map(|u| u.record().edge).collect(),
+        _ => BTreeSet::new(),
+    };
+    let stands = |e: EdgeId| {
+        had.contains(&e)
+            && body.edge(e).is_some_and(|old| {
+                draft
+                    .edge(e)
+                    .is_some_and(|new| new.geometry().shape == *old.shape())
+            })
+    };
+    let rec = draft.face(f)?.record();
+    let changed = |l: &LoopRecord| {
+        LoopRecord::new(l.uses.iter().filter(|u| !stands(u.edge)).cloned().collect())
+    };
+    Some(rec.loops.iter().map(changed).collect())
 }
 
 /// The net `own` continued as far as `loops`' uses run past its domain and no farther, on the

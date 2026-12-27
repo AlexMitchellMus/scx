@@ -172640,3 +172640,63 @@ A flat end slid along its wall keeps the trims at the wall's other end (`direct/
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF9872 as built (2026-12-26): a round stored as a net goes back at its new radius
+
+Offset Face on a round stored as a NURBS net and asked itself moved the net onto its offset surface, which keeps the
+round's axis: it stopped short of one of its faces and passed through the other. Often the body was clean and its volume
+wrong, with no word. A chain of net rounds beside a moved face stood still in the same way, and the face stepped.
+
+- **Route** (`scx_offset::blends::nets`, the pin's `picked_rounds` and `with_rounds_at_their_ends`): before anything moves,
+  each asked net and each net beside an asked face is read by `scx_local::blend::identify`. One asked without both the
+  faces it rolls on is made again at `r - d` on a convex edge, `r + d` in a concave one. The rounds that end on it come off
+  with it whatever their sizes and go back mitred. The side its centre is on is the way the net bends across its rail,
+  read at the middle of the round's own use of that rail: a net that folds back may pass through the rail twice. A set stop
+  or a spent allowance ends the read with that error.
+- **Beside a moved face** a chain of net rounds of one radius comes off and goes back whole. A round that ends on another
+  size goes back alone where the other rolls on no moved face, as before.
+- **Before it, the end of a thread:** a round that `round_end::fixed_caps` keeps on a flat end that isn't asked (`PF4279`)
+  stays with that route. The flanks run out through it, so it can't come off alone. The pin has the same order
+  (`try_prepared_screw_offset`, then `picked_rounds`), and in both the route is for thread flanks only. Read as a pick, the
+  round refused two bodies of the corpus, `31237-offset-tilted-rounded-thread-fixed-cap-inward` and `-outward`.
+- **Refused by name:** a face the round rolls on asked by another distance (`Distance`), and a pick that ends on a round or
+  ball that is no net, or the other way round (`Chain`).
+- **Table:** 2,111 moves (one to four rounds, equal and not, ball corners, walls leaning -20 to 30 degrees, corners of 60 to
+  150, inside corners, a drum's rim, turned bodies, chamfers; -9 to 4 mm; alone and with one to three faces), each against
+  an own integral or closed form, or the blend asked on the moved body. Of the moves both ran, with the rounds alone as nets
+  363 were wrong in Prove and with every face a net 67; none is now, and 1417 and 1182 former refusals build. No right body
+  is lost. In Sample and with promotion off none is wrong either.
+- **Threads, grooves and a ring:** a shaft's rim round beside threads and grooves of pitch 3, 6 and 15, short of the rim and
+  through it, and a ring with four closed rounds, tilted too, in and out. On the ring 60 net moves were wrong; 45 are right
+  and 15 refused, and 30 former refusals are right. Beside the short groove and thread the truth is a closed form, the
+  rounded drum less or plus the helical part (it gives the plain groove to 1e-5). The groove's nets are right now but for one
+  tilted move that refuses, and 15 thread moves refuse as on the plain body; all 16 were wrong on main, by 0.45 to 18.71
+  mm3. Where the helix runs through the rim nothing changed. With all of the faces asked, or all but one, these shafts refuse
+  before and after, so they show nothing about the end round; the corpus cases do, with the flat end asked (`-moved-cap`)
+  and not.
+- **Still wrong, as before (`PF10064`):** the round on a coil's helical edge, stored as a net and asked itself, isn't read as
+  a round and moves as a face. A 4 x 4 wire at radius 20, its outer upper edge rounded 0.5, the round moved by 0.1 in Sample:
+  1004.4406 for about 1002.891 (pitch 30, half a turn) and 2511.1545 for about 2507.355 (pitch 8, 1.25 turns), by the length
+  of the round's own helix. The stored blend itself is refused there. Why `identify` turns the net down wasn't looked at.
+- **Still wrong, as before, and not only on nets (`PF10106`):** a round one of whose faces is split in two, asked itself. A block
+  40 x 30 x 20 with a round of 3 on a top edge, the lid in two faces across it: moved by 1 the plain cylinder and the net
+  give 23997.595 for 23965.664, and by -1 the cylinder gives 23765.664 for 23862.655.
+- **Unsettled (`PF10091`), the same before and after:** where the helix runs through the rim, two asks give different volumes
+  by the way the body is stored, and there is no exact volume yet. (a) A thread of pitch 6 on the plain body, round and top
+  moved by 0.1: 9899.536; pitch 15 and the nets give 9903.309. (b) A groove of pitch 3 or 6 with every face a net, the top
+  moved by -0.1: 8934.323; the plain body and the round alone as a net give 8930.116.
+- **Not read at all:** a net whose corners show fewer than two faces that may be smooth with it is no round, told before
+  `identify` runs. A corner at a pole, or one whose normal isn't read, shows nothing, and `identify` is asked.
+- **Left:** a round of varying radius on a net moves as a face, as its procedural twin does and as in the pin. With every
+  face a net 645 of the 2,111 are still refused in Prove (1,819 before) and 180 in Sample (1,814), most of them by the blend
+  on the moved edge (`KnotLine`, `Stalled`), two of these among the 67 that were wrong. With the rounds alone as nets 90 of
+  2,072 are (1,508). Eleven moves of the varying round have no reference, nor has the rim's 8 mm round on a drum 7 mm high.
+- **A wall beside a round that stays keeps its net:** the end wall between two opposite net rounds of 3 and 2 grew by a
+  strip 8.5e-7 mm wide when one of them came off, and the check read its control points as a pole (`InternalPole`), in 20 of
+  the moves, 10 of them on main too. The other round's end arc is tangent to the wall's side there, and its fitted pcurve
+  weaves over it by less than the fit's allowance. An edge the face had before, its curve and range unchanged, now asks for
+  no more of the net than it had (`scx_local::delete`'s `changed_uses`). The 20 are clean. Nets only: a net's continuation is
+  the same polynomials in the same parameters. A stored blend's side continues by a formula of its own, so all its uses count.
+- **Undecided with promotion off:** in 10 of the moves (8 in Sample, 2 in Prove) the check can't settle the two net rounds
+  against each other at their mitre (`SsiRefused`, `Stalled`). The volumes are right, and with promotion on all are clean.
+

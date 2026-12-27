@@ -35,9 +35,9 @@ use super::Held;
 use super::flat::Flat;
 use super::{
     Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart, net_held,
-    net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning, read_as,
-    surface_pieces, within,
+    changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart,
+    net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
+    read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -2803,4 +2803,88 @@ fn a_piece_not_read_out_is_not_passed_over() {
     let stop = Stop::new();
     stop.set();
     assert_eq!(ask(u64::MAX, &stop).0, Err(LocalError::Stopped));
+}
+
+/// A quarter round of radius 2 and length 4 along x, as a stored blend and as its net, each
+/// continued along its length and its unchanged edges' pcurves fitted again there. The net's
+/// continuation is the same polynomials, so those uses ask for no more of it; the blend's has a
+/// formula of its own past the old end, so there every use counts.
+#[test]
+fn an_old_edge_asks_for_no_more_of_a_net_and_counts_on_a_blend() {
+    use scx_curve::{Line, Line2};
+    use scx_num::vector2d::Vec2;
+    use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+    use scx_surface::{BlendSurface, ContinueAs, Procedural};
+    let (doc, stop) = (Document::default(), Stop::new());
+    let wall = |z: Vec3| {
+        let plane = Plane::new(Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap());
+        let rail = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        Support::new(
+            Arc::new(Surface::Plane(plane)),
+            Side::Front,
+            Curve2::Line(rail),
+        )
+    };
+    let round = Blend::new(
+        [wall(Vec3::Z), wall(Vec3::Y)],
+        Curve::Line(Line::new(Point3::new(0.0, 2.0, 2.0), Vec3::X).unwrap()),
+        Size::Constant(mm(2.0)),
+        Section::Circle,
+    )
+    .unwrap()
+    .to_nurbs(
+        Extent1d::new(0.0, 4.0).unwrap(),
+        1e-6,
+        NetFit::Exact,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    let net = round.net().clone();
+    let over = net.domain();
+    let stored = Surface::Procedural(Arc::new(
+        Procedural::new(BlendSurface::from(round)).unwrap(),
+    ));
+    let long = scx_surface::extend_sides_over_by(
+        &stored,
+        over,
+        ContinueAs::Tangent,
+        [Some(4.0), Some(4.0), None, None],
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap()
+    .surface;
+    let as_net = Surface::Nurbs(Arc::new(net.clone()));
+    let u = over.x_interval();
+    let by = Extent1d::new(u.min() - 4.0, u.max() + 4.0).unwrap();
+    let long_net = scx_surface::extend(&as_net, Extent2d::from_intervals(by, over.y_interval()))
+        .unwrap()
+        .surface;
+    for (own, wide, count) in [(as_net, long_net, 0), (stored, long, 4)] {
+        let sheet = scx_brep::iso_face::iso_sheet(
+            &own,
+            &net,
+            scx_brep::iso_face::box_loops(&over).unwrap(),
+            true,
+            &mut Budget::unlimited(),
+            Document::default(),
+        )
+        .unwrap()
+        .0;
+        let f = sheet.faces().next().unwrap().id();
+        let mut draft = sheet.edit();
+        draft.edit_face(f, |rec| rec.surface = wide).unwrap();
+        draft
+            .write_pcurves_fitting(
+                f,
+                &doc,
+                scx_brep::op::Proofs::Sample,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+        let left = changed_uses(&sheet, &draft, f).unwrap();
+        assert_eq!(left.iter().map(|l| l.uses.len()).sum::<usize>(), count);
+    }
 }

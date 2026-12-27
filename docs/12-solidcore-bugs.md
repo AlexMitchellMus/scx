@@ -9340,3 +9340,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (e5dbdcde30, every fix on, run): `TooLarge`, `BreaksThrough`, below 0.79; a round of 1 on the plain block with the ball taken out after it builds, and has that volume. With the ball's centre on the side it builds either way.
 - scx: builds both ways, Full clean.
 - Row: PF9820. Evidence: crates/scx-blend/tests/ball_under_round.rs.
+
+### `mitred-net-rounds-not-put-back`
+
+**Two mitred rounds stored as nets are refused when a face or one of them is moved, though their plain twins move.**
+
+- Input: a block 40 x 30 x 20, rounds of 3 on the top edges through (20, 0, 20) and (40, 15, 20), every face turned to a net; Offset Face on both rounds with the top and the front by 2.
+- Truth: 27939.319087, the integral of the finished body's level sections.
+- solidcore (0b976da3bc, every fix on, run): refused, "a continuation that cannot be made exactly"; so are 128 of the 160 moves of such pairs asked (upright walls and one leaning -20, -10 and 20), all 128 built on the plain twins. The other 32 are refused on both. A round alone builds as its twin does, but for 20 of 80 moves.
+- scx (PF9872): builds it, Full clean.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/offset_net_rounds.rs.
+
