@@ -295,8 +295,8 @@ pub(crate) fn seam_strips(
 /// wall's rim at a point of its own beside it, of the pair's own touch ([`rim_end`]): that point is the two
 /// rims' contact, and the vertex cuts the other rim beside it into a piece within the resolution of this one.
 ///
-/// perf: a pass over the lying pieces, and for each of an edge that bounds nothing, one over the sections,
-/// the touches and the lying pieces.
+/// perf: a pass over the lying pieces, and for each run of an edge that bounds nothing, one over the sections
+/// and the touches, and over the run for each touch of its own ([`reached`]).
 fn beside_contact(
     ops: Operands<'_>,
     points: &mut Vec<Point>,
@@ -346,14 +346,11 @@ fn beside_contact(
             .map(|s| s.ends)
             .collect();
         let whole = if sections.is_empty() {
-            let mut near = false;
-            for t in ff.touches.iter().filter(|t| inner(t)) {
-                for l in run.iter().filter_map(|&k| ff.lying.get(k)) {
-                    near =
-                        near || pairs.contains(&t.faces) && strip_to(ops, ff, t, l, budget, stop)?;
-                }
-            }
-            near
+            let own = |t: &Touch| inner(t) && pairs.contains(&t.faces);
+            let pieces = (&ff.lying[..], &run[..]);
+            reached(&ff.touches, own, pieces, budget, stop, |t, l, budget| {
+                strip_to(ops, ff, t, l, budget, stop)
+            })?
         } else {
             run_on(&ff.lying, &run, &sections, |e| {
                 split_there(ops, points, e, l.side.other())
@@ -873,9 +870,37 @@ fn strip_to(
     let Some(over) = Extent2d::hull([a, b]) else {
         return Ok(false);
     };
-    budget.charge(1)?;
     Ok(crate::classify::strip_gap(c, &over, sx)
         .is_some_and(|(gap, _)| gap + off <= ops.coincidence(fo.accuracy(), fx.accuracy())))
+}
+
+/// Whether `strip` ([`strip_to`]) holds from one of the `touches` that are the run's `own` to a piece of the
+/// run (the lying pieces, and which of them are in it): the first that does ends the walk.
+///
+/// perf: one look at a touch that isn't the run's own; for one that is, a unit of work a piece looked at,
+/// whatever `strip` finds. The stop is asked at each touch and each piece.
+fn reached(
+    touches: &[Touch],
+    own: impl Fn(&Touch) -> bool,
+    (lying, run): (&[Lying], &[usize]),
+    budget: &mut Budget,
+    stop: &Stop,
+    mut strip: impl FnMut(&Touch, &Lying, &mut Budget) -> Result<bool, BooleanError>,
+) -> Result<bool, BooleanError> {
+    for t in touches {
+        stop.check()?;
+        if !own(t) {
+            continue;
+        }
+        for l in run.iter().filter_map(|&k| lying.get(k)) {
+            stop.check()?;
+            budget.charge(1)?;
+            if strip(t, l, budget)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `side`'s wall of the touch `t`, a cylinder, is proved within coincidence of the other wall all the
@@ -2271,6 +2296,57 @@ mod tests {
         assert_eq!(
             stretches(&lying, &BTreeSet::new()),
             [vec![0, 1, 2], vec![3]]
+        );
+    }
+
+    /// A long run is not walked for the touches of other pairs. For its own it is walked and paid for piece by
+    /// piece whatever the strip says, up to the first that is proved: it ends there, when the work runs
+    /// out, and when asked to stop on the way (t2 1344I).
+    #[test]
+    fn a_run_is_walked_for_its_own_touches_alone() {
+        let touch = |own: u32| Touch {
+            faces: [FaceId::from_raw(own), FaceId::from_raw(0)],
+            at: Point3::ORIGIN,
+            point: None,
+            on: [own, 0].map(|f| Entity::Face(FaceId::from_raw(f))),
+            alone: false,
+        };
+        let n = 20_000;
+        let lying: Vec<Lying> = (0..n).map(|i| piece(0, 0, [i, i + 1])).collect();
+        let run: Vec<usize> = (0..n).collect();
+        // the walk's answer, the work it drew and the pieces it looked at, the strip holding at piece `hit`,
+        // and the stop set at piece `halt`
+        let walk = |touches: &[Touch], limit: u64, hit: usize, halt: usize| {
+            let (mut budget, stop, mut seen) = (Budget::new(limit), Stop::new(), 0);
+            let own = |t: &Touch| t.faces[0] == FaceId::from_raw(0);
+            let pieces = (&lying[..], &run[..]);
+            let found = reached(touches, own, pieces, &mut budget, &stop, |_, l, _| {
+                seen += 1;
+                if l.ends[0] == halt {
+                    stop.set();
+                }
+                Ok(l.ends[0] == hit)
+            });
+            (found, budget.used(), seen)
+        };
+        let others: Vec<Touch> = (1..=1_000).map(touch).collect();
+        assert!(matches!(walk(&others, 0, 0, n), (Ok(false), 0, 0)));
+        // its own touch after them, twice: the second is not looked at once the first has it
+        let mut all = others;
+        all.extend([touch(0), touch(0)]);
+        let first = walk(&all, 10, 9, n);
+        assert!(matches!(first, (Ok(true), 10, 10)), "{first:?}");
+        let short = walk(&all, 9, 9, n);
+        assert!(
+            matches!(short, (Err(BooleanError::Exhausted { .. }), _, 9)),
+            "{short:?}"
+        );
+        let none = walk(&all, u64::MAX, n, n);
+        assert!(matches!(none, (Ok(false), 40_000, 40_000)), "{none:?}");
+        let stopped = walk(&all, u64::MAX, n, 5);
+        assert!(
+            matches!(stopped, (Err(BooleanError::Cancelled), 6, 6)),
+            "{stopped:?}"
         );
     }
 
