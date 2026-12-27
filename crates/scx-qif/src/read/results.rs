@@ -203,6 +203,10 @@ pub enum Characteristic {
 #[non_exhaustive]
 pub enum Skipped {
     /// An element or attribute that this crate does not read, in what it reads otherwise.
+    ///
+    /// A set's `InspectionTraceability/ReportNumber`, `/ReferencedQIFPlan` and
+    /// `/ReferencedQIFPlanInstance` are here only where they can't be read or stand twice;
+    /// one that is read is in [`ResultSet::report_number`] or [`ResultSet::plan`].
     Part {
         /// The result set's number; `None` for what is in none.
         set: Option<u32>,
