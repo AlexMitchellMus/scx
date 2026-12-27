@@ -12,6 +12,7 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, CreaseError, InsertError, KeepError, Size, WallFoot,
     blend_with,
 };
+use scx_boolean::{BooleanDefect, BooleanError};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -93,7 +94,7 @@ fn blended(
 }
 
 /// No gap under the boss, at any place round the axis, on planes and on nets. On planes it is filled at
-/// every angle (row `PF9334`); on nets it is, or the blend is refused.
+/// every angle (row `PF9334`); on nets it is, or the blend is refused, once by the trim's name.
 #[test]
 fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
     let mut wrong = Vec::new();
@@ -142,12 +143,20 @@ fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
                         Err(InsertError::TooLarge { .. }) if kind == "nets" => {
                             println!("refused as too large {what}");
                         }
-                        // beside a net some rims' trims do not finish, before the gap is looked for: at
-                        // 3.05 and 3.1 since the curve's hits are searched for by leaves (PF8448)
+                        // this one's trim does not finish, before the gap is looked for, since the
+                        // curve's hits are searched for by leaves (PF8448): row PF10185
                         Err(InsertError::Crease {
-                            cause: CreaseError::Boolean(_),
+                            cause:
+                                CreaseError::Boolean(BooleanError::Defect(BooleanDefect::LooseSpan {
+                                    ..
+                                })),
                             ..
-                        }) if kind == "nets" => println!("not finished {what}"),
+                        }) if kind == "nets"
+                            && !bevel
+                            && (off, foot, r, angle) == (0.5, 1.0, 11.4, 3.1) =>
+                        {
+                            println!("not finished {what}");
+                        }
                         Err(e) => wrong.push(format!("{what}: refused otherwise: {e:.200}")),
                     }
                 }
