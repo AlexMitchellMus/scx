@@ -171718,9 +171718,6 @@ of 2, 26.096 taken in place of 11.437).
 - Measured against main's code, the same moves on both, each built body checked in full and against an integral of our own (bars of 3, 11 and 40, cuts of 0.1 to 1, moves of 1e-6 to 2.5, three blends, bar, foot and hole, six places, 100 times larger, ends off the radius, by `move_faces`, `offset_faces`,
   `replace_faces` and the local move): 743 that were wrong without a word and 2 that were not clean are right, 899 that were refused are built, and all 116 that were right are. The volumes agree within 3e-10. 31 wrong ones are refused by name (spline faces, the local move). These counts are of the code before the side was read with the chart's sense (review 1319H); the tables were not run again after it. Still refused: a move past the axis of a bar of 3.
 - **A notch in a block has the same fault**: a plane notch whose slanted end stands at the block's corner, moved out along the block, ran the wall on past the block (184 of 192 moves wrong on main, direct and local). All are refused by name now. Built is still open, and so is the offset of such an end so far in that it is used up (12 wrong, as on main).
-
-  `replace_faces` and the local move): 743 that were wrong without a word and 2 that were not clean are right, 899 that were refused are built, and all 116 that were right are. The volumes agree within 3e-10. 31 wrong ones are refused by name (spline faces, the local move). Still refused: a move past the axis of a bar of 3.
-- **A notch in a block has the same fault**: a plane notch whose slanted end stands at the block's corner, moved out along the block, ran the wall on past the block (184 of 192 moves wrong on main, direct and local). All were refused by name here; they are built since PF9727, and the offset of such an end so far in that it is used up (12 wrong, as on main) since PF9725.
 - **The way back** from the strip to the corner is refused in most cases (`EdgeVanishes`), as it was from the lip.
 - Tests: scx-offset `direct/blend_end.rs`, four. sampled: none. retries: none. slow-downs: one look at a single picked face with three edges before a face offset, and a walk round such an end in a direct move; not measured.
 
@@ -174589,3 +174586,12 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+## PF9725 and PF9727 taken out (12-27): a slope beside a level was cut off flat
+
+- The merge 3e714b8399 is reverted whole in code and tests. It read a moved flat face with convex and concave edges as the end of a notch, and stopped it on the plane of the face behind its corner. A slope beside a step is such a face too, and goes on up past the step's level: it was cut off flat there without a word (row PF10599). The planes at the corner do not tell the two apart.
+- A body: 40 x 40 x 20, `x`, `y` from -20 to 20, its half `x > 0` cut down to `z = 0.5x + 0.3y + 3`, the slope moved up by 12. Right is 32000; with the merge 30522.2222; now 32000 again. So by `move_faces`, whole move and `offset_faces`.
+- What comes back: a notch's end moved past where its walls close it, or out past the block's corner, is refused, or wrong without a word. Block `x`, `y` -20 to 0, `z` 0 to 17, notch `x >= -0.5`, `z <= 0.3` below `y = 0.05x`, its end offset by -0.2: 6797.092138, right 6797.
+- Counted on the code before it was put on 262a8142d7: 4,704 moves of slopes, main to this: 575 wrong and 562 refused ones right; 13 right and 161 refused ones wrong; 47 right ones refused. 13,824 moves of notch ends, against ccf3b75300 (main and two later cures): 1,408 right and 314 refused ones wrong, 3,976 right ones refused, 12 refused ones right.
+- The roof whose slope runs out over a ledge is wrong here as before the merge, also with no ledge or a low one: slope `z = x` of the pit `z = max(x, 1.25y, -x, -2y)` out by 3 in `z`, 0.0167 too much.
+- To come back as one change with PF10541, PF10583 and PF10599.
