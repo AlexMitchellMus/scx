@@ -344,8 +344,11 @@ fn turn(c: &Curve, tol: f64) -> Option<f64> {
 
 /// `c` from `was` to `goes` in one piece: the curve, the stretch and where `goes` is on it. A
 /// curve that closes on a point with no period is started again half a turn from the stretch where
-/// that runs through its ends. `None` for more than its
-/// domain, or a whole period.
+/// that runs through its ends.
+///
+/// A stretch within such a curve's own domain is taken as it is, the whole domain too: a short open
+/// bow whose ends lie within the tolerance reads as closed and may be handed over whole. A whole
+/// turn that starts elsewhere, or a whole period, is `None`.
 pub(super) fn in_one(
     c: &Curve,
     (was, goes): (f64, f64),

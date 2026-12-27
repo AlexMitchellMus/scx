@@ -11,6 +11,7 @@ use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -236,6 +237,26 @@ fn the_first_run_met_is_found_along_the_way() {
             assert_eq!(said, meets, "bent {bent}, at {at}");
         });
     }
+}
+
+/// A stretch that reaches outside an open curve's domain is not answered for, at either end; the
+/// whole domain is, the search past its end going no further than the curve (t2 1329P).
+#[test]
+fn a_stretch_outside_an_open_curve_is_not_clear() {
+    on_a_block(|work, _, v| {
+        let c = net(1, &[0., 0., 3., 3.], &[[-1., 0.], [2., 0.]], v);
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let far = Frame::new(Point3::new(v.x, v.y + 1.0, v.z), y, x).unwrap();
+        let s = Surface::Plane(Plane::new(far));
+        let corners = work.work_box(&BTreeSet::new()).unwrap();
+        for (lo, hi, clear) in [(0.0, 3.0, true), (1.0, 3.25, false), (-0.25, 2.0, false)] {
+            for to in [lo, hi] {
+                let over = Extent1d::new(lo, hi).unwrap();
+                let said = work.clear_of(&c, (over, to), &s, &corners).unwrap();
+                assert_eq!(said, clear, "[{lo}, {hi}] to {to}");
+            }
+        }
+    });
 }
 
 /// A block whose wall stands on a prism's crease, turned about the corner at x = 95 by `k`, its

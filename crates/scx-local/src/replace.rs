@@ -6023,8 +6023,11 @@ impl Work<'_, '_> {
         Ok(Some(hits))
     }
 
-    /// Whether `c` is found to keep clear of `s` over `over`, and past its end `to` by the
-    /// tolerance. Not where it runs along `s`, or leaves the work box, over which `s` is read.
+    /// Whether `c` is found to keep clear of `s` over `over`. Not where it runs along `s`, leaves
+    /// the work box, over which `s` is read, or `over` reaches outside an open curve's domain.
+    ///
+    /// The search goes on past the end `to` by the tolerance at the curve's speed there, as far
+    /// as the domain goes: an estimate, which past a kink is no length. Only `over` is answered for.
     pub(crate) fn clear_of(
         &mut self,
         c: &Curve,
@@ -6040,6 +6043,9 @@ impl Work<'_, '_> {
             (to - more, over.max())
         };
         if let ParamDomain::Bounded(d) = c.domain() {
+            if over.min() < d.min() || d.max() < over.max() {
+                return Ok(false);
+            }
             (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
         }
         let Some(run) = Extent1d::new(lo, hi) else {
