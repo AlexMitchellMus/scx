@@ -341,6 +341,16 @@ fn in_order(
             *free = Some(i);
         }
     }
+    // One part at either end and two at most between: the way from `from`
+    // never comes back on itself, so it takes no part twice.
+    let ending = |v| {
+        beside
+            .get(&v)
+            .is_some_and(|x| x.iter().flatten().count() == 1)
+    };
+    if from == to || !ending(from) || !ending(to) {
+        return Ok(None);
+    }
     let mut way = Vec::with_capacity(parts.len());
     let (mut at, mut last) = (from, None);
     while way.len() < parts.len() {
@@ -358,7 +368,7 @@ fn in_order(
         (at, last) = (part.ends[1], Some(i));
         way.push(part);
     }
-    Ok((at == to && from != to && !way.is_empty()).then_some(way))
+    Ok((at == to).then_some(way))
 }
 
 /// Whether the closed `c` runs along `part` the way the walk does.
@@ -374,6 +384,46 @@ fn along(work: &mut Work<'_, '_>, part: &Part, c: &Curve) -> Result<Option<bool>
     let foot = work.foot_on(c, curve.point(mid))?.foot().at;
     let [a, b] = [(curve, mid), (c, foot)].map(|(c, t)| c.jet::<1>(t, Approach::Above).d[0]);
     Ok(Some((a.dot(b) > 0.) == (edge.ends()[0] == part.ends[0])))
+}
+
+/// The six runs from the top on, where the cycle goes top, recess, top,
+/// end, side, end over five faces, each run but the recess's is one
+/// bound, and neither the top nor the recess changes its loop.
+// perf: the runs stay where they are; only the recess's can be long, a `step` for each bound.
+fn fitting(
+    runs: &[Run],
+    mut step: impl FnMut() -> Result<(), LocalError>,
+) -> Result<Option<[&Run; 6]>, LocalError> {
+    let [a, b, c, d, e, f] = runs else {
+        return Ok(None);
+    };
+    let mut rr = [a, b, c, d, e, f];
+    let twice = |(x, y): (&&Run, &&Run)| x.face == y.face;
+    let Some(i) = rr.iter().zip(rr.iter().cycle().skip(2)).position(twice) else {
+        return Ok(None);
+    };
+    rr.rotate_left(i);
+    if rr.iter().map(|r| r.face).collect::<BTreeSet<_>>().len() != 5 {
+        return Ok(None);
+    }
+    let [first, cut, second, rest @ ..] = &rr;
+    let ([a], [b, others @ ..], [d]) = (
+        first.bounds.as_slice(),
+        cut.bounds.as_slice(),
+        second.bounds.as_slice(),
+    ) else {
+        return Ok(None);
+    };
+    if a.lp != d.lp || rest.iter().any(|r| r.bounds.len() != 1) {
+        return Ok(None);
+    }
+    for x in others {
+        step()?;
+        if x.lp != b.lp {
+            return Ok(None);
+        }
+    }
+    Ok(Some(rr))
 }
 
 pub(super) fn close(
@@ -399,20 +449,10 @@ pub(super) fn close(
     if convex(round, cylinder.sense()) != Some(true) || round.loops().len() != 1 {
         return Ok(None);
     }
-    let Some(i) = runs.iter().enumerate().position(|(i, r)| {
-        runs.get((i + 2) % runs.len())
-            .is_some_and(|s| s.face == r.face)
-    }) else {
+    let Some(rr) = fitting(runs, || step(work.budget, work.stop))? else {
         return Ok(None);
     };
-    let mut rr = runs.to_vec();
-    rr.rotate_left(i);
-    let [first, cut, second, cap, side, other] = rr.as_slice() else {
-        return Ok(None);
-    };
-    if rr.iter().map(|r| r.face).collect::<BTreeSet<_>>().len() != 5 {
-        return Ok(None);
-    }
+    let [first, cut, second, cap, side, other] = rr;
     let ([a], [b, ..], [d], [line], [_], [_]) = (
         first.bounds.as_slice(),
         cut.bounds.as_slice(),
@@ -423,15 +463,6 @@ pub(super) fn close(
     ) else {
         return Ok(None);
     };
-    if a.lp != d.lp {
-        return Ok(None);
-    }
-    for x in &cut.bounds {
-        step(work.budget, work.stop)?;
-        if x.lp != b.lp {
-            return Ok(None);
-        }
-    }
     for rail in [a, d, line] {
         let id = bound_use(body, rail)?.edge;
         if !body.edge(id).is_some_and(|e| {
@@ -630,7 +661,8 @@ pub(super) fn close(
     };
     changed.extend(run);
 
-    let outside = rr.iter().skip(2).cloned().collect();
+    // one bound each
+    let outside = [second, cap, side, other].map(Run::clone).to_vec();
     let result = collapse_runs(
         work,
         faces,
@@ -696,8 +728,9 @@ pub(super) fn close(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+    use super::super::Bound;
     use super::*;
 
     /// A rim of `n` parts from vertex 0 to vertex `n`, every third one
@@ -766,6 +799,96 @@ mod tests {
         assert!(walked(&with([9, 0]), ends).0.is_none());
         assert!(walked(&with([9, 0]), [v(0), v(0)]).0.is_none());
         assert!(walked(&[], ends).0.is_none());
+    }
+
+    #[test]
+    fn a_ring_of_parts_and_one_beside_it_are_no_way() {
+        let v = VertexId::from_raw;
+        for n in [3, 64, 4096] {
+            // n parts round a ring through both breaks, and one apart
+            let part = |i: u32, ends: [u32; 2]| Part {
+                pos: i as usize,
+                edge: EdgeId::from_raw(i),
+                ends: ends.map(v),
+            };
+            let mut parts: Vec<_> = (0..n).map(|i| part(i, [i, (i + 1) % n])).collect();
+            parts.push(part(n, [n + 5, n + 6]));
+            let back: Vec<_> = parts.iter().rev().copied().collect();
+            for given in [&parts, &back] {
+                for ends in [[0, 1], [1, 0], [0, n - 1], [0, n / 2]] {
+                    let (way, work) = walked(given, ends.map(v));
+                    assert!(way.is_none(), "{n} {ends:?}");
+                    assert_eq!(work, u64::from(n) + 1);
+                }
+            }
+        }
+    }
+
+    /// Runs on the faces A B A C D E, `n` bounds in the recess's, the
+    /// one at `odd` on another loop.
+    fn cycle(n: usize, odd: Option<usize>) -> Vec<Run> {
+        [(0, 1), (1, n), (0, 1), (2, 1), (3, 1), (4, 1)]
+            .map(|(f, n)| {
+                let (face, v) = (FaceId::from_raw(f), VertexId::from_raw(0));
+                let bound = |pos| Bound {
+                    face,
+                    lp: usize::from(f == 1 && odd == Some(pos)),
+                    pos,
+                    sense: Sense::Forward,
+                    from: v,
+                    to: v,
+                };
+                Run {
+                    face,
+                    bounds: (0..n).map(bound).collect(),
+                    junction: v,
+                }
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn a_long_cut_is_read_on_the_budget_and_the_stop() {
+        const N: usize = 4096;
+        let read = |runs: &[Run], grant, stop_at| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let mut steps = 0;
+            let end = fitting(runs, || {
+                steps += 1;
+                if steps == stop_at {
+                    stop.set();
+                }
+                step(&mut budget, &stop)
+            })
+            .map(|x| x.is_some());
+            (end, budget.used())
+        };
+        // the loop changes at the last bound but one: N - 2 steps tell
+        let late = cycle(N, Some(N - 2));
+        let need = N as u64 - 2;
+        assert!(matches!(read(&late, need, 0), (Ok(false), used) if used == need));
+        let (short, _) = read(&late, need - 1, 0);
+        assert!(matches!(&short, Err(e) if e.spent()));
+        assert!(!matches!(short, Err(LocalError::Stopped)));
+        for at in [1, 2000, need] {
+            let (end, used) = read(&late, need, at);
+            assert!(matches!(end, Err(LocalError::Stopped)), "{at}");
+            assert_eq!(used, at - 1);
+        }
+        // one loop, from whichever run the cycle starts
+        let mut whole = cycle(N, None);
+        for _ in 0..6 {
+            whole.rotate_left(1);
+            let got = fitting(&whole, || Ok(())).unwrap().unwrap();
+            assert_eq!(got.map(|r| r.face.raw()), [0, 1, 0, 2, 3, 4]);
+        }
+        // a long run anywhere else is turned away by its length, unread
+        for i in [0, 2, 3, 4, 5] {
+            let mut runs = cycle(N, Some(N - 2));
+            let long = runs[1].bounds.clone();
+            runs[i].bounds = long;
+            assert!(matches!(read(&runs, 0, 0), (Ok(false), 0)), "{i}");
+        }
     }
 
     #[test]
