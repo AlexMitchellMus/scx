@@ -817,6 +817,12 @@ struct Open<M> {
     first: f64,
     /// The units spent on reading points finer.
     spent: u64,
+    /// The search's work at which it ends, set when a point is first read finer: twice what it
+    /// had done, or twice [`WITNESS`], or [`REFINE`] where no piece is left bounded past the
+    /// allowance. As first read, that point would have ended it near there ([`Search::run`]); a
+    /// gap at its allowance to rounding ran on 190 times as long, to a bracket that straddles it
+    /// all the same.
+    most: Option<u64>,
 }
 
 /// The work [`Open`]'s points may take in a search that has done less itself, in budget units;
@@ -830,6 +836,7 @@ impl<M: Copy> Open<M> {
             kept: true,
             first: f64::NEG_INFINITY,
             spent: 0,
+            most: None,
         }
     }
 
@@ -1126,6 +1133,11 @@ impl<F: Field> Search<F> {
                     return Err(undecided(Short::Precision));
                 }
             }
+            if let Some(most) = open.most
+                && budget.used().saturating_sub(*began) >= most
+            {
+                return Err(undecided(Short::Precision));
+            }
             // An open point holds the bracket's upper end ([`Open`]). Where one stays open, the
             // others are left as they are: the bracket straddles the allowance for good.
             // perf: row PF10652, at most the work of the search so far, or `REFINE`.
@@ -1133,6 +1145,11 @@ impl<F: Field> Search<F> {
                 && let Some(p) = open.points.pop()
             {
                 let used = budget.used().saturating_sub(*began);
+                if open.most.is_none() {
+                    let past = aim.unbounded_meets_past().is_some_and(|a| largest > a);
+                    let least = if past { WITNESS } else { REFINE };
+                    open.most = Some(used.max(least).saturating_mul(2));
+                }
                 if let Some(b) = open
                     .read(field, &p, used, budget, stop)
                     .map_err(undecided)?
