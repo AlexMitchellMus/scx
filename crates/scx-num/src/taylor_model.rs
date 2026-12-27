@@ -494,6 +494,7 @@ impl<const N: usize> GnScalar for TmN<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::expansion::Expansion;
 
     /// A fixed-seed generator in `[0, 1)`.
     fn rng(seed: u64) -> impl FnMut() -> f64 {
@@ -594,9 +595,15 @@ mod tests {
 
     #[test]
     fn from_cubic_bernstein_encloses_cubic_bezier_on_unit_interval() {
-        let eval_bernstein = |[a, b, c, d]: [f64; 4], u: f64| {
+        // exact: `u` and `1 - u` are doubles
+        let bernstein = |ctrl: [f64; 4], u: f64| {
             let v = 1.0 - u;
-            v * v * v * a + 3.0 * v * v * u * b + 3.0 * v * u * u * c + u * u * u * d
+            [v * v * v, 3.0 * v * v * u, 3.0 * v * u * u, u * u * u]
+                .iter()
+                .zip(ctrl)
+                .fold(Expansion::default(), |sum, (w, c)| {
+                    sum.add(&Expansion::of(*w).mul(&Expansion::of(c)))
+                })
         };
 
         // Constant polynomial encloses the constant tightly, with near-zero higher terms and zero
@@ -610,7 +617,8 @@ mod tests {
         );
         assert!(is_zero(constant.rem));
 
-        // Basis polynomials and general cubics, both exact (N = 5) and truncated (N = 2).
+        // Basis polynomials and general cubics, whole (N = 5) and cut short (N = 2), against
+        // the exact value: every `u` is a multiple of 1/64.
         let cases = [
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
@@ -618,21 +626,22 @@ mod tests {
             [0.0, 0.0, 0.0, 1.0],
             [-1.25, 3.5, -0.75, 2.0],
             [0.1, -0.3, 0.7, -1.1],
+            [1.0e6, 1.0e6 + 0.1, 1.0e6 - 0.3, 1.0e6],
         ];
         for ctrl in cases {
             let ivls = ctrl.map(Ivl::from);
-            let exact = TmN::<5>::from_cubic_bernstein(ivls);
-            let trunc = TmN::<2>::from_cubic_bernstein(ivls);
-            assert!(is_zero(exact.rem));
-            for i in 0..=40 {
-                let t = -1.0 + 2.0 * f64::from(i) / 40.0;
-                let u = 0.5 * (1.0 + t);
-                let val = eval_bernstein(ctrl, u);
-                let slack = 1e-14 * (1.0 + val.abs());
-                for e in [exact.at(t), trunc.at(t), exact.range(), trunc.range()] {
+            let whole = TmN::<5>::from_cubic_bernstein(ivls);
+            let cut = TmN::<2>::from_cubic_bernstein(ivls);
+            assert!(is_zero(whole.rem));
+            for i in 0..=64 {
+                let u = f64::from(i) / 64.0;
+                let t = 2.0 * u - 1.0;
+                let value = bernstein(ctrl, u);
+                for e in [whole.at(t), cut.at(t), whole.range(), cut.range()] {
                     assert!(
-                        e.lo - slack <= val && val <= e.hi + slack,
-                        "ctrl {ctrl:?} t={t}: {val:e} outside [{:e}, {:e}]",
+                        value.sub(&Expansion::of(e.lo)).sign() >= 0
+                            && value.sub(&Expansion::of(e.hi)).sign() <= 0,
+                        "ctrl {ctrl:?} t={t}: outside [{:e}, {:e}]",
                         e.lo,
                         e.hi
                     );
