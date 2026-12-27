@@ -297,7 +297,9 @@ Use `mesh_adaptive_preview` for a lighter display mesh when the field cannot
 resolve every cell. Supply the same fine settings and coarsening controls
 as below and a positive `Length` for the probe offset. At each proposed
 edge contraction, check the field on both sides of each changed triangle
-at its center and two incident edge midpoints. If the signs do not bracket
+at its center and two incident edge midpoints. Repeat the center check
+at a quarter of the requested offset. A wide probe can cross a second
+wall and miss a reversed face. If the signs do not bracket
 the surface in the outward direction, keep the vertex. Smaller offsets
 tend to keep more triangles on curved regions. Keep the offset well below
 the thinnest wall and gap: a longer one can step over a neighboring sheet,

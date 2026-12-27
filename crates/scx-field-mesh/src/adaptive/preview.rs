@@ -64,9 +64,19 @@ impl Probes<'_> {
         let mean = |u: f64, v: f64, w: f64| u + ((v - u) + (w - u)) / 3.;
         let [[x, y, z], [r, s, t], [u, v, w]] = points;
         let center = [mean(x, r, u), mean(y, s, v), mean(z, t, w)];
+        // A large probe can cross several sheets. Check closer to the
+        // face as well, without doubling the work at both edge midpoints.
+        let near = Probes {
+            field: self.field,
+            domain: self.domain,
+            offset: self.offset * 0.25,
+        };
+        if !self.crosses(center, normal, work)? || !near.crosses(center, normal, work)? {
+            return Ok(false);
+        }
         // The opposite edge already existed. Check both incident chords,
         // including the ends of an open fan around the contracted edge.
-        for p in [center, mid(a, b), mid(a, c)] {
+        for p in [mid(a, b), mid(a, c)] {
             if !self.crosses(p, normal, work)? {
                 return Ok(false);
             }
@@ -80,7 +90,8 @@ impl Probes<'_> {
 /// and test the proposed triangles against `field` before each contraction.
 /// At each changed face center and the midpoints of its two incident edges,
 /// samples at `probe_offset` on either side along its normal must straddle
-/// zero in the outward direction. A failed probe retains local detail.
+/// zero in the outward direction. The center must also pass at one quarter
+/// of that offset. A failed probe retains local detail.
 ///
 /// Keep `probe_offset` well below the thinnest wall and gap. A longer one can
 /// step over a neighboring sheet, and a changed face may then turn or touch.

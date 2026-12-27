@@ -372,3 +372,27 @@ fn preview_retains_uncertainty_and_obeys_shared_limits() -> Result<(), MeshError
     ));
     Ok(())
 }
+
+#[test]
+fn center_probe_can_jump_across_more_than_one_sheet() -> Result<(), MeshError> {
+    // At the origin, z(r² - 1/16) crosses inward. Outside the sphere
+    // of radius 1/4 the plane crosses outward. The edge midpoints lie
+    // outside the sphere, so only a near center probe can see the flip.
+    struct Layers;
+    impl Field for Layers {
+        fn sample(&self, [x, y, z]: Vec3) -> Result<f64, Error> {
+            Ok(z * (x * x + y * y + z * z - 0.0625))
+        }
+    }
+    let mut work = Work::Legacy;
+    let probes = preview::Probes {
+        field: &Layers,
+        domain: DOMAIN,
+        offset: 0.5,
+    };
+    let face = [[-1., -1., 0.], [1., 0., 0.], [0., 1., 0.]];
+    assert!(!probes.accepts(face, &mut work)?);
+    let shifted = face.map(|[x, y, z]| [x + 0.5, y, z]);
+    assert!(probes.accepts(shifted, &mut work)?);
+    Ok(())
+}
