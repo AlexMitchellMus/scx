@@ -17,6 +17,7 @@ mod faces_cross_curved_joint;
 mod faces_cross_far_end;
 mod faces_cross_flat_net;
 mod faces_cross_folded_net;
+mod faces_cross_inscribed;
 mod faces_cross_net_cut;
 mod faces_cross_nurbs;
 mod faces_cross_periods;

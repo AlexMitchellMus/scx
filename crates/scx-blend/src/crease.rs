@@ -5819,6 +5819,51 @@ fn strip_stays(
     Ok(false)
 }
 
+/// The edges at `v` that make its corner, each once. A face's seam ending there (one face on both
+/// sides) is none of them: the face runs on smoothly across it (row PF6346: a sphere's seam
+/// through a box's corner). A sheet's free edge has one side, so it is one.
+pub(crate) fn corner_edges(body: &Brep, v: VertexId) -> Option<Vec<EdgeId>> {
+    let mut es: Vec<EdgeId> = body
+        .vertex(v)?
+        .edges()
+        .filter(|e| {
+            let mut faces = e.fins().map(|f| f.face);
+            let [Some(one), Some(other)] = [faces.next(), faces.next()] else {
+                return true;
+            };
+            one != other || faces.any(|f| f != one)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    es.sort_unstable();
+    es.dedup();
+    Some(es)
+}
+
+/// Whether the trim cuts the regions of the edges `on`, those of a request at `v`, at that corner,
+/// `others` the corner's other edges: the one answer for the trim itself ([`end_cut`]), for who
+/// asks it, and for the ends it leaves to the faces' route ([`crate::plan::cut_in_turn`]).
+/// - Where one edge ends: not on two end faces, which that route cuts.
+/// - Where edges meet: at three edges, or where an edge split between the same two faces runs on.
+///
+/// An end of still more faces is the trim's to answer, from its section.
+pub(crate) fn takes_corner(body: &Brep, on: &[EdgeId], others: &[EdgeId], v: VertexId) -> bool {
+    if let &[e] = on {
+        let faces: Vec<FaceId> = body
+            .edge(e)
+            .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect());
+        return <[FaceId; 2]>::try_from(faces)
+            .ok()
+            .and_then(|s| crate::corner::two_end_faces(body, others, s))
+            .is_none();
+    }
+    match corner_edges(body, v).as_deref() {
+        Some(&[a, b]) => crate::plan::continues_at(body, a, b, v),
+        Some(es) => es.len() == 3,
+        None => false,
+    }
+}
+
 /// The plane cutting `r`'s region at its end vertex `v` (module docs), `ahead` where it ends
 /// there on a wall ([`ends_on_wall`]).
 #[allow(clippy::too_many_arguments)]
@@ -5833,25 +5878,9 @@ fn end_cut(
     held: Option<&(FaceId, Surface, f64)>,
     tol: f64,
 ) -> Check<Cut> {
-    let Some(vx) = body.vertex(v) else {
+    let (Some(vx), Some(es)) = (body.vertex(v), corner_edges(body, v)) else {
         return Err(RollWhy::Crowded { vertex: v });
     };
-    // a face's seam ending at the vertex (one face on both sides) is no corner's edge: the
-    // face runs on smoothly across it (row PF6346: a sphere's seam through a box's corner).
-    // A sheet's free edge has one side, so it is a corner's edge
-    let mut es: Vec<EdgeId> = vx
-        .edges()
-        .filter(|e| {
-            let mut faces = e.fins().map(|f| f.face);
-            let [Some(one), Some(other)] = [faces.next(), faces.next()] else {
-                return true;
-            };
-            one != other || faces.any(|f| f != one)
-        })
-        .map(scx_brep::Edge::id)
-        .collect();
-    es.sort_unstable();
-    es.dedup();
     // an end on two end faces at a vertex of four edges, cut by one of them alone (row
     // PF1436, [`short_face`]; a turned round's, row PF2306, [`turned_short_face`]), or run on
     // past both where the rails reach them in crossing order (row PF4499); any other
@@ -5901,7 +5930,11 @@ fn end_cut(
     {
         return Ok(cut);
     }
-    if es.len() != 3 && !short && !split {
+    let taken = match plan.corner(v) {
+        Some(c) if c.blended().len() > 1 => takes_corner(body, c.blended(), c.others(), v),
+        _ => es.len() == 3 || short || split,
+    };
+    if !taken {
         return Err(RollWhy::Crowded { vertex: v });
     }
     let at = vx.point();
@@ -9641,14 +9674,7 @@ fn leaves_past(
 
 /// Whether `q` lies within `tol` of the segment `a`-`b`.
 fn near_segment(q: Point3, a: Point3, b: Point3, tol: f64) -> bool {
-    let ab = b - a;
-    let len2 = ab.dot(ab);
-    let t = if len2 > 0.0 {
-        ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let off = q - (a + ab * t);
+    let off = q - scx_num::line::nearest_on_segment(q, a, b).0;
     off.dot(off) <= tol * tol
 }
 
