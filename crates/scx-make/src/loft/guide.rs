@@ -264,8 +264,9 @@ pub(super) fn turned_sections(
 /// through the ends of equal chords stands off them. It is a choice of what to model, not a proof
 /// that the rail was, or was not, drawn from a curve: the rail is held within `tol` either way, by
 /// an edge or by a wall that runs smooth. A leg runs on to where the rail next turns
-/// ([`leg`]), so neither a point put in on a straight leg, nor the degree it is stored at, nor how fast it
-/// is run through changes the answer.
+/// ([`leg`]), so a point put in on a straight leg, the degree the rail is stored at and how fast it is run
+/// through change nothing, as long as the stored points keep the directions it leaves its corners
+/// in ([`way_out`]).
 // perf: a point per breakpoint within `tol` of the rail's point, a control point either side of each full one, and
 // a leg's length either side of one that turns, each charged.
 fn corner_at(
@@ -332,45 +333,62 @@ fn turn_at(
     if m < rail.degree() || k <= first || last <= k {
         return Ok(0.0);
     }
-    let back = way_out(rail, k, false, budget, stop)?;
-    let on = way_out(rail, k, true, budget, stop)?;
+    turn_between(rail, k, k, budget, stop)
+}
+
+/// The angle (radians) between the way `curve` comes into its full knot `below` and the way it leaves
+/// its full knot `above`: one knot, or the last and the first of a closed curve. 0 where it stands
+/// still to an end on either side.
+fn turn_between(
+    curve: &NurbsCurve<3>,
+    below: f64,
+    above: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, LoftError> {
+    let back = way_out(curve, below, false, budget, stop)?;
+    let on = way_out(curve, above, true, budget, stop)?;
     Ok(match (back, on) {
         // The way in is the way back turned round.
-        (Some((back, _)), Some((on, _))) => turn((-back).to_array(), on.to_array()),
+        (Some((back, _)), Some((on, _))) => {
+            let into = -back;
+            fmath::atan2(into.cross(on).length(), into.dot(on))
+        }
         _ => 0.0,
     })
 }
 
-/// The control point `rail` is at at its full knot `k`, seen from the span above it (`up`) or below.
-fn control_at(rail: &NurbsCurve<3>, k: f64, up: bool) -> Option<usize> {
-    let knots = rail.knots();
+/// The control point `curve` is at at its full knot `k`, seen from the span above it (`up`) or below.
+fn control_at(curve: &NurbsCurve<3>, k: f64, up: bool) -> Option<usize> {
+    let knots = curve.knots();
     if up {
         knots
             .partition_point(|&x| x <= k)
-            .checked_sub(rail.degree() + 1)
+            .checked_sub(curve.degree() + 1)
     } else {
         knots.partition_point(|&x| x < k).checked_sub(1)
     }
 }
 
-/// The direction `rail` leaves its full knot `k` in, `up` or down, and the control point that
+/// The direction `curve` leaves its full knot `k` in, `up` or down, and the control point that
 /// says so: the first on that side that is not the knot's own. While `n` of them are, the first `n`
-/// derivatives are 0 and the next is along the way to that point, so a rail that comes to a stand at
+/// derivatives are 0 and the next is along the way to that point, so a curve that comes to a stand at
 /// `k`, or stands there over whole spans, still has its direction, which its velocity has not.
 /// `None` where it stands to its end. No speed is taken for standing: a point a rounding away from the
-/// knot's gives the direction it is stored in, which may be the rounding's, and at most a crease more
-/// (the rail is held either way).
-// perf: one control point at a knot the rail passes at speed; each read is charged.
+/// knot's gives the direction it is stored in, which may be the rounding's. That can add a crease or
+/// take one away, so the turn is the same only for drawings that keep the directions the line leaves
+/// its corner in.
+// perf: one control point at a knot the curve passes at speed; each read is charged.
 fn way_out(
-    rail: &NurbsCurve<3>,
+    curve: &NurbsCurve<3>,
     k: f64,
     up: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec3, usize)>, LoftError> {
     let bad = LoftError::Defect(LoftDefect::Matching);
-    let points = rail.points();
-    let own = control_at(rail, k, up).ok_or(bad)?;
+    let points = curve.points();
+    let own = control_at(curve, k, up).ok_or(bad)?;
     let at = Point3::from_array(*points.get(own).ok_or(bad)?);
     let mut i = own;
     loop {
@@ -383,12 +401,18 @@ fn way_out(
         let Some((n, &q)) = next.and_then(|n| Some((n, points.get(n)?))) else {
             return Ok(None);
         };
+        let q = Point3::from_array(q);
+        let mut to = q - at;
+        if !to.is_finite() {
+            // Too far apart for a double: half the way has the same direction.
+            to = q.to_vec() * 0.5 - at.to_vec() * 0.5;
+        }
         // Over its largest part, so that its square is neither lost nor too large; however near the
-        // point is, it is another.
-        let to = Point3::from_array(q) - at;
+        // point is, it is another. Each part is divided: 1 over a subnormal is not finite.
         let most = to.to_array().iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         if most > 0.0 {
-            return Ok(Some((to * (1.0 / most), n)));
+            let way = Vec3::from_array(to.to_array().map(|x| x / most));
+            return Ok(Some((way, n)));
         }
         i = n;
     }
@@ -421,12 +445,6 @@ fn leg(
         }
     }
     Ok(long)
-}
-
-/// The angle (radians) between two tangents, 0 where one is none.
-fn turn(below: [f64; 3], above: [f64; 3]) -> f64 {
-    let [below, above] = [below, above].map(Vec3::from_array);
-    fmath::atan2(below.cross(above).length(), below.dot(above))
 }
 
 /// How far along the rails a wire is (the [module](self), "Where a wire is on the skin").
@@ -902,8 +920,12 @@ type Along = Vec<f64>;
 /// The edges `rail` runs along between two neighbouring `sections`, its nodes on them `nodes`: those
 /// it meets both sections at within `tol`, on wires over `[0, n]`. Where more than one is that near,
 /// the one the guide has it on at either section, and all of them where that names none or two.
+///
+/// Inside a wall, and at the seam of a closed one, an edge is where either section turns a corner. It
+/// is asked as of a rail ([`turn_between`]), so a section that stands still at its corner, or has the
+/// vertex twice, has its edge there too.
 // perf: once per pair of sections and rail, not per round: a point of each section per full knot,
-// and up to four tangents at one that is near and no end of a wall.
+// and the control points either side, each charged, of one that is near and no end of a wall.
 #[allow(clippy::too_many_arguments)] // the sections, the rail, the skin's form and the run's
 fn edges_along(
     sections: [&Held; 2],
@@ -942,11 +964,9 @@ fn edges_along(
             if edge {
                 break;
             }
-            let [_, below] = w
-                .curve
-                .derivs::<2>(if end { n } else { u }, Approach::Below)?;
-            let [_, above] = w.curve.derivs::<2>(u, Approach::Above)?;
-            edge = turn(below, above) > CORNER;
+            // The sections are compatible: a full knot of one is a full knot of the other.
+            let below = if end { n } else { u };
+            edge = turn_between(&w.curve, below, u, budget, stop)? > CORNER;
         }
         if edge {
             let named = |x: &RailNode| x.u == u || (closed && u == 0.0 && x.u == n);
@@ -1046,7 +1066,7 @@ mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{CORNER, LoftError, corner_at};
+    use super::{Around, CORNER, Held, LoftError, RailNode, corner_at, edges_along, turn_at};
 
     /// A line in the plane `y = 0` through `points`, vertex `k` at the parameter `k`.
     fn polyline(points: &[[f64; 2]]) -> Option<NurbsCurve<3>> {
@@ -1100,10 +1120,11 @@ mod tests {
 
     /// A rail that comes to a stand at a knot turns there by what its line does: at speed 0 on both
     /// sides, on either alone, twice over (degree 3, its first two derivatives 0 there), or standing
-    /// at a doubled vertex. A straight one that stands turns nowhere, and its leg runs on.
+    /// at a doubled vertex. A straight one that stands turns nowhere, and its leg runs on. The corner
+    /// is at the origin, where a control point can be a subnormal way off: 1 over that is not finite.
     #[test]
     fn a_rail_that_stands_at_a_knot_turns_as_its_line_does() {
-        let (a, b, bent, on) = ([0.0, 0.0], [0.0, 10.0], [2.0, 20.0], [0.0, 20.0]);
+        let (a, b, bent, on) = ([0.0, -10.0], [0.0, 0.0], [2.0, 10.0], [0.0, 10.0]);
         let part = |p: [f64; 2], q: [f64; 2], f: f64| [0, 1].map(|i| p[i] + f * (q[i] - p[i]));
         let rail = |degree: usize, knots: Vec<f64>, points: &[[f64; 2]]| {
             let net = points.iter().map(|&[x, z]| [x, 0.0, z]).collect();
@@ -1123,6 +1144,9 @@ mod tests {
             for (how, r) in [
                 ("at speed", two(c, 0.5, 0.5)),
                 ("all but standing", two(c, 1e-5, 1e-5)),
+                ("a small way off", two(c, 1e-307, 1e-307)),
+                ("a subnormal way off", two(c, 1e-310, 1e-310)),
+                ("a subnormal way off, coming in", two(c, 1e-310, 0.5)),
                 ("both", two(c, 0.0, 0.0)),
                 ("coming in", two(c, 0.0, 0.5)),
                 ("going out", two(c, 0.5, 0.0)),
@@ -1138,6 +1162,112 @@ mod tests {
                     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
                     let got = corner_at(&r, 1.0, tol, drawn, budget, stop);
                     assert_eq!(got, Ok(want), "{how}, {corner}, {tol}, {drawn}");
+                }
+            }
+        }
+    }
+
+    /// Control points too far apart for their difference still give the turn: up 3e308 and off again
+    /// at 45 degrees back.
+    #[test]
+    fn a_turn_between_points_too_far_apart_to_subtract_is_read() {
+        let far = 1.5e308;
+        let rail = polyline(&[[0.0, -far], [0.0, far], [far, 0.0]]).expect("a polyline");
+        let got = turn_at(&rail, 1.0, 1, &mut Budget::unlimited(), &Stop::new());
+        let want = 0.75 * core::f64::consts::PI;
+        assert!(got.is_ok_and(|a| (a - want).abs() <= 1e-15), "{got:?}");
+    }
+
+    /// The edges a rail runs along up a tube, one closed curve a section, at a vertex inside the curve
+    /// and at its seam: where the section turns, however it is run through there, and none where it
+    /// runs straight on. Read off velocities, a section that stands still at its corner had none, and
+    /// the rail was held to the walls beside the edge alone.
+    #[test]
+    fn a_section_that_stands_at_its_corner_has_its_edge_there() {
+        // a square and the middle of its first side
+        let ring = [
+            [0.0, 0.0],
+            [5.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let turns = [true, false, true, true, true];
+        // from vertex `first`, at degree 2 with the inner control points the shares `f` and `g` of the
+        // way back and on, or as a polyline with every vertex twice
+        let drawn = |first: usize, how: Option<(f64, f64)>, z: f64| {
+            let at = |i: usize| ring[(first + i) % 5];
+            let mut net = Vec::new();
+            let mut knots = vec![0.0];
+            if let Some((f, g)) = how {
+                let part =
+                    |p: [f64; 2], q: [f64; 2], f: f64| [0, 1].map(|i| p[i] + f * (q[i] - p[i]));
+                net.push(at(0));
+                knots.extend([0.0; 2]);
+                for i in 0..5 {
+                    // one inner point a span, near its start by `g` or its end by `f`; a knot halves it
+                    let (a, b) = (at(i), at(i + 1));
+                    net.extend([part(a, b, g), part(a, b, 0.5), part(b, a, f), b]);
+                    let u = i as f64;
+                    knots.extend([u + 0.5, u + 0.5, u + 1.0, u + 1.0]);
+                }
+                knots.push(5.0);
+            } else {
+                for i in 0..=5 {
+                    net.extend([at(i); 2]);
+                    knots.extend([i as f64, i as f64 + 0.5]);
+                }
+                knots.push(5.5);
+            }
+            let end = knots[knots.len() - 1];
+            let knots = knots.iter().map(|k| k / end).collect();
+            let net = net.iter().map(|&[x, y]| [x, y, z]).collect();
+            let degree = if how.is_some() { 2 } else { 1 };
+            let knots = KnotVector::new(degree, knots).expect("knots");
+            NurbsCurve::new(knots, net, None).expect("a clamped section")
+        };
+        for (how, name) in [
+            (Some((0.25, 0.25)), "at speed"),
+            (Some((0.0, 0.0)), "standing"),
+            (Some((0.0, 0.25)), "coming in"),
+            (Some((0.25, 0.0)), "going out"),
+            (None, "doubled"),
+        ] {
+            for first in 0..5 {
+                for i in 0..5 {
+                    let on = (first + i) % 5;
+                    let [x, y] = ring[on];
+                    let u = if how.is_some() {
+                        i as f64 / 5.0
+                    } else {
+                        i as f64 / 5.5
+                    };
+                    let rail = NurbsCurve::new(
+                        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).expect("knots"),
+                        vec![[x, y, 0.0], [x, y, 10.0]],
+                        None,
+                    )
+                    .expect("a line");
+                    let held = |z: f64, v: f64| Held {
+                        curve: drawn(first, how, z),
+                        place: (0, v),
+                        v,
+                        nodes: Vec::new(),
+                    };
+                    let (low, high) = (held(0.0, 0.0), held(10.0, 1.0));
+                    let nodes = [0.0, 1.0].map(|t| RailNode { t, u });
+                    let ask = |budget: &mut Budget| {
+                        let around = Around::Closed { creases: true };
+                        let (tol, stop) = (1e-3, &Stop::new());
+                        edges_along([&low, &high], &rail, nodes, around, 1.0, tol, budget, stop)
+                    };
+                    let mut budget = Budget::new(1 << 20);
+                    let got = ask(&mut budget);
+                    let want = if turns[on] { vec![u] } else { Vec::new() };
+                    assert_eq!(got, Ok(want), "{name}, vertex {on}, {i} from the seam");
+                    // the control points read are work too
+                    let short = ask(&mut Budget::new(budget.used() - 1));
+                    assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
                 }
             }
         }
