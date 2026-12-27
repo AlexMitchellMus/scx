@@ -993,7 +993,9 @@ fn planar(
 /// for a law (its faces keep their own nets).
 fn scale_of(size: &BlendSize) -> Option<f64> {
     match size {
-        BlendSize::Constant(l) | BlendSize::ChordWidth(l) => Some(l.mm()),
+        BlendSize::Constant(l)
+        | BlendSize::ChordWidth(l)
+        | BlendSize::Angled { distance: l, .. } => Some(l.mm()),
         BlendSize::Offsets([a, b]) | BlendSize::Setbacks([a, b]) | BlendSize::Chords([a, b]) => {
             Some(a.mm().max(b.mm()))
         }

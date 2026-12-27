@@ -74,17 +74,19 @@ use scx_surface::{Procedural, SideMargins, Surface};
 
 use crate::breakthrough::Read;
 use crate::error::{
-    NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, TopologyCause,
-    WallContact, something_left,
+    KindWhy, NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    TopologyCause, WallContact, something_left,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
 use crate::meets::{
-    Meet, MeetFits, continued_ruled, folds_first, folds_past, meet_revolved, meet_surface,
+    Meet, MeetFits, continued_ruled, cut_past_folds, fits_past, folds_first, folds_past,
+    meet_revolved, meet_surface,
 };
 use crate::moved_round;
 use crate::planar::{BETWEEN, Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
+use crate::read_nets::OwnSurfaces;
 
 /// How the offsets of two faces across an edge are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,9 +164,11 @@ fn offset_unsaid(
     // outside the axis turned, chosen by geometry before anything is built (the pin's
     // `offset_faces_with` -> `torus_grown_past_its_hole`, #34708). A body with no edges has no
     // join to choose, so the section's round join is the move; the face-by-face move keeps
-    // the tube crossing itself through the axis, and refuses.
+    // the tube crossing itself through the axis, and refuses. So is a lemon grown past its two
+    // points (`past_its_points`, row PF9352), which has no edge to extend either.
     if let [(f, d)] = asks
-        && past_its_hole(body, *f, *d)
+        && (past_its_hole(body, *f, *d)
+            || crate::regions::past_its_points(body, *f, *d, cx.promotes()))
         && let Some(mut done) = crate::regions::by_section(body, asks, Join::Round, cx)?
     {
         done.settle(cx.scratch, mark);
@@ -380,7 +384,7 @@ pub(crate) fn offset_faces_by(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let done = offset_faces_as(body, asks, Offsetting::Faces, join, cx)?.done;
+    let done = offset_faces_as(body, &OwnSurfaces::new(), asks, Offsetting::Faces, join, cx)?.done;
     // A boss on a face, its foot past the face's edge at the new place, stays whole (PF8548).
     // The pin leaves it cut open.
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
@@ -412,7 +416,14 @@ pub(crate) fn offset_faces_opened(
 ) -> Result<Gated, OffsetError> {
     // An inward offset (every distance below zero) is the pin's inset.
     let inset = asks.iter().all(|&(_, d)| d.mm() < 0.0);
-    offset_faces_as(body, asks, Offsetting::Body { open, inset }, join, cx)
+    offset_faces_as(
+        body,
+        &OwnSurfaces::new(),
+        asks,
+        Offsetting::Body { open, inset },
+        join,
+        cx,
+    )
 }
 
 /// An offset, with the body its route's gate passed whole where the route ends on one (row
@@ -463,9 +474,11 @@ impl Gated {
 }
 
 /// The offset of `asks` as `offsetting` stands for ([`offset_faces_by`],
-/// [`offset_faces_opened`]).
+/// [`offset_faces_opened`]). `own` holds the own surfaces of the faces of `body` that stand on
+/// their nets: a round is known by the surfaces it was rolled on.
 fn offset_faces_as(
     body: &Brep,
+    own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     join: Join,
@@ -480,7 +493,7 @@ fn offset_faces_as(
     // Procedural faces asked or beside an asked face are offset on their nets (PF1050,
     // `crate::read_nets`), as the pin's B-spline bases are.
     if let Some(read) = crate::read_nets::read(body, asks, cx)? {
-        let done = offset_faces_as(&read.body, asks, offsetting, join, cx)?;
+        let done = offset_faces_as(&read.body, &read.own, asks, offsetting, join, cx)?;
         return crate::read_nets::back(read, asks, done, cx);
     }
     // A thread's end round whose seam the screw's end crosses is turned half a turn first,
@@ -488,7 +501,7 @@ fn offset_faces_as(
     if let Some(turn) = crate::rounded_seam::crossed(body, asks)
         && let Some(step) = crate::rounded_seam::turned(body, &turn, cx)
     {
-        let done = offset_faces_as(&step.body, asks, offsetting, join, cx)?;
+        let done = offset_faces_as(&step.body, own, asks, offsetting, join, cx)?;
         return Ok(done.after(|d| step.then(d)));
     }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
@@ -497,7 +510,7 @@ fn offset_faces_as(
         Err(e) => Err(e),
         // A smooth body of closed-form faces asked whole at one distance keeps its topology
         // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
-        Ok(None) => match joined(body, asks, offsetting, join, cx) {
+        Ok(None) => match joined(body, own, asks, offsetting, join, cx) {
             // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
             // Removal: decide the carry up front from the body's faces and the distances.
             Err(e) if !matches!(e, OffsetError::Stopped) => {
@@ -513,7 +526,7 @@ fn offset_faces_as(
         },
         Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
             .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
-        Ok(Some(c)) => joined(&c.body, &c.rest, offsetting, join, cx).map(|g| {
+        Ok(Some(c)) => joined(&c.body, own, &c.rest, offsetting, join, cx).map(|g| {
             g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
         }),
     };
@@ -561,13 +574,14 @@ fn past_its_hole(body: &Brep, f: FaceId, d: Length) -> bool {
 /// The faces of `asks` offset one by one and joined by `join`.
 fn joined(
     body: &Brep,
+    own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
-        body, asks, offsetting, cx,
+        body, own, asks, offsetting, cx,
     )? {
         Some(made) => Ok(made),
         None => extend_resolved(body, asks, &[], offsetting, cx),
@@ -582,7 +596,9 @@ fn joined(
             .copied()
             .filter(|&(f, _)| cut.body.face(f).is_some())
             .collect();
-        return Ok(joined(&cut.body, &rest, offsetting, join, cx)?.after(|done| cut.then(done)));
+        return Ok(
+            joined(&cut.body, own, &rest, offsetting, join, cx)?.after(|done| cut.then(done))
+        );
     }
     // A flat face alone pushed to where its walls close it, or past, with another part of the
     // body in the tip they make: the tip is joined to the body, or cut from it (`crate::tip`).
@@ -594,9 +610,9 @@ fn joined(
     // A hole through a round that follows the move is filled, the move made without it, and the
     // hole drilled again (the pin's #37621, `crate::bend_holes`).
     if join == Join::Extend
-        && let Some(hole) = crate::bend_holes::filled(body, asks, offsetting, cx)?
+        && let Some(hole) = crate::bend_holes::filled(body, own, asks, offsetting, cx)?
     {
-        let moved = joined(&hole.cut.body, &hole.asks, offsetting, join, cx)?;
+        let moved = joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx)?;
         return hole.drilled(moved.done, cx).map(Gated::unpassed);
     }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
@@ -610,7 +626,7 @@ fn joined(
             .copied()
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
-        let made = joined(&lens.cut.body, &rest, offsetting, join, cx)?;
+        let made = joined(&lens.cut.body, own, &rest, offsetting, join, cx)?;
         lens.inside(body, &made.done, cx)?;
         return Ok(made.after(|done| lens.cut.kind().then(done)));
     }
@@ -630,7 +646,7 @@ fn joined(
             // with the holes filled first and drilled again after; that failing too, the
             // first refusal stands (the pin's #24675 retry, `crate::holes`, Owed::PinRetry).
             None => match extend(body, cx) {
-                Err(first) => crate::holes::without_holes(body, asks, offsetting, first, cx)
+                Err(first) => crate::holes::without_holes(body, own, asks, offsetting, first, cx)
                     .map(Gated::unpassed),
                 made => made,
             },
@@ -756,6 +772,14 @@ pub(crate) fn extend_resolved(
     {
         return Ok(Gated::passed(done.kind()));
     }
+    // The end of a blend round a cylinder, moved along the blend from the corner of a wall,
+    // stops on the cylinder by the direct move's rule (row `PF9536`, `crate::direct::blend_end`).
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && let Some(done) = crate::direct::blend_end::offset(body, asks, cx)?
+    {
+        return Ok(Gated::passed(done.kind()));
+    }
     // A face beside a moved plane that closes on the way is taken out first, and the move made
     // on the body without it (row `PF875`, `crate::passes`).
     // Where every moved plane lands on a face that stays, the move is made there, the faces
@@ -818,9 +842,21 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
-    let mut done = match extended(body, asks, offsetting, &mut budget, cx) {
+    let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
+    };
+    // A separate piece or a hollow that a curved face grows over or into goes with the space it
+    // passed (the pin's `material_past_swallowed_skins`, #37791, row `PF9352`), as the direct
+    // move has it. A hole grown into the material is the breakthrough's below; a body of planes
+    // alone is the planar route's.
+    let mut done = if matches!(offsetting, Offsetting::Faces)
+        && crate::breakthrough::one_inward(asks).is_none()
+        && !crate::planar::takes(body, asks)
+    {
+        scx_local::without_engulfed_on(body, done, &mut budget, cx).map_err(OffsetError::of_move)?
+    } else {
+        done
     };
     let refused = if matches!(offsetting, Offsetting::Faces) {
         // A hole grown out through a non-neighbour is the filled body less the grown hole (the
@@ -922,7 +958,29 @@ pub(crate) fn extend(
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, &[])?;
     let mut budget = cx.budget();
-    extended(body, asks, Offsetting::Faces, &mut budget, cx)
+    extended(
+        body,
+        asks,
+        Offsetting::Faces,
+        RunOn::CutAway,
+        &mut budget,
+        cx,
+    )
+}
+
+/// Whether what a face runs on by, past an edge where its neighbour's offset parts from its own,
+/// is in the result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunOn {
+    /// It is ([`Join::Extend`]): a turned wall goes straight there (row PF9013).
+    Kept,
+    /// It is not, where the rounded join rolls a tube along the edge: the tube's ball stands on
+    /// the old edge, so it touches the wall's offset exactly where the wall ends, and the tube
+    /// cuts the run-on away. A turned wall goes on as itself there: straight, its bend would
+    /// jump on the contact itself. An edge the join rolls no tube along keeps what the faces run
+    /// on by: one whose offsets do not part, or whose faces meet within
+    /// [`SMOOTH`](crate::round::SMOOTH), where the two run-ons are short.
+    CutAway,
 }
 
 /// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one).
@@ -930,6 +988,7 @@ fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    run_on: RunOn,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -937,7 +996,7 @@ fn extended(
     // stands on its certified net, fitted within the approximation tolerance (OF3n). An edge
     // is fitted out to its extension margin (PT80), the one growth.
     let aim = body.resolution().approx().mm();
-    let done = replaced_on_nets(body, asks, offsetting, aim, budget, cx)?
+    let done = replaced_on_nets(body, asks, offsetting, run_on, aim, budget, cx)?
         .map_err(|e| replaced(body, asks, e, budget))?;
     // A plane face whose loops now cross (an inner loop's wall moved past the outer loop's)
     // is rebuilt from the stretches that bound it, as the pin's `resolve_crossing_loops`
@@ -1068,6 +1127,7 @@ fn replaced_on_nets(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    run_on: RunOn,
     aim: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
@@ -1095,6 +1155,7 @@ fn replaced_on_nets(
         aim,
         revolution: cx.settings.proofs,
         screw: proofs,
+        straight: run_on == RunOn::Kept,
     };
     let mut revolved = offsets_by(body, asks, stop, |face, along| {
         meet_revolved(face, along, &distances, fits, zone, budget, stop)
@@ -1168,11 +1229,11 @@ fn replaced_on_nets(
     // the faces whose nets are fitted once their creases are met (row PF5792): each one's
     // place in `with`, which holds its implicit offset till then
     let mut asked: Vec<(usize, FaceId, crate::meets::Ask)> = Vec::new();
-    // the faces whose net, the face once replaced, lies past the body's aim (a fit run past its
-    // budget and fitted again, the pin's retry): with its bound, reported as the accuracy the
-    // face is raised to, as the pin raises the face's tolerance (no record of the body
-    // carries a net's distance from its exact offset)
-    let mut refitted: Vec<(FaceId, f64)> = Vec::new();
+    // each fitted face's bound. One past the body's aim once the face is replaced (a fit run past
+    // its budget and fitted again, the pin's retry; or a net cut) is reported as the accuracy the
+    // face is raised to, as the pin raises the face's tolerance (no record of the body carries a
+    // net's distance from its exact offset)
+    let mut fitted: Vec<(FaceId, f64)> = Vec::new();
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
@@ -1195,8 +1256,12 @@ fn replaced_on_nets(
                 deferred,
                 definition,
                 same_uv: on_own,
+                owed,
                 ..
             } => {
+                for o in owed {
+                    cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
+                }
                 nets |= matches!(net, Surface::Nurbs(_));
                 if let (true, Some(fit)) = (on_own, fit) {
                     let owed = match fit {
@@ -1223,9 +1288,7 @@ fn replaced_on_nets(
                 ..
             } => {
                 nets = true;
-                if bound > aim {
-                    refitted.push((face, bound));
-                }
+                fitted.push((face, bound));
                 for o in owed {
                     cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
                 }
@@ -1373,9 +1436,7 @@ fn replaced_on_nets(
             }));
         };
         // noted as a net met with the rest is (above)
-        if bound > aim {
-            refitted.push((face, bound));
-        }
+        fitted.push((face, bound));
         for o in owed {
             cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
         }
@@ -1550,12 +1611,22 @@ fn replaced_on_nets(
                     .owe(Owed::CreaseStations, Some(scx_brep::Entity::Edge(e)));
             }
         }
-        // each replaced face whose net lies past the body's aim and is still the face
+        // a net folded past its face is cut to it (row PF9058)
+        let cut = cut_past_folds((&done.body, &done.changes.faces), &with, budget, cx)?;
+        for (face, why) in cut.folding {
+            done.report.warnings.push(scx_brep::op::Warning {
+                entity: scx_brep::Entity::Face(face),
+                kind: scx_brep::op::WarningKind::MarginFolds { why },
+            });
+        }
+        if let Some(body) = cut.body {
+            done.body = body;
+        }
+        // each face of the result whose net lies past the body's aim
         let accuracy = |x: f64| scx_num::units::Accuracy::new(Length::from_mm(x));
-        for (face, bound) in refitted {
-            if done.body.face(face).is_some()
-                && let (Some(before), Some(after)) = (accuracy(aim), accuracy(bound))
-            {
+        let on = (&done.body, &done.changes.faces);
+        for (face, bound) in fits_past(&fitted, on, &with, &cut.moved, aim) {
+            if let (Some(before), Some(after)) = (accuracy(aim), accuracy(bound)) {
                 let entity = scx_brep::Entity::Face(face);
                 done.report.raised.push(scx_brep::op::Raise {
                     entity,
@@ -1763,12 +1834,12 @@ fn kinds(body: &Brep, asks: &[(FaceId, Length)], rounds: &[FaceId]) -> Result<()
         }
         for f in near {
             if !rounds.contains(&f)
-                && body
-                    .face(f)
-                    .is_some_and(|n| matches!(n.surface(), Surface::Procedural(_)))
+                && let Some(n) = body.face(f)
+                && matches!(n.surface(), Surface::Procedural(_))
             {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Kind {
                     face: f,
+                    why: KindWhy::of(n.surface()),
                 }));
             }
         }
@@ -1808,7 +1879,10 @@ fn replaced(
         }
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
             ReplaceUnsupported::Procedural { face } => {
-                unsupported(OffsetUnsupported::Kind { face })
+                let why = body
+                    .face(face)
+                    .map_or(KindWhy::Net, |n| KindWhy::of(n.surface()));
+                unsupported(OffsetUnsupported::Kind { face, why })
             }
             // An edge's section that stalled or stayed unresolved, where its faces are proved
             // tangent at an end lying on a face not offset (row PF2409's slot loft, PF2941).
