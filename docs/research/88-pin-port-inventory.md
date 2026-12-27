@@ -174260,3 +174260,9 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 
 - The volumes come from an exact integral of the control polygon, a second route beside the issue's formula.
 - Proposed as a case of the case lab. It is a normal test (docs/02 4.1): the list of published cases is full, and `edge_of_one_face`, of the same solid, is about rounds, so a slot would add controls there that mean nothing for them.
+
+## PF10467 as built (12-27): a chamfer too long for its own face names that face (PR #852, issue #849)
+
+- A chamfer by a distance and an angle whose distance runs past half the first face's circle has no foot there, so no line leaves it. `chamfer_section::blocked_by` read that as a line missing the other face and named the other one where it bends away. Now the first face is named where it bends away, and neither otherwise; the size is then read on the straight section, as it was beside a face that does not bend away.
+- Checked on 9,216 requests (a rod with a drum or a block: joined, cut, crescent and lens; both faces measured along, nets, Sample): 140 answers change, all from one refusal to another. No request that built is refused and none that was refused is built.
+- Tests: scx-blend `chamfer_angle.rs`, a unit test in `chamfer_section.rs`. sampled: none. retries: none. slow-downs: none.
