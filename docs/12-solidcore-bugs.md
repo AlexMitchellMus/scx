@@ -9586,3 +9586,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, run on the whole body; e5dbdcde30 on the pair): the three stay three solids, valid. The ball and the cylinder alone are joined at 1e-5; the cut leaves the cylinder whole and the common part is empty, up to 1.5e-5.
 - scx: one solid, the dent and the cap, from the resolution up (PF7694).
 - Evidence: crates/scx-lab/cases/acid_4_bored_cube.points (`final`, `pair`), crates/scx-boolean/tests/ball_at_the_zone.rs.
+
+### `solution-order-band-below-minus-one`
+
+**The sorted lists of solutions do not take two equal parameters below -1 as equal, so the order of the list is the order added.**
+
+- Input: two solutions with the first parameter -2 and the second parameters 1 and 3, added by the first two or by all parameters.
+- Truth: the first parameters are equal, so the second ones decide: 1, then 3, in whatever order they are added.
+- solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
+- scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
+- Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.

@@ -174663,3 +174663,20 @@ Each repair is the author's commit, with ours after it where named.
 - Counted on the code before it was put on 262a8142d7: 4,704 moves of slopes, main to this: 575 wrong and 562 refused ones right; 13 right and 161 refused ones wrong; 47 right ones refused. 13,824 moves of notch ends, against ccf3b75300 (main and two later cures): 1,408 right and 314 refused ones wrong, 3,976 right ones refused, 12 refused ones right.
 - The roof whose slope runs out over a ledge is wrong here as before the merge, also with no ledge or a low one: slope `z = x` of the pit `z = max(x, 1.25y, -x, -2y)` out by 3 in `z`, 0.0167 too much.
 - To come back as one change with PF10541, PF10583 and PF10599.
+
+## PF10569 as built (12-27), #901: geometry helpers at their limits
+
+- `flat_face::flush_gap` compares the directions of the two normals, each made unit again, and allows 6 epsilon for the rounding of the
+  cosine: 3.5 u a normal's length, 3 u the dot product, 1 u the bound, 11 u of the 12. A `facing` of 0 takes every exactly opposite pair and
+  some up to 7.2e-8 rad from opposite. The height is that of one point of the moving face: at that angle the rest stands off by up to 7.2e-3
+  over 1e5. The one use, SolidCraft's snap of dragged parts on the screen (its own copy), passes 2e-4.
+- `Ball::enclosing` and `Ball::holds` scale coordinates outside 1e-60 to 1e60 by a power of two, a repair of products that overflowed or
+  vanished, not a promise of an exact fit; below about 1e-307 a point can be outside by the rounding of a double with fewer digits.
+  `fit_primary` refuses squares that overflow, `flatten_closed_loops` leaves such a loop as measured, `face_onto_plane` and `shadow` give
+  `None` for what is not finite.
+- `solution::add_sorted` has a tie's band of `(1 + |held|) * 1e-6`; the pin's is negative below -1 (docs/12
+  `solution-order-band-below-minus-one`). At the band's edge `ByFirstTwoParameters` and the other keys differ, as before. Nothing but tests
+  calls it. `Accumulator::add_sorted`, the solves' own list, keeps the pin's band (PF10606).
+- slow-downs, instructions a call: `Ball::enclosing` of 1, 4, 8, 100 and 10,000 points 240 to 337, 1,445 to 1,570, 2,969 to 3,132, 18,298 to
+  19,337, 20.28 M to 20.38 M; `Ball::holds` 33 to 135; `fit_primary` of 10, 100 and 10,000 points 1.3%, 2.9% and 3.5% more; `flush_gap` of 4
+  and 40 points 736 to 790, 4,300 to 4,066.
