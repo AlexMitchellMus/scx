@@ -1712,12 +1712,15 @@ fn newton_root(c: &[f64], first: f64) -> Option<f64> {
     if c.len() > 2 * MAX_DEGREE + 1 || !c.iter().all(|x| x.is_finite()) {
         return None;
     }
+    // perf: the two rows are read once, not at every step.
+    let n = c.len().checked_sub(1)?;
+    let rows = [binomials(n), binomials(n.checked_sub(1)?)];
     let side = |v: f64| (v > 0.0) == (first > 0.0);
     let (mut a, mut b) = (0.0_f64, 1.0_f64);
     let mut x = polygon_crossing(c, first).unwrap_or(0.5);
     let mut step_before = 1.0_f64;
     for _ in 0..NEWTON_STEPS {
-        let (v, d) = value_and_slope(c, x);
+        let (v, d) = value_and_slope(c, rows, x);
         if v == 0.0 {
             return Some(x);
         }
@@ -1764,21 +1767,14 @@ fn polygon_crossing(c: &[f64], first: f64) -> Option<f64> {
 }
 
 /// The value and the derivative at `t` in `[0, 1]` of the Bernstein coefficients `c` (at
-/// least two, degree within the binomial table) in O(n): Horner's rule on the scaled
+/// least two), `rows` the binomials of its degree `n` and of `n - 1`, in O(n): Horner's rule on the scaled
 /// basis, `v_k = v_(k-1) (1 - t) + C(n, k) t^k c_k`, which sums `C(n, k) t^k (1 - t)^(n-k)
 /// c_k` without a division (Schumaker and Volk 1986, CAGD 3(2)); the derivative the same
 /// over `n (c_(k+1) - c_k)` at degree `n - 1`. Every term is a product of non-negative
 /// factors and a coefficient, so the rounding is of de Casteljau's order.
-fn value_and_slope(c: &[f64], t: f64) -> (f64, f64) {
+fn value_and_slope(c: &[f64], [row, row_d]: [&[f64]; 2], t: f64) -> (f64, f64) {
     let n = c.len() - 1;
     let s = 1.0 - t;
-    let Some(m) = n.checked_sub(1) else {
-        return (f64::NAN, f64::NAN);
-    };
-    let (row, row_d) = (binomials(n), binomials(m));
-    if row.is_empty() || row_d.is_empty() {
-        return (f64::NAN, f64::NAN);
-    }
     let mut v = c.first().copied().unwrap_or(0.0);
     let mut d = 0.0;
     let mut tk = 1.0;

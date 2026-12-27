@@ -79,7 +79,7 @@ use core::f64::consts::{PI, TAU};
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::Curve;
-use scx_num::binomial::binomial;
+use scx_num::binomial::binomials;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Proofs, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -3254,15 +3254,21 @@ impl Bern {
         let n = self.n + o.n;
         debug_assert!(n <= MAX, "a product of degree {n}");
         let mut c = [0.0; MAX + 1];
-        for (i, a) in self.coefficients().iter().enumerate() {
-            for (j, b) in o.coefficients().iter().enumerate() {
+        // perf: a row at a time; a lookup a term made a circle against a torus 3% dearer.
+        for (i, (a, ca)) in self
+            .coefficients()
+            .iter()
+            .zip(binomials(self.n))
+            .enumerate()
+        {
+            for (j, (b, cb)) in o.coefficients().iter().zip(binomials(o.n)).enumerate() {
                 if let Some(x) = c.get_mut(i + j) {
-                    *x += binomial(self.n, i) * binomial(o.n, j) * a * b;
+                    *x += ca * cb * a * b;
                 }
             }
         }
-        for (k, x) in c.iter_mut().enumerate().take(n + 1) {
-            *x /= binomial(n, k);
+        for (x, ck) in c.iter_mut().zip(binomials(n)) {
+            *x /= ck;
         }
         Self { c, n }
     }

@@ -19,7 +19,7 @@ pub const MAX_ROW: usize = 1024;
 /// The first rows of Pascal's triangle (`n <= 9`), zero past `k = n`.
 // perf: rational surface partials (`n <= 6`) and analytic/torus Bernstein polynomials (`n <= 9`)
 // ask for small rows in hot loops; reading them inline avoids a `OnceLock` check per lookup.
-const LOW: [[f64; 10]; 10] = [
+static LOW: [[f64; 10]; 10] = [
     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     [1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -93,8 +93,19 @@ fn tabled(n: usize, k: usize) -> f64 {
 
 /// Row `n` of Pascal's triangle, `C(n, k)` for `k = 0..=n`, matching [`binomial`]: read once
 /// by a loop over the row rather than looked up per term. Empty past [`MAX_ROW`].
+// perf: a low row is read without the table, which a process that asks for no other never builds
+// (190,000 instructions).
+#[inline]
 #[must_use]
 pub fn binomials(n: usize) -> &'static [f64] {
+    match LOW.get(n).and_then(|row| row.get(..=n)) {
+        Some(row) => row,
+        None => tabled_row(n),
+    }
+}
+
+/// [`binomials`] from the lazily initialized tables.
+fn tabled_row(n: usize) -> &'static [f64] {
     let common = pascal();
     match common.get(n) {
         Some(row) => row,
