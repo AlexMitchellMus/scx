@@ -27,7 +27,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
 use scx_bodyq::{closest_to_point, nurbs_twin};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
@@ -225,6 +225,44 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// A blend's refusal: its cause's stable name and what it says. A body it returns is never one.
+#[derive(Debug, Clone)]
+struct Refusal {
+    name: &'static str,
+    #[allow(dead_code, reason = "read by its Debug text")]
+    said: String,
+}
+
+impl From<InsertError> for Refusal {
+    fn from(e: InsertError) -> Self {
+        Self {
+            name: e.name(),
+            said: format!("{e:?}").chars().take(200).collect(),
+        }
+    }
+}
+
+/// `asks` on `b` as `stand` has them built: a refusal, or a body that is a solid by the full check.
+///
+/// # Panics
+///
+/// Where the body returned is no solid.
+fn blended(b: &Brep, asks: &[BlendAsk], stand: Stand) -> Result<Brep, Refusal> {
+    if asks.is_empty() {
+        return Ok(b.clone());
+    }
+    let out = stand
+        .cx(|cx| blend_with(b, asks, &BlendOptions::default(), cx))?
+        .done
+        .body;
+    let class = stand.cx(|cx| scx_check::check(&out, cx, Scope::Full).map(|c| c.class));
+    assert!(
+        matches!(class, Ok(Class::Solid)),
+        "a body that is no solid was returned: {class:?}, {asks:?}, {stand:?}"
+    );
+    Ok(out)
+}
+
 /// A prism, its rims (each edge's radius, edge `i` leaving corner `i`; 0: not asked) and its
 /// uprights, all rounded in one call.
 #[derive(Debug, Clone)]
@@ -264,7 +302,11 @@ impl Case {
     }
 
     /// The volume the uprights take, or the blend's refusal.
-    fn run(&self) -> Result<f64, String> {
+    ///
+    /// # Panics
+    ///
+    /// Where a body returned is no solid or has no finite volume.
+    fn run(&self) -> Result<f64, Refusal> {
         let plan = self.plan();
         let b = self.stand.body(&plan, self.h);
         let mut asks = Vec::new();
@@ -286,26 +328,13 @@ impl Case {
         for &(i, r) in &self.ups {
             ask([plan[i][0], plan[i][1], 0.5 * self.h], r);
         }
-        let blended = |asks: &[BlendAsk]| {
-            if asks.is_empty() {
-                return Ok(b.clone());
-            }
-            self.stand
-                .cx(|cx| blend_with(&b, asks, &BlendOptions::default(), cx))
-                .map(|d| d.done.body)
-                .map_err(|e| format!("{e:?}").chars().take(160).collect::<String>())
-        };
         let rims = asks.len() - self.ups.len();
-        let before = blended(&asks[..rims]).map_err(|e| format!("rims {e}"))?;
-        let out = blended(&asks)?;
-        let class = self
-            .stand
-            .cx(|cx| scx_check::check(&out, cx, Scope::Full).map(|c| c.class));
-        if !matches!(class, Ok(Class::Solid)) {
-            return Err(format!("not a solid: {class:?}"));
-        }
+        let before = blended(&b, &asks[..rims], self.stand)?;
+        let out = blended(&b, &asks, self.stand)?;
         let sign = if self.stand.cavity { -1.0 } else { 1.0 };
-        Ok(sign * (vol(&before) - vol(&out)))
+        let took = sign * (vol(&before) - vol(&out));
+        assert!(took.is_finite(), "{self:?}: {took}");
+        Ok(took)
     }
 }
 
@@ -410,8 +439,7 @@ fn an_upright_between_unlike_rims_is_one_solid_however_it_stands() {
     compare(&cases);
 }
 
-/// More uprights than one, and an upright whose other end is a turn of two rounds or a corner of
-/// three sizes: that end's loss is the one with the top rim sharp.
+/// More uprights than one.
 #[test]
 fn an_upright_goes_first_with_whatever_it_closes_on() {
     let rims = [3.0, 1.5];
@@ -429,6 +457,15 @@ fn an_upright_goes_first_with_whatever_it_closes_on() {
             TOL,
         ));
     }
+    compare(&cases);
+}
+
+/// An upright whose other end is a turn of two rounds or a corner of three sizes. **No
+/// independent figure**: that end's loss is read off another build, the same prism with its top
+/// rim sharp; only the top corner's is the quadrature's.
+#[test]
+fn an_upright_goes_first_with_a_turn_as_with_the_top_rim_sharp() {
+    let mut cases = Vec::new();
     for bottom in [[1.5, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 2.0]] {
         let case = Case {
             bottom,
@@ -445,14 +482,19 @@ fn an_upright_goes_first_with_whatever_it_closes_on() {
 }
 
 /// No silent wrong solid: a prism too short for its rounds, two uprights each of which waits for
-/// the other's rims, and nets with promotion off are built right or refused.
+/// the other's rims, and nets with promotion off are built right or refused, each by the cause
+/// known for it and no other.
 #[test]
 fn an_upright_with_no_room_or_no_order_is_never_wrong_without_a_word() {
-    let mut cases = Vec::new();
+    // each with the refusal it may have; without one it is built
+    let mut cases: Vec<(Case, f64, f64, Option<&str>)> = Vec::new();
     for h in [4.4, 4.51, 4.6, 5.0, 6.0] {
         for rims in [[3.0, 1.5], [1.5, 3.0]] {
             let (case, _, tol) = one(70.0, rims);
-            cases.push((Case { h, ..case }, taken(h, 70.0, 1.5, rims), tol));
+            // the rims' own bands cross on 4.4
+            let refused = (h < 4.5).then_some("blend_bands_cross");
+            let want = taken(h, 70.0, 1.5, rims);
+            cases.push((Case { h, ..case }, want, tol, refused));
         }
     }
     for other in [1, 2] {
@@ -461,6 +503,7 @@ fn an_upright_with_no_room_or_no_order_is_never_wrong_without_a_word() {
             Case::new(90.0, rims, &[(0, 1.5), (other, 3.0)]),
             taken(H, 90.0, 1.5, rims) + taken(H, 90.0, 3.0, rims),
             TOL,
+            Some("blend_mixed_order"),
         ));
     }
     // on nets, promotion off, the second pass's rail along the larger rims' mitre is not proved
@@ -470,18 +513,80 @@ fn an_upright_with_no_room_or_no_order_is_never_wrong_without_a_word() {
         promotes: false,
         ..PLAIN
     };
-    for rims in [[3.0, 1.5], [1.5, 3.0], [1.0, 1.5], [3.0, 0.0]] {
+    for (rims, refused) in [
+        ([3.0, 1.5], Some("trace_rail")),
+        ([1.5, 3.0], Some("trace_rail")),
+        ([1.0, 1.5], None),
+        ([3.0, 0.0], Some("trace_rail")),
+    ] {
         let (case, want, _) = one(70.0, rims);
-        cases.push((Case { stand, ..case }, want, 1e-4));
+        cases.push((Case { stand, ..case }, want, 1e-4, refused));
     }
     let mut wrong = Vec::new();
-    for (case, want, tol) in &cases {
+    for (case, want, tol, refused) in &cases {
         let got = case.run();
-        let row = format!("{case:?}: {got:?}, true {want:.6}");
+        let row = format!("{case:?}: {got:?}, true {want:.6}, may refuse {refused:?}");
         println!("{row}");
-        if got.is_ok_and(|v| (v - want).abs() > *tol) {
+        let ok = match &got {
+            Ok(v) => (v - want).abs() <= *tol,
+            Err(e) => *refused == Some(e.name),
+        };
+        if !ok {
             wrong.push(row);
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A block of 20 less a step, its convex upright `a` and the front edge over it rounded 2, the step's
+/// own top edge 1 and the step's foot, concave, 0.8. As nets the larger pair would go first, and `a`
+/// ends on the foot, which bends the other way: that corner is built by passes of its own, so
+/// the blend is refused by name, as main refused it. Between stored planes the smaller round goes
+/// first and it is built.
+#[test]
+fn a_larger_pair_that_reaches_the_other_bend_beside_nets_is_refused() {
+    let square = |a: f64, b: f64, c: f64, d: f64| [[a, b], [c, b], [c, d], [a, d]];
+    let block = PLAIN.prism(&square(-10.0, -10.0, 10.0, 10.0), [-10.0, 20.0]);
+    let notch = PLAIN.prism(&square(0.0, 1.0, 30.0, 30.0), [0.0, 30.0]);
+    let step = PLAIN
+        .cx(|cx| boolean(&block, &notch, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let twin = nurbs_twin(&step, &[]).unwrap().body;
+    let picks = [
+        ([10.0, 1.0, 5.0], 2.0),
+        ([10.0, -5.0, 10.0], 2.0),
+        ([5.0, 1.0, 10.0], 1.0),
+        ([5.0, 1.0, 0.0], 0.8),
+    ];
+    let asks = |b: &Brep| -> Vec<BlendAsk> {
+        picks
+            .iter()
+            .map(|&(p, r)| BlendAsk {
+                edges: vec![edge_at(b, Point3::new(p[0], p[1], p[2]))],
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            })
+            .collect()
+    };
+    let planes = blended(&step, &asks(&step), PLAIN).map(|out| vol(&out) - vol(&step));
+    println!("planes {planes:?}");
+    let mut bad = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for promotes in [true, false] {
+            let stand = Stand {
+                proofs,
+                promotes,
+                ..PLAIN
+            };
+            let got = blended(&twin, &asks(&twin), stand).map(|out| vol(&out) - vol(&twin));
+            let row = format!("{proofs:?} {promotes}: {got:?}");
+            println!("{row}");
+            if !got.is_err_and(|e| e.name == "blend_via_setback") {
+                bad.push(row);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(planes.is_ok(), "{planes:?}");
 }

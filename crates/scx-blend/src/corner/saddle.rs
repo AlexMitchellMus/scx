@@ -72,7 +72,7 @@
 //!
 //! **Rounds that hang together** (row `PF10347`). Where the odd edge of a corner of one convexity
 //! and unequal radii ends on other asked edges, at the corner of three equal radii say, their
-//! rounds close on the odd one there and go in its pass ([`with_odd`]). The setback fill took
+//! rounds close on the odd one there and go in its pass (`super::hang`). The setback fill took
 //! another solid without a word: a prism's 70 degree upright rounded 1.5 between a top rim of 3
 //! and a bottom rim of 1.5 lost 23.63 mm3 for 19.40. Where they reach the pair of another
 //! saddle corner, that corner's odd edge goes first and this one is found again in the second
@@ -80,7 +80,11 @@
 //! reach a round of the other bend the corner keeps the setback fill, still another solid.
 //!
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
-//! corners, three directions and two lengths each.
+//! corners, three directions and two lengths each. Where rounds hang together, each asked edge and
+//! the edges at its vertices once more, charged and polled, and again after odd edges are left to
+//! the setback fill for rounds of both bends.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -91,10 +95,11 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
+use super::hang::{Group, Kind, Picks, ends};
 use super::{away, ball_round, plane_round, same_radius, size_of};
 use crate::insert::RollRefusedWhy;
 use crate::plan::{Bend, Plan};
-use crate::{BlendAsk, CornerKind, InsertError};
+use crate::{BlendAsk, CornerEvent, CornerKind, InsertError, SetbackWhy};
 
 /// How near square (a cosine) to both pair edges the odd edge stands square to `A` (the pin's
 /// `1e-6`): the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
@@ -877,7 +882,7 @@ struct Candidate {
     /// pin's `overflows_odd`): the second pass takes the odd round whole on purpose.
     overflows: bool,
     /// A corner of one convexity and unequal radii: its odd edge may end on other asked edges, whose
-    /// rounds then go with the odd one ([`with_odd`], row `PF10347`).
+    /// rounds then go with the odd one (`super::hang`, row `PF10347`).
     unlike: bool,
     /// A mixed corner that needs no passes of its own: below the fold, which the one pass builds
     /// too (row `PF7198`), or under a curved or leaning face, which [`rolled`] or the one pass's
@@ -906,11 +911,6 @@ pub(crate) fn saddle(
     stop: &Stop,
 ) -> Result<Option<Saddle>, InsertError> {
     let tol = body.resolution().approx().mm();
-    let asked = |e: EdgeId| {
-        plan.chains()
-            .iter()
-            .any(|c| c.chain().links().iter().any(|l| l.covers(e)))
-    };
     let mut candidates: Vec<Candidate> = Vec::new();
     for c in plan.corners() {
         if !matches!(c.kind(), CornerKind::Meet { .. } | CornerKind::Mixed)
@@ -947,119 +947,135 @@ pub(crate) fn saddle(
         return Ok(None);
     }
     // a companion needs no passes of its own (rows PF7198, PF8191)
-    let needed: Vec<EdgeId> = candidates
+    let needed: BTreeSet<EdgeId> = candidates
         .iter()
         .filter(|c| !c.companion)
         .map(|c| c.corner.odd)
         .collect();
     candidates.retain(|c| needed.contains(&c.corner.odd));
+    let picked: BTreeSet<EdgeId> = plan
+        .chains()
+        .iter()
+        .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
+        .collect();
     // an odd edge's other end is a saddle corner of the same edge or has no other asked edge;
     // of unlike radii in one convexity it may end on any (row PF10347)
-    let mut odd: Vec<EdgeId> = Vec::new();
-    for c in &candidates {
-        if !odd.contains(&c.corner.odd) {
-            odd.push(c.corner.odd);
-        }
-    }
-    let (odd, mut hung): (Vec<EdgeId>, Vec<EdgeId>) = odd.into_iter().partition(|&e| {
+    let at: BTreeSet<(EdgeId, VertexId)> = candidates
+        .iter()
+        .map(|c| (c.corner.odd, c.corner.vertex))
+        .collect();
+    let odds: BTreeSet<EdgeId> = at.iter().map(|&(e, _)| e).collect();
+    let (odd, mut hung): (BTreeSet<EdgeId>, BTreeSet<EdgeId>) = odds.into_iter().partition(|&e| {
         body.edge(e).is_some_and(|edge| {
             edge.ends().into_iter().all(|v| {
-                candidates
-                    .iter()
-                    .any(|c| c.corner.odd == e && c.corner.vertex == v)
-                    || body
-                        .vertex(v)
-                        .is_some_and(|x| x.edges().all(|o| o.id() == e || !asked(o.id())))
+                at.contains(&(e, v))
+                    || body.vertex(v).is_some_and(|x| {
+                        x.edges().all(|o| o.id() == e || !picked.contains(&o.id()))
+                    })
             })
         })
     });
-    hung.retain(|&e| {
-        let mut on = candidates.iter().filter(|c| c.corner.odd == e);
-        on.all(|c| c.unlike)
-    });
+    for c in candidates.iter().filter(|c| !c.unlike) {
+        hung.remove(&c.corner.odd);
+    }
     // nor a pair edge of another corner, whose pair is not itself first
     let crossed = |c: &Candidate| c.corner.pair.iter().any(|p| odd.contains(p));
     // an edge taken with a companion keeps both its corners or neither
-    let parted: Vec<EdgeId> = candidates
-        .iter()
-        .map(|c| c.corner.odd)
-        .filter(|&o| {
-            let mut on = candidates.iter().filter(|c| c.corner.odd == o);
-            on.clone().any(|c| c.companion) && on.any(crossed)
-        })
-        .collect();
+    let odds_of = |which: &dyn Fn(&Candidate) -> bool| -> BTreeSet<EdgeId> {
+        let on = candidates.iter().filter(|c| which(c));
+        on.map(|c| c.corner.odd).collect()
+    };
+    let (companions, cut) = (odds_of(&|c| c.companion), odds_of(&crossed));
     let stays = |c: &Candidate| {
-        (odd.contains(&c.corner.odd) || hung.contains(&c.corner.odd))
+        let o = &c.corner.odd;
+        (odd.contains(o) || hung.contains(o))
             && !crossed(c)
-            && !parted.contains(&c.corner.odd)
+            && !(companions.contains(o) && cut.contains(o))
     };
     candidates.retain(stays);
     // room along each edge for every corner on it, summed
     let fits =
         |run: &[EdgeId], need: f64| length_of(body, run).is_some_and(|len| roomy(need, len, tol));
-    let mut dropped: Vec<EdgeId> = Vec::new();
+    // by odd edge the pair radii of its corners and their number, by pair edge the setbacks on it
+    let mut reaches: BTreeMap<EdgeId, (f64, usize)> = BTreeMap::new();
+    let mut backs: BTreeMap<EdgeId, f64> = BTreeMap::new();
+    for c in &candidates {
+        let (reach, corners) = reaches.entry(c.corner.odd).or_default();
+        *reach += c.corner.radius;
+        *corners += 1;
+        for (e, back) in c.corner.pair.into_iter().zip(c.setback) {
+            *backs.entry(e).or_default() += back;
+        }
+    }
+    let mut dropped: BTreeSet<EdgeId> = BTreeSet::new();
     for c in &candidates {
         let o = c.corner.odd;
-        let reach: f64 = candidates
-            .iter()
-            .filter(|x| x.corner.odd == o)
-            .map(|x| x.corner.radius)
-            .sum();
+        let (reach, corners) = reaches.get(&o).copied().unwrap_or_default();
         let crowded = c.corner.runs.iter().any(|run| {
-            let back: f64 = candidates
-                .iter()
-                .flat_map(|x| x.corner.pair.into_iter().zip(x.setback))
-                .filter(|(e, _)| run.contains(e))
-                .map(|(_, back)| back)
-                .sum();
+            let back: f64 = run.iter().filter_map(|e| backs.get(e)).sum();
             !fits(run, back)
         });
         // one overflowing corner on the odd edge: the second pass takes its round whole
-        let single_overflow =
-            c.overflows && candidates.iter().filter(|x| x.corner.odd == o).count() == 1;
-        if (crowded || !(single_overflow || fits(&[o], reach))) && !dropped.contains(&o) {
-            dropped.push(o);
+        let single_overflow = c.overflows && corners == 1;
+        if crowded || !(single_overflow || fits(&[o], reach)) {
+            dropped.insert(o);
         }
     }
     candidates.retain(|c| !dropped.contains(&c.corner.odd));
     if candidates.is_empty() {
         return Ok(None);
     }
-    // one whose rounds hang together with some of the other bend keeps its route: their corner is
-    // built by passes of its own (`crate::mixed`), in another order. Its corner is one of the
-    // others' then, so they are read again
-    loop {
-        let corners: Vec<&SaddleCorner> = candidates.iter().map(|c| &c.corner).collect();
-        let mixed: Vec<EdgeId> = corners
-            .iter()
-            .map(|c| c.odd)
-            .filter(|&e| hung.contains(&e))
-            .filter(|&e| with_odd(body, plan, &asked, &corners, e) == Hung::BothBends)
-            .collect();
-        if mixed.is_empty() {
-            break;
+    // the odd edges, each hung one with the rounds that hang together with it; one that hangs
+    // together with a corner's pair waits, and its corner is found again in the second pass (row
+    // PF10347)
+    // perf: the edges are read again after odd edges are given up below, at most once for each
+    let mut groups: Vec<Group> = Vec::new();
+    if candidates.iter().any(|c| hung.contains(&c.corner.odd)) {
+        let picks = Picks::read(body, plan, budget, stop)?;
+        loop {
+            let (mut apart, mut waits) = (BTreeSet::new(), BTreeSet::new());
+            for c in &candidates {
+                stop.check()?;
+                budget.charge(1)?;
+                apart.insert(c.corner.vertex);
+                waits.extend(c.corner.runs.iter().flatten().copied());
+            }
+            let from = candidates.iter().map(|c| c.corner.odd);
+            let from = from.filter(|e| hung.contains(e));
+            groups = picks.groups(body, from, &apart, &waits, budget, stop)?;
+            // one whose rounds hang together with some of the other bend keeps its route: their
+            // corner is built by passes of its own (`crate::mixed`), in another order (row
+            // PF10414). Its corner is one of the others' then, so they are read again
+            let mixed: BTreeSet<EdgeId> = groups
+                .iter()
+                .filter(|g| g.kind == Kind::BothBends)
+                .flat_map(|g| g.edges.iter().copied())
+                .filter(|e| hung.contains(e) && !waits.contains(e))
+                .collect();
+            if mixed.is_empty() {
+                break;
+            }
+            candidates.retain(|c| !mixed.contains(&c.corner.odd));
         }
-        candidates.retain(|c| !mixed.contains(&c.corner.odd));
+        if candidates.is_empty() {
+            return Ok(None);
+        }
     }
-    if candidates.is_empty() {
-        return Ok(None);
-    }
-    // the odd edges, each with the rounds that hang together with it; one that hangs together with
-    // a corner's pair waits, and its corner is found again in the second pass (row PF10347)
-    let corners: Vec<&SaddleCorner> = candidates.iter().map(|c| &c.corner).collect();
+    let group_of: BTreeMap<EdgeId, &Group> = groups
+        .iter()
+        .filter_map(|g| g.edges.first().map(|&e| (e, g)))
+        .collect();
     let mut first: Vec<EdgeId> = Vec::new();
-    for c in &corners {
-        if first.contains(&c.odd) {
-            continue;
-        }
-        if let Hung::Together(group) = with_odd(body, plan, &asked, &corners, c.odd) {
-            first.extend(
-                group
-                    .into_iter()
-                    .filter(|e| !first.contains(e))
-                    .collect::<Vec<_>>(),
-            );
-        }
+    let mut leads: BTreeSet<EdgeId> = BTreeSet::new();
+    for c in &candidates {
+        let o = c.corner.odd;
+        let with = match group_of.get(&o) {
+            Some(g) if g.kind == Kind::Together => g.edges.as_slice(),
+            // in the group of an odd edge before it, or one that waits
+            _ if hung.contains(&o) => &[],
+            _ => &[o],
+        };
+        first.extend(with.iter().filter(|&&e| leads.insert(e)));
     }
     if first.is_empty() {
         let vertex = candidates.first().map(|c| c.corner.vertex);
@@ -1069,13 +1085,13 @@ pub(crate) fn saddle(
             }),
         );
     }
-    candidates.retain(|c| first.contains(&c.corner.odd));
+    candidates.retain(|c| leads.contains(&c.corner.odd));
     // every other asked edge goes second: none left means one pass
     if !plan.chains().iter().any(|c| {
         c.chain()
             .links()
             .iter()
-            .any(|l| l.pieces().iter().any(|e| !first.contains(&e)))
+            .any(|l| l.pieces().iter().any(|e| !leads.contains(&e)))
     }) {
         return Ok(None);
     }
@@ -1087,77 +1103,6 @@ pub(crate) fn saddle(
         doubt: None,
         in_turn: false,
     }))
-}
-
-/// The asked edges whose rounds hang together with that of the odd edge `odd` (row `PF10347`):
-/// `odd`, and every asked edge that shares a vertex with one of them other than a saddle corner's.
-/// Their rounds close on each other there, so they are built in one pass: an upright round of 1.5
-/// between a top rim of 3 and a bottom rim of 1.5 goes first with the bottom rim, whose ball
-/// closes their corner, and the top rim rolls round it after.
-///
-/// Work: each edge's vertices once, and the asked edges at them.
-fn with_odd(
-    body: &Brep,
-    plan: &Plan,
-    asked: &impl Fn(EdgeId) -> bool,
-    corners: &[&SaddleCorner],
-    odd: EdgeId,
-) -> Hung {
-    let bend = super::bend_of(plan, odd);
-    let mut group = vec![odd];
-    let mut waits = false;
-    let mut i = 0;
-    while let Some(&e) = group.get(i) {
-        i += 1;
-        if super::bend_of(plan, e) != bend {
-            return Hung::BothBends;
-        }
-        if corners
-            .iter()
-            .any(|c| c.runs.iter().any(|run| run.contains(&e)))
-        {
-            waits = true;
-            continue;
-        }
-        hang(body, asked, e, &mut group, |v| {
-            corners.iter().any(|c| c.vertex == v)
-        });
-    }
-    if waits {
-        Hung::Waits
-    } else {
-        Hung::Together(group)
-    }
-}
-
-/// What [`with_odd`] reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Hung {
-    /// The odd edge and the edges whose rounds go with it.
-    Together(Vec<EdgeId>),
-    /// One of them is an edge of a saddle corner that goes after that corner's odd one.
-    Waits,
-    /// Rounds of both bends hang together with the odd one.
-    BothBends,
-}
-
-/// Adds to `group` the asked edges that share a vertex with `e`, but for the vertices `apart`.
-fn hang(
-    body: &Brep,
-    asked: &impl Fn(EdgeId) -> bool,
-    e: EdgeId,
-    group: &mut Vec<EdgeId>,
-    apart: impl Fn(VertexId) -> bool,
-) {
-    let ends = body.edge(e).map(scx_brep::Edge::ends);
-    for v in ends.into_iter().flatten().filter(|&v| !apart(v)) {
-        let at = body.vertex(v).map(|x| x.edges().map(scx_brep::Edge::id));
-        for o in at.into_iter().flatten() {
-            if !group.contains(&o) && asked(o) {
-                group.push(o);
-            }
-        }
-    }
 }
 
 /// Of a convex corner at `v` of three asked plane rounds of one radius `r`, the slot in
@@ -1493,15 +1438,23 @@ pub(crate) fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [Face
 ///
 /// # Errors
 ///
-/// The vertex where the orders do not agree: such a corner at the end of an edge that would go
-/// first for one corner and second for another, or the end of an edge going first at another
-/// asked edge that goes second, where there is no corner. The fill in its place is another solid.
+/// [`InsertError::ViaSetback`] at the vertex where the orders do not agree: such a corner at the
+/// end of an edge that would go first for one corner and second for another, or a vertex where the
+/// rounds that hang together with those going first bend both ways. The fill in its place is
+/// another solid. A spent budget or a stop.
 pub(crate) fn larger_first(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     saddle: Saddle,
-) -> Result<Saddle, VertexId> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Saddle, InsertError> {
+    let disputed = |vertex: VertexId| InsertError::ViaSetback {
+        vertex,
+        event: CornerEvent::Ball,
+        why: SetbackWhy::UnequalSizes,
+    };
     let small = |c: &SaddleCorner| {
         (c.nets && !c.beside)
             .then(|| size_of(plan, asks, c.odd))
@@ -1513,17 +1466,18 @@ pub(crate) fn larger_first(
         return Ok(saddle);
     }
     let mut turned: Vec<VertexId> = Vec::new();
-    let (mut first, mut second): (Vec<EdgeId>, Vec<EdgeId>) = (Vec::new(), Vec::new());
+    let (mut first, mut second): (Vec<EdgeId>, BTreeSet<EdgeId>) = (Vec::new(), BTreeSet::new());
+    let mut led: BTreeSet<EdgeId> = BTreeSet::new();
     let mut corners = Vec::with_capacity(saddle.corners.len());
     for c in saddle.corners {
         let (leads, follows) = if let Some(radius) = small(&c) {
             let ([a, b], at) = (c.pair, c.vertex);
             turned.push(at);
             let (fa, fb) = (
-                crate::flat_corner::two_faces(body, a).ok_or(at)?,
-                crate::flat_corner::two_faces(body, b).ok_or(at)?,
+                crate::flat_corner::two_faces(body, a).ok_or_else(|| disputed(at))?,
+                crate::flat_corner::two_faces(body, b).ok_or_else(|| disputed(at))?,
             );
-            let (plane, _, _) = shared_face(fa, fb).ok_or(at)?;
+            let (plane, _, _) = shared_face(fa, fb).ok_or_else(|| disputed(at))?;
             corners.push(SaddleCorner {
                 vertex: c.vertex,
                 odd: a,
@@ -1540,47 +1494,24 @@ pub(crate) fn larger_first(
             corners.push(c);
             order
         };
-        for (es, to) in [(leads, &mut first), (follows, &mut second)] {
-            for e in es {
-                if !to.contains(&e) {
-                    to.push(e);
-                }
-            }
-        }
+        first.extend(leads.into_iter().filter(|&e| led.insert(e)));
+        second.extend(follows);
     }
-    let asked = |e: EdgeId| {
-        plan.chains()
-            .iter()
-            .any(|c| c.chain().links().iter().any(|l| l.covers(e)))
-    };
-    let ends = |e: EdgeId| {
-        let ends = body.edge(e).map(scx_brep::Edge::ends);
-        ends.into_iter().flatten()
-    };
-    // the rounds that hang together with those going first go with them (row PF10347)
-    let mut i = 0;
-    while let Some(&e) = first.get(i) {
-        hang(body, &asked, e, &mut first, |v| {
-            corners.iter().any(|c| c.vertex == v)
-        });
-        i += 1;
-    }
+    // the rounds that hang together with those going first go with them (row PF10347), so where one
+    // of those ends, any other asked edge goes first too or is a corner's
+    let apart: BTreeSet<VertexId> = corners.iter().map(|c| c.vertex).collect();
+    let picks = Picks::read(body, plan, budget, stop)?;
+    let first = picks
+        .with_hung(body, first, &apart, budget, stop)?
+        .map_err(disputed)?;
     // an edge first and second is so for the corners at its two ends, one of them turned about
     // (the saddle's own orders agree)
     if let Some(&e) = first.iter().find(|e| second.contains(e))
-        && let Some(at) = (ends(e).find(|v| turned.contains(v))).or_else(|| turned.first().copied())
+        && let Some(at) = ends(body, e)
+            .find(|v| turned.contains(v))
+            .or_else(|| turned.first().copied())
     {
-        return Err(at);
-    }
-    // where an edge going first ends, any other asked edge goes first too or is a corner's
-    let agreed = |v: VertexId| {
-        corners.iter().any(|c| c.vertex == v)
-            || body
-                .vertex(v)
-                .is_some_and(|x| x.edges().all(|o| first.contains(&o.id()) || !asked(o.id())))
-    };
-    if let Some(at) = first.iter().flat_map(|&e| ends(e)).find(|&v| !agreed(v)) {
-        return Err(at);
+        return Err(disputed(at));
     }
     Ok(Saddle {
         first,
@@ -1747,13 +1678,143 @@ mod tests {
                 .unwrap()
                 .unwrap_or_else(|| panic!("{radii:?}"));
             assert!(on.corners[0].nets, "{radii:?}");
-            let order = larger_first(&twin, &plan, &asks, on.clone()).unwrap();
+            let order = {
+                let mut all = Budget::unlimited();
+                larger_first(&twin, &plan, &asks, on.clone(), &mut all, &stop).unwrap()
+            };
             let led = if radii[2] < 2.0 { &e[..2] } else { &e[2..] };
             assert_eq!(order.first.len(), led.len(), "{radii:?}");
             assert!(led.iter().all(|x| order.first.contains(x)), "{radii:?}");
             on.corners[0].nets = false;
             assert_eq!(Some(on), planned(&b, &asks), "{radii:?}");
         }
+    }
+
+    /// A regular prism of `n` sides of 40 and height 20, its top edges asked at 3 and every other
+    /// edge at 1.5: each top corner's upright is an odd edge, and all of them hang together
+    /// over the bottom edges.
+    fn ring(n: u32) -> (Brep, Vec<BlendAsk>, Plan) {
+        let half = core::f64::consts::PI / f64::from(n);
+        let big = 20.0 / fmath::sin(half);
+        let points: Vec<Point3> = [0.0, 20.0]
+            .into_iter()
+            .flat_map(|z| {
+                (0..n).map(move |i| {
+                    let (s, c) = fmath::sin_cos(2.0 * half * f64::from(i));
+                    Point3::new(big * c, big * s, z)
+                })
+            })
+            .collect();
+        let n = n as usize;
+        let mut rings: Vec<Vec<usize>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+        rings.extend((0..n).map(|i| {
+            let j = (i + 1) % n;
+            vec![i, j, j + n, i + n]
+        }));
+        let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+        let mut own = scx_brep::op::PlainCx::new();
+        let body = scx_make::polyhedron(&points, &rings, &mut own.cx(&Document::default()))
+            .unwrap()
+            .body;
+        let top = |e: &scx_brep::Edge<'_>| {
+            let [a, b] = [e.start(), e.end()].map(|v| v.point().z);
+            a > 10.0 && b > 10.0
+        };
+        let (big, small): (Vec<_>, Vec<_>) = body.edges().partition(top);
+        let edges: Vec<EdgeId> = big.iter().chain(&small).map(|e| e.id()).collect();
+        let radii: Vec<f64> = big
+            .iter()
+            .map(|_| 3.0)
+            .chain(small.iter().map(|_| 1.5))
+            .collect();
+        let asks = asks(&edges, &radii);
+        let plan = crate::plan::plan(
+            &body,
+            &asks,
+            body.resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        (body, asks, plan)
+    }
+
+    /// Row `PF10347` (t2's review 1342T): the uprights of a regular prism all hang together, and
+    /// their group is walked once, not once from each: 19 units a side, whatever the sides.
+    /// (Each of 3 edges read once, each of 2 vertices' 3 edges once; a corner and an odd edge
+    /// each once; the group's 2 edges once, their 3 ends below once, and a bottom vertex's 3 edges.)
+    #[test]
+    fn a_ring_of_uprights_that_hang_together_is_walked_once() {
+        for n in [4, 16, 64] {
+            let (body, asks, plan) = ring(n);
+            let mut budget = Budget::unlimited();
+            let opts = crate::BlendOptions::default();
+            let found = saddle(&body, &plan, &asks, &opts, &mut budget, &Stop::new())
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.corners.len(), n as usize);
+            assert_eq!(found.first.len(), 2 * n as usize);
+            assert_eq!(budget.used(), 19 * u64::from(n), "{n} sides");
+        }
+    }
+
+    /// Every budget short of the walk's work is said to be spent, and a stop ends each part of it.
+    #[test]
+    fn a_walk_cut_short_says_so() {
+        let (body, asks, plan) = ring(4);
+        let (opts, stop) = (crate::BlendOptions::default(), Stop::new());
+        for limit in 0..19 * 4 {
+            let mut short = Budget::new(limit);
+            let got = saddle(&body, &plan, &asks, &opts, &mut short, &stop);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{limit}: {got:?}"
+            );
+        }
+        let mut all = Budget::unlimited();
+        let picks = Picks::read(&body, &plan, &mut all, &stop).unwrap();
+        let set = Stop::new();
+        set.set();
+        let read = Picks::read(&body, &plan, &mut all, &set).map(|_| ());
+        assert!(matches!(read, Err(InsertError::Stopped)), "{read:?}");
+        let from = body.edges().map(scx_brep::Edge::id);
+        let (apart, waits) = (BTreeSet::new(), BTreeSet::new());
+        let grouped = picks.groups(&body, from, &apart, &waits, &mut all, &set);
+        assert!(matches!(grouped, Err(InsertError::Stopped)), "{grouped:?}");
+        let got = saddle(&body, &plan, &asks, &opts, &mut all, &set);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    }
+
+    /// The same of the larger pair's walk beside nets.
+    #[test]
+    fn the_larger_pair_s_walk_cut_short_says_so() {
+        let b = scx_bodyq::nurbs_twin(&block(20.0, 20.0, 20.0), &[])
+            .unwrap()
+            .body;
+        let asks = asks(&corner(&b), &[2.0, 2.0, 1.0]);
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let tol = b.resolution().approx();
+        let plan = crate::plan::plan(&b, &asks, tol, &mut all, &stop).unwrap();
+        let opts = crate::BlendOptions::default();
+        let on = saddle(&b, &plan, &asks, &opts, &mut all, &stop)
+            .unwrap()
+            .unwrap();
+        let mut work = Budget::unlimited();
+        larger_first(&b, &plan, &asks, on.clone(), &mut work, &stop).unwrap();
+        assert!(work.used() > 0);
+        for limit in 0..work.used() {
+            let mut short = Budget::new(limit);
+            let got = larger_first(&b, &plan, &asks, on.clone(), &mut short, &stop);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{limit}: {got:?}"
+            );
+        }
+        let set = Stop::new();
+        set.set();
+        let got = larger_first(&b, &plan, &asks, on, &mut all, &set);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
     }
 
     /// The equal corner whose short edge ends at a cliff (row `PF5591`) is taken between stored
@@ -2062,7 +2123,7 @@ mod tests {
             rec.surface = bent.clone();
         }
         draft
-            .merge_faces_across(upright, &std::collections::BTreeSet::new(), &doc)
+            .merge_faces_across(upright, &BTreeSet::new(), &doc)
             .unwrap();
         let slab = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
         let e = [

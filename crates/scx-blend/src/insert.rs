@@ -14475,10 +14475,14 @@ fn saddle_ahead(
     let found = match plan {
         // a corner the passes refuse beside nets does not go ahead (row PF7566)
         Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
-            .map(|s| s.is_some_and(|s| corner::saddle::larger_first(body, &plan, asks, s).is_ok()))
+            .and_then(|s| {
+                s.map(|s| corner::saddle::larger_first(body, &plan, asks, s, &mut budget, cx.stop))
+                    .transpose()
+            })
+            .map(|s| s.is_some())
             .or_else(|e| match e {
-                // nor corners no order of the passes meets (row PF10347)
-                InsertError::MixedOrder { .. } => Ok(false),
+                // nor corners no order of the passes meets (row PF10347); any other error is said
+                InsertError::MixedOrder { .. } | InsertError::ViaSetback { .. } => Ok(false),
                 e => Err(e),
             }),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
@@ -14709,13 +14713,7 @@ fn saddle_first(
     };
     // beside nets a smaller odd round goes second, along the crease of the larger two (row
     // PF7351); where the corners' orders do not agree the fill in its place is another solid
-    let saddle = corner::saddle::larger_first(body, plan, asks, saddle).map_err(|vertex| {
-        InsertError::ViaSetback {
-            vertex,
-            event: CornerEvent::Ball,
-            why: SetbackWhy::UnequalSizes,
-        }
-    })?;
+    let saddle = corner::saddle::larger_first(body, plan, asks, saddle, budget, cx.stop)?;
     let done = match saddle_passes(body, plan, asks, opts, &saddle, cx, budget)? {
         Passed::Built(done) => *done,
         // the rim left no one mitre at a wall: the setback would take off more than the ball,
@@ -39401,6 +39399,71 @@ mod tests {
             }
         }
         draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Row PF10347 (t2's review 1342T): the look ahead at a net block's corner of 2, 2 and 1 says
+    /// that its budget ran out, up to the last unit of the larger pair's walk, and not that no
+    /// passes take the corner.
+    #[test]
+    fn a_look_ahead_cut_short_is_no_answer() {
+        use super::{InsertError, saddle_ahead};
+        use crate::{BlendAsk, BlendOptions, Size};
+        use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+        use scx_brep::{Document, Edge};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Point3;
+        use scx_surface::blend::Section;
+
+        let doc = Document::default();
+        let side = Length::from_mm(20.0);
+        let mut own = PlainCx::new();
+        let body = scx_make::block(&Frame::WORLD, [side; 3], &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let corner = body
+            .vertices()
+            .find(|v| v.point().distance(Point3::new(0.0, 0.0, 0.0)) < 1e-9)
+            .unwrap();
+        let asks: Vec<BlendAsk> = corner
+            .edges()
+            .map(Edge::id)
+            .zip([2.0, 2.0, 1.0])
+            .map(|(e, r)| BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let ahead = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            saddle_ahead(&body, &asks, &BlendOptions::default(), &mut cx)
+        };
+        // the least budget it answers on
+        let (mut short, mut enough) = (0, 1);
+        while !matches!(ahead(enough), Ok(true)) {
+            assert!(enough < 1 << 40, "{:?}", ahead(enough));
+            (short, enough) = (enough, enough * 2);
+        }
+        while enough - short > 1 {
+            let mid = short + (enough - short) / 2;
+            if matches!(ahead(mid), Ok(true)) {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        for limit in enough.saturating_sub(12)..enough {
+            let got = ahead(limit);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{limit} of {enough}: {got:?}"
+            );
+        }
     }
 
     /// Row PF7105 (t2's review 1239M): the crest ends of two chains on the top edge of a hole of

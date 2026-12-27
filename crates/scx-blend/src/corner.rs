@@ -58,6 +58,7 @@
 pub(crate) mod bevel_rim;
 pub(crate) mod curved;
 pub(crate) mod curved_rim;
+mod hang;
 pub(crate) mod leaning_rim;
 pub(crate) mod quadric_ball;
 pub(crate) mod saddle;
