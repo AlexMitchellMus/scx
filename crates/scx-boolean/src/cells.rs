@@ -869,8 +869,8 @@ pub(crate) fn touches(
 /// through it). A cylinder's wall a hair past a cone's end touches it on their own traced section,
 /// so a net curve is read as any other.
 ///
-/// Every shared edge there is counted, by its branches ([`branches_within`]): one for each of its
-/// ends at `p`, two for each time it runs through. More than two are passages that cross at the
+/// Every shared edge there is counted, by its branches ([`branches_within`]): one where it ends at
+/// `p`, two for each time it runs through. More than two are passages that cross at the
 /// touch, as in the figure eight of a ball and a cylinder touching it from inside. The faces are
 /// pinched there and no edge joins them across it, so the touch stays refused. So does one where
 /// an edge is not told to pass or to stand clear: it may be a passage more.
