@@ -2471,9 +2471,9 @@ mod tests {
     /// proved apart.
     #[test]
     fn places_a_rounding_past_the_tolerance_are_one_where_the_curve_stays() {
-        let (c, ce) = slow(&[(-1.0, 0.0), (2.0, 0.0)]);
+        let (c, ce) = slow(&[-1.0, 0.0, 3.0 / 32.0, 1.0].map(|t| (t, 0.0)));
         assert!(!proved_apart(&c, [0.0, NEARLY], 1e-6));
-        assert!(proved_apart(&c, [0.0, 2.0 * NEARLY], 1e-6));
+        assert!(proved_apart(&c, [-NEARLY, NEARLY], 1e-6));
         let s = sheet(0.0);
         let Surface::Nurbs(n) = &s else { panic!() };
         let hulls = s.hulls().unwrap();
