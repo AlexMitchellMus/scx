@@ -177,7 +177,7 @@ fn sound_but_bore_on_shelf(source: &Brep, out: &Brep) {
         .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
     let wall = walls.next().unwrap().surface();
     assert!(walls.next().is_none(), "one bore");
-    let mut one = |holds: &mut dyn FnMut(Point3) -> bool| {
+    let one = |holds: &mut dyn FnMut(Point3) -> bool| {
         let mut found = out.faces().filter(|f| {
             matches!(f.surface(), Surface::Nurbs(_))
                 && f.uses().all(|u| {

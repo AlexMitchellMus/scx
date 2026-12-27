@@ -112,7 +112,7 @@ impl Reshape {
         lp: usize,
     ) -> Option<EdgeId> {
         let lp = face.loops().nth(lp)?;
-        let edges = lp.uses().filter_map(|u| u.edge().map(|e| e.id()));
+        let edges = lp.uses().filter_map(|u| u.edge().map(scx_brep::Edge::id));
         let on: BTreeSet<EdgeId> = edges.filter(|e| self.unproved.contains(e)).collect();
         let mut on = on.into_iter();
         match (on.next(), on.next()) {
@@ -1624,9 +1624,9 @@ mod tests {
                 &stop,
             );
             work.wide = BTreeMap::from([
-                (round, Surface::Torus(ring.clone())),
+                (round, Surface::Torus(ring)),
                 (bevel, cone(axis, Vec3::Z)),
-                (lid, Surface::Plane(top.clone())),
+                (lid, Surface::Plane(top)),
             ]);
             let ends = around(&body, edge.id(), edge.ends(), [wall, round]).unwrap();
             let sides = ends.unwrap().sides;
