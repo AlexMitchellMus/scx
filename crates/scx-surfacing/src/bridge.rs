@@ -1558,6 +1558,7 @@ fn chain_lines<'b>(
         };
         let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
         let res = cx.doc.resolution();
+        let (budget, stop) = (&mut cx.budget(), cx.stop);
         ChainLine::new(
             s.body,
             s.chain,
@@ -1567,6 +1568,8 @@ fn chain_lines<'b>(
             MIN_IN_PLANE,
             s.order,
             res,
+            budget,
+            stop,
         )
         .map_err(BridgeError::Frames)
     };

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::rational::Rational;
 use scx_num::vector2d::Point2;
@@ -114,11 +115,12 @@ fn v(x: f64, y: f64, z: f64) -> Vec3 {
 
 /// The frames of an edge read each way: square out of the face, along `out` and against it.
 fn all_ways(b: &Brep, e: &[EdgeId], out: Vec3) -> Vec<SectionFrame> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut f = section_frames_outward(b, e, out, 7).unwrap();
     f.extend(section_frames(b, e, out, 7, 0.1).unwrap());
     f.extend(section_frames(b, e, -out, 7, 0.1).unwrap());
-    f.extend(section_frames_across(b, e, out, 7, 0.1).unwrap());
-    f.extend(section_frames_across(b, e, -out, 7, 0.1).unwrap());
+    f.extend(section_frames_across(b, e, out, 7, 0.1, &mut budget, &stop).unwrap());
+    f.extend(section_frames_across(b, e, -out, 7, 0.1, &mut budget, &stop).unwrap());
     f
 }
 
@@ -661,6 +663,8 @@ fn a_slanting_edge_beside_the_knot_is_read_where_it_is() {
                 0.1,
                 EndOrder::G3,
                 doc().resolution(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
             )
             .unwrap();
             for off in [0.5, 0.9, 1.05, 1.1, 2.0, 10.0].map(|n| n * zone) {
@@ -1034,7 +1038,9 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
     };
     let ask = |b: &Brep, e: EdgeId, to: Vec3, what: &str| {
         no_way(section_frames(b, &[e], to, 5, 0.1), what);
-        no_way(section_frames_across(b, &[e], to, 5, 0.1), what);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let across = section_frames_across(b, &[e], to, 5, 0.1, &mut budget, &stop);
+        no_way(across, what);
         no_way(section_frames_outward(b, &[e], to, 5), what);
         for leave in [Leave::Along, Leave::Across] {
             let line = ChainLine::new(
@@ -1046,6 +1052,8 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
                 0.1,
                 EndOrder::G3,
                 doc().resolution(),
+                &mut budget,
+                &stop,
             );
             assert!(
                 matches!(
@@ -1133,6 +1141,8 @@ fn an_undetermined_way_is_refused_only_above_what_the_knot_keeps() {
                         0.1,
                         order,
                         doc().resolution(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
                     );
                     let line = line.and_then(|l| l.frame_of(&l.at(0.5 * l.length())?));
                     assert_eq!(line.is_ok(), held + times <= 3, "{what}: {line:?}");

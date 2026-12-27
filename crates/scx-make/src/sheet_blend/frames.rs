@@ -19,8 +19,9 @@
 //! the one behind it where it leaves the face. The span past a trimmed edge that lies on a knot
 //! is no part of the face, and may bend another way.
 
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
@@ -219,7 +220,18 @@ pub fn section_frames(
     stations: usize,
     min_in_plane: f64,
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
-    frames_leaving(body, chain, leave, stations, min_in_plane, Leave::Along)
+    // no side is chosen along a given direction, so nothing is charged
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let work = (&mut budget, &stop);
+    frames_leaving(
+        body,
+        chain,
+        leave,
+        stations,
+        min_in_plane,
+        Leave::Along,
+        work,
+    )
 }
 
 /// The frames of a section that is the edge chain `chain` of `body`, leaving the support face
@@ -237,15 +249,28 @@ pub fn section_frames(
 /// # Errors
 ///
 /// As [`section_frames`], with [`SheetBlendRefusal::NoSupport`] also where the chain runs
-/// along the support face's normal (no direction across it) at a station.
+/// along the support face's normal (no direction across it) at a station, and
+/// [`SheetBlendError::Surface`] where `budget` runs out or `stop` is asked while the side is
+/// chosen.
 pub fn section_frames_across(
     body: &Brep,
     chain: &[EdgeId],
     toward: Vec3,
     stations: usize,
     min_in_plane: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
-    frames_leaving(body, chain, toward, stations, min_in_plane, Leave::Across)
+    let work = (budget, stop);
+    frames_leaving(
+        body,
+        chain,
+        toward,
+        stations,
+        min_in_plane,
+        Leave::Across,
+        work,
+    )
 }
 
 /// How a chain's frames leave their support face: along the given direction projected into
@@ -266,6 +291,7 @@ fn frames_leaving(
     stations: usize,
     min_in_plane: f64,
     how: Leave,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
     if stations < MIN_STATIONS {
         return Err(refused(SheetBlendRefusal::Stations { count: stations }));
@@ -301,7 +327,7 @@ fn frames_leaving(
         .collect::<Result<Vec<_>, _>>()?;
     let out = match how {
         Leave::Along => true,
-        Leave::Across => walk.leaves_outward(body, &faces, leave)?,
+        Leave::Across => walk.leaves_outward(body, &faces, leave, budget, stop)?,
     };
     stations
         .iter()
@@ -480,16 +506,6 @@ impl Within {
 
 /// How near an edge's end a station counts as on it, in lengths of the edge's interval.
 const AT_END: f64 = 1e-9;
-
-/// How far a chain's parts that face one way and those that face the other can differ, as a part
-/// of them all, and still cancel out: the chain then faces both ways alike. A round rim that runs
-/// all but round (past about 330 degrees) is so left as the whole ring is, and not over its face
-/// for the sake of its gap.
-const EVEN: f64 = 0.15;
-
-/// The angle off a chain (radians) that is only rounding: a direction no further to one side runs
-/// along the chain.
-const LEVEL: f64 = 1e-9;
 
 /// The least part of an edge's way in one parameter that says a side, as lengths in space (a
 /// parameter's own scale says nothing): below it the edge runs along the other parameter.
@@ -728,42 +744,15 @@ impl Walk {
         }
     }
 
-    /// Whether a blend that leaves the chain square to it goes out of the faces `faces` (one a
-    /// run; a run without one is passed over), and not back over them: the side that `toward` lies on along the chain as a whole.
-    /// One side for all of it: a rim that turns past a quarter from `toward` still leaves its
-    /// face the same way there. Out where neither side is more towards it (a whole ring in a
-    /// plane, [`EVEN`]).
-    pub(super) fn leaves_outward(
-        &self,
+    /// `face`, and its first use of `edge`.
+    pub(super) fn use_of(
         body: &Brep,
-        faces: &[Option<FaceId>],
-        toward: Vec3,
-    ) -> Result<bool, SheetBlendError> {
-        let (mut sum, mut size, mut length) = (0.0, 0.0, 0.0);
-        for (run, (r, &face)) in self.runs.iter().zip(faces).enumerate() {
-            let Some(face) = face else { continue };
-            for k in 0..PIECES {
-                let (a, b) = piece_ends(r.interval, r.backwards, k);
-                let t = 0.5 * (a + b);
-                let s = Station {
-                    run,
-                    t,
-                    p: r.curve.point(t),
-                };
-                let on = self.on_face(body, face, &s)?;
-                let Some(n) = on.normal() else {
-                    continue;
-                };
-                // `tangent x n` summed over the piece: its chord the way the use runs, whatever
-                // the curve's speed and however far it turns
-                let chord = r.curve.point(a.max(b)) - r.curve.point(a.min(b));
-                let part = (chord * on.sense).cross(n).dot(toward);
-                sum += part;
-                size += part.abs();
-                length += chord.length();
-            }
-        }
-        Ok(sum >= -(EVEN * size).max(LEVEL * length * toward.length()))
+        face: FaceId,
+        edge: EdgeId,
+    ) -> Result<(Face<'_>, Use<'_>), SheetBlendError> {
+        let f = body.face(face).ok_or(refused(SheetBlendRefusal::NoFace))?;
+        let u = f.uses().find(|u| u.record().edge == edge);
+        Ok((f, u.ok_or(refused(SheetBlendRefusal::NoFace))?))
     }
 
     /// The station `s` on `face`.
@@ -776,9 +765,7 @@ impl Walk {
         let run = self.runs.get(s.run).ok_or(SheetBlendError::Defect {
             why: "a station's run",
         })?;
-        let f = body.face(face).ok_or(refused(SheetBlendRefusal::NoFace))?;
-        let found = f.uses().find(|u| u.record().edge == run.edge);
-        let u = found.ok_or(refused(SheetBlendRefusal::NoFace))?;
+        let (f, u) = Self::use_of(body, face, run.edge)?;
         let (uv, along) = match u.geom() {
             UseGeom::Pcurve { curve, .. } => {
                 let uv = curve.point(s.t);

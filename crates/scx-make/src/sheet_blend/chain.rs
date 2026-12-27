@@ -18,6 +18,7 @@
 
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Resolution;
@@ -154,7 +155,8 @@ impl<'b> ChainLine<'b> {
     /// # Errors
     ///
     /// As [`section_frames`](crate::section_frames), with [`SheetBlendRefusal::NotFinite`] for a
-    /// chain of no length.
+    /// chain of no length and [`SheetBlendError::Surface`] where `budget` runs out or `stop` is
+    /// asked while the side is chosen.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         body: &'b Brep,
@@ -165,6 +167,8 @@ impl<'b> ChainLine<'b> {
         min_in_plane: f64,
         order: EndOrder,
         res: Resolution,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, SheetBlendError> {
         let toward = Some(toward)
             .filter(|t| t.x.is_finite() && t.y.is_finite() && t.z.is_finite())
@@ -188,7 +192,7 @@ impl<'b> ChainLine<'b> {
             Leave::Along => true,
             Leave::Across => {
                 let faces: Vec<_> = faces.iter().copied().map(Some).collect();
-                walk.leaves_outward(body, &faces, toward)?
+                walk.leaves_outward(body, &faces, toward, budget, stop)?
             }
         };
         let mut starts = vec![0.0];

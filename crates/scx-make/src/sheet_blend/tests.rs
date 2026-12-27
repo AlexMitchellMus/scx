@@ -20,10 +20,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{Fullness, Section, Size, SmoothOrder};
-use scx_surface::{Cylinder, Definition, NetProof, Plane, Surface};
+use scx_surface::{Cylinder, Definition, NetProof, Plane, Surface, SurfaceError};
 
 use super::*;
-use crate::{Bound, EndOrder, block, face, sheet};
+use crate::{Bound, EndOrder, SectionFrame, block, face, sheet};
 
 fn doc() -> Document {
     Document::default()
@@ -74,6 +74,25 @@ fn edge_at(body: &Brep, at: Point3) -> EdgeId {
         })
         .unwrap()
         .id()
+}
+
+fn frames_across(
+    body: &Brep,
+    chain: &[EdgeId],
+    toward: Vec3,
+    stations: usize,
+    min_in_plane: f64,
+) -> Result<Vec<SectionFrame>, SheetBlendError> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    section_frames_across(
+        body,
+        chain,
+        toward,
+        stations,
+        min_in_plane,
+        &mut budget,
+        &stop,
+    )
 }
 
 fn area_of(body: &Brep) -> f64 {
@@ -603,7 +622,7 @@ fn blend_edges_refuses_a_solid_edge_with_no_face_and_few_stations() {
 
 // ---- the definition and the frames ----
 
-fn two_lines() -> Vec<Vec<crate::SectionFrame>> {
+fn two_lines() -> Vec<Vec<SectionFrame>> {
     let a = point_frames(&[p(0.0, 0.0, 0.0), p(0.0, 10.0, 0.0)], v(1.0, 0.0, 0.0), 4).unwrap();
     let b = point_frames(&[p(5.0, 0.0, 3.0), p(5.0, 10.0, 3.0)], v(-1.0, 0.0, 0.0), 4).unwrap();
     vec![a, b]
@@ -1444,7 +1463,7 @@ fn frames_at_a_fold_are_the_kept_side_s() {
     let x = v(1.0, 0.0, 0.0);
     for (frames, want) in [
         (section_frames(&a, &[edge], x, 5, 0.5), into),
-        (section_frames_across(&a, &[edge], x, 5, 0.5), into),
+        (frames_across(&a, &[edge], x, 5, 0.5), into),
         (section_frames_outward(&a, &[edge], x, 5), -into),
     ] {
         for f in frames.unwrap() {
@@ -1519,7 +1538,7 @@ fn a_chain_s_side_is_weighed_by_its_length() {
         (v(1.0, -0.05, 0.0), 1.0),
         (v(-1.0, 0.15, 0.0), 1.0),
     ] {
-        for f in section_frames_across(&a, &[edge], toward, 9, 0.5).unwrap() {
+        for f in frames_across(&a, &[edge], toward, 9, 0.5).unwrap() {
             let normal = v(f.p.x / 100.0, f.p.y, 0.0);
             assert!(out * f.leave.dot(normal) > 0.0, "{toward:?}: {f:?}");
         }
@@ -1539,7 +1558,7 @@ fn a_straight_edge_is_left_on_the_side_barely_given() {
     let edge = edge_at(&a, p(10.0, 5.0, 0.0));
     for x in [-1.0, 1.0] {
         let toward = v(0.0005 * x, 1.0, 0.0);
-        for f in section_frames_across(&a, &[edge], toward, 5, 0.5).unwrap() {
+        for f in frames_across(&a, &[edge], toward, 5, 0.5).unwrap() {
             close(f.leave.dot(v(x, 0.0, 0.0)), 1.0, 1e-12);
         }
     }
@@ -1562,7 +1581,7 @@ fn a_straight_edge_is_left_outward_along_itself() {
         for (w, out) in [(0.0, -across), (10.0, across)] {
             let edge = edge_at(&a, at + x * 5.0 + across * w);
             for toward in [along, -along] {
-                for f in section_frames_across(&a, &[edge], toward, 5, 0.5).unwrap() {
+                for f in frames_across(&a, &[edge], toward, 5, 0.5).unwrap() {
                     close(f.leave.dot(out), 1.0, 1e-9);
                 }
             }
@@ -1620,7 +1639,7 @@ fn a_chain_s_side_holds_past_a_half_turn_in_little_parameter() {
         .id();
     for out in [1.0, -1.0] {
         let toward = v(out, 0.0, 0.0);
-        for f in section_frames_across(&a, &[rim], toward, 9, 0.5).unwrap() {
+        for f in frames_across(&a, &[rim], toward, 9, 0.5).unwrap() {
             assert!(out * f.leave.dot(f.p - p(0.0, 0.0, 0.0)) > 0.0, "{f:?}");
         }
     }
@@ -1649,8 +1668,12 @@ fn a_chain_s_side_holds_over_edges_walked_backwards() {
         for chain in [[p0, p1], [p1, p0]] {
             let walk = Walk::new(&a, &chain.map(|q| edge_at(&a, q))).unwrap();
             let toward = n0 + n1;
-            assert!(walk.leaves_outward(&a, &[Some(f); 2], toward).unwrap());
-            assert!(!walk.leaves_outward(&a, &[Some(f); 2], -toward).unwrap());
+            let out = |toward| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                walk.leaves_outward(&a, &[Some(f); 2], toward, &mut budget, &stop)
+            };
+            assert!(out(toward).unwrap());
+            assert!(!out(-toward).unwrap());
         }
     }
 }
@@ -1702,7 +1725,7 @@ fn rim(r: f64, from: f64, turn: f64, parts: usize) -> (Brep, Vec<EdgeId>) {
 
 /// Whether the frames across `chain` all leave away from the axis (`true`) or all towards it.
 fn away(b: &Brep, chain: &[EdgeId], toward: Vec3) -> bool {
-    let f = section_frames_across(b, chain, toward, 65, 0.2).unwrap();
+    let f = frames_across(b, chain, toward, 65, 0.2).unwrap();
     let out: Vec<f64> = f
         .iter()
         .map(|f| f.leave.dot(f.p - Point3::new(0.0, 0.0, 0.0)) / f.p.to_vec().length())
@@ -1785,7 +1808,7 @@ fn a_rim_asked_straight_up_is_refused() {
     let (b, chain) = rim(10.0, 0.0, TAU, 2);
     for z in [1.0, -1.0] {
         assert!(matches!(
-            section_frames_across(&b, &chain, v(0.0, 0.0, z), 9, 0.2),
+            frames_across(&b, &chain, v(0.0, 0.0, z), 9, 0.2),
             Err(SheetBlendError::Refused(SheetBlendRefusal::NoSupport))
         ));
     }
@@ -1818,9 +1841,151 @@ fn a_closed_rim_of_uneven_speed_is_left_out_of_its_face() {
     for turn in 0..12 {
         let a = f64::from(turn) * 0.55;
         let toward = v(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0);
-        for f in section_frames_across(&b, &chain, toward, 33, 0.2).unwrap() {
+        for f in frames_across(&b, &chain, toward, 33, 0.2).unwrap() {
             let from_inside = f.p - p(3.0, -3.0, 0.0);
             assert!(f.leave.dot(from_inside) > 0.0, "{toward:?}: {f:?}");
         }
     }
+}
+
+/// A strip swept round z by arcs of `turns` degrees from `from` degrees, the spans of its
+/// parameter ending at `ends`, and its outer or upper rim: from the radius 5 to 10 in the plane
+/// `z = 0`, or, a `wall`, from `z = 0` to 5 on the cylinder of radius 10.
+fn uneven_strip(from: f64, turns: &[f64], ends: &[f64], wall: bool) -> (Brep, EdgeId) {
+    use scx_num::fmath;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut knots = vec![0.0; 3];
+    for &k in ends {
+        knots.extend([k, k]);
+    }
+    knots.push(ends[ends.len() - 1]);
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    let mut put = |degrees: f64, w: f64| {
+        let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+        for (r, z) in if wall {
+            [(10.0, 0.0), (10.0, 5.0)]
+        } else {
+            [(5.0, 0.0), (10.0, 0.0)]
+        } {
+            points.push([r / w * cos, r / w * sin, z]);
+            weights.push(w);
+        }
+    };
+    let mut at = from;
+    put(at, 1.0);
+    for turn in turns {
+        // where the tangents at the arc's ends meet
+        put(at + 0.5 * turn, fmath::cos((0.5 * turn).to_radians()));
+        at += turn;
+        put(at, 1.0);
+    }
+    let n = 2 * turns.len() + 1;
+    let s = NurbsSurface::new(
+        KnotVector::new(2, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(n, 2, points).unwrap(),
+        Some(Net::new(n, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let last = ends[ends.len() - 1];
+    let b = face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bx([0.0, last], [0.0, 1.0]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let half = (from + 0.5 * turns[0]).to_radians();
+    let on = p(
+        10.0 * fmath::cos(half),
+        10.0 * fmath::sin(half),
+        if wall { 5.0 } else { 0.0 },
+    );
+    let rim = b
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, .. } => curve.point(0.5 * ends[0]).distance(on) < 1e-9,
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    (b, rim)
+}
+
+/// Where the spans of a strip of six arcs end: evenly, and nearly all of the turn in the first or
+/// the last hundredths, millionths or 1e-12 of the parameter.
+fn uneven_ends() -> Vec<[f64; 6]> {
+    let mut out = vec![[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]];
+    for k in [1e-2, 1e-6, 1e-12] {
+        out.push([k, 2.0 * k, 3.0 * k, 4.0 * k, 5.0 * k, 1.0]);
+        out.push([
+            1.0,
+            1.0 + k,
+            1.0 + 2.0 * k,
+            1.0 + 3.0 * k,
+            1.0 + 4.0 * k,
+            1.0 + 5.0 * k,
+        ]);
+    }
+    out
+}
+
+/// A flat rim that runs almost all round faces both ways alike however uneven its knots are: it
+/// is left out of its face towards its gap too. One of 300 degrees keeps the side asked.
+#[test]
+fn a_nearly_whole_rim_of_uneven_knots_is_left_out_of_its_face() {
+    for (turns, towards_gap) in [
+        ([60.0, 60.0, 60.0, 60.0, 60.0, 40.0], true),
+        ([50.0; 6], false),
+    ] {
+        let whole: f64 = turns.iter().sum();
+        for ends in uneven_ends() {
+            let (b, rim) = uneven_strip(-0.5 * whole, &turns, &ends, false);
+            assert!(away(&b, &[rim], v(1.0, 0.0, 0.0)), "{whole} {ends:?}");
+            let gap = away(&b, &[rim], v(-1.0, 0.0, 0.0));
+            assert_eq!(gap, towards_gap, "{whole} {ends:?}");
+        }
+    }
+}
+
+/// The upper rim of a wall round a cylinder is left up or down as asked, however uneven its
+/// knots are: the wall's normal turns with the rim.
+#[test]
+fn a_wall_s_rim_of_uneven_knots_is_left_the_way_asked() {
+    for turns in [[45.0; 6], [50.0, 50.0, 50.0, 50.0, 50.0, 20.0], [55.0; 6]] {
+        for ends in uneven_ends() {
+            let (b, rim) = uneven_strip(20.0, &turns, &ends, true);
+            for way in [1.0, -1.0] {
+                for f in frames_across(&b, &[rim], v(0.1, 0.0, way), 65, 0.2).unwrap() {
+                    close(f.leave.z * way, 1.0, 1e-9);
+                }
+            }
+        }
+    }
+}
+
+/// Choosing the side is charged to the budget, a unit a knot and a piece, and stops when asked.
+#[test]
+fn choosing_a_chain_s_side_is_charged_and_stops() {
+    let (b, rim) = uneven_strip(-170.0, &[340.0 / 6.0; 6], &uneven_ends()[3], true);
+    let ask = |budget: &mut Budget, stop: &Stop| {
+        section_frames_across(&b, &[rim], v(0.0, 0.0, 1.0), 9, 0.2, budget, stop)
+    };
+    let mut spent = Budget::unlimited();
+    ask(&mut spent, &Stop::new()).unwrap();
+    assert!((12..200).contains(&spent.used()), "{}", spent.used());
+    for limit in [0, 6, spent.used() - 1] {
+        assert!(matches!(
+            ask(&mut Budget::new(limit), &Stop::new()),
+            Err(SheetBlendError::Surface(SurfaceError::Exhausted(_)))
+        ));
+    }
+    ask(&mut Budget::new(spent.used()), &Stop::new()).unwrap();
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        ask(&mut Budget::unlimited(), &stop),
+        Err(SheetBlendError::Surface(SurfaceError::Stopped))
+    ));
 }
