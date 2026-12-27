@@ -152,7 +152,7 @@ use super::ends::{kept, taken};
 use super::gap;
 use super::started;
 use super::touch::Route;
-use super::walls::crossing::{Asked, Met, Swept};
+use super::walls::crossing::{Asked, Asks, Met, Swept};
 use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach, renamed};
 use crate::Made;
 use crate::block::block;
@@ -2277,7 +2277,7 @@ fn whole_path(
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
-    asks: &mut Budget,
+    asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, MakeError> {
     let made = walls::built(profile, joins, plane, path, *cx.doc)?;
@@ -2301,7 +2301,7 @@ pub(super) fn plain(
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
-    asks: &mut Budget,
+    asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, MakeError> {
     swept(
@@ -2334,7 +2334,7 @@ pub(super) fn parted(
     plane: &Frame,
     path: &Path,
     met: Met,
-    asks: &mut Budget,
+    asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     if path.corners().next().is_none() {
@@ -2379,7 +2379,8 @@ pub(super) fn open(
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     // a sheet's pieces are not asked
-    let mut asks = Budget::new(0);
+    let mut none = Budget::new(0);
+    let mut asks = Asks::new(&mut none);
     match swept(
         Profile::Chain(profile),
         joins,
@@ -2518,7 +2519,7 @@ fn swept(
     plane: &Frame,
     path: &Path,
     part: bool,
-    asks: &mut Budget,
+    asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, MakeError> {
     let doc = *cx.doc;

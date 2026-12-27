@@ -109,10 +109,29 @@ pub(in crate::sweep) enum Asked {
     Meet(Met),
 }
 
+/// What the questions of one sweep, whether two pieces of its path meet, may spend.
+pub(in crate::sweep) struct Asks<'b> {
+    /// The caller's: one allowance over every run and both ways of building the sweep.
+    budget: &'b mut Budget,
+    /// The most a pair of walls may take on average ([`PAIR_WORK`]).
+    pair: u64,
+}
+
+impl<'b> Asks<'b> {
+    /// Questions paid from `budget`.
+    pub(in crate::sweep) const fn new(budget: &'b mut Budget) -> Self {
+        Self {
+            budget,
+            pair: PAIR_WORK,
+        }
+    }
+}
+
 /// Charges `asks` for `work` and polls `stop`.
-fn charge(asks: &mut Budget, work: u64, stop: &Stop) -> Result<(), MakeError> {
+fn charge(asks: &mut Asks<'_>, work: u64, stop: &Stop) -> Result<(), MakeError> {
     stop.check()?;
-    asks.charge(work)
+    asks.budget
+        .charge(work)
         .map_err(|e| MakeError::Unsupported(Unsupported::CrossingWork(e)))
 }
 
@@ -145,7 +164,7 @@ pub(in crate::sweep) fn clear(
     profile: &Region,
     plane: &Frame,
     path: &Path,
-    asks: &mut Budget,
+    asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, MakeError> {
     let res = cx.doc.resolution();
@@ -199,15 +218,6 @@ const HALVINGS: usize = 4096;
 /// A pair it runs out on is undecided. Two cylinders crossing at an angle, one through the other
 /// by 2e-5 to 0.5 mm, take up to a tenth of it, the most of any crossing measured.
 const PAIR_WORK: u64 = 1 << 18;
-
-/// [`PAIR_WORK`], or what a test sets in its place.
-fn pair_work() -> u64 {
-    #[cfg(test)]
-    if let Some(work) = tests::WORK.get() {
-        return work;
-    }
-    PAIR_WORK
-}
 
 /// The most pairs of walls listed at once for the crossing test.
 const ASKED_AT_ONCE: usize = 4096;
@@ -660,9 +670,9 @@ impl<'s> Back<'s> {
     /// whose boxes meet, in path order, until it gives an answer.
     fn find<T>(
         &self,
-        asks: &mut Budget,
+        asks: &mut Asks<'_>,
         stop: &Stop,
-        mut ask: impl FnMut(&Stretch, &Stretch, &mut Budget) -> Result<Option<T>, MakeError>,
+        mut ask: impl FnMut(&Stretch, &Stretch, &mut Asks<'_>) -> Result<Option<T>, MakeError>,
     ) -> Result<Option<T>, MakeError> {
         let n = self.stretches.len();
         for (i, a) in self.stretches.iter().enumerate() {
@@ -695,7 +705,7 @@ impl<'s> Back<'s> {
     /// As [`Self::crossed`].
     pub(in crate::sweep) fn arc_near(
         &self,
-        asks: &mut Budget,
+        asks: &mut Asks<'_>,
         stop: &Stop,
     ) -> Result<bool, MakeError> {
         let found = self.find(asks, stop, |a, b, asks| {
@@ -710,7 +720,7 @@ impl<'s> Back<'s> {
         &self,
         a: &Stretch,
         b: &Stretch,
-        asks: &mut Budget,
+        asks: &mut Asks<'_>,
         stop: &Stop,
     ) -> Result<bool, MakeError> {
         let apart = parted(a, b, &self.drawn, self.zone, || charge(asks, 1, stop))?;
@@ -732,7 +742,7 @@ impl<'s> Back<'s> {
         body: &Brep,
         faces: impl Fn(usize) -> Vec<FaceId>,
         keeps: impl Fn(Point3) -> bool,
-        asks: &mut Budget,
+        asks: &mut Asks<'_>,
         stop: &Stop,
     ) -> Result<Asked, MakeError> {
         let mut last = None;
@@ -796,7 +806,7 @@ impl<'s> Back<'s> {
     pub(in crate::sweep) fn touching(
         &self,
         between: impl Fn(usize, usize) -> bool,
-        asks: &mut Budget,
+        asks: &mut Asks<'_>,
         stop: &Stop,
     ) -> Result<(), MakeError> {
         if !matches!(self.drawn.segments, [Segment::Circle { .. }]) {
@@ -852,17 +862,17 @@ impl<'s> Back<'s> {
 fn asked_of(
     body: &Brep,
     asked: &[(FaceId, FaceId)],
-    asks: &mut Budget,
+    asks: &mut Asks<'_>,
     stop: &Stop,
 ) -> Result<(Vec<Finding>, bool), MakeError> {
     charge(asks, asked.len() as u64, stop)?;
-    let work = pair_work().saturating_mul(asked.len() as u64);
-    let short = asks.remaining() < work;
-    let mut share = Budget::new(work.min(asks.remaining()));
+    let work = asks.pair.saturating_mul(asked.len() as u64);
+    let short = asks.budget.remaining() < work;
+    let mut share = Budget::new(work.min(asks.budget.remaining()));
     let found = scx_check::faces_cross_pairs(body, asked, &mut share, stop);
-    asks.record(share.used().min(share.limit()));
+    asks.budget.record(share.used().min(share.limit()));
     let spent = || {
-        let limit = asks.limit();
+        let limit = asks.budget.limit();
         MakeError::Unsupported(Unsupported::CrossingWork(Exhausted { limit }))
     };
     match found {
@@ -882,20 +892,13 @@ fn asked_of(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
-    use std::cell::Cell;
-
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
     use scx_check::{Scope, check};
     use scx_mass::{RelAccuracy, volume};
 
     use super::*;
-    use crate::sweep::{PathFrame, Shape, sweep};
-
-    thread_local! {
-        /// The work the crossing test may spend on a pair of walls, in place of [`PAIR_WORK`].
-        pub(super) static WORK: Cell<Option<u64>> = const { Cell::new(None) };
-    }
+    use crate::sweep::{cornered, ends};
 
     /// A stretch with no box is near every other: it is never dropped from what is asked.
     #[test]
@@ -977,23 +980,20 @@ mod tests {
                 let path = Path::new(&pieces, doc.resolution()).unwrap();
                 let plane = Frame::new(at, x, z).unwrap();
                 for proofs in [Proofs::Sample, Proofs::Prove] {
-                    for work in [
-                        Some(0),
-                        Some(1),
-                        Some(4),
-                        Some(16),
-                        Some(64),
-                        Some(256),
-                        None,
-                    ] {
+                    for work in [0, 1, 4, 16, 64, 256, PAIR_WORK] {
                         let what = format!("{:?}, {at:?}, {proofs:?}, {work:?}", drawing.last());
                         let settings = Settings::new().with_proofs(proofs);
                         let (mut scratch, stop) = (Scratch::new(), Stop::new());
                         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                        WORK.set(work);
-                        let frame = PathFrame::Shaped(Shape::PLAIN);
-                        let made = sweep(&section, &plane, &path, &frame, &mut cx);
-                        WORK.set(None);
+                        let mut budget = Budget::unlimited();
+                        let mut asks = Asks {
+                            budget: &mut budget,
+                            pair: work,
+                        };
+                        let cut = cornered::takes_region(&section, &plane, &path, doc.resolution())
+                            .unwrap();
+                        let made =
+                            ends::legs(&section, &[], &plane, (&path, cut), &mut asks, &mut cx);
                         let body = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
                         let found = check(&body, &mut cx, Scope::Full).unwrap();
                         assert!(found.list.is_empty(), "{what}: {:?}", found.list);
