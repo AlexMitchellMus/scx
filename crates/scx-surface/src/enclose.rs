@@ -23,7 +23,9 @@ use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::{
+    About, EnclosureCause, Expansion, NurbsSurface, NurbsSurfaceError, ParamAxis,
+};
 
 use crate::patch::{Jet, Jet1, Met, Patch};
 use crate::procedural::dual::D1;
@@ -325,6 +327,36 @@ impl Surface {
             }
             _ => AlongForm::Analytic(self.kind_form(uv)?),
         })
+    }
+
+    /// The partial of the surface along the parameter `across` over `uv`, enclosed:
+    /// [`Surface::along`]'s along the three axes, met on a rational net with the enclosure
+    /// that takes the surface's travel along the other parameter out before the quotient
+    /// ([`scx_nurbs_surface::Expansion::partial_less_travel`]), so a long narrow box's partial
+    /// across is not widened by the box's length. Both are taken for every part of the box,
+    /// from one expansion. Any other surface's is [`Surface::along`]'s, the same bits.
+    ///
+    /// `None` when the box cannot be enclosed (as [`Surface::along_form`]).
+    #[must_use]
+    pub fn partial_across(&self, across: ParamAxis, uv: Extent2d) -> Option<Vec3<Ivl>> {
+        let net = match self {
+            Self::Nurbs(n) => Some(&**n),
+            Self::Procedural(p) if p.net_over(&uv).is_some() => p.exact_net(),
+            _ => None,
+        };
+        if let Some(n) = net.filter(|n| n.is_rational()) {
+            return nurbs_across(n, across, uv).map(|[x, y, z]| Vec3::new(x, y, z));
+        }
+        let form = self.along_form(uv)?;
+        let read = |d: Vec3| {
+            let a = form.along(d)?;
+            Some(if across == ParamAxis::U { a.du } else { a.dv })
+        };
+        Some(Vec3::new(
+            read(Vec3::new(1.0, 0.0, 0.0))?,
+            read(Vec3::new(0.0, 1.0, 0.0))?,
+            read(Vec3::new(0.0, 0.0, 1.0))?,
+        ))
     }
 
     /// [`Surface::along`] along `d`, its components as intervals.
@@ -1575,6 +1607,75 @@ fn nurbs_form(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec<AlongPart>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// [`Surface::partial_across`] of a rational net: the hull over its knot-span parts.
+fn nurbs_across(n: &NurbsSurface<3>, across: ParamAxis, uv: Extent2d) -> Option<[Ivl; 3]> {
+    if let Some(at) = off_knots(n, uv) {
+        return over_parts(at, |e| nurbs_across(n, across, e), hull_each);
+    }
+    let us = knot_parts(n.knot_vector(ParamAxis::U), uv.min().x, uv.max().x)?;
+    let vs = knot_parts(n.knot_vector(ParamAxis::V), uv.min().y, uv.max().y)?;
+    let mut out: Option<[Ivl; 3]> = None;
+    for &(u0, u1, su) in &us {
+        for &(v0, v1, sv) in &vs {
+            let part = [Ivl::new(u0, u1), Ivl::new(v0, v1)];
+            let d = patch_across(n, across, [su, sv], part, BISECT)?;
+            out = Some(out.map_or(d, |o| hull_each(o, d)));
+        }
+    }
+    out
+}
+
+/// The hull of two boxes, axis by axis.
+fn hull_each([ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]) -> [Ivl; 3] {
+    [ax.hull(bx), ay.hull(by), az.hull(bz)]
+}
+
+/// [`nurbs_across`] of the piece on `span` over `uv`, bisected where the form cannot prove
+/// its weights positive, `depth` times at most (as [`patch_along`]).
+fn patch_across(
+    n: &NurbsSurface<3>,
+    across: ParamAxis,
+    span: [usize; 2],
+    uv: [Ivl; 2],
+    depth: u32,
+) -> Option<[Ivl; 3]> {
+    let e = n.expansion::<1>(span, uv, About::Middle).ok()?;
+    match e.partials_over(uv).and_then(|j| met(&e, &j, across, uv)) {
+        Ok(d) => d,
+        Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
+            if depth > 0 =>
+        {
+            let [a, b] = halves(n, span, uv);
+            Some(hull_each(
+                patch_across(n, across, span, a, depth - 1)?,
+                patch_across(n, across, span, b, depth - 1)?,
+            ))
+        }
+        Err(_) => None,
+    }
+}
+
+/// The partial along `across` in the expansion's enclosure `j` over `uv`, met with the one
+/// less the travel along the other parameter ([`Expansion::partial_less_travel`]); `None`
+/// where `j` does not hold it.
+fn met(
+    e: &Expansion<'_, 3, 1>,
+    j: &SurfaceJet<[Ivl; 3], 1>,
+    across: ParamAxis,
+    uv: [Ivl; 2],
+) -> Result<Option<[Ivl; 3]>, NurbsSurfaceError> {
+    let whole = if across == ParamAxis::U {
+        j.get(1, 0)
+    } else {
+        j.get(0, 1)
+    };
+    let less = e.partial_less_travel(across, uv)?;
+    Ok(whole.map(|[x, y, z]| match less {
+        Some([lx, ly, lz]) => [x.narrowed(lx), y.narrowed(ly), z.narrowed(lz)],
+        None => [x, y, z],
+    }))
 }
 
 /// [`patch_along`]'s parts with the direction left out, pushed onto `out` in its order.
@@ -3441,6 +3542,53 @@ mod tests {
         );
         let s = Surface::from(t);
         assert_eq!(s.piece_boxes(all), s.box_over(all).map(|b| vec![b]));
+    }
+
+    /// The partial across lies in the partial of `along` on a rational net, holds the partial
+    /// at points of the box, and is that partial bit for bit on any other surface.
+    #[test]
+    fn a_partial_across_lies_in_the_partial_along() {
+        let t =
+            Torus::new(frame(), mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let net = |s: &Torus| -> Surface {
+            Arc::new(
+                s.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                    .unwrap_or_else(|e| panic!("{e}")),
+            )
+            .into()
+        };
+        let read = |s: &Surface, across, b| {
+            s.partial_across(across, b)
+                .unwrap_or_else(|| panic!("no partial"))
+        };
+        for (s, rational) in [(net(&t), true), (Surface::from(t), false)] {
+            for b in [uv(0.0, 0.0, 1.0, 1.0), uv(0.1, 0.2, 0.9, 0.3)] {
+                for across in [ParamAxis::U, ParamAxis::V] {
+                    let got = read(&s, across, b).to_array();
+                    let form = s.along_form(b).unwrap_or_else(|| panic!("no form"));
+                    for (k, g) in got.into_iter().enumerate() {
+                        let d = Vec3::from(core::array::from_fn(|e| f64::from(u8::from(e == k))));
+                        let a = form.along(d).unwrap_or_else(|| panic!("no range"));
+                        let a = if across == ParamAxis::U { a.du } else { a.dv };
+                        if rational {
+                            assert!(a.lo <= g.lo && g.hi <= a.hi, "{g:?} past {a:?}");
+                        } else {
+                            assert_eq!(g, a);
+                        }
+                    }
+                    for i in 0..=8 {
+                        for j in 0..=8 {
+                            let at = |lo: f64, hi: f64, k: i32| lo + (hi - lo) * f64::from(k) / 8.0;
+                            let (x, y) = (at(b.min().x, b.max().x, i), at(b.min().y, b.max().y, j));
+                            let p = read(&s, across, uv(x, y, x, y)).to_array();
+                            for (p, g) in p.into_iter().zip(got) {
+                                assert!(p.lo <= g.hi && g.lo <= p.hi, "{p:?} off {g:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Every sampled `dir . S` (with the evaluation's own rounding as slack) lies in the

@@ -3579,9 +3579,9 @@ fn proved(
                 Extent2d::from_bounds(lo, c0, hi, c1)?
             };
             let bx = surface.box_over(uv)?;
-            // The partial into the band, from its side toward its far side: the piece's
-            // parts taken once and read along the three axes (the same bits as
-            // `Surface::along` on each). Not where no pair reads it (`floored`).
+            // The partial into the band, from its side toward its far side, without a rational
+            // net's travel along the side (`Surface::partial_across`, row `PF10743`). Not
+            // where no pair reads it (`floored`).
             let across = if floored {
                 None
             } else if stalled {
@@ -3589,14 +3589,8 @@ fn proved(
                 let j = surface.swept_jet_over(uv)?;
                 Some(if band.across == 0 { j.suu } else { j.svv })
             } else {
-                let form = surface.along_form(uv)?;
-                let mut d = [Ivl::from(0.0); 3];
-                for (dk, axis) in d.iter_mut().zip(axes()) {
-                    let a = form.along(axis)?;
-                    let du = if band.across == 0 { a.du } else { a.dv };
-                    *dk = if band.high { -du } else { du };
-                }
-                Some(Vec3::new(d[0], d[1], d[2]))
+                let d = surface.partial_across(axis, uv)?;
+                Some(if band.high { -d } else { d })
             };
             let slack = (Ivl::from(over) * Ivl::from(speed) + Ivl::from(off)).hi;
             for c in [bx.min(), bx.max()] {
