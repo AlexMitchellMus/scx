@@ -172998,8 +172998,10 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
   nearly coaxial, touching, crossing, through the other's axis) were held against 106-bit arithmetic: none is over the true distance by more than 2.8 roundings of the coordinates, and 64 are taken off.
 - **The split is charged**, 64 arcs a unit (at most 1,024 for each two faces or edges), and ends with the budget or the stop.
 - 3,200 random pairs (rings, balls, cut rings and balls, seats, rods; touching, crossing and a hair apart; 20,000 units) against main: none of the 13,176 brackets judged is false.
-  Interference decides 123 it did not, in Prove and Sample alike. One pair 1e-6 mm apart needs 24,419 units where main took 19,096.
-- Instructions: a chain of 40 rings, each against each, 85.3e9 before; two linked rings 0.1 mm apart ran out after 139e9 before. 40 balls in a race are as before (6.87e9).
+  `interference` answers 126 pairs it did not, in Prove and Sample alike, and loses none. `contact` and `faces_contact` answer 1,053 more of 18,996 questions and lose 6, on four pairs: three
+  need up to 53,000 units where main took 15,000 to 20,000 (the bound is better, the witness comes later), and on one, touching to 1e-12 mm, `contact` leaves the interiors open where it said they
+  overlap (`interference` says overlap on both).
+- Instructions: a chain of 40 rings, each against each, 85.2e9 before, 4.01e9 now; two linked rings 0.1 mm apart ran out after 139e9 before, 0.22e9 now. 40 balls in a race are as before (6.87e9).
 - **`interference`** stopped at any bracket as wide as the coincidence that held it, so two rings 1e-6 mm apart, which main called touching for want of a lower bound, would have been refused
   `AtCoincidence`, as a ball that near a ring was before. It goes on now until the bracket is a quarter of the coincidence wide.
 - The pin bounds such pairs by boxes and hulls alone, up to 2^18 pairs; it has nothing of the kind to port.
