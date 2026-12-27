@@ -70,7 +70,7 @@ use crate::blends::{PIN_TANGENCY_DEG, normal_at_middle, rules};
 use crate::capped::RunOn;
 use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
-use crate::join::{Join, Offset, offset_body_by};
+use crate::join::{Join, Offset, counted, offset_body_by, settled};
 use crate::landing::Choose;
 use crate::round_left::Left;
 use crate::shell::{Outer, Shelled, by_boolean, decided, wall};
@@ -413,17 +413,28 @@ fn everywhere(
 ///
 /// Past the axis too, and for the wall asked alone (Brett, D128, row `PF9847`): a round wall goes
 /// as the flat walls of a square hole or boss do, with a warning that names it. The pin refuses it.
+///
+/// `budget` is the whole offset's: the look at the shape, the deletion, the planes' own offset and
+/// its check run on it one after the other, and a wall declined leaves it to the route taken instead.
 pub(crate) fn closed_wall(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let single = asks.len() == 1;
     if (!single && asks.len() != body.faces().len()) || body.resolution() != cx.doc.resolution() {
         return Ok(None);
     }
+    // Every walk here ends where the caller stops it, on what it passes over too, and the check
+    // after it says so.
+    let stop = cx.stop;
+    let stopped = |_| OffsetError::Stopped;
     let zone = body.resolution().zone().mm();
-    let Some(&(id, by)) = asks.iter().find(|&&(id, by)| {
+    let found = asks.iter().find(|&&(id, by)| {
+        if stop.is_set() {
+            return true;
+        }
         let Some(face) = body.face(id) else {
             return false;
         };
@@ -432,48 +443,76 @@ pub(crate) fn closed_wall(
         };
         let radial = crate::margin::outward_sign(face) * c.sense().sign() * by.mm();
         by.mm().is_finite() && c.radius().mm() + radial < zone
-    }) else {
+    });
+    stop.check().map_err(stopped)?;
+    let Some(&(id, by)) = found else {
         return Ok(None);
     };
-    if !single && (by.mm() < 0. || crate::by_shell::one_distance(body, asks) != Some(by)) {
-        return Ok(None);
+    if !single {
+        // as many as the faces, so every one of them where none is named twice
+        let mut named = BTreeSet::new();
+        let one = by.mm() > 0.
+            && (asks.iter()).all(|&(f, d)| {
+                !stop.is_set() && d == by && body.face(f).is_some() && named.insert(f)
+            });
+        stop.check().map_err(stopped)?;
+        if !one {
+            return Ok(None);
+        }
     }
-    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-    let Some((faces, event)) = isolated_wall(body, id, by, single) else {
+    let wall = isolated_wall(body, id, by, single, stop);
+    stop.check().map_err(stopped)?;
+    let Some((faces, event)) = wall else {
         return Ok(None);
     };
     // No pocket, internal shell, wire or other feature can enter the
     // volume that closes. Leave interrupted walls to the normal offset.
-    let mut budget = cx.budget();
-    let checked = crate::features::convex_without(body, &faces, &mut budget, cx.stop);
-    let work = budget.used();
-    cx.scratch.note_charged(work);
-    if !matches!(checked, Ok(true)) {
-        cx.scratch.note_unreported(work);
-        return checked.map(|_| None);
+    let before = budget.used();
+    let checked = crate::features::convex_without(body, &faces, budget, stop);
+    cx.scratch.note_charged(budget.used() - before);
+    if !checked? {
+        return Ok(None);
     }
-    let dropped = Dropped {
-        faces,
-        ..Dropped::default()
-    };
-    let mut done = if single {
-        delete(body, &dropped, cx).map(Done::kind)
+    let faces: Vec<FaceId> = faces.into_iter().collect();
+    let source = counted(
+        budget,
+        cx,
+        |cx| scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local),
+        |d| Some(&d.report),
+    )??;
+    let done = if single {
+        source.kind()
     } else {
-        offset_dropped(body, &dropped, by, cx)
-    }
-    .inspect_err(|_| cx.scratch.note_unreported(work))?;
-    done.report = done.report.plus_work(work);
+        let mut asks = Vec::new();
+        for f in source.body.faces() {
+            stop.check().map_err(stopped)?;
+            asks.push((f.id(), by));
+        }
+        // planes alone are left, so no apex to round
+        let other = counted(
+            budget,
+            cx,
+            |cx| offset_body_by(&source.body, &asks, Join::Extend, cx),
+            |d| Some(&d.report),
+        )??;
+        let (deleted, other) = after(source, other);
+        let changes = deleted.then(other.changes, &other.body, |o| o);
+        Done::new(other.body, changes, other.report)
+    };
+    let mut done = settled(done, budget)?;
     done.report.closed.insert(0, event);
     Ok(Some(done))
 }
 
 /// One full wall between two planes square to the axis. Count only
 /// inner loops as mouths. A cap must be a disc bounded by its rim alone.
+/// `None` too where `stop` is set on the way, which the caller reads.
 fn isolated_wall(
     body: &Brep,
     id: FaceId,
     by: Length,
     single: bool,
+    stop: &Stop,
 ) -> Option<(BTreeSet<FaceId>, Closure)> {
     let wall = body.face(id)?;
     let Surface::Cylinder(cylinder) = wall.surface() else {
@@ -482,7 +521,8 @@ fn isolated_wall(
     if wall.loops().len() != 1
         || !body.faces().all(|f| {
             let solid = |side| f.shell(side).region().is_solid();
-            solid(FaceSide::Front) != solid(FaceSide::Back)
+            !stop.is_set()
+                && solid(FaceSide::Front) != solid(FaceSide::Back)
                 && (f.id() == id || matches!(f.surface(), Surface::Plane(_)))
         })
     {
@@ -504,6 +544,7 @@ fn isolated_wall(
     };
     let mut caps = Vec::new();
     for u in wall.uses() {
+        stop.check().ok()?;
         let edge = u.edge();
         let [a, b] = body.edge_face_pair(edge.id())?;
         if a == b {
@@ -537,7 +578,8 @@ fn isolated_wall(
         middle += centre * 0.5;
         let rim = flat.loops().find(|lp| {
             let mut uses = lp.uses();
-            uses.len() == 1 && uses.next().is_some_and(|x| x.edge().id() == edge.id())
+            stop.is_set()
+                || uses.len() == 1 && uses.next().is_some_and(|x| x.edge().id() == edge.id())
         })?;
         match rim.record().is_outer(flat.surface())? {
             false
@@ -548,7 +590,8 @@ fn isolated_wall(
             {
                 mouths += 1;
             }
-            // Nothing is said of how far a cap came: it goes with the wall, not for its own ask.
+            // The cap goes with the wall and not for a distance of its own: `asked` is `None` for
+            // it with every face asked too, where it was itself asked to move by `by`.
             true if flat.loops().len() == 1 => {
                 gone.insert(other);
                 caps.push(used(other, centre, None));

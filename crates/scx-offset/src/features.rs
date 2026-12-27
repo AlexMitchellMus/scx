@@ -1526,6 +1526,8 @@ pub(crate) fn convex_without(
         .filter(|(f, _)| !gone.contains(f))
         .collect();
     for edge in body.edges() {
+        // on the edges passed over too, which charge nothing
+        stop.check().map_err(|_| OffsetError::Stopped)?;
         if matches!(edge.shape(), EdgeShape::Collapsed) {
             continue;
         }
@@ -1548,6 +1550,7 @@ pub(crate) fn convex_without(
     let mut reached = BTreeSet::new();
     let mut next: Vec<FaceId> = beside.keys().take(1).copied().collect();
     while let Some(f) = next.pop() {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
         if reached.insert(f) {
             next.extend(beside.get(&f).into_iter().flatten());
         }
@@ -2320,6 +2323,22 @@ mod tests {
             let cut = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
             assert!(!bores_meet(&cut, &none, -2.0, cx).unwrap(), "{corner:?}");
         }
+    }
+
+    /// The walk over the edges is stopped on those it passes over too, which charge nothing: here all
+    /// of them, as every face is gone.
+    #[test]
+    fn the_convexity_walk_stops_on_edges_it_passes_over() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let body = floored_beside_through(5.0, &mut plain.cx(&doc));
+        let gone: BTreeSet<FaceId> = body.faces().map(Face::id).collect();
+        let (mut budget, stop) = (Budget::new(0), Stop::new());
+        assert!(!convex_without(&body, &gone, &mut budget, &stop).unwrap());
+        stop.set();
+        let stopped = convex_without(&body, &gone, &mut budget, &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
+        assert_eq!(budget.used(), 0);
     }
 
     /// Rows PF7690, PF7865: two bores of radius 3 and 18 deep, the second's axis 6 past the

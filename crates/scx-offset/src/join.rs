@@ -194,12 +194,43 @@ pub(crate) fn offset_unsaid(
     }
     // At zero radius there is no ring to build. Remove an isolated
     // wall and its end loops before extending the remaining faces.
-    if join == Join::Extend
-        && let Some(mut done) = crate::drop::closed_wall(body, asks, cx)?
-    {
-        done.settle(cx.scratch, mark);
-        return Ok(done);
+    if join == Join::Extend {
+        let mut budget = cx.budget();
+        let made = match crate::drop::closed_wall(body, asks, &mut budget, cx) {
+            Ok(Some(mut done)) => {
+                done.settle(cx.scratch, mark);
+                return Ok(done);
+            }
+            // declined at no cost, as for every ask but a wall brought to its axis
+            Ok(None) if budget.used() == 0 => None,
+            // declined by the look at the body's shape: what is left of the budget is the rest's
+            Ok(None) => Some(
+                counted(
+                    &mut budget,
+                    cx,
+                    |cx| offset_standing(body, asks, join, mark, cx),
+                    |d| Some(&d.report),
+                )
+                .and_then(|made| settled(made?, &mut budget)),
+            ),
+            Err(e) => Some(Err(e)),
+        };
+        if let Some(made) = made {
+            return made.inspect_err(|_| cx.scratch.note_unreported(budget.used()));
+        }
     }
+    offset_standing(body, asks, join, mark, cx)
+}
+
+/// [`offset_unsaid`] where no wall goes at its axis. `mark` is what the scratch owed when the
+/// operation began.
+fn offset_standing(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    mark: scx_brep::op::OwedMark,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     // A whole cylinder wall between two planes square to its axis moves by one Boolean with
     // the ring between its radii (the pin's `offset_complete_cylinder`, #27064, row PF3900:
     // `scx_local::ring`), chosen by geometry before anything is built.
@@ -999,7 +1030,7 @@ fn gated(
 /// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported), taken here), as
 /// [`crate::direct::stage`] does. What a failure spent is only recorded: the error is still the
 /// answer, and a route that goes on from it finds the budget spent at its first charge.
-fn counted<T, E, K>(
+pub(crate) fn counted<T, E, K>(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
     op: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
@@ -1025,7 +1056,10 @@ fn within(budget: &mut Budget) -> Result<(), OffsetError> {
 
 /// `done`, every step of which is on `budget`: its report says that work, which is within the
 /// limit.
-fn settled(mut done: Done<Offset>, budget: &mut Budget) -> Result<Done<Offset>, OffsetError> {
+pub(crate) fn settled(
+    mut done: Done<Offset>,
+    budget: &mut Budget,
+) -> Result<Done<Offset>, OffsetError> {
     within(budget)?;
     done.report = Report {
         work: budget.used(),

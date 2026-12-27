@@ -2560,7 +2560,9 @@ pub struct UsedUp {
     /// The faces that met there: two along an edge, more at a vertex, none where not known.
     pub met: Vec<FaceId>,
     /// How far the face was itself asked to go, away from the material (into it where
-    /// negative). `None` for a face nothing was asked of.
+    /// negative). `None` for a face nothing was asked of, and for one that goes along with the
+    /// face that closed, whatever was asked of it: a blind hole's floor when its round wall comes to
+    /// its axis.
     pub asked: Option<Mm>,
 }
 

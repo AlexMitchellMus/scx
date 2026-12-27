@@ -343,6 +343,117 @@ fn a_hole_left_under_the_resolution_goes_with_every_face_moved() {
     }
 }
 
+/// Every face out past a blind hole's radius: one event names the wall and counts the floor, which
+/// was asked too, and the changes hold both as gone and every other face as kept.
+#[test]
+fn a_blind_hole_passed_by_every_face_moved_is_said_once() {
+    let [_, (b, wall, _, floor), _] = round_walls();
+    let gone = [wall, floor.unwrap()];
+    for d in [2., 2.000_1, 2.5, 7.] {
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(d))).collect();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = run(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+            assert_eq!(done.body.faces().len(), 6);
+            let [warning] = done.report.warnings.as_slice() else {
+                panic!("{:?}", done.report.warnings);
+            };
+            assert_eq!(warning.entity, Entity::Face(wall));
+            let WarningKind::FaceUsedUp { after, others, .. } = warning.kind else {
+                panic!("{warning:?}");
+            };
+            assert_eq!(after, Some(scx_brep::op::Mm::new(2.)));
+            assert_eq!(others, 1);
+            for f in b.faces().map(scx_brep::Face::id) {
+                let kept = done.changes.faces.kept(f).len();
+                assert_eq!(kept, usize::from(!gone.contains(&f)), "{d} {f:?}");
+            }
+        }
+    }
+}
+
+/// The look at the shape, the deletion, the planes' offset and its check spend one grant: whatever it
+/// is, the answer is the same body or `Exhausted`, and the meter passes the grant by no more than
+/// the charge that ran out. Where the look declines the wall, the join has what is left.
+#[test]
+fn a_closing_wall_spends_its_grant_once() {
+    let hole = post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.);
+    let step = block([15., -1., 5.], [21., 21., 11.]);
+    let plate = block([0.; 3], [20., 20., 10.]);
+    let through = all(&plate, core::slice::from_ref(&hole), BooleanOp::Subtract);
+    let stepped = all(&plate, &[hole, step], BooleanOp::Subtract);
+    for (b, builds) in [(&through, true), (&stepped, false)] {
+        let is = |s: &Surface| matches!(s, Surface::Cylinder(_));
+        let wall = b.faces().find(|f| is(f.surface())).unwrap().id();
+        let every: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+        for asks in [&[(wall, mm(2.5))][..], &every[..]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let spent = |grant: u64| {
+                    let mut budget = Budget::new(grant);
+                    let made = run(proofs, |cx| {
+                        cx.metered(&mut budget, |cx| offset_faces(b, asks, Join::Extend, cx))
+                    });
+                    (made, budget.used())
+                };
+                let (free, whole) = spent(1 << 30);
+                assert_eq!(free.is_ok(), builds);
+                if let Ok(done) = &free {
+                    assert_eq!(done.report.work, whole);
+                }
+                // The most any step sets aside before it spends it is under a thousand here.
+                for grant in (0..=24).chain([80, 92, 128, whole, 2 * whole, 2000]) {
+                    let (made, used) = spent(grant);
+                    match made {
+                        Ok(done) => {
+                            assert!(builds && used == whole && whole <= grant);
+                            assert_eq!((done.body.faces().len(), done.report.work), (6, whole));
+                        }
+                        Err(e) if e.kind() == ErrorKind::Exhausted => assert!(grant < 2000),
+                        Err(e) => {
+                            assert_eq!(e.kind(), ErrorKind::Refused, "{e:?}");
+                            assert!(!builds && whole <= grant);
+                        }
+                    }
+                    // Past the 12 of the look, the join a declined wall is left to has its own ways of
+                    // looking for a reason once it has failed.
+                    if builds || asks.len() == 1 || grant <= 12 {
+                        assert!(used <= grant + 1, "{grant} {used}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A stop ends the offset wherever a wall comes to its axis, on a body that is declined too.
+#[test]
+fn a_closing_wall_stops_when_asked() {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    stop.set();
+    let crossed = all(
+        &block([0.; 3], [20., 20., 10.]),
+        &[
+            post(Point3::new(10., 10., -1.), Vec3::Z, 2., 12.),
+            post(Point3::new(4., 4., -1.), Vec3::Z, 1., 12.),
+        ],
+        BooleanOp::Subtract,
+    );
+    let [(through, wall, ..), ..] = round_walls();
+    let second = crossed
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    for (b, wall) in [(&through, wall), (&crossed, second.unwrap().id())] {
+        let every: Vec<_> = b.faces().map(|f| (f.id(), mm(2.))).collect();
+        for asks in [&[(wall, mm(2.5))][..], &every[..]] {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let err = offset_faces(b, asks, Join::Extend, &mut cx).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::Cancelled, "{err:?}");
+        }
+    }
+}
+
 /// What may reach into the space that closes is told only where the body is convex without the
 /// wall: a plate with a second hole, and one with a step, keep the refusal that names the wall.
 #[test]
