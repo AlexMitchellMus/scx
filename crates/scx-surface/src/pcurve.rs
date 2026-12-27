@@ -99,8 +99,8 @@ const NEAR: f64 = 1e-6;
 pub(crate) const DENSE: usize = 64;
 
 /// The widest band, in parts of a period, that [`on_chart`] tries a curve's sampled lift in: three
-/// eighths each side of the line. The samples step by under an eighth, so between them the lift stays
-/// under the half period that [`certify`] then proves.
+/// eighths each side of the line at the samples. That says nothing of the lift between them: that it
+/// stays strictly inside half a period of the line over the whole span is for [`certify`] to prove.
 const BAND: f64 = 0.75;
 
 /// How many times [`on_chart`] may halve a step that turns too fast (near the axis).
