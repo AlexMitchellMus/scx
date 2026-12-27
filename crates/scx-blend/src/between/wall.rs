@@ -1354,9 +1354,14 @@ pub(super) fn level_face(body: &Brep, face: FaceId, seat: &Seat) -> Option<bool>
     let n = Vec3::from(plane.frame().z());
     let reach = f
         .uses()
-        .map(|u| (u.edge().start().point() - seat.origin).length())
+        .map(|u| {
+            (u.edge().start().point() - seat.origin)
+                .cross(seat.z)
+                .length()
+        })
         .fold(1.0, f64::max);
-    // it lies along the rim's own circle, so what is left is its lean over its extent
+    // it lies along the rim's own circle, so what is left is its lean over its extent about the
+    // axis, however far along that the seat's origin is
     if n.cross(seat.z).length() * reach > body.resolution().zone().mm() {
         return None;
     }

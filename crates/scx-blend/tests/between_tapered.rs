@@ -541,10 +541,13 @@ fn straight_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
     half(balls[0]) + half(balls[1])
 }
 
+/// A lean of nothing, 2^-34: less than 1.1e-8 over a body of 180.
+const HAIR: f64 = 5.820_766_091_346_741e-11;
+
 /// `body` with every surface told from another origin of its own, the same shape: a cone's or a
 /// cylinder's `up` farther along its axis, and a level plane's `aside` along x, its normal leaned
-/// by 2^-34 about the origin, less than 1e-8 over the body.
-pub(crate) fn told_from(body: &Brep, up: f64, aside: f64) -> Brep {
+/// by `lean` towards x about the y axis.
+pub(crate) fn told_from(body: &Brep, up: f64, (aside, lean): (f64, f64)) -> Brep {
     let (doc, mut draft) = (Document::default(), body.clone().into_draft());
     for f in body.faces() {
         let surface = match f.surface() {
@@ -563,7 +566,6 @@ pub(crate) fn told_from(body: &Brep, up: f64, aside: f64) -> Brep {
                 Surface::Cylinder(Cylinder::new(to, c.radius(), c.sense()).unwrap())
             }
             Surface::Plane(p) if Vec3::from(p.frame().z()).z.abs() > 0.5 => {
-                let lean = 1.0 / f64::from(1_u32 << 17) / f64::from(1_u32 << 17);
                 let (o, z) = (p.frame().origin(), Vec3::from(p.frame().z()));
                 let at = p3(aside, o.y, o.z + lean * aside);
                 let n = Vec3::new(-lean, 0.0, 1.0) * z.z.signum();
@@ -606,7 +608,7 @@ fn the_same_bosses_told_from_other_origins() {
         let sides = pair.sides(&plain);
         let want = pair.volume(balls, [0.0, 20.0]);
         for (&up, aside) in ups.iter().zip([far, -far].into_iter().cycle()) {
-            let b = told_from(&plain, up, aside);
+            let b = told_from(&plain, up, (aside, HAIR));
             let what = format!("{pair:?} {balls:?} from {up}, planes from {aside}");
             full_clean(&b, &what);
             for turned in [false, true] {
@@ -623,6 +625,32 @@ fn the_same_bosses_told_from_other_origins() {
                 close(vol(out.body()) - vol(&b), want, 2e-6, &what);
             }
         }
+    }
+}
+
+/// A plate that leans by more than the resolution over how far it reaches from the axis is not
+/// square to it, wherever the origins are; leaned by a hair, it is. It reaches 1000 along y and
+/// leans towards x, so its edges stay on it.
+#[test]
+fn a_plate_that_leans_over_its_reach_is_not_square() {
+    let pair = issue();
+    let plate = block([-60.0, -1000.0, -10.0], [120.0, 1000.0, 0.0]);
+    let bosses = [0.0, 60.0].map(|x| frustum([x, 0.0, 0.0], [25.0, 15.0], 20.0, 0.0));
+    let plain = union(&union(&plate, &bosses[0]), &bosses[1]);
+    let sides = pair.sides(&plain);
+    let want = pair.volume([14.0; 2], [0.0, 20.0]);
+    for up in [0.0, -100.0, -f64::from(1_u32 << 21)] {
+        let b = told_from(&plain, up, (0.0, HAIR));
+        let out = run(&b, &[ask(&sides, 14.0)]).unwrap_or_else(|e| panic!("{up}: {e:?}"));
+        close(vol(out.body()) - vol(&b), want, 2e-6, "a hair");
+        // 2e-5 over the reach, 2.4e-6 at the edges
+        let b = told_from(&plain, up, (0.0, 2e-8));
+        full_clean(&b, "the leaning plate");
+        let e = refused(&b, &[ask(&sides, 14.0)]);
+        assert!(
+            matches!(e, BetweenError::EndNotSquare { .. }),
+            "{up}: {e:?}"
+        );
     }
 }
 
