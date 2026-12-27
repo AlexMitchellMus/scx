@@ -127,7 +127,8 @@ impl scx_brep::Located for ReplaceRefusal {
             | Self::SeamOpens { face }
             | Self::LoopsCross { face }
             | Self::LoopCrossesItself { face }
-            | Self::LoopsUnchecked { face } => face.loci(),
+            | Self::LoopsUnchecked { face }
+            | Self::TurnedOver { face } => face.loci(),
             Self::ClosesBand { faces } => faces.loci(),
             Self::GapDoesNotClose { faces, cause } => [faces.loci(), cause.loci()].concat(),
             Self::SeamPassed { vertex } => vertex.loci(),
@@ -183,6 +184,8 @@ mod split;
 mod step;
 mod touch;
 mod turned;
+#[cfg(test)]
+mod turned_over_tests;
 use ends_short::OnRun;
 use joints::{Joints, joined, turn, whole};
 pub(crate) use moved_corner::Moves;
@@ -318,6 +321,15 @@ pub enum ReplaceRefusal {
     /// small as the zone (task `CO29d`). Refused where
     /// [`LoopsCross`](Self::LoopsCross) is, since an unchecked face may hide a crossing.
     LoopsUnchecked {
+        /// The face.
+        face: FaceId,
+    },
+    /// A plane face's loops wind the wrong way round in the result, none of them crossing: it
+    /// has no outer loop and would be all of its plane but what they hold. So the top of a block
+    /// whose four sides lean in until they meet, when the arc of its one round has gone to the
+    /// far side of its circle (PF9850). The walls below it pass through each other. Refused
+    /// where [`LoopsCross`](Self::LoopsCross) is.
+    TurnedOver {
         /// The face.
         face: FaceId,
     },
@@ -533,7 +545,7 @@ fn replaced(
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
     let (mut done, found) = themselves_resolved(done, &touched, cx)?;
-    loops_hold_read(&done.body, &touched, &found.read, cx.stop)?;
+    loops_hold_read(body, &done.body, &touched, &found.read, cx.stop)?;
     // a face asked to take the surface it has changes nothing: named (07 §12 rule 4, row
     // `PF3129`), decided from the asks as the replacement reads them
     let unchanged = with
@@ -1104,7 +1116,7 @@ pub(crate) fn replace_carrying(
         Some(r) => done.then(r.kind()),
         None => done,
     };
-    loops_hold(&done.body, &touched, cx.stop)?;
+    loops_hold(body, &done.body, &touched, cx.stop)?;
     Ok(done)
 }
 
@@ -1293,13 +1305,19 @@ fn replace_parted(
     };
     let (done, touched) = replace_core(&parted.body, with, known, cx)?;
     judge_loops(
-        &done.body,
+        (&parted.body, &done.body),
         &parted.shared,
         Judge::Proved,
         crossings,
         cx.stop,
     )?;
-    judge_loops(&done.body, &touched, Judge::Seen, crossings, cx.stop)?;
+    judge_loops(
+        (&parted.body, &done.body),
+        &touched,
+        Judge::Seen,
+        crossings,
+        cx.stop,
+    )?;
     let changes = parted.changes.then(done.changes, &done.body, |o| o);
     Ok((Done::new(done.body, changes, done.report), touched))
 }
@@ -2152,16 +2170,19 @@ pub(crate) const LOOP_BOX_PAD: f64 = 8.0;
 /// budget are refused by name. Where no seam edge cuts a periodic direction, or a loop wraps
 /// round it, loops are also told apart a whole period on. A plane face with an edge its
 /// reader does not take, or one whose region the planar check leaves undecided, is not
-/// checked here, but one left without an outer loop is refused. Faces whose loops' boxes and joints stand apart
+/// checked here. Faces whose loops' boxes and joints stand apart
 /// ([`loops_apart`]) are cleared without the exact check. A plane face whose loops pass a
-/// vertex more than once is judged with those corners cut ([`touches_hold`]).
+/// vertex more than once is judged with those corners cut ([`touches_hold`]). Last, a plane face
+/// finite in `body` and proved to have no outer loop in `made` is refused ([`turned_over`]); one
+/// whose loops' sign does not show is left as the checks above found it.
 pub(crate) fn loops_hold(
+    body: &Brep,
     made: &Brep,
     faces: &BTreeSet<FaceId>,
     stop: &Stop,
 ) -> Result<(), LocalError> {
     judged(
-        made,
+        (body, made),
         faces,
         Judge::Seen,
         Crossings::Refused,
@@ -2173,12 +2194,20 @@ pub(crate) fn loops_hold(
 /// [`loops_hold`], with the [`Verdict`]s already read off `made` ([`themselves_resolved`])
 /// taken as they are instead of read again (SD192).
 pub(crate) fn loops_hold_read(
+    body: &Brep,
     made: &Brep,
     faces: &BTreeSet<FaceId>,
     read: &BTreeMap<FaceId, Verdict>,
     stop: &Stop,
 ) -> Result<(), LocalError> {
-    judged(made, faces, Judge::Seen, Crossings::Refused, read, stop)
+    judged(
+        (body, made),
+        faces,
+        Judge::Seen,
+        Crossings::Refused,
+        read,
+        stop,
+    )
 }
 
 /// What [`judge_loops`] makes of a plane face whose loops cross one another.
@@ -2201,20 +2230,20 @@ pub(crate) enum Judge {
     Proved,
 }
 
-/// [`loops_hold`], with what is taken of a face it cannot read or decide.
+/// [`loops_hold`] of the two bodies, with what is taken of a face it cannot read or decide.
 pub(crate) fn judge_loops(
-    made: &Brep,
+    (body, made): (&Brep, &Brep),
     faces: &BTreeSet<FaceId>,
     bar: Judge,
     crossings: Crossings,
     stop: &Stop,
 ) -> Result<(), LocalError> {
-    judged(made, faces, bar, crossings, &BTreeMap::new(), stop)
+    judged((body, made), faces, bar, crossings, &BTreeMap::new(), stop)
 }
 
 /// [`judge_loops`], with a face of `read` taken by its [`Verdict`] there, read off `made`.
 fn judged(
-    made: &Brep,
+    (body, made): (&Brep, &Brep),
     faces: &BTreeSet<FaceId>,
     bar: Judge,
     crossings: Crossings,
@@ -2225,7 +2254,6 @@ fn judged(
         Judge::Seen => Ok(()),
         Judge::Proved => Err(LocalError::from(ReplaceRefusal::LoopsUnchecked { face: f })),
     };
-    let zone = made.resolution().zone().mm();
     for &f in faces {
         let Some(face) = made.face(f) else {
             continue;
@@ -2242,59 +2270,74 @@ fn judged(
             }
             continue;
         }
-        if crossings == Crossings::Refused && face.uv_box().is_none() {
-            return Err(inside_out(face).into());
-        }
-        let Some(mut loops) = plane_held_loops(face) else {
+        if !plane_holds(face, crossings, made.resolution())? {
             unsure(f)?;
-            continue;
-        };
-        if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {
-            continue;
         }
-        if let Some(lobes) = Lobes::of(face, &loops) {
-            touches_hold(f, &lobes, made.resolution())?;
-            continue;
-        }
-        let outer = loops.remove(0);
-        match Region::new(outer, loops, made.resolution()) {
-            Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
-                if a.in_loop == b.in_loop =>
-            {
-                return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+        if crossings == Crossings::Refused {
+            stop.check().map_err(|_| LocalError::Stopped)?;
+            if turned_over(body, face) {
+                return Err(ReplaceRefusal::TurnedOver { face: f }.into());
             }
-            Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. })
-                if crossings == Crossings::Left => {}
-            Err(
-                PlanarError::Crossing { .. }
-                | PlanarError::Touching { .. }
-                | PlanarError::HoleOutside { .. }
-                | PlanarError::HoleInHole { .. },
-            ) if crossings == Crossings::Refused => {
-                return Err(ReplaceRefusal::LoopsCross { face: f }.into());
-            }
-            Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => {}
-            Err(_) => unsure(f)?,
         }
     }
     Ok(())
 }
 
-/// The refusal of plane face `face` whose loops leave it no outer one: they wind the wrong way
-/// round, so it is all of its plane but what they hold. An arc whose ends went half its circle
-/// round turns a cap over so with no edge crossing another, and is named.
-fn inside_out(face: Face<'_>) -> ReplaceRefusal {
-    let arc = |u: scx_brep::Use<'_>| {
-        let edge = u.edge();
-        let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
-            return None;
-        };
-        matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)).then(|| edge.id())
+/// Whether plane face `face`'s loops are read and seen to bound a region, `false` where they are
+/// not read or not decided. With [`Crossings::Left`] loops that cross one another count as seen.
+///
+/// # Errors
+///
+/// The refusal, where they are found to cross or touch.
+fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<bool, LocalError> {
+    let f = face.id();
+    let Some(mut loops) = plane_held_loops(face) else {
+        return Ok(false);
     };
-    match face.uses().find_map(arc) {
-        Some(edge) => ReplaceRefusal::EndsPassed { edge },
-        None => ReplaceRefusal::LoopsUnchecked { face: face.id() },
+    if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * res.zone().mm()) {
+        return Ok(true);
     }
+    if let Some(lobes) = Lobes::of(face, &loops) {
+        touches_hold(f, &lobes, res)?;
+        return Ok(true);
+    }
+    let outer = loops.remove(0);
+    match Region::new(outer, loops, res) {
+        Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
+            if a.in_loop == b.in_loop =>
+        {
+            Err(ReplaceRefusal::LoopCrossesItself { face: f }.into())
+        }
+        Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. })
+            if crossings == Crossings::Left =>
+        {
+            Ok(true)
+        }
+        Err(
+            PlanarError::Crossing { .. }
+            | PlanarError::Touching { .. }
+            | PlanarError::HoleOutside { .. }
+            | PlanarError::HoleInHole { .. },
+        ) if crossings == Crossings::Refused => Err(ReplaceRefusal::LoopsCross { face: f }.into()),
+        Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => Ok(true),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether plane face `made`, which was finite in `body` or is new, is proved to have no outer
+/// loop left: its loops wind the wrong way round, so it would be all of its plane but what they
+/// hold. An arc whose ends each went half its circle round turns a cap over so with no edge
+/// crossing another. `false` where the sign of the loops' area does not show.
+///
+/// perf: the face's own boundary cell, filled here where nothing has read it yet.
+pub(crate) fn turned_over(body: &Brep, made: Face<'_>) -> bool {
+    let unbounded =
+        |f: Face<'_>| f.loops().len() > 0 && f.record().is_bounded_region() == Some(false);
+    unbounded(made)
+        && !match body.face(made.id()) {
+            Some(was) => unbounded(was),
+            None => body.faces().any(unbounded),
+        }
 }
 
 /// [`judge_loops`]' finding on a face not on a plane, read from its uv loops alone (so the

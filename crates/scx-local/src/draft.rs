@@ -716,10 +716,20 @@ fn draft_made(
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
     let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
-    let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
+    let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx).map_err(|e| {
+        // a face with no box because its loops leave it no outer one is refused as that
+        let LocalError::Unsupported(LocalCause::NoUvBox(f)) = e else {
+            return e;
+        };
+        let face = replaced.body.face(f);
+        if face.is_some_and(|made| crate::replace::turned_over(body, made)) {
+            return ReplaceRefusal::TurnedOver { face: f }.into();
+        }
+        e
+    })?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(&replaced.body, &touched, &found.read, cx.stop)?;
+    loops_hold_read(body, &replaced.body, &touched, &found.read, cx.stop)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
