@@ -162,6 +162,7 @@ pub fn segment_point_distance(
 /// distances. [`segment_point_distance`] scales a segment whose length squared overflows and
 /// gives NaN where there is no answer.
 #[must_use]
+#[inline]
 pub fn nearest_on_segment(p: Point3, a: Point3, b: Point3) -> (Point3, f64) {
     let along = b - a;
     let square = along.dot(along);
@@ -175,6 +176,7 @@ pub fn nearest_on_segment(p: Point3, a: Point3, b: Point3) -> (Point3, f64) {
 
 /// [`nearest_on_segment`] in the plane.
 #[must_use]
+#[inline]
 pub fn nearest_on_segment_2d(p: Point2, a: Point2, b: Point2) -> (Point2, f64) {
     let along = b - a;
     let square = along.dot(along);
