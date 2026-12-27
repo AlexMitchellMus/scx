@@ -281,3 +281,87 @@ fn the_reflected_pole_strip_cannot_beat_a_distant_lid_rim() -> Result<(), Error>
     assert_eq!(query(0), Err(Error::Cancelled));
     Ok(())
 }
+
+#[test]
+fn a_proved_meridian_keeps_cell_refinement_after_step_import() -> Result<(), Error> {
+    use scx_field::Aabb;
+
+    // The distant pocket's meridian ends on a pole. Its exact endpoint
+    // proof permits refinement near three equally close planar faces.
+    let solid = round_trip(7., 2.5, 8.)?;
+    let cell = Aabb {
+        min: [0.875; 3],
+        max: [1.125; 3],
+    };
+    let range = solid
+        .cell_report(cell, &mut Budget::unlimited(), &Stop::new())?
+        .range;
+    assert!(
+        range.lo <= -1.125 && range.hi >= -0.875 && range.hi < -0.87,
+        "{range:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_proved_pole_allows_distant_exclusion_and_interior_refinement() -> Result<(), Error> {
+    use scx_hybrid::sweep::{
+        BallSweep, Separation,
+        motion::{BallPath, Motion, Outcome, Pose, Rates, ToolBall},
+    };
+    use scx_num::extent1d::Extent1d;
+
+    struct Still(Frame);
+    impl Motion for Still {
+        fn pose(&self, _: f64, _: &mut Budget, _: &Stop) -> Result<Pose, Error> {
+            Ok(Pose {
+                frame: self.0,
+                origin_error: Length::ZERO,
+                basis_error: 0.,
+            })
+        }
+        fn rates(&self, _: Extent1d, _: &mut Budget, _: &Stop) -> Result<Rates, Error> {
+            Err(Error::Defect)
+        }
+    }
+
+    let body = round_trip(7., 2.5, 8.)?;
+    let mut work = Budget::unlimited();
+    let stop = Stop::new();
+    // The meridian terminates exactly on a pole. The kernel proves
+    // its latitude stays in range, so a distant capsule clears it.
+    let far = Point3::new(6., 6., 20.);
+    let radius = Length::from_mm(1.125);
+    assert_eq!(
+        BallSweep::new(far, far, radius)?.against_brep(&body, &mut work, &stop)?,
+        Separation::Separated
+    );
+    let p = Point3::new(1., 1., 1.);
+    let frame = Frame::from_axes(p, Vec3::X, Vec3::Z).map_err(|_| Error::Defect)?;
+    // In the block corner the enclosing ball meets the walls. The
+    // same meridian proof permits point refinement for overlap.
+    assert!(body.distance_bounds_at(p, &mut work, &stop)?.hi < 0.);
+    let tool = [ToolBall::new(Vec3::ZERO, radius)?];
+    let pose = Extent1d::point(0.).ok_or(Error::Invalid)?;
+    let still = Still(frame);
+    let path = BallPath::new(&tool, &still, pose, 1)?;
+    let mut motion_work = Budget::unlimited();
+    let report = path.against_brep(&body, &mut motion_work, &stop)?;
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Overlap {
+                ball: 0,
+                at: 0.,
+                witness: Some(_)
+            }
+        ),
+        "{report:?}"
+    );
+    let run = |n| path.against_brep(&body, &mut Budget::new(n), &stop);
+    assert_eq!(run(motion_work.used()), Ok(report));
+    assert_eq!(run(motion_work.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(motion_work.used()), Err(Error::Cancelled));
+    Ok(())
+}
