@@ -70,10 +70,11 @@ fn same_loops(side: Side, was: &FaceRecord, now: &FaceRecord) -> bool {
 
 /// The operand faces a contact names, and those with a piece on a face of the other.
 ///
-/// Every record of a place where the operands meet counts, whatever the build makes of it: a lens or
-/// a sliver left out leaves no section and no point behind it. So do the faces round an edge or a
-/// corner that a contact names, and all of what a merged point was found on ([`Imprint::merged`]),
-/// its vertex kept or not. What names no contact does not count: a pair whose answer may be that the
+/// Every record of a place where the operands meet counts, whatever the build makes of it: a lens
+/// or a sliver left out leaves no section and no point behind it, and two walls left untraced as
+/// one cut made the rims of both (`by_cut`) meet there. So do the faces round an edge or a corner
+/// that a contact names, and all of what a merged point was found on ([`Imprint::merged`]), its
+/// vertex kept or not. What names no contact does not count: a pair whose answer may be that the
 /// faces do not cross (`sampled`, `decided`, `nets`, `net_reads`, `readings`), an edge a foot was
 /// looked for on (`feet`), an operand's own crossings, and two flat faces in one plane
 /// (`coincident`), which the class of their pieces tells.
@@ -82,6 +83,7 @@ fn met(ops: Operands<'_>, m: &Imprint, ff: &FaceFace, cls: &Classes) -> BTreeSet
         .chain(ff.touches.iter().chain(&ff.edge_touches).map(|x| x.faces))
         .chain(ff.welds.iter().chain(&ff.held).map(|x| x.faces))
         .chain(ff.near.iter().map(|x| x.faces))
+        .chain(ff.by_cut.iter().copied())
         .chain(ff.clipped.iter().map(|x| x.0))
         .chain(ff.dips.iter().map(|x| x.faces))
         .chain(ff.strips.iter().map(|x| x.0))
