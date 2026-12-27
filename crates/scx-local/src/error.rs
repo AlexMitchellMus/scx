@@ -238,10 +238,6 @@ impl LocalError {
             )
             | Self::RailProjectionExhausted(_)
             | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
-            Self::Defect(LocalDefect::Pcurves(e)) => match e.kind() {
-                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
-                _ => ErrorKind::Defect,
-            },
             Self::Defect(
                 LocalDefect::Tangency(e) | LocalDefect::Query(e) | LocalDefect::Corner(e),
             ) => match e.kind() {
