@@ -636,6 +636,11 @@ impl<const D: usize> NurbsSurface<D> {
         // in `piece`. Use any table already there, but spare the copy of a whole
         // table for this one point enclosure (100 intervals for a rational biquartic
         // in three dimensions, against the three the box keeps).
+        // perf: it trades time for memory (PF10188). A box of another width or a derivative
+        // about the same middle sums the table again: up to 3.5 % more instructions on a
+        // whole blend of nets, whose peak memory falls from 7.4 to 4.3 GiB; eight widths
+        // about one middle, this call alone, take 3.0 to 4.3 times as many. Keeping a table
+        // from the second time its middle is asked for is row PF10418.
         let keep = N != 0 || !matches!(about, About::Middle);
         let (o, add_back) = self.homogeneous::<N>(span, at, flat, about, lay, bases, hm, keep);
         self.taylor::<N>(lay, hm, at, flat, uv, (o, add_back), bases, pows)
