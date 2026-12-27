@@ -1710,7 +1710,9 @@ pub enum WarningKind {
     RunOnChangedNothing,
     /// The flat face a blend stopped in went with the blend, though it was not picked: it is the
     /// blend's own end, and has no place on the body without it (row `PF9234`). The entity is that
-    /// face, an id of the body given.
+    /// face, an id of the body given. An end of a chamfer across a round's end goes only where it is
+    /// proved covered (row `PF9761`); one that is not the blend's own flat is said
+    /// [`FaceUsedUp`](Self::FaceUsedUp).
     EndWentWithBlend {
         /// The picked blend it was the end of.
         blend: FaceId,
