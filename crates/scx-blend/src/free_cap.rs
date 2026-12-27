@@ -5558,7 +5558,7 @@ mod tests {
         let told = |curve: &Curve, over: Extent1d, s: &Surface| {
             let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
             let u = match s.domain().u {
-                ParamDomain::Bounded(u) => u,
+                scx_num::domain::ParamDomain::Bounded(u) => u,
                 other => panic!("{other:?}"),
             };
             let on = Extent2d::from_bounds(u.min(), 0.0, u.max(), 1.0).unwrap();

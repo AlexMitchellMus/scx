@@ -433,7 +433,8 @@ pub(crate) enum Hunt<'a, 'f> {
 ///
 /// One place found from both parts, where the curve crosses the seam inside `se`, is one hit:
 /// a point within `tol` of a point of the other part is dropped, and two overlaps whose ends
-/// meet within `tol` there are one. A point inside an overlap of the other part is that
+/// meet within `tol` there are one, where the curve does not leave the face between the two
+/// ([`one_contact`]). A point inside an overlap of the other part is that
 /// overlap's.
 /// perf: one search per part, only for a box across a closed net's seam.
 #[allow(clippy::too_many_arguments)]
@@ -459,50 +460,74 @@ fn intersect_core(
         [other(|p| p.min().x), other(|p| p.min().y)]
     });
     let back = |uv: Point2| seam_home(n, se, uv);
-    let mut found: Vec<(usize, CurveSurfaceHit)> = Vec::new();
+    // each hit with its part and, a point, its parameter there
+    let mut found: Vec<(usize, CurveSurfaceHit, Option<Point2>)> = Vec::new();
     let mut any_ranged = false;
     for (k, part) in parts.iter().enumerate() {
         let (hits, r) = intersect_in(c, ce, s, n, (part, cut), tol, fine, ranged, budget, stop)?;
         any_ranged |= r;
         for mut h in hits {
+            let mut there = None;
             if let CurveSurfaceHit::Point { t, uv, point, .. } = &mut h {
+                there = Some(*uv);
                 *uv = back(*uv);
                 if !stands_at(n, *uv, *point, tol) {
                     return Err(SurfaceError::Undecided { t: *t });
                 }
             }
-            found.push((k, h));
+            found.push((k, h, there));
         }
     }
     found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
-    let near = |x: f64, y: f64| c.point(x).distance(c.point(y)) <= tol;
+    // Whether two places of the curve, of two parts, are one contact: within `tol` of one another, and
+    // the curve stays by one part or the other between them (as [`Search::dedup`] asks in one part).
+    let mut near = |at: [f64; 2], ks: [usize; 2], known: &[Point2]| {
+        let [x, y] = at;
+        if c.point(x).distance(c.point(y)) > tol {
+            return Ok(false);
+        }
+        let clips = ks
+            .into_iter()
+            .filter_map(|k| parts.get(k)?.intersect(n.domain()));
+        one_contact(c, ce, (s, n), clips, tol, at, known, budget, stop)
+    };
     // The overlaps, joined where two of different parts meet at the seam.
     let mut runs: Vec<(usize, Extent1d)> = Vec::new();
-    for &(k, ref h) in &found {
+    for &(k, ref h, _) in &found {
         let CurveSurfaceHit::Overlap { t } = *h else {
             continue;
         };
+        let on = match runs.last() {
+            Some(&(j, r)) if j != k => t.min() <= r.max() || near([r.max(), t.min()], [j, k], &[])?,
+            _ => false,
+        };
         match runs.last_mut() {
-            Some((j, r)) if *j != k && (t.min() <= r.max() || near(r.max(), t.min())) => {
+            Some((_, r)) if on => {
                 *r = Extent1d::new(r.min(), r.max().max(t.max())).unwrap_or(*r);
             }
             _ => runs.push((k, t)),
         }
     }
     let mut out: Vec<CurveSurfaceHit> = Vec::new();
-    let mut kept: Vec<(usize, Point3)> = Vec::new();
-    for (k, h) in found {
-        let CurveSurfaceHit::Point { t, point, .. } = h else {
+    let mut kept: Vec<(usize, f64, Point2)> = Vec::new();
+    for (k, h, there) in found {
+        let (CurveSurfaceHit::Point { t, .. }, Some(uv)) = (&h, there) else {
             continue;
         };
+        let t = *t;
         let in_run = runs
             .iter()
             .any(|&(j, r)| j != k && r.min() <= t && t <= r.max());
-        let seen = kept
-            .iter()
-            .any(|&(j, q)| j != k && q.distance(point) <= tol);
-        if !in_run && !seen {
-            kept.push((k, point));
+        if in_run {
+            continue;
+        }
+        let mut seen = false;
+        for &(j, at, on) in &kept {
+            // `found` is in the curve's order
+            seen = seen || (j != k && near([at, t], [j, k], &[on, uv])?);
+        }
+        if !seen {
+            kept.push((k, t, uv));
             out.push(h);
         }
     }
@@ -688,33 +713,82 @@ fn intersect_in(
     }
     // A hit of a piece that reaches a stretch is the same touch as the stretch, as is a point
     // within `tol` of its end (PF5192: the end of a piece a rounding short of the stretch, the
-    // same place, as [`Search::dedup`] reads the ends of one visit).
-    let within = |t: f64, p: Point3| {
-        along.iter().any(|a| {
-            (a.min() <= t && t <= a.max())
-                || [a.min(), a.max()]
-                    .into_iter()
-                    .any(|e| c.point(e).distance(p) <= tol)
-        })
-    };
+    // same place) where the line does not leave the face between the two ([`one_contact`]).
     let mut runs = along.clone();
-    hits.retain(|h| match h {
-        CurveSurfaceHit::Point { t, point, .. } => !within(*t, *point),
-        CurveSurfaceHit::Overlap { t } => {
-            if let Some(r) = runs
-                .iter_mut()
-                .find(|a| t.min() <= a.max() && a.min() <= t.max())
-            {
-                *r = Extent1d::new(r.min().min(t.min()), r.max().max(t.max())).unwrap_or(*r);
-                false
-            } else {
-                true
+    let mut apart: Vec<CurveSurfaceHit> = Vec::new();
+    for h in hits {
+        match h {
+            CurveSurfaceHit::Point { t, uv, point, .. } => {
+                let mut held = along.iter().any(|a| a.min() <= t && t <= a.max());
+                for e in along.iter().flat_map(|a| [a.min(), a.max()]) {
+                    if !held && c.point(e).distance(point) <= tol {
+                        let at = [e.min(t), e.max(t)];
+                        held = one_contact(c, ce, (s, n), [clip], tol, at, &[uv], budget, stop)?;
+                    }
+                }
+                if !held {
+                    apart.push(h);
+                }
+            }
+            CurveSurfaceHit::Overlap { t } => {
+                match runs
+                    .iter_mut()
+                    .find(|a| t.min() <= a.max() && a.min() <= t.max())
+                {
+                    Some(r) => {
+                        *r =
+                            Extent1d::new(r.min().min(t.min()), r.max().max(t.max())).unwrap_or(*r);
+                    }
+                    None => apart.push(h),
+                }
             }
         }
-    });
+    }
+    let mut hits = apart;
     hits.extend(runs.into_iter().map(|t| CurveSurfaceHit::Overlap { t }));
     hits.sort_by(|a, b| start(a).total_cmp(&start(b)));
     Ok((hits, false))
+}
+
+/// Whether the curve does not leave the face between the two places `at`, in order, within `tol` of
+/// one another ([`Search::one_visit`]): the face is `clips` together, `known` feet there.
+/// Undecided where it is proved neither way.
+// perf: a search's set-up for each of `clips`, over the hulls it keeps, and a foot from the middle of
+// each patch about the two places; only for a point beside a stretch's end, or beside one told of
+// the next part.
+#[allow(clippy::too_many_arguments)]
+fn one_contact(
+    c: &Curve,
+    ce: &Extent1d,
+    (s, n): (&Surface, &NurbsSurface<3>),
+    clips: impl IntoIterator<Item = Extent2d>,
+    tol: f64,
+    at: [f64; 2],
+    known: &[Point2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let undecided = SurfaceError::Undecided {
+        t: 0.5 * (at[0] + at[1]),
+    };
+    let Some(hulls) = s.hulls() else {
+        return Err(undecided);
+    };
+    let searches: Vec<Search<'_>> = clips
+        .into_iter()
+        .filter_map(|clip| Search::new(c, ce, n, &hulls, clip, tol, stop))
+        .collect();
+    let mut near = Vec::new();
+    for on in &searches {
+        near.extend(known.iter().map(|uv| (on, uv.to_array())));
+        for t in at {
+            near.extend(on.nearest_foot(t, budget)?.map(|r| (on, r.uv.to_array())));
+        }
+    }
+    let Some(first) = searches.first() else {
+        return Err(undecided);
+    };
+    first.one_visit(at, &near, budget)?.ok_or(undecided)
 }
 
 /// The curve parameter a hit starts at.
@@ -1450,9 +1524,6 @@ enum Found {
     /// None in the box.
     Empty,
 }
-
-/// A hit and the place of its run among the runs ([`Search::answer`]).
-type Told = (CurveSurfaceHit, Option<usize>);
 
 /// The most pieces [`Search::stays_between`] reads of the curve between two points within `tol` of
 /// one another.
@@ -4693,20 +4764,13 @@ impl<'a> Search<'a> {
                 wrapped = true;
             }
         }
-        // each hit with the run it is of, `None` for an end no run reaches
-        let mut hits: Vec<Told> = self
-            .unsure_reached(&runs)?
-            .into_iter()
-            .map(|h| (h, None))
-            .collect();
+        let mut hits = self.unsure_reached(&runs)?;
         let mut roots = core::mem::take(&mut self.roots);
         let mut absorbed = vec![false; roots.len()];
-        let mut spans: Vec<((f64, f64), bool)> = Vec::with_capacity(runs.len());
         for (i, run) in runs.iter().enumerate() {
             let lo = run.iter().map(|s| s.lo).fold(f64::INFINITY, f64::min);
             let hi = run.iter().map(|s| s.hi).fold(f64::NEG_INFINITY, f64::max);
             let wraps = wrapped && i == 0;
-            spans.push(((lo, hi), wraps));
             // the crossings of this run, each at its `t` in the run, with its place in `roots`
             let of_run: Vec<(usize, f64, Point2)> = roots
                 .iter()
@@ -4806,7 +4870,7 @@ impl<'a> Search<'a> {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
-                hits.push((hit, Some(i)));
+                hits.push(hit);
                 continue;
             }
             if whole
@@ -4856,7 +4920,7 @@ impl<'a> Search<'a> {
                         *a = true;
                     }
                 }
-                hits.push((CurveSurfaceHit::Overlap { t }, Some(i)));
+                hits.push(CurveSurfaceHit::Overlap { t });
                 continue;
             }
             let turning = run
@@ -4867,9 +4931,7 @@ impl<'a> Search<'a> {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
-                if let Some(h) = self.tangent(best, budget)? {
-                    hits.push((h, Some(i)));
-                }
+                hits.extend(self.tangent(best, budget)?);
                 continue;
             }
             let any = roots.iter().any(|r| inside(r.t));
@@ -4885,21 +4947,16 @@ impl<'a> Search<'a> {
                 } else if !edge {
                     return Err(Halt::Undecided(0.5 * (lo + hi)));
                 } else {
-                    hits.push((self.touch_at_side(run, (lo, hi), budget)?, Some(i)));
+                    hits.push(self.touch_at_side(run, (lo, hi), budget)?);
                 }
             }
         }
         for (r, a) in roots.iter().zip(&absorbed) {
             if !a && let Some(h) = self.point_hit(r.t, r.uv, Contact::Crossing) {
-                hits.push((
-                    h,
-                    spans
-                        .iter()
-                        .position(|&(span, wraps)| place_in(span, wraps, r.t).is_some()),
-                ));
+                hits.push(h);
             }
         }
-        hits.sort_by(|a, b| order(&a.0, &b.0));
+        hits.sort_by(order);
         self.dedup(hits, budget)
     }
 
@@ -4908,13 +4965,17 @@ impl<'a> Search<'a> {
     /// curve does not leave the face between the two ([`Self::one_visit`]). A tangent wins over a
     /// crossing. The place alone does not say it (PF9667): a curve bent tighter than `tol` comes
     /// back to within `tol` of a contact it has left, and that is a second contact, at its own `t`.
-    /// Where neither is proved, the points of one run are one, as the run is; points of two runs are
-    /// undecided.
+    /// Where neither is proved the call is undecided, of one run too: a run holds the stretches the
+    /// curve may be within `tol` over, and a short way out may lie in it.
     // perf: at most `VISIT_PIECES` curve boxes and feet for two points within `tol` of one another at
     // two places of the curve.
-    fn dedup(&self, hits: Vec<Told>, budget: &mut Budget) -> Result<Vec<CurveSurfaceHit>, Halt> {
-        let mut out: Vec<Told> = Vec::with_capacity(hits.len());
-        'hits: for (h, run) in hits {
+    fn dedup(
+        &self,
+        hits: Vec<CurveSurfaceHit>,
+        budget: &mut Budget,
+    ) -> Result<Vec<CurveSurfaceHit>, Halt> {
+        let mut out: Vec<CurveSurfaceHit> = Vec::with_capacity(hits.len());
+        'hits: for h in hits {
             if let CurveSurfaceHit::Point {
                 t,
                 uv,
@@ -4923,7 +4984,7 @@ impl<'a> Search<'a> {
             } = h
             {
                 // the last first: the copies of a contact stand together
-                for (o, of) in out.iter_mut().rev() {
+                for o in out.iter_mut().rev() {
                     let CurveSurfaceHit::Point {
                         t: s,
                         uv: su,
@@ -4936,12 +4997,11 @@ impl<'a> Search<'a> {
                     if (*p - point).length() > self.tol {
                         continue;
                     }
-                    let one = match self.one_visit([(*s, *su), (t, uv)], budget)? {
-                        Some(one) => one,
-                        None if run.is_some() && *of == run => true,
-                        None => return Err(Halt::Undecided(0.5 * (*s + t))),
-                    };
-                    if one {
+                    let near = [*su, uv].map(|x| (self, x.to_array()));
+                    if self
+                        .one_visit([*s, t], &near, budget)?
+                        .ok_or(Halt::Undecided(0.5 * (*s + t)))?
+                    {
                         if contact == Contact::Tangent {
                             *c = Contact::Tangent;
                         }
@@ -4949,30 +5009,31 @@ impl<'a> Search<'a> {
                     }
                 }
             }
-            out.push((h, run));
+            out.push(h);
         }
-        Ok(out.into_iter().map(|(h, _)| h).collect())
+        Ok(out)
     }
 
-    /// Whether the curve stays within `tol` of the face from one of two points to the other (either
-    /// way round a closed curve): `Some(true)` where it is proved to, `Some(false)` where a place
-    /// between them (each way round) is proved farther than `tol` from the surface, `None` where
-    /// neither is proved.
+    /// Whether the curve stays within `tol` of the face from `a` on to `b` (either way round a closed
+    /// curve), its feet sought from `near`, each in the extent of its search: `Some(true)` where it
+    /// is proved to, or where the two are one parameter (or its copy a turn on, to the bit: any
+    /// width between them is travel, and is read), `Some(false)` where a place between them (each
+    /// way round) is proved farther than `tol` from the surface, `None` where neither is proved.
     fn one_visit(
         &self,
-        [(a, ua), (b, ub)]: [(f64, Point2); 2],
+        [a, b]: [f64; 2],
+        near: &[(&Search<'_>, [f64; 2])],
         budget: &mut Budget,
     ) -> Result<Option<bool>, Halt> {
-        let same = |a: f64, b: f64| (b - a).abs() <= TOUCH_REL * (a.abs().max(b.abs()) + 1.0);
-        if same(a, b) || (self.closed && same(a + TAU, b)) {
+        let turned = a + TAU;
+        if a.total_cmp(&b).is_eq() || (self.closed && turned.total_cmp(&b).is_eq()) {
             return Ok(Some(true));
         }
-        let near = [ua, ub].map(Point2::to_array);
-        let one = self.stays_between(Ivl::new(a, b), near, budget)?;
+        let one = self.stays_between(Ivl::new(a, b), near, VISIT_PIECES, budget)?;
         if !self.closed || one == Some(true) {
             return Ok(one);
         }
-        let other = self.stays_between(Ivl::new(b, a + TAU), near, budget)?;
+        let other = self.stays_between(Ivl::new(b, turned), near, VISIT_PIECES, budget)?;
         Ok(match (one, other) {
             (_, Some(true)) => Some(true),
             (Some(false), Some(false)) => Some(false),
@@ -4983,15 +5044,16 @@ impl<'a> Search<'a> {
     /// Whether the curve over `over` stays within `tol` of the face, its feet sought from `near`:
     /// `Some(true)` where every piece of it is proved to (its box within `tol` of one point of the
     /// face), `Some(false)` where the middle of one is proved farther than `tol` from the whole
-    /// surface, `None` past [`VISIT_PIECES`]. The widest pieces first.
+    /// surface, `None` past `most` pieces. The widest pieces first.
     fn stays_between(
         &self,
         over: Ivl,
-        near: [[f64; 2]; 2],
+        near: &[(&Search<'_>, [f64; 2])],
+        most: usize,
         budget: &mut Budget,
     ) -> Result<Option<bool>, Halt> {
         let mut pieces = std::collections::VecDeque::from([over]);
-        for _ in 0..VISIT_PIECES {
+        for _ in 0..most {
             let Some(piece) = pieces.pop_front() else {
                 return Ok(Some(true));
             };
@@ -5002,9 +5064,9 @@ impl<'a> Search<'a> {
             };
             let (whole, m) = (box_of(piece), piece.mid());
             let foot = near
-                .into_iter()
-                .filter_map(|uv| self.float_foot(m, uv))
-                .map(|uv| (self.gap_at(uv.map(Ivl::from), m).1, uv))
+                .iter()
+                .flat_map(|(on, uv)| on.feet_from(m, *uv).map(move |f| (on, f)))
+                .filter_map(|(on, uv)| Some((on.gap_at(uv?.map(Ivl::from), m).1, uv?)))
                 .min_by(|a, b| a.0.hi.total_cmp(&b.0.hi));
             if let Some((_, uv)) = foot {
                 let s = self.n.point_over(uv.map(Ivl::from), [Approach::Above; 2]);
@@ -5288,6 +5350,15 @@ impl<'a> Search<'a> {
     /// where to measure: any point of the face that near is the proof.
     fn near_from(&self, t: f64, uv: [f64; 2]) -> Option<[f64; 2]> {
         self.near_within(t, uv, end_reach(self.tol))
+    }
+
+    /// Points of the face the curve's point at `t` may be near: `uv` itself (at a pole, or on a
+    /// side, no step may lead off it to a nearer one), its foot by Newton, and the nearest of the
+    /// side's line for each side that foot is clamped to.
+    fn feet_from(&self, t: f64, uv: [f64; 2]) -> [Option<[f64; 2]>; 4] {
+        let foot = self.float_foot(t, uv);
+        let slid = |a| self.slid_along(t, foot?, a);
+        [Some(uv), foot, slid(0), slid(1)]
     }
 
     /// As [`Self::near_from`], proved within `reach`.
@@ -6952,5 +7023,56 @@ mod tests {
         let g = feet_target(least_sq(e.columns[0]), bend.most[0]);
         assert!(g < bend.fine && bend.fine < search.floor, "{g} {bend:?}");
         assert_eq!(search.split_reach(&e, Some(bend)), e.reach);
+    }
+
+    /// A point beside the end of a stretch is the stretch's contact only where the curve stays by the
+    /// face up to it (PF9667, [`one_contact`]): over a wall that reaches to 0.31 tolerances past the
+    /// stretch's end and, by the other end of its last ruling, from 0.49 on, it is not; a rounding
+    /// or a quarter of the tolerance past the end it is, whether or not a foot is known.
+    #[test]
+    fn a_point_beside_a_stretchs_end_is_its_contact_only_by_the_way_there() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let tol = 1e-6;
+        let far = |x: f64, y: f64, z: f64| [10.0 + x * tol, y * tol, z * tol];
+        let points = vec![
+            [0.0, 0.0, 0.95 * tol],
+            far(0.0, 0.0, 0.95),
+            [0.0, 10.0, 5.0],
+            far(0.4, 40.0, 0.0),
+            [0.0, 20.0, 0.0],
+            far(0.8, 0.0, -0.95),
+        ];
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
+        let s = Surface::from(n.clone());
+        let c =
+            Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let ce = Extent1d::new(0.0, 11.0).unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let ask = |to: f64, known: &[Point2]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let at = [10.0, 10.0 + to];
+            one_contact(
+                &c,
+                &ce,
+                (&s, &n),
+                [clip],
+                tol,
+                at,
+                known,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+        };
+        for known in [&[][..], &[Point2::new(1.0, 1.0)]] {
+            assert!(!ask(0.8 * tol, known));
+        }
+        for known in [&[][..], &[Point2::new(0.0, 1.0)]] {
+            assert!(ask(1e-14, known));
+            assert!(ask(0.25 * tol, known));
+        }
     }
 }

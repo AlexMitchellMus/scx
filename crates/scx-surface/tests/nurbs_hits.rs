@@ -40,7 +40,9 @@
 //!   told at each (PF9162);
 //! - a curve that leaves the face by more than the tolerance and comes back within the tolerance of
 //!   its first contact has two contacts, either way along, at a face's side, a seam and a knot line,
-//!   each told once (PF9667);
+//!   each told once (PF9667); the same at parameters so large that the whole way out is a few
+//!   dozen steps long, across the seam of a box that runs past the domain's end, and beside
+//!   the end of a stretch along a straight side;
 //! - where patches meet at a crease beside a side, no overlap runs on off the face, and a contact
 //!   beside a jump in a tube's net is found or undecided (PF9162);
 //! - a line crossing a rational wall at a grazing angle a million away from the origin crosses
@@ -4413,6 +4415,100 @@ fn a_far_ball_is_met_at_its_poles_and_across_its_seam() {
                 assert_eq!(*contact, Contact::Crossing, "{from:?} {d:?}");
                 assert!((t - w).abs() <= 4.0 * TOL, "{from:?} {d:?}: {t} {w}");
             }
+        }
+    }
+}
+
+/// A control (PF9667): a hairpin through a ball beside its seam crosses 0.35 tolerances apart, four
+/// tolerances under the surface between, each crossing in another part of a box across the seam.
+#[test]
+fn a_hairpin_across_the_seam_of_a_box_past_the_domain_crosses_twice() {
+    let (s, se) = sphere(Point3::ORIGIN, 1.0);
+    let Surface::Nurbs(n) = &s else { panic!() };
+    let n = NurbsSurface::clone(n).with_periods();
+    let period = n.period(scx_nurbs_surface::ParamAxis::U).unwrap();
+    let s = Surface::Nurbs(n.into());
+    let past = Extent2d::from_bounds(-0.3 * period, se.min().y, 0.7 * period, se.max().y).unwrap();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let poles = vec![
+        [1.0 + 4.0 * TOL, -0.25 * TOL, 0.0],
+        [1.0 - 12.0 * TOL, 0.0, 0.0],
+        [1.0 + 4.0 * TOL, 0.25 * TOL, 0.0],
+    ];
+    let c: Curve = NurbsCurve::new(knots, poles, None).unwrap().into();
+    let ce = Extent1d::new(0.0, 1.0).unwrap();
+    for se in [&se, &past] {
+        let got = points(&hits(&c, &ce, &s, se).unwrap());
+        // 4 - 32 t + 32 t^2 = 0
+        let want = [-0.5, 0.5].map(|k| 0.5 + k * 0.5_f64.sqrt());
+        assert_eq!(got.len(), 2, "{got:?}");
+        for ((t, _, contact), w) in got.iter().zip(want) {
+            assert_eq!(*contact, Contact::Crossing);
+            assert!((t - w).abs() <= 1e-6, "{t} {w}");
+        }
+    }
+}
+
+/// A line along a wall's straight side, 0.95 tolerances off it (PF9667): 0.31 tolerances past the
+/// side's end it leaves the wall, and from 0.43 on it is by the other end of the wall's last ruling,
+/// which bows out of the way between. The line ends at 0.5, by the wall: a contact of its own,
+/// within the tolerance of the stretch's end. It was dropped for its place.
+#[test]
+fn a_contact_beside_the_end_of_a_stretch_the_line_has_left_is_told() {
+    let far = |x: f64, y: f64, z: f64| [10.0 + x * TOL, y * TOL, z * TOL];
+    let net = vec![
+        [0.0, 0.0, 0.95 * TOL],
+        far(0.0, 0.0, 0.95),
+        [0.0, 10.0, 5.0],
+        far(0.65, 4000.0, 4000.0),
+        [0.0, 20.0, 0.0],
+        far(1.3, 0.0, -0.5),
+    ];
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = Surface::from(NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap());
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let end = 10.0 + 0.5 * TOL;
+    let ce = Extent1d::new(0.0, end).unwrap();
+    for (c, back) in [
+        (line([0.0; 3], [1.0, 0.0, 0.0]), false),
+        (line([end, 0.0, 0.0], [-1.0, 0.0, 0.0]), true),
+    ] {
+        let got = hits(&c, &ce, &s, &se).unwrap();
+        let past = |t: f64| (if back { end - t } else { t } - 10.0) / TOL;
+        let told = |h: &CurveSurfaceHit| match h {
+            CurveSurfaceHit::Point { t, .. } => (0.43..=0.51).contains(&past(*t)),
+            CurveSurfaceHit::Overlap { .. } => false,
+        };
+        assert_eq!(got.len(), 2, "{back}: {got:?}");
+        assert!(got.iter().any(told), "{back}: {got:?}");
+    }
+}
+
+/// t2's review 1326Z (PF9667): both ends of the curve are on a flat face half a tolerance apart and
+/// its middle is four tolerances off, over 32 steps of its parameter at 2^40. Told as at 0, or
+/// undecided, never as one contact or as an overlap.
+#[test]
+fn a_way_out_a_few_steps_of_a_large_parameter_long_is_not_passed_over() {
+    let flat = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [-1.0, -1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ];
+    let s = Surface::from(
+        NurbsSurface::new(flat.clone(), flat, Net::new(2, 2, net).unwrap(), None).unwrap(),
+    );
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for h in [0.0, 1_099_511_627_776.0] {
+        let e = h + 1.0 / 128.0;
+        let poles = [[0.0, 0.0], [0.25, 8.0], [0.5, 0.0]].map(|[x, z]| [x * TOL, 0.0, z * TOL]);
+        let knots = KnotVector::new(2, vec![h, h, h, e, e, e]).unwrap();
+        let c: Curve = NurbsCurve::new(knots, poles.to_vec(), None).unwrap().into();
+        match hits(&c, &Extent1d::new(h, e).unwrap(), &s, &se) {
+            Err(SurfaceError::Undecided { .. }) if h > 0.0 => {}
+            got => assert_eq!(points(&got.unwrap()).len(), 2, "{h}"),
         }
     }
 }
