@@ -35,7 +35,7 @@
 //! ridge, with its own section and an independent monotonicity check. Such a place is told by
 //! its faces ([`Work::at_ring`]) before anything is proved of them, and an edge there closes or
 //! flips by that rule or not at all: the chord of an arc on a ring does not order its ends.
-//! Not proved, it stays, and a face's loop that then does not wind is refused by the edge's name
+//! Not proved, it stays, and where its own loop then winds the move is refused by its name
 //! ([`ReplaceRefusal::EndsPassed`](super::ReplaceRefusal::EndsPassed), row PF10226).
 //!
 //! Each is decided from the vertices' new places, before any edge is built.
@@ -43,7 +43,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{Meeting, Near, OutwardPlane, planes_meeting};
-use scx_brep::{Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, UseGeom, VertexId};
+use scx_brep::{
+    Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, UseGeom, VertexId,
+};
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -102,14 +104,21 @@ pub(super) struct Reshape {
 }
 
 impl Reshape {
-    /// The edge of `face` whose ends passed each other with no proof of a flip: why the face's
-    /// loop does not wind (row PF10226).
-    pub(super) fn passed(&self, body: &Brep, face: FaceId) -> Option<EdgeId> {
-        let of = |e: &EdgeId| {
-            let edge = body.edge(*e);
-            edge.is_some_and(|e| e.fins().any(|u| u.face == face))
-        };
-        self.unproved.iter().copied().find(of)
+    /// The one edge of loop `lp` of `face`, as drafted, whose ends passed each other with no
+    /// proof of a flip: why that loop winds (row PF10226). `None` where it has none or several.
+    pub(super) fn passed(
+        &self,
+        face: scx_brep::Face<'_, Drafting<'_>>,
+        lp: usize,
+    ) -> Option<EdgeId> {
+        let lp = face.loops().nth(lp)?;
+        let edges = lp.uses().filter_map(|u| u.edge().map(|e| e.id()));
+        let on: BTreeSet<EdgeId> = edges.filter(|e| self.unproved.contains(e)).collect();
+        let mut on = on.into_iter();
+        match (on.next(), on.next()) {
+            (Some(e), None) => Some(e),
+            _ => None,
+        }
     }
 
     /// The edges that go.
@@ -407,13 +416,15 @@ struct AtRing<'a> {
 
 impl Work<'_, '_> {
     /// Whether the edge between `pair`, its ends at `ends`, stands where one moved plane wall
-    /// passes the end of a ring on a lid against a cone about the wall's normal: by the four
+    /// passes the end of a ring on a lid against a cone about the wall's old normal: by the four
     /// faces' kinds and places, and by their axes only so far as to tell it from another corner
     /// ([`LEANS`]). It gives no leave to close or flip the edge ([`Self::round_stop`] and
     /// [`Self::round_flip`] prove that), and takes the edge from every other rule.
     fn at_ring(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<AtRing<'_>> {
         let mut moved = self.new.iter();
-        let (Some((&wall, Surface::Plane(now))), None) = (moved.next(), moved.next()) else {
+        // How far the new wall leans is for the proof ([`Self::moved_wall`]): a wall turned
+        // farther still passes the same ring's end (review 1333D).
+        let (Some((&wall, Surface::Plane(_))), None) = (moved.next(), moved.next()) else {
             return None;
         };
         let Surface::Plane(old) = self.body.face(wall)?.surface() else {
@@ -439,8 +450,7 @@ impl Work<'_, '_> {
         };
         let z = old.frame().z().as_vec();
         let near = |a: Vec3, b: Vec3| a.cross(b).length() <= LEANS;
-        (near(z, now.frame().z().as_vec())
-            && near(z, cone.frame().z().as_vec())
+        (near(z, cone.frame().z().as_vec())
             && near(ring.frame().z().as_vec(), lid.frame().z().as_vec()))
         .then_some(AtRing {
             ring,
@@ -1584,13 +1594,23 @@ mod tests {
         });
         let edge = edge.unwrap();
         let ring = Torus::new(Frame::WORLD, mm(10.0), mm(1.0), Sense::Forward).unwrap();
+        let top = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+        let top = Plane::new(top);
         let cone = |axis: Vec3, up: Vec3| {
             let f = Frame::new(Point3::new(a, 0.0, 0.0), axis, up).unwrap();
             let half = scx_num::fmath::atan2(3.0, 1.0);
             Surface::Cone(Cone::new(f, mm(radius(a)), half, Sense::Forward).unwrap())
         };
-        for (axis, up, rings) in [(-Vec3::X, Vec3::Z, true), (Vec3::Y, Vec3::Z, false)] {
-            let moved = Frame::new(Point3::new(now, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        // The new wall is `x = now + turn (1 - z)`. However far it turns the ring is the same.
+        let rows = [
+            (-Vec3::X, 0.0, true),
+            (-Vec3::X, 0.1, true),
+            (-Vec3::X, 0.101, true),
+            (Vec3::Y, 0.0, false),
+        ];
+        for (axis, turn, rings) in rows {
+            let to = Vec3::new(1.0, 0.0, turn);
+            let moved = Frame::new(Point3::new(now, 0.0, 1.0), to, Vec3::Y).unwrap();
             let new = BTreeMap::from([(wall, Surface::Plane(Plane::new(moved)))]);
             let (mut budget, stop) = (
                 scx_num::budget::Budget::unlimited(),
@@ -1605,7 +1625,8 @@ mod tests {
             );
             work.wide = BTreeMap::from([
                 (round, Surface::Torus(ring.clone())),
-                (bevel, cone(axis, up)),
+                (bevel, cone(axis, Vec3::Z)),
+                (lid, Surface::Plane(top.clone())),
             ]);
             let ends = around(&body, edge.id(), edge.ends(), [wall, round]).unwrap();
             let sides = ends.unwrap().sides;
@@ -1623,7 +1644,55 @@ mod tests {
             let found = (&BTreeMap::new(), Some(&corners));
             let out = work.reshape(&changed, &changed, &mut places, &BTreeSet::new(), found);
             let asked = work.calls > before;
-            assert_eq!(asked, !rings, "{:?}", out.map(|r| r.flips.len()));
+            assert_eq!(asked, !rings, "turn {turn}");
+            // The edge the proof left is the one a winding loop is refused by.
+            let left = out.is_ok_and(|r| r.unproved.contains(&edge.id()));
+            assert_eq!(left, rings);
         }
+    }
+
+    /// A winding loop is refused by its own edge, whichever loop's edge was left first; by none
+    /// where the edge left is another loop's, or two of its own were (review 1333D).
+    #[test]
+    fn a_winding_loop_is_named_by_its_own_edge() {
+        use scx_planar::{Region, Segment};
+        let doc = scx_brep::Document::default();
+        let square = |lo: f64, hi: f64, turned: bool| {
+            let mut at = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(|[x, y]| Point2::new(x, y));
+            if turned {
+                at.reverse();
+            }
+            (0..4)
+                .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+                .collect::<Vec<_>>()
+        };
+        let holes = vec![square(2.0, 4.0, true), square(6.0, 8.0, true)];
+        let region = Region::new(square(0.0, 10.0, false), holes, doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let mut cx = scx_brep::op::PlainCx::new();
+        let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx.cx(&doc));
+        let body = body.unwrap().body;
+        let cap = body.faces().find(|f| f.loops().count() == 3).unwrap();
+        let loops: Vec<Vec<EdgeId>> = cap
+            .loops()
+            .map(|l| l.uses().map(|u| u.edge().id()).collect())
+            .collect();
+        let draft = body.edit();
+        let named = |unproved: Vec<EdgeId>, lp: usize| {
+            let left = Reshape {
+                unproved,
+                ..Reshape::default()
+            };
+            left.passed(draft.face(cap.id()).unwrap(), lp)
+        };
+        let [outer, one, two] = [0, 1, 2].map(|i| loops[i][1]);
+        for left in [vec![one, two], vec![two, one]] {
+            assert_eq!(named(left.clone(), 1), Some(one));
+            assert_eq!(named(left.clone(), 2), Some(two));
+            assert_eq!(named(left, 0), None);
+        }
+        assert_eq!(named(vec![outer], 1), None);
+        assert_eq!(named(vec![loops[1][0], one], 1), None);
+        assert_eq!(named(vec![one], 3), None);
     }
 }
