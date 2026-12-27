@@ -2515,13 +2515,14 @@ fn off_its_plane(
     Ok(None)
 }
 
-/// A complete rim can start off the flat and return to it (#649).
-/// For a disc and an eccentric through bore, the widths on the line of
-/// centres are R - H ± d. Each rail of the two equal rounds crosses the
-/// other rim at the thin end, yet there is flat left between the rails
-/// at the wide end. These are the same two cutting regions as when the
-/// first stations lie on the flat and the trace records two leaves.
-/// Neither region has end cuts to separate in `all_apart`.
+/// Whether `rounds` are the two whole rims of a disc and of a hole off its centre in the plane
+/// `face`, of one radius, that cross at the thin end and leave flat between them at the wide end
+/// (#649, row `PF9841`). A closed rail that starts off the flat there comes back to it, and the two
+/// regions are the ones taken away where the first stations lie on the flat and the trace records
+/// two leaves: neither has end cuts to be parted at in [`all_apart`].
+///
+/// On the line of centres the widths are `R - H - d` and `R - H + d`. Both walls are cylinders square
+/// to the face; [`walls_past`] says that they reach down past the rounds.
 fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
     let [a, b] = rounds else { return false };
     let Some(flat) = body.face(face) else {
@@ -2530,12 +2531,6 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     let Surface::Plane(plane) = flat.surface() else {
         return false;
     };
-    if body.faces().len() != 4
-        || flat.loops().len() != 2
-        || !flat.loops().all(|l| l.uses().len() == 1)
-    {
-        return false;
-    }
     let normal = *plane.frame().z();
     let rim = |r: &Round| {
         let t = r.turned.filter(|t| t.whole)?;
@@ -2562,15 +2557,6 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     } else {
         return false;
     };
-    // The bands must also stay clear of the opposite end. A bottom
-    // cut at a slant or a step in the bore needs its own end checks.
-    let Some(base) = body.faces().find_map(|f| match f.surface() {
-        Surface::Plane(p) if f.id() != face => Some(p.frame()),
-        _ => None,
-    }) else {
-        return false;
-    };
-    let height = between(base.origin(), plane.frame().origin()).dot(held(normal));
     let width = Ivl::from(outer.radius) - Ivl::from(hole.radius);
     let distance = between(outer.centre, hole.centre).norm_squared().sqrt();
     let thin = width - distance;
@@ -2578,12 +2564,70 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     let margin = Ivl::from(zone);
     let radius = Ivl::from(r);
     r == s
-        && normal.cross(*base.z()).length() == 0.
-        && height.square().lo > (radius + margin).square().hi
         && thin.lo > zone
         && thin.hi < (radius - margin).lo
         && wide.lo > (radius + radius + margin).hi
         && (Ivl::from(outer.radius) - radius).lo > zone
+}
+
+/// Whether the wall of each of `rounds` at the plane `face` reaches down past the round's foot all
+/// round: every edge of it but the rim and its seam is further than that from the plane. A floor, a
+/// step or a slanted bottom above it needs end checks of its own.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn walls_past(
+    body: &Brep,
+    rounds: &[Round],
+    face: FaceId,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Some(Surface::Plane(plane)) = body.face(face).map(scx_brep::Face::surface) else {
+        return Ok(false);
+    };
+    let top = plane.frame();
+    for r in rounds {
+        let (Some(k), Some((_, size))) = (r.faces.iter().position(|&f| f == face), r.circle) else {
+            return Ok(false);
+        };
+        let (Some(wall), Some(foot)) = (
+            r.faces.get(1 - k).and_then(|f| body.face(*f)),
+            r.feet.get(1 - k),
+        ) else {
+            return Ok(false);
+        };
+        let below = foot.dot(Vec3::from(top.z())) < 0.0;
+        for e in wall.uses().map(scx_brep::Use::edge) {
+            let seam = body.edge_face_pair(e.id()).is_some_and(|[f, g]| f == g);
+            if e.id() == r.edge || seam {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return Ok(false);
+            };
+            let reach =
+                match curve.heights_over(*interval, top.origin(), top.z(), zone, budget, stop) {
+                    Ok(Some(h)) => h,
+                    Err(scx_curve::CurveError::Exhausted(x)) => {
+                        return Err(InsertError::Exhausted(x));
+                    }
+                    Err(scx_curve::CurveError::Stopped) => return Err(InsertError::Stopped),
+                    Ok(None) | Err(_) => return Ok(false),
+                };
+            let deep = if below {
+                -reach.most.hi
+            } else {
+                reach.least.lo
+            };
+            if deep <= size + zone {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
@@ -2802,7 +2846,10 @@ fn cut_rounds(
         let Overflow::Off { chain, edge, face } = o else {
             continue;
         };
-        if !fill && returning_rims(body, &rounds, *face, zone) {
+        if !fill
+            && returning_rims(body, &rounds, *face, zone)
+            && walls_past(body, &rounds, *face, zone, budget, cx.stop)?
+        {
             continue;
         }
         let Some(f) = body.face(*face) else {
