@@ -9555,3 +9555,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, run on the whole body; e5dbdcde30 on the pair): the three stay three solids, valid. The ball and the cylinder alone are joined at 1e-5; the cut leaves the cylinder whole and the common part is empty, up to 1.5e-5.
 - scx: one solid, the dent and the cap, from the resolution up (PF7694).
 - Evidence: crates/scx-lab/cases/acid_4_bored_cube.points (`final`, `pair`), crates/scx-boolean/tests/ball_at_the_zone.rs.
+
+### `loop-offset-past-its-waist`
+
+**`offset_loop` gives a loop that crosses itself: a waist moved inward past its half width, a slot's mouth moved outward past its own.**
+
+- Input: four smooth arcs, discs of radius 3 about (-5, 0) and (5, 0) with sides of radius 5 sqrt(2) - 3 about (0, -5) and (0, 5), moved by -1. Two blocks 4 x 6 joined by a neck 4 long and 1 wide, moved by -0.6.
+- Truth: the waist is 8 - 5 sqrt(2) = 0.92893 to each side, the neck 0.5: past that the offset is two loops, so no loop with the same segments.
+- solidcore's kernel crate at the pin (58b1877ee3, `kernel-solidcore/src/build.rs`, read, not run): the arc branch asks each arc's radius and sweep and nothing of the loop; the other branch compares the sign of the area, which stays while the two ends outweigh the part turned over. Both come back `Ok`.
+- scx (PF10597): refused, the waist `LoopOffsetError::Crosses` with the two segments, the neck and the slot `LoopOffsetError::Folds` with a point the loop goes round twice or the wrong way.
+- Evidence: scx-planar `loop_offset::a_waist_of_arcs_that_has_crossed_is_refused_while_the_area_keeps_its_sign`, `a_ring_s_ends_that_have_grown_into_each_other_are_refused`, `a_neck_and_a_slot_s_mouth_of_lines_that_have_crossed_are_refused`.
