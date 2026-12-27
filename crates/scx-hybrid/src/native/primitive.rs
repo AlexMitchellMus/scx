@@ -4,12 +4,13 @@
 use super::{Aabb, Brep, Error, Interval, NativeSolid, Vec3, cylinder_face, outward_plane};
 use crate::Cylinder;
 use scx_field::{BoxField, Field, Sphere};
-use scx_num::{eft::two_sum, fmath::hypot, frame::Frame};
+use scx_num::{eft::two_sum, fmath::hypot, frame::Frame, interval::Ivl};
 
 pub(super) struct Primitive {
     shape: Shape,
     vertices: Box<[Vec3]>,
     zone: f64,
+    skew: Skew,
 }
 
 enum Shape {
@@ -27,14 +28,60 @@ fn axis(direction: Vec3) -> Option<usize> {
     }
 }
 
-// The radius-only fields discard the stored transverse directions. A dyadic
-// unit vector in 3D is a signed coordinate axis: with a minimal denominator
-// 2^k > 1 the three integer squares sum to a multiple of four, forcing all
-// three numerators even. Checking y = z × x also rules out repeated axes.
-fn round_axis(frame: &Frame) -> Option<usize> {
-    axis(frame.x().as_vec().to_array())?;
-    axis(frame.y().as_vec().to_array())?;
-    axis(frame.z().as_vec().to_array())
+/// What a stored frame can do to a round support that the radius alone does not say.
+#[derive(Clone, Copy)]
+struct Skew {
+    /// No point of the stored support is further than this from the round one.
+    off: f64,
+    /// A bound on `off` in the direction: at the distance `rho` from the centre or axis, the
+    /// stored support's normal is within `turn / rho` of the round one's.
+    turn: f64,
+}
+
+impl Skew {
+    const NONE: Self = Self { off: 0., turn: 0. };
+
+    // The radius-only fields discard the stored transverse directions. A dyadic unit vector in 3D
+    // is a signed coordinate axis: with a minimal denominator 2^k > 1 the three integer squares
+    // sum to a multiple of four, forcing all three numerators even. So these frames alone are
+    // exact. In any other the support is c + r A u with |u| = 1 for the stored axes A.
+    //
+    // The Gershgorin discs of G = AᵀA enclose its eigenvalues, the squared stretches, in [a, b]
+    // (bherbruck's bound of #813). The radii of the support are then in r [√a, √b]. For a wall the
+    // free height only shortens a radius, down to r √a at the least, and height 0 gives the top.
+    // The body is between the two round ones, so its signed distance is between theirs.
+    //
+    // Direction: at the foot r A u the normal is N = A⁻ᵀu, and r A u = r (A Aᵀ) N. So the query's
+    // offset is a multiple of N and r (A Aᵀ - m) N, m = (a + b) / 2, whose length is at most
+    // r (b - a) / 2 / √a. Over |x| = rho that is the sine of the angle. A wall is the same in the
+    // plane across its axis. The angle is at most π/2 times its sine, under twice.
+    fn of(f: &Frame, radius: f64) -> Option<Self> {
+        let axes = [f.x(), f.y(), f.z()].map(|a| a.as_vec().to_array());
+        if axes.iter().all(|&a| axis(a).is_some()) {
+            return Some(Self::NONE);
+        }
+        let [x, y, z] = axes.map(|a| a.map(Ivl::from));
+        let dot = |[a, b, c]: [Ivl; 3], [u, v, w]: [Ivl; 3]| {
+            a.mul_ulp(u).add_ulp(b.mul_ulp(v)).add_ulp(c.mul_ulp(w))
+        };
+        let disc = |r, s, t| {
+            let reach = Ivl::from(dot(r, s).mag())
+                .add_ulp(Ivl::from(dot(r, t).mag()))
+                .hi;
+            dot(r, r).add_ulp(Ivl::new(-reach, reach))
+        };
+        let g = disc(x, y, z).hull(disc(y, x, z)).hull(disc(z, x, y));
+        if !g.is_finite() || !g.is_positive() {
+            return None;
+        }
+        let r = Ivl::from(radius);
+        let off = r.mul_ulp(g.sqrt_ulp()).sub_ulp(r).mag();
+        let turn = Ivl::difference(g.hi, g.lo)
+            .mul_ulp(r)
+            .div_ulp(g.sqrt_ulp())
+            .hi;
+        (off.is_finite() && turn.is_finite()).then_some(Self { off, turn })
+    }
 }
 
 fn swap(mut p: Vec3, axis: usize) -> Vec3 {
@@ -54,7 +101,7 @@ fn dimensions(low: f64, high: f64) -> Option<(f64, f64)> {
 }
 
 impl Shape {
-    fn recognize(body: &Brep, vertices: &[Vec3]) -> Option<Self> {
+    fn recognize(body: &Brep, vertices: &[Vec3]) -> Option<(Self, Skew)> {
         // A closed embedded boundary made of one exact spherical face
         // covers the whole sphere. A proper patch would have a boundary.
         // Require the maker's seam and two collapsed pole layout, with
@@ -64,7 +111,7 @@ impl Shape {
             let scx_surface::Surface::Sphere(s) = face.surface() else {
                 return None;
             };
-            round_axis(s.frame())?;
+            let skew = Skew::of(s.frame(), s.radius().mm())?;
             if body.regions().len() != 2
                 || body.shells().len() != 2
                 || body.edges().len() != 3
@@ -80,10 +127,11 @@ impl Shape {
             {
                 return None;
             }
-            return Some(Self::Ball(Sphere {
+            let ball = Sphere {
                 center: s.frame().origin().to_array(),
                 radius: s.radius().mm(),
-            }));
+            };
+            return Some((Self::Ball(ball), skew));
         }
         // In a bounded, valid solid with only these outward-facing supports,
         // crossing any support outward can only leave material. The six
@@ -132,18 +180,19 @@ impl Shape {
                 let scx_surface::Surface::Cylinder(s) = face.surface() else {
                     return None;
                 };
-                let i = round_axis(s.frame())?;
+                let i = axis(s.frame().z().as_vec().to_array())?;
+                let skew = Skew::of(s.frame(), s.radius().mm())?;
                 let c = cylinder_face(body, face.id()).ok()?;
                 if face.uses().count() != 4
                     || !c.material_toward_axis
-                    || wall.replace((c, i)).is_some()
+                    || wall.replace((c, i, skew)).is_some()
                 {
                     return None;
                 }
             }
         }
         let extent = |i| dimensions((*low.get(i)?)?, (*high.get(i)?)?);
-        if let Some((c, i)) = wall {
+        if let Some((c, i, skew)) = wall {
             if body.faces().len() != 3 {
                 return None;
             }
@@ -166,10 +215,8 @@ impl Shape {
                 return None;
             }
             center[2] = mid;
-            return Some(Self::Round(
-                Cylinder::new(center, c.radius.mm(), half).ok()?,
-                i,
-            ));
+            let round = Cylinder::new(center, c.radius.mm(), half).ok()?;
+            return Some((Self::Round(round, i), skew));
         }
         let [(x, a), (y, b), (z, c)] = [extent(0)?, extent(1)?, extent(2)?];
         // A tolerant join can carry the right plane normals while its
@@ -190,10 +237,11 @@ impl Shape {
         if corners != u8::MAX {
             return None;
         }
-        Some(Self::Block(BoxField {
+        let block = BoxField {
             center: [x, y, z],
             half: [a, b, c],
-        }))
+        };
+        Some((Self::Block(block), Skew::NONE))
     }
 }
 
@@ -206,11 +254,24 @@ impl Primitive {
             return None;
         }
         let vertices: Box<[_]> = live.map(|v| v.point().to_array()).collect();
+        let (shape, skew) = Shape::recognize(body, &vertices)?;
         Some(Self {
-            shape: Shape::recognize(body, &vertices)?,
+            shape,
+            skew,
             vertices,
             zone: body.resolution().zone().mm(),
         })
+    }
+
+    /// The error a body admits beside its own resolution, as for the travel of a trim past its net.
+    fn limit(&self) -> f64 {
+        self.zone / 1024.
+    }
+
+    /// Whether the round support's distance stands for the stored one's at every point. Known from
+    /// the frame and the radius alone.
+    pub(super) fn samples(&self) -> bool {
+        self.skew.off <= self.limit()
     }
 
     pub(super) fn sample(&self, p: Vec3) -> Result<f64, Error> {
@@ -228,19 +289,71 @@ impl Primitive {
         let (Ok(d), Ok(n)) = (self.sample(p), self.gradient(p)) else {
             return false;
         };
-        d.abs() == distance
+        self.skew.off == 0.
+            && d.abs() == distance
             && p.into_iter()
                 .zip(n)
                 .zip(foot)
                 .all(|((x, g), q)| x - d * g == q)
     }
 
+    /// The direction away from the support. Of a stored frame that is not exact it is given where
+    /// it is proved to be off by no more than [`Self::limit`] for each mm along it.
     pub(super) fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
+        if self.skew.off > 0. && !self.turned(p).is_some_and(|by| by <= self.limit()) {
+            return Err(Error::Unknown);
+        }
         match &self.shape {
             Shape::Block(b) => b.gradient(p),
             Shape::Ball(s) => s.gradient(p),
             Shape::Round(c, i) => Ok(swap(c.normal(swap(p, *i))?, *i)),
         }
+    }
+
+    /// A bound on the angle between the round support's direction and the stored one's; none
+    /// where the two may leave from different faces or from either side of the centre.
+    fn turned(&self, p: Vec3) -> Option<f64> {
+        let Skew { off, turn } = self.skew;
+        let size = |v: Ivl| Ivl::new(v.mig(), v.mag());
+        let long = |[x, y, z]: [Ivl; 3]| {
+            let square = [x, y, z].map(|v| size(v).mul_ulp(size(v)));
+            let sum = square.into_iter().fold(Ivl::from(0.), Ivl::add_ulp);
+            Ivl::new(sum.lo.max(0.), sum.hi).sqrt_ulp()
+        };
+        let offset = |[x, y, z]: Vec3, [a, b, c]: Vec3| {
+            [
+                Ivl::difference(x, a),
+                Ivl::difference(y, b),
+                Ivl::difference(z, c),
+            ]
+        };
+        let about = |rho: Ivl| (rho.lo > self.zone).then(|| Ivl::from(turn).div_ulp(rho));
+        let by = match &self.shape {
+            Shape::Block(_) => Ivl::from(0.),
+            Shape::Ball(s) => about(long(offset(p, s.center)))?,
+            Shape::Round(c, i) => {
+                let [x, y, z] = offset(swap(p, *i), c.center);
+                let rho = long([x, y, Ivl::from(0.)]);
+                let side = rho
+                    .sub_ulp(Ivl::from(c.radius))
+                    .add_ulp(Ivl::new(-off, off));
+                let cap = size(z).sub_ulp(Ivl::from(c.half_height));
+                if cap.lo > side.hi && side.hi <= 0. {
+                    // The cap alone, whose plane is exact.
+                    Ivl::from(0.)
+                } else if side.lo > cap.hi && cap.hi <= 0. {
+                    about(rho)?
+                } else if side.lo > 0. && cap.lo > 0. {
+                    // The rim can also lie further in or out by `off`, seen from the gap.
+                    let gap = long([side, cap, Ivl::from(0.)]);
+                    let shift = Ivl::from(2.).mul_ulp(Ivl::from(off)).div_ulp(gap);
+                    about(rho)?.add_ulp(shift)
+                } else {
+                    return None;
+                }
+            }
+        };
+        by.is_finite().then_some(by.hi)
     }
 
     pub(super) fn bounds(&self, b: Aabb) -> Result<Interval, Error> {
@@ -252,6 +365,11 @@ impl Primitive {
                 max: swap(b.max, *i),
             }),
         }?;
+        // The stored support is inside the round one grown by `off` and holds the one shrunk by it.
+        if self.skew.off > 0. {
+            range.lo = (range.lo - self.skew.off).next_down();
+            range.hi = (range.hi + self.skew.off).next_up();
+        }
         // The kernel tests vertex coincidence along each axis (docs/12,
         // vertex-box-band). A diagonal gap can exceed one zone. Recognised
         // primitives have at most eight vertices and no rim accuracy records.

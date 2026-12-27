@@ -637,6 +637,7 @@ impl BrepSolid {
         // distance and the entire point interval clears the coincidence band.
         if self.point_domains_proved()
             && let Some(shape) = &self.primitive
+            && shape.samples()
         {
             point(p)?;
             scx_field::charge(budget, stop, 1)?;

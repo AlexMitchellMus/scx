@@ -536,7 +536,8 @@ fn a_short_stored_axis_changes_the_spherical_foot() -> Result<(), Error> {
         solid.query(p.to_array(), &mut work, &stop)?,
         -hit.distance.mm()
     );
-    assert!(solid.primitive.is_none());
+    // Too far off for the round sphere's distance, so the search gives it.
+    assert!(!solid.primitive.as_ref().ok_or(Error::Defect)?.samples());
     assert_eq!(
         solid.query(p.to_array(), &mut Budget::new(work.used() - 1), &stop),
         Err(Error::Limit)
@@ -552,17 +553,177 @@ fn a_rounded_unit_length_cannot_certify_a_cylinder_frame() -> Result<(), Error> 
     assert_eq!(x.length_squared(), 1.);
     let frame = Frame::from_axes(origin, x, Axis::Z).map_err(|_| Error::Invalid)?;
     let wall = motor(&frame, 1.)?;
-    assert!(wall.primitive.is_none());
+    // Not exact, but at this radius off by less than the body's own accuracy.
+    assert!(wall.primitive.as_ref().ok_or(Error::Defect)?.samples());
     let stop = Stop::new();
     let p = [0., 2., 3.];
-    assert_eq!(wall.query(p, &mut Budget::new(1), &stop), Err(Error::Limit));
-    let d = wall.query(p, &mut Budget::unlimited(), &stop)?;
+    let d = wall.query(p, &mut Budget::new(1), &stop)?;
     assert!((d - 1.).abs() < 1e-12);
     let exact = Frame::from_axes(origin, -Axis::Y, Axis::X).map_err(|_| Error::Invalid)?;
     assert_eq!(
         motor(&exact, 1.)?.query([3., 2., 0.], &mut Budget::new(1), &stop)?,
         1.
     );
+    Ok(())
+}
+
+/// A sphere of radius `r`, or a cylinder of that radius and 7/3 of it high.
+fn round(ball: bool, z: Axis, x: Axis, r: f64) -> Result<(Frame, BrepSolid), Error> {
+    let frame = Frame::from_axes(Point3::ORIGIN, x, z).map_err(|_| Error::Invalid)?;
+    let (doc, mut cx) = (Document::default(), PlainCx::new());
+    let (mut cx, r) = (cx.cx(&doc), Length::from_mm(r));
+    let body = if ball {
+        scx_make::sphere(&frame, r, &mut cx).map(|m| m.body)
+    } else {
+        let h = Length::from_mm(r.mm() * 7. / 3.);
+        scx_make::cylinder(&frame, r, h, &mut cx).map(|m| m.body)
+    };
+    let body = body.map_err(|_| Error::Invalid)?;
+    Ok((frame, BrepSolid::metered_only(body)?))
+}
+
+/// The stored x axis meets the support at `r x`, known exactly, so the distances along it are too:
+/// the ranges hold them, and are hardly wider than with an exact frame. A ball's x is made longer
+/// or shorter by whole epsilons. A wall's leans by 2^-27, which makes it longer by under half an
+/// epsilon.
+#[test]
+fn a_range_holds_the_exact_distance_along_a_stored_axis() -> Result<(), Error> {
+    let stop = Stop::new();
+    let lean = 1. / 134_217_728.;
+    let long = |k: f64| {
+        (
+            true,
+            Axis::X * (1. + k * f64::EPSILON),
+            1. + k * f64::EPSILON,
+        )
+    };
+    for (ball, x, most) in [
+        long(-4.),
+        long(-1.),
+        long(1.),
+        long(2.),
+        (false, Axis::new(1., lean, 0.), 1. + f64::EPSILON),
+    ] {
+        for r in [4., 1_048_576., 1_073_741_824.] {
+            let (_, solid) = round(ball, Axis::Z, x, r)?;
+            assert!(solid.primitive.is_some(), "{x:?} {r}");
+            let (_, level) = round(ball, Axis::Z, Axis::X, r)?;
+            let zone = solid.body().resolution().zone().mm();
+            // At the middle of the wall's height, where the wall is the nearest.
+            let up = if ball { 0. } else { r * 7. / 6. };
+            for t in [0.75, 1.5, 4.] {
+                let [a, b, _] = (x * (t * r)).to_array();
+                let p = if ball { [t * r, 0., 0.] } else { [a, b, up] };
+                // A ball's distance to the last bit; a wall's between these two.
+                let (one, two) = if ball {
+                    (t * r - r * most, t * r - r * most)
+                } else {
+                    ((t - 1.) * r, (t - 1.) * r * most)
+                };
+                let cell = Aabb { min: p, max: p };
+                let got = solid.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+                assert!(
+                    got.lo <= one.min(two) && one.max(two) <= got.hi,
+                    "{x:?} {r} {t}"
+                );
+                let wide = got.hi - got.lo;
+                let same = level.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+                let more = wide - (same.hi - same.lo);
+                assert!(more < r * 32. * f64::EPSILON, "{x:?} {r} {t}: {more:e}");
+                let found = solid.query(p, &mut Budget::unlimited(), &stop);
+                if r > 1e9 && found == Err(Error::Unknown) {
+                    // The search for the exact foot may stay undecided on the seam.
+                    continue;
+                }
+                let d = found?;
+                let near = zone / 1024. + r * 8. * f64::EPSILON;
+                assert!((d - one).abs() <= near, "{x:?} {r} {t}: {d}");
+                let g = solid.normal_with(p, &mut Budget::unlimited(), &stop)?;
+                let want = if ball { [1., 0., 0.] } else { x.to_array() };
+                for (u, v) in g.into_iter().zip(want) {
+                    assert!((u - v).abs() < 1e-14, "{x:?} {r} {t}: {g:?}");
+                }
+            }
+            // Next to the centre or axis the direction is open.
+            let got = solid.normal_with([1e-9, 0., up], &mut Budget::unlimited(), &stop);
+            assert_eq!(got, Err(Error::Unknown), "{x:?} {r}");
+        }
+    }
+    Ok(())
+}
+
+/// A turned round body keeps its distances, its directions and close ranges.
+#[test]
+fn a_turned_round_body_keeps_its_directions_and_ranges() -> Result<(), Error> {
+    let stop = Stop::new();
+    let tilt = Frame::new(Point3::ORIGIN, Axis::new(1., 2., 3.), Axis::X).ok_or(Error::Invalid)?;
+    let hair =
+        Frame::new(Point3::ORIGIN, Axis::Z, Axis::new(1., 1e-9, 0.)).ok_or(Error::Invalid)?;
+    let turn = Frame::new(Point3::ORIGIN, Axis::Z, Axis::new(3., 4., 0.)).ok_or(Error::Invalid)?;
+    for (name, ball, f) in [
+        ("tilted ball", true, tilt),
+        ("ball by 1e-9", true, hair),
+        ("wall by 1e-9", false, hair),
+        ("wall 3-4-5", false, turn),
+    ] {
+        for r in [3., 1_048_576., 1_073_741_824.] {
+            let (frame, solid) = round(ball, f.z().as_vec(), f.x().as_vec(), r)?;
+            let h = r * 7. / 3.;
+            let (mut value, mut normals, mut units, mut far, mut turned, mut wide) =
+                (0, 0, 0, 0_f64, 0_f64, 0_f64);
+            for n in 0..729_i32 {
+                let at = |k: i32, by: f64| (f64::from(k % 9) - 4.) * r / 2.7 + by * r;
+                let up = if ball { 0. } else { h / 2. };
+                let q = [at(n, 0.004), at(n / 9, -0.002), at(n / 81, 0.003)];
+                let rho = hypot(q[0], q[1]);
+                let (side, cap) = (rho - r, q[2].abs() - h / 2.);
+                let (truth, want) = if ball {
+                    let m = hypot(rho, q[2]);
+                    (m - r, q.map(|v| v / m))
+                } else {
+                    let out = hypot(side.max(0.), cap.max(0.));
+                    let (a, b) = if out > 0. {
+                        (side.max(0.) / out, cap.max(0.) / out)
+                    } else if side > cap {
+                        (1., 0.)
+                    } else {
+                        (0., 1.)
+                    };
+                    let [x, y, z] = q;
+                    let want = [a * x / rho, a * y / rho, b.copysign(z)];
+                    (out + side.max(cap).min(0.), want)
+                };
+                let p = frame
+                    .to_world(Point3::new(q[0], q[1], q[2] + up))
+                    .to_array();
+                let mut work = Budget::unlimited();
+                if let Ok(d) = solid.query(p, &mut work, &stop) {
+                    value += 1;
+                    far = far.max((d - truth).abs() / r);
+                }
+                units += work.used();
+                let e = r / 20.;
+                let cell = Aabb {
+                    min: p.map(|v| v - e),
+                    max: p.map(|v| v + e),
+                };
+                let got = solid.distance_range_with(cell, &mut Budget::new(1), &stop)?;
+                assert!(got.lo <= truth && truth <= got.hi, "{name} {r} {n}");
+                wide = wide.max((got.hi - got.lo) / r);
+                if let Ok(g) = solid.normal_with(p, &mut Budget::unlimited(), &stop) {
+                    normals += 1;
+                    let w = frame.dir_to_world(Axis::from(want)).to_array();
+                    for (a, b) in g.into_iter().zip(w) {
+                        turned = turned.max((a - b).abs());
+                    }
+                }
+            }
+            assert_eq!((value, normals), (729, 729), "{name} {r}");
+            assert!(far < 1e-14 && turned < 1e-14 && wide < 0.18, "{name} {r}");
+            // Off by less than the body's own accuracy, the round shape gives the distance.
+            assert_eq!(units == 729, r < 1e9, "{name} {r}: {units}");
+        }
+    }
     Ok(())
 }
 
