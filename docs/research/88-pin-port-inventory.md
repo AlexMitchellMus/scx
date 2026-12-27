@@ -171960,3 +171960,11 @@ touched.
 - Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 36 million on wasm32, among them every whole number of the domain, no difference.
 - slow-downs: none that matters (an `x` of 1024 or more pays 1 to 2 ns).
 - pin: nothing to port. sampled: none. retries: none new.
+
+## PF10129 as built (12-27): a sketch cubic that crosses itself in a small loop (PR #745, issue #738)
+
+- **Before:** a cubic that turns a half turn or more is cut in two, and what lies near the cut is given to the joint of the halves. A small loop there was not seen: the outline was taken, and `extrude` made a solid whose wall runs through itself, or folds back on itself where the loop is thin and long.
+- **Now** (`scx_planar::own_crossing`): the whole cubic is asked for its own crossing before it is cut. There is at most one, in closed form. Whether it lies on the curve is read from exact signs, and the loop is measured where it is furthest from the crossing. Further than the resolution: `Touching`, the segment named twice, as for a large loop.
+- Checked on 51,840 curves, 0.001 to 1,000,000 mm in size, up to 1,000,000 mm off, turned, in both directions, against exact fractions. No loop past the resolution is let through but on a curve whose two ends are one point to the resolution, and no curve that main takes is refused unless it crosses itself. Of 77 plates with an overlong side main takes 62; now none.
+- As before: a small loop that comes as two cubics meeting in it, or as a curve of degree 4 and more (PF10141), and an end that stops short of its own curve by less than the resolution.
+- Tests: `tests/own_crossing.rs`. sampled: none. retries: none. slow-downs: some twenty exact products for a cubic that turns a half turn or more, not measured.
