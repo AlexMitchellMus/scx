@@ -552,9 +552,9 @@ fn uncapped_within(
         && how == &Loft::default()
         && plan.necks.is_empty()
         && us.len() == 2
-        && let Some((cone, bounds, moved)) = frustum(&plan, sections, zone)
+        && let Some(made) = frustum(&plan, sections, zone, cx)
     {
-        let side = crate::face(&cone, &crate::Bound::Box(bounds), cx)?;
+        let (side, moved) = made?;
         let written = Written {
             start: None,
             end: None,
@@ -798,69 +798,172 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
     Ok(recorded(plan, body, faces, cx))
 }
 
+/// The size of each number of `v`.
+const fn sizes(v: Vec3) -> Vec3 {
+    Vec3::new(v.x.abs(), v.y.abs(), v.z.abs())
+}
+
+/// A circle of a section, placed: its centre, its radius, its plane's normal along the loft, and
+/// `off`, what the rounding of its numbers may move the centre by along each axis of space.
+struct Ring {
+    centre: Point3,
+    radius: f64,
+    normal: Vec3,
+    off: Vec3,
+}
+
+impl Ring {
+    fn of(section: &Section, placed: &Placed) -> Option<Self> {
+        let [scx_planar::Segment::Circle { centre, radius, .. }] = section.segments.as_slice()
+        else {
+            return None;
+        };
+        let o = section.frame.origin();
+        let (x, y) = (*section.frame.x() * centre.x, *section.frame.y() * centre.y);
+        // Four roundings of each term: the stored number, the product, the two sums. A number that
+        // is zero has none, so a plane's height takes no part in where its centre stands across
+        // the axis.
+        let off = (sizes(o.to_vec()) + sizes(x) + sizes(y)) * gamma(4);
+        Some(Self {
+            centre: o + x + y,
+            radius: *radius,
+            normal: placed.n,
+            off,
+        })
+    }
+
+    /// How far, at most, this circle's points stand from those at the same angles on the circle of
+    /// `radius` about `centre` square to `axis`: the way between the centres, the way between the
+    /// radii, and the radius carried by the least turn of the one normal onto the other.
+    fn from(&self, centre: Point3, radius: f64, axis: Vec3) -> f64 {
+        (centre - self.centre).length()
+            + (radius - self.radius).abs()
+            + (axis - self.normal).length() * self.radius
+    }
+}
+
+/// Whether `b` stands on the axis of `a` and square to it, but for rounding. The two are asked
+/// apart, and neither against the size of the coordinates along the axis.
+fn on_one_axis(a: &Ring, b: &Ring, h: f64) -> bool {
+    let n = a.normal;
+    // An error along one axis of space counts by its part across the normal: none along a normal
+    // that is that axis. The normal's own numbers are carried `h` along it.
+    let across = Vec3::new(
+        scx_num::fmath::hypot(n.y, n.z),
+        scx_num::fmath::hypot(n.z, n.x),
+        scx_num::fmath::hypot(n.x, n.y),
+    );
+    let slack = across.dot(a.off + b.off + sizes(n) * (gamma(4) * h));
+    let step = b.centre - a.centre;
+    let aside = (step - a.normal * a.normal.dot(step)).length();
+    aside <= slack && (b.normal - a.normal).length() <= gamma(8)
+}
+
+/// Whether the walls square to the cone between `a` and `b` at its rims, which a thickening of the
+/// sheet stands on, can be written where the pair is. Their slope is `h` over the way between the
+/// radii, and carries the rounding of a height into their radius: of the two centres it is read
+/// between and the two points compared. On a pair all but a cylinder, far out along its axis, that
+/// is more than a fitted curve may be off.
+fn holds_rim_walls(a: &Ring, b: &Ring, h: f64, zone: f64) -> bool {
+    let height = |ring: &Ring| sizes(a.normal).dot(sizes(ring.centre.to_vec()));
+    let slope = h / (a.radius - b.radius).abs();
+    gamma(4) * height(a).max(height(b)) * slope <= zone / 2.0
+}
+
+/// The uncapped loft of two circles on one axis as the side of a cone, and how far its wall and
+/// rims stand from the skin; `None` for any other pair, which keeps the skin's net.
+/// What the face's writer refuses is the loft's refusal.
+///
 /// Two free circles are matched at the same directions in their carried frames.
 /// When their centres lie on the common normal, every ruling is therefore a
 /// generator of one cone. Write its full turn and both circular trims together:
 /// promoting only the surface later leaves rational edges whose parameter is
 /// not the angle required by the analytic offset.
+///
+/// The distance is read off the cone as stored and the rims as written. At each end the points at
+/// one angle stand apart by [`Ring::from`] at most, and between the ends no more than at the worse
+/// one, both walls being ruled between them.
 fn frustum(
     plan: &Plan,
     sections: &[Section],
     zone: f64,
-) -> Option<(scx_surface::Surface, Extent2d, f64)> {
+    cx: &mut Cx<'_>,
+) -> Option<Result<(Made<FaceId>, f64), MakeError>> {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_planar::Segment;
     use scx_surface::{Cone, Surface};
 
-    let [first, last] = sections else { return None };
-    let circle = |s: &Section| {
-        let [Segment::Circle { centre, radius, .. }] = s.segments.as_slice() else {
-            return None;
-        };
-        let o = s.frame.origin();
-        Some((
-            o + *s.frame.x() * centre.x + *s.frame.y() * centre.y,
-            *radius,
-            o.max_dimension() + centre.x.abs() + centre.y.abs(),
-        ))
-    };
-    let (a, r, far_a) = circle(first)?;
-    let (b, end, far_b) = circle(last)?;
-    let [start, finish] = plan.placed.as_slice() else {
+    let ([first, last], [start, finish]) = (sections, plan.placed.as_slice()) else {
         return None;
     };
-    let z = start.n;
-    let h = z.dot(b - a);
+    let (a, b) = (Ring::of(first, start)?, Ring::of(last, finish)?);
+    let z = a.normal;
+    let h = z.dot(b.centre - a.centre);
     // Cylinders and tapers the resolution does not tell from one keep their existing path.
-    if r.min(end) <= zone || (r - end).abs() <= zone || h <= zone {
+    if a.radius.min(b.radius) <= zone || (a.radius - b.radius).abs() <= zone || h <= zone {
+        return None;
+    }
+    if !on_one_axis(&a, &b, h) || !holds_rim_walls(&a, &b, h, zone) {
         return None;
     }
     let seam = Point3::from_array(*plan.plain.surface.points().rows().next()?.first()?);
-    let frame = Frame::new(a, z, seam - a)?;
-    let angle = scx_num::fmath::atan((end - r) / h);
-    let cone = Cone::new(frame, Length::from_mm(r), angle, Sense::Forward).ok()?;
-    // One axis as far as the stored numbers tell. A number of a centre is rounded four times at
-    // most (its plane's origin as stored, a product and two sums), two centres are read, and three
-    // numbers make a length under twice the largest: 16 roundings of the numbers read. A unit
-    // normal has no more (a root, a quotient, its own digits), carried `h` along the axis and `end`
-    // across the far circle, nor has the radius the slope comes to. A pair set off by more is
-    // another shape, however little, and keeps its net. What the wall is off the sections is
-    // stated either way.
-    let far = far_a.max(far_b);
-    let wide = r.max(end);
-    let drift = (b - a - z * h).length()
-        + (finish.n - z).length() * end
-        + (r + h * cone.slope_along_z() - end).abs();
-    let round = gamma(64) * wide.max(h).max(far);
-    if !drift.is_finite() || drift > gamma(16) * (far + h + end + wide) || round > zone / 4.0 {
+    let frame = Frame::new(a.centre, z, seam - a.centre)?;
+    let angle = scx_num::fmath::atan((b.radius - a.radius) / h);
+    let cone = Cone::new(frame, Length::from_mm(a.radius), angle, Sense::Forward).ok()?;
+    let axis = frame.z().as_vec();
+    let wall = |v: f64| {
+        (
+            a.centre + axis * v,
+            a.radius + cone.slope_along_z() * v,
+            axis,
+        )
+    };
+    let bounds = Extent2d::from_bounds(0.0, 0.0, 1.0, h)?;
+    let surface = Surface::Cone(cone);
+    // A rim the writer would close on the apex is lost: a ring is no disc.
+    if !crate::face::keeps_both_rims(&surface, &bounds) {
         return None;
     }
-    Some((
-        Surface::Cone(cone),
-        Extent2d::from_bounds(0.0, 0.0, 1.0, h)?,
-        round_up(drift + round),
-    ))
+    let side = match crate::face(&surface, &crate::Bound::Box(bounds), cx) {
+        Ok(side) => side,
+        Err(e) => return Some(Err(e)),
+    };
+    let rims: Vec<_> = side
+        .body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => {
+                let n = c.frame().z().as_vec();
+                let n = if n.dot(z) < 0.0 { -n } else { n };
+                Some((c.frame().origin(), c.radius().mm(), n))
+            }
+            _ => None,
+        })
+        .collect();
+    let &[one, two] = rims.as_slice() else {
+        return None;
+    };
+    let near = |c: Point3| z.dot(c - a.centre) < h / 2.0;
+    let (low, high) = match (near(one.0), near(two.0)) {
+        (true, false) => (one, two),
+        (false, true) => (two, one),
+        _ => return None,
+    };
+    let gap = |ring: &Ring, v: f64, rim: (Point3, f64, Vec3)| {
+        let on = wall(v);
+        ring.from(on.0, on.1, on.2)
+            .max(ring.from(rim.0, rim.1, rim.2))
+    };
+    // The points themselves, the skin's and the cone's, are rounded where they stand.
+    let far = a.centre.max_dimension().max(b.centre.max_dimension());
+    let round = gamma(64) * a.radius.max(b.radius).max(h).max(far);
+    let moved = round_up(gap(&a, 0.0, low).max(gap(&b, h, high)) + round);
+    (moved <= zone / 4.0).then_some(Ok((side, moved)))
 }
 
 /// Keep the same section provenance and error accounting for both wall representations.

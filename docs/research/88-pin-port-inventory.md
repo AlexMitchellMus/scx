@@ -174661,8 +174661,12 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 
 ## PR #912 (PF10290) as built (12-27)
 
-- `loft_uncapped` through two coaxial circles of unequal radii writes one `Cone` with circle rims (`build::frustum`), the skin's own surface: the match starts both circles in one direction of the carried frame, so every ruling is a generator. The pin keeps a net and thickens it. The match, the search for crossing walls and the sources stay the skin's; the front stays outward.
-- One axis means within 16 roundings of the numbers read (`frustum`'s comment derives it). The move, with the cone's own rounding, is added to `LoftCertificate::through`. A pair off by more keeps its net.
+- `loft_uncapped` through two coaxial circles of unequal radii writes one `Cone` with circle rims (`build::frustum`): the match starts both circles in one direction of the carried frame, so every ruling of the skin is a generator. The pin keeps a net and thickens it. The match, the search for crossing walls and the sources stay the skin's; the front stays outward.
+- One axis (`on_one_axis`): the centres' step across the first normal within four roundings of each number summed, by its part across that normal, and the normals within eight roundings of a unit vector, each asked alone. An allowance, not a proof that an offset is rounding. A height along an exact axis has no part in it. A pair off by more keeps its net.
+- `LoftCertificate::through` gains the worse end's way from the skin's circle to the cone as stored and to the rim as written: centres, radii and the turned normal by the triangle inequality, and the points' rounding. All of it stays under a quarter of the zone, else the net.
+- A rim the face writer would close on the cone's tip (`face::keeps_both_rims`, its own pole rule) keeps the net: radii 0.00002 and 640, 0.000016 apart, came out as a disc.
+- `thicken`: a rim's cone wall is taken by the sign its normals open with. On a wall near flat its mirror image passed the samples within the resolution, came first, and ended in `Defect(Pcurve(NeedsFit))`: radii 10 and 10.00007, 16 high. Far out along the axis the rounding of a height by such a slope is over the tolerance, and the wall can't be written: such a pair keeps its net (`holds_rim_walls`), so what main built there is built still.
+- The face's kind and parameters are a cone's where they were a net's, and the rims are circles: a later pick by kind, parameter or type can take something else. By the loft's own names it is the same wall.
 - Not changed: a loft with caps, guides, connectors, leaves or a third section, equal radii, radii within the resolution of each other, promotion disabled (its net thickens to the right volumes, slower).
-- Still refused, and built by the pin: thickening a pair 1e-12 to about 1e-7 off axis, or radii 1e-7 to about 1e-4 apart.
-- sampled: none. retries: none. slow-downs: none; the wall is written without its pcurve fit.
+- Still refused, and built by the pin: thickening a pair a little off one axis (up to about 1e-7), or with radii apart by less than the resolution (PF10734).
+- sampled: none. retries: none. slow-downs: none known; the wall is written without its pcurve fit.

@@ -488,7 +488,7 @@ mod circular_sections {
         use scx_num::vector3d::Vec3;
         let n = Vec3::new(0.3, -0.5, 0.8).normalized().unwrap().as_vec();
         let x = n.cross(Vec3::X).normalized().unwrap().as_vec();
-        let lean = (n + x * 1e-15).normalized().unwrap().as_vec();
+        let lean = (n + x * 5e-16).normalized().unwrap().as_vec();
         for at in [[0.0; 3], [1234.5, -987.6, 543.21], [1.0e5, 2.0e5, -0.7e5]] {
             for turn in 0..8 {
                 let is = |bit: i32| turn & bit != 0;
@@ -530,28 +530,160 @@ mod circular_sections {
         }
     }
 
-    /// Centres off one axis by more than their numbers are rounded by are another shape, though the
-    /// resolution does not tell it from a cone: the wall is not moved onto one. The bound is
-    /// 16 roundings of the numbers' sizes, `16 * 2^-53 * (far + h + end + r)`, with `far` the
-    /// larger centre's: 1.1e-13 for the pair at the origin, 3.6e-10 for the one at 2e5.
+    /// Centres off one axis by more than their numbers across it are rounded by are another shape,
+    /// though the resolution does not tell it from a cone: the wall is not moved onto one. How far up
+    /// the axis the pair stands says nothing of that: 1e-9 across is no rounding at z = 2^20 either.
+    /// Across x = 2e5 the numbers hold it to 4 roundings of 2e5 for each centre, 1.8e-10 in all.
     #[test]
     fn a_pair_drawn_off_axis_by_a_little_is_not_moved() {
-        let pair = |at: f64, off: f64| {
+        let pair = |at: [f64; 2], off: f64| {
             let place = |z: f64, x: f64, radius: f64| {
                 let mut s = circle(z, radius);
-                s.frame = frame([at + x, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                s.frame = frame(
+                    [at[0] + x, 0.0, at[1] + z],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                );
                 s
             };
-            loft(&[place(0.0, 0.0, 20.0), place(16.0, off, 8.0)])
+            made(&[place(0.0, 0.0, 20.0), place(16.0, off, 8.0)])
         };
-        for (at, inside, outside) in [(0.0, 5e-14, 2e-13), (2.0e5, 2e-10, 6e-10)] {
-            assert!(cone(&pair(at, inside)), "{at}");
+        let up = 1_048_576.0;
+        for (at, inside, outside) in [
+            ([0.0, 0.0], 0.0, 1e-13),
+            ([0.0, up], 0.0, 1e-13),
+            ([2.0e5, 0.0], 1e-10, 2.5e-10),
+        ] {
+            let (sheet, through) = pair(at, inside);
+            assert!(cone(&sheet), "{at:?}");
+            // Stated: at least the way between the centres, never more than a quarter of the zone.
+            assert!(inside <= through && through <= 2.5e-6, "{at:?} {through}");
             for off in [outside, 1e-9, 1e-7, 1e-6, 1e-5] {
-                assert!(!cone(&pair(at, off)), "{at} {off}");
+                assert!(!cone(&pair(at, off).0), "{at:?} {off}");
             }
             // Refused by the thicken, as before the cone (its reader takes the net for one).
             let how = Thicken::Out(Length::from_mm(2.0));
-            assert!(with_cx(|cx| thicken(&pair(at, outside), how, Join::Extend, cx)).is_err());
+            let sheet = pair(at, 1e-9).0;
+            assert!(with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)).is_err());
+        }
+    }
+
+    /// The sheet and the distance stated of it.
+    fn made(sections: &[Section]) -> (Brep, f64) {
+        let made = with_cx(|cx| loft_uncapped(sections, &Loft::default(), cx)).unwrap();
+        (made.body, made.faces.certificate.through)
+    }
+
+    /// Between circles of 2e-5 and 640 only 1.6e-5 apart, a cone's small rim is 5e-13 up its axis
+    /// from the tip, where a face on a cone closes on it: the ring would be a disc. The skin's net
+    /// keeps both rims. With 160 for 640 the rim is far enough from the tip, and the sheet a cone.
+    #[test]
+    fn a_small_rim_is_not_lost_on_a_flat_cone() {
+        for (small, wide, h, is_cone) in [
+            (2e-5, 640.000_016_637_691_4, 1.6e-5, false),
+            (1e-4, 19_999.999_976_620_064, 1e-4, false),
+            (2e-5, 160.000_019_808_608_98, 1.6e-5, true),
+        ] {
+            for radii in [[small, wide], [wide, small]] {
+                let (sheet, through) = made(&[circle(0.0, radii[0]), circle(h, radii[1])]);
+                assert_eq!(cone(&sheet), is_cone, "{radii:?}");
+                assert!(through <= 2.5e-6, "{radii:?} {through}");
+                let mut rims = Vec::new();
+                for e in sheet.edges() {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        panic!("{radii:?}: an edge is collapsed");
+                    };
+                    if e.start().id() == e.end().id() {
+                        for k in 0..8 {
+                            let t = interval.min() + interval.length() * f64::from(k) / 8.0;
+                            let p = curve.point(t);
+                            rims.push((p.z > h / 2.0, scx_num::fmath::hypot(p.x, p.y)));
+                        }
+                    }
+                }
+                assert_eq!(rims.len(), 16, "{radii:?}");
+                for (high, r) in rims {
+                    let want = radii[usize::from(high)];
+                    assert!(
+                        (r - want).abs() <= 1e-12 * wide,
+                        "{radii:?}: {r} for {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Radii a little over the resolution apart make a cone whose rim walls are all but flat: the
+    /// wall that opens the way the normals do is taken, not its mirror image, which is as near to
+    /// them as the resolution tells.
+    #[test]
+    fn nearly_equal_circles_thicken() {
+        for h in [0.5, 16.0, 400.0] {
+            for d in [1.1e-5, 2e-5, 5e-5, 7e-5, 1e-4, 1e-3] {
+                // So long and so near a cylinder it is left to the net, as before the cone.
+                if h / d > 1e7 {
+                    continue;
+                }
+                for d in [d, -d] {
+                    let sheet = loft(&[circle(0.0, 10.0), circle(h, 10.0 + d)]);
+                    assert!(cone(&sheet), "{h} {d}");
+                    let slant = scx_num::fmath::hypot(h, d);
+                    for sign in [1.0, -1.0] {
+                        let t = Length::from_mm(0.5);
+                        let how = if sign > 0.0 {
+                            Thicken::Out(t)
+                        } else {
+                            Thicken::In(t)
+                        };
+                        let done = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx));
+                        let body = done
+                            .unwrap_or_else(|e| panic!("{h} {d} {sign}: {e:?}"))
+                            .body;
+                        assert_eq!(body.faces().len(), 4);
+                        // Pappus: the slant by 0.5, its middle 0.25 along the normal.
+                        let middle = 10.0 + d / 2.0 + sign * 0.25 * h / slant;
+                        let want = core::f64::consts::PI * slant * middle;
+                        let got = vol(&body);
+                        assert!(
+                            (got - want).abs() <= 1e-9 * want,
+                            "{h} {d} {sign}: {got} {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Far out along the axis the rounding of a height, by the slope of so flat a rim wall, is more
+    /// than its radius may be off. Such a pair keeps its net, whose thickening builds or is refused
+    /// as before the cone, and is no defect; a wider step there is a cone and builds.
+    #[test]
+    fn a_pair_too_near_a_cylinder_for_its_place_keeps_its_net() {
+        use scx_num::error::ErrorKind;
+        let at = |z: f64, radius: f64| {
+            let n = scx_num::vector3d::Vec3::new(0.3, -0.5, 0.8)
+                .normalized()
+                .unwrap();
+            let o = Point3::new(1.0e5, 2.0e5, -0.7e5) + n * z;
+            let mut s = circle(z, radius);
+            s.frame = frame(o.to_array(), n.to_array(), [1.0, 0.6, 0.0]);
+            s
+        };
+        for sign in [1.0, -1.0] {
+            for d in [1.1e-5, 5e-5, 1e-4] {
+                let sheet = loft(&[at(0.0, 10.0), at(400.0, 10.0 + sign * d)]);
+                assert!(!cone(&sheet), "{d}");
+                for how in [Thicken::Out, Thicken::In] {
+                    let how = how(Length::from_mm(0.5));
+                    if let Err(e) = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)) {
+                        assert_eq!(e.kind(), ErrorKind::Unsupported, "{d} {e:?}");
+                    }
+                }
+            }
+            let sheet = loft(&[at(0.0, 10.0), at(16.0, 10.0 + sign * 1.1e-3)]);
+            assert!(cone(&sheet));
+            let how = Thicken::Out(Length::from_mm(0.5));
+            assert!(with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)).is_ok());
         }
     }
 
