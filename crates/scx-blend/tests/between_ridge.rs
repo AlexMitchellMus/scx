@@ -118,6 +118,26 @@ fn the_volumes_agree_with_the_flux_through_the_rounds() {
     }
 }
 
+/// A long ridge between walls that draw apart slowly: it begins 24 high, more than two radii of
+/// the ball below the lowest place over the saddle. The volume is added up on a grid, apart from
+/// [`Pair::volume`].
+#[test]
+fn a_ridge_that_begins_far_below_the_saddle() {
+    let pair = Pair {
+        radius: [16.5, 20.06],
+        fall: [0.0495, 0.0546],
+        apart: 49.28,
+    };
+    let r = 9.37;
+    assert!(pair.saddle(r) - r - pair.lowest(r) > 2.0 * r);
+    let b = pair.body([33.0; 2], true);
+    let out = run(&b, &[ask(&pair.sides(&b), r)]).unwrap();
+    full_clean(out.body(), "a long ridge");
+    let added = vol(out.body()) - vol(&b);
+    close(added, 2_133.629, 1e-5, "a long ridge");
+    close(added, pair.volume([r; 2], [0.0, 33.0]), 5e-7, "the sum");
+}
+
 /// The issue's example. Its lowest point is over the middle where `1.04 y^2 = 48`, by hand.
 #[test]
 fn the_ridge_of_the_issue() {

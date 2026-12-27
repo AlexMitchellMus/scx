@@ -177,6 +177,10 @@ impl Pair {
         if self.waist(r, hi - 1e-7 * r).1 >= 0.0 {
             return top;
         }
+        // a long ridge between walls that draw apart slowly begins far below the saddle
+        while self.waist(r, lo).1 < 0.0 {
+            (lo, hi) = (lo - 2.0 * r, lo);
+        }
         for _ in 0..60 {
             let mid = 0.5 * (lo + hi);
             if self.waist(r, mid).1 < 0.0 {
