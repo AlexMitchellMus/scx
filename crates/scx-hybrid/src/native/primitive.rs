@@ -4,7 +4,7 @@
 use super::{Aabb, Brep, Error, Interval, NativeSolid, Vec3, cylinder_face, outward_plane};
 use crate::Cylinder;
 use scx_field::{BoxField, Field, Sphere};
-use scx_num::{eft::two_sum, fmath::hypot};
+use scx_num::{eft::two_sum, fmath::hypot, frame::Frame};
 
 pub(super) struct Primitive {
     shape: Shape,
@@ -25,6 +25,16 @@ fn axis(direction: Vec3) -> Option<usize> {
         [0., 0., 1.] => Some(2),
         _ => None,
     }
+}
+
+// The radius-only fields discard the stored transverse directions. A dyadic
+// unit vector in 3D is a signed coordinate axis: with a minimal denominator
+// 2^k > 1 the three integer squares sum to a multiple of four, forcing all
+// three numerators even. Checking y = z × x also rules out repeated axes.
+fn round_axis(frame: &Frame) -> Option<usize> {
+    axis(frame.x().as_vec().to_array())?;
+    axis(frame.y().as_vec().to_array())?;
+    axis(frame.z().as_vec().to_array())
 }
 
 fn swap(mut p: Vec3, axis: usize) -> Vec3 {
@@ -54,6 +64,7 @@ impl Shape {
             let scx_surface::Surface::Sphere(s) = face.surface() else {
                 return None;
             };
+            round_axis(s.frame())?;
             if body.regions().len() != 2
                 || body.shells().len() != 2
                 || body.edges().len() != 3
@@ -118,19 +129,24 @@ impl Shape {
                     return None;
                 }
             } else {
+                let scx_surface::Surface::Cylinder(s) = face.surface() else {
+                    return None;
+                };
+                let i = round_axis(s.frame())?;
                 let c = cylinder_face(body, face.id()).ok()?;
-                if face.uses().count() != 4 || !c.material_toward_axis || wall.replace(c).is_some()
+                if face.uses().count() != 4
+                    || !c.material_toward_axis
+                    || wall.replace((c, i)).is_some()
                 {
                     return None;
                 }
             }
         }
         let extent = |i| dimensions((*low.get(i)?)?, (*high.get(i)?)?);
-        if let Some(c) = wall {
+        if let Some((c, i)) = wall {
             if body.faces().len() != 3 {
                 return None;
             }
-            let i = axis(c.axis.to_point().to_array())?;
             let (mid, half) = extent(i)?;
             let mut center = swap(c.axis_point.to_array(), i);
             let [x, y, _] = center;

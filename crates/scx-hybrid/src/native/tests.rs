@@ -513,6 +513,60 @@ fn indexed_cylinders_preserve_witnesses_and_classification() -> Result<(), Error
 }
 
 #[test]
+fn a_short_stored_axis_changes_the_spherical_foot() -> Result<(), Error> {
+    let x = 1. - 4. * f64::EPSILON;
+    let frame = Frame::from_axes(Point3::new(0., 0., 0.), Axis::X * x, Axis::Z)
+        .map_err(|_| Error::Invalid)?;
+    let r = 1_073_741_824.; // 2^30 mm
+    let made = scx_make::sphere(
+        &frame,
+        Length::from_mm(r),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let p = Point3::new(1. - r, 0., 0.);
+    let stop = Stop::new();
+    let hit = solid.closest_with(p, &mut Budget::unlimited(), &stop)?;
+    assert!(hit.exact);
+    assert_eq!(hit.point, Point3::new(-r * x, 0., 0.));
+    assert_eq!(hit.distance.mm(), 1. - r * (1. - x));
+    let mut work = Budget::unlimited();
+    assert_eq!(
+        solid.query(p.to_array(), &mut work, &stop)?,
+        -hit.distance.mm()
+    );
+    assert!(solid.primitive.is_none());
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(work.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rounded_unit_length_cannot_certify_a_cylinder_frame() -> Result<(), Error> {
+    let origin = Point3::new(0., 0., 0.);
+    // The squared length rounds to one, as does the seam's radius.
+    let x = Axis::new(1., 1. / 268_435_456., 0.);
+    assert_eq!(x.length_squared(), 1.);
+    let frame = Frame::from_axes(origin, x, Axis::Z).map_err(|_| Error::Invalid)?;
+    let wall = motor(&frame, 1.)?;
+    assert!(wall.primitive.is_none());
+    let stop = Stop::new();
+    let p = [0., 2., 3.];
+    assert_eq!(wall.query(p, &mut Budget::new(1), &stop), Err(Error::Limit));
+    let d = wall.query(p, &mut Budget::unlimited(), &stop)?;
+    assert!((d - 1.).abs() < 1e-12);
+    let exact = Frame::from_axes(origin, -Axis::Y, Axis::X).map_err(|_| Error::Invalid)?;
+    assert_eq!(
+        motor(&exact, 1.)?.query([3., 2., 0.], &mut Budget::new(1), &stop)?,
+        1.
+    );
+    Ok(())
+}
+
+#[test]
 fn whole_sphere_preserves_medial_ambiguity_but_bounds_the_cell() -> Result<(), Error> {
     let frame =
         Frame::from_axes(Point3::new(8., 2., 1.), Axis::Y, Axis::X).map_err(|_| Error::Invalid)?;
@@ -527,6 +581,7 @@ fn whole_sphere_preserves_medial_ambiguity_but_bounds_the_cell() -> Result<(), E
     let stop = Stop::new();
     let mut work = Budget::new(20);
     let p = [8., 2., 1.];
+    assert_eq!(solid.query(p, &mut Budget::new(1), &stop)?, -2.);
     assert_eq!(solid.query(p, &mut work, &stop)?, -2.);
     assert_eq!(solid.normal_with(p, &mut work, &stop), Err(Error::Unknown));
     assert_eq!(
