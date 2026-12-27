@@ -282,3 +282,23 @@ fn opposite_directions_along_the_chord_have_no_biarc() {
         "{first:?} {second:?}"
     );
 }
+
+/// The same far from the origin, where the joint's coordinates round: no biarc either, along the
+/// chord or off it by less than the rounding can hold. The shortest chord there still has one
+/// between other directions.
+#[test]
+fn opposite_directions_far_from_the_origin_have_no_biarc() {
+    for k in 1..200 {
+        let k = f64::from(k);
+        let from = p(1e4 + 0.37 * k, -7e3 + 0.11 * k, 5e3 - 0.23 * k);
+        for size in [1e-3, 1.0, 10.0] {
+            let end = from + *unit(k, 3.0, -2.0) * size;
+            let u = (end - from).normalized().unwrap();
+            assert_eq!(biarc(from, u, end, -u), None, "{k} {size}");
+            assert_eq!(biarc(from, -u, end, u), None, "{k} {size}");
+            let side = u.cross(Vec3::Z).normalized().unwrap();
+            assert!(biarc(from, side, end, side).is_some(), "{k} {size}");
+            assert!(biarc(from, side, end, -side).is_some(), "{k} {size}");
+        }
+    }
+}

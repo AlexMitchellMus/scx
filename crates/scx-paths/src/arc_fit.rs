@@ -139,11 +139,16 @@ pub fn biarc(p0: Point3, t0: UnitVec3, p1: Point3, t1: UnitVec3) -> Option<[Path
     if !(d.is_finite() && d > 0.0) {
         return None;
     }
-    let joint = (p0 + t0 * d).midpoint(p1 - t1 * d);
-    let least = 1e-12 * sqrt(vv);
-    if joint.distance(p0) <= least || joint.distance(p1) <= least {
+    // Twice what lies from `p0` to the joint and from the joint to `p1`, formed from the chord: the
+    // joint's own coordinates round to the size of the points, which may be far out. An arc as
+    // short as that rounding has no direction of its own; one a fair share of the chord is kept.
+    let lean = (*t0 - *t1) * d;
+    let size = p0.to_vec().length().max(p1.to_vec().length()) + sqrt(vv);
+    let least = (2e-12 * size).min(2e-3 * sqrt(vv));
+    if (v + lean).length() <= least || (v - lean).length() <= least {
         return None;
     }
+    let joint = (p0 + t0 * d).midpoint(p1 - t1 * d);
     // The second arc leaves the joint as the first arrives there.
     Some([
         arc_leaving(p0, t0, joint),
