@@ -827,15 +827,16 @@ fn reversed_cones_are_the_same_walls() {
             );
             let out = done(&b, asks(&sides), turned, &what);
             same_feet(&feet(&out, |p| p3(pair.apart - p.x, p.y, p.z)), &at, &what);
-            // one wall alone, the first for one order of the sides and the second for the other
-            let i = usize::from(turned);
-            let what = format!("wall {i} alone, {balls:?}, turned {turned}");
-            let b = one_reversed(&pair, i);
-            let sides = pair.sides(&b);
-            assert_eq!(reversed_cones(&b, &sides[i]), sides[i].len(), "{what}");
-            assert_eq!(reversed_cones(&b, &sides[1 - i]), 0, "{what}");
-            let out = done(&b, asks(&sides), turned, &what);
-            same_feet(&feet(&out, stay), &at, &what);
+            // one wall alone, either one, named first and second
+            for i in 0..2 {
+                let what = format!("wall {i} alone, {balls:?}, turned {turned}");
+                let b = one_reversed(&pair, i);
+                let sides = pair.sides(&b);
+                assert_eq!(reversed_cones(&b, &sides[i]), sides[i].len(), "{what}");
+                assert_eq!(reversed_cones(&b, &sides[1 - i]), 0, "{what}");
+                let out = done(&b, asks(&sides), turned, &what);
+                same_feet(&feet(&out, stay), &at, &what);
+            }
         }
     }
 }
