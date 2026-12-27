@@ -12,6 +12,8 @@
 //!   A style in a shape containing the target or in the presentation listing its styled item
 //!   is the definition's, unless that representation identifies a usage. So is one in the
 //!   context of a body that is or holds the target, or of a layer it is on.
+//!   One styled item may hold both kinds: its placement's assignments go to that placement,
+//!   the others stay the definition's, and hiding it hides the part on every placement.
 //!   A context-dependent override belongs to one path through the assembly, even where
 //!   several placements share the very same styled item. See [`Presentation::occurrences`].
 //!   `SURFACE_STYLE_TRANSPARENT` gives its opacity (`1 - transparency`).
@@ -190,10 +192,11 @@ pub(crate) fn read(ex: &Exchange) -> (Presentation, BTreeSet<u64>) {
     let by_layer: BTreeMap<u64, &Layer> = layers.iter().map(|l| (l.entity, l)).collect();
     let mut invisible = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    // Keep scoped ids through invisibility, even inside a layer. Substituting
-    // their targets here would hide the shared item on every path.
+    // Keep a placement's own ids through invisibility, even inside a layer. Substituting
+    // their targets here would hide the shared item on every path. A styled item that also
+    // styles the part hides it on every path, as one without a placement does.
     let hidden = |id| {
-        if scoped.styles.contains_key(&id) {
+        if scoped.styles.get(&id).is_some_and(|c| !c.shared) {
             id
         } else {
             item_of(id)

@@ -2,6 +2,7 @@
 //! #722: a plate is blue everywhere except at one end of one path.
 
 use super::*;
+use scx_step::presentation::Presentation;
 use scx_step::write::{OccurrenceStyle, StyleFault, plan};
 use scx_testkit::bodies::made::{Hole, plate};
 
@@ -754,4 +755,135 @@ fn a_colour_in_the_context_of_a_usages_own_shape_is_that_placements() {
             (80.0, Some(RED), false)
         ]
     );
+}
+
+/// One surface colour as a chain of six records from `at`, the last what an assignment
+/// lists. A transparency hangs beside the fill, as far down as any other's.
+fn chain(at: u64, name: &str, transparency: Option<f64>) -> String {
+    let n = |i: u64| at + i;
+    let clear = transparency.map_or(String::new(), |t| {
+        format!(
+            "#{}=SURFACE_STYLE_TRANSPARENT({t:?});\n\
+             #{}=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#{},(#{}));\n",
+            n(6),
+            n(7),
+            n(0),
+            n(6),
+        )
+    });
+    let beside = transparency.map_or(String::new(), |_| format!(",#{}", n(7)));
+    format!(
+        "#{}=DRAUGHTING_PRE_DEFINED_COLOUR('{name}');\n\
+         #{}=FILL_AREA_STYLE_COLOUR('',#{});\n\
+         #{}=FILL_AREA_STYLE('',(#{}));\n\
+         #{}=SURFACE_STYLE_FILL_AREA(#{});\n\
+         #{}=SURFACE_SIDE_STYLE('',(#{}{beside}));\n\
+         #{}=SURFACE_STYLE_USAGE(.BOTH.,#{});\n{clear}",
+        n(0),
+        n(1),
+        n(0),
+        n(2),
+        n(1),
+        n(3),
+        n(2),
+        n(4),
+        n(3),
+        n(5),
+        n(4),
+    )
+}
+
+/// The pair with no colour of its own, and in it one face, the shape that holds it, and the
+/// usage and the placement of A and of B.
+fn bare_pair() -> (String, u64, u64, [u64; 2], [u64; 2]) {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let mut parts = pair(&body, &blue);
+    parts[2].bodies[0].colour = None;
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let all = |kind: &str| -> Vec<u64> {
+        let of = ex.instances().filter(|(_, e)| e.name() == kind);
+        of.map(|(id, _)| id).collect()
+    };
+    let usages = all("NEXT_ASSEMBLY_USAGE_OCCURRENCE").try_into().unwrap();
+    let links = all("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
+    let face = all("ADVANCED_FACE")[0];
+    let shape = all("ADVANCED_BREP_SHAPE_REPRESENTATION")[0];
+    (text, face, shape, usages, links.try_into().unwrap())
+}
+
+/// One styled item lists an ordinary blue and a red bound to B. The blue stays the part's
+/// and only the red goes to B, with the opacity each has, whichever is listed first.
+#[test]
+fn an_ordinary_colour_beside_a_placements_own_stays_the_parts() {
+    let (text, face, _, [a, b], links) = bare_pair();
+    let see = |tail: &str, list: &str, context: u64, clear: [Option<f64>; 2]| {
+        let records = format!(
+            "{}{}#9010=PRESENTATION_STYLE_ASSIGNMENT((#9005));\n\
+             #9011=PRESENTATION_STYLE_BY_CONTEXT((#9105),#{context});\n\
+             #9029=STYLED_ITEM('',(),#{face});\n\
+             #9030={}('',({list}),#{face}{tail});\n",
+            chain(9000, "blue", clear[0]),
+            chain(9100, "red", clear[1]),
+            if tail.is_empty() {
+                "STYLED_ITEM"
+            } else {
+                "OVER_RIDING_STYLED_ITEM"
+            },
+        );
+        presentation(&with_records(&text, &records))
+    };
+    let at = |look: &Presentation, usage: u64| {
+        let style = look.style_at(&[usage], face);
+        style.map(|s| (s.colour, s.opacity))
+    };
+    for tail in ["", ",#9029"] {
+        for list in ["#9010,#9011", "#9011,#9010"] {
+            for clear in [[None, None], [Some(0.5), Some(0.25)], [Some(0.5), None]] {
+                let look = see(tail, list, links[1], clear);
+                let opacity = clear.map(|t| t.map(|t| 1.0 - t));
+                assert_eq!(at(&look, a), Some((BLUE, opacity[0])), "{tail} {list}");
+                assert_eq!(at(&look, b), Some((RED, opacity[1])), "{tail} {list}");
+                assert!(look.unresolved.is_empty());
+            }
+            // A placement the file does not have: its red is named, and the blue is kept.
+            let look = see(tail, list, 9999, [None, Some(0.25)]);
+            assert_eq!(at(&look, a), Some((BLUE, None)), "{tail} {list}");
+            assert_eq!(at(&look, b), Some((BLUE, None)), "{tail} {list}");
+            assert_eq!(look.unresolved[&9030], [9999]);
+        }
+    }
+}
+
+/// Hiding a styled item that gives the part its blue and B its red hides the part, so both
+/// placements. One that styles B alone, and a hide in the context of B, leave A in sight.
+#[test]
+fn hiding_a_styled_item_of_a_part_and_a_placement_hides_both() {
+    let (text, face, shape, [a, b], links) = bare_pair();
+    let hidden = |list: &str, hide: &str| {
+        let records = format!(
+            "{}{}#9010=PRESENTATION_STYLE_ASSIGNMENT((#9005));\n\
+             #9011=PRESENTATION_STYLE_BY_CONTEXT((#9105),#{});\n\
+             #9012=PRESENTATION_STYLE_BY_CONTEXT((#9005),#{shape});\n\
+             #9030=STYLED_ITEM('',({list}),#{face});\n\
+             #9031=PRESENTATION_LAYER_ASSIGNMENT('L','',(#9030));\n\
+             #9032={hide};\n",
+            chain(9000, "blue", None),
+            chain(9100, "red", None),
+            links[1],
+        );
+        let look = presentation(&with_records(&text, &records));
+        assert!(look.unresolved.is_empty(), "{:?}", look.unresolved);
+        assert_eq!(look.style_at(&[b], face).unwrap().colour, RED);
+        [a, b].map(|usage| look.hidden_at(&[usage], face))
+    };
+    let on_b = format!("CONTEXT_DEPENDENT_INVISIBILITY((#9030),#{})", links[1]);
+    for list in ["#9012,#9011", "#9010,#9011"] {
+        for hide in ["INVISIBILITY((#9030))", "INVISIBILITY((#9031))"] {
+            assert_eq!(hidden(list, hide), [true, true], "{list} {hide}");
+        }
+        assert_eq!(hidden(list, &on_b), [false, true], "{list}");
+    }
+    assert_eq!(hidden("#9011", "INVISIBILITY((#9030))"), [false, true]);
 }

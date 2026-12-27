@@ -40,8 +40,10 @@ pub(super) struct Context {
     path: Vec<u64>,
     assignments: Vec<u64>,
     complete: bool,
-    /// Only the placement's assignments when one styled item also styles the part.
+    /// Only the placement's assignments. None for an explicit path, whose whole list is its.
     selection: Option<Param>,
+    /// Whether the same styled item also styles the part.
+    pub(super) shared: bool,
 }
 
 #[derive(Default)]
@@ -105,8 +107,9 @@ impl Contexts {
             })
     }
 
-    /// Split the assignments before searching for colour and opacity. Distinct
-    /// representations can both describe the part. An explicit path always wins.
+    /// Split the assignments before searching for colour and opacity. An ordinary one, and
+    /// one in a context of the part's own, is the definition's, in the file's order. Only
+    /// one bound to a placement leaves it. An explicit path always wins.
     pub(super) fn split<'a>(
         &mut self,
         ex: &Exchange,
@@ -129,41 +132,34 @@ impl Contexts {
                     assignments,
                     complete,
                     selection: None,
+                    shared: false,
                 }),
             );
         }
         let context = |a| ex.get(a)?.params().get(1)?.as_ref_id();
-        let mut own = Vec::new();
         if let Some(item) = p.get(2).and_then(Param::as_ref_id) {
-            assignments.retain(|&a| {
-                if context(a).is_some_and(|rep| self.own(ex, rep, id, item)) {
-                    own.push(Param::Ref(a));
-                    return false;
-                }
-                true
-            });
+            assignments.retain(|&a| !context(a).is_some_and(|rep| self.own(ex, rep, id, item)));
         }
         let Some(&first) = assignments.first() else {
             return (original, None);
         };
         let one = context(first);
         let complete = assignments.iter().all(|&a| context(a) == one);
-        let (definition, selection) = if own.is_empty() {
-            (None, None)
-        } else {
-            let placed = assignments.iter().copied().map(Param::Ref).collect();
-            (
-                Some(Cow::Owned(Param::List(own))),
-                Some(Param::List(placed)),
-            )
-        };
+        let placed: BTreeSet<u64> = assignments.iter().copied().collect();
+        let rest: Vec<_> = refs(p.get(1))
+            .filter(|a| !placed.contains(a))
+            .map(Param::Ref)
+            .collect();
+        let shared = !rest.is_empty();
+        let selection = assignments.iter().copied().map(Param::Ref).collect();
         (
-            definition,
+            shared.then_some(Cow::Owned(Param::List(rest))),
             Some(Context {
                 path: one.into_iter().collect(),
                 assignments,
                 complete,
-                selection,
+                selection: Some(Param::List(selection)),
+                shared,
             }),
         )
     }
