@@ -797,8 +797,8 @@ fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End,
 /// A NURBS surface's end knots are not lines: its end span's formula continued past the
 /// domain's edge is as smooth as inside it, and a face reaching that edge has every cell's
 /// rounded range straddle it, so counting it would leave those cells unbounded. A closed
-/// net's cuts are, where a box runs past one by more than a rounding: past it lies the next
-/// copy's first span, not the end span continued (coil-sign-2).
+/// net's cuts are, however little a box runs past one: past it lies the next copy's first
+/// span, not the end span continued (coil-sign-2, issue #953).
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
     if patch::net_of(s).is_some() {
         // A closed net's other copies have the same inner knots, a whole period over

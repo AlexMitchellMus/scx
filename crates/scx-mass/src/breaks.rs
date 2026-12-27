@@ -65,9 +65,9 @@ pub(crate) enum Lines {
     Cells,
     /// The inner knots strictly inside `(lo, hi)`, and no end knot (the enclosure's `rough`
     /// lines: an end span's formula continued past its end is as smooth as inside it), except
-    /// a closed net's cuts, the ends of its copies, that `(lo, hi)` runs past by more than a
-    /// rounding: across a cut the next copy's first span follows the last, not the last
-    /// span's formula continued ([`cuts_within`]).
+    /// a closed net's cuts, the ends of its copies, that `(lo, hi)` runs past, however little:
+    /// across a cut the next copy's first span follows the last, not the last span's formula
+    /// continued ([`cuts_within`]).
     Inner,
 }
 
@@ -672,6 +672,19 @@ mod tests {
         assert!(cuts(0.0, 1.0).is_empty());
         // However little a range runs past a cut, the surface past it is the next copy's.
         assert_eq!(cuts(-1e-17, 1.0), vec![0.0]);
+        assert_eq!(cuts(0.0, 1.0_f64.next_up()), vec![1.0]);
+        assert_eq!(cuts(-1e-17, 1.0_f64.next_up()), vec![0.0, 1.0]);
+        // On every copy, a cut that rounds too: at the float it is written as, one side of it
+        // being the next copy's and the range that ends there not past it.
+        for m in -40..=40 {
+            let c = patch::copy_start(0.8 - 0.1, [0.1, 0.8], f64::from(m));
+            let past = |lo, hi| cuts_within(0.8 - 0.1, [0.1, 0.8], (lo, hi));
+            assert_eq!(past(c.next_down(), c.next_up()), vec![c], "{m}");
+            assert!(
+                past(c, c + 0.1).is_empty() && past(c - 0.1, c).is_empty(),
+                "{m}"
+            );
+        }
         assert!(cuts(0.2, 0.8).is_empty());
     }
 
