@@ -586,22 +586,38 @@ impl Slabs {
 
     /// Whether `q` lies inside some face's removal slab, clear of its bounds: of a face of one of the
     /// solids `of`, as a solid beside it loses nothing there (row PF9262), or of any where `of` has none.
-    fn holds(&self, q: Vec3, of: &BTreeSet<RegionId>) -> bool {
+    /// A slab is charged a unit, and its corners where `q` is within its depth.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn holds(
+        &self,
+        q: Vec3,
+        of: &BTreeSet<RegionId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
         let pad = SLAB_PAD * self.tol;
         let near = |f: &&Slab| of.is_empty() || of.contains(&f.of);
-        self.faces.iter().filter(near).any(|f| {
+        read(budget, self.faces.len(), stop)?;
+        for f in self.faces.iter().filter(near) {
             let depth = f.h - f.n.dot(q);
             if depth <= pad || depth >= f.depth - pad {
-                return false;
+                continue;
             }
+            read(budget, f.loops.iter().map(Vec::len).sum(), stop)?;
             let p = q - f.o;
             let at = Point2::new(p.dot(f.x), p.dot(f.y));
             let part = depth / f.depth;
             let there = |l: &Vec<(Point2, Vec2)>| -> Vec<Point2> {
                 l.iter().map(|&(p, by)| p + by * part).collect()
             };
-            f.loops.iter().map(|l| wind(&there(l), at)).sum::<i32>() != 0
-        })
+            if f.loops.iter().map(|l| wind(&there(l), at)).sum::<i32>() != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -2512,8 +2528,7 @@ fn assemble(
                 .collect();
             let mut inner: Vec<bool> = Vec::new();
             for (o, _) in outs.iter().zip(&comp).filter(|&(_, &c)| c == s) {
-                read(budget, slabs.faces.len(), cx.stop)?;
-                inner.push(slabs.holds(o.inside - o.n * eps, &of));
+                inner.push(slabs.holds(o.inside - o.n * eps, &of, budget, cx.stop)?);
             }
             if inner.iter().all(|&b| b) {
                 for (d, &c) in drop.iter_mut().zip(&comp) {
