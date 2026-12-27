@@ -13,26 +13,42 @@
 //! the new surfaces, `f_i = 0`, step by step. Only the new surfaces are read, so a face that must
 //! run on past its end to the corner is read where it does.
 //!
-//! **Each step is proved** ([`stride`]). A crossing can lie on all three surfaces and be another
+//! **Each step is proved** ([`proved`]). A crossing can lie on all three surfaces and be another
 //! branch's, and the readings at both ends of a step may show no bend between them, so nothing
 //! read at places tells the branch. With `x` the last place and `r` a room about it:
 //!
 //! 1. *One foot* ([`Side::kept`]). A foot `u` of `y` solves `H(u, y) = (y - S) . (S_u, S_v) = 0`.
-//!    With `M` the inverse of `-H_u` at `x`, `u + M H(u, y)` takes a box about the foot of `x` into
-//!    itself and brings its points nearer each other, for every `y` within `r`: read from the
-//!    surface's jet enclosed over the whole box, where its first partials do not step. So each such `y` has one foot in the box, which
-//!    moves with it without a jump, and there the gap's slope is the normal at that foot.
-//! 2. *One corner.* With `c_i` the columns of the inverse of the normals at `x` and `t_i` how far
-//!    normal `i` turns over its box, `y - sum c_i (f_i(y) - target_i)` brings points of the ball
-//!    nearer each other by `q = sum |c_i| t_i`, and takes the ball into itself where
-//!    `|sum c_i (target_i - f_i(x))| + q r < r`. So for each part of the move between the step's
-//!    ends the ball holds one corner of these feet, and the path runs through them without
-//!    leaving it.
+//!    With `M` near the inverse of `-H_u` at `x`, `u + M H(u, y)` takes a box about the foot of
+//!    `x` into itself and brings its points nearer each other, for every `y` within `r`: read from
+//!    the surface's jet enclosed over the whole box, over which its first partials do not step.
+//!    So each such `y` has one foot in the box, which moves with it without a jump, and there the
+//!    gap's slope is the normal at that foot.
+//! 2. *One corner.* With `c_i` near the columns of the inverse of the normals `n_i` at `x` and
+//!    `t_i` how far normal `i` turns over its box, `y - sum c_i (f_i(y) - target_i)` brings points
+//!    of the ball nearer each other by `q = |I - sum c_i n_i^T| + sum |c_i| t_i`, and takes the
+//!    ball into itself where `|sum c_i (target_i - f_i(x))| + q r < r`. So for each part of the
+//!    move between the step's ends the ball holds one corner of these feet, and the path runs
+//!    through them without leaving it.
+//! 3. *The same one.* The next place is solved for in `f64`, which proves nothing. The ball about
+//!    it holds its corner within a radius that is read too, and the step holds only where that
+//!    smaller ball lies in the ball before, and its feet in the boxes before: there each ball has
+//!    one corner, so it is the path's. The last place has a ball of its own.
 //!
-//! The next place is solved for from `x` and taken only inside the ball and the boxes, so it is
-//! the path's. A step that is not proved is halved; past [`LEAST`] of the move or [`MOST`] steps
-//! tried, nothing is told. The enclosures are rounded outward, the few sums of them are given a
-//! thousandth of room.
+//! Every box is rounded outward, and every sum and residual above is an interval's.
+//!
+//! **Joints** ([`Mend`]). A thread's flank is a net of arcs, and a net run on past its end continues
+//! its end piece. In exact numbers their first partials pass each such knot without a step, but the
+//! stored points and weights are rounded, so they step by some `1e-16` of their size, and `H` with
+//! them. No contraction holds across that, however small the step. So the path is read on another
+//! surface, whose first partials do not step at all: past each such knot `k`, away from the foot the
+//! path starts at, it is the stored one less `j(v) (u - k)`, `j` the step along the knot's line. Its
+//! points and partials are the stored surface's within bounds on that change ([`Side::jet_over`]).
+//! The path is proved for this surface, whose corner at the end is within `|c|` times the change of
+//! the stored surfaces' own. A knot where the change is more than rounding ([`MENDED`]) is a crease:
+//! the surface is read no farther than there.
+//!
+//! A step that is not proved is halved; past [`LEAST`] of the move or [`MOST`] steps tried,
+//! nothing is told.
 //!
 //! **What it decides.** Nothing but which of the crossings found is the corner, and only against the
 //! one nearest the old corner: where that one is the nearest to the place the moves point to as
@@ -49,14 +65,16 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{FaceId, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 use scx_surface::patch::Jet;
+use scx_surface::{Surface, SurfaceError};
 
 use super::{SIDES, SQUARE, Work, absent};
 use crate::error::LocalError;
@@ -71,10 +89,11 @@ const WIDE: f64 = 2.0;
 const ROOM: f64 = 1.25;
 /// How much longer than a step that held the next one is tried.
 const GROW: f64 = 1.25;
-/// What of a room the proof's sums may fill: the rest is for their rounding.
-const FILL: f64 = 0.999;
-/// The part of a partial that is its rounding: no more of it moves a foot past [`FILL`]'s room.
-const ROUNDED: f64 = 1.0e-9;
+/// The most a surface is changed to take its joints' steps out, in tolerances.
+const MENDED: f64 = 1.0e-3;
+/// The most joints that are taken out each way from the foot: with [`MENDED`] shared evenly among
+/// those of the four ways, a joint of rounded arcs stays some 30 times under its part.
+const JOINTS: u8 = 32;
 /// The most solves that close a step, or find a foot. Each squares the last one's error.
 const SOLVES: u32 = 12;
 
@@ -128,9 +147,8 @@ struct Side {
     surface: Surface,
     move_by: f64,
     uv: Point2,
-    /// A net's inner knot lines where a crease could be, each with how far the partial across it
-    /// steps there. A run past a face's end begins at one, with no step but its rounding.
-    joints: Vec<(ParamAxis, f64, f64)>,
+    /// The net's own joints taken out, where it has any.
+    mend: Mend,
 }
 
 /// A face at a place: the signed gap from its new surface and the normal there.
@@ -140,126 +158,420 @@ struct Stand {
     normal: Vec3,
 }
 
-/// What is proved of a face's feet for all places in a ball: half the box of parameters that holds
-/// them, and the most the normal turns over it (a chord of the unit sphere, or more).
+/// What is proved of a face's feet for all places in a ball.
 struct Kept {
+    /// Half the box of parameters that holds them.
     half: [f64; 2],
+    /// Half the box that holds the foot of the ball's middle.
+    rest: [f64; 2],
+    /// The signed gap at that foot.
+    gap: Ivl,
+    /// The most the normal over the box is from the one at the place.
     turn: f64,
 }
 
-/// The most the partial along `axis` steps across the inner knot line `at` of `n`, at any place of
-/// it: the line's two end rates are combinations of the differences of the rows beside its own, by
-/// the same functions. Of a rational net's rows the points `w P` and the weights `w` step, and as far
-/// as they step by one factor of the line's own row the surface does not (the joint of two arcs):
-/// that factor, read at the first place of the line, is left out. `None` where the knot is not as often repeated as the degree.
-fn step_across(n: &NurbsSurface<3>, axis: ParamAxis, at: f64) -> Option<f64> {
-    let (knots, degree) = (n.knots(axis), n.degree(axis));
-    let first = knots.partition_point(|&k| k < at);
-    let own = first.checked_sub(1)?;
-    let (before, after) = (knots.get(own)?, knots.get(first + degree)?);
-    let times = knots.iter().skip(first).take_while(|&&k| k == at).count();
-    if times != degree || own == 0 {
-        return None;
+/// Every number within `r` of 0.
+fn within(r: f64) -> Ivl {
+    Ivl::new(-r, r)
+}
+
+/// The most a vector enclosed in `v` is long.
+fn most(v: Vec3<Ivl>) -> f64 {
+    norm3_upper([v.x.mag(), v.y.mag(), v.z.mag()])
+}
+
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
+}
+
+fn apart(a: Vec3, b: Vec3) -> Vec3<Ivl> {
+    let [x, y, z] = [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| Ivl::difference(a, b));
+    Vec3::new(x, y, z)
+}
+
+/// The rectangle `half` about `at`, rounded outward.
+fn about(at: Point2, half: [f64; 2]) -> Option<Extent2d> {
+    let [u, v] = [(at.x, half[0]), (at.y, half[1])].map(|(q, h)| Ivl::from(q) + within(h));
+    Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
+}
+
+/// The change that takes the steps out of a net's joints (module docs).
+#[derive(Default)]
+struct Mend {
+    /// The part of the net it is made on, no joint stepping inside it; `None` for a surface left as
+    /// it is.
+    on: Option<Extent2d>,
+    /// The most the point and the partials change there: `S`, `S_u`, `S_v`, `S_uu`, `S_uv`, `S_vv`.
+    change: [f64; 6],
+}
+
+/// An inner knot of a net as often repeated as the degree, or more: the knot, the ones before and
+/// after it, and its own row of points.
+struct Joint {
+    at: f64,
+    last: f64,
+    next: f64,
+    own: usize,
+    /// It is repeated more often: the surface itself is cut there.
+    cut: bool,
+}
+
+/// Sums over the joints of one direction, each times the most its step is along its line, with the
+/// line's first and second derivative of it; then the same times the way on to the end of the part.
+#[derive(Clone, Copy)]
+struct Steps {
+    count: Ivl,
+    ways: Ivl,
+    step: [Ivl; 3],
+    grown: [Ivl; 3],
+}
+
+impl Mend {
+    /// The change of `n` about the foot `from`, no point by more than `room`.
+    ///
+    /// Along one direction the steps are taken out one by one, each change linear past its knot and
+    /// so without a step at the others. With joints in both, the second direction's are those of the
+    /// surface already changed: what the first one's change adds to them is linear past each of its
+    /// knots by the step of `j'`, so the two together step nowhere, and that part is bounded by twice
+    /// `j'`.
+    ///
+    /// # Errors
+    ///
+    /// Where `budget` runs out or `stop` is set.
+    fn of(
+        n: &NurbsSurface<3>,
+        from: Point2,
+        room: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, SurfaceError> {
+        let zero = Ivl::from(0.0);
+        let mut sums = [Steps {
+            count: zero,
+            ways: zero,
+            step: [zero; 3],
+            grown: [zero; 3],
+        }; 2];
+        charge(
+            n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len(),
+            budget,
+            stop,
+        )?;
+        let (along_u, rate_u) = joints_of(n, ParamAxis::U);
+        let (along_v, rate_v) = joints_of(n, ParamAxis::V);
+        if along_u.is_empty() && along_v.is_empty() {
+            return Ok(Self::default());
+        }
+        let each = room / (4.0 * f64::from(JOINTS));
+        let mut on = [[0.0; 2]; 2];
+        let ways = [
+            (ParamAxis::U, along_u, rate_v, from.x),
+            (ParamAxis::V, along_v, rate_u, from.y),
+        ];
+        for ((axis, joints, rate, foot), (on, sum)) in
+            ways.into_iter().zip(on.iter_mut().zip(&mut sums))
+        {
+            let across = match axis {
+                ParamAxis::U => n.points().ncols(),
+                ParamAxis::V => n.points().nrows(),
+            };
+            let (start, end) = n.knot_vector(axis).ends();
+            let (left, right) = joints.split_at(joints.partition_point(|j| j.at < foot));
+            let left: Vec<&Joint> = left.iter().rev().collect();
+            let ways = [(left, start), (right.iter().collect(), end)];
+            for (out, (joints, last)) in on.iter_mut().zip(ways) {
+                // the part's end this way
+                let mut to = joints.get(usize::from(JOINTS)).map_or(last, |j| j.at);
+                let mut kept = Vec::new();
+                for j in joints.iter().take(usize::from(JOINTS)) {
+                    charge(3 * across, budget, stop)?;
+                    let steps = step_across(n, axis, j, rate);
+                    let way = Ivl::from(Ivl::difference(to, j.at).mag());
+                    match steps {
+                        Some(s) if (s[0] * way).hi <= each => kept.push((j.at, s)),
+                        _ => {
+                            to = j.at;
+                            break;
+                        }
+                    }
+                }
+                *out = to;
+                for (at, steps) in kept {
+                    let way = Ivl::from(Ivl::difference(to, at).mag());
+                    sum.count = sum.count + Ivl::from(1.0);
+                    sum.ways = sum.ways + way;
+                    for ((step, grown), s) in sum.step.iter_mut().zip(&mut sum.grown).zip(steps) {
+                        *step = *step + s;
+                        *grown = *grown + s * way;
+                    }
+                }
+            }
+        }
+        let [u, v] = sums;
+        let two = Ivl::from(2.0);
+        let change = [
+            u.grown[0] + v.grown[0] + two * u.grown[1] * v.ways,
+            u.step[0] + v.grown[1] + two * u.step[1] * v.ways,
+            v.step[0] + u.grown[1] + two * u.grown[1] * v.count,
+            v.grown[2],
+            u.step[1] + v.step[1] + two * u.step[1] * v.count,
+            u.grown[2],
+        ]
+        .map(|x| x.hi);
+        let [[u0, u1], [v0, v1]] = on;
+        // too large a change proves nothing
+        let change = if change[0] <= room {
+            change
+        } else {
+            [f64::INFINITY; 6]
+        };
+        Ok(Self {
+            on: Extent2d::from_bounds(u0, v0, u1, v1),
+            change,
+        })
     }
-    let rate = f64::from(u32::try_from(degree).ok()?);
-    let (below, above) = (rate / (at - before), rate / (after - at));
-    let across = match axis {
-        ParamAxis::U => n.points().ncols(),
-        ParamAxis::V => n.points().nrows(),
-    };
-    let on = |row: usize, k: usize| match axis {
+
+    /// The jet of the changed surface over the box `uv`, `over` the stored one's; `None` where the
+    /// box runs out of the part it is made on.
+    fn read(&self, uv: Extent2d, over: &Jet) -> Option<Jet> {
+        let inside = self.on.is_none_or(|on| {
+            on.min().x <= uv.min().x
+                && on.min().y <= uv.min().y
+                && uv.max().x <= on.max().x
+                && uv.max().y <= on.max().y
+        });
+        let [p, u, v, uu, uv, vv] = self.change.map(|r| {
+            let r = within(r);
+            Vec3::new(r, r, r)
+        });
+        inside.then(|| Jet {
+            p: over.p + p,
+            su: over.su + u,
+            sv: over.sv + v,
+            suu: over.suu + uu,
+            suv: over.suv + uv,
+            svv: over.svv + vv,
+        })
+    }
+}
+
+/// The most `j`, the step of the partial along `axis` over the line of `joint`, and its first two
+/// derivatives along the line are, `rate` the line's degree over its shortest span. `None` where a
+/// row is missing or a weight is not positive.
+///
+/// With `A = w (S - m)` the homogeneous points from a place `m` of the line, `j = (dA - (S - m) dw)
+/// / w`, `dA` and `dw` the steps of their partials: combinations of the differences of the rows
+/// beside the line's own, by the line's functions. A common factor `l` of the own row, `dA = l A`
+/// and `dw = l w`, falls out of `j` (the joint of two arcs) and is left out of both first. A
+/// function whose points are within `r` has a derivative within `2 rate r`.
+fn step_across(n: &NurbsSurface<3>, axis: ParamAxis, joint: &Joint, rate: f64) -> Option<[Ivl; 3]> {
+    let at = |row: usize, k: usize| match axis {
         ParamAxis::U => (row, k),
         ParamAxis::V => (k, row),
     };
-    let (i, j) = on(own, 0);
-    let middle = Vec3::from(*n.points().get(i, j)?);
-    // a point from the line's first one, times its weight, and the weight
-    let read = |row: usize, k: usize| -> Option<(Vec3, f64)> {
-        let (i, j) = on(row, k);
-        let w = n.weights().map_or(Some(1.0), |w| w.get(i, j).copied())?;
-        Some(((Vec3::from(*n.points().get(i, j)?) - middle) * w, w))
+    let (across, degree) = match axis {
+        ParamAxis::U => (n.points().ncols(), n.degree(axis)),
+        ParamAxis::V => (n.points().nrows(), n.degree(axis)),
     };
-    let steps = |k: usize| -> Option<(Vec3, f64)> {
-        let ((p, wp), (q, wq), (s, ws)) = (read(own - 1, k)?, read(own, k)?, read(own + 1, k)?);
+    if joint.cut {
+        return None;
+    }
+    let p = Ivl::from(f64::from(u32::try_from(degree).ok()?));
+    let (before, after) = (
+        Expansion::difference(joint.at, joint.last),
+        Expansion::difference(joint.next, joint.at),
+    );
+    let (below, above) = (p / before.enclosure(), p / after.enclosure());
+    let (i, k) = at(joint.own, 0);
+    let middle = Vec3::from(*n.points().get(i, k)?);
+    let read = |row: usize, k: usize| -> Option<(Vec3<Ivl>, Ivl)> {
+        let (i, k) = at(row, k);
+        let w = Ivl::from(n.weights().map_or(Some(1.0), |w| w.get(i, k).copied())?);
+        Some((apart(Vec3::from(*n.points().get(i, k)?), middle) * w, w))
+    };
+    // Without weights the step is read exactly, so a joint without one is known to have none.
+    let plain = |k: usize| -> Option<Vec3<Ivl>> {
+        let point = |row: usize| {
+            let (i, k) = at(row, k);
+            Some(Vec3::from(*n.points().get(i, k)?))
+        };
+        let (a, b, c) = (
+            point(joint.own.checked_sub(1)?)?,
+            point(joint.own)?,
+            point(joint.own + 1)?,
+        );
+        let one = |a: f64, b: f64, c: f64| {
+            let past = Expansion::difference(c, b).mul(&before);
+            let own = Expansion::difference(b, a).mul(&after);
+            past.sub(&own).enclosure()
+        };
+        let step = Vec3::new(one(a.x, b.x, c.x), one(a.y, b.y, c.y), one(a.z, b.z, c.z));
+        Some(step * (p / (before.enclosure() * after.enclosure())))
+    };
+    let steps = |k: usize| -> Option<(Vec3<Ivl>, Ivl)> {
+        if n.weights().is_none() {
+            return Some((plain(k)?, Ivl::from(0.0)));
+        }
+        let (p, wp) = read(joint.own.checked_sub(1)?, k)?;
+        let ((q, wq), (s, ws)) = (read(joint.own, k)?, read(joint.own + 1, k)?);
         Some((
             (s - q) * above - (q - p) * below,
             (ws - wq) * above - (wq - wp) * below,
         ))
     };
-    let factor = steps(0)?.1 / read(own, 0)?.1;
-    let (mut most, mut most_w, mut least, mut reach) = (0.0_f64, 0.0_f64, f64::INFINITY, 0.0_f64);
+    let rational = n.weights().is_some();
+    // any number will do for the factor, the same all along the line
+    let factor = if rational {
+        Ivl::from(steps(0)?.1.mid() / read(joint.own, 0)?.1.mid())
+    } else {
+        Ivl::from(0.0)
+    };
+    let (mut points, mut weights, mut reach) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut weight = read(joint.own, 0)?.1;
     for k in 0..across {
-        let ((d, dw), (q, w)) = (steps(k)?, read(own, k)?);
-        most = most.max((d - q * factor).length());
-        most_w = most_w.max((dw - w * factor).abs());
-        least = least.min(w);
-        reach = reach.max(q.length() / w);
+        let ((d, dw), (q, w)) = (steps(k)?, read(joint.own, k)?);
+        points = points.max(most(d - q * factor));
+        if rational {
+            weights = weights.max((dw - w * factor).mag());
+        }
+        reach = reach.max(most(q));
+        weight = weight.hull(w);
     }
-    let step = (most + reach * most_w) / least;
-    (least > 0.0 && step.is_finite()).then_some(step)
+    if !(weight.is_positive() && points.is_finite() && weights.is_finite()) {
+        return None;
+    }
+    let two = Ivl::from(2.0);
+    let (k, least) = (two * Ivl::from(rate), Ivl::from(weight.lo));
+    // the weights' derivatives, and those of `s = S - m`: `s w = A`
+    let (w1, w2) = if rational {
+        (k * Ivl::from(weight.hi), k * k * Ivl::from(weight.hi))
+    } else {
+        (Ivl::from(0.0), Ivl::from(0.0))
+    };
+    let a = Ivl::from(reach);
+    let s = a / least;
+    let s1 = (k * a + s * w1) / least;
+    let s2 = (k * k * a + two * s1 * w1 + s * w2) / least;
+    let (r, d) = (Ivl::from(points), Ivl::from(weights));
+    let j = (r + s * d) / least;
+    let j1 = (k * r + s1 * d + s * k * d + j * w1) / least;
+    let j2 =
+        (k * k * r + s2 * d + two * s1 * k * d + s * k * k * d + two * j1 * w1 + j * w2) / least;
+    let j = [j, j1, j2].map(|x| Ivl::from(x.hi));
+    j.iter().all(|x| x.is_finite()).then_some(j)
 }
 
-/// The jet of `s` over the box `uv`: a net's or an analytic kind's own, a procedural surface's from
-/// the net it is or its definition. `None` where it is not enclosed.
-fn jet_over(s: &Surface, uv: Extent2d) -> Option<Jet> {
-    let Surface::Procedural(p) = s else {
-        return s.jet_over(uv);
-    };
-    if let Some(net) = p.exact_shared_net() {
-        return Surface::Nurbs(net.clone()).jet_over(uv);
+/// Work of `units`, and whether to stop.
+fn charge(units: usize, budget: &mut Budget, stop: &Stop) -> Result<(), SurfaceError> {
+    if stop.is_set() {
+        return Err(SurfaceError::Stopped);
     }
-    s.swept_jet_over(uv).or_else(|| p.defining_jet_over(uv))
+    budget.charge(units as u64).map_err(SurfaceError::Exhausted)
+}
+
+/// The inner knots of `n` along `axis` that are as often repeated as the degree, in order, and the
+/// degree over the shortest span. None of a closed net: its lines are met again past its period.
+fn joints_of(n: &NurbsSurface<3>, axis: ParamAxis) -> (Vec<Joint>, f64) {
+    let mut found = Vec::new();
+    let (knots, degree) = (n.knots(axis), n.degree(axis));
+    let (_, end) = n.knot_vector(axis).ends();
+    let mut shortest = f64::INFINITY;
+    let mut own = degree;
+    while let (Some(&from), Some(&at)) = (knots.get(own), knots.get(own + 1)) {
+        if from >= end {
+            break;
+        }
+        let times = knots.iter().skip(own + 1).take_while(|&&k| k == at).count();
+        shortest = shortest.min(Ivl::difference(at, from).lo);
+        if at < end
+            && times >= degree
+            && let Some(&next) = knots.get(own + 1 + times)
+        {
+            found.push(Joint {
+                at,
+                last: from,
+                next,
+                own,
+                cut: times > degree,
+            });
+        }
+        own += times;
+    }
+    if n.period(axis).is_some() {
+        found.clear();
+    }
+    let p = Ivl::from(f64::from(u32::try_from(degree).unwrap_or(u32::MAX)));
+    (found, (p / Ivl::from(shortest)).hi)
 }
 
 impl Side {
-    fn new(surface: Surface, move_by: f64, uv: Point2) -> Self {
-        let mut joints = Vec::new();
-        if let Surface::Nurbs(n) = &surface {
-            for axis in [ParamAxis::U, ParamAxis::V] {
-                // a closed net's lines are met again past its period, and are not read there
-                if n.period(axis).is_none() {
-                    let lines = n.knot_vector(axis).breakpoints();
-                    let full = lines.filter(|&(_, times)| times == n.degree(axis));
-                    joints.extend(
-                        full.filter_map(|(k, _)| Some((axis, k, step_across(n, axis, k)?))),
-                    );
-                }
-            }
-        }
-        Self {
+    /// The side of a face on `surface`, a net changed by no more than `room` at its joints.
+    ///
+    /// # Errors
+    ///
+    /// Where `budget` runs out or `stop` is set, reading the net.
+    fn new(
+        surface: Surface,
+        (move_by, uv): (f64, Point2),
+        room: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, SurfaceError> {
+        // a surface that is its net exactly is read as that net, joints and all
+        let surface = match &surface {
+            Surface::Procedural(p) => match p.exact_shared_net() {
+                Some(net) => Surface::Nurbs(net.clone()),
+                None => surface,
+            },
+            _ => surface,
+        };
+        let mend = match &surface {
+            Surface::Nurbs(n) => Mend::of(n, uv, room, budget, stop)?,
+            _ => Mend::default(),
+        };
+        Ok(Self {
             surface,
             move_by,
             uv,
-            joints,
-        }
+            mend,
+        })
     }
 
-    /// Whether the first partials, `su` and `sv` at the foot, are known to go over the box `uv`
-    /// without a step: a crease, or a joint its parameters pass at another speed, makes the foot's
-    /// equation jump. The end of an open range is no step: the end piece goes on past it.
-    fn runs_smooth(&self, uv: Extent2d, (su, sv): (Vec3, Vec3)) -> bool {
+    /// The jet over the box `uv` of the surface the path is read on (module docs, joints). `None`
+    /// where it is not enclosed, and past the part of a net its joints are taken out of.
+    fn jet_over(&self, uv: Extent2d) -> Option<Jet> {
+        let s = &self.surface;
+        let over = match s {
+            Surface::Procedural(p) => s.swept_jet_over(uv).or_else(|| p.defining_jet_over(uv)),
+            _ => s.jet_over(uv),
+        }?;
+        self.mend.read(uv, &over)
+    }
+
+    /// Whether the first partials are known to go over the box `uv` without a step: a crease, or a
+    /// joint its parameters pass at another speed, makes the foot's equation jump. The end of an
+    /// open range is no step: the end piece goes on past it.
+    fn runs_smooth(&self, uv: Extent2d) -> bool {
         let domain = self.surface.domain();
         let axes = [
-            (ParamAxis::U, domain.u, uv.x_interval(), su.length()),
-            (ParamAxis::V, domain.v, uv.y_interval(), sv.length()),
+            (ParamAxis::U, domain.u, uv.x_interval()),
+            (ParamAxis::V, domain.v, uv.y_interval()),
         ];
         let end = |range: ParamDomain, at: f64| matches!(range, ParamDomain::Bounded(e) if at <= e.min() || at >= e.max());
         match &self.surface {
-            Surface::Nurbs(n) => axes.into_iter().all(|(axis, range, over, speed)| {
-                let joined = |at: f64| {
-                    let mut joints = self.joints.iter();
-                    joints.any(|&(a, k, step)| a == axis && k == at && step <= ROUNDED * speed)
-                };
-                n.knot_lines(axis, over.min(), over.max())
-                    .is_some_and(|mut lines| {
-                        lines.all(|k| k.times < n.degree(axis) || end(range, k.at) || joined(k.at))
-                    })
+            // the box lies in the part the joints are taken out of (`jet_over`)
+            Surface::Nurbs(n) => axes.into_iter().all(|(axis, range, over)| {
+                n.period(axis).is_none()
+                    || n.knot_lines(axis, over.min(), over.max())
+                        .is_some_and(|mut lines| {
+                            lines.all(|k| k.times < n.degree(axis) || end(range, k.at))
+                        })
             }),
             Surface::Procedural(p) => {
                 let steps = p.smoothness(uv).below(1);
                 // no line is of the least order, which stands for lines that could not be told
                 steps.inside(Ivl::whole(), Ivl::whole()) != Some(i32::MIN)
-                    && axes.into_iter().all(|(axis, range, _, _)| {
+                    && axes.into_iter().all(|(axis, range, _)| {
                         let mut lines = steps.lines(axis).iter();
                         lines.all(|&(at, _)| end(range, at))
                     })
@@ -300,8 +612,8 @@ impl Side {
         None
     }
 
-    /// That every place within `room` of `x`, whose foot is `self.uv`, has one foot in a box about
-    /// that one (module docs, 1). `None` where it is not proved.
+    /// That every place within `room` of `x`, whose foot is near `self.uv`, has one foot in a box
+    /// about that one (module docs, 1), `normal` the normal there. `None` where it is not proved.
     fn kept(&self, x: Point3, normal: Vec3, room: f64) -> Option<Kept> {
         let j = self.surface.jet::<2>(self.uv, SIDES);
         let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
@@ -316,52 +628,87 @@ impl Side {
             return None;
         }
         let rows = [[g / det, -f / det], [-f / det, e / det]];
+        let place = exact(x.to_vec());
         // how far off zero the foot was left, and the foot's way over the ball
-        let late = |[a, b]: [f64; 2]| (a * to.dot(su) + b * to.dot(sv)).abs();
-        let [hu, hv] = rows.map(|r| WIDE * (late(r) + (su * r[0] + sv * r[1]).length() * room));
-        let (u, v) = (self.uv.x, self.uv.y);
-        let uv = Extent2d::from_bounds(u - hu, v - hv, u + hu, v + hv)?;
-        if !self.runs_smooth(uv, (su, sv)) {
+        let there = self.jet_over(about(self.uv, [0.0; 2])?)?;
+        let to = place - there.p;
+        let ends = [to.dot(there.su), to.dot(there.sv)];
+        let late = rows.map(|r| (ends[0].times_point(r[0]) + ends[1].times_point(r[1])).mag());
+        let mut half = [0.0; 2];
+        for ((h, r), late) in half.iter_mut().zip(rows).zip(late) {
+            *h = WIDE * (late + (su * r[0] + sv * r[1]).length() * room);
+        }
+        let uv = about(self.uv, half)?;
+        if !self.runs_smooth(uv) {
             return None;
         }
-        let over = jet_over(&self.surface, uv)?;
-        let about = |q: f64| Ivl::checked(q - room, q + room);
-        let off = Vec3::new(about(x.x), about(x.y), about(x.z)) - over.p;
+        let over = self.jet_over(uv)?;
+        let r = within(room);
+        let off = place + Vec3::new(r, r, r) - over.p;
         let (e, f, g) = (
             over.su.dot(over.su) - off.dot(over.suu),
             over.su.dot(over.sv) - off.dot(over.suv),
             over.sv.dot(over.sv) - off.dot(over.svv),
         );
-        let exact = |q: f64| Ivl::new(q, q);
-        let [row_u, row_v] = rows;
-        for (row, one, half) in [(row_u, [1.0, 0.0], hu), (row_v, [0.0, 1.0], hv)] {
-            let ([a, b], [one_u, one_v]) = (row.map(exact), one.map(exact));
-            let along_u = (one_u - (a * e + b * f)).mag() * hu;
-            let along_v = (one_v - (a * f + b * g)).mag() * hv;
-            let way = most(over.su * a + over.sv * b) * room;
+        // the part of the box that already holds the middle's own foot
+        let mut part = 0.0_f64;
+        for (((row, one), late), h) in rows
+            .into_iter()
+            .zip([[1.0, 0.0], [0.0, 1.0]])
+            .zip(late)
+            .zip(half)
+        {
+            let ([a, b], [one_u, one_v]) = (row.map(Ivl::from), one.map(Ivl::from));
+            let along_u = Ivl::from((one_u - (a * e + b * f)).mag()) * Ivl::from(half[0]);
+            let along_v = Ivl::from((one_v - (a * f + b * g)).mag()) * Ivl::from(half[1]);
+            let along = along_u + along_v;
+            let way = Ivl::from(most(over.su * a + over.sv * b)) * Ivl::from(room);
             // not `>=`: a NaN proves nothing
-            let held = late(row) + way + along_u + along_v < FILL * half;
+            let held = (Ivl::from(late) + way + along).hi < h;
             if !held {
                 return None;
             }
+            part = part.max((Ivl::from(late) / (Ivl::from(h) - along)).hi);
         }
-        // The tangent of the normal's angle from the one at `x` is no less than their chord.
-        let across = su / su.length();
-        let n = over.su.cross(over.sv);
-        let along = |d: Vec3| n.dot(Vec3::new(exact(d.x), exact(d.y), exact(d.z)));
-        let up = along(su.cross(sv));
-        let aside = [across, normal.cross(across)].map(|d| along(d).mag());
-        let least = up.lo / su.cross(sv).length();
-        (least > 0.0).then(|| Kept {
-            half: [hu, hv],
-            turn: norm3_upper([aside[0], aside[1], 0.0]) / least,
+        let rest = half.map(|h| (Ivl::from(part) * Ivl::from(h)).hi);
+        let near = self.jet_over(about(self.uv, rest)?)?;
+        // the surface's own normal may be the partials' cross product turned round
+        let side = if su.cross(sv).dot(normal) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let gap = (place - near.p).dot(near.su.cross(near.sv).unit()?);
+        Some(Kept {
+            half,
+            rest,
+            gap: gap.times_point(side),
+            turn: turned(
+                over.su.cross(over.sv) * Ivl::from(side),
+                su / su.length(),
+                normal,
+            )?,
         })
     }
 }
 
-/// The most a vector enclosed in `v` is long.
-fn most(v: Vec3<Ivl>) -> f64 {
-    norm3_upper([v.x.mag(), v.y.mag(), v.z.mag()])
+/// The most the unit vectors along those in `n` are from `normal`, `across` a unit vector square to
+/// it but for rounding; `None` where they are not all within a right angle of it.
+///
+/// With `A` the three axes, the frame nearest to them is within `|A^T A - I|` of them. In that
+/// frame the tangent of an angle is no less than its chord.
+fn turned(n: Vec3<Ivl>, across: Vec3, normal: Vec3) -> Option<f64> {
+    let axes = [across, normal.cross(across), normal].map(exact);
+    let [a, b, c] = axes;
+    let one = Ivl::from(1.0);
+    let long = axes.map(|x| (x.dot(x) - one).mag());
+    // each of these twice in the matrix
+    let square = [a.dot(b), b.dot(c), c.dot(a)].map(|x| (x * Ivl::from(1.5)).mag());
+    let lean = norm3_upper([norm3_upper(long), norm3_upper(square), 0.0]);
+    let slack = Ivl::from(lean) * Ivl::from(most(n));
+    let aside = norm3_upper([n.dot(a).mag(), n.dot(b).mag(), 0.0]);
+    let up = Ivl::from(n.dot(c).lo) - slack;
+    (up.lo > 0.0).then(|| ((Ivl::from(aside) + slack) / Ivl::from(up.lo) + Ivl::from(lean)).hi)
 }
 
 /// The columns of the inverse of three normals; `None` where they are nearly dependent.
@@ -402,77 +749,165 @@ impl Step {
     }
 }
 
-/// One step of the path, from `here`, where the part `from` of the moves is done, to the part `to`
-/// (module docs). `None`, the sides' feet left as they were, where it is not proved.
-fn stride(
-    sides: &mut [Side; 3],
+/// What is proved about a place for a part of the move: the ball about it, and the feet's boxes.
+struct Proved {
+    at: Point3,
+    room: f64,
+    feet: [Point2; 3],
+    kept: [Kept; 3],
+    /// How far from the place the corner at the part's start is.
+    near: f64,
+}
+
+/// The step of the path about `here`, from where the part `from` of the moves is done to the part
+/// `to` (module docs, 1 and 2), its corner that of the ball `last` (3). `None` where it is not proved.
+fn proved(
+    sides: &[Side; 3],
     here: &Step,
     (from, to): (f64, f64),
-    (still, tol): (f64, f64),
-) -> Option<Step> {
-    let [a, b, c] = &*sides;
+    tol: f64,
+    last: Option<&Proved>,
+) -> Option<Proved> {
+    let [a, b, c] = sides;
     let (moves, feet) = ([a.move_by, b.move_by, c.move_by], [a.uv, b.uv, c.uv]);
     let far = (here.toward(moves, from).length()).max(here.toward(moves, to).length());
     let room = ROOM * far + tol;
-    let mut kept = Vec::with_capacity(3);
-    let mut pull = 0.0;
-    for ((side, stand), column) in sides.iter().zip(here.stands).zip(here.columns) {
-        let k = side.kept(here.at, stand.normal, room)?;
-        pull += column.length() * k.turn;
-        kept.push(k);
+    let [p, q, r] = here.stands.map(|s| s.normal);
+    let kept = [
+        a.kept(here.at, p, room)?,
+        b.kept(here.at, q, room)?,
+        c.kept(here.at, r, room)?,
+    ];
+    let columns = here.columns.map(exact);
+    // the rows of `I - sum c_i n_i^T`
+    let unit = [Vec3::X, Vec3::Y, Vec3::Z].map(exact);
+    let mut lean = unit;
+    for (column, normal) in columns.iter().zip([p, q, r]) {
+        let n = exact(normal);
+        for (row, by) in lean.iter_mut().zip([column.x, column.y, column.z]) {
+            *row = *row - n * by;
+        }
     }
+    let mut pull = Ivl::from(norm3_upper(lean.map(most)));
+    for (&column, k) in columns.iter().zip(&kept) {
+        pull = pull + Ivl::from(most(column)) * Ivl::from(k.turn);
+    }
+    let off = |done: f64| {
+        let left = Ivl::difference(done, 1.0);
+        let o = Ivl::from(0.0);
+        let mut dx = Vec3::new(o, o, o);
+        for ((&column, k), by) in columns.iter().zip(&kept).zip(moves) {
+            dx = dx + column * (left.times_point(by) - k.gap);
+        }
+        Ivl::from(most(dx))
+    };
+    let (start, end) = (off(from), off(to));
+    let pulled = pull * Ivl::from(room);
     // not `>=`: a NaN proves nothing
-    let held = far + pull * room < FILL * room;
+    let held = (start + pulled).hi < room && (end + pulled).hi < room;
     if !held {
         return None;
     }
-    let mut next = || -> Option<Step> {
-        let mut x = here.at + here.toward(moves, to);
-        for _ in 0..SOLVES {
-            let step = Step::new(sides, x, still)?;
-            let dx = step.toward(moves, to);
-            if dx.length() <= still {
-                let inside = sides.iter().zip(feet).zip(&kept).all(|((s, was), k)| {
-                    (s.uv.x - was.x).abs() < k.half[0] && (s.uv.y - was.y).abs() < k.half[1]
-                });
-                return (inside && x.distance(here.at) < room).then_some(step);
+    let near = (start / (Ivl::from(1.0) - pull)).hi;
+    if let Some(last) = last {
+        let way = most(apart(here.at.to_vec(), last.at.to_vec()));
+        let mut same = (Ivl::from(way) + Ivl::from(near)).hi < last.room;
+        for (((k, was), foot), from) in kept.iter().zip(&last.kept).zip(feet).zip(last.feet) {
+            let ways = [
+                Ivl::difference(foot.x, from.x),
+                Ivl::difference(foot.y, from.y),
+            ];
+            for ((d, rest), half) in ways.into_iter().zip(k.rest).zip(was.half) {
+                same &= (Ivl::from(d.mag()) + Ivl::from(rest)).hi < half;
             }
-            x += dx;
         }
-        None
-    };
-    let next = next();
-    if next.is_none() {
-        for (side, was) in sides.iter_mut().zip(feet) {
-            side.uv = was;
+        if !same {
+            return None;
         }
     }
-    next
+    Some(Proved {
+        at: here.at,
+        room,
+        feet,
+        kept,
+        near,
+    })
 }
 
-/// The corner of `sides` followed from `old`, and the Frobenius norm of the inverse there; `None`
-/// where a step of the path is not proved.
-fn followed(sides: &mut [Side; 3], old: Point3, still: f64, tol: f64) -> Option<(Point3, f64)> {
-    let mut here = Step::new(sides, old, still)?;
-    let (mut done, mut step) = (0.0_f64, 1.0_f64);
-    for _ in 0..MOST {
-        let to = (done + step).min(1.0);
-        if let Some(next) = stride(sides, &here, (done, to), (still, tol)) {
-            here = next;
-            if to >= 1.0 {
-                let norm = here.columns.iter().map(|c| c.dot(*c)).sum::<f64>().sqrt();
-                return Some((here.at, norm));
-            }
-            done = to;
-            step *= GROW;
-        } else {
-            step *= 0.5;
-            if step < LEAST {
-                return None;
-            }
+/// The place where the part `to` of the moves is done, solved for from `here`.
+fn next(sides: &mut [Side; 3], here: &Step, to: f64, still: f64) -> Option<Step> {
+    let [a, b, c] = &*sides;
+    let moves = [a.move_by, b.move_by, c.move_by];
+    let mut x = here.at + here.toward(moves, to);
+    for _ in 0..SOLVES {
+        let step = Step::new(sides, x, still)?;
+        let dx = step.toward(moves, to);
+        if dx.length() <= still {
+            return Some(step);
         }
+        x += dx;
     }
     None
+}
+
+/// The corner of `sides` followed from `old`, and how far from it a crossing within `tol` of the
+/// three surfaces may be; `None` where a step of the path is not proved.
+///
+/// # Errors
+///
+/// Where `budget` runs out or `stop` is set.
+fn followed(
+    sides: &mut [Side; 3],
+    old: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Place>, SurfaceError> {
+    let still = 1.0e-3 * tol;
+    let knots = |s: &Side| match &s.surface {
+        Surface::Nurbs(n) => n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len(),
+        _ => 1,
+    };
+    let units: usize = sides.iter().map(knots).sum();
+    let Some(mut here) = Step::new(sides, old, still) else {
+        return Ok(None);
+    };
+    let reach = |here: &Step| {
+        let norm = here.columns.iter().map(|c| c.dot(*c)).sum::<f64>().sqrt();
+        3.0_f64.sqrt() * norm.max(1.0) * tol
+    };
+    let mut last: Option<Proved> = None;
+    let (mut done, mut step) = (0.0_f64, 1.0_f64);
+    for _ in 0..MOST {
+        charge(units, budget, stop)?;
+        let to = (done + step).min(1.0);
+        let ball = proved(sides, &here, (done, to), tol, last.as_ref())
+            // the path starts at the old corner, which is within the tolerance of its faces
+            .filter(|b| last.is_some() || b.near <= 2.0 * reach(&here));
+        if done >= 1.0 {
+            // the last place's own ball: no shorter part is left to try
+            return Ok(ball.map(|b| Place {
+                at: here.at,
+                off: reach(&here) * (1.0 + MENDED) + b.near,
+            }));
+        }
+        let feet = [sides[0].uv, sides[1].uv, sides[2].uv];
+        if let Some(ball) = ball {
+            if let Some(there) = next(sides, &here, to, still) {
+                (here, done, last) = (there, to, Some(ball));
+                step *= GROW;
+                continue;
+            }
+            for (side, was) in sides.iter_mut().zip(feet) {
+                side.uv = was;
+            }
+        }
+        step *= 0.5;
+        if step < LEAST {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 impl Work<'_, '_> {
@@ -548,13 +983,13 @@ impl Work<'_, '_> {
         ) else {
             return Ok(None);
         };
-        let still = 1.0e-3 * self.tol;
-        Ok(
-            followed(&mut [a, b, c], old, still, self.tol).map(|(at, norm)| Place {
-                at,
-                off: 3.0_f64.sqrt() * norm.max(1.0) * self.tol,
-            }),
-        )
+        Ok(followed(
+            &mut [a, b, c],
+            old,
+            self.tol,
+            self.budget,
+            self.stop,
+        )?)
     }
 
     /// Face `f` at its old corner `old`: its new surface, with the foot there of the corner's own
@@ -582,7 +1017,9 @@ impl Work<'_, '_> {
         } else {
             by
         };
-        Ok(Some(Side::new(surface, move_by, uv)))
+        let room = MENDED * self.tol;
+        let side = Side::new(surface, (move_by, uv), room, self.budget, self.stop)?;
+        Ok(Some(side))
     }
 }
 
@@ -594,12 +1031,60 @@ mod tests {
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Plane, Surface};
 
-    use super::{Place, Side, followed, inverse, step_across};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::SurfaceError;
+
+    use super::{MENDED, Mend, Place, Side, about, followed, inverse};
 
     const TOL: f64 = 1.0e-5;
+
+    fn two(to: i32) -> f64 {
+        scx_num::fmath::powi(2.0, to)
+    }
+
+    fn clamped(degree: usize, inner: &[f64], [from, to]: [f64; 2]) -> KnotVector {
+        let ends = [from, to].map(|k| vec![k; degree + 1]);
+        KnotVector::new(degree, [&ends[0], inner, &ends[1]].concat()).unwrap()
+    }
+
+    fn side(surface: Surface, move_by: f64, foot: [f64; 2]) -> Side {
+        let foot = (move_by, Point2::new(foot[0], foot[1]));
+        Side::new(
+            surface,
+            foot,
+            MENDED * TOL,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    fn flat(at: Point3, normal: Vec3, across: Vec3) -> Surface {
+        Surface::Plane(Plane::new(Frame::new(at, normal, across).unwrap()))
+    }
+
+    fn follow(sides: &mut [Side; 3], old: Point3) -> Option<Place> {
+        followed(sides, old, TOL, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// The part of `n` about the foot `(u, v)` its joints are taken out of, along `u`, and the change.
+    fn mended(n: &NurbsSurface<3>, u: f64, v: f64) -> ([f64; 2], f64) {
+        let foot = Point2::new(u, v);
+        let mend = Mend::of(
+            n,
+            foot,
+            MENDED * TOL,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let on = mend.on.unwrap();
+        ([on.min().x, on.max().x], mend.change[0])
+    }
 
     /// The graph `z = x + 32 x^3 (1 - x)^3` over `x` from -0.125 to 1.125, `y` from -1 to 1, as one
     /// piece, with a plane `y = 0` that stays and a plane that goes up from `z = 0` to `top`. At
@@ -619,23 +1104,124 @@ mod tests {
             let x = -0.125 + 1.25 * f64::from(i) / 6.0;
             [[x, -1.0, z], [x, 1.0, z]]
         });
-        let clamped = |n: usize| {
-            let ends = [0.0, 1.0].map(|k| vec![k; n + 1]);
-            KnotVector::new(n, ends.concat()).unwrap()
-        };
         let net = Net::new(7, 2, points.collect()).unwrap();
-        let graph = NurbsSurface::new(clamped(6), clamped(1), net, None).unwrap();
-        let flat = |at, n, x| Surface::Plane(Plane::new(Frame::new(at, n, x).unwrap()));
-        let o = Point2::new(0.0, 0.0);
+        let [u, v] = [6, 1].map(|n| clamped(n, &[], [0.0, 1.0]));
+        let graph = NurbsSurface::new(u, v, net, None).unwrap();
         [
-            Side::new(Surface::Nurbs(Arc::new(graph)), 0.0, Point2::new(0.1, 0.5)),
-            Side::new(flat(Point3::ORIGIN, Vec3::Y, Vec3::X), 0.0, o),
-            Side::new(flat(Point3::new(0.0, 0.0, top), Vec3::Z, Vec3::X), top, o),
+            side(Surface::Nurbs(Arc::new(graph)), 0.0, [0.1, 0.5]),
+            side(flat(Point3::ORIGIN, Vec3::Y, Vec3::X), 0.0, [0.0; 2]),
+            side(
+                flat(Point3::new(0.0, 0.0, top), Vec3::Z, Vec3::X),
+                top,
+                [0.0; 2],
+            ),
         ]
     }
 
+    /// The sheet `z = m max(x, 0)` of degree one over `x` and `y` from `-far` to `far`, moved by
+    /// `deep` along its normal, with a plane `y = 0` that stays and a plane moved from `x = -0.25`
+    /// to 0.25 (t2 1343B).
+    fn bent(m: f64, far: f64, deep: f64) -> [Side; 3] {
+        let rows = [(-far, 0.0), (0.0, 0.0), (far, m * far)];
+        let points = rows.map(|(x, z)| [[x, -far, z], [x, far, z]]);
+        let sheet = NurbsSurface::new(
+            clamped(1, &[0.0], [-far, far]),
+            clamped(1, &[], [-far, far]),
+            Net::new(3, 2, points.concat()).unwrap(),
+            None,
+        );
+        let wall = Point3::new(0.25, 0.0, 0.0);
+        [
+            side(Surface::Nurbs(Arc::new(sheet.unwrap())), deep, [-0.25, 0.0]),
+            side(flat(Point3::ORIGIN, Vec3::Y, Vec3::X), 0.0, [0.0; 2]),
+            side(flat(wall, Vec3::X, Vec3::Y), 0.5, [0.0; 2]),
+        ]
+    }
+
+    /// Where the sheet bends by 2^-31, half way along, a corner 2^18 off it has no foot on either
+    /// piece: the two gaps' planes are 1.2e-4 apart there. The bend is more than rounding, so
+    /// nothing is told over it. The flat sheet with the same knots is followed.
+    #[test]
+    fn a_path_does_not_pass_a_crease_however_slight() {
+        let deep = two(18);
+        let old = Point3::new(-0.25, 0.0, -deep);
+        assert!(follow(&mut bent(two(-31), two(20), deep), old).is_none());
+        let place = follow(&mut bent(0.0, two(20), deep), old).unwrap();
+        assert!(place.at.distance(Point3::new(0.25, 0.0, 0.0)) < 1.0e-8);
+    }
+
+    /// A bend of 2^-37 is 2.9e-11 at the end of a sheet 4 long, no more than rounding: the path is
+    /// that of the flat sheet that near, whose corner is the bent one's as near.
+    #[test]
+    fn a_bend_no_more_than_rounding_is_followed_on_the_mended_sheet() {
+        let old = Point3::new(-0.25, 0.0, -1.0);
+        let place = follow(&mut bent(two(-37), 4.0, 1.0), old).unwrap();
+        assert!(place.at.distance(Point3::new(0.25, 0.0, 0.0)) < 1.0e-8);
+    }
+
+    /// A curved sheet `z = x^3 / 9`, run on from `x` 1 to 3 by the net's own extension, whose points
+    /// are rounded: the corner passes the joint as a plane goes from 0.9 to 2.
+    #[test]
+    fn a_path_passes_the_joint_of_a_run() {
+        // the cubic's blossoms over 0.1 to 1
+        let (a, b) = (0.1_f64, 1.0_f64);
+        let rows = [[a, a, a], [a, a, b], [a, b, b], [b, b, b]].map(|[p, q, r]| {
+            let (x, z) = ((p + q + r) / 3.0, p * q * r / 9.0);
+            [[x, -1.0, z], [x, 1.0, z]]
+        });
+        let sheet = NurbsSurface::<3>::new(
+            clamped(3, &[], [a, b]),
+            clamped(1, &[], [-1.0, 1.0]),
+            Net::new(4, 2, rows.concat()).unwrap(),
+            None,
+        );
+        let to = Extent2d::from_bounds(a, -1.0, 3.0, 1.0).unwrap();
+        let long = sheet.unwrap().extended(to).unwrap();
+        let (on, change) = mended(&long, 0.9, 0.0);
+        assert!(on == [a, 3.0] && change < 1.0e-13, "{on:?} {change}");
+        let mut sides = [
+            side(Surface::Nurbs(Arc::new(long)), 0.0, [0.9, 0.0]),
+            side(flat(Point3::ORIGIN, Vec3::Y, Vec3::X), 0.0, [0.0; 2]),
+            side(
+                flat(Point3::new(2.0, 0.0, 0.0), Vec3::X, Vec3::Y),
+                1.1,
+                [0.0; 2],
+            ),
+        ];
+        let place = follow(&mut sides, Point3::new(0.9, 0.0, 0.081)).unwrap();
+        let want = Point3::new(2.0, 0.0, 8.0 / 9.0);
+        assert!(place.at.distance(want) < 1.0e-7, "{:?}", place.at);
+    }
+
+    /// A width too small to change the place it is added to still widens the box.
+    #[test]
+    fn a_box_far_from_the_origin_holds_its_width() {
+        let far = two(40);
+        let b = about(Point2::new(far, -far), [1.0e-9; 2]).unwrap();
+        assert!(b.min().x < far && b.max().x > far);
+        assert!(b.min().y < -far && b.max().y > -far);
+    }
+
+    #[test]
+    fn a_net_is_read_within_the_budget() {
+        let (n, go, stop) = (bent(0.0, 4.0, 1.0), Stop::new(), Stop::new());
+        let Surface::Nurbs(n) = &n[0].surface else {
+            panic!("a net");
+        };
+        let foot = Point2::new(0.0, 0.0);
+        let of = |limit, stop| Mend::of(n, foot, 1.0e-8, &mut Budget::new(limit), stop);
+        // 5 and 4 knots, then three rows of two points
+        assert!(of(15, &go).is_ok());
+        for short in [8, 14] {
+            assert!(matches!(of(short, &go), Err(SurfaceError::Exhausted(_))));
+        }
+        stop.set();
+        assert!(matches!(of(15, &stop), Err(SurfaceError::Stopped)));
+    }
+
     /// A cubic sheet run on past its end has a full knot there and no step; with one row beyond it
-    /// moved, the partial steps by three times the move over the run's length.
+    /// moved, the partial steps by three times the move over the run's length, and the end is a
+    /// crease.
     #[test]
     fn a_run_past_an_end_does_not_step_and_a_crease_does() {
         let sheet = |lift: f64| {
@@ -652,10 +1238,9 @@ mod tests {
             )
             .unwrap()
         };
-        let step = |lift| step_across(&sheet(lift), ParamAxis::U, 0.5).unwrap();
-        assert!(step(0.0) < 1.0e-14);
-        assert!((step(0.25) - 1.5).abs() < 1.0e-14);
-        assert_eq!(step_across(&sheet(0.0), ParamAxis::U, 0.25), None);
+        let (on, change) = mended(&sheet(0.0), 0.4, 0.5);
+        assert!(on == [0.0, 1.0] && change < 1.0e-13, "{on:?} {change}");
+        assert_eq!(mended(&sheet(0.25), 0.4, 0.5).0, [0.0, 0.5]);
     }
 
     /// Two quarter arcs of one circle, swept straight: the weights' rate steps at their joint, the
@@ -681,32 +1266,58 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(step_across(&half(0.5), ParamAxis::U, 0.5).unwrap() < 1.0e-14);
-        // the rates at the joint: 2 c / (1/3) and 2 c / (2/3)
-        let step = step_across(&half(1.0 / 3.0), ParamAxis::U, 1.0 / 3.0).unwrap();
-        assert!((step - 3.0 * c).abs() < 1.0e-14, "{step}");
+        let (on, change) = mended(&half(0.5), 0.6, 0.5);
+        assert!(on == [0.0, 1.0] && change < 1.0e-13, "{on:?} {change}");
+        assert_eq!(mended(&half(1.0 / 3.0), 0.6, 0.5).0, [1.0 / 3.0, 1.0]);
     }
 
     /// The plane at 1 cuts the graph at 0.5, 0.6947 and 1, all three on both surfaces. The path from
     /// 0 comes to the first; one straight step along the slope at 0 lands on the last.
     #[test]
     fn a_path_does_not_step_over_a_bend_to_another_crossing() {
-        let (at, norm) = followed(&mut graph(1.0), Point3::ORIGIN, 1.0e-8, TOL).unwrap();
-        assert!(at.distance(Point3::new(0.5, 0.0, 1.0)) < 1.0e-7, "{at:?}");
-        let place = Place {
-            at,
-            off: 3.0_f64.sqrt() * norm.max(1.0) * TOL,
-        };
+        let place = follow(&mut graph(1.0), Point3::ORIGIN).unwrap();
+        let want = Point3::new(0.5, 0.0, 1.0);
+        assert!(place.at.distance(want) < 1.0e-7, "{:?}", place.at);
         let far = [0.5, 0.694_695_341_667_466_8, 1.0]
             .map(|x| Point3::new(x, 0.0, 1.0).distance(place.at));
         assert_eq!(place.tells(&far), Some(vec![true, false, false]));
+    }
+
+    /// The same graph with the rising plane stored from an origin 2^39 away, where its points in `f64`
+    /// are 1e-4 apart: a place is read from enclosures, so it is the right one or none is told.
+    #[test]
+    fn a_plane_stored_from_far_away_tells_the_right_corner_or_none() {
+        for far in [0.0, 1.0e3, two(39) + two(-13)] {
+            for lean in [0.0, 3.0 / 128.0] {
+                let mut sides = graph(1.0);
+                // `z - lean x = 1 - lean / 2`, through the corner at 0.5
+                let (across, up) = (Vec3::new(1.0, 0.0, lean), Vec3::new(-lean, 0.0, 1.0));
+                let by = (1.0 - 0.5 * lean) / up.length();
+                let foot = Point3::new(0.0, 0.0, 1.0 - 0.5 * lean);
+                let at = foot + across * far;
+                sides[2] = side(flat(at, up, across), by, [-far * across.length(), 0.0]);
+                let place = follow(&mut sides, Point3::ORIGIN);
+                let want = Point3::new(0.5, 0.0, 1.0);
+                assert!(far > 1.0e4 || place.is_some(), "{far} {lean}");
+                assert!(
+                    place.is_none_or(|p| p.at.distance(want) <= p.off),
+                    "{far} {lean}: {place:?}"
+                );
+            }
+        }
+    }
+
+    /// A start a thousandth off the faces is not their old corner.
+    #[test]
+    fn a_path_starts_at_the_old_corner() {
+        assert!(follow(&mut graph(1.0), Point3::new(0.0, 0.0, 1.0e-3)).is_none());
     }
 
     /// Past the graph's top at 1.0430 the path has ended: the crossings left, near 1.057 and 1.112,
     /// are not the corner's.
     #[test]
     fn a_path_that_ends_at_a_fold_tells_nothing() {
-        assert!(followed(&mut graph(1.05), Point3::ORIGIN, 1.0e-8, TOL).is_none());
+        assert!(follow(&mut graph(1.05), Point3::ORIGIN).is_none());
     }
 
     #[test]
