@@ -206,7 +206,8 @@ fn the_stops_follow_the_part_far_from_the_origin() {
     assert_eq!(actual.faces().len(), 9);
     assert_eq!(actual.vertices().len(), expected.vertices().len());
     // Row PF10774: so far out the blend puts the stops' corners some zones along the crest from
-    // where they are, so the two are compared by what they enclose.
+    // where they are. The counts, the full check and the volume to 1e-4 do not see that: this
+    // says nothing of where the corners stand. `same` in place of the volume shows the row.
     assert!((valid(&actual, cx) - valid(&expected, cx)).abs() < 1e-4);
 }
 
