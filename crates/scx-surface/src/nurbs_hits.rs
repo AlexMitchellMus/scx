@@ -753,9 +753,9 @@ fn intersect_in(
 /// Whether the curve does not leave the face between the two places `at`, in order, within `tol` of
 /// one another ([`Search::one_visit`]): the face is `clips` together, `known` feet there.
 /// Undecided where it is proved neither way.
-// perf: a search's set-up for each of `clips`, over the hulls it keeps, and a foot from the middle of
-// each patch about the two places; only for a point beside a stretch's end, or beside one told of
-// the next part.
+// perf: a search's set-up for each of `clips`, over the hulls it keeps, and, where the known feet
+// prove nothing, a foot from the middle of each patch about the two places; only for a point beside
+// a stretch's end, or beside one told of the next part.
 #[allow(clippy::too_many_arguments)]
 fn one_contact(
     c: &Curve,
@@ -768,6 +768,9 @@ fn one_contact(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, SurfaceError> {
+    if at[0].total_cmp(&at[1]).is_eq() {
+        return Ok(true);
+    }
     let undecided = SurfaceError::Undecided {
         t: 0.5 * (at[0] + at[1]),
     };
@@ -778,16 +781,24 @@ fn one_contact(
         .into_iter()
         .filter_map(|clip| Search::new(c, ce, n, &hulls, clip, tol, stop))
         .collect();
-    let mut near = Vec::new();
-    for on in &searches {
-        near.extend(known.iter().map(|uv| (on, uv.to_array())));
-        for t in at {
-            near.extend(on.nearest_foot(t, budget)?.map(|r| (on, r.uv.to_array())));
-        }
-    }
     let Some(first) = searches.first() else {
         return Err(undecided);
     };
+    let mut near: Vec<_> = (searches.iter())
+        .flat_map(|on| known.iter().map(move |uv| (on, uv.to_array())))
+        .collect();
+    if !near.is_empty()
+        && let Some(one) = first.one_visit(at, &near, budget)?
+    {
+        return Ok(one);
+    }
+    for on in &searches {
+        // a stretch may end a little past the tolerance ([`end_reach`]): any foot is a start
+        for t in at {
+            let foot = on.nearest_foot(t, f64::INFINITY, budget)?;
+            near.extend(foot.map(|r| (on, r.uv.to_array())));
+        }
+    }
     first.one_visit(at, &near, budget)?.ok_or(undecided)
 }
 

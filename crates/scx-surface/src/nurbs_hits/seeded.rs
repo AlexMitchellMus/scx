@@ -860,14 +860,19 @@ impl Search<'_> {
             if !(self.range.lo <= t && t <= self.range.hi) {
                 continue;
             }
-            roots.extend(self.nearest_foot(t, budget)?);
+            roots.extend(self.nearest_foot(t, self.tol, budget)?);
         }
         Ok(())
     }
 
-    /// The nearest foot within `tol` of the curve's point at `t`, dropped from the middle of each
-    /// patch whose box holds it.
-    pub(super) fn nearest_foot(&self, t: f64, budget: &mut Budget) -> Result<Option<Root>, Halt> {
+    /// The nearest foot of the curve's point at `t`, dropped from the middle of each patch whose box
+    /// holds it, where it is nearer than `within`.
+    pub(super) fn nearest_foot(
+        &self,
+        t: f64,
+        within: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<Root>, Halt> {
         let p = self.c.point(t);
         let mut best: Option<Root> = None;
         for job in &self.patches.jobs {
@@ -887,7 +892,7 @@ impl Search<'_> {
             };
             let uv = Point2::new(foot[0], foot[1]);
             let gap = self.gap(uv, t);
-            if gap < self.tol && best.is_none_or(|b| gap < b.gap) {
+            if gap < within && best.is_none_or(|b| gap < b.gap) {
                 best = Some(Root { t, uv, gap });
             }
         }
