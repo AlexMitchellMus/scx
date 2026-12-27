@@ -175693,3 +175693,11 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF9850 as built (12-27, PR #973 by maxwxyz, #647): a level rim beside a cut that comes back
+- `scx-local/src/loops.rs`. A flat wall leaned about the foot of a round that stays upright: the new edge leaves the round's rim along it at their corner. The wall of a plain block or a slot shape has four sides, and `band_apart` took it before this. What it did not take is the same wall with a hole, a notch or a window in it: the general check (`uv_boxes_apart`) knew the parting of two oblique cuts only, and refused `LoopCrossesItself`. It now reads a level rim as a cut of no amplitude, for that proof alone (`partings`).
+- Level is by construction: an `AngleLine` along `u` whose rate is exactly 0, no tolerance. A leaning rim is an `AngleWave` and took the proof before. A rim on a NURBS wall has neither pcurve and is refused or built as before.
+- What the proof covers stays: strict parting of the two arms from the corner's own box on, in one lift of the chart. Copies a period on, the rest of both edges and all other pairs keep their boxes.
+- Counted on synthetic walls (radii 0.03 to 300, cuts 0.001 to 100 times as high): of 22,377 loops whose cut meets the rim a second time none passed.
+- `replace::judged`: a plane face whose loops leave it no outer one is refused. The proof let through a block 20 x 20 x 10 with one round of 5, all sides leaned by 45 degrees: the top's arc ends exactly half a turn on, the top is wound the wrong way round with no edge crossing another, and walls pass through each other. It is `EndsPassed` on the arc, as for any slope a little steeper.
+- Still refused, as before: a hinge between about 1e-9 and 1e-5 below the foot (`LoopCrossesItself`).
