@@ -83,7 +83,8 @@ The results have the same bits as before.
 - **What is proved of a last phase.** For each argument in its domain, it ends, without a panic and without an
   overflow. The result is the rounding of a number within one part in `2^465` of the true value. So it is the nearest
   double, but for a value that is so near a midpoint. A power that is a double or a midpoint is found exactly.
-- **What is not proved.** The last phases of `erfc` and `ln_gamma` keep their text of before. `unit2` has no proof.
+- **`erfc`.** Its proof came later, with the tag `erfc-1` (§4.2b). Its limit is `2^441`, not `2^465`.
+- **What is not proved.** The last phase of `ln_gamma` keeps its text of before. `unit2` has no proof.
 - **By hand.** The proof was not run by us. Our own check of the text: `recip` and `sqrt` start within `2^-51.4`, and
   each step doubles that. The steps they take (2 at 128 and 192 bits, 3 at 256, 4 at 512) end below `2^-203`,
   `2^-407` and `2^-812`, so the roundings alone are left, a few units of `2^(1-64p)`. `reduce` leaves out less than
@@ -489,16 +490,38 @@ outside the range of the fast path.
 
 | path | bound | radius |
 |---|---|---|
-| `erfc`, `|x| < 1/2`: `1 - erf x` | `2^-71.9` of `erf`'s series | `2^-70` |
-| `erfc a`, `1/2 <= a <= 27.3`: `e^(-a^2) G(a)` | `2^-68.93` for `G` (`2^-69.48` left out, `2^-70.59` from the terms in doubles), `2^-68` for the exponential, `2^-67.39` together | `2^-66` |
-| `erfc(-a)`, `1/2 <= a <= 6`: `2 - erfc a` | the same, of a part below a third of the value | `2^-67` |
+| `erfc`, `|x| < 1/2`: `1 - erf x` | `2^-72 |x|` absolute for `erf`'s series | `2^-70` |
+| `erfc a`, `1/2 <= a <= 27.3`: `e^(-a^2) G(a)` | `2^-70` for `G`, `3 2^-70` for the exponential, `4 2^-70 + 2^-90` together | `2^-66` |
+| `erfc(-a)`, `1/2 <= a <= 6`: `2 - erfc a` | the same, of a part below 0.81 in a value above 1.19 | `2^-67` |
 | `ln_gamma` next to 2: `z B(z)`, `x = 2 + z` | `2^-70.5` | `2^-69` |
 | `ln_gamma`, `-1/2 < x < 16` | `2^-70.5` of the series, the logarithms' own (§4.2, §4.2a) and `2^-97` of the parts, absolute | ball, twice each |
 | `ln_gamma` from 16: Stirling | `2^-73.2`: `2^-74.3` from `ln x`, `2^-75.2` left out, `2^-75.1` from the terms in doubles | `2^-72` |
 
 - `G(a) = e^(a^2) erfc a` is a Taylor series at the centre of each of 23 quarters of a binade, and
-  `e^(-a^2)` is taken at the exact `a^2`. From about `x = 26.543` the result is subnormal: `round_scaled_or`
-  rounds it once.
+  `e^(-a^2)` is taken at the exact `a^2`. From about `x = 26.543` the result is subnormal: `round_scaled_if`
+  rounds it once. The bounds of `erfc` in the table are those of the proof. By hand, the first estimates were
+  `2^-68.93` for `G` and `2^-67.39` for the product.
+- **12-27: the slow paths.** `erf.rs` has the text that is proved.
+  - `erfc_phases` has the special values and the double-double phase. It gives no value where its rounding test
+    fails, and then `accurate::erfc` decides. The sums are loops with an index. No table and no radius changed.
+  - The last phase has the same precisions as before, 192 and then 512 bits, and the same error constant. The
+    proof gives an error of the series below 30000 units, where the first estimate was `2^13`. The constant still
+    covers it.
+- **What is proved of `erfc`.** For each argument, it ends without a panic and without an overflow. A value of the
+  double-double phase is the double nearest to the true value. A value of the last phase is the rounding of a number
+  within one part in `2^441` of the true value. So it is the nearest double, but for a value that is so near a
+  midpoint. A NaN gives a NaN, `+inf` gives 0 and `-inf` gives 2. All this also holds on wasm32, without an FMA.
+- **Why `2^441` and not `2^465`.** Below 6, the last phase takes `1 - erf x` at 512 bits. `erfc 6` is only about
+  `2^-55.4`, so near 6 the subtraction takes about 55 bits. The error constant of `erfc` is thus `2^24` times that
+  of the other functions.
+- **Where the proof is.** <https://github.com/mattiasgronlund/scx-profs>, tag `erfc-1`: `proofs/fmath_erf` and
+  `proofs/fmath_erf_last`. It uses the exponential `exp_core` in the text of the change to the slow paths of `exp`.
+- **What is not proved.** That no value of `erfc` is within that limit of a midpoint (§5).
+- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part erfc --scx SCX` compares the
+  two texts. It needs the change to the slow paths of `exp` in SCX. `proofs/check.sh RATTLE` checks the proofs.
+- **Time of `erfc`.** MEASURED 2026-12-27 on a Ryzen 9 3900X, one core pinned. An argument from -5 to 10 takes the same
+  time as before on x86-64, 115 ns. The slowest call found takes 21 µs on x86-64 and 48 µs on wasm32. Before the new
+  last phase (§4.0), these were 22 µs and 58 µs.
 - `ln Gamma(x)` has zeros at 1 and 2 and, between the poles, two in each unit interval below -2.
   `z B(z)` and `ln(1 + z)` keep their relative accuracy at the first two. For `x <= -1/2` there is no
   double-double path: the accurate phase takes `ln(pi / (a sin(pi f))) - ln Gamma(a)` with `a = -x` and
