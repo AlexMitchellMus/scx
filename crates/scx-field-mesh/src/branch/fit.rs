@@ -46,7 +46,11 @@ impl Build<'_, '_> {
                     Err(Error::Unsupported | Error::Unknown) => return Ok(None),
                     Err(e) => return Err(MeshError::Field(e)),
                 };
-                let value = self.work.sample(f, p).map_err(MeshError::Field)?;
+                let value = match self.work.sample(f, p) {
+                    Ok(value) => value,
+                    Err(Error::Unsupported | Error::Unknown) => return Ok(None),
+                    Err(e) => return Err(MeshError::Field(e)),
+                };
                 if !value.is_finite() {
                     return Err(MeshError::InvalidInput);
                 }

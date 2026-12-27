@@ -413,3 +413,171 @@ fn duplicate_and_opposing_supports_do_not_create_internal_walls() -> Result<(), 
     }
     Ok(())
 }
+
+// A half space with a gradient, so the fit moves its vertices.
+#[derive(Clone, Copy)]
+struct Half {
+    normal: Vec3,
+    offset: f64,
+}
+
+impl Field for Half {
+    fn sample(&self, p: Vec3) -> Result<f64, Error> {
+        Ok(p.into_iter()
+            .zip(self.normal)
+            .map(|(x, n)| x * n)
+            .sum::<f64>()
+            - self.offset)
+    }
+    fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        charge(budget, stop, 1)?;
+        self.sample(p)
+    }
+    fn gradient_with(&self, _: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+        charge(budget, stop, 1)?;
+        Ok(self.normal)
+    }
+}
+
+fn half(normal: Vec3, offset: f64) -> Half {
+    Half { normal, offset }
+}
+
+fn both(fields: &[&dyn Field], program: &[Op]) -> Result<[Mesh; 2], MeshError> {
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let raw = mesh_with_budget(fields, program, DOMAIN, SETTINGS, &mut budget, &stop)?;
+    let fit = fitted_with_budget(fields, program, DOMAIN, SETTINGS, &mut budget, &stop)?;
+    Ok([raw, fit])
+}
+
+#[test]
+fn a_cut_almost_along_a_face_keeps_its_volume() -> Result<(), MeshError> {
+    // The block of BLOCK, 1.28 by 1.05 by 0.7. The cut turns about the line
+    // x = 0.55, y = 0.1 in its right face, by the slope given: it takes a
+    // wedge 0.56 long from the upper part, 0.7 high.
+    let faces = [
+        half([-1., 0., 0.], 0.73),
+        half([1., 0., 0.], 0.55),
+        half([0., -1., 0.], 0.39),
+        half([0., 1., 0.], 0.66),
+        half([0., 0., -1.], 0.42),
+        half([0., 0., 1.], 0.28),
+    ];
+    let mut program = BLOCK.to_vec();
+    program.extend([F(6), And]);
+    for slope in [0.1, 1e-3, 1e-6, 1e-9, 1e-12] {
+        let cut = half([1., slope, 0.], 0.55 + 0.1 * slope);
+        let mut fields: Vec<&dyn Field> = faces.iter().map(|f| f as &dyn Field).collect();
+        fields.push(&cut);
+        let want = (1.28 * 1.05 - 0.5 * 0.56 * 0.56 * slope) * 0.7;
+        let [raw, fit] = both(&fields, &program)?;
+        // Moves stay within a plane or along a crease, so the volume of
+        // the fitted mesh is the same, though its vertices are not.
+        assert_ne!(raw.vertices, fit.vertices);
+        for mesh in [raw, fit] {
+            assert!((measures(&mesh)?.0 - want).abs() < 1e-12, "{slope}");
+            assert!(!matches!(mesh.self_contact(1_000_000)?, Contact::Found(..)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_uneven_box_meshes_a_cut_that_a_round_one_refuses() -> Result<(), MeshError> {
+    // As above with the slope 0.3. On the round grid the cut meets a point
+    // where another face already crosses, but for the last digits.
+    let faces = [
+        half([-1., 0., 0.], 0.73),
+        half([1., 0., 0.], 0.55),
+        half([0., -1., 0.], 0.39),
+        half([0., 1., 0.], 0.66),
+        half([0., 0., -1.], 0.42),
+        half([0., 0., 1.], 0.28),
+        half([1., 0.3, 0.], 0.55 + 0.1 * 0.3),
+    ];
+    let fields: Vec<&dyn Field> = faces.iter().map(|f| f as &dyn Field).collect();
+    let mut program = BLOCK.to_vec();
+    program.extend([F(6), And]);
+    let want = (1.28 * 1.05 - 0.5 * 0.56 * 0.56 * 0.3) * 0.7;
+    let uneven = Aabb {
+        min: [-1.0137, -1.0271, -1.0093],
+        max: [1.0219, 1.0153, 1.0331],
+    };
+    let run = |domain| {
+        fitted_with_budget(
+            &fields,
+            &program,
+            domain,
+            SETTINGS,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    assert!((measures(&run(uneven)?)?.0 - want).abs() < 1e-12);
+    // The round box may be refused, by this name only, or be right.
+    match run(DOMAIN) {
+        Err(MeshError::Precision) => (),
+        other => assert!((measures(&other?)?.0 - want).abs() < 1e-12),
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wall_far_thinner_than_a_cell_stays_clear_until_it_is_fitted() -> Result<(), MeshError> {
+    let center = [0.03, -0.02, 0.01];
+    let outer = Sphere {
+        center,
+        radius: 0.7,
+    };
+    let inner = Sphere {
+        center,
+        radius: 0.699,
+    };
+    let [raw, fit] = both(&[&outer, &inner], &[F(0), F(1), Minus])?;
+    // Both walls are cut from the same simplices, so they cannot cross.
+    assert!(!matches!(raw.self_contact(1_000_000)?, Contact::Found(..)));
+    // The fit moves each wall by itself. Its promise is the travel alone:
+    // 0.45 of the leaf's diagonal, here a cube of 0.25.
+    let travel = 0.45 * norm([0.25; 3]);
+    let moved = raw.vertices.iter().zip(&fit.vertices);
+    assert!(
+        moved
+            .clone()
+            .all(|(&a, &b)| norm(sub(a, b)) <= travel * (1. + 1e-12))
+    );
+    assert!(moved.clone().any(|(&a, &b)| norm(sub(a, b)) > 0.1 * travel));
+    Ok(())
+}
+
+#[test]
+fn a_field_that_cannot_answer_off_the_grid_is_left_unfitted() -> Result<(), MeshError> {
+    // Such a field is sound at every corner the mesher needs. The fit asks
+    // elsewhere, and what it cannot learn there must not cost the mesh.
+    struct Corners(Sphere);
+    impl Field for Corners {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            if p.into_iter().all(|x| (x * 4.).fract() == 0.) {
+                self.0.sample(p)
+            } else {
+                Err(Error::Unknown)
+            }
+        }
+        fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+            charge(budget, stop, 1)?;
+            self.sample(p)
+        }
+        fn gradient_with(&self, p: Vec3, _: &mut Budget, _: &Stop) -> Result<Vec3, Error> {
+            self.0.gradient(p)
+        }
+    }
+    let ball = Corners(Sphere {
+        center: [0.04, -0.013, 0.1],
+        radius: 0.73,
+    });
+    let [raw, fit] = both(&[&ball], &[F(0)])?;
+    assert!(!raw.triangles.is_empty());
+    assert_eq!(raw.vertices, fit.vertices);
+    assert_eq!(raw.triangles, fit.triangles);
+    Ok(())
+}

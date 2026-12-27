@@ -72,7 +72,9 @@ struct Build<'a, 'b> {
 /// Mesh the piecewise linear approximation of a Boolean combination. Each
 /// of 1–64 stable fields must be used by the postfix program (at most 255
 /// operations). Reuse field indices for repeated operands. Sample values
-/// need not be Euclidean distances. Pass a box with clearance on every side.
+/// need not be Euclidean distances. Pass a box with clearance on every side,
+/// uneven rather than round: a crossing that falls on another crossing of
+/// the grid but for rounding is refused with [`MeshError::Precision`].
 ///
 /// The maximum cell diagonal controls sampling, not geometric error. A
 /// hidden feature or self-contact can escape sampling. Cells not excluded
@@ -104,9 +106,13 @@ pub fn mesh_with_budget(
 
 /// Clip as in [`mesh_with_budget`], then fit the resulting vertices to
 /// the active zero surfaces. All patches share one position per vertex
-/// throughout three fitting sweeps. Missing gradients, ill-conditioned
-/// constraints or a triangle reversal skip the proposed move. This local
-/// adjustment does not certify residuals or rule out new contacts.
+/// throughout three fitting sweeps. Missing gradients or samples,
+/// ill-conditioned constraints or a triangle reversal skip the proposed
+/// move. This local adjustment does not certify residuals or rule out new
+/// contacts: each surface moves by itself, so two walls much closer than a
+/// cell can come to cross. [`mesh_with_budget`] cuts both from the same
+/// simplices and keeps them apart, but for the rounding of coordinates.
+/// [`Mesh::self_contact`] finds such a crossing.
 ///
 /// # Errors
 ///
