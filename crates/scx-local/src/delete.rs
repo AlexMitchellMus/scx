@@ -22,6 +22,9 @@
 //!   runs, one junction may be kept instead, its two runs' faces already meeting through it
 //!   and a face beyond met there only (a notch beside a plug, #26099): the other two merge
 //!   at the point and the kept one takes a new edge to it ([`kept_corner`]).
+//!   Where a junction has two spokes that are one curve cut in two there, both held by its two
+//!   runs' surfaces (a round ends on the crease a wall stands on), it slides along that curve:
+//!   one spoke grows by what the other gives up ([`ridge`], PF9491).
 //! - **Lens.** The cycle runs over two neighbours whose junctions' spokes are two edges of
 //!   one closed curve the deleted face cut short (a flat across a cylinder's rim): one spoke
 //!   runs on along the curve to the other's junction ([`lens`]).
@@ -125,6 +128,7 @@ use crate::replace::{
 };
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
+use slide::{Slid, Slide};
 
 mod across_seam;
 mod ball_gap;
@@ -141,6 +145,7 @@ mod prism;
 mod rebuild;
 mod rejoin;
 mod sections;
+mod slide;
 pub(crate) mod spread;
 impl scx_brep::Located for DeleteRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
@@ -1330,7 +1335,7 @@ struct Plan {
     /// Edges the heal may join across though no closure moved them (a fused pair's spokes).
     open: BTreeSet<EdgeId>,
     /// Faces that meet a gap only at a ridge junction (their two ridge edges slide along the
-    /// ridge line with the junction) or at a kept corner junction: not other faces for the
+    /// ridge with the junction) or at a kept corner junction: not other faces for the
     /// patch's box test.
     ridges: BTreeSet<FaceId>,
     /// New vertices (a corner closure's meeting point), and the new edges' ends they take:
@@ -6593,7 +6598,14 @@ fn collapse(
     // perf: a stack cycle (six runs or more read as a stack, PF3200) copies the plan and the
     // continued surfaces once before its attempt; no other cycle does.
     let before = stack.then(|| (plan.clone(), work.wide.clone()));
-    let closed = collapse_runs(work, faces, (runs, stack, end), given, plan);
+    let closed = collapse_runs(
+        work,
+        faces,
+        (runs, stack, end),
+        given,
+        &BTreeSet::new(),
+        plan,
+    );
     match closed {
         Err(ref e) if e.spent() || matches!(e, LocalError::Boolean(_)) => closed,
         Err(_) if stack => {
@@ -6611,17 +6623,21 @@ fn collapse(
     }
 }
 
-/// [`collapse`] on the runs of the cycle: `stack` where they read as a stack ([`stack_at`]).
+/// [`collapse`] on the runs of the cycle: `stack` where they read as a stack ([`stack_at`]);
+/// `apart` the junctions whose two edges off the gap were found to part before the closure
+/// ([`Slid`]), which are kept.
 fn collapse_runs(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     (runs, stack, end): (Vec<Run>, bool, Option<PlanarEnd>),
     given: (&BTreeMap<FaceId, Length>, bool),
+    apart: &BTreeSet<VertexId>,
     plan: &mut Plan,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let k = runs.len();
+    let seen_before = work.proposed.as_ref().map_or(0, Vec::len);
     // One face on both opposite runs of four (a flat or keyway across a shaft or bore, CO28):
     // the face closes round on itself, so the only closure is the fuse with itself.
     let wraps = k == 4
@@ -6655,10 +6671,11 @@ fn collapse_runs(
             .collect())
     };
     let mut spokes: Vec<(EdgeId, Curve)> = Vec::new();
-    // A ridge junction's second line edge, which slides with the spoke, and the face the two
+    // A ridge junction's second edge, which slides with the spoke, and the face the two
     // ridge edges bound.
     let mut riders: Vec<(EdgeId, Curve)> = Vec::new();
     let mut ridge_faces: BTreeSet<FaceId> = BTreeSet::new();
+    let mut slides: Vec<Slid> = Vec::new();
     // Junctions with two edges off the gap and no ridge: kept, for a corner closure.
     let mut kept = 0;
     // The last kept junction's run, and each spoke's junction (by run).
@@ -6684,9 +6701,17 @@ fn collapse_runs(
         }
         let next = nth(&runs, (i + 1) % k)?.face;
         let off = off_gap(r.junction)?;
+        // A face that closes round on itself takes its whole rim: no part of the rim is left
+        // for a second edge, so no junction of its gap slides.
+        let slid = match off[..] {
+            [a, b] if !wraps && !apart.contains(&r.junction) => {
+                ridge(work, r.junction, [r.face, next], [a, b])?
+            }
+            _ => None,
+        };
         let (s, ridge) = match off[..] {
             [s] => (s, None),
-            [a, b] => match ridge(work, r.junction, [r.face, next], [a, b])? {
+            [a, b] => match slid {
                 Some((face, rider)) => (if rider == b { a } else { b }, Some((face, rider))),
                 // Of four runs, one kept junction only (`kept_side`).
                 None if k == 3 || (k == 4 && kept == 0) => {
@@ -6707,6 +6732,11 @@ fn collapse_runs(
             let EdgeShape::Curve { curve, .. } = &e.geometry().shape else {
                 return Err(junction_at(&carried, r.junction));
             };
+            slides.push(Slid {
+                run: i,
+                spoke: spokes.len(),
+                rider: riders.len(),
+            });
             riders.push((rider, curve.clone()));
             ridge_faces.insert(face);
         }
@@ -6754,7 +6784,7 @@ fn collapse_runs(
         .into()
     };
     let prior = placed(plan);
-    for (e, curve) in &mut spokes {
+    for (e, curve) in spokes.iter_mut().chain(&mut riders) {
         if let Some(on) = run_on(work, *e, curve, &corners)? {
             *curve = on;
         }
@@ -6762,6 +6792,8 @@ fn collapse_runs(
 
     // One point for three runs or a common apex, opposite pairs for a ridge.
     let mut found: Vec<Candidate> = Vec::new();
+    // Why the closure failed with a junction slid: said once the slide is held to be one.
+    let mut failed: Option<LocalError> = None;
     if stack {
         // Each stacked face is one surface with itself, and the caps are apart across the
         // stack: nothing meets; the stack fuses below ([`fuse_stack`]), on its spokes alone.
@@ -6807,23 +6839,93 @@ fn collapse_runs(
             return Err(junction_at(&carried, nth(&runs, kept_at)?.junction));
         }
     } else if k == 3 || matches!(end, Some(PlanarEnd::Apex)) {
-        if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
-            found.push(cand);
+        match meet(work, |work| {
+            meet_point(work, &runs, &spokes, &corners, &prior)
+        }) {
+            Ok(cand) => found.extend(cand),
+            Err(e) if !slides.is_empty() && e.declines() => failed = Some(e),
+            Err(e) => return Err(e),
         }
     } else {
         for t in 0..2 {
             if matches!(end, Some(PlanarEnd::Ridge(pick)) if t != pick) {
                 continue;
             }
-            match meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior) {
+            match meet(work, |work| {
+                meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior)
+            }) {
                 Ok(Some(cand)) => found.push(cand),
                 Ok(None) => {}
                 Err(LocalError::Unsupported(_) | LocalError::Refused(_)) if !carried.is_empty() => {
                     found.clear();
                     break;
                 }
+                Err(e) if !slides.is_empty() && e.declines() => {
+                    found.clear();
+                    failed = Some(e);
+                    break;
+                }
                 Err(e) => return Err(e),
             }
+        }
+    }
+    if !slides.is_empty() {
+        // A slide is one only where its two edges stay one curve as far as the junction goes:
+        // decided on what the closure moves, before anything is planned.
+        let edges = (&spokes[..], &riders[..]);
+        let mut parted = BTreeSet::new();
+        let mut unread = false;
+        let mut held = Vec::new();
+        for cand in found {
+            let moved = cand.moved();
+            let mut ups = Vec::new();
+            for x in &slides {
+                match x.holds(work, &runs, edges, (&moved, &prior))? {
+                    Slide::One(up) => ups.push(up),
+                    Slide::Parts => {
+                        parted.insert(nth(&runs, x.run)?.junction);
+                    }
+                    Slide::Unread => unread = true,
+                }
+            }
+            if ups.len() == slides.len() {
+                held.push((cand, ups));
+            }
+        }
+        if held.is_empty() && parted.is_empty() && !unread {
+            for x in &slides {
+                if let Slide::Parts = x.holds_nearby(work, &runs, edges, &prior, &corners)? {
+                    parted.insert(nth(&runs, x.run)?.junction);
+                }
+            }
+        }
+        if held.is_empty() && !parted.is_empty() {
+            if let Some(seen) = &mut work.proposed {
+                seen.truncate(seen_before);
+            }
+            parted.extend(apart);
+            return collapse_runs(work, faces, (runs, stack, end), given, &parted, plan);
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if held.is_empty() && unread {
+            return Err(refuse());
+        }
+        found = Vec::with_capacity(held.len());
+        for (cand, ups) in held {
+            for (x, up) in slides.iter().zip(&ups) {
+                if let Some([up, taken]) = up.as_deref()
+                    && (x.passes_a_nearer(work, &runs, up, &cand, &corners)?
+                        || x.could_go_back(work, &runs, &spokes, taken, &cand, &corners)?)
+                {
+                    return Err(DeleteUnsupported::Ambiguous {
+                        faces: faces.to_vec(),
+                    }
+                    .into());
+                }
+            }
+            found.push(cand);
         }
     }
     if let Some(c) = carried.first()
@@ -6880,11 +6982,7 @@ fn collapse_runs(
     // Each spoke's added parts: how far its two faces grow along it.
     let mut grown: Vec<(EdgeId, Curve, f64, f64)> = Vec::new();
     if !riders.is_empty() {
-        let moved: BTreeMap<VertexId, Point3> = cand
-            .survivor
-            .iter()
-            .filter_map(|(j, s)| cand.places.get(s).map(|p| (*j, *p)))
-            .collect();
+        let moved = cand.moved();
         let Some(ridden) = extend(work, &riders, &moved, &prior)? else {
             return Err(refuse());
         };
@@ -7574,47 +7672,25 @@ fn round_ends(
 /// A ridge junction (the pin's kernel `delete_faces`: three or more planes kept at a gap
 /// vertex that all run through one line slide it along that line, `crates/kernel/src/
 /// delete_face.rs`): the junction `v` between runs on faces `runs` has two edges off the gap,
-/// both lines on one line, one between `runs[0]` and a plane `S`, the other between `runs[1]`
-/// and `S`, with `v` between them on the line. Both runs' surfaces are planes holding the
-/// line. The junction then slides along the line, as along a spoke between the runs: the
-/// first edge is the spoke, the second rides with it. Returns `S` and the rider.
+/// one between `runs[0]` and a face `S`, the other between `runs[1]` and `S`, and both runs'
+/// surfaces, two and not one, hold both edges beside `v`. The two edges leave `v` opposite ways, so there they are
+/// one curve, the two runs' meet, cut in two at `v`: the junction slides along it, as along a
+/// spoke between the runs. The first edge is the spoke, the second rides with it, one growing by
+/// what the other gives up. Returns `S` and the rider. This reads the edges beside `v` only;
+/// that they stay one curve as far as the junction goes is [`slide`]'s.
+///
+/// `S` is any face: a plane, or a log the block's wall and the drawn flat beside it both meet
+/// along one ruling (PF9491), or a cone round a disc's foot. Kept instead ([`kept_side`]), such
+/// a junction got a new edge on top of the rider, as both lie on the runs' meet.
 fn ridge(
     work: &mut Work<'_, '_>,
     v: VertexId,
     runs: [FaceId; 2],
     edges: [EdgeId; 2],
 ) -> Result<Option<(FaceId, EdgeId)>, LocalError> {
+    /// How far from the junction the edges are read, as a share of the shorter one.
+    const BESIDE: f64 = 0.1;
     let body = work.body;
-    let tol = work.tol;
-    let line_of = |e: EdgeId| -> Option<scx_curve::Line> {
-        match &body.edge(e)?.geometry().shape {
-            EdgeShape::Curve {
-                curve: Curve::Line(l),
-                ..
-            } => Some(*l),
-            _ => None,
-        }
-    };
-    let (Some(la), Some(lb)) = (line_of(edges[0]), line_of(edges[1])) else {
-        return Ok(None);
-    };
-    // One line: each edge's far end on the other's line, and the vertex between them.
-    let far = |e: EdgeId| -> Option<Point3> {
-        let g = body.edge(e)?.geometry();
-        let other = if g.ends[0] == v { g.ends[1] } else { g.ends[0] };
-        Some(body.vertex(other)?.point())
-    };
-    let (Some(pa), Some(pb)) = (far(edges[0]), far(edges[1])) else {
-        return Ok(None);
-    };
-    let at = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-    let on = |l: &scx_curve::Line, p: Point3| -> Result<bool, LocalError> {
-        let c = Curve::Line(*l);
-        Ok(c.invert(p, None)?.foot().distance <= tol)
-    };
-    if !on(&la, pb)? || !on(&lb, pa)? || (pa - at).dot(pb - at) >= 0.0 {
-        return Ok(None);
-    }
     let fa = work.fins(edges[0])?.to_vec();
     let fb = work.fins(edges[1])?.to_vec();
     let third = |fs: &[FaceId], run: FaceId| -> Option<FaceId> {
@@ -7624,30 +7700,88 @@ fn ridge(
             _ => None,
         }
     };
-    let (rider, s) = match (third(&fa, runs[0]), third(&fb, runs[1])) {
-        (Some(s), Some(t)) if s == t => (edges[1], s),
+    let (spoke, rider, s) = match (third(&fa, runs[0]), third(&fb, runs[1])) {
+        (Some(s), Some(t)) if s == t => (edges[0], edges[1], s),
         _ => match (third(&fa, runs[1]), third(&fb, runs[0])) {
-            (Some(s), Some(t)) if s == t => (edges[0], s),
+            (Some(s), Some(t)) if s == t => (edges[1], edges[0], s),
             _ => return Ok(None),
         },
     };
-    let planar = |f: FaceId| {
-        body.face(f)
-            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
-    };
-    if !planar(s) || !planar(runs[0]) || !planar(runs[1]) {
+    if runs.contains(&s) {
         return Ok(None);
     }
-    // Every plane holds the line: the far ends and the vertex lie on all three.
-    for f in [s, runs[0], runs[1]] {
-        let surface = work.surface_of(f)?.clone();
-        for p in [pa, pb, at] {
-            if work.foot(&surface, p)?.1 > tol {
-                return Ok(None);
-            }
+    // Two faces of one surface (a wall in two halves) have no meet to slide along, though the
+    // edges beside `v`, a rim's two arcs, lie on both: such a junction is kept.
+    if work.surface_of(runs[0])? == work.surface_of(runs[1])?
+        || one_surface(work, runs[0], runs[1])?
+    {
+        return Ok(None);
+    }
+    let (Some(a), Some(b)) = (way_out(body, spoke, v), way_out(body, rider, v)) else {
+        return Ok(None);
+    };
+    if a.dot(b) >= 0.0 {
+        return Ok(None);
+    }
+    // Each edge lies on its own run's face; the other run's surface holds it too, over a tenth
+    // of the shorter edge from `v`: a net run on past its face reaches so far ([`turn_ends`]
+    // stops one that turns), not all along either edge.
+    let (Some(la), Some(lb)) = (about_long(body, spoke), about_long(body, rider)) else {
+        return Ok(None);
+    };
+    let near = BESIDE * la.min(lb);
+    // perf: two certified gaps at each junction with two edges off the gap; not measured.
+    for (e, run, share) in [(spoke, runs[1], near / la), (rider, runs[0], near / lb)] {
+        let g = body.edge(e).ok_or_else(|| absent(e.into()))?.geometry();
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            return Ok(None);
+        };
+        let long = interval.length() * share;
+        let (lo, hi) = if g.ends[0] == v {
+            (interval.min(), interval.min() + long)
+        } else {
+            (interval.max() - long, interval.max())
+        };
+        let part = Extent1d::new(lo, hi).ok_or(LocalDefect::Boundary)?;
+        let surface = work.surface_of(run)?.clone();
+        if !work.holds(curve, part, &surface)? {
+            return Ok(None);
         }
     }
     Ok(Some((s, rider)))
+}
+
+/// About how long edge `e` is ([`chords`]).
+fn about_long(body: &Brep, e: EdgeId) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = &body.edge(e)?.geometry().shape else {
+        return None;
+    };
+    let long = chords(curve, *interval);
+    (long > 0.0).then_some(long)
+}
+
+/// The chords of 16 equal steps of `curve` over `over`: about its length, to tell a short way
+/// from a long one.
+fn chords(curve: &Curve, over: Extent1d) -> f64 {
+    let at = |i: u32| curve.point(over.min() + over.length() * f64::from(i) / 16.0);
+    (0..16).map(|i| at(i).distance(at(i + 1))).sum()
+}
+
+/// Edges with the curves they run on.
+type Edges<'a> = &'a [(EdgeId, Curve)];
+
+/// The direction edge `e` leaves its end `v` in; `None` for a collapsed edge or one that ends
+/// at `v` twice or not at all.
+fn way_out(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
+    let g = body.edge(e)?.geometry();
+    let EdgeShape::Curve { curve, interval } = &g.shape else {
+        return None;
+    };
+    match g.ends.map(|x| x == v) {
+        [true, false] => Some(curve.jet::<1>(interval.min(), Approach::Above).d[0]),
+        [false, true] => Some(-curve.jet::<1>(interval.max(), Approach::Below).d[0]),
+        _ => None,
+    }
 }
 
 /// A corner closure (the pin's `remove_round_junction`, `crates/kernel/src/delete_face.rs`:
@@ -9517,6 +9651,29 @@ struct Candidate {
     edges: Vec<NewEdge>,
 }
 
+impl Candidate {
+    /// Where each junction goes.
+    fn moved(&self) -> BTreeMap<VertexId, Point3> {
+        self.survivor
+            .iter()
+            .filter_map(|(j, s)| self.places.get(s).map(|p| (*j, *p)))
+            .collect()
+    }
+}
+
+/// `close`, a closure's search; in a test that asks for it, the error it is given instead
+/// ([`slide::tests`]).
+fn meet<'a, 'b>(
+    work: &mut Work<'a, 'b>,
+    close: impl FnOnce(&mut Work<'a, 'b>) -> Result<Option<Candidate>, LocalError>,
+) -> Result<Option<Candidate>, LocalError> {
+    #[cfg(test)]
+    if let Some(e) = slide::tests::enter(work.stop, slide::tests::Step::Closure) {
+        return Err(e);
+    }
+    close(work)
+}
+
 /// Three runs closing at one point: a spoke meets the opposite face.
 fn meet_point(
     work: &mut Work<'_, '_>,
@@ -10034,23 +10191,25 @@ fn run_on(
     Ok(Some(if ahead { on } else { on.reversed() }))
 }
 
-/// Four runs closing to an edge between runs `t` and `t + 2`.
-fn meet_edge(
+/// An old junction, and the places it could close at.
+type Places = (Point3, Vec<Point3>);
+
+/// Where runs `t` and `t + 2` of four could close the gap: for the junctions of runs `t` and
+/// `t + 1`, then for the other two. `None` where they don't meet at both.
+fn pair_places(
     work: &mut Work<'_, '_>,
     runs: &[Run],
     spokes: &[(EdgeId, Curve)],
-    carried: &[Carry],
     corners: &[Point3; 8],
     t: usize,
-    prior: &BTreeMap<VertexId, Point3>,
-) -> Result<Option<Candidate>, LocalError> {
+) -> Result<Option<Vec<Places>>, LocalError> {
     let body = work.body;
     let at = |i: usize| i % 4;
     let tol = work.tol;
     // Point A where runs t, t+1, t+2 meet; point B where t+2, t+3, t meet. Each is where its
     // spoke crosses the far run's surface on the other spoke of the pair too (not another
     // branch of the same surfaces), nearest its old junction first.
-    let mut hits: Vec<(Point3, Vec<Point3>)> = Vec::with_capacity(2);
+    let mut hits: Vec<Places> = Vec::with_capacity(2);
     for (i, far, also) in [(t, at(t + 2), at(t + 1)), (at(t + 2), t, at(t + 3))] {
         let j = nth(runs, i)?.junction;
         let old = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
@@ -10067,6 +10226,25 @@ fn meet_edge(
         }
         hits.push((old, on));
     }
+    Ok(Some(hits))
+}
+
+/// Four runs closing to an edge between runs `t` and `t + 2`.
+fn meet_edge(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    spokes: &[(EdgeId, Curve)],
+    carried: &[Carry],
+    corners: &[Point3; 8],
+    t: usize,
+    prior: &BTreeMap<VertexId, Point3>,
+) -> Result<Option<Candidate>, LocalError> {
+    let body = work.body;
+    let at = |i: usize| i % 4;
+    let tol = work.tol;
+    let Some(hits) = pair_places(work, runs, spokes, corners, t)? else {
+        return Ok(None);
+    };
     let [(old_a, ref at_a), (old_b, ref at_b)] = hits[..] else {
         return Err(LocalDefect::Boundary.into());
     };

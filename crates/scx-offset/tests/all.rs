@@ -182,6 +182,7 @@ mod repin_c34;
 mod repin_c6_offset;
 mod repin_shells;
 mod rib_in_a_hole;
+mod ridge_ends;
 mod rim_beside_upright;
 mod rim_tangent_chamfer;
 mod rim_through_holes;

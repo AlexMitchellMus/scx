@@ -6023,6 +6023,46 @@ impl Work<'_, '_> {
         Ok(Some(hits))
     }
 
+    /// Whether `c` is found to keep clear of `s` over `over`, and past its end `to` by the
+    /// tolerance. Not where it runs along `s`, or leaves the work box, over which `s` is read.
+    pub(crate) fn clear_of(
+        &mut self,
+        c: &Curve,
+        (over, to): (Extent1d, f64),
+        s: &Surface,
+        corners: &[Point3; 8],
+    ) -> Result<bool, LocalError> {
+        let speed = c.jet::<1>(to, Approach::Above).d[0].length();
+        let more = self.tol / speed.max(f64::MIN_POSITIVE);
+        let (mut lo, mut hi) = if to > over.min() {
+            (over.min(), to + more)
+        } else {
+            (to - more, over.max())
+        };
+        if let ParamDomain::Bounded(d) = c.domain() {
+            (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
+        }
+        let Some(run) = Extent1d::new(lo, hi) else {
+            return Ok(false);
+        };
+        let [low, .., high] = *corners;
+        let p = c.enclose_over(lo, hi);
+        let inside = [
+            (p.x, low.x, high.x),
+            (p.y, low.y, high.y),
+            (p.z, low.z, high.z),
+        ]
+        .iter()
+        .all(|(p, lo, hi)| *lo <= p.lo && p.hi <= *hi);
+        if !inside {
+            return Ok(false);
+        }
+        let se = self.extent(s, corners)?;
+        self.calls += 1;
+        let met = intersect_curve(c, &run, s, &se, self.res, self.budget, self.stop)?;
+        Ok(met.is_empty())
+    }
+
     /// The run of `c` that [`Work::crossings`] asks about: a periodic curve's one turn, a
     /// bounded curve's run about `old` as far as the work box's diagonal (`corners`), clipped
     /// to its domain; `None` when the curve has no run there.
@@ -6055,7 +6095,7 @@ impl Work<'_, '_> {
 
     /// Whether `c`'s parameter `t` lies on `run` (a periodic curve's taken round its period),
     /// within the tolerance along the curve.
-    fn on_run(&self, c: &Curve, run: &Extent1d, t: f64) -> bool {
+    pub(crate) fn on_run(&self, c: &Curve, run: &Extent1d, t: f64) -> bool {
         let speed = c.jet::<1>(t, Approach::Above).d[0].length();
         let slack = self.tol / speed.max(f64::MIN_POSITIVE);
         let on = |t: f64| t >= run.min() - slack && t <= run.max() + slack;
