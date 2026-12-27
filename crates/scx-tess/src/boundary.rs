@@ -27,7 +27,8 @@
 //!   an angle stay refused. A curved face has no pinch: its node, off the surface, would have
 //!   the faces on that edge meet otherwise than along it.
 //! - **A rim that touches a line at its own vertex.** On a planar face a vertex of another loop
-//!   lies inside a straight side, which has no point there. Where that whole loop is proved on
+//!   lies inside a straight side, which has no point there and would be the side of a triangle
+//!   of no height. Where that whole loop is proved on
 //!   one side of the line, to within the zone, the vertex goes into the side's polyline, its
 //!   distance added to the chord as a spike's: the boundary passes it twice, a pinch.
 //! - **A touch at a node.** On a planar face, a sample of one curve (not a vertex) lies within
@@ -60,6 +61,7 @@ use scx_nurbs::Approach;
 use scx_surface::{Plane, Surface};
 
 use crate::error::{TessDefect, TessError};
+use crate::face::LEAST_HEIGHT;
 use crate::ids::{edge_id, face_id};
 use crate::mesh::Mesh;
 use crate::spec::TessSpec;
@@ -446,7 +448,9 @@ fn faults(
         if let Some(chord) = reach.chord {
             for (x, y) in [(a, b), (b, a)] {
                 cuts.extend(same_node(x, y, wire, vertices, zone));
-                cuts.extend(rim_on_line(x, y, wire, face, zone, chord, budget, stop)?);
+                cuts.extend(rim_on_line(
+                    x, y, wire, vertices, face, zone, chord, budget, stop,
+                )?);
             }
         }
         // A run along each other first: rounding may have its two sides cross.
@@ -552,14 +556,20 @@ fn nodes_on(a: &Side<'_>, b: &Side<'_>, wire: &Mesh, vertices: usize, zone: Leng
     out
 }
 
-/// A rim on a plane can be traced as a spline or split across edges. A seam
-/// a little round from the contact is still within the zone of the line (#644).
-/// Check the projected vertex first, then bound the whole rim: the two chords
-/// at the vertex alone cannot rule out a secant between samples.
+/// The cut putting a node of a rim into the straight side `on` it touches: the node `rim` starts
+/// from, as the face runs it. A rim on a plane can be traced as a spline or split across edges,
+/// and a seam a little round from the contact is still within the zone of the line (#644).
+///
+/// Only a node so near that the triangle over the side has no height ([`flat_over`]): any other
+/// meshes as it is, and keeps its mesh. A vertex, or a sample of an edge that lies along the side
+/// from end to end (the rail between a contact and a seam 1e-4 mm on). Other samples are
+/// [`nodes_on`]'s. The node is looked at first, then the whole rim is bounded: the two chords at
+/// the node alone cannot rule out a secant between samples.
 fn rim_on_line(
     on: &Side<'_>,
     rim: &Side<'_>,
     wire: &Mesh,
+    vertices: usize,
     face: Face<'_>,
     zone: Length,
     chord: f64,
@@ -572,25 +582,29 @@ fn rim_on_line(
     if on.line == rim.line || rim.straight() {
         return Ok(None);
     }
-    // Visit each vertex once in loop order even when the two incident
-    // edges both end there. Interior samples use nodes_on.
-    let vertex = match rim.sense {
-        Sense::Forward if rim.segment == 0 => rim.ends[0],
-        Sense::Reversed
-            if wire
-                .edges
-                .get(rim.line)
-                .is_some_and(|e| rim.segment + 2 == e.points.len()) =>
-        {
-            rim.ends[1]
-        }
-        _ => return Ok(None),
+    let node = match rim.sense {
+        Sense::Forward => rim.ends[0],
+        Sense::Reversed => rim.ends[1],
     };
-    let Some(cut) = vertex_on(on, vertex, wire, zone) else {
+    let near = |v: u32| {
+        flat_over(on, v, wire)
+            .then(|| vertex_on(on, v, wire, zone))
+            .flatten()
+    };
+    let Some(cut) = near(node) else {
         return Ok(None);
     };
     if cut.vertex.is_none_or(|(_, off)| off > chord) {
         return Ok(None);
+    }
+    if node as usize >= vertices {
+        let Some(own) = wire.edges.get(rim.line).map(|e| &e.points) else {
+            return Ok(None);
+        };
+        let lies = |v: Option<&u32>| v.is_some_and(|v| on.ends.contains(v) || near(*v).is_some());
+        if !(lies(own.first()) && lies(own.last())) {
+            return Ok(None);
+        }
     }
     let Some(plane) = plane_of(face) else {
         return Ok(None);
@@ -608,7 +622,7 @@ fn rim_on_line(
     // Heights are measured from the line beside the vertex: rounding grows with the distance.
     let Some(from) = wire
         .positions
-        .get(vertex as usize)
+        .get(node as usize)
         .map(|p| on.curve.point(line.closest(*p).at))
     else {
         return Ok(None);
@@ -637,6 +651,19 @@ fn rim_on_line(
         .filter_map(|&k| uses.get(k))
         .map(|u| u.edge().shape());
     Ok(supported(edges, from, axis, zone, budget, stop)?.then_some(cut))
+}
+
+/// Whether the triangle over the side `on` with its tip at the node `v` has no height, as
+/// [`crate::face`] reads a planar face's triangles ([`LEAST_HEIGHT`]).
+fn flat_over(on: &Side<'_>, v: u32, wire: &Mesh) -> bool {
+    let at = |i: u32| wire.positions.get(i as usize).copied();
+    let (Some(p), Some(q), Some(c)) = (at(on.ends[0]), at(on.ends[1]), at(v)) else {
+        return false;
+    };
+    let (side, tip, rest) = (q - p, c - q, p - c);
+    let n = side.cross(tip);
+    let longest = side.dot(side).max(tip.dot(tip)).max(rest.dot(rest));
+    n.dot(n) <= LEAST_HEIGHT * LEAST_HEIGHT * longest * longest
 }
 
 /// The part of a loop that starts and ends at one vertex, runs through its use `at` and not
