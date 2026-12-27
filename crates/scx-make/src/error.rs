@@ -948,7 +948,7 @@ impl fmt::Display for MakeError {
             ),
             Self::Unsupported(Unsupported::CornerJoin(e)) => write!(
                 f,
-                "the runs of a sweep through a corner next to an arc piece were not cut and united: {e}"
+                "the runs of a sweep between its corners were not cut and united: {e}"
             ),
             Self::Unsupported(Unsupported::CornerWallLost { piece }) => write!(
                 f,
