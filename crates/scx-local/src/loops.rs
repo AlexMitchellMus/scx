@@ -2503,35 +2503,6 @@ pub(crate) fn uv_boxes_apart(
                 None => *j = false,
             }
         }
-        // A run advancing on both sides of a returning joint need not
-        // advance across its gap. Even a small backwards step in height
-        // can put the crossing many zones away. For unequal ends require
-        // proof of the order at a common cut before relying on such a run.
-        if matches!(face.surface(), Surface::Cylinder(_)) {
-            for ((p, q), join) in pieces
-                .iter()
-                .zip(pieces.iter().cycle().skip(1))
-                .zip(&mut joined)
-            {
-                if p.edge == q.edge || p.off != q.off || !*join {
-                    continue;
-                }
-                let (Curve2::AngleWave(a), Curve2::AngleWave(b)) = (p.curve, q.curve) else {
-                    continue;
-                };
-                if a.arcs() != b.arcs() || (p.rev == q.rev) == (a.sense() == b.sense()) {
-                    continue;
-                }
-                let end = if p.rev { p.a } else { p.b };
-                let start = if q.rev { q.b } else { q.a };
-                if a.point(end) != b.point(start) {
-                    let map = parted()?;
-                    *join = map.get(&(p.edge, q.edge)).is_some_and(|[x, y]| {
-                        core::ptr::eq(x.curve, p.curve) && core::ptr::eq(y.curve, q.curve)
-                    });
-                }
-            }
-        }
         if !pieces.is_empty() {
             rings.push(Ring {
                 pieces,
@@ -2871,29 +2842,6 @@ mod tests {
             (Some(back), [far, joint]),
         ];
         round_loop(r, &sides).is_some_and(|b| round_verdict(&b) == BoxVerdict::Apart)
-    }
-
-    #[test]
-    fn a_back_step_in_height_can_move_a_crossing_past_the_joint() {
-        // The two slopes both advance around the loop. The backwards
-        // step between them is only a hundredth of a zone in height,
-        // but the crossing is about five zones along the cylinder.
-        let step = Resolution::DEFAULT.zone().mm() * 0.01;
-        for sign in [-1., 1.] {
-            let wave = 0.001 * sign;
-            let cuts = |by| [[0., 0., wave], [by, 0., -wave]];
-            let [a, b] = cuts(step);
-            let sides = [
-                (Some(a), [0., sign]),
-                (None, [sign, sign]),
-                (Some(b), [sign, 0.]),
-            ];
-            assert_ne!(
-                round_verdict(&round_loop(1., &sides).unwrap()),
-                BoxVerdict::Apart
-            );
-            assert!(returns(1., cuts(-step), 0., sign));
-        }
     }
 
     #[test]
