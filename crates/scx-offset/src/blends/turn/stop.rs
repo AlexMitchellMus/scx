@@ -620,6 +620,7 @@ pub(super) fn under_square_ends(
     };
     let below = super::found(
         &bare,
+        &crate::read_nets::OwnSurfaces::new(),
         asks,
         super::Moves::Turned,
         (super::Picks::Not, &BTreeSet::new()),

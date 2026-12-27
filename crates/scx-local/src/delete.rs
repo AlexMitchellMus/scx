@@ -11554,7 +11554,7 @@ fn apply(
         let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
         if uses_within(&rec.loops, &own) {
             rec.surface = own;
-        } else if let Some(kept) = continued_to_uses(&rec.loops, &own) {
+        } else if let Some(kept) = continued_to_uses(&rec.loops, &own, budget)? {
             rec.surface = kept;
             pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
         }
@@ -11882,11 +11882,20 @@ fn can_rewrite_joint(
 /// The net `own` continued as far as `loops`' uses run past its domain and no farther, on the
 /// same parameters ([`scx_surface::extend`]). A side run past by no more than
 /// [`uses_within`] allows, a billionth of the net's own range (an allowance in its parameter, not
-/// a length), stays where it is: a span that narrow is read as a pole of the net. `None`
-/// for any other surface, or where the net is not continued so.
-fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
+/// a length), stays where it is: a span that narrow is read as a pole of the net. So is one that is wider
+/// but whose control points the check still takes for one ([`wide_enough`]): it goes on until they are not.
+/// `None` for any other surface, or where the net is not continued so.
+///
+/// # Errors
+///
+/// A spent budget.
+fn continued_to_uses(
+    loops: &[LoopRecord],
+    own: &Surface,
+    budget: &mut Budget,
+) -> Result<Option<Surface>, LocalError> {
     let Surface::Nurbs(n) = own else {
-        return None;
+        return Ok(None);
     };
     let d = n.domain();
     let (mut lo, mut hi) = (d.min(), d.max());
@@ -11907,13 +11916,74 @@ fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
     ];
     let low = |own: f64, run: f64, slack: f64| if run < own - slack { run } else { own };
     let high = |own: f64, run: f64, slack: f64| if run > own + slack { run } else { own };
-    let to = Extent2d::from_bounds(
+    let to = [
         low(d.min().x, lo.x, slack[0]),
         low(d.min().y, lo.y, slack[1]),
         high(d.max().x, hi.x, slack[0]),
         high(d.max().y, hi.y, slack[1]),
-    )?;
-    Some(scx_surface::extend(own, to).ok()?.surface)
+    ];
+    let grown = |[a, b, c, d]: [f64; 4]| -> Option<Surface> {
+        let to = Extent2d::from_bounds(a, b, c, d)?;
+        Some(scx_surface::extend(own, to).ok()?.surface)
+    };
+    let Some(kept) = grown(to) else {
+        return Ok(None);
+    };
+    let pole = |s: &Surface| match s {
+        Surface::Nurbs(n) => scx_surface::internal_pole_of(n).is_some(),
+        _ => false,
+    };
+    // perf: a comparison of the net's control points; more only where the uses ask for a sliver of it
+    let read = n.points().nrows() as u64 * n.points().ncols() as u64;
+    budget.charge(read).map_err(CurveError::Exhausted)?;
+    if !pole(&kept) || pole(own) {
+        return Ok(Some(kept));
+    }
+    let of = [d.min().x, d.min().y, d.max().x, d.max().y];
+    let mut wide = to;
+    for (side, (to, own)) in to.into_iter().zip(of).enumerate() {
+        let alone = |run: f64| {
+            let mut one = of;
+            if let Some(x) = one.get_mut(side) {
+                *x = own + run;
+            }
+            one
+        };
+        if to.total_cmp(&own).is_eq() {
+            continue;
+        }
+        if let Some(run) = wide_enough(to - own, |run| {
+            budget.charge(read).map_err(CurveError::Exhausted)?;
+            Ok(grown(alone(run)).map(|s| pole(&s)))
+        })? && let Some(x) = wide.get_mut(side)
+        {
+            *x = own + run;
+        }
+    }
+    Ok(Some(grown(wide).unwrap_or(kept)))
+}
+
+/// How far past its end a net goes on where a use asks for `run` more of it, `pole` telling whether the net
+/// continued so far has a pole ([`scx_surface::internal_pole_of`]): `run` itself, but where that strip is
+/// one, twice the first of its doublings that is none. Read on the continuation's own control points, weights
+/// and all, so it is as wide as the check needs and no wider than four times that, whatever the spans of the
+/// net. `None` where twenty doublings don't reach that, or the net is not continued so far.
+fn wide_enough(
+    run: f64,
+    mut pole: impl FnMut(f64) -> Result<Option<bool>, LocalError>,
+) -> Result<Option<f64>, LocalError> {
+    /// Past the slack of a billionth of the range, this many doublings are a thousandth of it.
+    const DOUBLINGS: usize = 20;
+    let mut wide = run;
+    for k in 0..DOUBLINGS {
+        match pole(wide)? {
+            None => return Ok(None),
+            Some(false) if k == 0 => return Ok(Some(run)),
+            Some(false) => return Ok(Some(2.0 * wide)),
+            Some(true) => wide *= 2.0,
+        }
+    }
+    Ok(None)
 }
 
 /// Writes face `f`'s pcurves, preferring exact analytic trims.
