@@ -1876,15 +1876,18 @@ mod tests {
     }
 
     /// PF10801 (#656): a plane on a cone along its seam ruling, up to the tip. The faces' own order
-    /// round it is kept, and each of the five others is never called kept: found where the two part
-    /// by more than the contact tolerance, else left open. So for steep, flat and tiny cones, the
+    /// round it is kept, and none of the five others here is: found where the two part by more than
+    /// the contact tolerance, else left open. The faces are right in all of them, only their order
+    /// is changed. So for steep, flat and tiny cones, the
     /// tip at either end, a cone as wide at its foot as it is high, the plane's normal either way,
-    /// and the plane tilted within the contact tolerance over the ruling.
+    /// and the plane tilted within the contact tolerance over the ruling. The edge's line may stand
+    /// off the ruling, along the normal or across, its accuracy stating how far: past three times
+    /// the contact tolerance the order is left open.
     #[test]
-    fn a_wrong_order_round_a_ruling_that_ends_at_the_tip_is_never_kept() {
+    fn four_fins_put_out_of_order_round_a_ruling_to_the_tip_are_not_kept() {
         use super::{Finding, Found, Leg, Pair, Proofs, Scope, settle, sides};
         use core::cell::OnceCell;
-        use scx_curve::{Curve2, Line2};
+        use scx_curve::{Curve2, Line, Line2};
         use scx_num::frame::Frame;
         use scx_num::units::Length;
         use scx_num::vector2d::{Point2, Vec2};
@@ -1940,6 +1943,20 @@ mod tests {
                     .as_vec();
                 let foot = seam.curve.point(lo);
                 let speed = (seam.curve.point(hi) - foot).length() / (hi - lo);
+                let c = contact.mm();
+                let lines = [
+                    (0.0, out),
+                    (0.3 * c, out),
+                    (-0.3 * c, out),
+                    (0.3 * c, out.cross(tan)),
+                    (30.0 * c, out),
+                    (-30.0 * c, out),
+                    (30.0 * c, out.cross(tan)),
+                ]
+                .map(|(off, way)| {
+                    let line = Line::new(seam.curve.point(0.0) + way * off, tan * speed);
+                    (off, Curve::Line(line.unwrap()))
+                });
                 for flip in [1.0, -1.0] {
                     for tilt in [0.0, 1e-9, -1e-9] {
                         let m = (out + tan * tilt).normalized().unwrap().as_vec() * flip;
@@ -2021,30 +2038,41 @@ mod tests {
                             [0, 3, 1, 2],
                             [0, 3, 2, 1],
                         ] {
-                            let what = format!("{r} {h} {tip_first} {flip} {tilt} {p:?}");
-                            let w = ring(p.map(|k| kept[k]));
-                            for proofs in [Proofs::Prove, Proofs::Sample] {
-                                let (mut out, mut budget) = (Found::default(), Budget::unlimited());
-                                settle(
-                                    &w,
-                                    edge,
-                                    zone,
-                                    contact,
-                                    Scope::Full,
-                                    proofs,
-                                    &mut budget,
-                                    &mut out,
-                                );
-                                let found = (out.list.iter())
-                                    .any(|f| matches!(f, Finding::RadialOrder { .. }));
-                                let open = !out.undecided.is_empty();
-                                if p == [0, 1, 2, 3] {
-                                    let read = sides::tie_angles(&w, edge, zone, contact);
-                                    assert!(!found && !open, "{what}: {found} {open} {read:?}");
-                                } else {
-                                    assert!(found || open, "{what}: a wrong order is kept");
-                                    found_wrong += usize::from(found);
-                                    assert!(found || r < 0.1, "{what}: left open");
+                            for (off, line) in &lines {
+                                let what = format!("{r} {h} {tip_first} {flip} {tilt} {off} {p:?}");
+                                let mut w = ring(p.map(|k| kept[k]));
+                                if *off != 0.0 {
+                                    w.curve = line;
+                                    for leg in &mut w.legs {
+                                        leg.lift = leg.lift.max(off.abs());
+                                    }
+                                }
+                                for proofs in [Proofs::Prove, Proofs::Sample] {
+                                    let mut out = Found::default();
+                                    let mut budget = Budget::unlimited();
+                                    settle(
+                                        &w,
+                                        edge,
+                                        zone,
+                                        contact,
+                                        Scope::Full,
+                                        proofs,
+                                        &mut budget,
+                                        &mut out,
+                                    );
+                                    let found = (out.list.iter())
+                                        .any(|f| matches!(f, Finding::RadialOrder { .. }));
+                                    let open = !out.undecided.is_empty();
+                                    if p == [0, 1, 2, 3] {
+                                        let read = sides::tie_angles(&w, edge, zone, contact);
+                                        assert!(!found, "{what}: {read:?}");
+                                        assert!(!open || *off != 0.0, "{what}: {read:?}");
+                                        assert!(open || off.abs() < c, "{what}: {read:?}");
+                                    } else {
+                                        assert!(found || open, "{what}: a changed order is kept");
+                                        found_wrong += usize::from(found);
+                                        assert!(found || r < 0.1 || *off != 0.0, "{what}: open");
+                                    }
                                 }
                             }
                         }
