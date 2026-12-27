@@ -568,11 +568,9 @@ fn covered(
             }
             match freeform_touches(face, side, beyond, zone, budget, stop)? {
                 Touch::Unknown => open.push(contact),
-                Touch::Past(circle) => relied.push(Relied {
-                    round,
-                    on: vec![other],
-                    claim: Claim::Apart(circle, zone),
-                }),
+                Touch::Past(circle) => {
+                    relied.push(Relied::new(round, other, Claim::Apart(circle, zone)));
+                }
                 t if of(&t) => hidden.push(contact),
                 _ => {}
             }

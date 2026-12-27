@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! What was relied on, held to the faces built (row PF9819).
 #![allow(clippy::unwrap_used)]
-use super::{Claim, Relied, became, unheld, whole};
+use super::{Claim, Names, Relied, Spread, became, before, unheld, whole};
 use crate::OffsetError;
 use crate::blends::turn::Circle;
 use crate::shell::solid_boolean;
 use scx_brep::op::{Cx, Done, PlainCx};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EntityChanges, FaceId, Merge, Origin};
 use scx_local::{Motion, Moved};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -16,6 +16,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Surface};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const ZONE: f64 = 1e-5;
 
@@ -62,11 +63,7 @@ fn a_wall_made_by_the_removal_is_followed_into_the_finished_body() {
     let edit = groove(&removal.body, 0.5 * (at[0] + at[1]), cx);
     let halves = at.map(|x| top(&edit.body, x));
     let &later = halves.iter().find(|f| **f != piece).unwrap();
-    let flat = |on| Relied {
-        round: lid,
-        on: vec![on],
-        claim: Claim::Flat([Vec3::Z * 10.0, Vec3::Z], 1e-7),
-    };
+    let flat = |on| Relied::new(lid, on, Claim::Flat([Vec3::Z * 10.0, Vec3::Z], 1e-7));
     for (by, holds) in [(Some(1.0), false), (None, true)] {
         let mut noted = Vec::new();
         let inner = Relied::hold_noted(vec![flat(piece)], &mut noted, edit.clone(), cx).unwrap();
@@ -83,7 +80,8 @@ fn a_wall_made_by_the_removal_is_followed_into_the_finished_body() {
         // one walk of the changes says what each face became as they do themselves
         let all = || start.faces().map(scx_brep::Face::id);
         let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
-        let now = became(all(), &whole.changes.faces, budget, &stop).unwrap();
+        let own: Names = all().map(|f| (f, BTreeSet::from([f]))).collect();
+        let now = became(own, &whole.changes.faces, budget, &stop).unwrap();
         for f in all() {
             let kept: BTreeSet<_> = whole.changes.faces.kept(f).into_iter().collect();
             assert_eq!(now.get(&f), Some(&kept), "{f:?}");
@@ -93,7 +91,7 @@ fn a_wall_made_by_the_removal_is_followed_into_the_finished_body() {
         assert_eq!(held.is_ok(), holds, "{by:?}");
         assert!(holds || matches!(held, Err(OffsetError::Unsupported(_))));
         assert_eq!(outer.len(), usize::from(holds));
-        assert!(outer.iter().all(|r| r.on == [lid]));
+        assert!(outer.iter().all(|r| *r.on == BTreeSet::from([lid])));
     }
 }
 
@@ -164,11 +162,7 @@ fn what_is_held_is_paid_for_cold_and_read() {
         } else {
             Claim::Flat([top, Vec3::Z], 1e-7)
         };
-        let relied = [Relied {
-            round: lid,
-            on: vec![lid],
-            claim,
-        }];
+        let relied = [Relied::new(lid, lid, claim)];
         for _ in 0..reads {
             let budget = &mut Budget::unlimited();
             unheld(&relied, &body, &changes.faces, budget, &Stop::new()).unwrap();
@@ -203,6 +197,98 @@ fn what_is_held_is_paid_for_cold_and_read() {
     }
 }
 
+/// Many answers about one wall, which a removal left of as many, share the list of what it came from:
+/// taken back through the removal and followed into the finished body, twice as many cost twice as
+/// much. Each name is paid for before it is taken in, one that comes again and an origin that is no
+/// face too: with only the walk of the changes paid for, and one unit short, it is the caller's
+/// exhaustion, and a stop goes through.
+#[test]
+fn many_answers_about_one_wall_share_its_names() {
+    let face = FaceId::from_raw;
+    let doc = Document::default();
+    let body = block([0.0; 3], [1.0; 3], &mut PlainCx::new().cx(&doc));
+    let mut unit = None;
+    for n in [32, 512, 1024] {
+        let wall = face(10_000);
+        let flat = |r| Relied::new(face(5000 + r), wall, Claim::Flat([Vec3::Z, Vec3::Z], 1.0));
+        let claims: Vec<Relied> = (0..n).map(flat).collect();
+        let merge = |taken| Merge {
+            survivor: wall,
+            absorbed: (2..=n).map(face).collect(),
+            taken,
+        };
+        let mut removal = EntityChanges::default();
+        removal.merged.push(merge(Vec::new()));
+        let back = |changes: &EntityChanges<FaceId>, budget: &mut Budget, stop: &Stop| {
+            before(claims.clone(), changes, budget, stop)
+        };
+        let budget = &mut Budget::unlimited();
+        let named = back(&removal, budget, &Stop::new()).unwrap();
+        let used = budget.used();
+        let first = &named.first().unwrap().on;
+        assert!(
+            first.iter().copied().eq((2..=n).map(face).chain([wall])),
+            "{n}"
+        );
+        assert!(named.iter().all(|r| Arc::ptr_eq(&r.on, first)), "{n}");
+        assert!(used <= 8 * u64::from(n), "{n}: {used}");
+        // the answers, their walls and rounds, the merge and what it absorbed
+        let walk = 4 * u64::from(n);
+        for budget in [walk, used - 1] {
+            let short = back(&removal, &mut Budget::new(budget), &Stop::new());
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{n} {budget}");
+        }
+        // the same names come again, and as many origins that are no faces
+        let more = |origin: Origin| {
+            let mut again = EntityChanges::default();
+            again.merged.push(merge(vec![origin; n as usize]));
+            let budget = &mut Budget::unlimited();
+            let named = back(&again, budget, &Stop::new()).unwrap();
+            assert_eq!(named.first().unwrap().on, *first, "{n}");
+            assert_eq!(budget.used(), used + u64::from(n), "{n}");
+        };
+        more(Origin::Face(face(2)));
+        more(Origin::Edge(scx_brep::EdgeId::from_raw(2)));
+        // every one of them is the wall again at the end, and that is gone from the body
+        let whole =
+            |budget: &mut Budget, stop: &Stop| unheld(&named, &body, &removal, budget, stop);
+        let budget = &mut Budget::unlimited();
+        assert!(whole(budget, &Stop::new()).unwrap().is_some(), "{n}");
+        let held = budget.used();
+        assert!(held <= 8 * u64::from(n), "{n}: {held}");
+        let short = whole(&mut Budget::new(held - 1), &Stop::new());
+        assert!(matches!(short, Err(OffsetError::Exhausted)), "{n}");
+        let stop = Stop::new();
+        stop.set();
+        // the names alone, once the walk is done: a unit for the question, one for the wall
+        let from = Names::from([(wall, (**first).clone())]);
+        let list = Arc::new(BTreeSet::from([wall]));
+        let spread = |limit: u64, stop: &Stop| {
+            let budget = &mut Budget::new(limit);
+            let made = Spread::new(&from).of(&list, budget, stop);
+            (made, budget.used())
+        };
+        let all = u64::from(n) + 2;
+        assert_eq!(spread(all, &Stop::new()), (Ok(Arc::clone(first)), all));
+        for limit in [0, 2, all - 1] {
+            let short = (Err(OffsetError::Exhausted), limit + 1);
+            assert_eq!(spread(limit, &Stop::new()), short, "{n}");
+        }
+        assert_eq!(spread(all, &stop), (Err(OffsetError::Stopped), 0), "{n}");
+        let stopped = [
+            back(&removal, &mut Budget::unlimited(), &stop).map(|_| None),
+            whole(&mut Budget::unlimited(), &stop),
+        ];
+        assert!(
+            stopped
+                .iter()
+                .all(|s| matches!(s, Err(OffsetError::Stopped)))
+        );
+        let each = [used, held].map(|used| used / u64::from(n));
+        assert_eq!(*unit.get_or_insert(each), each);
+    }
+}
+
 /// What a clearance rests on is held to the faces built: a lid moved from 1 to 2 lies on the plane it
 /// was read on, and one said to be a hundredth of the resolution off it is refused by the round.
 #[test]
@@ -225,17 +311,8 @@ fn a_built_face_is_held_to_the_plane_it_was_read_on() {
     for (slip, holds) in [(0.0, true), (1e-7, false)] {
         let by = Motion::Translate(Vec3::Z);
         let done = scx_local::move_faces(&made.body, &[lid], by, &mut cx.cx(&doc)).unwrap();
-        let relied = Relied {
-            round: lid,
-            on: vec![lid],
-            claim: Claim::Flat(
-                [
-                    from.frame().origin().to_vec() + Vec3::Z * (1.0 + slip),
-                    Vec3::Z,
-                ],
-                1e-9,
-            ),
-        };
+        let at = from.frame().origin().to_vec() + Vec3::Z * (1.0 + slip);
+        let relied = Relied::new(lid, lid, Claim::Flat([at, Vec3::Z], 1e-9));
         let held = Relied::hold(&[relied], done, &mut cx.cx(&doc));
         assert_eq!(held.is_ok(), holds, "slip {slip}");
         assert!(holds || !matches!(held, Err(OffsetError::Stopped | OffsetError::Exhausted)));
@@ -249,11 +326,7 @@ fn a_built_face_is_held_to_the_plane_it_was_read_on() {
         let frame = Frame::new(top + Vec3::Z * high, Vec3::X, Vec3::Y).unwrap();
         let ball = Cylinder::new(frame, Length::from_mm(0.1), Sense::Reversed).unwrap();
         let circle = Circle::of(&Surface::Cylinder(ball), top + Vec3::Z * high).unwrap();
-        let relied = Relied {
-            round: lid,
-            on: vec![lid],
-            claim: Claim::Apart(circle, ZONE),
-        };
+        let relied = Relied::new(lid, lid, Claim::Apart(circle, ZONE));
         let held = Relied::hold(&[relied], done, &mut cx.cx(&doc));
         assert_eq!(held.is_ok(), holds, "high {high}");
     }

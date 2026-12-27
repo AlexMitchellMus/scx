@@ -20,16 +20,20 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::Vec3;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// What an answer given before the edit is built takes a net to be once it is.
 #[derive(Debug, Clone)]
 pub(crate) struct Relied {
     pub(super) round: FaceId,
     /// The face, or those it came from where a removal before the edit made it. None: it cannot be
-    /// followed, and nothing holds of it.
-    pub(super) on: Vec<FaceId>,
+    /// followed, and nothing holds of it. Answers about one wall share the list.
+    pub(super) on: Arc<BTreeSet<FaceId>>,
     pub(super) claim: Claim,
 }
+
+/// What each face of a body stands for in another.
+type Names = BTreeMap<FaceId, BTreeSet<FaceId>>;
 
 /// See [`Relied`].
 #[derive(Debug, Clone)]
@@ -43,6 +47,12 @@ pub(super) enum Claim {
 }
 
 impl Relied {
+    /// `claim` of the face `on`, for `round`.
+    pub(super) fn new(round: FaceId, on: FaceId, claim: Claim) -> Self {
+        let on = Arc::new(BTreeSet::from([on]));
+        Self { round, on, claim }
+    }
+
     /// `done`, where all that `relied` says is proved of the faces built, over all the parameters
     /// each has; else the refusal by the name of the round. A wall that is gone touches nothing, but
     /// a mitre read with it has lost what it was read on.
@@ -105,6 +115,65 @@ impl Relied {
     }
 }
 
+/// The faces each list of names stands for, made once for a list however many answers share it.
+struct Spread<'a> {
+    names: &'a Names,
+    /// By the one face of a list, else by the list itself: every list asked for outlives this.
+    made: BTreeMap<Result<FaceId, *const BTreeSet<FaceId>>, Arc<BTreeSet<FaceId>>>,
+}
+
+impl<'a> Spread<'a> {
+    const fn new(names: &'a Names) -> Self {
+        let made = BTreeMap::new();
+        Self { names, made }
+    }
+
+    /// All that the faces of `on` stand for: a unit for the question and one for each name before it
+    /// is taken in, one that is there already too, the stop polled at each.
+    fn of(
+        &mut self,
+        on: &'a Arc<BTreeSet<FaceId>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Arc<BTreeSet<FaceId>>, OffsetError> {
+        step(budget, stop)?;
+        let key = match on.first() {
+            Some(&one) if on.len() == 1 => Ok(one),
+            _ => Err(Arc::as_ptr(on)),
+        };
+        if let Some(made) = self.made.get(&key) {
+            return Ok(Arc::clone(made));
+        }
+        let mut all = BTreeSet::new();
+        for f in on.iter() {
+            step(budget, stop)?;
+            for &name in self.names.get(f).into_iter().flatten() {
+                step(budget, stop)?;
+                all.insert(name);
+            }
+        }
+        let all = Arc::new(all);
+        self.made.insert(key, Arc::clone(&all));
+        Ok(all)
+    }
+}
+
+/// The faces `relied` speaks of, each standing for itself: a unit an answer and a name, a list that
+/// answers share read once.
+fn themselves(relied: &[Relied], budget: &mut Budget, stop: &Stop) -> Result<Names, OffsetError> {
+    let (mut names, mut read) = (Names::new(), BTreeSet::new());
+    for r in relied {
+        step(budget, stop)?;
+        if read.insert(Arc::as_ptr(&r.on)) {
+            for &f in r.on.iter() {
+                step(budget, stop)?;
+                names.insert(f, BTreeSet::from([f]));
+            }
+        }
+    }
+    Ok(names)
+}
+
 /// `relied` of the body that `removal` left, named in the body it was given.
 fn before(
     mut relied: Vec<Relied>,
@@ -115,12 +184,10 @@ fn before(
     if relied.is_empty() {
         return Ok(relied);
     }
-    let mut from: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut from = themselves(&relied, budget, stop)?;
     for r in &relied {
-        for &f in r.on.iter().chain([&r.round]) {
-            step(budget, stop)?;
-            from.insert(f, BTreeSet::from([f]));
-        }
+        step(budget, stop)?;
+        from.insert(r.round, BTreeSet::from([r.round]));
     }
     for (new, origins) in &removal.created {
         step(budget, stop)?;
@@ -135,14 +202,10 @@ fn before(
     for m in &removal.merged {
         step(budget, stop)?;
         if let Some(from) = from.get_mut(&m.survivor) {
-            for f in m
-                .absorbed
-                .iter()
-                .copied()
-                .chain(m.taken.iter().filter_map(|&o| part_of(o)))
-            {
+            let absorbed = m.absorbed.iter().map(|&f| Some(f));
+            for f in absorbed.chain(m.taken.iter().map(|&o| part_of(o))) {
                 step(budget, stop)?;
-                from.insert(f);
+                from.extend(f);
             }
         }
     }
@@ -154,11 +217,15 @@ fn before(
             }
         }
     }
-    for r in &mut relied {
-        let of = |f: &FaceId| from.get(f).into_iter().flatten().copied();
-        let on: BTreeSet<FaceId> = r.on.iter().flat_map(of).collect();
-        r.on = on.into_iter().collect();
-        r.round = of(&r.round).next().unwrap_or(r.round);
+    let mut on = Vec::new();
+    let mut spread = Spread::new(&from);
+    for r in &relied {
+        on.push(spread.of(&r.on, budget, stop)?);
+    }
+    for (r, on) in relied.iter_mut().zip(on) {
+        r.on = on;
+        let round = from.get(&r.round).and_then(BTreeSet::first);
+        r.round = round.copied().unwrap_or(r.round);
     }
     Ok(relied)
 }
@@ -171,19 +238,14 @@ const fn part_of(origin: Origin) -> Option<FaceId> {
     }
 }
 
-/// What each face of `wanted` became, as [`EntityChanges::kept`] says, in one walk of the changes: a
-/// unit an entry, the stop polled at each.
+/// What each face of `now`, each standing for itself, became, as [`EntityChanges::kept`] says, in one
+/// walk of the changes: a unit an entry, the stop polled at each.
 fn became(
-    wanted: impl Iterator<Item = FaceId>,
+    mut now: Names,
     changes: &EntityChanges<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeMap<FaceId, BTreeSet<FaceId>>, OffsetError> {
-    let mut now: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
-    for f in wanted {
-        step(budget, stop)?;
-        now.insert(f, BTreeSet::from([f]));
-    }
+) -> Result<Names, OffsetError> {
     let absorbed = changes.merged.iter().flat_map(|m| &m.absorbed);
     for f in changes.removed.iter().chain(absorbed) {
         step(budget, stop)?;
@@ -231,20 +293,17 @@ fn unheld(
     if relied.is_empty() {
         return Ok(None);
     }
-    let wanted = relied.iter().flat_map(|r| r.on.iter().copied());
+    let wanted = themselves(relied, budget, stop)?;
     let now = became(wanted, changes, budget, stop)?;
+    let mut spread = Spread::new(&now);
     for r in relied {
-        step(budget, stop)?;
-        let faces: BTreeSet<FaceId> = (r.on.iter())
-            .filter_map(|f| now.get(f))
-            .flatten()
-            .copied()
-            .collect();
+        let faces = spread.of(&r.on, budget, stop)?;
         let lost = faces.is_empty() && matches!(r.claim, Claim::Flat(..));
         if r.on.is_empty() || lost {
             return Ok(Some(r.round));
         }
-        for id in faces {
+        for &id in faces.iter() {
+            step(budget, stop)?;
             let holds = match body.face(id) {
                 Some(face) => r.claim.holds(face, budget, stop)?,
                 None => false,

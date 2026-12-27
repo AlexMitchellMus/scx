@@ -56,7 +56,8 @@ impl Allowance {
     }
 
     /// Pays for an enclosure of `surface` over `uv`, a unit a knot span: a box of more spans than
-    /// [`BATCH`] is cut at a knot line instead.
+    /// [`BATCH`] is cut at a knot line instead, and has no answer where no parameter lies inside it to
+    /// cut it at, as between two doubles next to each other on a far copy of a period.
     pub(super) fn open(
         &mut self,
         surface: &Surface,
@@ -64,12 +65,11 @@ impl Allowance {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Opened, OffsetError> {
-        let Some((spans, cut)) = spans(surface, uv) else {
-            return Ok(Opened::Spent);
-        };
-        let (work, opened) = match cut {
-            Some(parts) if spans > BATCH => (1, Opened::Cut(parts)),
-            _ => (spans, Opened::Whole(spans)),
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        let (work, opened) = match spans(surface, uv) {
+            Some((spans, _)) if spans <= BATCH => (spans, Opened::Whole(spans)),
+            Some((_, Some(parts))) => (1, Opened::Cut(parts)),
+            _ => return Ok(Opened::Spent),
         };
         Ok(if self.takes(work, budget, stop)? {
             opened
@@ -81,11 +81,11 @@ impl Allowance {
 
 /// What [`Allowance::open`] makes of a box.
 pub(super) enum Opened {
-    /// Paid for, with its knot spans.
+    /// Paid for, with its knot spans, no more than [`BATCH`].
     Whole(u64),
     /// To be asked for in these two parts.
     Cut([Extent2d; 2]),
-    /// The allowance is spent, or what an enclosure would walk cannot be told.
+    /// The allowance is spent, or what an enclosure would walk cannot be told or cannot be cut.
     Spent,
 }
 
@@ -458,6 +458,40 @@ mod tests {
         let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let net = NurbsSurface::new(across, along, points, None).unwrap();
         Surface::Nurbs(net.with_period(ParamAxis::U).unwrap().into())
+    }
+
+    /// Between two doubles next to each other on a far copy there is nothing to cut at: up to a batch
+    /// of spans is enclosed, more are declined, and so is a copy too far out to be told. Nothing is
+    /// paid for what is declined, and a stop comes before it.
+    #[test]
+    fn two_doubles_side_by_side_are_no_more_than_a_batch() {
+        let net = ring();
+        let mut told = Vec::new();
+        for turns in [49, 50, 60] {
+            let lo = fmath::powi(2.0, turns);
+            let uv = Extent2d::from_bounds(lo, 0.0, lo.next_up(), 1.0).unwrap();
+            told.push(spans(&net, uv).map(|(n, parts)| (n, parts.is_some())));
+            let open =
+                |budget: &mut Budget, stop: &Stop| Allowance::new().open(&net, uv, budget, stop);
+            let budget = &mut Budget::unlimited();
+            let opened = open(budget, &Stop::new()).unwrap();
+            if turns == 49 {
+                assert!(matches!(opened, Opened::Whole(BATCH)));
+                assert_eq!(budget.used(), BATCH);
+            } else {
+                assert!(matches!(opened, Opened::Spent), "{turns}");
+                assert_eq!(budget.used(), 0, "{turns}");
+                let plane = [Vec3::ZERO, Vec3::Z];
+                let left = &mut Allowance::new();
+                let off = departs(&net, uv, plane, 2.0, left, budget, &Stop::new());
+                assert!(matches!(off, Ok(None)), "{turns}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let stopped = open(&mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(OffsetError::Stopped)), "{turns}");
+        }
+        assert_eq!(told, [Some((64, false)), Some((128, false)), None]);
     }
 
     /// The rim of [`ring`] from `lo` to `hi`, held to its plane.

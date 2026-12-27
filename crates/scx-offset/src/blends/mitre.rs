@@ -132,10 +132,8 @@ impl Mitred {
             let relied = read.relied.into_iter();
             Ok(Some(
                 relied
-                    .map(|(on, f)| Relied {
-                        round: self.round,
-                        on: vec![on],
-                        claim: Claim::Flat([f.at.to_vec(), f.n], f.off),
+                    .map(|(on, f)| {
+                        Relied::new(self.round, on, Claim::Flat([f.at.to_vec(), f.n], f.off))
                     })
                     .collect(),
             ))
