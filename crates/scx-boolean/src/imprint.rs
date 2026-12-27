@@ -3783,11 +3783,8 @@ impl Build<'_> {
                         },
                         &|x, r| !plane && self.crosses_once(x, r, zone),
                         &|x, r, n| {
-                            if plane {
-                                self.lines_lens(x, r, n)
-                            } else {
-                                None
-                            }
+                            let lens = plane.then(|| self.lines_lens(x, r, n)).flatten();
+                            lens.or_else(|| self.lines_beside(x, r, n))
                         },
                     ),
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
@@ -4340,6 +4337,40 @@ impl Build<'_> {
         } else {
             return None;
         };
+        self.side_of_line(x, r, [r_here, r_far], n)
+    }
+
+    /// As [`Self::lines_lens`], for two lines that share only this vertex and run one way from it,
+    /// side by side (within [`TIE`], so that no direction, curvature or chord orders them): a wall's
+    /// seam and a crossing parallel to it, put on one vertex at this end and on two at the other
+    /// (PF9413).
+    // perf: as `lines_lens`, on any face.
+    fn lines_beside(&self, x: &Half, r: &Half, n: Vec3) -> Option<bool> {
+        let (here, far) = (x.from, x.to);
+        let (r_here, r_far, r_to) = if r.from == here {
+            (r.start, r.end, r.to)
+        } else {
+            (r.end, r.start, r.from)
+        };
+        if x.edge == r.edge || here == far || r_to == here || r_to == far {
+            return None;
+        }
+        let (p, q) = (x.end - x.start, r_far - r_here);
+        let one_way = p.dot(q) > 0.0 && p.cross(q).length() < TIE * p.length() * q.length();
+        one_way
+            .then(|| self.side_of_line(x, r, [r_here, r_far], n))
+            .flatten()
+    }
+
+    /// Whether the line `x` stands counter-clockwise about `n` of the line `r` from `r_here` to
+    /// `r_far`, on one side of it all along ([`Self::lines_lens`]).
+    fn side_of_line(
+        &self,
+        x: &Half,
+        r: &Half,
+        [r_here, r_far]: [Point3; 2],
+        n: Vec3,
+    ) -> Option<bool> {
         let line = |e: EdgeId| {
             self.geometry(e).is_some_and(|g| {
                 matches!(
