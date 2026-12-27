@@ -35,9 +35,9 @@ use super::Held;
 use super::flat::Flat;
 use super::{
     Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart,
-    net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
-    read_as, surface_pieces, within,
+    beside_rail, changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run,
+    net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim,
+    planning, read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::ReplaceRefusal;
@@ -1200,6 +1200,66 @@ fn ran_out<T>(out: &Result<T, LocalError>, limit: u64) -> bool {
         out,
         Err(LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x)))) if x.limit == limit
     )
+}
+
+/// The top of a cube against a patch that takes the place of the front: clear where the patch
+/// ends at their shared edge, met where it runs on over the top, by 1e-3 or by 5e-5 (the box
+/// gate's allowance, four zones), and met without a patch. A unit of work short is an exhausted
+/// budget, and a stop is a stop.
+#[test]
+fn a_patch_is_beside_a_rail_only_where_all_of_it_ends_there() {
+    let doc = Document::default();
+    let block = |y: f64, d: f64| {
+        let at = Frame::new(Point3::new(0.0, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&at, [mm(1.0), mm(d), mm(2.0)], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let body = block(0.0, 1.0);
+    let on = |x: fn(Point3) -> bool| {
+        let mut all = body.faces();
+        all.find(|f| f.uses().all(|u| x(u.start().point())))
+            .unwrap()
+            .id()
+    };
+    let (top, front) = (on(|p| p.z > 1.0), on(|p| p.y < 0.5));
+    let res = doc.resolution();
+    let run = |past: Option<f64>, limit, halted: bool| {
+        let patch = past.map(|past| block(-1.0, 1.0 + past));
+        let pieces: Vec<_> = patch
+            .into_iter()
+            .map(|b| {
+                let faces = b.faces().map(Face::id).collect();
+                (b, faces)
+            })
+            .collect();
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        if halted {
+            stop.set();
+        }
+        let tol = res.xsect().mm();
+        let far = Distances::Automatic;
+        let mut work = planning(&body, (res, tol), &mut budget, &stop, far);
+        let touch = -4.0 * res.zone().mm();
+        let out = beside_rail(&mut work, top, &pieces, &[front], touch);
+        (out, budget.used())
+    };
+    for (past, clear) in [
+        (Some(0.0), true),
+        (Some(5e-5), false),
+        (Some(1e-3), false),
+        (Some(0.5), false),
+        (None, false),
+    ] {
+        let (out, _) = run(past, 1000, false);
+        assert_eq!(out.unwrap(), clear, "{past:?}");
+    }
+    let (_, used) = run(Some(0.0), 1000, false);
+    assert!(used > 7, "{used}");
+    let (out, _) = run(Some(0.0), used - 1, false);
+    assert!(ran_out(&out, used - 1), "{out:?}");
+    let (out, _) = run(Some(0.0), 1000, true);
+    assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
 }
 
 /// A cylinder's wall beside a box clear of it is shown apart on its control net, for one unit

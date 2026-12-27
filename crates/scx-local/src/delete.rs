@@ -3875,7 +3875,13 @@ fn beside_rail(
         return Ok(false);
     }
     let z = plane.frame().z().as_vec();
+    // perf: a unit an edge of the flat, and at each straight rail at a tip one more an edge for
+    // the flat's own box and one a face of the change. Asked only of a flat every other test
+    // has left named.
+    let rim = flat.uses().count() as u64;
     for u in flat.uses() {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget.charge(1).map_err(CurveError::Exhausted)?;
         let EdgeShape::Curve {
             curve: Curve::Line(line),
             ..
@@ -3892,6 +3898,7 @@ fn beside_rail(
         let Some(x) = line.direction().cross(z).normalized() else {
             continue;
         };
+        work.budget.charge(rim).map_err(CurveError::Exhausted)?;
         let held = Held::along([*x, z.cross(*x), z]);
         let Some(own) = rail_box(body, held, f) else {
             return Ok(false);
@@ -4032,7 +4039,7 @@ fn rim_apart(
 /// The projection of the reach lies in the rectangle enclosing its
 /// eight projected corners. Only accept a proof for the entire cell,
 /// including the accuracy of the rim and the distance allowance.
-/// Running out of work is an error, not a face that is met: this is the last clearance test.
+/// Running out of work is an error, not a face that is met.
 fn outside_trim(
     work: &mut Work<'_, '_>,
     f: FaceId,
