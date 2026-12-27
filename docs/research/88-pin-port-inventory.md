@@ -174548,3 +174548,12 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - A ball whose circle ends short of the rim but passes over the rim by less than the resolution touches it there: the union says `Pinched` at that point of the rim, and rightly.
 - pin: solidcore (e5dbdcde30) joins at the zone, cuts nothing and shares nothing up to 1.5e-5; not followed (docs/12 `bodies-the-resolution-deep-in-each-other-left-apart`).
 - Tests: scx-boolean `ball_at_the_zone.rs`, `ball_ring/tests.rs`; scx-ssi `seam_circles.rs`; `thin_lens.rs` changes its answer for a ball on a block at the zone, from the weld to the circle. Acid test 4's `final` and `pair` are held to their truths. sampled: none. retries: none. slow-downs: three exact dot products for a ball's seam on a plane's face with no hit; closed forms only.
+
+## PF10537 as built (12-27, PR #879): the plan and report number of each QIF result set
+
+- `ResultSet` of scx-qif has `report_number` and `plan`, from the set's own `InspectionTraceability`. Before, both were only named as not read, so two inspections with one start and one value could not be told apart. What the results as a whole have there stays apart and is named.
+- `PlanReference` is `ThisFile` (`ReferencedQIFPlan`, whose value the schema fixes) or `Instance` with the item's identifier and all document identifiers in the file's order. No plan is opened, and whether the file has one is not looked at.
+- A reference that can't be read is no reference and is named in `Results::skipped`: a wrong identifier for the item or any document, two items, another text than `ThisFile`, both kinds at once, or two of one kind. Two report numbers are none, and named. The document is read all the same, as it was before.
+- A report number is an `xs:string`: white space round it is kept, unlike that of other texts.
+- The list of documents is bounded by the reader's limits on bytes and elements.
+- Left: the occurrence path of a nominal (issue #889). Solidcore has no QIF reader. sampled: none. retries: none.

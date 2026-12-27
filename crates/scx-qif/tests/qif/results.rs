@@ -1026,15 +1026,72 @@ fn an_unreadable_plan_never_becomes_a_different_reference() {
     check(&format!("{local}{}", instance(&item)), &both);
     check(&format!("{}{local}", instance(&item)), &both);
 
-    for (name, value) in [
-        ("ReportNumber", "one"),
-        ("ReferencedQIFPlan", "ThisFile"),
-        ("ReferencedQIFPlanInstance", item.as_str()),
-    ] {
-        let t = with_trace(&format!("<{name}>{value}</{name}>").repeat(2));
-        assert!(matches!(results(t.as_bytes()),
-            Err(ReadError::Malformed {what: Malformed::Repeated(n), ..}) if n == name));
-    }
+    // Two alike are two references as well: which one is meant, the document does not say.
+    check(&local.repeat(2), &["ReferencedQIFPlan"]);
+    check(&instance(&item).repeat(2), &["ReferencedQIFPlanInstance"]);
+    check(&format!("{}{}", local.repeat(2), instance(&item)), &both);
+}
+
+/// Two report numbers are none, and cost the document nothing else: the plan, the start and the
+/// measurements are read.
+#[test]
+fn two_report_numbers_are_named_and_the_rest_is_read() {
+    let start = "2026-12-25T08:00:00Z";
+    let t = with_trace(&format!(
+        "<ReportNumber>R-01</ReportNumber><ReportNumber>R-02</ReportNumber>\
+         <InspectionStart>{start}</InspectionStart><ReferencedQIFPlan/>"
+    ));
+    let r = results(t.as_bytes()).unwrap();
+    let plain = results(with_trace("").as_bytes()).unwrap();
+    assert_eq!(r.sets[0].report_number, None);
+    assert_eq!(r.sets[0].plan, Some(PlanReference::ThisFile));
+    assert_eq!(r.sets[0].started.as_deref(), Some(start));
+    assert_eq!(r.sets[0].measurements, plain.sets[0].measurements);
+    assert_eq!(
+        r.skipped,
+        [Skipped::Part {
+            set: Some(900),
+            name: "InspectionTraceability/ReportNumber".into(),
+            of: vec![],
+        }]
+    );
+}
+
+/// The list of a reference's documents is as long as the file has it, in its order, one written
+/// twice twice; the caller's limit on elements holds for it too.
+#[test]
+fn a_long_list_of_documents_is_read_within_the_limits() {
+    let ids: Vec<_> = (0..20_000).map(|i| uuid(1 + i % 15_000)).collect();
+    let docs: String = ids
+        .iter()
+        .map(|d| format!("<DocumentQPId>{d}</DocumentQPId>"))
+        .collect();
+    let t = with_trace(&format!(
+        "<ReferencedQIFPlanInstance><ItemQPId>{PLAN}</ItemQPId>{docs}</ReferencedQIFPlanInstance>"
+    ));
+    let r = results(t.as_bytes()).unwrap();
+    assert_eq!(r.skipped, []);
+    let Some(PlanReference::Instance { documents, .. }) = &r.sets[0].plan else {
+        panic!("{:?}", r.sets[0].plan);
+    };
+    assert_eq!(*documents, ids);
+    let mut few = ReadOptions::default();
+    few.limits.elements = 20_000;
+    assert_eq!(
+        scx_qif::read::results(t.as_bytes(), &few),
+        Err(ReadError::TooManyElements)
+    );
+}
+
+/// `ThisFile` is what the set says, also in a file that has no plan. The reader does not look.
+#[test]
+fn a_plan_that_the_file_does_not_have_is_still_the_one_named() {
+    let t = with_trace("<ReferencedQIFPlan>ThisFile</ReferencedQIFPlan>");
+    let (head, rest) = t.split_once("<Plan>").unwrap();
+    let without = format!("{head}{}", rest.split_once("</Plan>").unwrap().1);
+    let r = results(without.as_bytes()).unwrap();
+    assert_eq!(r.skipped, []);
+    assert_eq!(r.sets[0].plan, Some(PlanReference::ThisFile));
 }
 
 #[test]

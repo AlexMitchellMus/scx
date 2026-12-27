@@ -72,9 +72,12 @@ pub struct ResultSet {
     /// When the inspection started (`InspectionStart`), the document's own `xs:dateTime`. One
     /// without a zone at its end says no zone.
     pub started: Option<String>,
-    /// The plan this set names in its own `InspectionTraceability`. No plan is opened.
+    /// The plan this set names in its own `InspectionTraceability`. No plan is opened, and
+    /// whether the document named has it is not looked at. One that can't be read, or two of
+    /// them, is `None` and named in [`Results::skipped`].
     pub plan: Option<PlanReference>,
-    /// The set's `ReportNumber`, kept as text, including any leading zeroes.
+    /// The set's `ReportNumber`, kept as text, including any leading zeroes. Two of them are
+    /// `None` and named, as the plan is.
     pub report_number: Option<String>,
     /// The measured characteristics, in the document's order.
     pub measurements: Vec<Measurement>,
@@ -83,13 +86,15 @@ pub struct ResultSet {
 /// The plan an inspection names (QIF 3.0 `InspectionTraceabilityType`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanReference {
-    /// `ReferencedQIFPlan` names the plan in [this document](Results::document).
+    /// `ReferencedQIFPlan` names the plan in [this document](Results::document), which may
+    /// have none.
     ThisFile,
     /// `ReferencedQIFPlanInstance` names a plan instance by persistent identifiers.
     Instance {
         /// The plan instance's `ItemQPId`.
         item: Uuid,
-        /// Every `DocumentQPId` in order. An empty list leaves the document unspecified.
+        /// Every `DocumentQPId` in order, one written twice twice. An empty list leaves the
+        /// document unspecified.
         documents: Vec<Uuid>,
     },
 }
@@ -506,28 +511,42 @@ fn plan_instance(at: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
     })
 }
 
-/// The two plan elements are alternatives. Name an unusable or ambiguous reference and
-/// keep the rest of the inspection, without choosing by order.
-fn plan(trace: At<'_, '_>, unread: &mut Unread) -> Result<Option<PlanReference>, Wrong> {
-    let local = trace.only("ReferencedQIFPlan")?;
-    let instance = trace.only("ReferencedQIFPlanInstance")?;
-    let reference = match (local, instance) {
+/// The one plan `trace` names. The two plan elements are alternatives, each at most once: more
+/// than one, or one that can't be read, is named, without choosing by order.
+fn plan(trace: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
+    let mut named = trace
+        .children()
+        .filter(|c| matches!(c.name(), "ReferencedQIFPlan" | "ReferencedQIFPlanInstance"));
+    let first = named.next()?;
+    let reference = if named.next().is_some() {
+        None
+    } else if first.name() == "ReferencedQIFPlanInstance" {
+        plan_instance(first, unread)
+    } else {
         // The schema fixes the value to ThisFile even for an empty element.
-        (Some(p), None) => {
-            let token = p.text().trim_matches([' ', '\t', '\r', '\n']);
-            let local = p.text().is_empty() || token == "ThisFile";
-            (local && !p.has_children() && p.given("xId").is_none())
-                .then_some(PlanReference::ThisFile)
-        }
-        (None, Some(p)) => plan_instance(p, unread),
-        _ => None,
+        let token = first.text().trim_matches([' ', '\t', '\r', '\n']);
+        let local = first.text().is_empty() || token == "ThisFile";
+        (local && !first.has_children() && first.given("xId").is_none())
+            .then_some(PlanReference::ThisFile)
     };
     if reference.is_none() {
-        for p in [local, instance].into_iter().flatten() {
-            unread.add(Some(trace.name()), p.name(), None);
+        for name in ["ReferencedQIFPlan", "ReferencedQIFPlanInstance"] {
+            if trace.child(name).is_some() {
+                unread.add(Some(trace.name()), name, None);
+            }
         }
     }
-    Ok(reference)
+    reference
+}
+
+/// The report number `trace` has; two, or one that is no text, are named.
+fn report_number(trace: At<'_, '_>, unread: &mut Unread) -> Option<String> {
+    let first = trace.child("ReportNumber")?;
+    let one = trace.only("ReportNumber").is_ok() && !first.has_children();
+    if !one {
+        unread.add(Some(trace.name()), first.name(), None);
+    }
+    one.then(|| first.text().to_owned())
 }
 
 /// The verdict on the set or part `of`; one that is none is named.
@@ -639,7 +658,7 @@ impl<'t, 'a> Reader<'t, 'a> {
         let mut unread = Unread::default();
         let mut started = None;
         let mut reference = None;
-        let mut report_number = None;
+        let mut report = None;
         // What the measurements lack, named after what the set does.
         let mut lost = Vec::new();
         let mut measurements = Vec::new();
@@ -648,14 +667,8 @@ impl<'t, 'a> Reader<'t, 'a> {
                 "InspectionTraceability" => {
                     s.only("InspectionTraceability")?;
                     started = part.only("InspectionStart")?;
-                    reference = plan(part, &mut unread)?;
-                    if let Some(report) = part.only("ReportNumber")? {
-                        if report.has_children() {
-                            unread.add(Some(part.name()), report.name(), None);
-                        } else {
-                            report_number = Some(report.text().to_owned());
-                        }
-                    }
+                    reference = plan(part, &mut unread);
+                    report = report_number(part, &mut unread);
                     for c in part.children() {
                         if !matches!(
                             c.name(),
@@ -719,7 +732,7 @@ impl<'t, 'a> Reader<'t, 'a> {
             components,
             started: time(started, set, None, skipped),
             plan: reference,
-            report_number,
+            report_number: report,
             measurements,
         })
     }
