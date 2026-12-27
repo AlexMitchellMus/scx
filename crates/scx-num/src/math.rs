@@ -1027,16 +1027,22 @@ pub fn rectangle_corner(
 }
 
 /// A three-point rectangle's base `b - a`, cursor offset `h - a`, the base's unit left
-/// normal, its length and the cursor's signed height along that normal.
+/// normal, its length, the exact sign of the edge and cursor's cross product (which side of
+/// the edge's line the cursor is on, 0 on it) and the cursor's signed height along that normal.
 struct RectangleFrame {
     edge: Vec2,
-    cursor: Vec2,
     normal: Vec2,
     length: f64,
+    side: i32,
     height: f64,
 }
 
+/// The part of its two products that a height must keep to be read from them: their rounding,
+/// a few units of `2^-53`, is then at most some `2^-30` of the height.
+const HEIGHT_KEPT: f64 = 1.0 / (1u64 << 20) as f64;
+
 fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame> {
+    use crate::expansion::Expansion;
     if ![a, b, h].iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
         return None;
     }
@@ -1046,12 +1052,25 @@ fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame> {
         return None;
     }
     let normal = Vec2::new(-edge.y / length, edge.x / length);
-    let height = normal.x * cursor.x + normal.y * cursor.y;
+    // Of the points as given: their differences are rounded in `edge` and `cursor`.
+    let across = Expansion::difference(b.x, a.x)
+        .mul(&Expansion::difference(h.y, a.y))
+        .sub(&Expansion::difference(b.y, a.y).mul(&Expansion::difference(h.x, a.x)));
+    let side = across.sign();
+    let (along_x, along_y) = (normal.x * cursor.x, normal.y * cursor.y);
+    let dot = along_x + along_y;
+    // Beside the line the two products cancel and leave their rounding, and on it nothing
+    // else: the exact product over the length has no such loss.
+    let height = if dot.abs() > HEIGHT_KEPT * (along_x.abs() + along_y.abs()) {
+        dot
+    } else {
+        across.quotient(&Expansion::of(length))
+    };
     height.is_finite().then_some(RectangleFrame {
         edge,
-        cursor,
         normal,
         length,
+        side,
         height,
     })
 }
@@ -1070,32 +1089,27 @@ pub fn rectangle_three_point_dimensions(a: Point2, b: Point2, h: Point2) -> Opti
 /// turn as the other side; otherwise the height is the cursor's projection onto the edge's
 /// unit normal. The cursor chooses the side of the edge; a cursor on the edge chooses its
 /// left for a square. Which side is decided by the exact sign of the edge and cursor's cross
-/// product ([`Expansion`](crate::expansion::Expansion)), so normalising the edge cannot flip
-/// the square at a collinear cursor, and products need not fit in a double. The same sign tells
+/// product ([`Expansion`](crate::expansion::Expansion)), of the points as given: neither their
+/// differences nor the edge's length round before it, so they cannot flip the square at a
+/// collinear cursor, and products need not fit in a double. The same sign tells
 /// whether a cursor is on the edge's line, where only a square has a height. Returns the
 /// corners `[a, b, far_from_b, far_from_a]`; `None` for geometry not finite, overflowing or
 /// collapsed. No unit-dependent tolerance is imposed here.
 #[must_use]
 pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> Option<[Point2; 4]> {
-    use crate::expansion::Expansion;
     let RectangleFrame {
         edge,
-        cursor,
         normal,
+        side,
         height,
         ..
     } = rectangle_frame(a, b, h)?;
-    let side = Expansion::of(edge.x)
-        .mul(&Expansion::of(cursor.y))
-        .sub(&Expansion::of(edge.y).mul(&Expansion::of(cursor.x)))
-        .sign();
     // For a square the unnormalised quarter turn is exact when the base coordinates are.
     let off = if square {
         let sign = if side < 0 { -1.0 } else { 1.0 };
         Vec2::new(-edge.y * sign, edge.x * sign)
     } else {
-        // The height of a cursor on the line is only the rounding of the unit normal.
-        if side == 0 || height == 0.0 {
+        if height == 0.0 {
             return None;
         }
         Vec2::new(normal.x * height, normal.y * height)
@@ -2868,6 +2882,38 @@ mod tests {
             rectangle_three_point(o, q(1.0, 3.0), q(3.0, 9.0), false),
             None
         );
+        let (_, height) = rectangle_three_point_dimensions(o, q(1.0, 3.0), q(3.0, 9.0)).unwrap();
+        assert_eq!(height, 0.0);
+        // The points decide, not their differences, which round. All on `y = 3 x`: no height,
+        // and the square on the left.
+        let u = (1_u64 << 36) as f64;
+        let b = q(u, 3.0 * u);
+        let on = q(-0.5 * f64::EPSILON * u, -1.5 * f64::EPSILON * u);
+        let h = q(2.0 * u, 6.0 * u);
+        let (_, height) = rectangle_three_point_dimensions(on, b, h).unwrap();
+        assert_eq!(height, 0.0);
+        assert_eq!(rectangle_three_point(on, b, h, false), None);
+        let [_, _, c, _] = rectangle_three_point(on, b, h, true).unwrap();
+        assert!(c.x < b.x && c.y > b.y);
+        // Off it by 6.1e-5, where both differences are on it. The height is the exact product
+        // over the length; mirrored, it changes its sign and the square its side.
+        let off = q(
+            -1.110_223_024_625_156_5e-16 * u,
+            1.350_442_217_560_132e-16 * u,
+        );
+        let h = q(7.0 * u, 21.0 * u);
+        let want = 6.103_515_625e-5;
+        for m in [1.0, -1.0] {
+            let [off, b, h] = [off, b, h].map(|p| q(m * p.x, p.y));
+            let (_, height) = rectangle_three_point_dimensions(off, b, h).unwrap();
+            assert!((height - m * want).abs() < 1e-15 * want, "{height:e}");
+            assert!(rectangle_three_point(off, b, h, false).is_some());
+            let [_, _, c, _] = rectangle_three_point(off, b, h, true).unwrap();
+            assert!(m * c.x < m * b.x, "{c:?}");
+        }
+        // Far too small for its cross product to be a double, and still a rectangle.
+        let tiny = 1e-200;
+        assert!(rectangle_three_point(o, q(tiny, 0.0), q(0.0, tiny), false).is_some());
         assert_eq!(
             rectangle_corner(q(f64::MAX, 0.0), q(-f64::MAX, 1.0), false, true, None, None),
             None
