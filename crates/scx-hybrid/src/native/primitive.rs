@@ -54,7 +54,9 @@ impl Skew {
     // Direction: at the foot r A u the normal is N = A⁻ᵀu, and r A u = r (A Aᵀ) N. So the query's
     // offset is a multiple of N and r (A Aᵀ - m) N, m = (a + b) / 2, whose length is at most
     // r (b - a) / 2 / √a. Over |x| = rho that is the sine of the angle. A wall is the same in the
-    // plane across its axis. The angle is at most π/2 times its sine, under twice.
+    // plane across its axis. The angle is acute inside the support too: in the principal axes a
+    // nearest foot has no component against the query's, as mirroring it would come nearer, and N
+    // has the foot's signs. So the angle is at most π/2 times its sine, under twice.
     fn of(f: &Frame, radius: f64) -> Option<Self> {
         let axes = [f.x(), f.y(), f.z()].map(|a| a.as_vec().to_array());
         if axes.iter().all(|&a| axis(a).is_some()) {
@@ -168,6 +170,18 @@ impl Shape {
                 }
                 let n = plane.outward.to_point().to_array();
                 let i = axis(n)?;
+                // A plane's points are its origin and steps along its stored x and y. Its
+                // coordinate along the normal is one number only where neither has a part of it:
+                // the least lean can make the other of two sides the nearer one.
+                let scx_surface::Surface::Plane(stored) = face.surface() else {
+                    return None;
+                };
+                let f = stored.frame();
+                for a in [f.x(), f.y()] {
+                    if *a.as_vec().to_array().get(i)? != 0. {
+                        return None;
+                    }
+                }
                 let slot = if *n.get(i)? > 0. { &mut high } else { &mut low };
                 if slot
                     .get_mut(i)?

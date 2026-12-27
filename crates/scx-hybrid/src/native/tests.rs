@@ -558,6 +558,13 @@ fn a_rounded_unit_length_cannot_certify_a_cylinder_frame() -> Result<(), Error> 
     let stop = Stop::new();
     let p = [0., 2., 3.];
     let d = wall.query(p, &mut Budget::new(1), &stop)?;
+    // Its nominal foot is no proof of the stored one, as it is in an exact frame.
+    let certifies = |solid: &BrepSolid| {
+        let shape = solid.primitive.as_ref().ok_or(Error::Defect)?;
+        Ok::<_, Error>(shape.matches_projection(p, [0., 1., 3.], 1.))
+    };
+    assert!(!certifies(&wall)?);
+    assert!(certifies(&motor(&Frame::WORLD, 1.)?)?);
     assert!((d - 1.).abs() < 1e-12);
     let exact = Frame::from_axes(origin, -Axis::Y, Axis::X).map_err(|_| Error::Invalid)?;
     assert_eq!(
@@ -648,6 +655,78 @@ fn a_range_holds_the_exact_distance_along_a_stored_axis() -> Result<(), Error> {
             let got = solid.normal_with([1e-9, 0., up], &mut Budget::unlimited(), &stop);
             assert_eq!(got, Err(Error::Unknown), "{x:?} {r}");
         }
+    }
+    Ok(())
+}
+
+/// The top and bottom of a body lean by `d` along their stored x, both rising the same way.
+fn leaning(body: &Brep, d: f64) -> Result<BrepSolid, Error> {
+    let caps: Vec<_> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            scx_surface::Surface::Plane(p) if p.frame().z().as_vec().z != 0. => Some((f.id(), *p)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(caps.len(), 2);
+    let mut draft = body.edit();
+    for (id, plane) in caps {
+        let f = plane.frame();
+        let x = f.x().as_vec();
+        let up = d.copysign(x.x + x.y);
+        let frame = Frame::from_axes(f.origin(), x + Axis::Z * up, f.z().as_vec())
+            .map_err(|_| Error::Invalid)?;
+        draft.face_mut(id).ok_or(Error::Defect)?.surface = scx_surface::Plane::new(frame).into();
+    }
+    let (body, _) = draft
+        .finish(&Document::default())
+        .map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(body)
+}
+
+/// Halfway up, the side a plane is on is decided by the lean of its stored x: with 2^-50 both
+/// planes rise by more than the query's height over the middle, so the lower is the nearer. The
+/// normal alone said the upper.
+#[test]
+fn a_leaning_cap_never_gives_the_other_caps_direction() -> Result<(), Error> {
+    let stop = Stop::new();
+    let d = 1. / 1_125_899_906_842_624.; // 2^-50
+    let (doc, mut plain) = (Document::default(), PlainCx::new());
+    let mut cx = plain.cx(&doc);
+    let mut bodies = Vec::new();
+    for x in [Axis::new(1., 1. / 268_435_456., 0.), Axis::X] {
+        let frame = Frame::from_axes(Point3::ORIGIN, x, Axis::Z).map_err(|_| Error::Invalid)?;
+        bodies.push((frame, [8., 0.]));
+    }
+    let turned =
+        Frame::new(Point3::ORIGIN, Axis::Z, Axis::new(3., 4., 0.)).ok_or(Error::Invalid)?;
+    bodies.push((turned, [4.8, 6.4]));
+    let mut made = Vec::new();
+    for (frame, at) in bodies {
+        let body = scx_make::cylinder(&frame, Length::from_mm(16.), Length::from_mm(7.), &mut cx)
+            .map_err(|_| Error::Invalid)?
+            .body;
+        made.push((body, at));
+    }
+    let size = [16., 16., 7.].map(Length::from_mm);
+    let block = scx_make::block(&Frame::WORLD, size, &mut cx).map_err(|_| Error::Invalid)?;
+    made.push((block.body, [12., 12.]));
+    for (n, (body, [x, y])) in made.iter().enumerate() {
+        let (level, lean) = (leaning(body, 0.)?, leaning(body, d)?);
+        for h in [d, 2. * d] {
+            for (side, up) in [(1., 3.5 + h), (-1., 3.5 - h)] {
+                let p = [*x, *y, up];
+                let got = level.normal_with(p, &mut Budget::new(1), &stop)?;
+                assert_eq!(got, [0., 0., side], "{n} {h:e}");
+                let got = lean.normal_with(p, &mut Budget::unlimited(), &stop);
+                let open = got == Err(Error::Unknown);
+                assert!(
+                    open || got.is_ok_and(|g| g[2] < -0.9),
+                    "{n} {h:e} {side}: {got:?}"
+                );
+            }
+        }
+        assert!(level.primitive.is_some() && lean.primitive.is_none(), "{n}");
     }
     Ok(())
 }
