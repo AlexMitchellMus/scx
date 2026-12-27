@@ -44,8 +44,9 @@ fn load_rejects_a_repeated_role_in_either_order() {
             std::fs::write(root.join("case.json"), case).unwrap();
             assert_eq!(
                 load(&root, "case.json").unwrap_err(),
-                InputError(format!("duplicate operand role {role}")),
-                "{first}, {second}"
+                InputError(format!(
+                    "duplicate operand role {role}: {first}, then {second}"
+                ))
             );
         }
     }

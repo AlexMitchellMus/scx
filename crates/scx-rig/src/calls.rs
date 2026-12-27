@@ -27,7 +27,7 @@
 //! changes for the better (or equally well) passes too.
 
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use scx_boolean::{BooleanOp, Membership};
@@ -1287,7 +1287,7 @@ pub fn load(root: &Path, rel: &str) -> Read<Loaded> {
             Resolution::new(Length::from_mm(r)).ok_or("resolution: not a resolution")?,
         ),
     };
-    let mut roles = BTreeSet::new();
+    let mut roles = BTreeMap::new();
     let mut bodies = Vec::new();
     let mut texts = Vec::new();
     for o in get(&case, "operands")
@@ -1295,11 +1295,11 @@ pub fn load(root: &Path, rel: &str) -> Read<Loaded> {
         .ok_or("operands: not a list")?
     {
         let role = word(get(o, "role"), "role")?;
-        if !roles.insert(role) {
-            return Err(format!("duplicate operand role {role}").into());
+        let file = inside(word(get(o, "file"), "file")?)?;
+        if let Some(first) = roles.insert(role, file) {
+            return Err(format!("duplicate operand role {role}: {first}, then {file}").into());
         }
         let role = role.to_owned();
-        let file = inside(word(get(o, "file"), "file")?)?;
         let bytes = std::fs::read(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
         if has_ext(file, "scxb") {
             let b = scx_record::decode(&bytes, &doc, scx_record::Limits::default())
