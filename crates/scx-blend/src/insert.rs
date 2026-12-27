@@ -27049,6 +27049,11 @@ impl Insert<'_> {
     /// use leaves it (its loop with it), and its uses left and the rails' `pieces` are
     /// chained end to end into loops ([`chained::chained`]). Every loop outer: the first stays
     /// `face`, each other a new face on its surface, a piece of it.
+    ///
+    /// Two pieces of a closed face that meet at its old seam are one face: the round went
+    /// across the whole side, so what is left goes round no more and has no seam. They are
+    /// merged across it ([`Draft::merge_faces_across`]), and where that is refused they stay
+    /// two faces that meet there.
     fn reloop(
         &mut self,
         face: FaceId,
@@ -27063,6 +27068,8 @@ impl Insert<'_> {
             .ok_or_else(|| bad.clone())?
             .record()
             .clone();
+        let mut met: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut seams: Vec<EdgeId> = Vec::new();
         let mut stored: Vec<Vec<chained::Held>> = Vec::with_capacity(rec.loops.len());
         for l in &rec.loops {
             let mut uses: Vec<chained::Held> = Vec::with_capacity(l.uses.len());
@@ -27070,6 +27077,9 @@ impl Insert<'_> {
                 if u.edge == edge {
                     uses.push(None);
                     continue;
+                }
+                if !met.insert(u.edge) {
+                    seams.push(u.edge);
                 }
                 let [a, b] = self
                     .draft
@@ -27104,6 +27114,30 @@ impl Insert<'_> {
             r.loops = vec![lp];
             let id = self.draft.add_face(r)?;
             self.draft.derive(id, Origin::Face(face))?;
+        }
+        let doc = scx_brep::Document::with_resolution(self.res);
+        for seam in seams {
+            spend(budget, self.stop)?;
+            // gone with one before it, or still on both sides of one face
+            let Some(ends) = self.draft.edge(seam).and_then(|e| {
+                let mut on = e.fins().map(|f| f.face);
+                (on.next() != on.next()).then(|| e.ends())
+            }) else {
+                continue;
+            };
+            if self
+                .draft
+                .merge_faces_across(seam, &BTreeSet::new(), &doc)
+                .is_err()
+            {
+                continue;
+            }
+            for v in ends {
+                if self.draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+                    // refused, the vertex stays between the two
+                    let _kept = self.draft.join_curves_at(v, &doc);
+                }
+            }
         }
         Ok(())
     }

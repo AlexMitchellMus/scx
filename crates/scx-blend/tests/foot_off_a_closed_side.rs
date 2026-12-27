@@ -5,12 +5,15 @@
 //! joined again through the seam's vertices. The round is local to the foot, so the disc with its
 //! far part cut away (no seam left in the face) takes the same round, and the two differ by the
 //! part cut away.
+//!
+//! Past both rims the blend parts the side, which then goes round no more: it is one face and has
+//! no seam, wherever the seam stood.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -21,6 +24,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -177,4 +181,88 @@ fn a_wider_foot_round_over_both_rims_of_a_closed_side() {
 #[test]
 fn a_foot_round_over_one_rim_of_a_closed_side() {
     same_round_with_the_seam(21.5, 2.0);
+}
+
+/// The disc with its side's seam `turn` degrees round from X, and the pipe at `z`, its foot blended.
+fn turned_disc_piped(turn: f64, z: f64, size: Size, section: Section) -> Brep {
+    let (y, x) = fmath::sin_cos(turn.to_radians());
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(x, y, 0.0)).unwrap();
+    let body = with_cx(|cx| scx_make::cylinder(&at, mm(50.0), mm(40.0), cx))
+        .unwrap()
+        .body;
+    let rims = along(&body, |p| {
+        is(fmath::hypot(p.x, p.y), 50.0) && (is(p.z, 0.0) || is(p.z, 40.0))
+    });
+    let disc = rounded(&body, 6.0, rims);
+    let pipe = Frame::new(Point3::new(35.0, 0.0, z), Vec3::Y, Vec3::X).unwrap();
+    let pipe = with_cx(|cx| scx_make::cylinder(&pipe, mm(12.0), mm(90.0), cx))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&disc, &pipe, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let edges = along(&body, |p| {
+        is(fmath::hypot(p.x - 35.0, p.z - z), 12.0) && p.y > 10.0 && p.y < 60.0
+    });
+    let ask = BlendAsk {
+        edges,
+        size,
+        section,
+    };
+    with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body
+}
+
+/// The faces of the disc's side, and how many of its edges it uses from both sides.
+fn side_and_seams(b: &Brep) -> (usize, usize) {
+    let on = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(c) if is(c.radius().mm(), 50.0));
+    let seams = |f: scx_brep::Face<'_>| {
+        let used: Vec<EdgeId> = f.uses().map(|u| u.edge().id()).collect();
+        let twice = |e: &EdgeId| used.iter().filter(|x| *x == e).count() == 2;
+        used.iter().filter(|e| twice(e)).count() / 2
+    };
+    let side: Vec<_> = b.faces().filter(on).collect();
+    (side.len(), side.into_iter().map(seams).sum())
+}
+
+/// The foot over both rims, blended `size` with the seam at two places clear of it: the side is one
+/// face with no seam, the body clean, its volume `want`.
+fn parted_side_is_one_face(size: &Size, section: Section, want: f64) {
+    for turn in [0.0, 105.0] {
+        let b = turned_disc_piped(turn, 20.0, size.clone(), section);
+        let found = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).unwrap());
+        assert!(found.is_clean(), "{size:?}, seam at {turn}: {found:?}");
+        assert_eq!(side_and_seams(&b), (1, 0), "{size:?}, seam at {turn}");
+        assert_eq!(b.faces().len(), 12, "{size:?}, seam at {turn}");
+        let got = volume_of(&b);
+        assert!(
+            (got - want).abs() < 2e-5,
+            "{size:?}, seam at {turn}: {got} for {want}"
+        );
+    }
+}
+
+/// The volume is solidcore's, which has the side in two faces.
+#[test]
+fn a_side_the_round_parts_is_one_face_with_no_seam() {
+    parted_side_is_one_face(&Size::Radius(mm(3.0)), Section::Circle, 334_687.841_683);
+}
+
+/// A round of 15 and a chamfer: the volumes are those of the disc with its
+/// far part cut away, and that part.
+#[test]
+fn a_side_a_wide_round_or_a_chamfer_parts_is_one_face_with_no_seam() {
+    parted_side_is_one_face(&Size::Radius(mm(15.0)), Section::Circle, 337_479.744_662);
+    let size = Size::Chamfer(Chamfer::Equal(mm(3.0)));
+    parted_side_is_one_face(&size, Section::Chord, 334_862.665_997);
+}
+
+/// Over one rim the side still goes all round below the foot, and keeps its seam. The volume is
+/// solidcore's.
+#[test]
+fn a_side_the_round_only_notches_keeps_its_seam() {
+    let b = turned_disc_piped(0.0, 21.5, Size::Radius(mm(3.0)), Section::Circle);
+    let found = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).unwrap());
+    assert!(found.is_clean(), "{found:?}");
+    assert_eq!(side_and_seams(&b), (1, 1));
+    assert!((volume_of(&b) - 334_682.031_992).abs() < 2e-5);
 }
