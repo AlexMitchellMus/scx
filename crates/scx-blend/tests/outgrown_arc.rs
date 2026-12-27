@@ -14,7 +14,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend,
+    BlendAsk, Blended, Chamfer, GeomError, InsertError, PlanError, RollWhy, Size, SizeError,
+    TraceError, blend,
 };
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -472,6 +473,44 @@ fn distances_past_unequal_arcs_are_held_on_the_sides_beyond() {
     }
 }
 
+/// The reason of a refusal these shapes are known to end in; any other fails the test.
+fn reason(e: &InsertError) -> &'static str {
+    match e {
+        InsertError::TooLarge { .. } => "too large",
+        InsertError::Unrolled {
+            why: RollWhy::Rollover { .. },
+            ..
+        } => "rollover",
+        InsertError::Geom {
+            cause: GeomError::PastFace { .. },
+            ..
+        } => "past face",
+        InsertError::Geom {
+            cause: GeomError::RunOut { .. },
+            ..
+        } => "run out",
+        InsertError::Plan(
+            PlanError::Trace {
+                cause:
+                    TraceError::Size {
+                        cause: SizeError::AngleTooLarge { .. },
+                        ..
+                    },
+                ..
+            }
+            | PlanError::Read {
+                cause:
+                    TraceError::Size {
+                        cause: SizeError::AngleTooLarge { .. },
+                        ..
+                    },
+                ..
+            },
+        ) => "angle",
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The body between `outline`, in the plane `y = 0` with `x` across and `z` up, and `y = 10`, its
 /// outline's edge through `at` at `y = 0` rounded by 2.
 fn rounded_wall(outline: &[[f64; 2]], at: [f64; 2]) -> Brep {
@@ -651,10 +690,9 @@ fn short_cap_truth(m: f64) -> [f64; 2] {
 
 /// Review 1319R: the round over a wall 1 high stops short of the edge's end by `m`, where the cap
 /// slopes. 1.1 at 45 degrees along the floor has its other foot on the round, and took 13.642789 and
-/// 13.589522 with no word for the 12.096175 and 12.054043 that are right (48.2 degrees). It is right
-/// or it is refused.
+/// 13.589522 with no word for the 12.096175 and 12.054043 that are right (48.2 degrees).
 #[test]
-fn an_angle_past_a_round_that_stops_short_of_the_cap_is_right_or_refused() {
+fn an_angle_past_a_round_that_stops_short_of_the_cap_is_held() {
     assert!((short_cap_truth(0.0)[0] - 12.098_392_325).abs() < 1e-6);
     assert!((short_cap_truth(0.2)[0] - 12.054_042_927).abs() < 1e-6);
     for m in [0.0, 0.01, 0.2, -0.2] {
@@ -670,16 +708,13 @@ fn an_angle_past_a_round_that_stops_short_of_the_cap_is_right_or_refused() {
         let edge = edge_through(&body, Point3::ORIGIN);
         let size = angled_at(&body, edge, Point3::new(0.0, 1.0, 0.0), 1.1, 45.0);
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            match taken(&body, edge, size.clone(), proofs) {
-                Ok(got) => {
-                    let [truth, _] = short_cap_truth(m);
-                    assert!(
-                        (got - truth).abs() < 1e-5,
-                        "{m} {proofs:?}: {got}, not {truth}"
-                    );
-                }
-                Err(e) => assert!(m > 0.0, "{m} {proofs:?}: {e:?}"),
-            }
+            let got = taken(&body, edge, size.clone(), proofs)
+                .unwrap_or_else(|e| panic!("{m} {proofs:?}: {e:?}"));
+            let [truth, _] = short_cap_truth(m);
+            assert!(
+                (got - truth).abs() < 1e-5,
+                "{m} {proofs:?}: {got}, not {truth}"
+            );
         }
         // the two distances that chamfer is (row PF9531)
         let Size::Chamfer(Chamfer::DistanceAngle { along, .. }) = size else {
@@ -692,14 +727,12 @@ fn an_angle_past_a_round_that_stops_short_of_the_cap_is_right_or_refused() {
             along,
         });
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            if let Ok(got) = taken(&body, edge, both.clone(), proofs) {
-                assert!(
-                    (got - truth).abs() < 1e-5,
-                    "{m} {proofs:?}: {got}, not {truth}"
-                );
-            } else {
-                assert!(m > 0.0, "{m} {proofs:?}");
-            }
+            let got = taken(&body, edge, both.clone(), proofs)
+                .unwrap_or_else(|e| panic!("{m} {proofs:?}: {e:?}"));
+            assert!(
+                (got - truth).abs() < 1e-5,
+                "{m} {proofs:?}: {got}, not {truth}"
+            );
         }
     }
 }
@@ -753,7 +786,14 @@ fn an_angle_past_a_split_in_one_plane_is_right_or_refused() {
                 let got = match taken(&body, edge, size.clone(), proofs) {
                     Ok(got) => got,
                     Err(e) => {
-                        assert!(m > 0.0, "{m} {d} {proofs:?}: {e:?}");
+                        // the sizes known to build stay built
+                        let builds = m == 0.0
+                            || m == 0.01 && (d == 2.5 || d == 1.5 && proofs == Proofs::Sample)
+                            || m == 0.2 && d == 1.01;
+                        assert!(
+                            !builds && reason(&e) == "past face",
+                            "{m} {d} {proofs:?}: {e:?}"
+                        );
                         continue;
                     }
                 };
@@ -1121,8 +1161,24 @@ fn a_foot_past_a_split_round_of_nets_is_right_or_refused() {
                             .with_proofs(proofs)
                             .with_geometry_promotion_disabled(!promotes);
                         let (edge, size) = row.ask(&body, false, distances);
-                        let Ok(out) = blended_by(&body, edge, size, &settings) else {
-                            continue;
+                        let out = match blended_by(&body, edge, size, &settings) {
+                            Ok(out) => out,
+                            Err(e) => {
+                                let net = name != "analytic";
+                                let known = match reason(&e) {
+                                    "angle" => net && !distances,
+                                    // on nets the crease reads the hollow edge's fit first in Sample
+                                    "too large" => {
+                                        distances && hollow && proofs == Proofs::Sample || !net
+                                    }
+                                    why => why == "rollover" && (distances || !net),
+                                };
+                                assert!(
+                                    known,
+                                    "{i} hollow {hollow} {name} distances {distances} {proofs:?}: {e:?}"
+                                );
+                                continue;
+                            }
                         };
                         let got = (vol(&body) - vol(&out.done.body)).abs();
                         assert!(
@@ -1157,8 +1213,14 @@ fn a_foot_past_a_split_round_of_nets_beside_another_chamfer_is_right_or_refused(
             };
             let doc = Document::default();
             let asks = [ask(far, equal), ask(edge, size)];
-            let Ok(out) = blend(&body, &asks, &mut PlainCx::new().cx(&doc)) else {
-                continue;
+            let out = match blend(&body, &asks, &mut PlainCx::new().cx(&doc)) {
+                Ok(out) => out,
+                Err(e) => {
+                    let why = reason(&e);
+                    let known = why == "rollover" || name == "analytic" && why == "too large";
+                    assert!(known, "{i} {name}: {e:?}");
+                    continue;
+                }
             };
             let got = vol(&body) - vol(&out.done.body) - alone;
             assert!(
@@ -1281,7 +1343,8 @@ fn a_round_past_a_split_round_of_nets_is_right_or_refused() {
                 let got = match blended_by(&body, edge, Size::Radius(mm(r)), &settings) {
                     Ok(out) => vol(&body) - vol(&out.done.body),
                     Err(e) => {
-                        assert!(!builds, "{name} r {r} {proofs:?}: {e:?}");
+                        let known = !builds && reason(&e) == "rollover";
+                        assert!(known, "{name} r {r} {proofs:?}: {e:?}");
                         continue;
                     }
                 };
@@ -1343,7 +1406,10 @@ fn a_foot_past_a_split_of_one_surface_is_held_on_nets() {
                     Ok(out) => out,
                     Err(e) => {
                         // the split wall's chamfer is refused with promotion off (`RunOut`)
-                        let known = !promotes && at == [0.0; 2] && size.radius().is_none();
+                        let known = reason(&e) == "run out"
+                            && !promotes
+                            && at == [0.0; 2]
+                            && size.radius().is_none();
                         assert!(known, "{name} {size:?} {proofs:?}: {e:?}");
                         continue;
                     }
@@ -1353,6 +1419,125 @@ fn a_foot_past_a_split_of_one_surface_is_held_on_nets() {
                     (got - truth).abs() < 1e-5 * truth,
                     "{name} {size:?} {proofs:?}: {got}, not {truth}"
                 );
+            }
+        }
+    }
+}
+
+/// `row`'s part under the top `z = 10 - m x`.
+fn under_leaning_top(row: &Row, m: f64) -> Brep {
+    let doc = Document::default();
+    let body = row.body(false, false);
+    let q = Point2::new;
+    let top = |x: f64| H - m * x;
+    let corners = [
+        q(-90.0, top(-90.0)),
+        q(90.0, top(90.0)),
+        q(90.0, 90.0),
+        q(-90.0, 90.0),
+    ];
+    let sides = corners.iter().zip(corners.iter().cycle().skip(1));
+    let sides = sides.map(|(p, q)| Segment::line(*p, *q)).collect();
+    let over = Region::new(sides, vec![], doc.resolution()).unwrap();
+    // across `x` and up `z`, along `-y`
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let span = Span::new(mm(-90.0), mm(90.0));
+    let mut cx = PlainCx::new();
+    let over = extrude(&over, &frame, span, &mut cx.cx(&doc)).unwrap().body;
+    let cut = scx_boolean::BooleanOp::Subtract;
+    scx_boolean::boolean(&body, &over, cut, &mut cx.cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// Review 1343A: 2 at 70 degrees along the flat beside an arc r 2 of 15 degrees, at a corner of 105 under
+/// a top that leans. The other foot stands 5.688 off, on the flat past the arc, too far for a contact on
+/// the arc's own circle. The faces beyond are tried at the edge's ends too, where that foot is over
+/// the leaning top: it was read as off them, and the size refused as too large. 1.9 at 69 has the contact.
+/// By the angle and by its two distances. The amounts are the sections' areas times 10 less the
+/// slope times their first moments.
+#[test]
+fn an_angle_far_past_an_arc_under_a_leaning_top_is_held() {
+    let rows = [
+        (2.0, 15.0, (2.0, 70.0), 5.688_152, [58.530_017, 56.415_765]),
+        (2.0, 15.0, (1.9, 69.0), 5.133_162, [50.252_477, 48.614_359]),
+        (1.0, 15.0, (2.0, 55.0), 2.907_939, [29.486_710, 28.943_184]),
+        (
+            4.0,
+            15.0,
+            (5.0, 65.0),
+            11.026_745,
+            [281.371_425, 261.640_057],
+        ),
+        (
+            4.0,
+            35.0,
+            (3.0, 71.0),
+            10.962_670,
+            [195.276_808, 181.546_473],
+        ),
+    ];
+    for (r, turn, ask, other, [little, more]) in rows {
+        let row = |takes| Row {
+            walls: [(r, 1.0, turn), FLAT],
+            corner: 90.0 + turn,
+            parts: 1,
+            on: 1,
+            ask,
+            other,
+            takes,
+        };
+        let mut tops = vec![(0.01, little), (0.2, more)];
+        if ask == (2.0, 70.0) {
+            tops.push((0.0, 58.641_294));
+        }
+        for (m, takes) in tops {
+            let row = row(takes);
+            let body = under_leaning_top(&row, m);
+            for distances in [false, true] {
+                let (edge, size) = row.ask(&body, false, distances);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let got = taken(&body, edge, size.clone(), proofs).unwrap_or_else(|e| {
+                        panic!("{r} {ask:?} {m} {distances} {proofs:?}: {e:?}")
+                    });
+                    assert!(
+                        (got - takes).abs() < 1e-6 * takes,
+                        "{r} {ask:?} {m} {distances} {proofs:?}: {got}, not {takes}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 5 at 35 degrees on an arc r 4 that bends away 35 degrees, a corner of 65 under a top that leans 0.2:
+/// 102.140618 is right, and held as an angle it took 638.115874 in Prove with no word. Its end does not
+/// fit, and it is refused there.
+#[test]
+fn an_angle_on_an_arc_bending_away_under_a_leaning_top_is_never_another_size() {
+    let row = Row {
+        walls: [(4.0, -1.0, 35.0), FLAT],
+        corner: 65.0,
+        parts: 1,
+        on: 0,
+        ask: (5.0, 35.0),
+        other: 4.772_827,
+        takes: 102.140_618,
+    };
+    let body = under_leaning_top(&row, 0.2);
+    for distances in [false, true] {
+        let (edge, size) = row.ask(&body, false, distances);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            match taken(&body, edge, size.clone(), proofs) {
+                Ok(got) => assert!(
+                    (got - row.takes).abs() < 1e-4,
+                    "{distances} {proofs:?}: {got}, not {}",
+                    row.takes
+                ),
+                Err(e) => assert!(
+                    matches!(e, InsertError::EndFaces { .. }),
+                    "{distances} {proofs:?}: {e:?}"
+                ),
             }
         }
     }

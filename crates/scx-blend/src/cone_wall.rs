@@ -193,7 +193,8 @@ fn apart(a: &Tool, b: &Tool, zone: f64) -> bool {
 
 /// The face of `run` whose surface run on holds a foot although the face goes on over a smooth edge
 /// onto another surface before it, with that edge, `None` for one not told; `None` where neither
-/// foot has gone so.
+/// foot has gone so. Read at the edge's middle alone, and past a first smooth edge within sixteen
+/// zones of the picked one not at all: a partial safeguard, no proof that the blend is the one asked.
 ///
 /// Both supports are continued past their faces from the start, so the region of such a blend is not
 /// the one asked (row `PF9530`): a chamfer's distance is along the faces (ruling D59), and a ball there touches

@@ -174108,6 +174108,11 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   has exact sections with it whatever way its axis lies in it. The smooth edges crossed run under that motion as far as the edge does, and
   no other smooth edge of the faces crossed comes between its ends (`Sides::steady`): a round that ends half way leaves a wall that goes on up.
   One cut short by the cap the edge itself ends at counts as whole: past it there is no more part (a top that leans; main holds those by PF9077).
+- **A foot over a leaning cap** (review 1343A). Where a foot stands so far off that no ball meets the edge's own two surfaces, the faces beyond are
+  tried at seventeen stations, the edge's two ends among them (`tangent_roll::carried_past`). Under a top that leans down away from the edge the foot
+  at the long end is over the top, and it was read as off the face beyond: 2 at 70 degrees beside an arc r 2 of 15 degrees refused as too large, a
+  thirteenth of the distance named, and so its two distances on main. A held chamfer's foot past a flat cap that ends both the edge and
+  the face beyond counts as carried (`past_cap`); the one at the middle must stand on the face.
   Where a side's section leaves a face is solved on every edge of it (`Curve::property_zeros`); a touch, or an edge that ends on the plane,
   leaves the side unknown. On any doubt the ask stays an angle, and where a side would roll it is refused (`AngleNotHeld`): nothing holds it
   there (row PF5618).
@@ -174146,5 +174151,9 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   passed. Over a face of the same surface (a wall or a round split, a rod's seam) nothing changes, but there the foot must lie on a
   face it came over, as a net run on past its end need not be that surface. A foot within sixteen zones of the edge has not
   passed it and keeps its body.
-- The shape itself, on the face beyond, is not built.
+- **A partial safeguard** (review 1343A), not a proof that a net's blend is the one asked. The feet are read at the edge's middle alone: a
+  change elsewhere along the edge is not seen. A smooth edge within sixteen zones of the picked edge is not read either, and the walk
+  stops at that face, so a transition after such a sliver is missed. "On a face it came over" means within sixteen zones of that
+  face's support surface; the face's own trim is not asked.
+- The shape itself, on the face beyond, is not built. solidcore builds the round (11.710994), so the row stays open.
 - **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`.

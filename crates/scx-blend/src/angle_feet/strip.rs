@@ -116,7 +116,7 @@ struct Walked {
 /// What a foot on a surface run on past its face has passed ([`passed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Passed {
-    /// No smooth edge, or only ones between faces of the surface the foot is on.
+    /// No smooth edge that was read, or only ones between faces of the surface the foot is on.
     Nothing,
     /// This smooth edge, over which the face goes on where the foot does not follow it.
     Smooth(EdgeId),
@@ -128,6 +128,10 @@ pub(crate) enum Passed {
 /// has passed on its way from the edge; `n` is that surface's normal there. `face` is one of the edge's
 /// own or one its side rolled over onto, `at` in the plane at the edge's middle unless the edge is a
 /// line, `scale` the size asked.
+///
+/// It is read in one section, and a smooth edge within sixteen zones of the edge or of the foot is not
+/// read, nor any past such a one. A foot over a face of the same surface is held to that face's support
+/// surface, not to its trim.
 ///
 /// # Errors
 ///

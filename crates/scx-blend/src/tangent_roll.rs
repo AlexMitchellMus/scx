@@ -903,7 +903,13 @@ fn carried_past(
             }
             let grow = c.station.bound() + tolerance.mm();
             let held = on_face(body, e, face, uv, foot, grow, budget, stop)?;
-            if !held.value {
+            // a held chamfer's foot past the cap its edge ends at is cut off there, not off the face
+            if !held.value
+                && !(by_law
+                    && i > 0
+                    && kept.is_some()
+                    && past_cap(body, e, [f, on], foot, grow, budget, stop)?)
+            {
                 return Ok(Retried {
                     value: None,
                     retried: held.retried.or(asked),
@@ -931,6 +937,61 @@ fn carried_past(
         value: found.into_iter().next(),
         retried: asked,
     })
+}
+
+/// Whether `foot`, off face `onto`, is past a flat cap that edge `e` ends at and that ends `onto`
+/// too: a cap that leans cuts the face beyond shorter than the edge, and the part ends there. `off`
+/// is the face rolled off.
+///
+/// # Errors
+///
+/// The budget's.
+// perf: PF9530: the faces at the edge's two ends, only for a foot off the face beyond
+fn past_cap(
+    body: &Brep,
+    e: EdgeId,
+    [off, onto]: [FaceId; 2],
+    foot: Point3,
+    grow: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let (Some(edge), Some(beyond)) = (body.edge(e), body.face(onto)) else {
+        return Ok(false);
+    };
+    let own: Vec<FaceId> = edge.fins().map(|fin| fin.face).collect();
+    for x in beyond.uses().map(|u| u.edge()) {
+        for cap in x.fins().map(|fin| fin.face) {
+            if cap == onto || cap == off || own.contains(&cap) {
+                continue;
+            }
+            let ends_edge = edge
+                .ends()
+                .into_iter()
+                .filter_map(|v| body.vertex(v))
+                .any(|v| v.edges().any(|y| y.fins().any(|fin| fin.face == cap)));
+            let Some(face) = body.face(cap).filter(|_| ends_edge) else {
+                continue;
+            };
+            let Surface::Plane(plane) = face.surface() else {
+                continue;
+            };
+            budget.charge(1)?;
+            if stop.check().is_err() {
+                return Err(PlanError::Stopped);
+            }
+            let z = *plane.frame().z();
+            let out = if face.shell(FaceSide::Front).region().is_solid() {
+                -z
+            } else {
+                z
+            };
+            if (foot - plane.frame().origin()).dot(out) > grow {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `a` and `b` are planes that are not parallel: every edge between them is sharp,
