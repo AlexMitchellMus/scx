@@ -85,6 +85,61 @@ fn infeasible_rows_are_proven_and_an_indefinite_g_refused() {
     assert_eq!(compare(&[0.0], &[0.0], &rows), QpOutcome::NotDefinite);
 }
 
+/// A row that `y = 1e15` meets is `proven` infeasible: the outcome's doc says so.
+#[test]
+fn a_row_of_a_very_small_coefficient_is_proven_only_near_the_origin() {
+    let rows = SparseRows {
+        dense: vec![(vec![1e-15], 1.0)],
+    };
+    assert_eq!(
+        compare(&[1.0], &[0.0], &rows),
+        QpOutcome::Infeasible { proven: true }
+    );
+}
+
+/// `y = 0.9` meets both rows. The quotient of a multiplier and its step overflows, so the
+/// method has no step, but the multiplier is positive and shows nothing.
+#[test]
+fn a_step_that_overflows_proves_nothing() {
+    let rows = SparseRows {
+        dense: vec![(vec![1e290], 0.5e290), (vec![1e-7], 0.8e-7)],
+    };
+    assert_eq!(
+        compare(&[1e302], &[0.0], &rows),
+        QpOutcome::Infeasible { proven: false }
+    );
+}
+
+#[test]
+fn a_solution_is_finite_and_its_rows_are_shown_met() {
+    let solve = |gm: f64, g: f64, c: f64, b: f64, tol: f64| {
+        let cm = Matrix::from_row_major(1, 1, vec![c]).unwrap();
+        dual_qp(
+            &square(1, &[gm]),
+            &[g],
+            &DenseRows::new(&cm, &[b]).unwrap(),
+            tol,
+        )
+        .unwrap()
+        .outcome
+    };
+    let none = QpOutcome::Infeasible { proven: false };
+    // a NaN in `g`, in a row, in its right-hand side and in the tolerance
+    assert_eq!(solve(1.0, f64::NAN, 1.0, 0.0, 0.0), none);
+    assert_eq!(solve(1.0, 0.0, f64::NAN, 0.0, 0.0), none);
+    assert_eq!(solve(1.0, 0.0, 1.0, f64::NAN, 0.0), none);
+    assert_eq!(solve(1.0, 0.0, 1.0, 5.0, f64::NAN), none);
+    // `y` overflows, on the side where the row does not hold and on the side where it does
+    assert_eq!(solve(1e-300, 1e200, 1.0, 0.0, 0.0), none);
+    assert_eq!(solve(1e-300, -1e200, 1.0, 0.0, 0.0), none);
+    // `y = -1e200` is finite, and the row's slack there overflows
+    assert_eq!(solve(1.0, 1e200, 1e200, 0.0, 0.0), none);
+    assert_eq!(
+        solve(1.0, 1e200, 1.0, 0.0, 0.0),
+        QpOutcome::Solved(vec![0.0])
+    );
+}
+
 #[test]
 fn a_row_is_violated_only_past_its_rounding() {
     let b = f64::from_bits(1.0_f64.to_bits() + 1);
