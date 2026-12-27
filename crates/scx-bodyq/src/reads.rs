@@ -1094,6 +1094,16 @@ pub struct LineHit {
     pub contact: Contact,
 }
 
+/// How a line meets a face ([`face_line_meets`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LineMeets {
+    /// The places it meets the face at, as [`face_line_hits`].
+    pub hits: Vec<LineHit>,
+    /// The stretches, as distances along the line, over which it lies on the face's surface within the
+    /// box of the face's (u, v): the trim is not read, so part of one may lie beside the face.
+    pub along: Vec<Extent1d>,
+}
+
 /// Every place the whole line through `through` along `direction` (both ways, as far as the
 /// body's box reaches) meets face `face` within its trim, ordered along the line, each place
 /// once (a place on a periodic surface's seam too). A stretch of the line lying on the face is
@@ -1118,11 +1128,27 @@ pub fn face_line_hits(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<LineHit>, BodyqError> {
+    face_line_meets(body, face, through, direction, budget, stop).map(|m| m.hits)
+}
+
+/// [`face_line_hits`], with the stretches the line may run along the face, which are no places.
+///
+/// # Errors
+///
+/// As [`face_line_hits`].
+pub fn face_line_meets(
+    body: &Brep,
+    face: FaceId,
+    through: Point3,
+    direction: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<LineMeets, BodyqError> {
     finite_point(through)?;
     let d = unit3(direction)?;
     let f = face_of(body, face)?;
     let Some(bx) = body.bounding_box() else {
-        return Ok(Vec::new());
+        return Ok(LineMeets::default());
     };
     let reach = bx.max_distance_to_point(through) * 1.0625 + 1.0;
     let ray = BodyqError::Defect(BodyqDefect::Ray);
@@ -1139,29 +1165,29 @@ pub fn face_line_hits(
         .map_err(|e| BodyqError::of_surface(e, face))?;
     let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face))?;
-    let mut out = Vec::new();
+    let mut out = LineMeets::default();
     let found = turns
         .hits(found, body.resolution(), |uv| uv_rank(f, uv))
         .map_err(|e| BodyqError::of_surface(e, face))?;
     for h in found {
-        if let TurnedHit::Point {
-            t,
-            uv,
-            point,
-            contact,
-            ..
-        } = h
-            && f.contains_uv(uv) != Some(UvSide::Outside)
-        {
-            out.push(LineHit {
+        match h {
+            TurnedHit::Point {
+                t,
+                uv,
+                point,
+                contact,
+                ..
+            } if f.contains_uv(uv) != Some(UvSide::Outside) => out.hits.push(LineHit {
                 t,
                 point,
                 uv,
                 contact,
-            });
+            }),
+            TurnedHit::Point { .. } => {}
+            TurnedHit::Overlap { t } => out.along.push(t),
         }
     }
-    out.sort_by(|a, b| a.t.total_cmp(&b.t));
+    out.hits.sort_by(|a, b| a.t.total_cmp(&b.t));
     Ok(out)
 }
 

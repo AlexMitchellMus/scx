@@ -3287,18 +3287,6 @@ fn built(
         },
         ..opts.clone()
     };
-    if !notches.is_empty() {
-        let again = m.run(
-            cx,
-            |cx| lone_piece::comes_back(&filled, &asked, notches, cx),
-            // it charges the scratch itself
-            |_| 0,
-        )??;
-        if let Some((edge, wall)) = again {
-            let why = lone_piece::BesideWhy::Folds;
-            return Err(InsertError::BesideOpening { edge, wall, why });
-        }
-    }
     let rounded = m.run(
         cx,
         |cx| {
@@ -3322,6 +3310,14 @@ fn built(
         Ok(done) => done,
         // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
         Err(e) if m.hard_error(&e) => return Err(e),
+        // the notched part's side folds, or its blend was to end flat once more: named on the part's own
+        Err(InsertError::BesideOpening {
+            why: why @ lone_piece::BesideWhy::Folds,
+            ..
+        }) if let Some(n) = notches.first() => {
+            let (edge, wall) = (n.edge, n.wall);
+            return Err(InsertError::BesideOpening { edge, wall, why });
+        }
         Err(InsertError::TooLarge { edge, fits, .. }) if parted => {
             // named on the part asked: the filled part's own edges and faces are not the caller's
             let pick = found_by.iter().find(|(e, _)| *e == edge).map(|x| x.1);

@@ -80,6 +80,30 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Runs `f`, unless this is asked inside another such `f` on the same scratch: then `None`, and
+    /// `f` is not run. For a route whose steps blend again, so that no input can take it into itself
+    /// without end (row `PF10564`). The mark is off again however `f` ends.
+    pub fn once<R>(&mut self, f: impl FnOnce(&mut Cx<'_>) -> R) -> Option<R> {
+        struct Mark<'s>(&'s mut Scratch);
+        impl Drop for Mark<'_> {
+            fn drop(&mut self) {
+                self.0.once = false;
+            }
+        }
+        if self.scratch.once {
+            return None;
+        }
+        self.scratch.once = true;
+        let mark = Mark(&mut *self.scratch);
+        Some(f(&mut Cx::new(
+            self.doc,
+            self.settings,
+            &mut *mark.0,
+            self.stop,
+            self.trace,
+        )))
+    }
+
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
     /// the work the constructors inside charged: for a caller that meters its own budget across
     /// several calls.
@@ -621,6 +645,8 @@ pub struct Scratch {
     /// The warnings a step deep inside an operation noted for its result
     /// ([`Scratch::note_warning`]), not yet taken into a report.
     warned: Vec<Warning>,
+    /// Whether a route that may not start inside itself is running ([`Cx::once`]).
+    once: bool,
 }
 
 impl Default for Scratch {
@@ -644,6 +670,7 @@ impl core::fmt::Debug for Scratch {
             .field("decided", &self.decided.len())
             .field("settled", &self.settled.len())
             .field("warned", &self.warned.len())
+            .field("once", &self.once)
             .finish()
     }
 }
@@ -942,6 +969,7 @@ impl Scratch {
             decided: Vec::new(),
             settled: Vec::new(),
             warned: Vec::new(),
+            once: false,
         }
     }
 

@@ -691,26 +691,27 @@ fn read_ends(
             if !bulged && !square_flat(body, wall, (at, onward), (near, outward)) {
                 // one reading of the lines decides, each on the faces as they are stored: which leave
                 // the part through the wall, and which of the others through a face that carries it on
-                let off = opening.off_the_wall(body, &about, budget, cx)?;
+                let off = opening.off_the_wall(body, &about, &about, budget, cx)?;
+                // the edge's own line ends on the wall whatever is read there
+                let missed = off.iter().any(|l| !l.unread && l.corner.length() > 0.0);
                 let carry = if off.is_empty() {
                     Carry::Faces
                 } else {
-                    opening.carry(body, &about, &off, true, budget, cx)?
+                    opening.carry(body, &about, off, true, budget, cx)?
                 };
-                // the ordinary blend ends on the wall itself, and carried on along itself
-                let flat = seen_flat(body, (faces, wall), (at, outward), fine);
-                if carry != Carry::Faces
-                    && !flat
-                    && beside_unread(body, wall, (at, onward), (&about, fine), budget, cx)?
-                {
-                    return Err(refuse(BesideWhy::FreeForm));
-                }
-                if carry == Carry::Folds {
-                    return Err(refuse(BesideWhy::Folds));
-                }
-                if carry != Carry::Faces && !flat {
-                    // met by every line, but not each shown to leave the part there
-                    unsure.push((e, wall));
+                if carry != Carry::Faces {
+                    // the ordinary blend ends on the wall itself, and carried on along itself
+                    let flat = seen_flat(body, (faces, wall), (at, outward), fine, budget, cx)?;
+                    if missed && !flat {
+                        return Err(refuse(BesideWhy::FreeForm));
+                    }
+                    if carry == Carry::Folds {
+                        return Err(refuse(BesideWhy::Folds));
+                    }
+                    if carry == Carry::Unread || !flat {
+                        // not each line shown to leave the part, nor to pass beside the opening
+                        unsure.push((e, wall));
+                    }
                 }
             }
             continue;
@@ -742,7 +743,8 @@ fn read_ends(
             let carry = if off.is_empty() {
                 Carry::Faces
             } else {
-                opening.carry(body, &about, &off, true, budget, cx)?
+                let off = opening.off_the_wall(body, &about, &off, budget, cx)?;
+                opening.carry(body, &about, off, true, budget, cx)?
             };
             match carry {
                 Carry::Faces | Carry::Passes => {}
@@ -789,7 +791,8 @@ fn read_ends(
             continue;
         }
         // past a fold, as a countersink's barrel, the flat end stands with the walls farther in
-        match opening.carry(body, &about, &off, false, budget, cx)? {
+        let off = opening.off_the_wall(body, &about, &off, budget, cx)?;
+        match opening.carry(body, &about, off, false, budget, cx)? {
             Carry::Faces => continue,
             Carry::Folds => return Err(refuse(BesideWhy::Folds)),
             Carry::Unread => unsure.push((e, wall)),
@@ -898,13 +901,24 @@ enum Carry {
     Unread,
 }
 
+/// A line of the blend not shown to leave the part so far.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    /// Its corner of the section, from the edge.
+    corner: Vec3,
+    /// A point on it.
+    on: Point3,
+    /// Whether a face, the wall or one that carries it on, did not tell: it may leave there.
+    unread: bool,
+}
+
 /// How a line along the edge meets one face.
 enum Meets {
     /// It leaves the part there.
     Leaves(Point3),
     /// It does not.
     Not,
-    /// It touches the face or runs along it.
+    /// It touches the face, or may run along it.
     Unread,
 }
 
@@ -919,34 +933,25 @@ struct Reached {
 }
 
 impl Beyond {
-    /// What carries the lines through `off`, corners of the section `about` whose lines miss the
-    /// wall; past a sharp edge only where `folds` are asked.
+    /// What carries the `lines` that are not shown to leave the part through the wall
+    /// ([`Self::off_the_wall`]), of the section `about`; past a sharp edge only where `folds` are asked.
     ///
     /// # Errors
     ///
     /// A spent budget, a stop and a defect of a query.
     // perf: only where a line misses the wall: a unit an edge of each face walked, a box and two
-    // normals a face beside one, a line search a corner and a face near the blend's lines
+    // normals a face beside one, a line search a corner and a face near the blend's lines, and with
+    // promotion off at a fold, the control points of four nets
     fn carry(
         &self,
         body: &Brep,
         about: &[Vec3],
-        off: &[Vec3],
+        mut lines: Vec<Pending>,
         folds: bool,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Carry, InsertError> {
-        let mut lines = Vec::with_capacity(off.len());
-        for c in off {
-            let on = self.inside(about, *c);
-            // one on the wall's own border ends on the wall as soon as it is read inside
-            if !matches!(
-                self.meets(body, self.wall, on, budget, cx)?,
-                Meets::Leaves(_)
-            ) {
-                lines.push(on);
-            }
-        }
+        // each is on the wall's own border, and ends on the wall as soon as it is read inside
         if lines.is_empty() {
             return Ok(Carry::Passes);
         }
@@ -971,16 +976,16 @@ impl Beyond {
                     continue;
                 }
                 let mut left = Vec::with_capacity(lines.len());
-                for on in lines {
-                    match self.meets(body, r.face, on, budget, cx)? {
+                for mut l in lines {
+                    match self.meets(body, r.face, l.on, budget, cx)? {
                         Meets::Leaves(p) => {
-                            past.push((r, on, p));
+                            past.push((r, l.on, p));
                             continue;
                         }
                         Meets::Not => {}
-                        Meets::Unread => unread = true,
+                        Meets::Unread => l.unread = true,
                     }
-                    left.push(on);
+                    left.push(l);
                 }
                 lines = left;
                 if !self.local(body, r.face) {
@@ -1031,8 +1036,8 @@ impl Beyond {
                     }
                     seen.insert(g);
                     let mut left = Vec::with_capacity(lines.len());
-                    for on in lines {
-                        match self.meets(body, g, on, budget, cx)? {
+                    for mut l in lines {
+                        match self.meets(body, g, l.on, budget, cx)? {
                             Meets::Leaves(p) => {
                                 if folded > 0 {
                                     let r = Reached {
@@ -1041,15 +1046,15 @@ impl Beyond {
                                         over: over.id(),
                                         folds: folded + 1,
                                     };
-                                    past.push((r, on, p));
+                                    past.push((r, l.on, p));
                                 }
                                 third |= joints > 0;
                                 continue;
                             }
                             Meets::Not => {}
-                            Meets::Unread => unread = true,
+                            Meets::Unread => l.unread = true,
                         }
-                        left.push(on);
+                        left.push(l);
                     }
                     lines = left;
                     next.push((g, folded, joints + 1));
@@ -1057,6 +1062,7 @@ impl Beyond {
             }
         }
         if !lines.is_empty() {
+            unread |= lines.iter().any(|l| l.unread);
             return Ok(if unread { Carry::Unread } else { Carry::Passes });
         }
         for (r, on, p) in past {
@@ -1178,7 +1184,7 @@ impl Beyond {
             ] {
                 if Forms::is_net(body, x)
                     && let Some(n) = self.outward(body, x, q, budget, cx)?
-                    && on_tangent_plane(body, x, (q, n), self.fine)
+                    && on_tangent_plane(body, x, (q, n), self.fine, budget, cx)?
                 {
                     nets.push((x, q, n));
                 }
@@ -1272,8 +1278,8 @@ impl Beyond {
     }
 
     /// The line through the corner `c` of `about`. A rail lies on one of the edge's faces, whose
-    /// border an opening's face ends at: read just inside, by the resolution there, as
-    /// [`beside_unread`].
+    /// border an opening's face ends at: read just inside, by the resolution there (a share of a
+    /// wide opening is more than a small blend).
     fn inside(&self, about: &[Vec3], c: Vec3) -> Point3 {
         let n = f64::from(u32::try_from(about.len().max(1)).unwrap_or(u32::MAX));
         let middle = about.iter().fold(Vec3::ZERO, |s, c| s + *c) * (1.0 / n);
@@ -1281,24 +1287,25 @@ impl Beyond {
         self.at + c + inward * (2.0 * self.fine)
     }
 
-    /// The corners of `about` whose lines are not shown to leave the part through the wall, one of
-    /// no form.
+    /// The lines through `corners` of the section `about` that are not shown to leave the part through
+    /// the wall, each with whether the wall did not tell.
     fn off_the_wall(
         &self,
         body: &Brep,
         about: &[Vec3],
+        corners: &[Vec3],
         budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<Vec<Vec3>, InsertError> {
+    ) -> Result<Vec<Pending>, InsertError> {
         let mut off = Vec::new();
-        for c in about {
-            let on = self.inside(about, *c);
-            if !matches!(
-                self.meets(body, self.wall, on, budget, cx)?,
-                Meets::Leaves(_)
-            ) {
-                off.push(*c);
-            }
+        for &corner in corners {
+            let on = self.inside(about, corner);
+            let unread = match self.meets(body, self.wall, on, budget, cx)? {
+                Meets::Leaves(_) => continue,
+                Meets::Not => false,
+                Meets::Unread => true,
+            };
+            off.push(Pending { corner, on, unread });
         }
         Ok(off)
     }
@@ -1312,14 +1319,14 @@ impl Beyond {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Meets, InsertError> {
-        let hits = match scx_bodyq::face_line_hits(body, face, on, self.onward, budget, cx.stop) {
-            Ok(hits) => hits,
+        let found = match scx_bodyq::face_line_meets(body, face, on, self.onward, budget, cx.stop) {
+            Ok(found) => found,
             Err(x) => return failed(x, self.edge, cx).map(|()| Meets::Unread),
         };
         let from = (self.at - on).dot(self.onward);
         let [lo, hi] = self.run.map(|t| t + from);
         let mut met = Meets::Not;
-        for h in hits.iter().filter(|h| lo <= h.t && h.t <= hi) {
+        for h in found.hits.iter().filter(|h| lo <= h.t && h.t <= hi) {
             let out = self.outward(body, face, h.point, budget, cx)?;
             let across = out.map(|n| n.dot(self.onward));
             match across {
@@ -1330,45 +1337,13 @@ impl Beyond {
                 _ => met = Meets::Unread,
             }
         }
-        if hits.is_empty() && self.runs_along(body, face, on, [lo, hi], budget, cx)? {
+        // on the face's surface over a stretch of the box of its (u, v): whether on the face there is not
+        // asked, and no sample could rule it out
+        let along = |t: &scx_num::extent1d::Extent1d| t.min().max(lo) < t.max().min(hi);
+        if found.along.iter().any(along) {
             met = Meets::Unread;
         }
         Ok(met)
-    }
-
-    /// Whether the line through `on`, which crosses `face` nowhere, lies on it at the middle of the
-    /// stretch it passes the face's box in, or half way to either end.
-    fn runs_along(
-        &self,
-        body: &Brep,
-        face: FaceId,
-        on: Point3,
-        [lo, hi]: [f64; 2],
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<bool, InsertError> {
-        let Some(b) = body.face(face).and_then(Face::bounding_box) else {
-            return Ok(true);
-        };
-        let ts = b.corners().map(|p| (p - on).dot(self.onward));
-        let lo = ts.iter().copied().fold(f64::INFINITY, f64::min).max(lo);
-        let hi = ts.iter().copied().fold(f64::NEG_INFINITY, f64::max).min(hi);
-        if lo >= hi {
-            return Ok(false);
-        }
-        for share in [0.5, 0.25, 0.75] {
-            let p = on + self.onward * (lo + (hi - lo) * share);
-            if !b.contains_point(p, self.near) {
-                continue;
-            }
-            match scx_bodyq::face_contains(body, face, p, budget, cx.stop) {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                // beside the face, with no foot on it
-                Err(x) => failed(x, self.edge, cx)?,
-            }
-        }
-        Ok(false)
     }
 }
 
@@ -1406,51 +1381,42 @@ fn seen_flat(
     (faces, wall): ([FaceId; 2], FaceId),
     (at, outward): (Point3, Vec3),
     fine: f64,
-) -> bool {
-    faces.iter().any(|f| Forms::is_net(body, *f))
-        && on_tangent_plane(body, wall, (at, outward), fine)
-}
-
-/// Whether the free-form `face` lies within `fine` of its tangent plane `at` over its whole net.
-fn on_tangent_plane(body: &Brep, face: FaceId, (at, outward): (Point3, Vec3), fine: f64) -> bool {
-    body.face(face).is_some_and(|f| {
-        f.net_reach().is_some_and(|over| {
-            let over = [over.x_interval(), over.y_interval()].map(|i| Ivl::new(i.min(), i.max()));
-            scx_surface::net_on_plane(f.surface(), over, (at, outward), fine)
-        })
-    })
-}
-
-/// Whether a line of the blend, along `onward` through a corner `about` its section, is not seen
-/// to meet the free-form `wall`. Met on the wall as it is stored, no form read for it.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn beside_unread(
-    body: &Brep,
-    wall: FaceId,
-    (at, onward): (Point3, Vec3),
-    (about, fine): (&[Vec3], f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    // a rail lies on one of the edge's faces, whose border the wall ends at: read just inside, by the
-    // resolution there (a share of a wide opening is more than a small blend)
-    let n = f64::from(u32::try_from(about.len().max(1)).unwrap_or(u32::MAX));
-    let middle = about.iter().fold(Vec3::ZERO, |s, c| s + *c) * (1.0 / n);
-    for c in about.iter().filter(|c| c.length() > 0.0) {
-        let Some(inward) = (middle - *c).normalized() else {
-            return Ok(true);
-        };
-        let on = at + *c + Vec3::from(inward) * (2.0 * fine);
-        match scx_bodyq::face_line_hits(body, wall, on, onward, budget, cx.stop) {
-            Ok(hits) if !hits.is_empty() => {}
-            Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
-            Ok(_) | Err(_) => return Ok(true),
-        }
+    if !faces.iter().any(|f| Forms::is_net(body, *f)) {
+        return Ok(false);
     }
-    Ok(false)
+    on_tangent_plane(body, wall, (at, outward), fine, budget, cx)
+}
+
+/// Whether the free-form `face` lies within `fine` of its tangent plane `at` over its whole net.
+///
+/// # Errors
+///
+/// A spent budget and a stop, asked before each block of the net is read.
+fn on_tangent_plane(
+    body: &Brep,
+    face: FaceId,
+    (at, outward): (Point3, Vec3),
+    fine: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(f) = body.face(face).filter(|_| Forms::is_net(body, face)) else {
+        return Ok(false);
+    };
+    let mut charge = |n: u64| {
+        budget.charge(n).map_err(InsertError::Exhausted)?;
+        cx.stop
+            .check()
+            .map_err(|_| stopped(ErrorKind::Cancelled, cx))
+    };
+    let Some(over) = f.uv_reach_by(&mut charge)? else {
+        return Ok(false);
+    };
+    let over = [over.x_interval(), over.y_interval()].map(|i| Ivl::new(i.min(), i.max()));
+    scx_surface::net_on_plane_by(f.surface(), over, (at, outward), fine, charge)
 }
 
 /// Whether a blend of the picked edge `e` could pass beside its end face `wall` and end wrong: any
@@ -1948,7 +1914,28 @@ fn rim_height(
 /// # Errors
 ///
 /// [`InsertError::BesideOpening`] where it is not built, a spent budget, a stop, a step's defect.
+///
+/// A flat end is made by a blend of the part with a notch cut, which reads its own ends. One that is
+/// to end flat again, as where the opening's side folds back behind the notch, is refused
+/// ([`BesideWhy::Folds`], row `PF10564`), on whatever plane: every notch could lead to another.
 pub(crate) fn beside_openings(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    at: (Vec<LoneEnd>, Vec<Slot>, Forms),
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let Some((edge, wall)) = at.0.first().map(|l| (l.edge, l.wall)) else {
+        return made_beside(body, asks, opts, at, spent, cx);
+    };
+    let why = BesideWhy::Folds;
+    cx.once(|cx| made_beside(body, asks, opts, at, spent, cx))
+        .unwrap_or(Err(InsertError::BesideOpening { edge, wall, why }))
+}
+
+/// [`beside_openings`], not inside another flat end.
+fn made_beside(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -2027,49 +2014,6 @@ pub(crate) fn beside_openings(
         made,
         corners,
     )))
-}
-
-/// The pick and the wall of the first of `notches` whose plane the blend of `asks` on `filled`, the part
-/// with the notches cut, would end at once more: the side of the opening folds back behind that
-/// plane, so cutting along it leaves the blend's lines as they were, and it would be cut without
-/// end.
-///
-/// # Errors
-///
-/// A spent budget, a stop and a defect of a query.
-// perf: PF10564: on a part with a notch, the ends' reading that the blend on it makes again
-pub(super) fn comes_back(
-    filled: &Brep,
-    asks: &[BlendAsk],
-    notches: &[Notch],
-    cx: &mut Cx<'_>,
-) -> Result<Option<(EdgeId, FaceId)>, InsertError> {
-    let mut budget = cx.budget();
-    let ends = read_ends(
-        filled,
-        asks,
-        &mut Forms::default(),
-        &mut Vec::new(),
-        &mut budget,
-        cx,
-    );
-    cx.scratch.note_charged(budget.used());
-    let ends = match ends {
-        Ok(ends) => ends,
-        // the blend on that part says the same
-        Err(InsertError::BesideOpening { .. }) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let again = |n: &&Notch| {
-        let (p, m) = n.end;
-        ends.iter().any(|l| {
-            let (q, k) = l.plane;
-            k.dot(m) > 0.0
-                && k.cross(m).length() <= FIND * k.length() * m.length()
-                && (q - p).dot(k).abs() <= n.near * k.length()
-        })
-    };
-    Ok(notches.iter().find(again).map(|n| (n.edge, n.wall)))
 }
 
 /// Sets that the opening of `wall` is filled by edges of this `bend`; `false`, and nothing set,
@@ -2378,7 +2322,7 @@ mod tests {
                 onward: x,
                 run: [-28.0, 32.0],
                 near: 1e-5,
-                fine: 1e-5,
+                fine: 1e-9,
             };
             let meets = |face: FaceId, high: f64| {
                 in_cx(|cx| {
@@ -2394,7 +2338,181 @@ mod tests {
             assert!(matches!(meets(groove, 7.0), Meets::Not));
             assert!(matches!(meets(groove, 8.0), Meets::Unread));
             assert!(matches!(meets(top, 10.0), Meets::Unread));
+            // what the wall did not tell stays not told where no neighbour settles it; a line seen to
+            // pass under it passes, and beside the other one does not hide it
+            let carried = |lows: &[f64]| {
+                let corner = |z: &f64| Vec3::new(0.0, 15.0, *z);
+                let about: Vec<Vec3> = lows.iter().chain(&[-1.0]).map(corner).collect();
+                in_cx(|cx| {
+                    let budget = &mut Budget::unlimited();
+                    let off = opening.off_the_wall(body, &about, &about, budget, cx)?;
+                    let unread: Vec<bool> = off.iter().map(|l| l.unread).collect();
+                    let carry = opening.carry(body, &about, off, true, budget, cx)?;
+                    Ok::<_, InsertError>((unread, carry))
+                })
+                .unwrap()
+            };
+            assert_eq!(carried(&[-2.0]), (vec![true], Carry::Unread));
+            assert_eq!(carried(&[-3.0]), (vec![false], Carry::Passes));
+            assert_eq!(carried(&[-3.0, -2.0]), (vec![false, true], Carry::Unread));
         }
+    }
+
+    /// A line in the plane of a prism's three-cornered top that is on it over the last tenth of its box
+    /// alone: it may run along the face, and is no line that misses it. One past the box misses it.
+    #[test]
+    fn a_line_on_the_last_tenth_of_a_face_does_not_miss_it() {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let drawn = in_cx(|cx| {
+            let up = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+            prism(&[[0.0, 0.0], [60.0, 0.0], [60.0, 30.0]], up, 10.0, cx)
+        });
+        let all: Vec<FaceId> = drawn.faces().map(Face::id).collect();
+        let nets = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+        for body in [&drawn, &nets] {
+            let face = body.faces().map(Face::id).find(|f| {
+                let p = Point3::new(59.0, 27.0, 10.0);
+                let on =
+                    scx_bodyq::face_contains(body, *f, p, &mut Budget::unlimited(), &Stop::new());
+                on.is_ok_and(|on| on)
+            });
+            let opening = Beyond {
+                edge: body.edges().map(scx_brep::Edge::id).next().unwrap(),
+                wall: face.unwrap(),
+                sides: [face.unwrap(); 2],
+                section: [Side::Flat(z), Side::Flat(z)],
+                round: false,
+                at: Point3::new(0.0, 0.0, 10.0),
+                onward: x,
+                run: [0.0, 60.0],
+                near: 1e-5,
+                fine: 1e-5,
+            };
+            let meets = |y: f64| {
+                in_cx(|cx| {
+                    let on = Point3::new(0.0, y, 10.0);
+                    opening.meets(body, opening.wall, on, &mut Budget::unlimited(), cx)
+                })
+                .unwrap()
+            };
+            assert!(matches!(meets(27.0), Meets::Unread));
+            assert!(matches!(meets(31.0), Meets::Not));
+        }
+    }
+
+    /// A flat net pays for the read that shows it flat: a unit short, or stopped, it is no answer.
+    #[test]
+    fn a_net_is_paid_for_before_it_is_called_flat() {
+        let mm = Length::from_mm;
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let drawn = in_cx(|cx| {
+            let at = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+            scx_make::block(&at, [60.0, 30.0, 10.0].map(mm), cx)
+                .unwrap()
+                .body
+        });
+        let all: Vec<FaceId> = drawn.faces().map(Face::id).collect();
+        let nets = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+        let p = Point3::new(9.0, 9.0, 10.0);
+        let top = nets.faces().map(Face::id).find(|f| {
+            scx_bodyq::face_contains(&nets, *f, p, &mut Budget::unlimited(), &Stop::new())
+                .is_ok_and(|on| on)
+        });
+        let read = |limit: u64, stop: &Stop| {
+            let (doc, settings) = (Document::default(), Settings::new());
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let flat = on_tangent_plane(&nets, top.unwrap(), (p, z), 1e-6, &mut budget, &cx);
+            (flat, budget.used())
+        };
+        let (flat, work) = read(u64::MAX / 2, &Stop::new());
+        assert!(flat.unwrap() && work >= 4);
+        assert!(read(work, &Stop::new()).0.unwrap());
+        let short = read(work - 1, &Stop::new()).0;
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read(u64::MAX / 2, &stop).0.unwrap_err();
+        assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+    }
+
+    /// The prism of `outline` on `frame`, `long` up.
+    fn prism(outline: &[[f64; 2]], frame: Frame, long: f64, cx: &mut Cx<'_>) -> Brep {
+        let mm = Length::from_mm;
+        let segments = (0..outline.len()).map(|i| {
+            let [a, b] = [i, (i + 1) % outline.len()].map(|i| outline[i]);
+            let [start, end] = [a, b].map(|[x, y]| Point2::new(x, y));
+            Segment::line(start, end)
+        });
+        let region = Region::new(segments.collect(), Vec::new(), cx.doc.resolution());
+        let span = scx_make::Span::new(mm(0.0), mm(long));
+        scx_make::extrude(&region.unwrap(), &frame, span, cx)
+            .unwrap()
+            .body
+    }
+
+    /// The two pieces beside a slot 0.4 deep, its sides leaning in, each chamfered 1: either ends flat,
+    /// on its own side's plane. While one flat end is being made neither is, whatever its plane: that
+    /// is refused, and could never go on without end. After it, and after one that failed, both are.
+    #[test]
+    fn a_flat_end_is_not_made_inside_another_on_any_plane() {
+        let mm = Length::from_mm;
+        let (x, y, z) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let body = in_cx(|cx| {
+            let at = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+            let block = scx_make::block(&at, [60.0, 30.0, 10.0].map(mm), cx)
+                .unwrap()
+                .body;
+            let back = Frame::new(Point3::new(0.0, 40.0, 0.0), -y, x).unwrap();
+            let side = [[27.2, 9.6], [32.8, 9.6], [34.0, 12.0], [26.0, 12.0]];
+            let slot = prism(&side, back, 50.0, cx);
+            boolean(&block, &slot, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        let ask = |x: f64| {
+            let near = |e: &EdgeId| {
+                let m = edge_middle(&body, *e).unwrap();
+                m.y.abs() < 1e-9 && (m.z - 10.0).abs() < 1e-9 && (m.x - x).abs() < 10.0
+            };
+            let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).filter(near).collect();
+            assert_eq!(edges.len(), 1);
+            [BlendAsk {
+                edges,
+                size: Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+                section: scx_surface::blend::Section::Chord,
+            }]
+        };
+        let blend = |x: f64, cx: &mut Cx<'_>| {
+            crate::blend_with(&body, &ask(x), &BlendOptions::default(), cx)
+        };
+        let folds = |made: Result<Blended, InsertError>| {
+            matches!(
+                made,
+                Err(InsertError::BesideOpening {
+                    why: BesideWhy::Folds,
+                    ..
+                })
+            )
+        };
+        in_cx(|cx| {
+            for x in [13.0, 47.0] {
+                blend(x, cx).unwrap();
+                assert!(
+                    cx.once(|cx| folds(blend(13.0, cx)) && folds(blend(47.0, cx)))
+                        .unwrap()
+                );
+                blend(x, cx).unwrap();
+            }
+            let short = cx.metered(&mut Budget::new(50), |cx| blend(13.0, cx));
+            assert!(matches!(short, Err(InsertError::Exhausted(_))));
+            blend(47.0, cx).unwrap();
+        });
     }
 
     /// A slot 9 deep whose side leans at 45 degrees, in a block 10 high; the side's far border runs
@@ -2402,7 +2520,6 @@ mod tests {
     /// slot. Every neighbour is paid for and the stop is asked at each, one left out as far off too.
     #[test]
     fn the_walk_about_an_opening_pays_for_the_faces_it_leaves_out() {
-        let mm = Length::from_mm;
         let read = |teeth: u32| {
             let mut plan = vec![[0.0, 0.0], [60.0, 0.0], [60.0, 30.0], [36.0, 30.0]];
             let wide = 9.0 / f64::from(teeth);
@@ -2412,18 +2529,6 @@ mod tests {
                 plan.extend((i + 1 < teeth).then_some([x - wide, 30.0]));
             }
             plan.push([0.0, 30.0]);
-            let prism = |outline: &[[f64; 2]], frame: Frame, long: f64, cx: &mut Cx<'_>| {
-                let segments = (0..outline.len()).map(|i| {
-                    let [a, b] = [i, (i + 1) % outline.len()].map(|i| outline[i]);
-                    let [start, end] = [a, b].map(|[x, y]| Point2::new(x, y));
-                    Segment::line(start, end)
-                });
-                let region = Region::new(segments.collect(), Vec::new(), cx.doc.resolution());
-                let span = scx_make::Span::new(mm(0.0), mm(long));
-                scx_make::extrude(&region.unwrap(), &frame, span, cx)
-                    .unwrap()
-                    .body
-            };
             let (x, y, z) = (
                 Vec3::new(1.0, 0.0, 0.0),
                 Vec3::new(0.0, 1.0, 0.0),
@@ -2479,7 +2584,9 @@ mod tests {
                 let mut scratch = Scratch::new();
                 let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
                 let mut budget = Budget::new(limit);
-                let found = opening.carry(&body, &about, &about[1..2], true, &mut budget, &cx);
+                let found = opening
+                    .off_the_wall(&body, &about, &about[1..2], &mut budget, &cx)
+                    .and_then(|off| opening.carry(&body, &about, off, true, &mut budget, &cx));
                 (found, budget.used())
             };
             let (found, work) = walk(u64::MAX / 2, &Stop::new());

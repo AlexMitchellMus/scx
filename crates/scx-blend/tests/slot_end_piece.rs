@@ -343,8 +343,22 @@ fn a_piece_at_a_folded_side_is_right_or_refused() {
                     let what =
                         format!("{d} at {x}, promotes {promotes}, round {round}, {proofs:?}");
                     if right[i] {
-                        let took = vol(body) - vol(&made.unwrap().done.body);
+                        let made = made.unwrap().done.body;
+                        let took = vol(body) - vol(&made);
                         assert!((took - want).abs() < 3e-6, "{what}: {took} for {want}");
+                        // its end's lowest corner is on the flat past the fold, where a closed body
+                        // that ends on the first flat's plane, clean under Full, is 0.75 |m1 - m2| /
+                        // sqrt(1 + m2^2) off it
+                        let (m1, m2) = (1.0, (d - 0.25) / 0.75);
+                        let x0 = [27.25, 30.25][i];
+                        let off = made
+                            .vertices()
+                            .map(scx_brep::Vertex::point)
+                            .filter(|v| v.y.abs() < 1e-9 && (v.z - 9.0).abs() < 1e-6)
+                            .map(|v| (v.x - x0 - m2 * 0.75).abs() / fmath::hypot(1.0, m2))
+                            .fold(f64::INFINITY, f64::min);
+                        let first = 0.75 * (m1 - m2).abs() / fmath::hypot(1.0, m2);
+                        assert!(first > 0.05 && off < 5e-6, "{what}: {off} of {first}");
                     } else {
                         let why = made.map(|m| m.done.body).unwrap_err();
                         let named = matches!(why, InsertError::BesideOpening { edge, why: BesideWhy::Folds, .. } if edge == e);
