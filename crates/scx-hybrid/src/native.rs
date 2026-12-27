@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Queries on finished SCX geometry. Point samples use the kernel's floating
 //! point inversions. Cell bounds use only conservative geometric enclosures.
+mod cell;
 mod index;
 mod primitive;
 mod projection;
@@ -9,6 +10,7 @@ pub use projection::{Projection, ProjectionGradient};
 mod support;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
+pub use cell::CellReport;
 use primitive::Primitive;
 use report::Estimate;
 pub use report::{DistanceLimit, DistanceReport};
