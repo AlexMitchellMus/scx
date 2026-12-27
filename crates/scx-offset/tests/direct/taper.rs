@@ -1015,3 +1015,40 @@ fn resize_countersink() {
         }
     }
 }
+
+/// An open mouth lies over the bore's seam. The bore shrinks to 2.95 while the
+/// cone turns about it, and the seam comes under the cone. At 30 degrees each
+/// corner of the mouth is still nearest its own old place, from 45 on not.
+/// The turn changes no volume: a cube of 20 less the bore and, by the angle
+/// about its axis, what the cone of 3.5 at the cap takes outside it.
+#[test]
+fn a_mouth_turned_off_the_bores_seam_is_made() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = countersink(cx);
+    let id = wall(&base);
+    let Surface::Cylinder(w) = base.face(id).unwrap().surface() else {
+        panic!()
+    };
+    let x = w.frame().x().as_vec();
+    let y = Vec3::Z.cross(x);
+    let slim = scx_surface::Cylinder::new(*w.frame(), mm(2.95), w.sense()).unwrap();
+    let cone = rim(&base).1;
+    let b = direct::move_faces(&base, &[cone], Motion::Translate(x * -0.6), cx)
+        .unwrap()
+        .body;
+    let (id, cone) = (wall(&b), rim(&b).1);
+    for turn in [30_f64, -30., 45., -45., 90.] {
+        let (s, c) = scx_num::fmath::sin_cos(turn.to_radians());
+        let by = Affine::translation((x * (1. - c) - y * s) * 0.6);
+        let to = b.face(cone).unwrap().surface().transformed(&by).unwrap().0;
+        let ask = [(id, Surface::Cylinder(slim)), (cone, to)];
+        let made = direct::replace_faces(&b, &ask, cx).unwrap().body;
+        assert!(
+            (valid(&made, cx) - 7_448.565_992_142).abs() < 1e-6,
+            "{turn}"
+        );
+        assert_eq!((made.faces().len(), made.edges().len()), (8, 18), "{turn}");
+    }
+}

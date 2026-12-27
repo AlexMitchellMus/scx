@@ -226,7 +226,7 @@ impl Meet {
         let across = [minor(y, l, u, j), minor(u, i, x, l), minor(x, j, y, i)];
         let by = by.enclosure();
         let gap = gap.map(|g| g.enclosure().div_ulp(by));
-        let [x, y, u] = gap.map(|g| g.mid());
+        let [x, y, u] = gap.map(Ivl::mid);
         let o = cone.origin();
         Self {
             height,
@@ -351,6 +351,49 @@ fn seam_on_cone(w: &Cylinder, c: &Cone, p: &Plane, zone: f64) -> Option<bool> {
     }
 }
 
+/// Whether both corners of an open mouth on a square cap lie nearer to their
+/// own new place than to the other corner's. The ordinary replacement ends an
+/// edge at the crossing nearest its old end, and does not close where the
+/// mouth has turned so far that this is the other corner. In doubt, `false`.
+fn corners_keep(
+    b: &Brep,
+    mouth: &Mouth,
+    [old, w]: [&Cylinder; 2],
+    [before, c]: [&Cone; 2],
+    p: &Plane,
+    zone: f64,
+) -> bool {
+    let z = c.frame().z().as_vec();
+    let m = p.frame().z().as_vec();
+    if z.cross(m).length() > 64. * f64::EPSILON {
+        return false;
+    }
+    let base = c.frame().origin();
+    // From the bore's axis to the cone's, across them.
+    let part = |c: &Cone, w: &Cylinder| {
+        let v = c.frame().origin() - w.frame().origin();
+        v - z * v.dot(z)
+    };
+    let (was, now) = (part(before, old), part(c, w));
+    let d = now.length();
+    let high = (p.frame().origin() - base).dot(m) / z.dot(m);
+    let rim = c.radius().mm() + c.slope() * c.sense().sign() * high;
+    let r = w.radius().mm();
+    let x = (r * r + d * d - rim * rim) / (2. * d);
+    let y = scx_num::vector3d::sqrt(r * r - x * x);
+    let (e, f) = (now * (1. / d), z.cross(now) * (1. / d));
+    let Some(edge) = b.edge(mouth.rim) else {
+        return false;
+    };
+    [edge.start().point(), edge.end().point()].iter().all(|q| {
+        let side = z.cross(was).dot(*q - old.frame().origin()).signum();
+        let v = *q - w.frame().origin();
+        let (along, across) = (v.dot(e) - x, v.dot(f) * side);
+        // Not a number where the circles do not cross.
+        hypot(along, across + y) - hypot(along, across - y) > zone
+    })
+}
+
 pub(super) fn event(
     b: &Brep,
     bevel: FaceId,
@@ -391,6 +434,12 @@ pub(super) fn event(
         let zone = b.resolution().zone().mm();
         if was != seam_on_cone(old_wall, before, old, zone)? || was == seam_on_cone(w, c, p, zone)?
         {
+            return None;
+        }
+        // perf: where the lower edge is whole and every corner finds its own
+        // place again, the ordinary replacement builds the same body in half
+        // the time. An edge split at the seam it does not always follow.
+        if !was && old == p && corners_keep(b, &mouth, [old_wall, w], [before, c], p, zone) {
             return None;
         }
     }
@@ -502,8 +551,22 @@ mod tests {
         }
     }
 
+    /// The cone's radius is stored 2^20 over the cap, and is known there only
+    /// to 1e-9. That it may be the contact's does not make it one.
+    #[test]
+    fn a_radius_known_too_loosely_makes_no_contact() {
+        let mm = Length::from_mm;
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0., z), Vec3::Z, Vec3::X).unwrap();
+        let far = 1_048_576.;
+        let w = Cylinder::new(at(0., 0.), mm(3.), Sense::Forward).unwrap();
+        let turn = core::f64::consts::FRAC_PI_4;
+        let c = Cone::new(at(0.5, far), mm(far + 3.5), turn, Sense::Forward).unwrap();
+        let p = Plane::new(at(0., 0.));
+        assert_eq!(target(&w, &c, &p, Vec3::Z, 1e-5, &mut || Some(())), None);
+    }
+
     /// Whichever point of a cap or of an axis is stored, the answer stays. In
-    /// each frame the points moved without rounding give what the near ones
+    /// each of 240 trials the points moved without rounding give what the near ones
     /// give. Those that rounding takes off the cap or the axis, by less than
     /// the step beside the contact, never make one.
     #[test]
