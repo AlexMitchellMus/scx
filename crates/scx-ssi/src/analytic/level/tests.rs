@@ -20,14 +20,15 @@ use crate::analytic::{Contact, Intersection, IntersectionCurve, intersect};
 
 const TOL: f64 = 1e-5;
 
-/// A ring torus about a line along z, its extent the tube angles `v` all the way round, or the
-/// half turn of `u` from `seam`.
+/// A ring torus about a line along z, its extent the angles `u` round it from `seam` and the tube
+/// angles `v`.
 #[derive(Clone, Copy, Debug)]
 struct Ring {
     o: Point3,
     major: f64,
     minor: f64,
     v: [f64; 2],
+    u: [f64; 2],
     seam: f64,
     /// Whether its frame points down, so that its own tube angles run the other way.
     down: bool,
@@ -40,6 +41,7 @@ impl Ring {
             major,
             minor,
             v: [0.0, FRAC_PI_2],
+            u: [0.0, TAU],
             seam: 0.0,
             down: false,
         }
@@ -61,8 +63,8 @@ impl Ring {
             self.v
         };
         let (lo, hi) = (
-            t.from_step(Point2::new(0.0, v0)),
-            t.from_step(Point2::new(TAU, v1)),
+            t.from_step(Point2::new(self.u[0], v0)),
+            t.from_step(Point2::new(self.u[1], v1)),
         );
         (
             Surface::Torus(t),
@@ -515,7 +517,12 @@ fn answered(tag: &str, a: &Window, b: &Window, truth: &[Point3]) -> bool {
     };
     let curves = match found.as_solved() {
         Some(Intersection::Empty) => &[][..],
-        Some(Intersection::Pieces { curves, .. }) => curves,
+        Some(Intersection::Pieces { curves, points }) => {
+            for p in points {
+                assert!(there(a, b, p.point), "{tag}: no section by {p:?}");
+            }
+            curves
+        }
         _ => panic!("{tag}: {found:?}"),
     };
     let points: Vec<(Point3, f64)> = curves
@@ -770,4 +777,53 @@ fn windows_where_the_circles_nearly_touch() {
         told > 200 && left > 200 && level > 600,
         "{told} told, {left} left, {level} level"
     );
+}
+
+/// The isolated points, no curve beside them.
+fn points(tag: &str, a: &Ring, b: &Ring) -> Vec<Point3> {
+    match solve(a, b).as_solved() {
+        Some(Intersection::Empty) => Vec::new(),
+        Some(Intersection::Pieces { curves, points }) => {
+            assert!(curves.is_empty(), "{tag}: {curves:?}");
+            points.iter().map(|p| p.point).collect()
+        }
+        other => panic!("{tag}: {other:?}"),
+    }
+}
+
+/// Two extents that hold one place of the section between them, on a side of each, meet there: a
+/// quarter of one tube above the line of centres and one of the other below it, up to an overlap
+/// or a gap within the tolerance. An extent that starts at the wall where the section ends, and so
+/// along it, is left to the general method.
+#[test]
+fn a_place_on_the_sides_of_both() {
+    let outside = |x: f64, u: [f64; 2]| Ring {
+        v: [-FRAC_PI_2, FRAC_PI_2],
+        u,
+        ..Ring::new(x, 9.0, 1.0)
+    };
+    for (d, high) in [(19.0, 0.75_f64.sqrt()), (18.0, 1.0)] {
+        for (over, held) in [(0.0, true), (0.4, true), (-0.4, true), (-4.0, false)] {
+            let tag = format!("d {d}, {over} over");
+            let a = outside(0.0, [-over * TOL / 10.0, FRAC_PI_2]);
+            let b = outside(d, [PI, 1.5 * PI]);
+            let mut found = points(&tag, &a, &b);
+            found.sort_by(|p, q| p.z.total_cmp(&q.z));
+            let at = [-high, high].map(|w| Point3::new(0.5 * d, 0.0, 4.0 + w));
+            assert_eq!(found.len(), if held { 2 } else { 0 }, "{tag}: {found:?}");
+            for (p, q) in found.iter().zip(at) {
+                assert!(p.distance(q) <= TOL, "{tag}: {p:?}");
+            }
+        }
+    }
+    let [a, b] = rounded(10.0, 10.0, 18.0, 1.0);
+    let [x, y] = foot(10.0, 10.0, 18.0);
+    let past = Ring {
+        u: [fmath::atan2(y, x), PI],
+        ..a
+    };
+    // A side that leaves along the section: an extent 2e-7 wider holds 4e-4 of it, so the pair is not
+    // answered in closed form (module docs, "What the extents keep").
+    let ((sa, ea), (sb, eb)) = (past.surface(), b.surface());
+    assert!(super::section(&sa, &ea, &sb, &eb, TOL).is_none());
 }

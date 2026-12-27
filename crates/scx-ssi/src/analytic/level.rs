@@ -35,6 +35,8 @@
 //! the tolerance of the middle `s = 0` the two sides are one curve through it: the extents hold a
 //! point that near past their sides, and two circles that cross by so little touch
 //! ([`super`]'s depth rule).
+//! Where a side of the one meets a side of the other on the section and no part of it lies beside
+//! in both, that place is an isolated point, as [`Clip::clip`] has it for the other closed forms.
 //!
 //! **Fitted and proved.** The curve is a C1 spline of cubics as [`super::crossing`]'s, each halved
 //! until it turns no more than [`TURN`] and is proved within the goal of both tubes. Along a cubic
@@ -90,7 +92,7 @@ use super::clip::{Axes, Clip, Part};
 use super::crossing::{
     Cubic, Place, ROUND, Run, TURN, clipped, hermite, norm, sub, times, written,
 };
-use super::{Intersection, IntersectionCurve};
+use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
 
 /// The deepest halving of a quarter turn of `s`.
 const DEPTH: u32 = 24;
@@ -141,12 +143,20 @@ pub(super) fn section(
         let of = |(s, closed)| pair.trace(s, closed, FIRST * goal, stray);
         pair.stretches(f, tol).into_iter().map(of).collect()
     };
-    let cut = |runs: &[Run], clip: &Clip<'_>| -> Option<Vec<Run>> {
+    let cut = |runs: &[Run], clip: &Clip<'_>| -> Option<Kept> {
         let sides = clip.sides();
-        let mut kept = Vec::new();
+        let mut kept = Kept::default();
         for run in runs {
-            let pieces = clipped(run, clip, &sides, tol)?;
-            kept.extend(pieces.into_iter().filter(|k| k.length() > tol));
+            let (parts, lone) = clipped(run, clip, &sides, tol)?;
+            kept.points.extend(lone);
+            for part in parts {
+                // As [`Clip::clip`] has it: a part no longer than the tolerance is a point.
+                if part.length() <= tol {
+                    kept.points.push(part.cubics.first()?.point(0.5)?);
+                } else {
+                    kept.runs.push(part);
+                }
+            }
         }
         Some(kept)
     };
@@ -166,12 +176,12 @@ pub(super) fn section(
         }
         let by = sign * whole;
         let clip = Clip::new(parts.0.widened(by), parts.1.widened(by), tol);
-        if !alike(&kept, &cut(&runs, &clip)?, tol) {
+        if !kept.alike(&cut(&runs, &clip)?, tol) {
             return None;
         }
     }
     let mut curves: Vec<IntersectionCurve> = Vec::new();
-    for run in &mut kept {
+    for run in &mut kept.runs {
         let proved = |q: &[[f64; 3]; 4]| {
             let off = pair.proved(q)?;
             (pair.sway(q, [pair.bent(q), off], 0.0)? <= stray).then_some(off)
@@ -181,7 +191,12 @@ pub(super) fn section(
         curve.on_surfaces = Some(Length::from_mm(goal));
         curves.push(curve);
     }
-    Some(Closed::Solved(Intersection::pieces(curves, Vec::new())))
+    let lone = |point| IntersectionPoint {
+        point,
+        contact: Contact::Transversal,
+    };
+    let points = kept.points.into_iter().map(lone).collect();
+    Some(Closed::Solved(Intersection::pieces(curves, points)))
 }
 
 /// The place where two such tubes not exactly alike and level touch by so little that nothing at the
@@ -200,17 +215,30 @@ pub(super) fn undecided(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> Option
     Some(Point3::new(x, y, z))
 }
 
-/// Whether two lots of pieces are the same but for their ends, each within `tol` of its own.
-fn alike(one: &[Run], two: &[Run], tol: f64) -> bool {
-    let ends = |r: &Run| Some([r.cubics.first()?.ends[0].p, r.cubics.last()?.ends[1].p]);
-    let beside = |a: &Run, b: &Run| {
-        let (Some(p), Some(q)) = (ends(a), ends(b)) else {
-            return false;
+/// What both extents hold of the section: its pieces, and the lone places on it.
+#[derive(Default)]
+struct Kept {
+    runs: Vec<Run>,
+    points: Vec<Point3>,
+}
+
+impl Kept {
+    /// Whether the two hold the same but for the pieces' ends and the places, each within `tol` of
+    /// its own.
+    fn alike(&self, two: &Self, tol: f64) -> bool {
+        let ends = |r: &Run| Some([r.cubics.first()?.ends[0].p, r.cubics.last()?.ends[1].p]);
+        let beside = |a: &Run, b: &Run| {
+            let (Some(p), Some(q)) = (ends(a), ends(b)) else {
+                return false;
+            };
+            a.closed == b.closed
+                && (a.closed || p.iter().zip(&q).all(|(p, q)| norm(sub(*p, *q)) <= tol))
         };
-        a.closed == b.closed
-            && (a.closed || p.iter().zip(&q).all(|(p, q)| norm(sub(*p, *q)) <= tol))
-    };
-    one.len() == two.len() && one.iter().zip(two).all(|(a, b)| beside(a, b))
+        self.runs.len() == two.runs.len()
+            && self.runs.iter().zip(&two.runs).all(|(a, b)| beside(a, b))
+            && self.points.len() == two.points.len()
+            && (self.points.iter().zip(&two.points)).all(|(p, q)| p.distance(*q) <= tol)
+    }
 }
 
 /// The two tubes in the axes of the module docs.

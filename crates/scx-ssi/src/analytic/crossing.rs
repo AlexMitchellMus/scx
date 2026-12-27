@@ -139,6 +139,15 @@ pub(super) struct Cubic {
 }
 
 impl Cubic {
+    /// The point at `t` of `[0, 1]`.
+    pub(super) fn point(&self, t: f64) -> Option<Point3> {
+        if t <= 0.0 {
+            return self.p.first().map(|p| Point3::from_array(*p));
+        }
+        let (head, _) = split(&self.p, t).ok()?;
+        head.last().map(|p| Point3::from_array(*p))
+    }
+
     /// The part from `t0` to `t1`.
     fn between(&self, [t0, t1]: [f64; 2]) -> Option<Self> {
         let (head, _) = split(&self.p, t1).ok()?;
@@ -730,7 +739,9 @@ pub(super) fn section(pair: &Pair, clip: &Clip<'_>, tol: f64) -> Option<Closed<I
     for stretches in pair.loops() {
         let runs = pair.trace(&stretches, FIRST * goal)?;
         for run in runs {
-            for mut kept in clipped(&run, clip, &sides, tol)? {
+            // The lone places are left out, as the pieces no longer than the tolerance are below.
+            let (parts, _) = clipped(&run, clip, &sides, tol)?;
+            for mut kept in parts {
                 // The joined cubic is a [`STUB`] longer than one that was proved within [`FIRST`]
                 // of the goal.
                 kept.joined(goal, |q| pair.proved(q), |p| pair.space(p))?;
@@ -758,13 +769,18 @@ struct Inside {
 ///
 /// The extents hold a point `tol` past a side, so a cubic whose joint lies that near past one
 /// is held to the joint, though the next cubic is not: such an end is taken back to the side.
+///
+/// With the places on the run that both extents hold and no part of it beside them: where a side
+/// of the one meets a side of the other on it.
 pub(super) fn clipped(
     run: &Run,
     clip: &Clip<'_>,
     sides: &[(Vec3, f64)],
     tol: f64,
-) -> Option<Vec<Run>> {
+) -> Option<(Vec<Run>, Vec<Point3>)> {
     let mut parts: Vec<Option<Inside>> = Vec::new();
+    // Each place the run is cut at or joined, with whether it goes on inside from there.
+    let mut places: Vec<(&Cubic, f64, bool)> = Vec::new();
     for (i, cubic) in run.cubics.iter().enumerate() {
         let mut cuts = vec![0.0, 1.0];
         for (n, k) in sides {
@@ -792,6 +808,7 @@ pub(super) fn clipped(
             let &[t0, t1] = w else { continue };
             let (head, _) = split(&cubic.p, 0.5 * (t0 + t1)).ok()?;
             let inside = clip.contains(Point3::from_array(*head.last()?));
+            places.push((cubic, t0, inside));
             match kept.last_mut() {
                 Some((span, was)) if *was == inside => span[1] = t1,
                 _ => kept.push(([t0, t1], inside)),
@@ -808,6 +825,19 @@ pub(super) fn clipped(
     if !run.closed {
         // An open run's ends are breaks.
         parts.push(None);
+        places.push((run.cubics.last()?, 1.0, false));
+    }
+    let mut lone: Vec<Point3> = Vec::new();
+    let mut before = places.last().is_some_and(|(_, _, inside)| *inside);
+    for &(cubic, t, inside) in &places {
+        if !before && !inside {
+            let p = cubic.point(t)?;
+            // Two sides cross the run at one place up to roundings.
+            if clip.contains(p) && !lone.iter().any(|q| q.distance(p) <= tol) {
+                lone.push(p);
+            }
+        }
+        before = inside;
     }
     let n = parts.len();
     let breaks: Vec<bool> = parts.iter().map(Option::is_none).collect();
@@ -841,7 +871,7 @@ pub(super) fn clipped(
             Some(p) => run.cubics.get(p.cubic)?.between(p.t).map(Some),
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(runs(parts))
+    Some((runs(parts), lone))
 }
 
 /// The run as one C1 cubic spline on its length, turned to run along `n_a x n_b` as it does at
