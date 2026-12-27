@@ -149,7 +149,7 @@ impl Cone {
 
     /// What the radius grows by per unit along the frame's own `z`: [`Cone::slope`] in the sense's
     /// sign, so the radius at the height `h` along the frame's z is `r + k h` with this `k`. A mirror
-    /// turns the sense and leaves the slope, which is counted along the cone's axis.
+    /// turns the sense and leaves the slope, which is counted along the cone's own axis.
     #[must_use]
     pub fn slope_along_z(&self) -> f64 {
         self.slope * self.sense.sign()
