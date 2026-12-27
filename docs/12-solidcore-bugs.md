@@ -9376,3 +9376,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (e5dbdcde30, every fix on, run): `TooLarge`, `BreaksThrough`, below 0.79; a round of 1 on the plain block with the ball taken out after it builds, and has that volume. With the ball's centre on the side it builds either way.
 - scx: builds both ways, Full clean.
 - Row: PF9820. Evidence: crates/scx-blend/tests/ball_under_round.rs.
+
+### `cylinder-wall-with-a-flat-not-moved-beside-its-round`
+
+**The wall of a drum with a flat, moved or turned after the flat's top edge is rounded, is refused.**
+
+- Input: a drum of radius 11 and height 17 cut by a flat 10.625 from its axis; the flat's top edge rounded 0.35; the wall turned 1e-4 rad about the line through (0, 0, 8.5) square to the flat. Also the drum with no round, its wall turned 0.01 the same way or moved 5 along the flat.
+- Truth: the turned wall's section has the first area over the cosine of the turn at every height, so the volume is the first one over that cosine; a move along the flat keeps it.
+- solidcore (d3f0f86edc, every fix on, run): refuses all of these. Of 2,208 moves and turns of six drums, with and without a round, it builds 325, all with the right volume, none of them rounded.
+- scx: builds these with the volumes above, Full clean; 1,937 of the 2,208 with the right volume, and 24 more, moves of 1e-6, as the body was.
+- Row: PF10341, PF10359. Evidence: crates/scx-blend/tests/turned_chord.rs.

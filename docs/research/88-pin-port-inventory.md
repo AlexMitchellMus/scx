@@ -172996,4 +172996,5 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
   | wall cut in two, one part moved | 2,944 | 1,865 | 2,360 | 0 |
 
   The other bodies are the same on both: moves of 1e-6, under the resolution, that leave the body as it was, and 32 where a flat only touches the moved wall, right on both. All the rest are refused by name. Of the 2,360, each goes back to its first volume when the move is undone; on main 630 of 1,865 do not.
+- solidcore (d3f0f86edc) refuses every rounded one, docs/12 `cylinder-wall-with-a-flat-not-moved-beside-its-round`. It builds three that are refused here, before and now: a flat 9 past the axis whose wall turns so far (0.4 rad, 1 rad) that the flat is gone, `NoPoint`.
 - Tests: scx-blend `turned_chord` (two of the author's; `a_wall_moved_along_its_chord_by_more_than_half_of_it_keeps_both_ends` is ours). sampled: none. retries: none. slow-downs: none; no further intersection is asked.
