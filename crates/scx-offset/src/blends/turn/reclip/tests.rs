@@ -24,7 +24,7 @@ fn stored(leaning: bool) -> [(Point3, Vec3); 2] {
         (1., 0.)
     };
     let n = Vec3::new(0.6 * k, 0.8 * k, z);
-    let far = 2_f64.powi(39);
+    let far = scx_num::fmath::powi(2., 39);
     [
         (Point3::new(15., 0., 0.), n),
         (Point3::new(0.8 * far + 15., -0.6 * far, 0.), n),
@@ -90,15 +90,15 @@ fn ring(sides: usize, r: f64) -> Vec<Segment> {
         .collect()
 }
 
-fn prism(sides: usize, r: f64, doc: &Document, cx: &mut Cx<'_>) -> (Brep, FaceId) {
-    let region = Region::new(ring(sides, r), vec![], doc.resolution()).unwrap();
+fn prism(sides: usize, r: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let region = Region::new(ring(sides, r), vec![], cx.doc.resolution()).unwrap();
     let made = extrude(&region, &Frame::WORLD, Span::new(mm(0.), mm(17.)), cx).unwrap();
     (made.body, made.faces.end)
 }
 
 /// A round bar between flats at x = -8 and 9, a many-sided hole through it, its bottom rim on one
 /// side bevelled 0.5: the body with its top, its bottom and the flat at 9.
-fn bored(sides: usize, doc: &Document, cx: &mut Cx<'_>) -> (Brep, [FaceId; 3]) {
+fn bored(sides: usize, cx: &mut Cx<'_>) -> (Brep, [FaceId; 3]) {
     use scx_boolean::{BooleanOp, boolean};
     let bar = cylinder(&Frame::WORLD, mm(10.), mm(17.), cx).unwrap().body;
     let frame = Frame::new(Point3::new(-8., -11., -2.), Vec3::Z, Vec3::X).unwrap();
@@ -106,7 +106,7 @@ fn bored(sides: usize, doc: &Document, cx: &mut Cx<'_>) -> (Brep, [FaceId; 3]) {
     let bar = boolean(&bar, &block.body, BooleanOp::Intersect, cx)
         .unwrap()
         .body;
-    let hole = prism(sides, 3., doc, cx).0;
+    let hole = prism(sides, 3., cx).0;
     let bar = boolean(&bar, &hole, BooleanOp::Subtract, cx).unwrap().body;
     let rim = bar.edges().find(|e| {
         matches!(
@@ -142,7 +142,7 @@ fn asked(
     d: f64,
     limit: u64,
     stopped: bool,
-    doc: &Document,
+    doc: Document,
 ) -> (Result<bool, OffsetError>, u64) {
     let mut pc = PlainCx::with_budget(limit);
     let stop = scx_num::budget::Stop::new();
@@ -150,7 +150,7 @@ fn asked(
         stop.set();
     }
     let by = || Some(faces.iter().map(|&f| (f, mm(d))).collect());
-    let plan = Recut::plan(b, faces, None, by, &mut pc.cx_stopping(doc, &stop));
+    let plan = Recut::plan(b, faces, None, by, &mut pc.cx_stopping(&doc, &stop));
     (plan.map(|p| p.is_some()), pc.charged())
 }
 
@@ -161,8 +161,8 @@ fn the_choice_is_paid_for_also_where_it_is_no() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let sides = 400;
-    let (plain, end) = prism(sides, 10., &doc, &mut pc.cx(&doc));
-    let (b, [top, bottom, flat]) = bored(120, &doc, &mut pc.cx(&doc));
+    let (plain, end) = prism(sides, 10., &mut pc.cx(&doc));
+    let (b, [top, bottom, flat]) = bored(120, &mut pc.cx(&doc));
     let cases = [
         (&plain, vec![end], sides, false),
         (&b, vec![top], 120, false),
@@ -170,7 +170,7 @@ fn the_choice_is_paid_for_also_where_it_is_no() {
         (&b, vec![flat], 4, true),
     ];
     for (body, faces, least, want) in cases {
-        let ask = |limit, stopped| asked(body, &faces, 0.625, limit, stopped, &doc);
+        let ask = |limit, stopped| asked(body, &faces, 0.625, limit, stopped, doc);
         let (said, all) = ask(u64::MAX, false);
         assert_eq!(said, Ok(want), "{faces:?}");
         assert!(all > least as u64, "{all} for {least} sides");
