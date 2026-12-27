@@ -1947,3 +1947,57 @@ fn a_side_drafted_just_under_a_right_angle_is_refused() {
         Err(LocalError::Unsupported(_))
     ));
 }
+
+/// All four sides of a block 20 x 20 x 10 drafted by 45 degrees meet in the tip (10, 10, 10). Its
+/// one round upright, of radius 5, touches the two walls beside it there half a turn on: the
+/// top's arc has gone to its circle's far side and the top is wound the wrong way round, though no
+/// edge of it crosses another. So for the draft from the top, and for the walls replaced.
+#[test]
+fn a_top_wound_the_wrong_way_round_by_its_arc_is_refused() {
+    let p = Point2::new;
+    let outline = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 15.0)),
+        Segment::arc(p(15.0, 15.0), p(20.0, 15.0), p(15.0, 20.0), Sense::Forward),
+        Segment::line(p(15.0, 20.0), p(0.0, 20.0)),
+        Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(10.0));
+    let b = with_cx(|cx| scx_make::extrude(&region, &Frame::WORLD, span, cx))
+        .unwrap()
+        .body;
+    let side = |n: Vec3| {
+        let on = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.999);
+        b.faces().find(on).unwrap().id()
+    };
+    let ways = [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y];
+    let faces = ways.map(side);
+    let leaned = ways.map(|n| {
+        let at = Point3::new(10.0, 10.0, 0.0) + n * 10.0;
+        let frame = Frame::new(at, n + Vec3::Z, Vec3::Z.cross(n)).unwrap();
+        Surface::Plane(Plane::new(frame))
+    });
+    let with: Vec<_> = faces.into_iter().zip(leaned).collect();
+    let refused = [
+        draft(&b, &faces, &floor(), up(), 45.0 * DEG).err(),
+        draft(
+            &b,
+            &faces,
+            &neutral([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]),
+            up(),
+            -45.0 * DEG,
+        )
+        .err(),
+        with_cx(|cx| scx_local::replace_faces(&b, &with, cx)).err(),
+    ];
+    for e in refused {
+        let passed = matches!(
+            e,
+            Some(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::EndsPassed { .. }
+            )))
+        );
+        assert!(passed, "{e:?}");
+    }
+}

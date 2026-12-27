@@ -2152,7 +2152,7 @@ pub(crate) const LOOP_BOX_PAD: f64 = 8.0;
 /// budget are refused by name. Where no seam edge cuts a periodic direction, or a loop wraps
 /// round it, loops are also told apart a whole period on. A plane face with an edge its
 /// reader does not take, or one whose region the planar check leaves undecided, is not
-/// checked here. Faces whose loops' boxes and joints stand apart
+/// checked here, but one left without an outer loop is refused. Faces whose loops' boxes and joints stand apart
 /// ([`loops_apart`]) are cleared without the exact check. A plane face whose loops pass a
 /// vertex more than once is judged with those corners cut ([`touches_hold`]).
 pub(crate) fn loops_hold(
@@ -2242,6 +2242,9 @@ fn judged(
             }
             continue;
         }
+        if crossings == Crossings::Refused && face.uv_box().is_none() {
+            return Err(inside_out(face).into());
+        }
         let Some(mut loops) = plane_held_loops(face) else {
             unsure(f)?;
             continue;
@@ -2275,6 +2278,23 @@ fn judged(
         }
     }
     Ok(())
+}
+
+/// The refusal of plane face `face` whose loops leave it no outer one: they wind the wrong way
+/// round, so it is all of its plane but what they hold. An arc whose ends went half its circle
+/// round turns a cap over so with no edge crossing another, and is named.
+fn inside_out(face: Face<'_>) -> ReplaceRefusal {
+    let arc = |u: scx_brep::Use<'_>| {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+            return None;
+        };
+        matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)).then(|| edge.id())
+    };
+    match face.uses().find_map(arc) {
+        Some(edge) => ReplaceRefusal::EndsPassed { edge },
+        None => ReplaceRefusal::LoopsUnchecked { face: face.id() },
+    }
 }
 
 /// [`judge_loops`]' finding on a face not on a plane, read from its uv loops alone (so the

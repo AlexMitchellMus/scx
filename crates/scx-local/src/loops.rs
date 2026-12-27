@@ -2880,7 +2880,7 @@ mod tests {
     /// the height `mean + x cos a + y sin a`, the angle `a` from `ends[i][0]` to `ends[i][1]`, or
     /// up the ruling where there is no wave. None where the face's own checks refuse it.
     fn round_loop(r: f64, sides: &[(Option<[f64; 3]>, [f64; 2])]) -> Option<Brep> {
-        use scx_curve::{AngleWave2, Ellipse, arcs::Arcs};
+        use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Ellipse, arcs::Arcs};
         use scx_num::units::Length;
 
         let high = |w: [f64; 3], a: f64| w[0] + w[1] * fmath::cos(a) + w[2] * fmath::sin(a);
@@ -2916,15 +2916,17 @@ mod tests {
                 let frame = Frame::new(Point3::new(0., 0., mean), normal, long).unwrap();
                 let radii = [fmath::hypot(r, amp), r].map(Length::from_mm);
                 let ellipse = Ellipse::new(frame, radii[0], radii[1], Sense::Forward).unwrap();
-                let wave = AngleWave2::new(arcs, top, Sense::Forward, mean, amp, 0.).unwrap();
+                // A level section is a rim, its pcurve as the kernel writes one.
+                let pcurve = if amp == 0. {
+                    let rim = AngleLine2::new(arcs, AngleAxis::U, top, Sense::Forward, mean, 0.);
+                    Curve2::AngleLine(rim.unwrap())
+                } else {
+                    let wave = AngleWave2::new(arcs, top, Sense::Forward, mean, amp, 0.);
+                    Curve2::AngleWave(wave.unwrap())
+                };
                 let (a, b) = (from.min(to) - top, from.max(to) - top);
                 let interval = Extent1d::new(a, b).unwrap();
-                (
-                    Curve::Ellipse(ellipse),
-                    Curve2::AngleWave(wave),
-                    interval,
-                    from < to,
-                )
+                (Curve::Ellipse(ellipse), pcurve, interval, from < to)
             } else {
                 let (z, rise) = (corners[i].1, corners[j].1 - corners[i].1);
                 let line = Line::new(on(corners[i]), Vec3::Z * rise).unwrap();
@@ -2981,6 +2983,30 @@ mod tests {
                     sign * e,
                     -sign
                 ));
+            }
+        }
+    }
+
+    /// A cut and a level rim that share a corner, closed by a ruling 1 radian on: the cut lies
+    /// along the rim there, or meets it again behind the corner, or `2 e` ahead of it.
+    #[test]
+    fn a_cut_leaves_a_level_rim_once() {
+        for r in [0.1, 1., 10.] {
+            for (joint, way) in [(0., 1.), (0., -1.), (1.2, 1.), (4., -1.)] {
+                for up in [-1., 1.] {
+                    let goes = |e: f64| {
+                        let (s, c) = fmath::sin_cos(joint + way * e);
+                        let cut = [up * r * fmath::cos(e), -up * r * c, -up * r * s];
+                        returns(r, [[0.; 3], cut], joint, joint + way)
+                            && returns(r, [cut, [0.; 3]], joint, joint + way)
+                    };
+                    let what = format!("{r} {joint} {way} {up}");
+                    assert!(goes(0.), "{what}: along it");
+                    assert!(goes(-0.1), "{what}: behind");
+                    for e in [0.4, 0.1, 0.01] {
+                        assert!(!goes(e), "{what}: again {e}");
+                    }
+                }
             }
         }
     }
