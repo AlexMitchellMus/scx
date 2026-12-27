@@ -1119,8 +1119,8 @@ pub struct Prepared<'a> {
     faces: Vec<FaceId>,
     chamfers: Vec<FaceId>,
     /// A refusal is kept only where it [`waits`], for a pick a motion may still build as a run
-    /// of rounds ([`with_round`]) or with a cut round left where it is ([`is_cut`]), and given
-    /// where it does not.
+    /// of rounds ([`with_round`]), with a cut round left where it is ([`is_cut`]) or with one a
+    /// recess cuts carried along ([`slide::may_carry`]), and given where it does not.
     turn: Result<Option<crate::blends::Turn>, OffsetError>,
     /// The rounds that `turn` does not carry: a motion that takes a picked face of theirs out of its
     /// plane, or a mitre over a cut, is refused.
@@ -1156,8 +1156,8 @@ const fn is_cut(e: &OffsetError) -> bool {
 /// # Errors
 ///
 /// Fails on an invalid selection, a stop, a spent allowance or a defect, and on a blend that
-/// cannot be taken off. For flats picked with a cylinder that last refusal is given by
-/// [`Prepared::apply`], where the motion cannot be built as such a run either.
+/// cannot be taken off. For a flat picked with a cylinder or beside a round cut by a
+/// spherical recess, [`Prepared::apply`] can give that refusal once the motion is known.
 pub fn prepare<'a>(
     body: &'a Brep,
     faces: &[FaceId],
@@ -1225,7 +1225,9 @@ pub fn prepare_with_chamfers<'a>(
         && (!corner.is_empty()
             || !chamfers.is_empty()
             || !waits(e)
-            || !is_cut(e) && with_round(body, &faces, still).is_none())
+            || !is_cut(e)
+                && with_round(body, &faces, still).is_none()
+                && !slide::may_carry(body, &faces, e))
     {
         return Err(e.clone());
     }
