@@ -400,7 +400,8 @@ pub enum DeleteUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A hole loop whose sense does not show (a loop round a cylinder, an unproved area).
+    /// A loop whose sense does not show: a hole's (a loop round a cylinder, an unproved area), or
+    /// one that winds round its surface once the gap is closed and needs a seam edge.
     LoopSense {
         /// The face.
         face: FaceId,
@@ -12373,7 +12374,8 @@ fn apply(
     // are fitted (FT6), as the face replacement's are. Analytic faces try exact trims first.
     let mut raised = Vec::new();
     for &f in &touched {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)
+            .map_err(|e| wound(f, e))?;
     }
     // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
     // read the way out), so its region is bounded about that normal: a loop that bounds a
@@ -12423,7 +12425,8 @@ fn apply(
             rec.surface = own;
         } else if let Some(kept) = continued_to_uses(&changed, &own, budget)? {
             rec.surface = kept;
-            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)
+                .map_err(|e| wound(f, e))?;
         }
     }
     let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
@@ -12930,6 +12933,18 @@ fn wide_enough(
         }
     }
     Ok(None)
+}
+
+/// The refusal of a face `f` of the body whose loop, closed, winds round its surface: it needs a
+/// seam edge there, which the closure does not lay (row `PF10420`: a cone's chamfered rim). Any
+/// other error is as it was.
+fn wound(f: FaceId, e: LocalError) -> LocalError {
+    match e {
+        LocalError::Defect(LocalDefect::Pcurves(scx_brep::PcurveWriteError::Winds { .. })) => {
+            DeleteUnsupported::LoopSense { face: f }.into()
+        }
+        e => e,
+    }
 }
 
 /// Writes face `f`'s pcurves, preferring exact analytic trims.

@@ -1,14 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! Heal a round clipped by two planes on a tilted cylinder. The
 //! original cylinder rim is the independent target for the repair.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use crate::sc::b3::{chamfer_ask, close, full_clean, has_vertex, vol};
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::{Document, EdgeShape, op::PlainCx};
 use scx_curve::Curve;
-use scx_local::{LocalError, LocalRefusal, ReplaceRefusal, delete_faces};
+use scx_local::{
+    DeleteUnsupported, LocalCause, LocalError, LocalRefusal, ReplaceRefusal, delete_faces,
+};
 use scx_num::{
     frame::Frame,
     units::Length,
@@ -186,9 +188,9 @@ fn a_farther_place_does_not_stand_in_for_a_nearest_one_that_is_refused() {
 }
 
 /// A tilted cone cut by a block, the rim of its top chamfered by 1.5 mm and the chamfer deleted.
-/// In closed form this ends in `Defect(Pcurves(Winds))`. With the cone's faces as nets it was
-/// refused, `NoMeet`, until the choice of the pair found one, and ends in the same defect now.
-fn tilted_cones_top_rim(on_nets: bool) {
+/// The pair that closes the gap is found, but the cone's loop then winds round it and the closure
+/// lays no seam edge: refused by name, on the cone in closed form and on nets.
+fn tilted_cones_top_rim(on_nets: bool, comes_back: bool) {
     let (s, c) = scx_num::fmath::sin_cos(0.05_f64);
     let d = Document::default();
     let mut pc = PlainCx::new();
@@ -227,19 +229,36 @@ fn tilted_cones_top_rim(on_nets: bool) {
         .filter(|f| stock.face(f.id()).is_none())
         .map(scx_brep::Face::id)
         .collect();
-    let healed = delete_faces(&b, &added, cx).unwrap().body;
+    let made = delete_faces(&b, &added, cx);
+    if !comes_back {
+        let e = made.unwrap_err();
+        let LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::LoopSense { face })) = e
+        else {
+            panic!("{what}: {e:?}");
+        };
+        assert!(stock.face(face).is_some(), "{what}: {face:?}");
+        return;
+    }
+    let healed = made.unwrap().body;
     full_clean(&healed, what);
     close(vol(&healed), vol(stock), 1e-9, what);
 }
 
 #[test]
-#[ignore = "PF10420: the deletion ends in Defect(Pcurves(Winds))"]
-fn a_tilted_cones_top_rim_comes_back() {
-    tilted_cones_top_rim(false);
+fn a_tilted_cones_top_rim_is_refused_by_name() {
+    for on_nets in [false, true] {
+        tilted_cones_top_rim(on_nets, false);
+    }
 }
 
 #[test]
-#[ignore = "PF10420: the deletion ends in Defect(Pcurves(Winds)), on nets too"]
+#[ignore = "PF10420: the closure lays no seam edge"]
+fn a_tilted_cones_top_rim_comes_back() {
+    tilted_cones_top_rim(false, true);
+}
+
+#[test]
+#[ignore = "PF10420: the closure lays no seam edge, on nets too"]
 fn a_tilted_cones_top_rim_on_nets_comes_back() {
-    tilted_cones_top_rim(true);
+    tilted_cones_top_rim(true, true);
 }
