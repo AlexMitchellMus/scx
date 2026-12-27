@@ -194,6 +194,7 @@ pub(super) fn section(
     let lone = |point| IntersectionPoint {
         point,
         contact: Contact::Transversal,
+        narrow: false,
     };
     let points = kept.points.into_iter().map(lone).collect();
     Some(Closed::Solved(Intersection::pieces(curves, points)))
