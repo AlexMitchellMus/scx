@@ -439,6 +439,9 @@ square are normal numbers. A shorter side whose square underflows loses less tha
 
 - **The bound and the test.** The root `h + l` is within `2^-65`. The test is `h + l (1 + 129 2^-18) == h`.
   It fails for about 1 pair in 2,000. A root that is a double passes it.
+- **The bound, by hand.** The step's own error is far smaller, `2^-101.8`: the rest of the root and of the squares is at
+  most `2^-50.6` of the sum, its square over 8 is `2^-104.3`, and five roundings of the step make the remainder. So an
+  exact midpoint always fails the test. The largest error seen is `2^-104.8`.
 - **A side of 0.** The other side is the result at once, when it is in the range. The proof covers this.
 - **The last phase does not change.** `hypot_rare` has the text of the function before. It takes the pairs
   that fail the test, the longer sides outside the range, the infinities and the NaNs. It also takes a shorter
@@ -504,6 +507,10 @@ square are normal numbers. A shorter side whose square underflows loses less tha
   within the square of that factor, times `|h|`: below `2^-78` for `k` up to 4,096.
 - **The test** is that of §2, `h + l e == h`, with `e = 1 + 129 2^-18`. It leaves about 1 power in 2,000
   (seen: 1,490 of 3 million).
+- **The bound, by hand.** The pair is not made tidy between the steps, so its low part grows with `|n|`, to `2^-41` of the
+  high part, and its square is left out at each squaring: `2^-82.9` for the largest `|n|`, and `2^-81.4` with the
+  reciprocal. The test allows `2^-64.99`, so an exact midpoint always fails it. The largest error seen is
+  `2^-85.0`.
 - **The limits.** `|n|` is at most 4,096, and `x^|n|` is from `2^-900` to `2^900`. Every step moves away
   from 1. So a last power in this range shows that no step before it lost bits or overflowed. An `x` outside
   the range, also 0 and the infinities, goes to the slow path at once.

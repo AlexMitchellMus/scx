@@ -171157,3 +171157,19 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 34 million on wasm32, no difference.
 - slow-downs: an argument above 2048 pays about 2 cycles, and one that the test leaves pays for both paths.
 - pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-27), `hypot`
+
+**`fmath::hypot` has a fast path** (outside PR #735 by Mattias Grönlund, from his Fushimi): the root of the sum of the squares, one correction step in double-double, and a rounding test. What the test leaves goes to the function of before, unchanged. A side of 0, and a side too small to matter beside the other, have their result at once. No result changes. Research 70, section 4.5, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million pairs on x86-64 and x86-64-v3 together and 33 million on wasm32, and 24 million pairs at the limits of the early results on x86-64, x86-64-v3, wasm32 and aarch64, no difference.
+- slow-downs: a pair of zeros pays 1.5 ns, a ratio below the limit 2.5 ns, a pair outside the range 3 ns; one that the test leaves pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-27), `powi`
+
+**`fmath::powi` has a fast path** (outside PR #736 by Mattias Grönlund, with the squaring loop of his Fushimi) for `|n|` up to 4,096: repeated squaring in double-double, a reciprocal for a negative `n`, and a rounding test. What the test leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.6, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million powers on x86-64 and x86-64-v3 together and 32 million on wasm32, and 3.5 million at the limits of the early results on x86-64, x86-64-v3, wasm32 and aarch64, no difference.
+- slow-downs: a base of 0 pays 2 ns, a power outside `2^-900` to `2^900` 10 ns; one that the test leaves pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
