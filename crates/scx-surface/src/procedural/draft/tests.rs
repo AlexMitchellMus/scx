@@ -876,7 +876,8 @@ fn a_closed_wall_is_held_however_many_turns_out() {
         for far in [1e14_f64, 1e16, 3e17, 1e19, 1e30] {
             for u in [far, -far] {
                 let place = Point2::new(u.rem_euclid(1.1), 0.5);
-                let e = Extent2d::from_bounds(u, 0.4, u.next_up(), 0.6).unwrap();
+                // the one parameter: far enough out its neighbour is a turn away
+                let e = Extent2d::from_bounds(u, 0.4, u, 0.6).unwrap();
                 let at = s.point(place);
                 assert!(surf.box_over(e).unwrap().contains_point(at, 1e-12), "{u}");
                 let jet = s.jet::<1>(place, [Approach::Above; 2]);
