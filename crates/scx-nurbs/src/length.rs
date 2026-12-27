@@ -148,6 +148,11 @@ pub enum LengthError {
         /// A parameter inside the span.
         at: f64,
     },
+    /// An ellipse's range is so far from 0 that the quarter turns it is cut at are not told apart.
+    Quarters {
+        /// The range's lower end.
+        at: f64,
+    },
 }
 
 impl LengthError {
@@ -165,6 +170,7 @@ impl LengthError {
             Self::Width { .. } => "length_width",
             Self::Degree => "length_degree",
             Self::Span { .. } => "length_span",
+            Self::Quarters { .. } => "length_quarters",
         }
     }
 }
@@ -183,6 +189,9 @@ impl fmt::Display for LengthError {
             Self::Width { width } => write!(f, "a width of {width} is not finite and not negative"),
             Self::Degree => f.write_str("a curve of degree 0 has no length bracket"),
             Self::Span { at } => write!(f, "the knot span at {at} has no certified points"),
+            Self::Quarters { at } => {
+                write!(f, "the quarter turns from {at} on are not told apart")
+            }
         }
     }
 }
@@ -791,11 +800,18 @@ struct Halving<S> {
 }
 
 impl<S: Pieces> Halving<S> {
-    /// The first pieces: each part over its range.
-    fn of(parts: Vec<(S, f64, f64)>) -> Result<Self, LengthError> {
+    /// The first pieces: each part over its range. `pay` is asked for nothing at every
+    /// [`SUM_EVERY`]th, a poll.
+    fn of<E: From<LengthError>>(
+        parts: Vec<(S, f64, f64)>,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let mut spans = Vec::with_capacity(parts.len());
         let mut queue = BinaryHeap::with_capacity(parts.len());
-        for (span, lo, hi) in parts {
+        for (k, (span, lo, hi)) in parts.into_iter().enumerate() {
+            if k.is_multiple_of(SUM_EVERY) {
+                pay(0)?;
+            }
             let mid = 0.5 * (lo + hi);
             let p = span.piece(lo, hi).ok_or(LengthError::Span { at: mid })?;
             queue.push(Queued(spans.len(), Piece::of(lo, hi, p)));
@@ -857,7 +873,8 @@ impl Piece {
 }
 
 /// The first pieces of `c` over `range`: the range cut at the knots inside it, each on its
-/// knot span. `pay` is asked for all of them before the first is made.
+/// knot span. `pay` is asked for all of them before the first is made, the knots inside the range by
+/// their multiplicity and one more, and for nothing at every [`SUM_EVERY`]th, a poll.
 fn spans_of<E: From<LengthError>>(
     c: &NurbsCurve<3>,
     range: Extent1d,
@@ -883,7 +900,10 @@ fn spans_of<E: From<LengthError>>(
     breaks.push(b);
     breaks.dedup();
     let mut parts = Vec::with_capacity(breaks.len());
-    for w in breaks.windows(2) {
+    for (k, w) in breaks.windows(2).enumerate() {
+        if k.is_multiple_of(SUM_EVERY) {
+            pay(0)?;
+        }
         let [lo, hi] = *w else { continue };
         if hi <= lo {
             continue;
@@ -924,7 +944,8 @@ pub fn bracket_by_halving<S: Pieces>(
 
 /// [`bracket_by_halving`] of a length that is proved at most `limit`, `None` where it is not: the
 /// halving ends as soon as the length is proved more. `pay` is asked for each further piece before it
-/// is made, the `parts` being the caller's; its error ends the halving.
+/// is made, the `parts` being the caller's, and for nothing, a poll, at every [`SUM_EVERY`]th of the
+/// `parts` and before the answer; its error ends the halving.
 ///
 /// # Errors
 ///
@@ -935,13 +956,17 @@ pub fn bracket_up_to_by_halving<S: Pieces, E: From<LengthError>>(
     width: f64,
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Option<LengthBracket>, E> {
-    for width in [limit, width] {
-        if !(width.is_finite() && width >= 0.0) {
-            return Err(LengthError::Width { width }.into());
-        }
-    }
+    sizes([limit, width])?;
     let b = halved(parts, width, limit, pay)?;
     Ok((b.upper <= limit).then_some(b))
+}
+
+/// A limit and a width, each finite and not negative.
+fn sizes(of: [f64; 2]) -> Result<(), LengthError> {
+    match of.into_iter().find(|x| !(x.is_finite() && *x >= 0.0)) {
+        Some(width) => Err(LengthError::Width { width }),
+        None => Ok(()),
+    }
 }
 
 /// The halving of [`bracket_by_halving`], ended too where the length is proved more than `limit`.
@@ -960,7 +985,7 @@ fn halved<S: Pieces, E: From<LengthError>>(
         });
     };
     let at = 0.5 * (first.1 + last.2);
-    let mut h = Halving::of(parts)?;
+    let mut h = Halving::of(parts, pay)?;
     let mut pieces = h.queue.len();
     let mut halvings = 0_usize;
     let mut floored = false;
@@ -994,6 +1019,7 @@ fn halved<S: Pieces, E: From<LengthError>>(
     } else {
         Some(Short::Cap)
     };
+    pay(0)?;
     Ok(LengthBracket {
         lower,
         upper,
@@ -1022,7 +1048,7 @@ pub fn at_most_by_halving<S: Pieces>(
     if parts.is_empty() {
         return Ok(Some(true));
     }
-    let mut h = Halving::of(parts)?;
+    let mut h = Halving::of(parts, &mut |_| Ok::<_, LengthError>(()))?;
     let mut pieces = h.queue.len();
     let mut halvings = 0_usize;
     let most = most.min(MAX_PIECES);
@@ -1099,7 +1125,8 @@ impl NurbsCurve<3> {
 
     /// [`NurbsCurve::length_bracket`] of a length that is proved at most `limit`, `None` where it is
     /// not ([`bracket_up_to_by_halving`]). `pay` is asked for every piece before it is made, those the
-    /// knots cut among them, and its error ends the search: a caller's allowance and its stop.
+    /// knots cut among them, and for nothing, a poll, as the pieces go and before the answer. Its error
+    /// ends the search: a caller's allowance and its stop.
     ///
     /// # Errors
     ///
@@ -1111,9 +1138,12 @@ impl NurbsCurve<3> {
         width: f64,
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<LengthBracket>, E> {
+        sizes([limit, width])?;
         let parts = if range.max() > range.min() {
             spans_of(self, range, true, pay)?
         } else {
+            // of no length, where it is within the domain
+            self.length_bracket(range, width)?;
             Vec::new()
         };
         bracket_up_to_by_halving(parts, limit, width, pay)

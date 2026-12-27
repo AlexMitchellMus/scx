@@ -386,7 +386,7 @@ impl Curve {
             _ => {
                 let (conic, lo, hi) = self.conic_parts(range)?;
                 return Ok(scx_nurbs::length::bracket_by_halving(
-                    conic.parts(lo, hi),
+                    conic.parts(lo, hi)?,
                     width,
                 )?);
             }
@@ -439,7 +439,7 @@ impl Curve {
             _ => {
                 let (conic, lo, hi) = self.conic_parts(range)?;
                 Ok(scx_nurbs::length::at_most_by_halving(
-                    conic.parts(lo, hi),
+                    conic.parts(lo, hi)?,
                     limit,
                     most,
                 )?)
@@ -468,6 +468,8 @@ impl Curve {
             stop.check()?;
             Ok(budget.charge(pieces)?)
         };
+        // asked of nothing: a poll
+        pay(0)?;
         match self {
             Self::Line(_) | Self::Circle(_) => {
                 pay(1)?;
@@ -483,8 +485,9 @@ impl Curve {
             }
             _ => {
                 let (conic, lo, hi) = self.conic_parts(range)?;
-                let parts = conic.parts(lo, hi);
-                pay(u64::try_from(parts.len()).unwrap_or(u64::MAX))?;
+                pay(1)?;
+                let parts = conic.parts(lo, hi)?;
+                pay(u64::try_from(parts.len().saturating_sub(1)).unwrap_or(u64::MAX))?;
                 scx_nurbs::length::bracket_up_to_by_halving(parts, limit, width, &mut pay)
             }
         }
