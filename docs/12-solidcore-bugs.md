@@ -340,6 +340,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Low-level numbers**
 
+- [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
+- [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
 - [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
 - [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
 - [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
@@ -3381,6 +3383,28 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (by reading, geom/global_solver.rs): `sqrt(max) - tol < distance` and `sqrt(min) + tol > distance` drop the branch, which hold for any box the test before them lets through; the signs are the wrong way round, and the least and greatest distance tests have them right.
 - scx: the tolerance widens the distance (PR #883); no solve of the kernel uses the operation.
 - Evidence: scx-algo `global_solve::tests::at_distance_keeps_boxes_within_the_tolerance_of_the_distance`.
+- Row: none (scx right). Seen: current pin.
+
+### `flat-boxes-that-cross-far-out-called-disjoint`
+
+**Two flat boxes that cross far from the origin are said to be apart.**
+
+- Input: two boxes of no thickness in one plane about one centre, 2 by 4, their axes turned at random in the plane; coordinates of 1e4 and more.
+- Truth: they share their centre.
+- solidcore (by reading, geom/pseudo_box.rs `some_plane_separates`; the numbers are of scx's copy of it before PR #888): a corner is outside a face plane from a distance of 1e-12 on, at any distance from the origin, so the rounding of the two dot products separates them.
+- scx: a gap counts only past the rounding of the whole test, `64 u` times the reach of the two boxes.
+- Evidence: scx-algo `pbox_planar_truth` `flat_boxes_that_cross_far_from_the_origin_are_not_disjoint`.
+- Row: none (scx right). Seen: current pin.
+
+### `spans-that-meet-past-the-seam-become-a-point`
+
+**Two spans of a circle that together cover it give the point where they meet.**
+
+- Input: `PeriodicExtent1d::add_interval` on `[0.5, 0.1]` of period 1 (across the seam) with the span 0.9 to 0.5 (across it too).
+- Truth: 0.5 round to 0.1 and 0.9 round to 0.5 leave nothing out: the full period.
+- solidcore: `[0.5, 0.5]`, a point; it takes the full period only where the spans overlap by more than its scaled zero.
+- scx: the full period, also where the ends meet to the scaled zero, as for the other cases of the same function.
+- Evidence: `pin_defects::pe_add_interval`; scx-num `periodic_extent1d::tests::two_spans_across_the_seam_that_meet_are_the_full_period`.
 - Row: none (scx right). Seen: current pin.
 
 ### `unit-of-extreme-vector`
