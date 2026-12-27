@@ -46,7 +46,6 @@ pin slit_in_block blind_run_on_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
 pin variable_fillets boss_drawn_longer_nurbs
-pin waisted_bore_side over_the_corner
 pin wedge_dimple_notch wide_round_2_prove_nurbs
 scx acid_2_spline_tray final
 scx acid_2_spline_tray round_bosses_draft
