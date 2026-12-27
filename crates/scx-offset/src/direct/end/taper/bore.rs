@@ -2,7 +2,7 @@
 //! A countersink shifted sideways can run out on one side of the
 //! hole. Its two closed rims then become two arcs meeting at their
 //! ends. The old seam cannot be stretched into that boundary.
-use super::super::flat::support::{add, between, cross, dot, length, mul, stored};
+use super::super::flat::support::{add, between, cross, dot, length, mul, plus, scaled, stored};
 use super::{Brep, EdgeId, FaceId, FaceSide, Surface};
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -116,7 +116,12 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     let origin = c.frame().origin();
     let h = dot(between(origin, p.frame().origin()), m).div_ulp(dot(m, z));
     let radius = add(c.radius().mm().into(), mul(h, k.into()));
-    let gap = between(origin, w.frame().origin());
+    // The axes are compared at the cap. Parallel but for the last digits,
+    // they part by it over the way from the bore's stored point.
+    let axis = stored(w.frame().z().as_vec());
+    let way = dot(between(w.frame().origin(), p.frame().origin()), m).div_ulp(dot(axis, m));
+    let part = plus(axis, scaled(z, (-1.).into()));
+    let gap = plus(between(origin, w.frame().origin()), scaled(part, way));
     let off = length(cross(gap, z)).div_ulp(length(z));
     let r = Ivl::from(w.radius().mm());
     if !off.is_finite() || off.hi >= r.lo - zone {
@@ -250,5 +255,27 @@ mod tests {
                 assert!(told(0.5 + step, cap, bore).is_none(), "{step} {cap} {bore}");
             }
         }
+    }
+
+    /// The bore's axis leans by 2^-47 and its stored point lies 2^20 down.
+    /// At the cap it stands 2^-27 aside, and the contact goes with it.
+    #[test]
+    fn a_far_point_on_a_leaning_axis_moves_the_contact() {
+        let mm = Length::from_mm;
+        let step = 1. / 134_217_728.;
+        let told = |d: f64| {
+            let lean = Vec3::new(step / 1_048_576., 0., 1.);
+            let low = Point3::new(0., 0., -1_048_576.);
+            let w = Frame::new(low, lean, Vec3::X).unwrap();
+            assert_eq!(w.z().as_vec().x, lean.x);
+            let w = Cylinder::new(w, mm(3.), Sense::Forward).unwrap();
+            let at = |x: f64| Frame::new(Point3::new(x, 0., 0.), Vec3::Z, Vec3::X).unwrap();
+            let turn = core::f64::consts::FRAC_PI_4;
+            let c = Cone::new(at(d), mm(3.5), turn, Sense::Forward).unwrap();
+            target(&w, &c, &Plane::new(at(0.)), Vec3::Z, 1e-5)
+        };
+        assert!(told(0.5).is_none());
+        assert!(matches!(told(0.5 + step), Some(Ring::Touch)));
+        assert!(told(0.5 + 2. * step).is_none());
     }
 }
