@@ -38,6 +38,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin, Origins,
 };
 use scx_local::TANGENT_ANGLE;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -178,8 +179,17 @@ fn rounds(body: &Brep, asked: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
 
 /// Whether the faces across `edge` are tangent all along it (an undecided edge is not).
 pub(crate) fn tangent(body: &Brep, edge: EdgeId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
-    let mut budget = cx.budget();
-    match tangent_all_along(body, edge, TANGENT_ANGLE, &mut budget, cx.stop) {
+    tangent_within(body, edge, &mut cx.budget(), cx.stop)
+}
+
+/// [`tangent`], charged to `budget`.
+pub(crate) fn tangent_within(
+    body: &Brep,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    match tangent_all_along(body, edge, TANGENT_ANGLE, budget, stop) {
         Ok(t) => Ok(matches!(t, Tangency::Tangent { .. })),
         Err(BodyqError::Cancelled) => Err(OffsetError::Stopped),
         Err(BodyqError::Exhausted { .. }) => Err(OffsetError::Exhausted),
@@ -810,7 +820,7 @@ mod tests {
                 .collect(),
         };
         for before in [true, false] {
-            let stop = scx_num::budget::Stop::new();
+            let stop = Stop::new();
             if before {
                 stop.set();
             }

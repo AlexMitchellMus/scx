@@ -558,7 +558,8 @@ pub enum BlendWhy {
     /// The face is a net that runs on smoothly into the moved face and into another one, as a
     /// round between them does, and it is not read as a round of one radius. Moved as an
     /// ordinary face it would be cut where the moved face now passes, and touch it no more
-    /// (row `PF8350`).
+    /// (row `PF8350`). So too a round, a cylinder or a torus, that a third face cuts along its rails:
+    /// a bar out of its side, or a slot in it (row `PF9819`).
     Unread,
     /// The round stops square at the round `at` of another radius, both tangent to one face there,
     /// and both grow with the body. Grown, they meet along a curve that starts in the point where
@@ -871,8 +872,9 @@ pub enum OffsetError {
     Exhausted,
     /// The offset's result could not be shown free of two faces passing through each other:
     /// the crossing search left the pair `a`, `b` (faces of the result, lower id first)
-    /// undecided, for `why` (a spent share of the budget, a contact it cannot enclose, a
-    /// tangent meeting). Not a change of topology and not a spent budget as such (PF2490).
+    /// undecided, for `why` (a spent share of the budget, a contact it cannot enclose, or the
+    /// check could not separate the faces at their shared corner). Not a change of topology and
+    /// not a spent budget as such (PF2490).
     FacesUndecided {
         /// The lower face of the result.
         a: FaceId,
@@ -1316,7 +1318,9 @@ impl fmt::Display for OffsetError {
                     Why::Enclosure => "a boundary could not be enclosed",
                     Why::Tangent => "they leave an edge in one direction",
                     Why::Contact => "they lie along each other",
-                    Why::TangentCorner { .. } => "they are tangent at a corner they share",
+                    Why::TangentCorner { .. } => {
+                        "the check could not separate the faces at their shared corner"
+                    }
                     _ => "the search could not settle it",
                 }
             ),

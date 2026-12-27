@@ -24,7 +24,7 @@ use scx_bodyq::{ConvexAlong, convex_along};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, Located, Locus};
 use scx_curve::{Circle, Curve};
-use scx_local::TANGENT_ANGLE;
+use scx_local::{LocalCause, LocalError, LocalRefusal, TANGENT_ANGLE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -162,6 +162,32 @@ pub(super) fn renamed(
         return e;
     }
     unsupported(face, BlendWhy::Cut { by: only(&cut) })
+}
+
+/// What a cut round among `carried` is refused by where taking the rounds off fails: the first that
+/// is cut, and its wall as in [`only`]. The removal names faces and not which of them is in its way,
+/// but of a round that is cut and not taken off it is true that it is not made again.
+pub(super) fn first_cut(body: &Brep, carried: &[Carried]) -> Option<(FaceId, Option<FaceId>)> {
+    carried.iter().find_map(|c| {
+        let cut = walls(body, c);
+        (!cut.is_empty()).then(|| (c.face, only(&cut)))
+    })
+}
+
+/// The refusal `e` of a removal, named after the cut round `cut` ([`first_cut`]) that was to come
+/// off by it. Any other error stands.
+pub(super) fn not_off(cut: Option<(FaceId, Option<FaceId>)>, e: OffsetError) -> OffsetError {
+    let refused = matches!(
+        &e,
+        OffsetError::Local(
+            LocalError::Refused(LocalRefusal::Delete(_))
+                | LocalError::Unsupported(LocalCause::Delete(_))
+        )
+    );
+    match cut {
+        Some((face, by)) if refused => unsupported(face, BlendWhy::Cut { by }),
+        _ => e,
+    }
 }
 
 /// The wall of a round only one wall cuts; of several, which one is in the way is not told.
