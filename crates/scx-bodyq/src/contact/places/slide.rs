@@ -11,10 +11,9 @@ use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Cone;
+use scx_surface::{Cone, Surface};
 
 use super::least::lowest;
 use super::shape::Shape;
@@ -507,31 +506,32 @@ fn spokes(s: &Stand<'_>, m: Vec3) -> f64 {
     let faces = s.faces.iter().filter_map(|&f| s.body.face(f));
     faces
         .filter(|&f| has_apex(f, id))
-        .filter_map(|f| lines_gain(f, id, s.point, m))
+        .filter_map(|f| lines_gain(f, id, m))
         .fold(0.0, f64::max)
 }
 
 /// The most a unit move gains along `m` on the straight lines of the cone `f` lies on that leave its
-/// apex, the vertex `id` at `apex`, into the face. `None` where it has none.
+/// apex, the vertex `id`, into the face. `None` where it has none.
 ///
 /// The unit directions of the lines run round a circle about the axis, so what one gains is
 /// `level + x cos + y sin` of the angle about it: at most `level + hypot(x, y)`, or what it is at an end
 /// of the lines the face has, where the best is none of them. The collapsed edge at the apex runs over
 /// just those the face has.
-fn lines_gain(f: Face<'_>, id: VertexId, apex: Point3, m: Vec3) -> Option<f64> {
-    let uv = f.uv_box()?;
-    // the lines run along v, away from the apex into the box
-    let v = 0.5 * (uv.y_min() + uv.y_max());
+///
+/// The circle is read from the cone's axes and slope, never from points of it: far from the origin
+/// the rounding of a point is far more than a slope that counts, over the length of a short cone.
+fn lines_gain(f: Face<'_>, id: VertexId, m: Vec3) -> Option<f64> {
+    let Surface::Cone(cone) = f.surface() else {
+        return None;
+    };
     // u is the arcs' parameter of the angle about the axis, not the angle
     let arcs = Cone::arcs();
-    let turn = arcs.length();
-    let gain = |u: f64| {
-        let way = f.surface().point(Point2::new(u, v)) - apex;
-        way.normalized().map(|w| w.as_vec().dot(m))
-    };
-    let (on, side, back) = (gain(0.0)?, gain(0.25 * turn)?, gain(0.5 * turn)?);
-    let level = 0.5 * (on + back);
-    let (x, y) = (0.5 * (on - back), side - level);
+    // a cone has the one nappe that opens from its apex: along its axis where the slope is positive,
+    // against it where it is negative
+    let (frame, k) = (cone.frame(), cone.slope());
+    let long = fmath::hypot(1.0, k);
+    let level = k.signum() * cone.sense().sign() * frame.z().dot(m) / long;
+    let [x, y] = [frame.x(), frame.y()].map(|e| k.abs() * e.dot(m) / long);
     let top = fmath::atan2(y, x);
     let most_over = |u: Use<'_>| {
         let (from, to) = match u.geom() {
@@ -565,7 +565,6 @@ mod tests {
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
-    use scx_surface::Surface;
     use scx_testkit::bodies::made::{block, cone};
 
     use super::*;
