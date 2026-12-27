@@ -174555,3 +174555,54 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
   both ran along one side of its cut and the face's loop stood open by the whole turn, refused `AtSeam`. The image read is now moved to the copy the old one was on (`unroll::to_copy_of`), proved against the edge over its whole length there, on the same
   budget and stop, and records that bound. Not proved within the aim, it stays where it was with its own bound.
 - Tests: scx-blend `insert/run_on_image`, `sc_d3_ball_rims`. sampled: none. retries: none. slow-downs: the moved image is proved once more.
+
+## PF9581 as built (12-27, PR #602): a block's edges run along its frame wherever it stands
+
+- `scx_make::block` made an edge's direction by subtracting its two placed corners. Turned and far out the corners are rounded, so the edge leaned off its faces: 4.6e-12 on a 21 mm
+  block at (630000, -220500, 693000), 3e-11 where the shortest side is 0.7. A chamfer takes its plane from the edge and leans with it.
+- What a user met: a bevel that broke into a round recess, moved back off it. `direct::return_bevel` asks that the bevel be square to the block's ends to 128 roundings, does not
+  find it so, and the local move refuses, `GapDoesNotClose`.
+- Cure (the author's): the displacement is formed from the frame's axes and the sizes, before the origin is added (`Assembly::line_by`). It is kept where it ends within the resolution of
+  the far corner's vertex; else the edge takes the chord. The first asker makes an edge; a block asks for all twelve before its faces do, so no order matters.
+- The end is then off its vertex by the rounding of the corners: 1.2e-10 at 7e5, 1.2e-7 at 1e9, 2e-6 at 1e10. The chord takes over where that is more than the resolution. At 1e-5 that is past 1e11
+  for a block square to its axes; a turned one is not made that far out, before or now.
+- **Ordinary places.** Square to the axes, whole sizes at whole, half or decimal places: the same bits. Else the last bits of a direction move, to what they are at the origin.
+- **Bevels moved back** off a ball or a bore (3,264, to 1e7; the bore needs PR #595; measured 12-26 on an earlier main): 552 refused before are built with the closed volume, none lost; 136 stay refused, all exactly to the ridge.
+- **Other moves of a bevel** (4,536; none, a drill, a dimple or a bore, short of the ridge, at it and past it; measured 12-27 on main d9d18e1004), against this branch without the author's commit: the same but for three exactly to the ridge of a dimple, refused now, two at 6.93e5 and one at 1e7.
+  Whether such a move is told is up to the last bits there: of 49 tiny turns of each, 22, 22 and 32 are refused without the commit and 21, 26 and 37 with it. Nearer home none is refused.
+- **Turned at random**, 20,120 results by place, plain and NURBS twin, Prove and Sample, against main a06090b3ed: rounds and chamfers of an edge or of the three edges of one corner, joins, notches, a
+  ball pocket's rim. Plain bodies: all the same. Nets: 89 refused before are built (2 of them open), and 10 are lost, five ball pockets' rims in both modes, four at 7e5 and one at 5e6 (PF10607). The full check leaves 54 right bodies open that it closed
+  and closes 71 it left open; no finding. Of 480 rims of ball pockets at the origin main refuses 17; all are built.
+- Of 1,100 results from tiny turns of six of those rims main refuses 896 and this 832; 20 that main builds are refused, all from 7e5 out, and 84 the other way. The sixth, at 1e4, main refuses in 56 of 200 turns: all are built, and the request as it stands. No turn gave a wrong body.
+- **Corners of a block on nets 5e6 out.** `rib_march::Pair::correct_within` stops a Newton step under 5e-10 mm, where a coordinate is rounded by 9e-10: whether the mitre of two chamfers settled was up to its last bits, and its
+  end then ran out of the domain, `Untraced` (`RibNeedsGeneral` for rounds). Two analytic surfaces were already moved to the place first (PF9821). A net is now read less the place (`NurbsSurface::point_less`), from the stored control points about each foot
+  alone, so it is not copied and its size does not count; the point found is judged on the nets where they stand, as before. Of 7,800 results from tiny turns of thirteen such blocks 1,078 were refused with the edges as main makes them, and 1,170 with the author's; all build now, with the right volume.
+- **Cost of a far-out march on nets** (CI, least of 20): a correction of two nets of 32, 256 and 65,538 points each takes 0.9, 0.9 and 1.2 us, where near the origin it takes 0.7, 0.7 and 1.0. A march of 4 mm on them takes 105 us, 0.43 ms and 122 ms against 70 us, 0.22 ms and 46 ms: a span's fit reads every
+  knot it passes, near home too.
+- **A chamfer's section beside a line of its face** (on main too). A held chamfer's rail takes its rate from feet solved 4e-6 either side of a station. A ball's NURBS twin has a line at each quarter turn, and where the rim's section lies on
+  one, the two beside it run 6e-7 of a turn off it. `station::cover` encloses the partials over a box before it multiplies them by the plane's normal, so its box grew apart from the line by the square of a stretch's length, and
+  the rail ran out of work, refused with no box over no length. Where a stretch may reach a line the products are read from the span's middle by the second partials (`Cut::centred`). A stretch twice as long was tried after each that held, in vain beside a line, and one rim at the origin still ran out: after a try that does not hold the next waits twice as long.
+  The worst reading of a ball's net beside its lines takes 932 units of a station's 65,536, from 4,145.
+- **A section that ends on a line, 1.4e4 out** (on main too, by chance). The crossing with the line is kept between two places surely on either side of the section's plane, sought outwards in steps of eight times. The first, 2e-10 mm off, was within the
+  points' rounding and the next left 1.8e-9 mm between them, over the 1e-9 a crossing is told to: `NoSection`. `Graph::crossing` now closes in on the last place that did not tell (5e-10 here), and keeps that only where it places the crossing. From 7e5 out it does not, and such rims stay refused but by chance (PF10607).
+- **Two corners' chamfers at 7e5**, on nets, stand 1.99e-5 and 1.10e-4 mm3 off the ideal: 5491.275620291147 and 13312.54798338496. A limit of accuracy, measured: the trims stand up to 4.7e-7 and 2.6e-6 mm off the ideal planes, within the resolution.
+- **A post's foot rounded by 2 over a ball's pole**, the ball on a net, turned: 1.34e-5 mm3 off where it was 2e-8. The blend takes one band over the pole or two that meet there, by the last bits: 23 of 60 tiny turns took the two
+  without the change and 20 with it, every body right. The test's room there is 2e-5 now (`sphere_pole_named`); at 1, and on the ball itself, it stays 2e-6.
+- **A turned slit** (torus, tilt 15, chamfer 1.41, all under Prove): main proves the body; with the change the two bevels' crossing stops 5.4e-6 short, the pair of row `PF8736`. The body is right (69019.441448; an
+  integral apart from the kernel 69019.44144), nothing is found, and it owes `EditPairs`. At 15.0004 and 15.0009 the pair closes, before and after.
+- **Not cured: the other makers.** An extruded rectangle of the same sizes still refuses 345 of the 864 moves off a ball where the block refuses 68. `extrude` (prisms with it), `polyhedron` (wedges),
+  cylinder and cone seams, `revolve`, `loft`, sweeps, `sheet` faces and `scx_taper::writer` all subtract placed points.
+- pin (0b976da3bc): keeps the direction (its box's edges are iso-lines of planes on the frame), and yet refuses every move that takes the bevel off the recess or bore, at the origin too. Short of
+  the release it builds.
+- Tests: scx-make `block`, scx-offset `recess_breakthrough`, scx-surface `station`, scx-blend `nets_far_out`, `rib_march`, `sc_d3_ball_rims`, `groove_on_host`. sampled: none new. retries: none. slow-downs: a stretch that may reach a line reads
+  its slopes a second time; far out a net's piece is read twice in each correction of a march; a crossing whose first places do not tell reads up to eight more; `block` twelve sums more.
+
+## PF10049 as built (12-27): a crossing past an edge's end is at that end within the caller's reach
+
+- Two blocks on nets side by side, 7e5 out: an edge of one starts 1.2e-10 mm past the other's wall. `net_root` proves the crossing just before the edge's start, in a box that does
+  not hold the start, `NetRoot::over` answers none, and the union was refused `EdgeSurface`. `net_crossing` now takes the distance at which its caller takes a point and the net to touch, and answers the end where the end is proved within
+  it, both points' own roundings counted (`at_end`). With a distance of 0 the edge's interval is kept to. `NetRoot::over` itself is as it was.
+- `contact` gives the pair's reach, and takes a crossing at an end of an edge as its vertex only where its bound is within the reach.
+- No rounding stands in for the distance: an arc of radius 2^40 that stays 1e-4 mm off a plane is rounded by 1e-3 mm along the plane and does not meet it.
+- 2,640 unions of twins at 7e5 and 5e6: the 6 main refuses are built, right and clean, none lost.
+- Tests: scx-surface `net_crossing`, scx-blend `nets_far_out`. sampled: none. retries: none. slow-downs: none (one curve point, only where a crossing is proved past an end).
