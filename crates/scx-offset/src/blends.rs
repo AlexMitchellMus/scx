@@ -759,6 +759,10 @@ fn one_size_with(
 /// as a face about its own axis) or with a face at another distance. A read that ran out of
 /// budget or was stopped says nothing of the face and is passed up ([`OffsetError::spent`]).
 ///
+/// A round of an edge whose chain can't come off is refused for that ([`BlendWhy::Chain`], row
+/// `PF10504`): an upright of 5 with a rim of 3 rolled round it, moved as a face by 2, came out
+/// at 7 for 3, clean and without a word.
+///
 /// **Cost.** Only an asked cylinder, torus or stored blend is read: `identify`'s tangency
 /// proofs, two rail normals and the offset's side. A cylinder or torus asked with every face
 /// along its sides, or with one of them at another distance, is no pick, decided from the
@@ -832,7 +836,7 @@ fn picked(
     // (a face the read refuses is not proven a round: it is read by the routes)
     let (supports, r) = match read {
         Ok(Some((supports, AskSize::Radius(r), Section::Circle))) => (supports, r),
-        Err(e) if e.spent() => return Err(e),
+        Err(e) if e.spent() || (is_chain(&e) && rounds_an_edge(body, f, cx)?) => return Err(e),
         _ => return Ok(None),
     };
     let at = |g: FaceId| asked.get(&g).map(|e| e.mm());
@@ -881,6 +885,45 @@ fn picked(
         picked: true,
         stretches: None,
     }))
+}
+
+/// Whether `e` says that a round is one of a chain that can't come off.
+const fn is_chain(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Unsupported(OffsetUnsupported::Blend {
+            why: BlendWhy::Chain,
+            ..
+        })
+    )
+}
+
+/// Whether the cylinder or torus `f` lies between two faces along its sides that meet at an
+/// angle ([`at_an_angle`]): it rounds their edge, and moved as a face, about its own axis, it
+/// would leave both (row `PF10504`). The end of a slot, between parallel walls, would not.
+fn rounds_an_edge(body: &Brep, f: FaceId, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let surface = face.surface();
+    let sides: BTreeSet<FaceId> = face
+        .uses()
+        .filter(|u| rules(surface, u.edge().shape()))
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .filter(|&g| g != f && body.face(g).is_some_and(|n| n.surface() != surface))
+        .collect();
+    let mut normals = Vec::with_capacity(sides.len());
+    for g in sides {
+        match rail_normal(body, f, g, cx) {
+            Ok(n) => normals.push(n),
+            Err(e) if e.spent() => return Err(e),
+            Err(_) => return Ok(false),
+        }
+    }
+    let [a, b] = normals.as_slice() else {
+        return Ok(false);
+    };
+    Ok(at_an_angle([*a, *b]))
 }
 
 /// How a round moved alike with its supports is offset in place ([`in_place`]).

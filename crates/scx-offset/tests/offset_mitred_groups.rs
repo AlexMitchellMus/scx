@@ -681,3 +681,46 @@ fn two_picked_corners_do_not_change_each_other() {
         close(vol(&done.body), want, "two corners");
     }
 }
+
+/// An upright round under a smaller rim round, which rolls on it, is refused by name where it is
+/// picked with the rim or the top (row `PF10504`): moved as a face it came out at `r + d`, 31 to
+/// 45 mm3 over (the upright and the top by 0.5 gave 24412.695787 for 24381.477628).
+#[test]
+fn an_upright_under_a_smaller_rim_is_refused_by_name() {
+    let b = sized(&[
+        ([20.0, 0.0, 20.0], 3.0),
+        ([40.0, 15.0, 20.0], 3.0),
+        ([40.0, 0.0, 10.0], 5.0),
+    ]);
+    let is = |f: &FaceId, r: f64| {
+        matches!(b.face(*f).unwrap().surface(), Surface::Cylinder(c)
+            if (c.radius().mm() - r).abs() < 1e-9)
+    };
+    let all = cylinders(&b);
+    let rims: Vec<FaceId> = all.iter().copied().filter(|f| is(f, 3.0)).collect();
+    let up = all.iter().copied().find(|f| is(f, 5.0)).unwrap();
+    let (front, right, top) = (rims[0], rims[1], plane(&b, 2, 20.0));
+    for (picks, ds) in [
+        (vec![up, top], &[0.5][..]),
+        (vec![front, up], &[1.0, 2.0]),
+        (vec![front, up, top], &[1.0, 2.0]),
+        (vec![front, right, up], &[1.0, 2.0]),
+        (vec![front, right, up, top], &[1.0, 2.0]),
+    ] {
+        for &d in ds {
+            let asks: Vec<_> = picks.iter().map(|&f| (f, Length::from_mm(d))).collect();
+            let got = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx));
+            assert!(
+                matches!(
+                    got,
+                    Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                        face,
+                        why: BlendWhy::Chain,
+                    })) if face == up
+                ),
+                "{picks:?} by {d}: {:?}",
+                got.map(|m| vol(&m.body))
+            );
+        }
+    }
+}

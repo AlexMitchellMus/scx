@@ -174571,6 +174571,8 @@ One round alone was right, since then its mate is only carried. This is the pin'
   What each ball asks is read from the radii as planned. Two balls with a round in common, or joined by rounds of the very same radius that meet (`one_size_with`), are settled together at one radius, or the move is refused; a corner with nothing in common is not touched.
   A ball nobody picked is made again or not, without a word, as its rounds need.
 - **A read that ran out of budget or was stopped** (`spent`) is passed up by `picked` and by the read of the rounds behind (`behind::passed`). Taken for "no round", it sent the rounds on as faces, to a refusal with another cause.
+- **PF10504, refused by name:** an upright round of 5 under a rim of 3 that rolls round it, picked with a rim or the top. Its read ends in `Chain`, which `picked` took for "no round", so it moved as a face about its axis and grew: 24412.695787 for 24381.477628
+  at 0.5 with the top, clean. A round of an edge whose chain can't come off is refused now (`rounds_an_edge`); the end of a slot, between parallel walls, still moves as a face. To build it, the arc of the rim must come off with the upright and be made again by the corner.
 - Left: five rounds with a ball at each end of one of them, asked together, don't come off (`NeighbourCount`, scx-local's delete). A corner whose upright round differs from the top ones is no ball and refuses as before, but where the picked round vanishes: then the arc between stays at its size. Rounds stored as nets are not read when asked themselves: they move as faces, mostly refused.
 - sampled: none new. retries: none.
 - Tests: scx-offset `offset_mitred_groups.rs`, against closed forms or an own integral.
