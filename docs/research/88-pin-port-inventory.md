@@ -172775,6 +172775,7 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   the same polynomials in the same parameters. A stored blend's side continues by a formula of its own, so all its uses count.
 - **Undecided with promotion off:** in 10 of the moves (8 in Sample, 2 in Prove) the check can't settle the two net rounds
   against each other at their mitre (`SsiRefused`, `Stalled`). The volumes are right, and with promotion on all are clean.
+- **At the join (12-27):** the shell's test for a round in a corner (`drop.rs` `in_a_corner`, PF9145) reads its rails' normals on the round's own uses as well (`normal_at_middle`), as this row had it for every rail. One reading serves both; the projection PF9145 kept is gone, and with it its charge.
 
 ## PF10152 as built (12-27): cones read along their frame's z in a mirrored body
 
@@ -172786,5 +172787,6 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   - `extend.rs` `parallel`: a cone sheet grown past a rim ended in a defect or `PastCentre`.
   - `delete.rs` `seam_iso`: a rim round beside a cone's spline seam was `NotEnclosed`.
   - `replace/split.rs` `bevel_stop`: a bevel stop moved back to where the wall's round begins was `EdgeVanishes`.
-- **Checked** over 178 edits, each as made, mirrored in y and mirrored in z: no right body lost, no body that fails the check left, and all alike but 12. Those 12 move a bevel stop into a mirrored bar (`OffSurface`, a refusal as before): the split of a corner takes every face's own normal as pointing out of the part, which a mirror turns. Not cured here.
+- **Checked** over 178 edits, each as made, mirrored in y and mirrored in z: no right body lost, no body that fails the check left, and all alike but 12. Those 12 move a bevel stop into a mirrored bar (`OffSurface`, a refusal as before). The cause is inferred, not shown: the split of a corner seems to take every face's own normal as pointing out of the part, which a mirror turns. Not cured here.
+- **At the join (12-27):** two reads that came to main beside these six took the stored slope along the frame's z too: `delete.rs` `ruled_within` (a cone face's apex, PF9445) and scx-blend's `common_foot.rs` `Part::only` (how round a cone is at a foot, PF9673). Both take `slope_along_z` now, each with a test. No other crate's reads were gone through.
 - Tests: scx-local `delete_gaps`, `delete_reach`, `extend`; scx-blend `seam_spline`; scx-offset `direct/taper`. sampled: none. retries: none. slow-downs: none.
