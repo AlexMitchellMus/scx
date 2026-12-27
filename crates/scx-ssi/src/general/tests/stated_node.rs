@@ -1335,6 +1335,83 @@ fn a_shallow_loop_through_the_touch_on_another_sheet_is_walked() {
     }
 }
 
+/// The start of that loop on the ray from its common normal, where it lies at the touch itself: beside
+/// the end, on the other sheet, so none of the end's. With the four arms' starts it gives the loop its
+/// own walk; taken for the end's, the arms alone would be the answer.
+#[test]
+fn a_loop_s_start_at_the_touch_on_another_sheet_is_walked() {
+    let extent = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("extent"))
+    };
+    let (a, b) = (ground().0, bowl_over_saddle([2.9, 2.0]));
+    let (ae, be) = (extent(2.5, 1.5, 3.5, 2.5), extent(0.0, 0.0, 3.0, 1.0));
+    let (at, stop) = (Point3::new(3.0, 2.0, 0.0), Stop::new());
+    let first = extent(0.0, 0.0, 1.0, 1.0);
+    let budget = &mut Budget::unlimited();
+    let t = stated_node([&a, &b], [&ae, &first], at, RES, budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|| panic!("no node"));
+    let res = Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution"));
+    let survey = Survey::new(&a, &ae, &b, &be, [Accuracy::ZERO; 2], res, budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let found = survey.candidates();
+    let sheet = extent(2.0, 0.0, 3.0, 1.0);
+    let (pa, pb) = (found.piece_of_a(ae))
+        .zip(found.piece_of_b(sheet))
+        .unwrap_or_else(|| panic!("no piece"));
+    let starts = survey
+        .loop_starts(&PiecePair::new(pa, pb), budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let [start] = starts[..] else {
+        panic!("{starts:?}");
+    };
+    assert!((start.point - at).length() < 1e-9, "{start:?}");
+    assert!(t.is_beside([&a, &b], start.uv, start.point));
+    assert!(!t.holds([&a, &b], start.uv, start.point));
+
+    let arm = |x: f64, y: f64, side: Side| {
+        let on = [
+            Point2::new(3.0 + x, 2.0 + y),
+            Point2::new(0.5 * (1.0 + x), 0.5 * (1.0 + y)),
+        ];
+        let site = Site::Edge { surface: 0, side };
+        Seed::found(Point3::new(3.0 + x, 2.0 + y, 0.0), on, site)
+    };
+    let mut seeds = vec![
+        arm(0.0, 0.5, Side::VHigh),
+        arm(0.5, 0.0, Side::UHigh),
+        arm(0.0, -0.5, Side::VLow),
+        arm(-0.5, 0.0, Side::ULow),
+    ];
+    let mut walk = |seeds: &[Seed]| {
+        let (m, _) = search(
+            [&a, &b],
+            [&ae, &be],
+            seeds,
+            &[],
+            &[],
+            &[t],
+            RES,
+            RES,
+            Some(Length::from_mm(RES)),
+            None,
+            false,
+            Rule::CERTIFIED,
+            None,
+            &[],
+            true,
+            budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let closed = |b: &&Branch| matches!(b.ends, Ends::Closed);
+        (m.branches.len(), m.branches.iter().filter(closed).count())
+    };
+    assert_eq!(walk(&seeds), (4, 0));
+    seeds.push(start);
+    assert_eq!(walk(&seeds), (5, 1));
+}
+
 /// Two saddles that touch the ground at one place, on two sheets of one net: the crossing on the other
 /// sheet than the end is stated on is not the end's. An answer with the end's four arms lacks it, the
 /// survey keeps it beside the first one, and a march given it leaves the pair open. On the sheet the
