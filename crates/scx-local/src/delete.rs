@@ -11036,7 +11036,8 @@ enum Closing {
 /// stretch between an end's two old junctions has the least sum, so none of them lies there, and
 /// nothing but closing tells them apart. More than one that closes is [`Closing::Tied`]. Where
 /// none does, the refusal of one is the answer: past it a farther pair closes round the far side
-/// of a cylinder. A pair refused after one strictly nearer that left no length is passed over.
+/// of a cylinder. Where a spoke shrinks to nothing at a pair, no farther one stands in for it, and
+/// one that closes as near is [`Closing::Tied`] with it.
 /// With `trimmed` false the spokes are trimmed later, with more moved: then a pair whose ends pass
 /// or that leaves a spoke no length stands unless one alike closes. Any other error is the answer.
 fn closing(
@@ -11059,10 +11060,13 @@ fn closing(
     let mut maybe = false;
     let mut walk = pairs.walk();
     while let Some(pair) = walk.next(work.budget, work.stop)? {
+        // Nor does a farther one stand in where a spoke shrinks to nothing: that closure leaves a
+        // side of the gap no room, and the farther one folds it.
         let like = kept
             .as_ref()
             .map(|k| k.0)
-            .or_else(|| refused.as_ref().map(|r| r.0));
+            .or_else(|| refused.as_ref().map(|r| r.0))
+            .or(no_length);
         // The rest move them no less.
         if like.is_some_and(|k| pair.past(&k, tol)) {
             break;
@@ -11093,7 +11097,7 @@ fn closing(
             Err(LocalError::Refused(LocalRefusal::Replace(
                 e @ (ReplaceRefusal::EndsPassed { .. } | ReplaceRefusal::SeamPassed { .. }),
             ))) => {
-                if on && refused.is_none() && !no_length.is_some_and(|n| pair.past(&n, tol)) {
+                if on && refused.is_none() {
                     refused = Some((pair, trimmed.then(|| e.into())));
                 }
             }
@@ -11102,6 +11106,8 @@ fn closing(
         }
     }
     Ok(match (kept, refused) {
+        // One as near leaves a spoke no length: which of the two is nearer is not told.
+        (Some(_), _) if no_length.is_some() => Closing::Tied,
         (Some((pair, trims)), _) => Closing::One(pair, trims),
         (None, Some((_, Some(e)))) => return Err(e),
         (None, Some((pair, None))) => Closing::One(pair, None),

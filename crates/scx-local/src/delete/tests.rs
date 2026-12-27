@@ -3387,17 +3387,81 @@ fn two_places_that_close_as_well_are_rivals() {
             }
         }
     }
-    // A place past the far end turns the spoke back: the old end half way from 0.5 to 2.
-    let old = [[on(1.25); 2], [b.point(); 2]];
-    let places = [&[on(0.5), on(2.)][..], &[b.point()]];
-    let mut budget = Budget::unlimited();
-    let pairs = Ranked::new(&mut budget, &stop, old, ids, places, work.tol).unwrap();
-    let prior = BTreeMap::new();
-    let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true).unwrap();
-    assert!(
-        matches!(got, Closing::One(p, _) if p.a == on(0.5)),
-        "{got:?}"
+    // A place past the far end turns the spoke back and leaves it nothing. No farther one stands in
+    // for it, and as near as the one at 0.5 it leaves no answer.
+    for (from, want) in [(1.2, "half"), (1.25, "tied"), (1.3, "none")] {
+        let old = [[on(from); 2], [b.point(); 2]];
+        let places = [&[on(0.5), on(2.)][..], &[b.point()]];
+        let mut budget = Budget::unlimited();
+        let pairs = Ranked::new(&mut budget, &stop, old, ids, places, work.tol).unwrap();
+        let prior = BTreeMap::new();
+        let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true).unwrap();
+        let is = match got {
+            Closing::One(p, _) if p.a == on(0.5) => "half",
+            Closing::One(..) => "past the end",
+            Closing::Tied => "tied",
+            Closing::None => "none",
+        };
+        assert_eq!(is, want, "from {from}");
+    }
+}
+
+/// One spoke whose moved end could go to its other end, where nothing is left of it, or half way
+/// there. No farther place stands in for the one that leaves nothing, and of two as near neither
+/// is the answer.
+#[test]
+fn no_farther_place_stands_in_where_a_spoke_shrinks_to_nothing() {
+    use super::{Closing, Ranked, closing};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
     );
+    let edge = body.edges().next().unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        unreachable!()
+    };
+    let spokes = [(edge.id(), curve.clone())];
+    let (a, c) = (edge.start(), edge.end());
+    let b = body
+        .vertices()
+        .find(|v| ![a.id(), c.id()].contains(&v.id()));
+    let b = b.unwrap();
+    let on = |k: f64| a.point() + (c.point() - a.point()) * k;
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    let (none, half) = (c.point(), on(0.5));
+    let found = [none, half].map(|q| straight(xyz(q), xyz(b.point()), Contact::Transversal));
+    let ids = [[a.id(); 2], [b.id(); 2]];
+    for (from, want) in [(0.7, "half"), (0.75, "tied"), (0.8, "none")] {
+        let old = [[on(from); 2], [b.point(); 2]];
+        for at_a in [[none, half], [half, none]] {
+            for swap in [false, true] {
+                let (mut old, mut ids, at_b) = (old, ids, [b.point()]);
+                let mut places = [&at_a[..], &at_b[..]];
+                if swap {
+                    old.reverse();
+                    ids.reverse();
+                    places.reverse();
+                }
+                let mut own = Budget::unlimited();
+                let pairs = Ranked::new(&mut own, &stop, old, ids, places, work.tol).unwrap();
+                let prior = BTreeMap::new();
+                let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true).unwrap();
+                let is = match got {
+                    Closing::One(p, _) if [p.a, p.b].contains(&half) => "half",
+                    Closing::One(..) => "the end",
+                    Closing::Tied => "tied",
+                    Closing::None => "none",
+                };
+                assert_eq!(is, want, "from {from}");
+            }
+        }
+    }
 }
 
 /// Every pair of places in [`super::Ranked`]'s order, the ends' junctions two of `body`'s.
