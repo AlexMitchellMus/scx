@@ -751,8 +751,8 @@ impl<'t, 'a> Reader<'t, 'a> {
         Ok(Some((x, factor, v)))
     }
 
-    /// The requirement that a measurement of `kind` answers with the reference `r`.
-    /// Report missing details only once the measurement can be read.
+    /// The requirement that the measurement `measurement` of the set `set`, one of `kind`,
+    /// answers with the reference `r`. What it is read without goes to `lost`, only if it is read.
     fn requirement(
         &mut self,
         r: At<'t, 'a>,

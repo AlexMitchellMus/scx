@@ -174658,3 +174658,12 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+## PF10561 as built (12-27): the assembly path of a QIF nominal reference (PR #895, issue #889)
+
+- **What it adds** (scx-qif): `Requirement::nominal_path`, the path on the `CharacteristicNominalId` of the item measured. Two items of one nominal at two places of an assembly are told apart by it. It was named as left out (`CharacteristicNominalId/asmPathId`) before.
+- **The numbers are the schema's** (`QIFReferenceFullType`): `asmPathId` alone is a path of this document; with `asmPathXId` the first is the number of an external document and the second the path there. The nominal's own document has no part in it.
+- **Left out and named, per measurement** (`Skipped::NominalPath`): a number that is none, an `asmPathXId` alone, a document that is not listed. The value and the nominal stay. Two external documents under one number refuse the file (`qif_repeated_id`), as any repeated id.
+- Not followed: whether the path exists is not looked at, and no document is opened.
+- The work of a look at an item counts its long attributes, as before; nothing is copied but two numbers and the document's identifier.
+- Tests: scx-qif `qif/results.rs`. sampled: none. retries: none. slow-downs: none (two attribute looks a measurement, which it did before). No pin counterpart.

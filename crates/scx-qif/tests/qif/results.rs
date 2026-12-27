@@ -411,6 +411,38 @@ fn a_bad_nominal_path_leaves_the_value_and_the_part_alone() {
     }
 }
 
+/// Two numbers of one document are that document. Two documents under one number are refused:
+/// which of them a path is in, the file does not say.
+#[test]
+fn a_path_is_in_the_one_document_its_number_names() {
+    let list = [101, 102].map(|i| measured("Position", i + 100, "PASS", &item(i), ""));
+    let t = positions(
+        r#"<CharacteristicNominalId asmPathId="7" asmPathXId="71">55</CharacteristicNominalId>"#,
+        r#"<CharacteristicNominalId asmPathId="8" asmPathXId="71">55</CharacteristicNominalId>"#,
+        &list,
+    );
+    let one_twice = t.replacen(PLAN, uuid(7).as_str(), 1);
+    let r = results(one_twice.as_bytes()).unwrap();
+    assert_eq!(r.skipped, []);
+    let there = Some(Reference {
+        document: Some(uuid(7)),
+        id: 71,
+    });
+    let paths: Vec<_> = one(&r)
+        .iter()
+        .map(|m| &m.requirement.nominal_path)
+        .collect();
+    assert_eq!(paths, [&there, &there]);
+
+    let two = t.replacen(
+        "<ExternalQIFDocument id=\"8\">",
+        "<ExternalQIFDocument id=\"7\">",
+        1,
+    );
+    let e = results(two.as_bytes()).unwrap_err();
+    assert_eq!(e.name(), "qif_repeated_id");
+}
+
 /// Looking at a long path attribute again counts against the shared item's work limit.
 #[test]
 fn repeated_looks_at_a_long_nominal_path_are_bounded() {
