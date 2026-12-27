@@ -174785,7 +174785,7 @@ Each repair is the author's commit, with ours after it where named.
   the enclosure. It is cut only where the old tip is shown to be within the zone and the new one over it. Where a height is still not told (an edge as high as the zone to the last bits, a curve without an
   enclosure, a span with no number between its ends) the plain edit stands.
 - Such an open height can hide a tip of any size, so where it decides (low before and open after, or open before and not low after) the edit says so: `WarningKind::WebTipUnread` on the corner, with the
-  face, once for each corner and face, and not beside a tip that is cut there. The heights read for the warning alone (the new one after an open old one) have a grant of 1,024 units an edit beside its budget, poll the stop and are not in the report's work, so that no later step is refused for a warning: past the grant the warning is given.
+  face, once for each corner and face, and not at a corner whose own tip is cut (a corner beside it is said: another edge may be the open one). The heights read for the warning alone (the new one after an open old one) have a grant of 1,024 units an edit beside its budget, poll the stop and are not in the report's work, so that no later step is refused for a warning: past the grant the warning is given.
   Nothing is said of a side that is not told. (First built on the lower end alone, which took "not shown to rise" for "low", for the old tip too.)
 - The block goes 1024 zones round the tip at least, a measured margin: with 64 the Boolean lost its crossings with arcs of radius 100.
 - No tip: a corner of a piece of the same flat. A split flat with one piece moved has a step there, and its corners go over the other piece's plane by right (`offset_step_walls`, and the cap split
@@ -174793,15 +174793,17 @@ Each repair is the author's commit, with ours after it where named.
 - Back again: the piece of the top closes to its far corner, where the bevel then meets the two walls. `passes::closes_at` read faces bounded by lines only; it now reads a plane face with arcs for
   sides that run from the moved plane to one far corner. On nets, and by `replace_faces`, it is refused (`GapDoesNotClose`), as closing such a piece was before.
 - Table, 6,774 sequences of one to three moves: 0 wrong bodies, 0 that fail the Full check, no tip left whose corners stand higher than 0.96 zones (read at corners, not along edges). Of the 6,310 rows also in the first table of main, main b6eba297e0 had a
-  body in 3,584 that is wrong or fails a check, and in 5,389 one that is, or keeps a tip over a zone (13ca740d96: 3,589 and 5,395); 0 rows right on main are refused (2,276 end in `WebOver` where main left such a tip). The rows of
+  body in 3,584 that is wrong or fails a check, and in 5,389 one that is, or keeps a tip over a zone (13ca740d96: 3,589 and 5,395); 0 rows are refused that are right on main, as far as main's first wrong body (2,276 end in `WebOver` where main left such a tip). The rows of
   thin tips were chosen near the limit and swell these counts: without them main was wrong in 939 of 2,630. Two bores (radii 0.6,
   1, 1.7, rims 0.06 to 0.14 from the edge, 0.2 to 1.2 apart), three, a slot with four, a bore and a slot, a bore through the end, square pockets, leaning and blind bores, two bosses; ratios 0.3 to 4,
   turned, 1e3 and 1e5 off, 10 and 100 times larger, nets with promotion on and off, both proof modes; against an integral over the web and the chamfer made at once. Bodies 1000 times larger fail
   the Full check before any move and are not counted.
 - The limit goes with the document's zone: at 45 degrees moves up to 2.80 zones past the tip are refused and those from 2.86 on build, the same 1e3 and 1e5 off, 10 and 100 times larger, on nets, and at
   resolutions of 1e-4 and 1e-6. The volume of a tip that small is below what the integral tells.
+- Past main's first wrong body the two go on from different bodies. In 60 of the 6,774 rows the move back is then refused here (the piece of the top does not close) and comes out right on main, whose body never got
+  the piece; six of them are new since main 13ca740d96.
 - **Not cured:** the top lowered past the tip leaves two faces of the top. Raised again with both picked it is refused; with one picked the other stays where it is. And a bevel moved out past the near end of one of two bores is refused as before (`GapDoesNotClose`).
 - pin (0b976da3bc): the same wrong bodies as scx had at the four widths run (0.2 right; 0.13, 0.11, 0.105 wrong); no route to port.
 - sampled: none new. retries: none. slow-downs: every edit reads its corners against the planes beside them, one Boolean for a tip: the bevel moved to 0.11 takes 21.1 M instructions for 8.9 M (the wrong body), moved to 0.2 9.2 M for 8.8 M; debug builds of the tests' kind. The reading of both bodies, the block and the Boolean are on what the edit's own work left of its budget: a unit for each reading of an edge whose heights are
-  enclosed, and one for every 1024 points or uses looked at, so that a small budget that does for a plain move still does.
-- Tests: scx-offset `direct/web.rs`, five, two of them with the edges stored either way; `web_tip.rs`, ten on where a face lies, a tip's height, the one budget and the warning.
+  enclosed, and one for every 1024 points or uses looked at.
+- Tests: scx-offset `direct/web.rs`, five, two of them with the edges stored either way; `web_tip.rs`, twelve on where a face lies, a tip's height, the one budget and the warning.

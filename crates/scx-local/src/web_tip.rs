@@ -677,10 +677,11 @@ fn tips(
     Ok((out, doubts))
 }
 
-/// What the edit says of `doubts`, once for a corner and a face. Not of a corner that `met` holds, or
-/// that has an edge with one that it does: the tip there is taken. The heights not read yet are read on
-/// `grant` units for all of them, and it is said of those the grant does not reach; a stop goes up.
-/// This is not in the edit's report: a step after it could then be refused for a warning.
+/// What the edit says of `doubts`, once for a corner and a face. Not of a corner that `met` holds: a
+/// tip that stands there is taken. A corner beside such a one is said, for the edge that is open there
+/// may be another than any that was cut. The heights not read yet are read on `grant` units for all of
+/// them, and it is said of those the grant does not reach; a stop goes up. This is not in the edit's
+/// report: a step after it could then be refused for a warning.
 fn unread(
     now: &mut Reads<'_>,
     grant: u64,
@@ -690,12 +691,8 @@ fn unread(
     let mut said: BTreeSet<(VertexId, FaceId)> = BTreeSet::new();
     let (mut left, mut spent) = (Budget::new(grant), false);
     for d in doubts {
-        let edges = now.body.vertex(d.at).into_iter().flat_map(Vertex::edges);
-        let mut near = edges.flat_map(|e| [e.start().id(), e.end().id()]);
-        if met.contains(&(d.at, d.past))
-            || said.contains(&(d.at, d.past))
-            || near.any(|v| met.contains(&(v, d.past)))
-        {
+        now.stop.check().map_err(|_| CurveError::Stopped)?;
+        if met.contains(&(d.at, d.past)) || said.contains(&(d.at, d.past)) {
             continue;
         }
         let after = match d.now {
@@ -1373,7 +1370,7 @@ mod tests {
     }
 
     /// Open before: said where the ridge is high or open after, and where the grant ends before that
-    /// is read, and not where it is low; once for a corner, and not beside a tip that is taken.
+    /// is read, and not where it is low; once for a corner, and not where a tip there is taken.
     #[test]
     fn an_open_height_before_is_said_unless_it_is_low_after() {
         let doc = Document::default();
@@ -1383,9 +1380,6 @@ mod tests {
         let ids = (bevel, at);
         let past = top(&body);
         let open = open_height(&body, ids, cx);
-        let far = body.vertex(at).unwrap().edges().next().unwrap();
-        let far = [far.start().id(), far.end().id()];
-        let far = far.into_iter().find(|&v| v != at).unwrap();
         let (none, stop) = (BTreeSet::new(), Stop::new());
         let on = (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z);
         for (z, rise, want) in [
@@ -1409,23 +1403,66 @@ mod tests {
             let want = if want { &one[..] } else { &[] };
             assert_eq!(read(DOUBTS, &none), want, "{z}");
             assert_eq!(read(1, &none), one, "{z}");
-            let (set, doubt) = (
-                Stop::new(),
-                Doubt {
-                    at,
-                    past,
-                    on,
-                    now: None,
-                },
-            );
-            set.set();
-            let mut now = Reads::new(&made, ZONE, &set);
-            let stopped = unread(&mut now, DOUBTS, vec![doubt], &none);
-            assert!(matches!(stopped, Err(CurveError::Stopped)), "{stopped:?}");
-            for v in [at, far] {
-                let met = BTreeSet::from([(v, past)]);
-                assert_eq!(read(DOUBTS, &met), [], "{z}");
-            }
+            let met = BTreeSet::from([(at, past)]);
+            assert_eq!(read(DOUBTS, &met), [], "{z}");
+        }
+    }
+
+    /// Two corners joined by an edge in the plane, each with an edge of its own that goes up from it:
+    /// three zones at the one, as high as the zone at the other. That the tip at the first is taken
+    /// says nothing of the other.
+    #[test]
+    fn a_corner_beside_a_tip_that_is_taken_is_still_said() {
+        let p = [
+            (0.0, 0.0),
+            (2.0, 0.0),
+            (3.0, ZONE),
+            (1.0, -1.0),
+            (-1.0, 3.0 * ZONE),
+        ];
+        let p = p.map(|(x, z)| Point2::new(x, z));
+        let outline = (0..5).map(|i| Segment::line(p[i], p[(i + 1) % 5]));
+        let (b, f) = prism(outline.collect(), Vec3::X, Vec3::Z);
+        let corner = |x: f64| {
+            let mut corners = b.face(f).unwrap().uses().map(scx_brep::Use::start);
+            let at = corners.find(|v| (v.point() - Point3::new(x, 0.0, 0.0)).length() < ZONE);
+            at.unwrap().id()
+        };
+        let (taken, other) = (corner(0.0), corner(2.0));
+        let on = (Point3::ORIGIN, UnitVec3::Z);
+        let stop = Stop::new();
+        let mut now = Reads::new(&b, ZONE, &stop);
+        let mut height = |v| now.rises(&mut Budget::unlimited(), v, on).unwrap();
+        assert_eq!((height(taken), height(other)), (Rise::Over, Rise::Open));
+        for now in [None, Some(Rise::Open)] {
+            let doubts = [taken, other].map(|at| Doubt {
+                at,
+                past: f,
+                on,
+                now,
+            });
+            let met = BTreeSet::from([(taken, f)]);
+            let mut reads = Reads::new(&b, ZONE, &stop);
+            let got = unread(&mut reads, DOUBTS, doubts.into(), &met).unwrap();
+            assert_eq!(got, [said(other, f)]);
+        }
+    }
+
+    /// The stop is asked for every corner, read already, not read, or past the grant.
+    #[test]
+    fn a_set_stop_ends_the_warnings() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let (body, _, at) = ridged(&mut plain.cx(&doc));
+        let past = top(&body);
+        let on = (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z);
+        let stop = Stop::new();
+        stop.set();
+        for (now, grant) in [(Some(Rise::Open), DOUBTS), (None, DOUBTS), (None, 0)] {
+            let doubt = Doubt { at, past, on, now };
+            let mut reads = Reads::new(&body, ZONE, &stop);
+            let got = unread(&mut reads, grant, vec![doubt], &BTreeSet::new());
+            assert!(matches!(got, Err(CurveError::Stopped)), "{got:?}");
         }
     }
 }
