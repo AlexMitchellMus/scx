@@ -120,6 +120,8 @@ pub fn tr_inverse() -> PinDefect<(M,), Option<scx_num::math::Affine>> {
                 None if !known || det.abs() < 1e-15 || !fits => Ok(()),
                 None => Err(format!("the inverse has the columns {columns:?}")),
                 Some(_) if !known => Err("an inverse of a map without one".to_owned()),
+                // before the comparison: any finite answer is within an infinite tolerance
+                Some(_) if !fits => Err(format!("an inverse past the range: {columns:?}")),
                 Some(m) => {
                     let got: M = (*m).into();
                     for i in 0..3 {
