@@ -259,7 +259,7 @@ fn two_unlike_tapers_past_the_side_are_refused() {
 fn the_waist_is_rounded_after_sampled_uprights() {
     let doc = Document::default();
     let mut settings = Settings::new();
-    settings.proofs = scx_num::cert::Proofs::Sample;
+    settings.proofs = Proofs::Sample;
     let body = bored(doc, 7.5, [5.0; 2], &Frame::WORLD);
     let edges = uprights(&body, 7.5, [5.0; 2], &Frame::WORLD);
     for (r, waists) in [
