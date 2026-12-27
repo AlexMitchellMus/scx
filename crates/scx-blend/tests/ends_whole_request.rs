@@ -4,7 +4,7 @@
 //! corner style off the part or a size no round has is refused in the same words by every style; and the
 //! rule before is kept where every end asks for it, whatever style is asked for the ends without one.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, EndAt, EndStyle, InsertError,

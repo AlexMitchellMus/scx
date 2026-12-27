@@ -11972,7 +11972,7 @@ fn point_wide(s: &Surface, own: &NurbsSurface<3>, side: usize) -> bool {
     let Surface::Nurbs(s) = s else {
         return false;
     };
-    let axis = if side % 2 == 0 {
+    let axis = if side.is_multiple_of(2) {
         ParamAxis::U
     } else {
         ParamAxis::V

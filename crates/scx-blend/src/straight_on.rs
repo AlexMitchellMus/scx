@@ -295,7 +295,7 @@ fn keeps_walls(
         sides
             .flat_map(|f| FaceSide::BOTH.map(|side| f.shell(side).region()))
             .filter(|r| !r.is_solid())
-            .map(|r| r.id())
+            .map(scx_brep::Region::id)
             .collect()
     };
     let own: Vec<scx_brep::RegionId> = p.faces.iter().flat_map(|&f| airs(f)).collect();
