@@ -2520,3 +2520,77 @@ fn replacing_a_turned_pair_of_cones_keeps_their_common_seam() {
         }
     }
 }
+
+/// Three bands whose seams all stand at one angle off their surfaces' zeros, the lowest turned
+/// by a rounding less than the others: the zero angles meet after the turn, so every seam goes
+/// there. A pair told by its turns alone kept its old angle, off the seam of the third band.
+#[test]
+fn three_cones_turned_nearly_alike_keep_one_seam() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(6., 0.),
+        q(5., 8.),
+        q(3., 14.),
+        q(2., 15.),
+        q(0., 15.),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+        let mut draft = made.body.edit();
+        for f in made.body.faces() {
+            if let Surface::Cone(c) = f.surface() {
+                let frame = c.frame().turned(0.6).unwrap();
+                let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                draft.face_mut(f.id()).unwrap().surface = cone.into();
+                draft.write_pcurves(f.id(), cx.doc).unwrap();
+            }
+        }
+        draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+    });
+    // every face but the foot's, and whether it is the lowest band
+    let picked: Vec<_> = body
+        .faces()
+        .filter(|f| f.uses().any(|u| u.start().point().z > 1.))
+        .map(|f| {
+            let low = f.uses().any(|u| u.start().point().z < 1.);
+            (f.id(), f.surface().clone(), low)
+        })
+        .collect();
+    assert_eq!(picked.len(), 4);
+    let ids: Vec<_> = picked.iter().map(|p| p.0).collect();
+    let by = scx_local::Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::Y.normalized().unwrap(),
+        angle: 0.015,
+    };
+    let expected = with_cx(|cx| scx_local::move_faces(&body, &ids, by, cx).unwrap().body);
+    for more in [0., 1e-14, 1e-12, 1e-9] {
+        let turn = |angle| Affine::rotation(Point3::ORIGIN, Vec3::Y, angle).unwrap();
+        let mut targets: Vec<_> = picked
+            .iter()
+            .map(|(f, s, low)| {
+                let map = turn(if *low { 0.015 } else { 0.015 + more });
+                (*f, s.transformed(&map).unwrap().0)
+            })
+            .collect();
+        for _ in 0..2 {
+            let got = replace(&body, &targets).unwrap_or_else(|e| panic!("{more}: {e:?}"));
+            close(vol(&got.body), vol(&expected));
+            let check = with_cx(|cx| scx_check::check(&got.body, cx, Scope::Full).unwrap());
+            assert!(check.is_clean(), "{more}: {check:?}");
+            targets.reverse();
+        }
+    }
+}
