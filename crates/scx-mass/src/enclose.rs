@@ -66,7 +66,7 @@ use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{
     Corners, Dir, Extent, Lines, base_v, bracket, control_range, crossings, edge_joins, edge_knots,
-    in_order, knots_of, line_hits, looked_at, only_cuts, spline_knots, sure_breaks, sure_joins,
+    in_order, knots_of, line_hits, looked_at, spline_knots, sure_breaks, sure_joins,
     surface_breaks,
 };
 use crate::closed;
@@ -873,6 +873,13 @@ fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End,
     }
     out
 }
+
+/// How far a span cell's box may pass a line, as a part of its place, to be read by one formula
+/// ([`Engine::rim`]): some roundings. Only cost hangs on it, never the bound.
+const RIM: f64 = 256.0 * f64::EPSILON;
+
+/// The place, the bound and the direction that [`Engine::rim`] finds.
+type Rim = (Point2, Ivl, bool);
 
 /// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`: an analytic
 /// kind's arc joins (its uv is the rational quarter arcs', C1 at a join: each arc's formula
@@ -1849,6 +1856,71 @@ impl<'a> Engine<'a, '_> {
         if top { h.product_top(&jac) } else { h * jac }
     }
 
+    /// The integral of a span cell over the box `[u] x [v]`, in the ranges of its factors: along a
+    /// crease `u'` is zero and so is the integral, which the series' product of `x_t y_s` and
+    /// `x_s y_t`, each read alone, does not show however far `t` is split.
+    ///
+    /// And where the box passes lines by its rounding alone ([`RIM`]), a place on the one patch
+    /// that holds the rest of it, a bound on what the cell's integral changes when that patch's
+    /// formula reads all of it, and whether most of that is past a line of `u`. `None` where it
+    /// passes them by more, where the rounding is all of the cell, or where a formula has no
+    /// bound.
+    ///
+    /// The integrand is `g(u, v) u' (b - a)`, and the two readings differ only where `u` or `v`
+    /// is in the rim past the patch, by the width of the hull that holds `g` of both. For each
+    /// `s`, `|u'|` over the `t` with `u` in the rim integrates to the rim's width where `u` does
+    /// not turn, and to `|u'| dt` at most; for each `t`, `|b - a|` over the `s` with `v` in it,
+    /// to its width.
+    fn rim(
+        fc: Face<'a>,
+        flux: Flux,
+        (u, v): (Ivl, Ivl),
+        (du, long): (Ivl, Ivl),
+        (dt, ds): (Ivl, Ivl),
+    ) -> Result<(Ivl, Option<Rim>), MassError> {
+        let s = fc.surface();
+        let Some(parts) = patches(s, u, v) else {
+            return Ok((Ivl::whole(), None));
+        };
+        let range = |u, v, near| -> Result<Ivl, MassError> {
+            let phi = eval(fc, &Ser::<SMALL>::var_t(u, 1), &Ser::var_s(v, 1), near)?;
+            Ok(Self::integrand(&phi, flux, false).at(0, 0))
+        };
+        let mut g: Option<Ivl> = None;
+        for q in &parts {
+            let r = range(q.u, q.v, q.near())?;
+            g = Some(g.map_or(r, |x| x.hull(r)));
+        }
+        let Some(g) = g.filter(|g| g.is_finite()) else {
+            return Ok((Ivl::whole(), None));
+        };
+        let all = g * (du * dt) * (long * ds);
+        let holds = |x: Ivl, m: f64| x.lo <= m && m <= x.hi;
+        let own = (parts.iter()).find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()));
+        let Some(own) = own else {
+            return Ok((all, None));
+        };
+        // How far `x` passes the part `of` it on the patch.
+        let past = |x: Ivl, of: Ivl| {
+            (Ivl::from(x.hi) - Ivl::from(of.hi)) + (Ivl::from(of.lo) - Ivl::from(x.lo))
+        };
+        let (ru, rv) = (past(u, own.u), past(v, own.v));
+        let small = |r: Ivl, x: Ivl| r.hi <= RIM * mag(x).hi.max(1.0);
+        if !(small(ru, u) && small(rv, v)) {
+            return Ok((all, None));
+        }
+        let near = own.near();
+        let both = g.hull(range(u, v, near)?);
+        let run = mag(du) * dt;
+        let turns = du.lo < 0.0 && 0.0 < du.hi;
+        let ru = if turns || run.hi < ru.hi { run } else { ru };
+        let (by_u, by_v) = (ru * mag(long) * ds, rv * run);
+        let (area, whole) = (by_u + by_v, run * mag(long) * ds);
+        let out = (Ivl::from(both.hi) - Ivl::from(both.lo)) * area;
+        let kept = out.is_finite() && area.hi < whole.hi;
+        Ok((all, kept.then_some((near, out, by_u.hi >= by_v.hi))))
+    }
+
     fn span(
         &mut self,
         cell: &mut Cell,
@@ -1946,31 +2018,22 @@ impl<'a> Engine<'a, '_> {
             u = ut;
             (va, vb, vr, (on_u, on_v)) = reads(u, vt);
         }
-        let mut brink = None;
-        // Not at an inner knot or an arc's join: a trim is split there, and the range narrows.
-        let cuts_alone = |dir, on: bool, x: Ivl| !on || only_cuts(surface, dir, (x.lo, x.hi));
-        if (on_u || on_v) && cuts_alone(Dir::U, on_u, u) && cuts_alone(Dir::V, on_v, vr) {
+        // A cell that ends on a net's line, or runs along one, passes it by its range's rounding
+        // however far it is split: one formula reads it all, and `rim` holds what that leaves out.
+        // Not where a join may lie inside, at no float (`hidden`): `rim` is proved for a smooth trim.
+        // No test shows it: without it other cells are split, but no range was found to be wrong.
+        let hidden = matches!(trace, Trace::Trim) && self.piece_loose(piece, face, (t0, t1), n);
+        let (mut factors, mut one) = (Ivl::whole(), None);
+        if (on_u || on_v) && cuts.is_empty() && !hidden && patch::net_of(surface).is_some() {
             self.charge(face, 1)?;
-            // perf: few cells come here, and the count walks the trim's knots.
-            let hits = match (trace, p.path) {
-                (Trace::Trim, Path::Curve(c)) => {
-                    self.pay(face, walked(spline_knots(c, t0, t1)))?;
-                    line_hits(c, t0, t1)
-                }
-                _ => 1.0,
-            };
-            let du = trace
-                .coeffs(&mut self.memo, &p, Ivl::new(t0, t1), 1)
-                .get(1)
-                .map_or(Ivl::whole(), |c| c[0]);
-            let run = Run {
-                u: mag(du) * (Ivl::from(t1) - Ivl::from(t0)),
-                v: mag(vb - va) * (Ivl::from(s1) - Ivl::from(s0)),
-                hits,
-            };
-            brink = past_a_brink(fc, flux, (u, vr), &run)?;
+            let c = trace.coeffs(&mut self.memo, &p, Ivl::new(t0, t1), 1);
+            let du = c.get(1).map_or(Ivl::whole(), |x| x[0]);
+            let area = (Ivl::from(t1) - Ivl::from(t0), Ivl::from(s1) - Ivl::from(s0));
+            (factors, one) = Self::rim(fc, flux, (u, vr), (du, vb - va), area)?;
         }
-        if (on_u || on_v) && brink.is_none() {
+        if let Some((_, rim, _)) = one {
+            sliver = sliver + either_way(rim, w);
+        } else if on_u || on_v {
             // Over a line where the surface may not be smooth: the integrand's range,
             // hulled over each patch the cell meets, times the cell's area.
             // Along `t` when `u` is on the line, or when `v` is and its range over the cell
@@ -2056,7 +2119,11 @@ impl<'a> Engine<'a, '_> {
                 cell.split_t = k.hi - k.lo < h;
             }
             let area = (Ivl::from(t1) - Ivl::from(t0)) * (Ivl::from(s1) - Ivl::from(s0));
-            let value = range.unwrap_or(Ivl::whole()) * area * Ivl::from(p.sign * w) + sliver;
+            let mut value = range.unwrap_or(Ivl::whole()) * area;
+            if factors.is_finite() {
+                value = intersect(value, factors);
+            }
+            let value = value * Ivl::from(p.sign * w) + sliver;
             cell.value = if value.is_finite() {
                 value
             } else {
@@ -2067,7 +2134,7 @@ impl<'a> Engine<'a, '_> {
             };
             return Ok(());
         }
-        let (near, past) = brink.unwrap_or_else(|| (Patch { u, v: vr }.near(), Ivl::from(0.0)));
+        let near = one.map_or_else(|| Patch { u, v: vr }.near(), |x| x.0);
         let sm = s0 + (s1 - s0) / 2.0;
         let (mut taylor, mut rem) = (Ivl::from(0.0), Ivl::from(0.0));
         let (mut wt, mut ws) = (0.0, 0.0);
@@ -2094,10 +2161,7 @@ impl<'a> Engine<'a, '_> {
             ws += part.3;
             from = to;
         }
-        let mut value = (taylor + rem) * Ivl::from(p.sign * w) + sliver;
-        if past.hi != 0.0 {
-            value = value + either_way(past, w);
-        }
+        let value = (taylor + rem) * Ivl::from(p.sign * w) + sliver;
         cell.value = if value.is_finite() {
             value
         } else {
@@ -2112,6 +2176,15 @@ impl<'a> Engine<'a, '_> {
         } else {
             cell.depth.is_multiple_of(2)
         };
+        // Where the rim is most of the width, only the direction that takes parts of the cell
+        // clear of the line narrows their sum.
+        if let Some((_, rim, by_u)) = one
+            && 4.0 * rim.hi * w.abs() > value.hi - value.lo
+        {
+            let dv = vb - va;
+            let from_t = s0.abs().max(s1.abs()) * (dv.hi - dv.lo);
+            cell.split_t = by_u || from_t >= (s1 - s0) * dv.mag();
+        }
         Ok(())
     }
 
@@ -2880,7 +2953,9 @@ impl<'a> Engine<'a, '_> {
         let mut next_spent = 0;
         let mut next_floor = 0;
         loop {
-            if self.drift > 1e-9 * (1.0 + self.lo.abs().max(self.hi.abs()))
+            // Also where it could hide that the enclosure is as narrow as asked.
+            if (self.drift > 1e-9 * (1.0 + self.lo.abs().max(self.hi.abs()))
+                || 4.0 * self.drift > self.hi - self.lo)
                 && self.cells.len() >= next_resum
             {
                 self.resum();
@@ -3140,71 +3215,6 @@ fn overrun(s: &Surface, (u, v): (Ivl, Ivl), (du, dv): (Ivl, Ivl), slips: [f64; 2
         turn,
         step,
     })
-}
-
-/// How far a span cell's trace and its `s` run at most, `int |u'| dt` and `|b - a| ds`, and how
-/// often its trace crosses one line at most ([`line_hits`]).
-struct Run {
-    u: Ivl,
-    v: Ivl,
-    hits: f64,
-}
-
-/// For a span cell over the box `[u] x [v]` that passes each of its lines by no more than a
-/// rounding: the place whose patch's formula stands for the surface over all of it, and how much
-/// of the flux that leaves out at most. `None` where a line is passed by more.
-///
-/// The flux is `int g(u, v) du dv`, `g = (z0 - z) (x_u y_v - x_v y_u)`: over the part of the box
-/// past a line it is wrong by the two formulas' `g` apart, times that part's area as the cell runs
-/// over it. A trim along a line passes it by a rounding however far the cell is split, and by the
-/// range over each patch such a cell would narrow only as fast as it is halved.
-fn past_a_brink(
-    face: Face<'_>,
-    flux: Flux,
-    (u, v): (Ivl, Ivl),
-    run: &Run,
-) -> Result<Option<(Point2, Ivl)>, MassError> {
-    let s = face.surface();
-    let Some(parts) = patches(s, u, v) else {
-        return Ok(None);
-    };
-    let holds = |x: Ivl, m: f64| x.lo <= m && m <= x.hi;
-    let own = (parts.iter()).find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()));
-    let Some(own) = own else {
-        return Ok(None);
-    };
-    let brink = |axis, x: Ivl| {
-        let long = patch::net_of(s).map_or(1.0, |n| {
-            let (a, b) = n.knot_vector(axis).ends();
-            b - a
-        });
-        let width = Ivl::from(x.hi) - Ivl::from(x.lo);
-        (width.hi <= scx_num::domain::cut_rounding(long, x.lo)).then_some(width)
-    };
-    let g = |q: &Patch, near: Point2| -> Result<Ivl, MassError> {
-        let (x, y) = (Ser::<SMALL>::var_t(q.u, 1), Ser::var_s(q.v, 1));
-        Ok(Engine::integrand(&eval(face, &x, &y, near)?, flux, false).at(0, 0))
-    };
-    let mut out = Ivl::from(0.0);
-    for q in &parts {
-        let (on_u, on_v) = (q.u != own.u, q.v != own.v);
-        let area = if on_u {
-            let Some(past) = brink(ParamAxis::U, q.u) else {
-                return Ok(None);
-            };
-            let ran = past * Ivl::from(run.hits);
-            run.v * if ran.hi < run.u.hi { ran } else { run.u }
-        } else if on_v {
-            let Some(past) = brink(ParamAxis::V, q.v) else {
-                return Ok(None);
-            };
-            run.u * if past.hi < run.v.hi { past } else { run.v }
-        } else {
-            continue;
-        };
-        out = out + mag(g(q, q.near())? - g(q, own.near())?) * area;
-    }
-    Ok(out.is_finite().then(|| (own.near(), out)))
 }
 
 /// How far a knot line that `x` reaches along `axis` may lie from its place, by rounding, on the
@@ -5068,7 +5078,6 @@ mod tests {
             let u = Ivl::new(lo, hi);
             assert_eq!(rough(s, Dir::U, lo, hi), None);
             assert!(crosses(s, Dir::U, u) && patches(s, u, Ivl::new(0.2, 0.3)).is_none());
-            assert!(!only_cuts(s, Dir::U, (lo, hi)));
             // Places to split at: none, and the search ends.
             assert!(surface_breaks(s, Dir::U, lo, hi).len() <= 1);
         }

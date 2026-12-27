@@ -201,21 +201,6 @@ fn copies_over(period: f64, ends: [f64; 2], (lo, hi): (f64, f64)) -> Option<Rang
         .then_some(m0..=m1)
 }
 
-/// Whether every line of `s` that a box over `(lo, hi)` passes ([`Lines::Inner`]) is a closed
-/// net's cut: an inner knot or an arc's join is none. Not where the lines cannot all be told.
-pub(crate) fn only_cuts(s: &Surface, dir: Dir, (lo, hi): (f64, f64)) -> bool {
-    let axis = axis_of(dir);
-    let ends = patch::net_of(s).and_then(|n| n.knots(axis).last().copied());
-    let (Some(last), ParamDomain::Periodic { period, base, .. }) = (ends, patch::copies(s, axis))
-    else {
-        return false;
-    };
-    let Some(cuts) = cuts_within(period, [base, last], (lo, hi)) else {
-        return false;
-    };
-    net_lines(s, dir, (lo, hi), Lines::Inner).is_some_and(|x| x.iter().all(|x| cuts.contains(x)))
-}
-
 /// The cuts of a closed direction ([`patch::copy_start`]) strictly inside `(lo, hi)`, in order,
 /// however little it runs past them; `None` where they cannot be told ([`copies_over`]).
 ///
