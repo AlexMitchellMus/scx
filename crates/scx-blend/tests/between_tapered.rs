@@ -32,8 +32,8 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Cone, Cylinder, Plane, Surface};
 
 use crate::sc::b3::{
     blend, block, chain, close, cut, faces, full_clean, mm, p3, round_ask, shells, union, vol,
@@ -539,6 +539,91 @@ fn straight_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
         d * y / 2.0 - (a * a * at_a + b * b * at_b + r * r * (PI - at_a - at_b)) / 2.0
     };
     half(balls[0]) + half(balls[1])
+}
+
+/// `body` with every surface told from another origin of its own, the same shape: a cone's or a
+/// cylinder's `up` farther along its axis, and a level plane's `aside` along x, its normal leaned
+/// by 2^-34 about the origin, less than 1e-8 over the body.
+pub(crate) fn told_from(body: &Brep, up: f64, aside: f64) -> Brep {
+    let (doc, mut draft) = (Document::default(), body.clone().into_draft());
+    for f in body.faces() {
+        let surface = match f.surface() {
+            Surface::Cone(c) => {
+                let frame = c.frame();
+                let z = Vec3::from(frame.z());
+                let to = Frame::new(frame.origin() + z * up, z, frame.x().into()).unwrap();
+                // near the tip a rounding below nothing is nothing
+                let radius = (c.radius().mm() + c.slope() * up).max(0.0);
+                Surface::Cone(Cone::new(to, mm(radius), c.half_angle(), c.sense()).unwrap())
+            }
+            Surface::Cylinder(c) => {
+                let frame = c.frame();
+                let z = Vec3::from(frame.z());
+                let to = Frame::new(frame.origin() + z * up, z, frame.x().into()).unwrap();
+                Surface::Cylinder(Cylinder::new(to, c.radius(), c.sense()).unwrap())
+            }
+            Surface::Plane(p) if Vec3::from(p.frame().z()).z.abs() > 0.5 => {
+                let lean = 1.0 / f64::from(1_u32 << 17) / f64::from(1_u32 << 17);
+                let (o, z) = (p.frame().origin(), Vec3::from(p.frame().z()));
+                let at = p3(aside, o.y, o.z + lean * aside);
+                let n = Vec3::new(-lean, 0.0, 1.0) * z.z.signum();
+                Surface::Plane(Plane::new(
+                    Frame::new(at, n, Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+                ))
+            }
+            _ => continue,
+        };
+        let loops: Vec<Vec<_>> = f
+            .loops()
+            .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
+            .collect();
+        let loops = draft.exact_loops(&surface, &loops, &doc).unwrap();
+        let record = draft.face_mut(f.id()).unwrap();
+        (record.surface, record.loops, record.made_over) = (surface, loops, None);
+    }
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The gap is the walls', not the origins' their surfaces are stored from: the same bosses told
+/// from origins far along their axes, a cone's from its tip too, with the end planes told from far
+/// aside, are filled alike, whichever wall is named first.
+#[test]
+fn the_same_bosses_told_from_other_origins() {
+    let far = f64::from(1_u32 << 21);
+    let straight = Pair {
+        radius: [16.0, 14.0],
+        fall: [0.3, 0.0],
+        apart: 40.0,
+    };
+    let cones = [-far, -65_536.0, -100.0, 40.0, 50.0];
+    let beside = [-far, -65_536.0, 20.0];
+    for (pair, balls, ups) in [
+        (issue(), [14.0; 2], &cones[..]),
+        (issue(), [30.0, 32.0], &cones[..]),
+        (straight, [12.0; 2], &beside[..]),
+    ] {
+        let plain = pair.body([20.0; 2], true);
+        let sides = pair.sides(&plain);
+        let want = pair.volume(balls, [0.0, 20.0]);
+        for (&up, aside) in ups.iter().zip([far, -far].into_iter().cycle()) {
+            let b = told_from(&plain, up, aside);
+            let what = format!("{pair:?} {balls:?} from {up}, planes from {aside}");
+            full_clean(&b, &what);
+            for turned in [false, true] {
+                let mut asks = if balls[0] == balls[1] {
+                    vec![ask(&sides, balls[0])]
+                } else {
+                    both(&pair, &sides, balls)
+                };
+                for a in asks.iter_mut().filter(|_| turned) {
+                    a.sides.reverse();
+                }
+                let out = run(&b, &asks).unwrap_or_else(|e| panic!("{what}, {turned}: {e:?}"));
+                full_clean(out.body(), &what);
+                close(vol(out.body()) - vol(&b), want, 2e-6, &what);
+            }
+        }
+    }
 }
 
 #[test]
