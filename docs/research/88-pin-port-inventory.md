@@ -174433,6 +174433,31 @@ Faults of nets met while PR #602 (row `PF9581`) was judged and reviewed. All are
 - The reach is that of the longer of the two whole surfaces now: the longest side of the box round its cells (`Candidates::length`), kept beside the cells, so there is no second surface walk. It says only when the solve stops: each box is still read against the piece's own reach, and each root kept is its own box. A short border shared by long surfaces is taken as one run.
 - Tests: scx-ssi `a_long_shared_border_in_short_pieces_ends`, scx-blend `lens_net_top.rs` (the lens proved, the Full check with nothing undecided, the volume against an integral worked out apart). sampled: none. retries: none. slow-downs: none expected, not measured.
 
+## PF10346 as built (12-27): a plate's corner under a boss's foot is not left behind
+
+A plate's side moved in beside a boss whose foot round runs over the rounded corner next to it: the corner could not be taken off, stayed where it was and was cut by the moved side, with nothing said.
+
+- **Cause.** `with_blends`' second try (`PF8061`, the pin's #37343) leaves a round that cannot come off for the side to cut. It is meant for a lug's tip and took any lone convex round.
+- **Rule** (`blends::feet`, `Feet::is_tip`, the pin's #41009, `met_corner` and `foot_at_end`), read from the body as it was: a round between faces that meet at a right angle or a wider one, to 2 degrees, is a corner's, and so is a narrower one that ends on the foot round or foot chamfer of a boss. Such a round never stays; the first refusal stands, `GapDoesNotClose`, naming it. A bore's rim over a tip is no foot.
+- **Undecided** (`reads_as_blend`): a hollow face whose tangency, or that of a join farther along its chain, is not decided may be a foot, so the corner does not stay. A reading cut short by its budget is `Exhausted`, a stop is a stop. A net is read as no round where its knots are not clamped, and a rail beside a net as not tangent where no bound was found: there "no foot" counts only where the edges are seen to be sharp (`sharp`, 10 degrees at the middle, both normals known; an edge that cannot be read is not sharp).
+- **A rail by where it runs** (`runs_along`): `scx_local::blend::identify` knows a rail by its curve's kind, so a foot whose rail is held as an ellipse of equal radii, a net's arc or a curve within its record read as no round, and the corner was left behind again. "No rails" is now an answer only where every edge that can be a rail is seen to be sharp. An edge is excluded only where one of nine places along it is shown to lie off the first in the round's section, the rounding of the points and of the projection enclosed; far out, or not read, it stays possible.
+- **Work:** one balance pays for the decision over all its faces and is noted in the scratch on every way out; a face is told once, and the uses of a face across are indexed once. A rim in n pieces costs at most 5n units.
+- A defect of a local operation is no refusal to fill the plain holes for (`holes::retried`).
+- **Narrower than the pin:** the pin has the rule at every refusal of its first try, here only `GapDoesNotClose` leads to a second.
+- **Open:** the right body. The foot has to come off first and go back last (the pin's #39443, where the foot runs over the corner alone; it refuses one over the side too). `scx_local::delete_faces` does not take such a foot off yet (`MixedLoops`, or a `LoopOrientation` defect). PF10364: where the corner does come off under a foot that stays, the foot can be left hanging over the corner's new place.
+- Tests: `corner_under_foot`. sampled: none. retries: none new (fewer reach `PinRetry`). slow-downs: two rail normals after a refusal, an `identify` for each curved face the round ends on.
+
+## PF10364 as built (12-27): a boss's foot is not left hanging over a corner that follows its side
+
+Where a plate's corner does come off from under a boss's foot round, it goes back beside the moved side with the foot staying on. Its new round took the plate away from under the foot and left the foot whole, with an underside of its own: too large by up to 0.36 (beside a chamfered corner) and down to 5e-7 in the sizes seen, with nothing said, by Offset Face and the direct move.
+
+- **Rule**, the pin's (`hanging_feet`, #39443, #41009) and in its words: such a result is refused, `BlendWhy::Hanging`, naming the foot. It stands until the foot comes off with its corner and goes back last.
+- **Where:** `blends::hanging`, in `rebuild` beside `cuts::held`, where the face offset, the direct move, a replacement and a draft all pass. It is read off the result, once the blends are back: what the blend leaves under a foot is not known before.
+- **Read:** only the feet among the rounds taken off and those such a round ends on; for each, the planes along its rails (`runs_along`, whatever curve holds them, on a cylinder, a torus or a cone; a plane held as a net by its normal at the rail), two that are one and face opposite ways; a tangent plane of a net, one that cannot be read and a doubt by rounding count. A foot that hung before does not count, but only two stored planes show that it did: a doubt before excuses nothing after. Two planes with a lean inside the tangency angle are compared all over the foot's box, not at their stored points; one there in part is a doubt. No try follows the refusal (`holes::retried`).
+- **Not up front:** a foot that reaches over the corner's new place is no sign by itself. Where it runs over the moved side too, the corner ends on it and the part is right (`a_corner_that_comes_off_under_a_foot_follows_its_side`).
+- sampled: none. retries: none. slow-downs: a walk of the edges of each carried round and of the feet beside it, charged. The planes beside a foot are compared in pairs, one a face, a unit a pair.
+- A chamfer's cone is a foot by a post on its axis: how far the two frames lie apart across it is enclosed (`coaxial`), so a frame slid along the axis changes nothing and a doubt keeps the foot.
+
 ## PF9191 and PF9273 (its leaning pairs) as built (2026-12-26)
 
 - Near a touch the two surfaces lie within coincidence of each other over millimetres. A seam, or a line a face was split along, that crosses

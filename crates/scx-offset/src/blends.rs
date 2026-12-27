@@ -2285,6 +2285,8 @@ pub(crate) fn with_blends(
     // hole of the part with it, is cut by the side instead; that failing too, the first stands.
     // Only that round: one the refusal names, or one that would pass the opening. Every other
     // follows as it does on its own.
+    // Never a plate's corner that cannot come off ([`feet::Feet::is_tip`], the pin's #41009, row `PF10346`):
+    // left where it was, it is a wrong part with nothing said, so the refusal stands.
     // Only the deletion, run on the body, knows whether the gap a round leaves closes.
     // perf: a second offset, only where the first is refused or loses a hole
     let first = carried_offset(body, own, asks, carried.clone(), offsetting, None, cx);
@@ -2304,10 +2306,22 @@ pub(crate) fn with_blends(
         }
         Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
             DeleteRefusal::GapDoesNotClose { faces, .. },
-        )))) => (
-            able.into_iter().filter(|f| faces.contains(f)).collect(),
-            None,
-        ),
+        )))) => {
+            let mut read = feet::Feet::new(body, cx.settings.budget());
+            let mut staying = BTreeSet::new();
+            let mut each = || {
+                for c in carried.iter().filter(|c| faces.contains(&c.face)) {
+                    if able.contains(&c.face) && read.is_tip(c, cx)? {
+                        staying.insert(c.face);
+                    }
+                }
+                Ok(())
+            };
+            let told: Result<(), OffsetError> = each();
+            read.note(cx);
+            told?;
+            (staying, None)
+        }
         Ok(None) | Err(_) => return first,
     };
     if staying.is_empty() {
@@ -2677,7 +2691,9 @@ fn follow<K>(
 
 mod behind;
 mod cuts;
+mod feet;
 mod flat_end;
+mod hanging;
 mod link;
 mod mitred;
 mod nets;
@@ -3041,6 +3057,15 @@ fn rebuild<K>(
             (&out.body, &out.changes),
             (&mut budget, cx.stop),
         );
+        let held = held.and_then(|()| {
+            hanging::refused(
+                body,
+                carried,
+                &new,
+                (&out.body, &out.changes),
+                (&mut budget, cx.stop),
+            )
+        });
         let work = budget.used() - before;
         cx.scratch.note_charged(work);
         out.report.extend(scx_brep::op::Report::empty(work));
