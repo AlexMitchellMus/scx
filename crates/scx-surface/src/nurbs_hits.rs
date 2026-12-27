@@ -10,7 +10,9 @@
 //!   line intersector first, so a line on the surface keeps its overlap): a curve it reads as lying on the surface is one the pin drops
 //!   to the surface as a range (`Surface::global_curve_intersect`) instead of searching.
 //!   [`intersect`] leaves the call undecided there, as the pin stops searching there, not
-//!   walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built). [`intersect_ranged`]
+//!   walked through the floor to [`ALONG_PIECES`] (80 `BO41` as built). On a
+//!   part of a tube over its seam the check is asked again with its feet held on the part's side, and
+//!   a run told then is proved on the net ([`over_seam`], row `PF10413`). [`intersect_ranged`]
 //!   answers it by the stretches of the curve that lie on the surface
 //!   ([`Search::stretches`]: the pin's `coincident_drop`, sampled, owing
 //!   [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange); 80 `BO23m`). Where it
@@ -152,6 +154,7 @@ mod exact_gap;
 mod extruded;
 mod flat;
 mod leaves;
+mod over_seam;
 mod rim;
 pub(crate) mod seeded;
 mod side_touch;
@@ -465,7 +468,8 @@ fn intersect_core(
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     let Some(parts) = seam_parts(n, se, tol) else {
         let whole = [false; 2];
-        return intersect_in(c, ce, s, n, (se, whole), tol, fine, ranged, budget, stop);
+        return intersect_in(c, ce, s, n, (se, whole), tol, fine, ranged, budget, stop)
+            .map(|(hits, told)| (hits, told == Told::Ranged));
     };
     // the directions `se` is cut in at a seam: the surface past that side is the next part's
     let cut = parts.first().map_or([false; 2], |a| {
@@ -476,9 +480,14 @@ fn intersect_core(
     // each hit with its part and, a point, its parameter there
     let mut found: Vec<(usize, CurveSurfaceHit, Option<Point2>)> = Vec::new();
     let mut any_ranged = false;
+    // the runs a tube's parts tell unproved, each to be of a run proved over the parts together
+    let mut to_prove: Option<Vec<Ivl>> = None;
     for (k, part) in parts.iter().enumerate() {
-        let (hits, r) = intersect_in(c, ce, s, n, (part, cut), tol, fine, ranged, budget, stop)?;
-        any_ranged |= r;
+        let (hits, told) = intersect_in(c, ce, s, n, (part, cut), tol, fine, ranged, budget, stop)?;
+        any_ranged |= told == Told::Ranged;
+        if let Told::OverSeam(open) = told {
+            to_prove.get_or_insert_default().extend(open);
+        }
         for mut h in hits {
             let mut there = None;
             if let CurveSurfaceHit::Point { t, uv, point, .. } = &mut h {
@@ -493,6 +502,37 @@ fn intersect_core(
     }
     found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
     let out = across_parts(c, ce, (s, n), &parts, found, tol, budget, stop)?;
+    // perf: the runs joined, only where a part's were told by a search the check refused before.
+    if let Some(open) = to_prove {
+        let runs = || {
+            out.iter().filter_map(|h| match h {
+                CurveSurfaceHit::Overlap { t } => Some(*t),
+                CurveSurfaceHit::Point { .. } => None,
+            })
+        };
+        for run in runs() {
+            if !over_seam::run_holds(c, s, n, se, &parts, run, tol, budget, stop)? {
+                return Err(SurfaceError::Undecided { t: run.mid() });
+            }
+        }
+        // A run that ends at the cut goes on in the next part, and neither part's reading of its
+        // own piece is one of the whole: as points, the pieces are asked nothing above. Only a
+        // proved run that holds the piece answers for it.
+        let gate = Gate { c, tol, stop };
+        for piece in open {
+            let mut held = false;
+            for run in runs().filter(|r| r.min() <= piece.hi && piece.lo <= r.max()) {
+                let past = |a: f64, b: f64, budget: &mut Budget| {
+                    gate.apart(&gate.place(a), &gate.place(b), budget)
+                };
+                held |= (run.min() <= piece.lo || !past(piece.lo, run.min(), budget)?)
+                    && (piece.hi <= run.max() || !past(run.max(), piece.hi, budget)?);
+            }
+            if !held {
+                return Err(SurfaceError::Undecided { t: piece.mid() });
+            }
+        }
+    }
     Ok((out, any_ranged))
 }
 
@@ -702,25 +742,25 @@ fn intersect_in(
     ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
+) -> Result<(Vec<CurveSurfaceHit>, Told), SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     let Some(clip) = se.intersect(n.domain()) else {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), Told::Proved));
     };
     if along_linear_boundary(c, ce, n, &clip, tol) {
-        return Ok((vec![CurveSurfaceHit::Overlap { t: *ce }], false));
+        return Ok((vec![CurveSurfaceHit::Overlap { t: *ce }], Told::Proved));
     }
     if let Some(hits) = extruded::along_extrusion(c, ce, n, &clip, tol, budget, stop)? {
-        return Ok((hits, false));
+        return Ok((hits, Told::Proved));
     }
     if let Some(hits) = extruded::on_profile(c, ce, n, &clip, tol, budget, stop)? {
-        return Ok((hits, false));
+        return Ok((hits, Told::Proved));
     }
     if extruded::clear_of(c, ce, n, &clip, tol, budget, stop)? {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), Told::Proved));
     }
     if let Some(hits) = flat::along_flat_patch(c, ce, n, &clip, tol, budget, stop)? {
-        return Ok((hits, false));
+        return Ok((hits, Told::Proved));
     }
     let mut work = rim::Work::new(&mut *budget, stop);
     let sides = rim::along_straight_side(c, ce, n, &clip, tol, &mut work)?;
@@ -731,6 +771,7 @@ fn intersect_in(
     // perf: the stretches along a straight side take no search; the rest of `ce` is searched
     // as before, in up to one more piece than it was.
     let mut hits: Vec<CurveSurfaceHit> = Vec::new();
+    let mut told = Told::Proved;
     let mut from = ce.min();
     // the line before the one bound and after the other is proved off the patch, or in the one
     // contact with the stretch
@@ -746,14 +787,21 @@ fn intersect_in(
         let to = piece.map_or_else(|| ce.max(), |t| t.min());
         let (lo, hi) = (from.max(first), to.min(last));
         if let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.length() > 0.0) {
-            hits.extend(searched(c, &rest, s, n, (clip, cut), tol, fine, ranged, budget, stop)?.0);
+            let found = searched(c, &rest, s, n, (clip, cut), tol, fine, ranged, budget, stop)?;
+            hits.extend(found.0);
+            if let Told::OverSeam(mut open) = found.1 {
+                if let Told::OverSeam(before) = told {
+                    open.extend(before);
+                }
+                told = Told::OverSeam(open);
+            }
         }
         if let Some(t) = piece {
             from = t.max();
         }
     }
     let hits = with_stretches(c, ce, (s, n), clip, &along, hits, tol, budget, stop)?;
-    Ok((hits, false))
+    Ok((hits, told))
 }
 
 /// The `hits` of the pieces between the stretches `along` a straight side, and the stretches. A hit
@@ -869,6 +917,105 @@ fn one_contact(
     first.one_visit(at, &near, budget)?.ok_or(undecided)
 }
 
+/// How the hits of a search were found.
+#[derive(Debug, Clone, PartialEq)]
+enum Told {
+    /// Each proved, the curve not read as lying on the surface.
+    Proved,
+    /// By the search of a tube's part, the curve read as lying on the whole tube: a run is the
+    /// answer only where [`over_seam::run_holds`] proves it (row `PF10413`). With the pieces of `t`
+    /// whose run is not shown to end in the part ([`Search::open`]).
+    OverSeam(Vec<Ivl>),
+    /// By the ranges or the seeds of a ranged call.
+    Ranged,
+}
+
+/// The foot of the curve's point at `t` from `uv`, by Newton in floating point on the
+/// surface `n` itself, clamped to `clip`.
+fn float_foot(
+    c: &Curve,
+    n: &NurbsSurface<3>,
+    clip: [Ivl; 2],
+    t: f64,
+    uv: [f64; 2],
+) -> Option<[f64; 2]> {
+    let q = c.point(t);
+    let [cu, cv] = clip;
+    let mut uv = uv;
+    for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
+        let j = n.jet::<2>(uv, [Approach::Above; 2]).ok()?;
+        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+        let (s, su, sv) = (p(0, 0)?, p(1, 0)?, p(0, 1)?);
+        let (suu, suv, svv) = (p(2, 0)?, p(1, 1)?, p(0, 2)?);
+        let r = s - q.to_vec();
+        let (g0, g1) = (r.dot(su), r.dot(sv));
+        let (a, b, c) = (
+            su.dot(su) + r.dot(suu),
+            su.dot(sv) + r.dot(suv),
+            sv.dot(sv) + r.dot(svv),
+        );
+        let det = a * c - b * b;
+        if !(det.is_finite() && det != 0.0) {
+            break;
+        }
+        let (du, dv) = ((c * g0 - b * g1) / det, (a * g1 - b * g0) / det);
+        let next = [
+            (uv[0] - du).clamp(cu.lo, cu.hi),
+            (uv[1] - dv).clamp(cv.lo, cv.hi),
+        ];
+        let step = (next[0] - uv[0]).abs().max((next[1] - uv[1]).abs());
+        uv = next;
+        if step.partial_cmp(&(4.0 * f64::EPSILON * (1.0 + uv[0].abs().max(uv[1].abs()))))
+            != Some(Ordering::Greater)
+        {
+            break;
+        }
+    }
+    (uv[0].is_finite() && uv[1].is_finite()).then_some(uv)
+}
+
+/// The point nearest the curve's point at `t` on the side of `clip` the foot `uv` is
+/// clamped to in the direction `a` (0 the `u`, 1 the `v`), by Newton along it. `None` where
+/// it is not clamped there. A Newton step off the side cut back to it is no step along it
+/// where the sides lean, so [`float_foot`] may stop short of that point.
+fn slid_along(
+    c: &Curve,
+    n: &NurbsSurface<3>,
+    clip: [Ivl; 2],
+    t: f64,
+    mut uv: [f64; 2],
+    a: usize,
+) -> Option<[f64; 2]> {
+    let at = *uv.get(a)?;
+    let side = clip.get(a)?;
+    if at != side.lo && at != side.hi {
+        return None;
+    }
+    let q = c.point(t).to_vec();
+    let other = 1 - a;
+    let room = *clip.get(other)?;
+    for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
+        let j = n.jet::<2>(uv, [Approach::Above; 2]).ok()?;
+        let p = |k: usize| {
+            let (i, k) = if other == 0 { (k, 0) } else { (0, k) };
+            j.get(i, k).map(|x: [f64; 3]| Vec3::new(x[0], x[1], x[2]))
+        };
+        let (r, d, dd) = (p(0)? - q, p(1)?, p(2)?);
+        let step = r.dot(d) / (d.dot(d) + r.dot(dd));
+        if !step.is_finite() {
+            return None;
+        }
+        let x = uv.get_mut(other)?;
+        let next = (*x - step).clamp(room.lo, room.hi);
+        let moved = (next - *x).abs();
+        *x = next;
+        if moved <= 4.0 * f64::EPSILON * (1.0 + next.abs()) {
+            break;
+        }
+    }
+    Some(uv)
+}
+
 /// The curve parameter a hit starts at.
 fn start(h: &CurveSurfaceHit) -> f64 {
     match h {
@@ -878,6 +1025,15 @@ fn start(h: &CurveSurfaceHit) -> f64 {
 }
 
 /// [`intersect_core`]'s search, after the steps that decide a line up front.
+///
+/// The coincidence check of a certified call only refuses. Over a `part` of a box across a seam it
+/// follows the curve over the seam onto the other part, and would leave the whole box undecided for
+/// a curve along the seam, where the search proves each part's stretch and the two are joined
+/// (row `PF10413`). So on a tube with straight rulings ([`over_seam::straight_tube`]) a curve it
+/// refuses is asked about once more, with its feet held on the part's side of the seam, and searched
+/// if it is not refused then ([`Told::OverSeam`]): a run found so is an answer only where
+/// [`over_seam::run_holds`] proves it. On any other net the first refusal stands: there the search
+/// has wrong answers of its own beside creases and poles, which the check keeps back.
 #[allow(clippy::too_many_arguments)]
 fn searched(
     c: &Curve,
@@ -890,12 +1046,12 @@ fn searched(
     ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
+) -> Result<(Vec<CurveSurfaceHit>, Told), SurfaceError> {
     let Some(hulls) = s.hulls() else {
         return Err(SurfaceError::Undecided { t: ce.mid() });
     };
     let Some(mut search) = Search::new(c, ce, n, &hulls, clip, tol, stop) else {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), Told::Proved));
     };
     search.joined = joined_seams(n, search.seams, search.clip, cut);
     search.floor = FLOOR_TOLS * fine.min(tol);
@@ -903,7 +1059,15 @@ fn searched(
     // lying on the surface keeps its overlap answer from the search.
     let mid = ranged.map_or(MidFoot::Certified, |r| r.0);
     let line = is_line(c);
-    if !line && search.coincident(mid, ranged.is_some(), budget)? {
+    let along = !line && search.coincident(mid, false, ranged.is_some(), budget)?;
+    // perf: a second check, only for a curve along a tube's seam that was refused before.
+    let over_seam = along
+        && cut != [false; 2]
+        && ranged.is_none()
+        && over_seam::straight_tube(n, tol, budget, stop)?
+        && !search.coincident(mid, true, false, budget)?;
+    search.open = over_seam.then(Vec::new);
+    if along && !over_seam {
         if ranged.is_none() {
             return Err(SurfaceError::Undecided { t: ce.mid() });
         }
@@ -914,7 +1078,7 @@ fn searched(
                 .into_iter()
                 .map(|t| CurveSurfaceHit::Overlap { t })
                 .collect();
-            return Ok((hits, true));
+            return Ok((hits, Told::Ranged));
         }
         // PF2675: the check samples a few points, and a curve touching the surface at some of
         // them (a circle tangent to a wall at two corners of its extent and at its own start)
@@ -936,7 +1100,8 @@ fn searched(
             .seeded(licence, proofs, budget)
             .map_err(SurfaceError::from)?
         {
-            return Ok(found);
+            let (hits, dropped) = found;
+            return Ok((hits, if dropped { Told::Ranged } else { Told::Proved }));
         }
     }
     search.run(budget).map_err(SurfaceError::from)?;
@@ -945,7 +1110,12 @@ fn searched(
     let hits = search
         .touches_to_sides(hits, &[], budget)
         .map_err(SurfaceError::from)?;
-    Ok((hits, false))
+    let told = if over_seam {
+        Told::OverSeam(search.open.take().unwrap_or_default())
+    } else {
+        Told::Proved
+    };
+    Ok((hits, told))
 }
 
 // ---------------------------------------------------------------- along a straight boundary
@@ -2006,6 +2176,11 @@ struct Search<'a> {
     seams: [Option<f64>; 2],
     /// Those of [`Self::seams`] the extent goes on across ([`joined_seams`]).
     joined: [Option<f64>; 2],
+    /// Where asked for, each run of the answer that is not shown to end within the extent: at one end
+    /// it reaches neither the curve's end nor a side or a crease, and the curve is not proved to
+    /// leave the tolerance there. So it ends where a cut parts it from the next part's
+    /// ([`intersect_core`]), which is no end of the run.
+    open: Option<Vec<Ivl>>,
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
     pending: Vec<Pending>,
@@ -2102,6 +2277,7 @@ impl<'a> Search<'a> {
             poles: poles(n),
             seams,
             joined,
+            open: None,
             roots: Vec::new(),
             stretches: Vec::new(),
             pending: Vec::new(),
@@ -4069,15 +4245,18 @@ impl<'a> Search<'a> {
     /// when its foot is within `tol` and the curve's tangent is within about one degree of
     /// the surface there (`|t . n| < 0.017`); a fourth hit ends the sampling. The curve is
     /// coincident when its hits span more than one parameter and are not only the range's
-    /// ends. Asked once per call, before the search, as the pin asks it; the feet are charged
-    /// to `budget`.
+    /// ends. Asked before the search, as the pin asks it, and a second time, `held`, only for a
+    /// part of a tube over its seam that the first refused ([`searched`]); the feet are charged to
+    /// `budget`.
     ///
     /// `stops` is whether the caller takes the sampled stretches such a curve is answered by: only
     /// then does a foot past a side stop on it. Any other call is left undecided by this check,
-    /// where the search may prove the answer.
+    /// where the search may prove the answer. `held` keeps the feet on their own side of the line
+    /// a net repeats at.
     fn coincident(
         &self,
         mid_foot: MidFoot<'_, '_>,
+        held: bool,
         stops: bool,
         budget: &mut Budget,
     ) -> Result<bool, Halt> {
@@ -4171,13 +4350,13 @@ impl<'a> Search<'a> {
             };
             for (g, frac) in guess.iter_mut().zip(fracs) {
                 let t = ce.min() + (ce.max() - ce.min()) * frac;
-                let foot = match nurbs_invert::local_foot(
-                    self.n,
-                    self.c.point(t),
-                    *g,
-                    budget,
-                    self.stop,
-                ) {
+                let p = self.c.point(t);
+                let foot = if held {
+                    nurbs_invert::foot_on_this_side(self.n, p, *g, budget, self.stop)
+                } else {
+                    nurbs_invert::local_foot(self.n, p, *g, budget, self.stop)
+                };
+                let foot = match foot {
                     Ok(f) => f,
                     Err(e) => halt(e)?,
                 };
@@ -5014,6 +5193,7 @@ impl<'a> Search<'a> {
             }
         }
         let mut hits = self.unsure_reached(&runs)?;
+        let mut open = self.open.take();
         let mut roots = core::mem::take(&mut self.roots);
         let mut absorbed = vec![false; roots.len()];
         for (i, run) in runs.iter().enumerate() {
@@ -5062,6 +5242,15 @@ impl<'a> Search<'a> {
                 Some(at_crease.reduce(pick).or_else(|| from_stretch.reduce(pick)))
             };
             let whole = self.closed && !wraps && reaches(run, true) && reaches(run, false);
+            if let Some(open) = &mut open {
+                let ends = |at_lo: bool| {
+                    let bound = if at_lo { lo } else { hi };
+                    side(at_lo, false).is_some() || self.sign_past(bound, at_lo).is_some()
+                };
+                if !whole && !(ends(true) && ends(false)) {
+                    open.push(Ivl::new(lo, hi));
+                }
+            }
             let inside = |t: f64| place_in((lo, hi), wraps, t).is_some();
             // A run with a possible turning point whose end stretches have feet on a side line
             // of the extent within its coincidence, and that reaches neither the curve's end,
@@ -5205,6 +5394,7 @@ impl<'a> Search<'a> {
                 hits.push(h);
             }
         }
+        self.open = open;
         hits.sort_by(order);
         self.dedup(hits, budget)
     }
@@ -5660,38 +5850,9 @@ impl<'a> Search<'a> {
     }
 
     /// The point nearest the curve's point at `t` on the side of the extent the foot `uv` is
-    /// clamped to in the direction `a` (0 the `u`, 1 the `v`), by Newton along it. `None` where
-    /// it is not clamped there. A Newton step off the side cut back to it is no step along it
-    /// where the sides lean, so [`Self::float_foot`] may stop short of that point.
-    fn slid_along(&self, t: f64, mut uv: [f64; 2], a: usize) -> Option<[f64; 2]> {
-        let at = *uv.get(a)?;
-        let side = self.clip.get(a)?;
-        if at != side.lo && at != side.hi {
-            return None;
-        }
-        let q = self.c.point(t).to_vec();
-        let other = 1 - a;
-        let room = *self.clip.get(other)?;
-        for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
-            let j = self.n.jet::<2>(uv, [Approach::Above; 2]).ok()?;
-            let p = |k: usize| {
-                let (i, k) = if other == 0 { (k, 0) } else { (0, k) };
-                j.get(i, k).map(|x: [f64; 3]| Vec3::new(x[0], x[1], x[2]))
-            };
-            let (r, d, dd) = (p(0)? - q, p(1)?, p(2)?);
-            let step = r.dot(d) / (d.dot(d) + r.dot(dd));
-            if !step.is_finite() {
-                return None;
-            }
-            let x = uv.get_mut(other)?;
-            let next = (*x - step).clamp(room.lo, room.hi);
-            let moved = (next - *x).abs();
-            *x = next;
-            if moved <= 4.0 * f64::EPSILON * (1.0 + next.abs()) {
-                break;
-            }
-        }
-        Some(uv)
+    /// clamped to in the direction `a` ([`slid_along`]).
+    fn slid_along(&self, t: f64, uv: [f64; 2], a: usize) -> Option<[f64; 2]> {
+        slid_along(self.c, self.n, self.clip, t, uv, a)
     }
 
     /// The middle of the foot box `k` moved onto the extent, with the enclosure of the square
@@ -6113,42 +6274,9 @@ impl<'a> Search<'a> {
         (len > 0.0 && len.is_finite()).then(|| (nn * (1.0 / len), nn))
     }
 
-    /// The foot of the curve's point at `t` from `uv`, by Newton in floating point on the
-    /// surface itself, clamped to the extent.
+    /// The foot of the curve's point at `t` from `uv` on the extent ([`float_foot`]).
     fn float_foot(&self, t: f64, uv: [f64; 2]) -> Option<[f64; 2]> {
-        let q = self.c.point(t);
-        let [cu, cv] = self.clip;
-        let mut uv = uv;
-        for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
-            let j = self.n.jet::<2>(uv, [Approach::Above; 2]).ok()?;
-            let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
-            let (s, su, sv) = (p(0, 0)?, p(1, 0)?, p(0, 1)?);
-            let (suu, suv, svv) = (p(2, 0)?, p(1, 1)?, p(0, 2)?);
-            let r = s - q.to_vec();
-            let (g0, g1) = (r.dot(su), r.dot(sv));
-            let (a, b, c) = (
-                su.dot(su) + r.dot(suu),
-                su.dot(sv) + r.dot(suv),
-                sv.dot(sv) + r.dot(svv),
-            );
-            let det = a * c - b * b;
-            if !(det.is_finite() && det != 0.0) {
-                break;
-            }
-            let (du, dv) = ((c * g0 - b * g1) / det, (a * g1 - b * g0) / det);
-            let next = [
-                (uv[0] - du).clamp(cu.lo, cu.hi),
-                (uv[1] - dv).clamp(cv.lo, cv.hi),
-            ];
-            let step = (next[0] - uv[0]).abs().max((next[1] - uv[1]).abs());
-            uv = next;
-            if step.partial_cmp(&(4.0 * f64::EPSILON * (1.0 + uv[0].abs().max(uv[1].abs()))))
-                != Some(Ordering::Greater)
-            {
-                break;
-            }
-        }
-        (uv[0].is_finite() && uv[1].is_finite()).then_some(uv)
+        float_foot(self.c, self.n, self.clip, t, uv)
     }
 
     /// The hit at `t` with its foot `uv`, `None` where the foot is outside the extent past

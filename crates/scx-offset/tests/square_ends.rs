@@ -396,3 +396,40 @@ fn a_tight_budget_never_changes_how_two_blends_end() {
     }
     assert!(built > 0 && built < 32, "{work}: {built}");
 }
+
+/// Row `PF10409` with row `PF9234`: the wall past the end of a round that stopped square is moved on budgets from
+/// one unit up. The round is read before it is set aside; a reading the work ran out in is `Exhausted`, never
+/// a round left behind, and so is all else until the part is made.
+#[test]
+fn a_round_beside_a_moved_wall_is_not_left_behind_on_a_short_budget() {
+    let sharp = plate(TURN);
+    let (doc, stop) = (Document::default(), Stop::new());
+    let by = Motion::Offset(mm(0.7));
+    let moved = |b: &Brep, limit: Option<u64>| {
+        let settings = limit.map_or_else(Settings::new, |l| Settings::new().with_budget(l));
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        direct::move_faces(b, &[facing(b, beyond(TURN))], by, cx).map(|made| made.body)
+    };
+    let (settings, mut scratch) = (Settings::new(), Scratch::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let part = blended(&sharp, Kind::Round(3.0), EndStyle::Square, cx).0;
+    let bare = moved(&sharp, None).unwrap();
+    let want = vol(&blended(&bare, Kind::Round(3.0), EndStyle::Square, cx).0);
+    let (mut limit, mut other) = (1, Vec::new());
+    let made = loop {
+        match moved(&part, Some(limit)) {
+            Ok(made) => break made,
+            Err(e) if e.kind() == ErrorKind::Exhausted => {}
+            Err(e) => other.push((limit, e)),
+        }
+        limit += limit / 16 + 1;
+    };
+    assert!(other.is_empty(), "{other:?}");
+    assert!(limit > 9, "{limit}");
+    assert!(
+        (vol(&made) - want).abs() < 1e-7,
+        "{limit}: {} for {want}",
+        vol(&made)
+    );
+}

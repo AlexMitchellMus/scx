@@ -96,8 +96,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, Given,
-    LoopRecord, ShellId, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, FirstUses,
+    Given, LoopRecord, ShellId, Start, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::proximity::Overlap;
@@ -121,7 +121,7 @@ use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Contact, IntersectionCurve};
-use scx_surface::{Cylinder, Plane, RecognizeKinds, Surface, SurfaceError};
+use scx_surface::{Cylinder, PcurveStart, Plane, RecognizeKinds, Surface, SurfaceError};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
@@ -985,11 +985,13 @@ fn planning<'a, 'b>(
         given: BTreeMap::new(),
         images: BTreeMap::new(),
         touching: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
         traced: Vec::new(),
         feet: crate::feet::Feet::default(),
+        first: FirstUses::default(),
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),
@@ -5424,6 +5426,18 @@ fn ring(
             [] => {}
             [s] => {
                 let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+                // At a shared vertex a seam belongs to only one of
+                // the two neighbours. Visit it on that cycle so the
+                // hit below is against the other surface, independent
+                // of the order in which the cycles were found.
+                let other = nth(&b, 1 - i)?.face;
+                if b[0].from == b[1].from
+                    && b[0].face != b[1].face
+                    && edge.fins().len() == 2
+                    && edge.fins().all(|f| f.face == other)
+                {
+                    continue;
+                }
                 let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 };
@@ -11896,13 +11910,27 @@ fn apply(
     // are fitted (FT6), as the face replacement's are. Analytic faces try exact trims first.
     let mut raised = Vec::new();
     for &f in &touched {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (body, plan, &new_ids),
+            cx,
+            budget,
+            &mut raised,
+        )?;
     }
     // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
     // read the way out), so its region is bounded about that normal: a loop that bounds a
     // hole about the plane's normal turns the plane over.
     for (f, cap, frame) in caps {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (body, plan, &new_ids),
+            cx,
+            budget,
+            &mut raised,
+        )?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         match rec.is_bounded_region() {
             Some(true) => {}
@@ -11911,7 +11939,14 @@ fn apply(
                 draft
                     .edit_face(f, |r| r.surface = turned)
                     .ok_or_else(|| absent(f.into()))?;
-                pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+                pcurves(
+                    &mut draft,
+                    f,
+                    (body, plan, &new_ids),
+                    cx,
+                    budget,
+                    &mut raised,
+                )?;
             }
             None => return Err(DeleteUnsupported::LoopSense { face: cap.of }.into()),
         }
@@ -11919,7 +11954,14 @@ fn apply(
     // A patch piece's loops are the piece's as it lay on its ring, so its region is bounded
     // about its surface's normal as there.
     for (f, cap) in pieces {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (body, plan, &new_ids),
+            cx,
+            budget,
+            &mut raised,
+        )?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         if rec.is_bounded_region() != Some(true) {
             return Err(DeleteUnsupported::LoopSense { face: cap.of }.into());
@@ -11946,7 +11988,14 @@ fn apply(
             rec.surface = own;
         } else if let Some(kept) = continued_to_uses(&changed, &own, budget)? {
             rec.surface = kept;
-            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+            pcurves(
+                &mut draft,
+                f,
+                (body, plan, &new_ids),
+                cx,
+                budget,
+                &mut raised,
+            )?;
         }
     }
     let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
@@ -12459,7 +12508,7 @@ fn wide_enough(
 fn pcurves(
     draft: &mut Draft,
     f: FaceId,
-    (plan, new_ids): (&Plan, &[EdgeId]),
+    (body, plan, new_ids): (&Brep, &Plan, &[EdgeId]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     raised: &mut Vec<Raise>,
@@ -12502,8 +12551,20 @@ fn pcurves(
             })
             .flatten()
             .collect();
+        let starts = if plan.wide.contains_key(&f) {
+            known_starts(body, draft, f)
+        } else {
+            Vec::new()
+        };
         let fit = draft
-            .write_pcurves_fitting_given(f, &given, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .write_pcurves_fitting_from(
+                f,
+                (&given, &starts),
+                cx.doc,
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            )
             .map_err(fit_error)?;
         raised.extend(fit.into_iter().filter_map(|u| u.raise));
     } else {
@@ -12524,6 +12585,52 @@ fn pcurves(
         }
     }
     Ok(())
+}
+
+/// Where the uses of face `f` of `draft` run on its surface, `body`'s own one continued past the
+/// face: a use of an edge `body` has there on the same curve, at the first parameter both have.
+/// The continued surface keeps the face's uv, so its old pcurve says where. A new edge, and one
+/// taken along another curve, has no such place.
+pub(crate) fn known_starts(body: &Brep, draft: &Draft, f: FaceId) -> Vec<Start> {
+    let (Some(old), Some(new)) = (body.face(f), draft.face(f)) else {
+        return Vec::new();
+    };
+    let had: BTreeMap<_, _> = old
+        .uses()
+        .map(|w| ((w.record().edge, w.sense() == Sense::Forward), w))
+        .collect();
+    let start = |u: &EdgeUse| {
+        let was = had.get(&(u.edge, u.sense == Sense::Forward))?;
+        let edge = draft.edge(u.edge)?;
+        let was_edge = was.edge();
+        let (EdgeShape::Curve { curve, interval }, EdgeShape::Curve { curve: own, .. }) =
+            (edge.shape()?, was_edge.shape())
+        else {
+            return None;
+        };
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval: had,
+        } = was.geom()
+        else {
+            return None;
+        };
+        let at = interval.min().max(had.min());
+        (curve == own && at <= interval.max().min(had.max())).then(|| Start {
+            edge: u.edge,
+            sense: u.sense,
+            from: PcurveStart {
+                at,
+                uv: pc.point(at),
+            },
+        })
+    };
+    let loops = &new.record().loops;
+    loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .filter_map(start)
+        .collect()
 }
 
 /// Whether face `f` of `draft` needs the fitting pcurve writer: its surface is not analytic

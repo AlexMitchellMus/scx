@@ -77,7 +77,10 @@ Rules that follow, until Brett says otherwise:
   `rattle/library/third_party/llvm-libc/core/src/num/elementary/nearest/estimate.rt`), Apache-2.0, Copyright
   2026 Anthropic PBC (read 2026-12-26). Rattle's `NOTICE` says that this step follows CORE-MATH, which is MIT,
   and Fushimi says that its sum of the squares does too. `NOTICE` carries the notices of Rattle and CORE-MATH.
-  The exact search of Rattle is not here.
+- `crates/scx-num/src/fmath/exact_root.rs`, the exact search of `hypot` and `cbrt`, comes from Rattle
+  (<https://github.com/anthropics/rattle>, commit `3237c149`, `roots` and `marks` in
+  `rattle/library/core/src/num/elementary/nearest/`), Apache-2.0, Copyright 2026 Anthropic PBC (read
+  2026-12-26). The file's header lists the changes. `NOTICE` carries the notice of Rattle.
 - The functions `power` and `inverse` in `crates/scx-num/src/fmath/whole_power.rs`, the fast path of `powi`,
   come from Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `pown_small` in
   `src/dyadic/pow.rs` and `dd_div` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote this code,
@@ -91,8 +94,7 @@ Rules that follow, until Brett says otherwise:
   under the Apache License, Version 2.0 (statement of 2026-12-26). Fushimi says that this code follows
   CORE-MATH's `src/binary64/cbrt/cbrt.c`, which is MIT, Copyright (c) 2021-2022 Alexei Sibidanov (read
   2026-12-26 in its Rust port in `compiler-builtins`). The rounding test has the form of `is_clear` in
-  Rattle's `estimate.rt`, as in `hypot`. `NOTICE` carries the notices of CORE-MATH and Rattle. The exact
-  search of Rattle is not here.
+  Rattle's `estimate.rt`, as in `hypot`. `NOTICE` carries the notices of CORE-MATH and Rattle.
 - The fast paths of `asinh`, `acosh` and `atanh` in `crates/scx-num/src/fmath/hyper_inverse.rs`, from `of_root` to
   `atanh`, have two sources. The formulas, the squares in two parts, the correction of the root and the
   logarithm of a pair are those of Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,

@@ -77,7 +77,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord,
-    LoopRecord, Origin, UseGeom, VertexId,
+    FirstUses, LoopRecord, Origin, UseGeom, VertexId,
 };
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -760,11 +760,13 @@ fn resolve_face(
                     given: BTreeMap::new(),
                     images: BTreeMap::new(),
                     touching: BTreeMap::new(),
+                    moves: crate::replace::Moves::default(),
                     wide: BTreeMap::new(),
                     no_wide: false,
                     owed: Vec::new(),
                     traced: Vec::new(),
                     feet: crate::feet::Feet::default(),
+                    first: FirstUses::default(),
                     sampled: None,
                     fits: BTreeMap::new(),
                     definitions: Vec::new(),
