@@ -170859,11 +170859,12 @@ on it or in the strip its round covers on the wall.
 - **Now** (`region_writer::placed_loop`): a use on another turn than the end of the one before it is moved by the whole periods between,
   given pcurves included. Nothing is turned and no blend is split. It holds for every region and sheet written there, on any surface with a
   period.
-- **When it moves** (review 1328G): the gap between two uses is enclosed, each end on the side its use runs on, and the turn is the one whole
-  number of periods it lies strictly within half a period of. A loop is moved only where every joint has one, the last back to the first
-  among them, and where the move is stored whole: far from zero an addition can lose part of a period. Else, with a use to move, the region is
-  refused (`RegionError::Turns`). A loop with nothing to move stays as it came, and the draft's finish says whether it is closed; found open
-  at a joint not decided, it has the same refusal.
+- **When it moves** (review 1328G): the gap between two uses is enclosed, each end on the side its use runs on, and the turn is the one whole number
+  of periods it lies strictly within half a period of. A loop is moved only where every joint has one, the last back to the first among them, and
+  where the move is stored whole: far from zero an addition can lose part of a period. Of a spline the control points are compared, and of a
+  weighted one also the numerators it is read from, each to 16 roundings of a period, and only within its knots (review 1329J). Else, with a use to
+  move, the region is refused (`RegionError::Turns`). A loop with nothing to move stays as it came, and the draft's finish says whether it is
+  closed; found open at a joint not decided, it has the same refusal.
 - **192 bores** (four ways of making them, two heights, one half lifted by up to 3e-12, eight start lines, radius 2; seven picks each,
   against main ab25196efe with PF9703): in Sample every pick is built. In Prove seven bodies keep refusals (16 picks, all with a
   half lifted by -3e-12): their first Boolean passes and the second lacks a piece of the imprint (row PF9826).
@@ -170876,7 +170877,7 @@ on it or in the strip its round covers on the wall.
 - sampled: none new. retries: none. slow-downs: two enclosed points a use of a region's loop.
 - Tests: `waisted_bore_side::a_bore_s_start_line_under_a_round_changes_nothing`,
   and in `region_writer::tests` the seam under each kind of wall, half a turn and its neighbours, a side known only to a period, both seams of a
-  torus at once, and moves not stored whole or not closing.
+  torus at once, moves not stored whole or not closing, and weighted sides moved whole and not.
 
 ## PF9719 as built (2026-12-26): a round along a groove floor's end comes out on the ramp past it
 

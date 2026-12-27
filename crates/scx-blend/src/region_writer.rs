@@ -1064,7 +1064,7 @@ mod tests {
         let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let bent = |far: f64| {
             let points = vec![[1.25, 0.0], [far, 0.5], [1.5, 1.0]];
-            let c = scx_nurbs::NurbsCurve::new(knots.clone(), points, None).unwrap();
+            let c = NurbsCurve::new(knots.clone(), points, None).unwrap();
             (Curve2::Nurbs(Arc::new(c)), one, Sense::Forward)
         };
         let first = (straight([0.5, 1.0], [0.25, 0.0]), one, Sense::Forward);
