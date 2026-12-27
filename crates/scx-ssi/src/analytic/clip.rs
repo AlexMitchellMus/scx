@@ -890,7 +890,15 @@ impl<'a> Clip<'a> {
 
     /// Whether walls no more than their coordinates' rounding off a touch are read as touching.
     pub(super) fn rounded(&self) -> bool {
-        self.places == super::Places::Rounded
+        self.capture().is_some()
+    }
+
+    /// The caller's capture distance, in mm, where it asks for that.
+    pub(super) fn capture(&self) -> Option<f64> {
+        match self.places {
+            super::Places::Rounded { capture } => Some(capture.mm()),
+            _ => None,
+        }
     }
 
     /// Whether a section proved near the touch's curves is given as those, past the rounding of the

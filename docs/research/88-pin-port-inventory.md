@@ -174710,3 +174710,24 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - **Left open, the check** (PF10309). The Full check reads most of these bodies in the closed form too (PF10173). Among the tests one
   is left, issue #651's own join at 1e5: right by volume, nothing found against it, and two items undecided under Prove, whether two
   faces cross beside the touch.
+
+## PF9839 as built (12-27): two crossing bars, turned and 1e5 mm out
+
+- **The fault.** Bars of 5 whose axes cross stand 1e-11 apart as stored there, which parts the branches of their section by
+  3e-5 at each node. Past the tolerance the pair was given as two branches that pass each other (`crossing::section`), on a
+  way the rounding chose: a bar's seam through a node then met the wrong branch (`Defect(Loops, pcurve_loop_winds)`), or
+  the edges turned under the check's least radius (`TrimShape`, `CurveShape`).
+- **The rule** is the tangent tee's (PF9843, `crossing::Pair::stored`): one radius, and axes apart by no more than the
+  numbers round at the crossing, meet in the two ellipses, cut at both nodes, each stating its distance from both walls
+  (`conic_off_wall`). No seam is moved.
+- **Who asks.** A common part and a join. A cut, the check and every other caller get the walls as stored.
+- **Seams.** A seam is cut with the other wall, not with the ellipses. The pair keeps its two branches where the two places differ:
+  - beside a node, where the seam crosses the wall more than the tolerance from where it crosses the ellipse (`h^2 / y`, `h` the opening);
+  - on a node only if both its crossings with the ellipses are there within the tolerance, `|y| (1 + c) / s` along it at the farther, and
+    the branches cross it no farther from there than the operands' own capture distance, the seam's offset, the way across and the roundings
+    in that one distance (`(sqrt(y^2 + m) + c |y|) / s` along it);
+  - within the capture distance of a node and not on it. A Boolean takes such a crossing into the node and refuses the pair, at the
+    origin too, on nodes that are exact: a fault of its own, owed.
+- **Shallow leans**, a sine under 1/32, keep the two branches. The mesher does not refine a body cut at the nodes of bars that lean by
+  less than about 0.7 degrees, exact ones at the origin among them (`Refinement`), and it does the body of the two branches. Owed.
+- **Left open**: the cut far out keeps its branches, and with them the findings above (PF10301).

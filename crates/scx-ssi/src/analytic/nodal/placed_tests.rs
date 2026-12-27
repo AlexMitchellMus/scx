@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The nodal pairs turned in space and far out (row PF9843): what each curve states is
+//! The nodal pairs turned in space and far out (rows PF9843, PF9839): what each curve states is
 //! held against both surfaces, and a pair a real distance off its class is not read as nodal.
 
 use core::f64::consts::TAU;
@@ -14,7 +14,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cylinder, Sphere, Surface};
 
 use crate::analytic::{
-    Beyond, Intersection, IntersectionCurve, Places, Rims, ThinLens, intersect, intersect_lens,
+    Beyond, Intersection, IntersectionCurve, Places, Rims, ThinLens, asks_capture, intersect,
+    intersect_lens,
 };
 
 type Face = (Surface, Extent2d);
@@ -58,7 +59,9 @@ fn post(f: Frame, r: f64, h: f64) -> Face {
 }
 
 fn solve(a: &Face, b: &Face) -> Closed<Intersection> {
-    asked(a, b, Places::Rounded, 0.0)
+    // A Boolean's capture distance at this tolerance, where no two vertices are near each other.
+    let capture = Length::from_mm(0.01);
+    asked(a, b, Places::Rounded { capture }, 0.0)
 }
 
 /// The pair asked for with `places`, each face recorded as `acc` near its surface.
@@ -197,6 +200,31 @@ fn a_crossing_beside_the_touch_is_given_where_neither_patch_holds_it() {
     }
 }
 
+/// Two bars of one radius whose axes cross, stored where they stand: two nodes, cut there into
+/// four halves of ellipses or more, at each angle. Axes a real distance apart are not read so.
+#[test]
+fn equal_bars_turned_and_far_out_meet_in_two_nodes() {
+    for r in [0.5, 5.0, 50.0] {
+        for far in [0.0, 1e3, 1e5] {
+            let at = place(far);
+            let slack = 2.0 * rounding_of_copies(far + 4.0 * r).mm();
+            let one = post(frame(&at, [0.0; 3], Z, X), r, 4.0 * r);
+            for axis in [X, Vec3::new(0.8, 0.0, 0.6)] {
+                let bar = |apart: f64| post(frame(&at, [0.0, apart, 0.0], axis, Y), r, 4.0 * r);
+                let two = bar(0.0);
+                let what = format!("{r} at {far}, {axis:?}");
+                held(&solve(&one, &two), [&one, &two], 2, slack, &what);
+                let got = solve(&one, &bar(1e-6 * r));
+                let nodes = got.as_solved().map(|i| match i {
+                    Intersection::Pieces { points, .. } => points.len(),
+                    _ => usize::MAX,
+                });
+                assert!(nodes.is_none_or(|n| n == 0), "{what}, apart: {got:?}");
+            }
+        }
+    }
+}
+
 /// Pairs off their class, the ball's by `2e-10` and the cylinders' by `1.5e-11`, a gap along x that
 /// the stored numbers hold: `1e5` up z it is within the coordinates' rounding, and the curves
 /// state their distance from the two surfaces ALONE (`on_surfaces` as large as `near`, which a
@@ -223,6 +251,7 @@ fn a_gap_within_the_rounding_of_the_place_states_the_surfaces_alone() {
                 up(2.0 + slight, high, Y, 3.0),
                 1,
             ),
+            ("bars", up(0.0, high, Z, 5.0), up(slight, high, Y, 5.0), 2),
         ]
     };
     let rounded = rounding_of_copies(1e5 + 40.0).mm();
@@ -296,6 +325,53 @@ fn a_gap_within_the_rounding_of_the_place_states_the_surfaces_alone() {
                 (slid(&a), slid(&b)),
             ] {
                 assert_eq!(nodes(&a1, &b1), want, "{what} at {high}, an origin moved");
+            }
+        }
+    }
+}
+
+/// Equal bars `1e5` out whose axes stand apart by `1.5e-11` times the sine and lean by a sine of 0.001 to 1 either way,
+/// with a seam of the one or the other beside the node. The ruling `y` beside it crosses the ellipses
+/// at `(+-1 - cos) y / sin` along it: two nodes where both places are the node within the
+/// tolerance, and the pair's own two branches where one is not, however near the ruling passes.
+#[test]
+fn a_seam_beside_a_shallow_node_is_on_it_only_where_it_crosses_the_ellipses_there() {
+    let (r, high) = (5.0, 1e5);
+    let nodes = |a: &Face, b: &Face| match solve(a, b).as_solved() {
+        Some(Intersection::Pieces { points, .. }) => points.len(),
+        _ => 0,
+    };
+    for s in [0.001_f64, -0.001, 0.04, -0.04, 0.1, -0.1, 1.0] {
+        let c = (1.0 - s * s).sqrt();
+        // where the farther crossing is the tolerance off the node, the chord across included
+        let edge = 1e-5 / fmath::hypot((1.0 + c) / s, 1.0);
+        for (y, on) in [
+            (0.0, true),
+            (0.95 * edge, true),
+            (1.05 * edge, false),
+            (8e-6, false),
+            (1.1e-5, false),
+        ] {
+            for y in [y, -y] {
+                let x = (r * r - y * y).sqrt();
+                for of_the_first in [true, false] {
+                    let (ya, yb) = if of_the_first { (y, 0.0) } else { (0.0, y) };
+                    let xa = if of_the_first { x } else { r };
+                    let xb = if of_the_first { r } else { x };
+                    let up = Frame::new(Point3::new(0.0, 0.0, high), Z, Vec3::new(xa, ya, 0.0));
+                    let leaning = Frame::new(
+                        Point3::new(1.5e-11 * s.abs(), 0.0, high),
+                        Vec3::new(0.0, -s, c),
+                        Vec3::new(xb, yb * c, yb * s),
+                    );
+                    let a = post(up.unwrap(), r, 20.0);
+                    let b = post(leaning.unwrap(), r, 20.0);
+                    // a lean this shallow is left to the two branches (`Pair::stored`)
+                    let want = if on && s.abs() > 0.01 { 2 } else { 0 };
+                    let what = format!("sine {s}, seam {y:e} of the first {of_the_first}");
+                    assert_eq!(nodes(&a, &b), want, "{what}");
+                    assert_eq!(nodes(&b, &a), want, "{what}, the other way");
+                }
             }
         }
     }
@@ -448,4 +524,69 @@ fn a_caller_that_only_asks_is_told_a_section_proved_near_the_touch() {
             );
         }
     }
+}
+
+/// Bars of 250 that lean by a sine of 0.04, `1e5` up, a seam `1.9e-7` beside a node: read as touching
+/// only where the seam's farther crossing with the other wall as stored is within the caller's
+/// capture distance of the node. Truth, on `y'^2 = y^2 + d (2 x - d)`: it is `(|y'| + c y) / s` along
+/// the seam, which is the branches' own way there and the seam's offset together.
+#[test]
+fn a_seam_on_a_node_is_crossed_within_the_callers_capture() {
+    let (r, high, s, y) = (250.0_f64, 1e5, 0.04_f64, 1.9e-7_f64);
+    let (c, x) = ((1.0 - s * s).sqrt(), (r * r - y * y).sqrt());
+    for (parts, capture, crossing) in [
+        (0.009_990, 0.01, 0.009_994_747),
+        (0.009_998, 0.01, 0.010_002_747),
+        (0.010_002, 0.01, 0.010_006_747),
+        // The caller's own, where two vertices of a body are near each other.
+        (0.005, 0.005, 0.005_004_747),
+        (0.004_990, 0.005, 0.004_994_747),
+        (0.009_990, 0.005, 0.009_994_747),
+    ] {
+        let d = (parts * s) * (parts * s) / (2.0 * r);
+        let far = ((y * y + d * (2.0 * x - d)).sqrt() + c * y) / s;
+        assert!((far - crossing).abs() < 1e-8, "{parts}: {far}");
+        let bar = |o: [f64; 3], z: Vec3, x: Vec3| {
+            let f = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+            post(f, r, 20_000.0)
+        };
+        let one = bar([0.0, 0.0, high], Z, Vec3::new(x, y, 0.0));
+        let two = bar([d, 0.0, high], Vec3::new(0.0, -s, c), X);
+        for (a, b, order) in [(&one, &two, "one, two"), (&two, &one, "two, one")] {
+            let places = Places::Rounded {
+                capture: Length::from_mm(capture),
+            };
+            let got = asked(a, b, places, 0.0);
+            let nodes = got.as_solved().map_or(0, |i| match i {
+                Intersection::Pieces { points, .. } => points.len(),
+                _ => usize::MAX,
+            });
+            let want = if crossing <= capture { 2 } else { 0 };
+            assert_eq!(nodes, want, "{parts} of {capture}, {order}: {got:?}");
+        }
+    }
+}
+
+/// Only bars of one radius a rounding apart, which open past the tolerance, are asked for the caller's
+/// capture distance: not a tee, not bars a real gap apart, nor bars that meet exactly, nor a ball.
+#[test]
+fn the_capture_is_asked_for_only_where_it_can_decide() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let asks = |a: &Face, b: &Face| {
+        let one = asks_capture(&a.0, &a.1, &b.0, &b.1, [Accuracy::ZERO; 2], res);
+        let two = asks_capture(&b.0, &b.1, &a.0, &a.1, [Accuracy::ZERO; 2], res);
+        assert_eq!(one, two);
+        one
+    };
+    let bar = |high: f64, off: f64, axis: Vec3, r: f64| {
+        let f = Frame::new(Point3::new(off, 0.0, high), axis, X).unwrap();
+        post(f, r, 20.0)
+    };
+    let (far, near) = (bar(1e5, 0.0, Z, 5.0), bar(0.0, 0.0, Z, 5.0));
+    assert!(asks(&far, &bar(1e5, 1.5e-11, Y, 5.0)));
+    assert!(!asks(&far, &bar(1e5, 2.0, Y, 3.0)));
+    assert!(!asks(&far, &bar(1e5, 1e-6, Y, 5.0)));
+    assert!(!asks(&near, &bar(0.0, 0.0, Y, 5.0)));
+    let f = Frame::new(Point3::new(0.0, 0.0, 1e5), Z, X).unwrap();
+    assert!(!asks(&far, &ball(f, 10.0)));
 }

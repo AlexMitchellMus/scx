@@ -700,6 +700,21 @@ impl Index {
         *self.capture.get_or_init(|| ops.capture())
     }
 
+    /// [`Self::capture`], the sweep behind it paid for and stopped when asked to
+    /// ([`Operands::paid_capture`]). Only a finished one is kept.
+    fn paid_capture(
+        &self,
+        ops: Operands<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, BooleanError> {
+        if let Some(&c) = self.capture.get() {
+            return Ok(c);
+        }
+        let c = ops.paid_capture(budget, stop)?;
+        Ok(*self.capture.get_or_init(|| c))
+    }
+
     fn of(
         ops: Operands<'_>,
         touched: &Touched,
@@ -9053,7 +9068,9 @@ fn pairs<'o>(
             let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
                 .ok_or_else(unbounded)?;
             let res = ops.a.resolution();
-            crate::read_touch::places([face_a, face_b], [&ua, &ub], reach, res, budget, stop)?
+            let own = |budget: &mut Budget| ix.paid_capture(ops, budget, stop);
+            let held = (reach, res);
+            crate::read_touch::places([face_a, face_b], [&ua, &ub], held, own, budget, stop)?
         } else {
             analytic::Places::AsStored
         };

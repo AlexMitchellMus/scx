@@ -1,11 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! Two solids whose walls touch at a point where their section crosses itself, turned in space
 //! and up to 1e5 mm out. Stored there the walls stand a rounding of their coordinates off the
-//! touch, and the body is the one built beside the origin (row PF9843).
+//! touch, and the body is the one built beside the origin (rows PF9843, PF9839).
 //!
 //! - A ball of radius `R` and a post of `R / 2` through its centre (Viviani): the common part is
 //!   `R^3 (2 pi / 3 - 8 / 9)`. A cut of them builds where they stand off the touch by no more than
 //!   the ball's radius rounds; past that it is refused by name (rows PF10301, PF10309).
+//! - Two bars of radius `r` whose axes cross square: `16 r^3 / 3` (Steinmetz).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -18,6 +19,7 @@ use scx_check::{Finding, Findings};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -261,22 +263,138 @@ fn a_ball_and_a_post_moved_after_they_are_made_build() {
     assert_eq!(open, [""; 0]);
 }
 
-/// A ball and a post `2e-10` off their touch along x, `1e5` up z: within the
+/// The second bar's seam at every side of it, on the nodes (0 and 180) among them.
+#[test]
+fn two_crossing_bars_build_turned_and_far_out_wherever_the_seam_is() {
+    let doc = Document::default();
+    let common = 2000.0 / 3.0;
+    let bar = 500.0 * PI;
+    for (turned, far) in [(true, 0.0), (true, 1e5), (false, 1e5)] {
+        let at = place(turned, far);
+        let (x, y, z) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let one = made::cylinder(
+            &frame(&at, [0.0, 0.0, -10.0], z, x),
+            mm(5.0),
+            mm(20.0),
+            &doc,
+        );
+        let one = one.unwrap().body;
+        for seam in [y, -y, z, y * 0.8 + z * 0.6] {
+            let two = made::cylinder(
+                &frame(&at, [-10.0, 0.0, 0.0], x, seam),
+                mm(5.0),
+                mm(20.0),
+                &doc,
+            );
+            let two = two.unwrap().body;
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (op, want) in [
+                    (BooleanOp::Intersect, common),
+                    (BooleanOp::Union, 2.0 * bar - common),
+                ] {
+                    let what =
+                        format!("{op:?} {proofs:?}, seam {seam:?}, turned {turned}, at {far}");
+                    assert_eq!(built([&one, &two], op, proofs, want, &what), "", "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Bars of 50, turned and `1e5` out, less one another: at one node the real section of the walls as
+/// stored runs inside both faces of the cut, 2e-5 from the ellipses. Cut along those, the check
+/// found the faces cross. A cut takes the walls' own branches, and is not told so.
+#[test]
+fn a_cut_of_large_bars_far_out_is_not_told_its_faces_cross() {
+    let doc = Document::default();
+    let at = place(true, 1e5);
+    let (r, long) = (50.0, 200.0);
+    let dir = |deg: f64| {
+        let (sin, cos) = fmath::sin_cos(deg.to_radians());
+        (cos, sin)
+    };
+    for lean in [90.0, 60.0_f64] {
+        let (c, s) = dir(lean);
+        let (x, y) = dir(37.0);
+        let one = made::cylinder(
+            &frame(
+                &at,
+                [0.0, 0.0, -0.5 * long],
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(x, y, 0.0),
+            ),
+            mm(r),
+            mm(long),
+            &doc,
+        );
+        let one = one.unwrap().body;
+        for seam in [53.0, 90.5] {
+            let (x, y) = dir(seam);
+            let two = made::cylinder(
+                &frame(
+                    &at,
+                    [-0.5 * long * s, 0.0, -0.5 * long * c],
+                    Vec3::new(s, 0.0, c),
+                    Vec3::new(-y * c, x, y * s),
+                ),
+                mm(r),
+                mm(long),
+                &doc,
+            );
+            let two = two.unwrap().body;
+            let want = PI * r * r * long - 16.0 * r * r * r / (3.0 * s);
+            let what = format!("lean {lean}, seam {seam}");
+            let left = built(
+                [&one, &two],
+                BooleanOp::Subtract,
+                Proofs::Prove,
+                want,
+                &what,
+            );
+            assert!(
+                !left.split("; ").any(|f| f.starts_with("FacesCross")),
+                "{what}: {left}"
+            );
+        }
+    }
+}
+
+/// A ball and a post `2e-10` off their touch along x, and two bars `1.5e-11` off, `1e5` up z: within the
 /// coordinates' rounding, so read as touching. The edges of the section say what is proved of
 /// them, that they lie so near both walls, and never that the true section is there.
 #[test]
 fn an_edge_read_as_touching_far_out_claims_the_two_walls_alone() {
     let (doc, stop) = (Document::default(), Stop::new());
     let at = place(false, 0.0);
-    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-    let (gap, high) = (2e-10, 1e5);
+    let (x, y, z) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let (gap, slight, high) = (2e-10, 1.5e-11, 1e5);
+    let cylinder = |o: [f64; 3], axis: Vec3, long: f64| {
+        let f = frame(&at, o, axis, x);
+        made::cylinder(&f, mm(5.0), mm(long), &doc).unwrap().body
+    };
     // The ball's and the post's seams are on the far side from the touch.
     let ball = made::sphere(&frame(&at, [0.0, 0.0, high], z, -x), mm(10.0), &doc);
     let foot = frame(&at, [5.0 + gap, 0.0, high - 15.0], z, -x);
     let post = made::cylinder(&foot, mm(5.0), mm(30.0), &doc);
     let post = post.unwrap().body;
-    let pairs = [("ball and post", ball.unwrap().body, post)];
+    let pairs = [
+        ("ball and post", ball.unwrap().body, post),
+        (
+            "bars",
+            cylinder([0.0, 0.0, high - 10.0], z, 20.0),
+            cylinder([slight, -10.0, high], y, 20.0),
+        ),
+    ];
     for (what, a, b) in &pairs {
+        let gap = if *what == "bars" { slight } else { gap };
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let settings = Settings::new().with_proofs(proofs);
             let mut scratch = Scratch::new();

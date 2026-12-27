@@ -440,9 +440,9 @@ pub fn plane_band_angle(a: &Plane, b: &Plane) -> bool {
     band::planes::under_bar(a, b)
 }
 
-/// How two walls are read whose touch the rounding of their places takes away (row PF9843).
+/// How two walls are read whose touch the rounding of their places takes away (rows PF9843, PF9839).
 /// A caller says it once, before anything is solved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Places {
     /// Where the numbers put them: the section is where the curves say, within `near`.
     #[default]
@@ -460,7 +460,12 @@ pub enum Places {
     /// no point where the touch parts the body: a common part or a join. Not for a cut, which may
     /// be clean at a gap the stored numbers hold, nor for one that asks where the walls meet: a
     /// body cut along the walls' own branches would be told of a crossing beside them.
-    Rounded,
+    Rounded {
+        /// How far the caller takes a place on an edge into a vertex it stands beside. A seam that
+        /// crosses the other wall within this of a node must do so wherever the branches run, or not at
+        /// all: the caller's own limit, which the tolerance the faces are read at does not give.
+        capture: Length,
+    },
 }
 
 /// How a lens no deeper than the tolerance between two cylinders whose axes lean too far
@@ -1184,6 +1189,34 @@ pub fn near_touch(
         coaxial::Revolution::of(b, be)?,
     ];
     nodal::near_touch(on.each_ref(), coincident(res, acc_a, acc_b).mm())
+}
+
+/// Whether the answer to `a` and `b`, asked for as touching ([`Places::Rounded`]), can turn on the
+/// caller's capture distance: two cylinders of one radius whose axes stand a rounding apart, and whose
+/// section is not proved within the tolerance of the ellipses without it. For a caller to whom that
+/// distance is dear.
+#[must_use]
+pub fn asks_capture(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> bool {
+    if !matches!((a, b), (Surface::Cylinder(_), Surface::Cylinder(_))) {
+        return false;
+    }
+    let [acc_a, acc_b] = acc;
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let on = [
+        coaxial::Revolution::of(a, ae),
+        coaxial::Revolution::of(b, be),
+    ];
+    let [Some(ra), Some(rb)] = &on else {
+        return false;
+    };
+    crossing::Pair::of(ra, rb, tol).is_some_and(|p| p.node(tol).is_none() && p.a_rounding_apart())
 }
 
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.

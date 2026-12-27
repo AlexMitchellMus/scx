@@ -20,28 +20,37 @@
 use scx_brep::{EdgeShape, Face, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
-use scx_ssi::analytic::{Places, near_touch};
+use scx_ssi::analytic::{Places, asks_capture, near_touch};
 
 use crate::error::BooleanError;
 use crate::geom::{Side, face_foot, passes_within};
 
 /// How a common part or a join of `faces`, over `extents`, asks for their section. `reach` is the
-/// coincidence the closed form is held to.
+/// coincidence the closed form is held to, `capture` the operands' own capture distance, asked for
+/// only where it can decide ([`asks_capture`]), as it is a sweep of all their vertices.
 // perf: a ball and a post near their touch alone pay for it: at most two passes over their edges.
 pub(crate) fn places(
     faces: [Face<'_>; 2],
     extents: [&Extent2d; 2],
-    reach: Accuracy,
-    res: Resolution,
+    (reach, res): (Accuracy, Resolution),
+    capture: impl FnOnce(&mut Budget) -> Result<f64, BooleanError>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Places, BooleanError> {
     let [a, b] = faces;
     let [ae, be] = extents;
+    let asked = asks_capture(a.surface(), ae, b.surface(), be, [reach, reach], res);
+    let rounded = Places::Rounded {
+        capture: if asked {
+            Length::from_mm(capture(budget)?)
+        } else {
+            res.capture()
+        },
+    };
     let Some(near) = near_touch(a.surface(), ae, b.surface(), be, [reach, reach], res) else {
-        return Ok(Places::Rounded);
+        return Ok(rounded);
     };
     let tol = reach.length().mm();
     // The edges are read only where the opening does not fit, and no further than the first that fails.
@@ -64,7 +73,7 @@ pub(crate) fn places(
             return Ok(Places::AsStored);
         }
     }
-    Ok(Places::Rounded)
+    Ok(rounded)
 }
 
 /// Whether an edge of `face` passes within `reach` of `p`. One unit an edge, and what
