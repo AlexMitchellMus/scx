@@ -1052,19 +1052,26 @@ fn rectangle_frame(a: Point2, b: Point2, h: Point2) -> Option<RectangleFrame> {
         return None;
     }
     let normal = Vec2::new(-edge.y / length, edge.x / length);
-    // Of the points as given: their differences are rounded in `edge` and `cursor`.
-    let across = Expansion::difference(b.x, a.x)
-        .mul(&Expansion::difference(h.y, a.y))
-        .sub(&Expansion::difference(b.y, a.y).mul(&Expansion::difference(h.x, a.x)));
-    let side = across.sign();
     let (along_x, along_y) = (normal.x * cursor.x, normal.y * cursor.y);
     let dot = along_x + along_y;
-    // Beside the line the two products cancel and leave their rounding, and on it nothing
-    // else: the exact product over the length has no such loss.
-    let height = if dot.abs() > HEIGHT_KEPT * (along_x.abs() + along_y.abs()) {
-        dot
+    // Beside the line the two products cancel and leave their rounding, and one below the normal
+    // range is lost with what it would cancel. Elsewhere a few units of rounding change neither
+    // the height nor its sign.
+    let whole = |x: f64, of: [f64; 2]| x.abs() >= f64::MIN_POSITIVE || of.contains(&0.0);
+    let kept = whole(normal.x, [edge.y, cursor.x])
+        && whole(normal.y, [edge.x, cursor.y])
+        && whole(along_x, [normal.x, cursor.x])
+        && whole(along_y, [normal.y, cursor.y])
+        && dot.abs() > HEIGHT_KEPT * (along_x.abs() + along_y.abs());
+    let (side, height) = if kept {
+        (if dot < 0.0 { -1 } else { 1 }, dot)
     } else {
-        across.quotient(&Expansion::of(length))
+        // Of the points as given: their differences are rounded in `edge` and `cursor`. The
+        // exact product over the length has no such loss, and it is 0 on the line.
+        let across = Expansion::difference(b.x, a.x)
+            .mul(&Expansion::difference(h.y, a.y))
+            .sub(&Expansion::difference(b.y, a.y).mul(&Expansion::difference(h.x, a.x)));
+        (across.sign(), across.quotient(&Expansion::of(length)))
     };
     height.is_finite().then_some(RectangleFrame {
         edge,
@@ -2910,6 +2917,33 @@ mod tests {
             assert!(rectangle_three_point(off, b, h, false).is_some());
             let [_, _, c, _] = rectangle_three_point(off, b, h, true).unwrap();
             assert!(m * c.x < m * b.x, "{c:?}");
+        }
+        // A base so near an axis that a coordinate of its unit normal is below every double:
+        // on its line there is no height, and beside it the lost coordinate decides the side.
+        let b = q(crate::fmath::powi(2.0, 1000), crate::fmath::powi(2.0, -100));
+        for (m, n) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            for swap in [false, true] {
+                let at = |x: f64, y: f64| {
+                    let (x, y) = (m * x, n * y);
+                    if swap { q(y, x) } else { q(x, y) }
+                };
+                let turned = if swap { -m * n } else { m * n };
+                let base = at(b.x, b.y);
+                for k in [2.0, 0.5, -1.0] {
+                    let on = at(k * b.x, k * b.y);
+                    let (_, height) = rectangle_three_point_dimensions(o, base, on).unwrap();
+                    assert_eq!(height, 0.0, "{base:?} {k}");
+                    assert_eq!(rectangle_three_point(o, base, on, false), None);
+                }
+                // half as high as the base, and twice: below its line and above it
+                for (k, want) in [(0.5, -0.5 * b.y), (2.0, b.y)] {
+                    let off = at(b.x, k * b.y);
+                    let (_, height) = rectangle_three_point_dimensions(o, base, off).unwrap();
+                    assert_eq!(height, turned * want, "{base:?} {k}");
+                    let [_, _, c, d] = rectangle_three_point(o, base, off, false).unwrap();
+                    assert_eq!((c, d), (off, at(0.0, want)), "{base:?} {k}");
+                }
+            }
         }
         // Far too small for its cross product to be a double, and still a rectangle.
         let tiny = 1e-200;
