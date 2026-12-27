@@ -1,21 +1,23 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `PF10346` (solidcore's #41009): a plate's side moved in beside a boss whose foot round runs
 //! over that side's rounded corner. The corner cannot be taken off from under the foot, and must
-//! then not be left where it was for the moved side to cut, as a lug's tip is.
+//! then not be left where it was for the moved side to cut, as a lug's tip is. Nor may the foot be
+//! left hanging over the corner's new place (row `PF10364`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Motion};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
-use scx_offset::{Join, OffsetError, offset_faces};
+use scx_num::units::Length;
+use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, direct, offset_faces};
 
 use crate::sc_b12::{
     block, cylinder, edge_at, edges_at, extrude_xy, face_at, fillet, mm, offset_at, polygon, rel,
-    sound, union, vol,
+    sound, union, vol, with_cx,
 };
 
 /// A 40 x 50 x 8 plate about the origin, its corners rounded 9, with a boss `R` = 7 wide and 6 high
@@ -68,7 +70,7 @@ fn volume(at: [f64; 2], foot: f64, x: f64) -> f64 {
 fn a_corner_that_cannot_come_off_from_under_a_foot_is_not_left_behind() {
     let at = [12.1, 17.5];
     let part = plate(at, 0.6);
-    assert!(rel(vol(&part), volume(at, 0.6, 20.0)) < 2e-8);
+    assert!(rel(vol(&part), volume(at, 0.6, 20.0)) < 1e-10);
     let edge = edges_at(&part, &[[20.0, 16.0, 4.0]])[0];
     let side = face_at(&part, [20.0, 0.0, 4.0]);
     let corner = part
@@ -155,8 +157,52 @@ fn a_corner_that_comes_off_under_a_foot_follows_its_side() {
         sound("moved", &made);
         let want = volume(at, 2.0, 20.0 + d);
         assert!(
-            rel(vol(&made), want) < 2e-8,
+            rel(vol(&made), want) < 1e-10,
             "{d}: {} against {want}",
+            vol(&made)
+        );
+    }
+}
+
+/// Row `PF10364`: here the corner comes off and goes back, and its new round took the plate away from
+/// under the foot, which stayed whole and hung over it, 0.033 too much. Refused, by the face offset
+/// and the direct move alike, naming the foot. Out by 2 the corner has left the foot, which runs over the
+/// plate's other side alone.
+#[test]
+fn a_foot_is_not_left_hanging_over_the_corner_that_follows_a_side() {
+    let at = [11.5, 16.9];
+    let part = plate(at, 1.2);
+    assert!(rel(vol(&part), volume(at, 1.2, 20.0)) < 1e-10);
+    let side = [20.0, 0.0, 4.0];
+    let foot = face_at(
+        &part,
+        [
+            at[0] - 7.0 - 1.2 * (1.0 - FRAC_1_SQRT_2),
+            at[1],
+            8.0 + 1.2 * (1.0 - FRAC_1_SQRT_2),
+        ],
+    );
+    let direct = |d: f64| {
+        let by = Motion::Offset(Length::from_mm(d));
+        with_cx(|cx| direct::move_faces(&part, &[face_at(&part, side)], by, cx)).map(|m| m.body)
+    };
+    for d in [-0.05, -0.2] {
+        for made in [offset_at(&part, &[(side, d)]), direct(d)] {
+            match made {
+                Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                    face,
+                    why: BlendWhy::Hanging,
+                })) => assert_eq!(face, foot, "{d}"),
+                other => panic!("{d}: {:?}", other.map(|b| vol(&b))),
+            }
+        }
+    }
+    for made in [offset_at(&part, &[(side, 2.0)]), direct(2.0)] {
+        let made = made.unwrap();
+        sound("out", &made);
+        assert!(
+            rel(vol(&made), volume(at, 1.2, 22.0)) < 1e-10,
+            "{}",
             vol(&made)
         );
     }

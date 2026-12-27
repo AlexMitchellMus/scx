@@ -174101,3 +174101,13 @@ A plate's side moved in beside a boss whose foot round runs over the rounded cor
 - **Narrower than the pin:** the pin has the rule at every refusal of its first try, here only `GapDoesNotClose` leads to a second.
 - **Open:** the right body. The foot has to come off first and go back last (the pin's #39443, where the foot runs over the corner alone; it refuses one over the side too). `scx_local::delete_faces` does not take such a foot off yet (`MixedLoops`, or a `LoopOrientation` defect). PF10364: where the corner does come off under a foot that stays, the foot can be left hanging over the corner's new place.
 - Tests: `corner_under_foot`. sampled: none. retries: none new (fewer reach `PinRetry`). slow-downs: two rail normals after a refusal, an `identify` for each curved face the round ends on.
+
+## PF10364 as built (12-27): a boss's foot is not left hanging over a corner that follows its side
+
+Where a plate's corner does come off from under a boss's foot round, it goes back beside the moved side with the foot staying on. Its new round took the plate away from under the foot and left the foot whole, with an underside of its own: 0.001 to 0.033 too large in the sizes seen, with nothing said, by Offset Face and the direct move.
+
+- **Rule**, the pin's (`hanging_feet`, #39443, #41009) and in its words: such a result is refused, `BlendWhy::Hanging`, naming the foot. It stands until the foot comes off with its corner and goes back last.
+- **Where:** `blends::hanging`, in `rebuild` beside `cuts::held`, where the face offset, the direct move, a replacement and a draft all pass. It is read off the result, once the blends are back: what the blend leaves under a foot is not known before.
+- **Read:** only the feet among the rounds taken off and those such a round ends on; for each, the planes along its rails, two that are one and face opposite ways. A foot that hung before does not count. No try follows the refusal (`holes::retried`).
+- **Not up front:** a foot that reaches over the corner's new place is no sign by itself. Where it runs over the moved side too, the corner ends on it and the part is right (`a_corner_that_comes_off_under_a_foot_follows_its_side`).
+- sampled: none. retries: none. slow-downs: a walk of the edges of each carried round and of the feet beside it, charged.

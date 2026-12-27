@@ -2391,7 +2391,7 @@ fn is_tip(body: &Brep, c: &Carried, cx: &mut Cx<'_>) -> Result<bool, OffsetError
         .filter(|g| !c.supports.contains(g))
         .collect();
     for g in ends {
-        if is_foot(body, g, c, cx)? {
+        if is_foot(body, g, cx)? {
             return Ok(false);
         }
     }
@@ -2407,36 +2407,20 @@ fn neighbours(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> {
         .filter(move |g| *g != f)
 }
 
-/// Whether the face `g`, which the round `c` ends on, is a blend round a boss's foot: a round with
-/// the material outside its ball, or a cone from a plane to the wall of a cylinder that stands out
-/// (a chamfer), or a hollow face that cannot be told from one ([`reads_as_blend`]). A bore's rim,
+/// Whether the face `g`, which a round ends on, is a blend round a boss's foot: a round with the
+/// material outside its ball, or a cone from a plane to the wall of a cylinder that stands out (a
+/// chamfer), or a hollow face that cannot be told from one ([`reads_as_blend`]). A bore's rim,
 /// rounded or countersunk, is none.
-fn is_foot(body: &Brep, g: FaceId, c: &Carried, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
-    let Some(face) = body.face(g) else {
+///
+/// **Cost.** One `identify` for a face shaped like one ([`is_foot_shape`]).
+fn is_foot(body: &Brep, g: FaceId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
+    if !is_foot_shape(body, g) {
         return Ok(false);
-    };
-    let out = outward_sign(face);
-    let hollow = match face.surface() {
-        Surface::Cylinder(s) => s.sense().sign() * out < 0.0,
-        Surface::Torus(s) => s.sense().sign() * out < 0.0,
-        Surface::Cone(_) => {
-            let beside = |of: &dyn Fn(scx_brep::Face<'_>) -> bool| {
-                neighbours(body, g)
-                    .filter(|&n| n != c.face && !c.supports.contains(&n))
-                    .any(|n| body.face(n).is_some_and(of))
-            };
-            let post = |n: scx_brep::Face<'_>| match n.surface() {
-                Surface::Cylinder(s) => s.sense().sign() * outward_sign(n) > 0.0,
-                _ => false,
-            };
-            return Ok(beside(&post) && beside(&|n| matches!(n.surface(), Surface::Plane(_))));
-        }
-        // (which side of a fitted or stored round is hollow is not read)
-        Surface::Nurbs(_) | Surface::Procedural(_) => true,
-        _ => false,
-    };
-    if !hollow {
-        return Ok(false);
+    }
+    // (a cone's shape says it all)
+    let surface = body.face(g).map(scx_brep::Face::surface);
+    if matches!(surface, Some(Surface::Cone(_))) {
+        return Ok(true);
     }
     reads_as_blend(body, g, cx)
 }
@@ -2538,6 +2522,47 @@ fn read_whole<T>(
         return Err(OffsetError::Exhausted);
     }
     answer
+}
+
+/// [`is_foot`] from the face's kind, its side and the faces beside it alone: a bore's wall, hollow
+/// too, has the shape.
+fn is_foot_shape(body: &Brep, g: FaceId) -> bool {
+    let Some(face) = body.face(g) else {
+        return false;
+    };
+    let out = outward_sign(face);
+    match face.surface() {
+        Surface::Cylinder(s) => s.sense().sign() * out < 0.0,
+        Surface::Torus(s) => s.sense().sign() * out < 0.0,
+        Surface::Cone(_) => {
+            let beside = |of: &dyn Fn(scx_brep::Face<'_>) -> bool| {
+                neighbours(body, g).any(|n| body.face(n).is_some_and(of))
+            };
+            let post = |n: scx_brep::Face<'_>| match n.surface() {
+                // coaxial with the cone: the wall it goes round, not a corner beside it
+                Surface::Cylinder(s) => {
+                    s.sense().sign() * outward_sign(n) > 0.0 && coaxial(face.surface(), n.surface())
+                }
+                _ => false,
+            };
+            beside(&post) && beside(&|n| matches!(n.surface(), Surface::Plane(_)))
+        }
+        // (which side of a fitted or stored round is hollow is not read)
+        Surface::Nurbs(_) | Surface::Procedural(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether the cone `a` and the cylinder `b` have one axis, to the tangency angle.
+fn coaxial(a: &Surface, b: &Surface) -> bool {
+    let (Surface::Cone(a), Surface::Cylinder(b)) = (a, b) else {
+        return false;
+    };
+    let (o, x) = (a.frame().origin(), a.frame().z().as_vec());
+    let (p, y) = (b.frame().origin(), b.frame().z().as_vec());
+    let off = (p - o) - x * (p - o).dot(x);
+    x.cross(y).length() <= scx_local::TANGENT_ANGLE
+        && off.length() <= scx_local::TANGENT_ANGLE * b.radius().mm()
 }
 
 /// The loops of the plane face `f` that open into the part: what stands along them goes down from
@@ -2861,6 +2886,7 @@ fn follow<K>(
 mod behind;
 mod cuts;
 mod flat_end;
+mod hanging;
 mod link;
 mod mitred;
 mod nets;
@@ -3224,6 +3250,15 @@ fn rebuild<K>(
             (&out.body, &out.changes),
             (&mut budget, cx.stop),
         );
+        let held = held.and_then(|()| {
+            hanging::refused(
+                body,
+                carried,
+                &new,
+                (&out.body, &out.changes),
+                (&mut budget, cx.stop),
+            )
+        });
         let work = budget.used() - before;
         cx.scratch.note_charged(work);
         out.report.extend(scx_brep::op::Report::empty(work));

@@ -285,12 +285,19 @@ fn filled(
 
 /// Whether a refusal of the move is one the pin retries with the holes filled: any but a
 /// stop, the budget ([`OffsetError::spent`], in whatever it is wrapped) or a defect, the
-/// offset's own or one of the local operations under it.
+/// offset's own or one of the local operations under it. A foot left hanging is the move's
+/// answer, whatever holes there are.
 const fn retried(e: &OffsetError) -> bool {
+    use crate::error::{BlendWhy, OffsetUnsupported};
     !e.spent()
         && !matches!(
             e,
-            OffsetError::Defect(_) | OffsetError::Local(LocalError::Defect(_))
+            OffsetError::Defect(_)
+                | OffsetError::Local(LocalError::Defect(_))
+                | OffsetError::Unsupported(OffsetUnsupported::Blend {
+                    why: BlendWhy::Hanging,
+                    ..
+                })
         )
 }
 
@@ -398,6 +405,8 @@ mod tests {
             OffsetError::Reblend(InsertError::Stopped),
             // a defect, not a refusal
             OffsetError::Local(LocalError::Defect(scx_local::LocalDefect::Boundary)),
+            // the move's own answer
+            crate::blends::unsupported(FaceId::from_raw(1), crate::error::BlendWhy::Hanging),
         ] {
             assert!(!retried(&e), "{e:?}");
         }
