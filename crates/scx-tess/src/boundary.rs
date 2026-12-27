@@ -28,9 +28,10 @@
 //!   the faces on that edge meet otherwise than along it.
 //! - **A rim that touches a line at its own vertex.** On a planar face a vertex of another loop
 //!   lies inside a straight side, which has no point there and would be the side of a triangle
-//!   of no height. Where that whole loop is proved on
-//!   one side of the line, to within the zone, the vertex goes into the side's polyline, its
-//!   distance added to the chord as a spike's: the boundary passes it twice, a pinch.
+//!   of no height. Where that whole loop is proved on one side of the line, to within the zone,
+//!   the vertex goes into the side's polyline, its distance added to the chord as a spike's: the
+//!   boundary passes it twice, a pinch. So do the samples of an edge of the loop that lies along
+//!   the side from end to end, as the rail between a contact and a seam just beside it.
 //! - **A touch at a node.** On a planar face, a sample of one curve (not a vertex) lies within
 //!   the zone, in space, of a node of another: one point of the body, as where two loops touch
 //!   at one's seam vertex and the other is sampled there too. Two points a rounding apart, their
@@ -586,12 +587,10 @@ fn rim_on_line(
         Sense::Forward => rim.ends[0],
         Sense::Reversed => rim.ends[1],
     };
-    let near = |v: u32| {
-        flat_over(on, v, wire)
-            .then(|| vertex_on(on, v, wire, zone))
-            .flatten()
-    };
-    let Some(cut) = near(node) else {
+    if !flat_over(on, node, wire) {
+        return Ok(None);
+    }
+    let Some(cut) = vertex_on(on, node, wire, zone) else {
         return Ok(None);
     };
     if cut.vertex.is_none_or(|(_, off)| off > chord) {
@@ -601,7 +600,9 @@ fn rim_on_line(
         let Some(own) = wire.edges.get(rim.line).map(|e| &e.points) else {
             return Ok(None);
         };
-        let lies = |v: Option<&u32>| v.is_some_and(|v| on.ends.contains(v) || near(*v).is_some());
+        let lies = |v: Option<&u32>| {
+            v.is_some_and(|&v| on.ends.contains(&v) || vertex_on(on, v, wire, zone).is_some())
+        };
         if !(lies(own.first()) && lies(own.last())) {
             return Ok(None);
         }
