@@ -22,7 +22,7 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
-use crate::sc::{common, cut, mm, rel, sound, vol, with_cx};
+use crate::sc::{block, common, cut, mm, rel, sound, union, vol, with_cx};
 
 const HIGH: f64 = 5.0;
 
@@ -744,5 +744,58 @@ fn both_rims_of_a_low_lens() {
         sound("two ridges", &got);
         let want = 2.0 * volume_of(&left, high, ask) - high * left(0.0);
         assert!(rel(vol(&got), want) < 1e-7);
+    }
+}
+
+/// Two half posts of radius 1 on one flat wall, one ending up at 1 and the other, 6 beside it, down
+/// at 0.2, held together by a frame behind the same wall: both ends used up by chamfers of half
+/// their depth. On the wall they look away from one another 0.8 apart, less than two chamfers, but
+/// neither stands over the other: both build.
+#[test]
+fn ends_beside_one_another_on_one_wall() {
+    let half = |x: f64, low: f64, high: f64| {
+        let f = Frame::new(Point3::new(x, 0.0, low), Vec3::Z, Vec3::X).unwrap();
+        let sides = [Side::Post([0.0; 2], 1.0), Side::Half(-90.0, 0.0)];
+        part(&f, &sides, high - low, 30.0)
+    };
+    let b = [
+        half(6.0, 0.2, 8.0),
+        block([0.0, 0.0, -7.0], [3.5, 0.5, 3.0]),
+        block([2.5, 0.0, -7.0], [1.0, 0.5, 14.0]),
+        block([2.5, 0.0, 4.0], [3.5, 0.5, 3.0]),
+    ]
+    .iter()
+    .fold(half(0.0, -8.0, 1.0), |a, b| union(&a, b));
+    let mut edges = rim(&b, Point3::new(0.0, 0.0, 1.0), Vec3::Z);
+    assert_eq!(edges.len(), 2);
+    edges.extend(rim(&b, Point3::new(0.0, 0.0, 0.2), Vec3::Z));
+    assert_eq!(edges.len(), 4);
+    let wall = |e: EdgeId| {
+        b.edge(e)
+            .unwrap()
+            .fins()
+            .map(|x| x.face)
+            .collect::<Vec<_>>()
+    };
+    let shared = |i: usize, j: usize| wall(edges[i]).iter().any(|f| wall(edges[j]).contains(f));
+    assert!((0..2).any(|i| (2..4).any(|j| shared(i, j))), "no one wall");
+    // the half disc `w` in: a segment of the smaller circle
+    let left = |w: f64| {
+        let r = 1.0 - w;
+        if w >= r {
+            0.0
+        } else {
+            r * r * fmath::acos(w / r) - w * (r * r - w * w).sqrt()
+        }
+    };
+    for proofs in BOTH {
+        let ask = Blend {
+            size: 0.5,
+            round: false,
+        };
+        let got = made_by(proofs, &b, &edges, ask).unwrap();
+        sound("both ends", &got);
+        let gone = 2.0 * (left(0.0) - volume_of(left, 1.0, ask));
+        assert!((vol(&b) - vol(&got) - gone).abs() < 1e-6, "{proofs:?}");
     }
 }

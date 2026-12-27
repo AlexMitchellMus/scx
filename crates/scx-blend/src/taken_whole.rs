@@ -699,9 +699,10 @@ pub(crate) fn taken_whole(
 }
 
 /// Half the way from each of the faces `stood` to the nearest it looks away from on a wall square
-/// to both: blended by more all round, the blends of the two pass one another on the wall. Two
-/// that stand beside one another on it, over no common part, are read as over one.
-// perf: a few products for each two faces of arcs on one wall, all their edges asked
+/// to both, one of its edges over one of the other's: blended by more all round, the blends of the
+/// two pass one another on the wall. Two that stand beside one another on it do not.
+// perf: a few products for each two faces of arcs on one wall, all their edges asked, and for each
+// two of their edges there
 fn rooms(
     body: &Brep,
     stood: &BTreeMap<FaceId, Vec<FaceId>>,
@@ -713,7 +714,7 @@ fn rooms(
         let at = body.face(f)?.loops().next()?.uses().next()?.start().point();
         Some((at, crate::runout::outward(body, f)?))
     };
-    for on in stood.values().filter(|on| on.len() > 1) {
+    for (&wall, on) in stood.iter().filter(|(_, on)| on.len() > 1) {
         for (i, &f) in on.iter().enumerate() {
             stop.check()?;
             let Some((p, n)) = read(f) else { continue };
@@ -721,7 +722,11 @@ fn rooms(
                 budget.charge(1)?;
                 let Some((q, m)) = read(g) else { continue };
                 let way = (p - q).dot(n);
-                if n.dot(m) < 0.0 && n.cross(m).length() <= gamma(1024) && way > 0.0 {
+                if n.dot(m) < 0.0
+                    && n.cross(m).length() <= gamma(1024)
+                    && way > 0.0
+                    && over(body, wall, [f, g], n, budget)?
+                {
                     for k in [f, g] {
                         let room = rooms.entry(k).or_insert(f64::INFINITY);
                         *room = room.min(0.5 * way);
@@ -731,6 +736,61 @@ fn rooms(
         }
     }
     Ok(rooms)
+}
+
+/// Whether an edge of the one face on `wall` stands over an edge of the other along `n`, by more
+/// than the two edges' accuracies: lines along one another, or arcs about one axis.
+fn over(
+    body: &Brep,
+    wall: FaceId,
+    faces: [FaceId; 2],
+    n: Vec3,
+    budget: &mut Budget,
+) -> Result<bool, InsertError> {
+    let on = |f: FaceId| {
+        let uses = body.face(f).into_iter().flat_map(scx_brep::Face::loops);
+        uses.flat_map(scx_brep::Loop::uses)
+            .map(scx_brep::Use::edge)
+            .filter(|e| e.fins().any(|x| x.face == wall))
+    };
+    let flat = |v: Vec3| v - n * v.dot(n);
+    for e in on(faces[0]) {
+        for g in on(faces[1]) {
+            budget.charge(1)?;
+            let (
+                EdgeShape::Curve { curve, interval },
+                EdgeShape::Curve {
+                    curve: other,
+                    interval: along,
+                },
+            ) = (e.shape(), g.shape())
+            else {
+                continue;
+            };
+            let near = crate::chain::accuracy(body, e) + crate::chain::accuracy(body, g);
+            let (p, q) = (curve.point(interval.mid()), other.point(along.mid()));
+            let (way, room) = if let (Curve::Circle(c), Curve::Circle(d)) = (curve, other) {
+                let r = c.radius().mm();
+                let (x, y) = (flat(p - c.frame().origin()), flat(q - d.frame().origin()));
+                let turn = fmath::atan2(x.cross(y).length(), x.dot(y));
+                let half = |t: &Extent1d| 0.5 * (t.max() - t.min()).abs();
+                let turns = half(interval) + half(along);
+                (r * turn, r * turns)
+            } else {
+                let half = |c: &Curve, t: &Extent1d| {
+                    0.5 * flat(c.point(t.max()) - c.point(t.min())).length()
+                };
+                (
+                    flat(q - p).length(),
+                    half(curve, interval) + half(other, along),
+                )
+            };
+            if way < room - near {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `asks` are equal chamfers between planes whose rails, somewhere two of them meet, end
