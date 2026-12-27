@@ -85,8 +85,8 @@ enum Primitive {
     Wedge(Frame, [f64; 3], f64),
 }
 
-/// The solid `#id` in millimetres, its placement made a frame, and the entity that says so: `#id`,
-/// or the root of its tree.
+/// The solid `#id` in millimetres, its placement made a frame; the entity that says so: `#id`, or
+/// the root of its tree; and what that entity gives, before a frame is made or a turn adjusted.
 ///
 /// # Errors
 ///
@@ -94,14 +94,15 @@ enum Primitive {
 /// area ([`area::read`]), a placement whose directions make no frame, and an area that is moved
 /// along its plane or turned about an axis outside it. The root of a tree that is no primitive
 /// this crate builds is [`Unsupported`](P21Error::Unsupported).
-fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<(u64, Plan), P21Error> {
+fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<(u64, Solid, Plan), P21Error> {
     let mut reader = Reader::new(ex, context.units);
     let (node, solid) = match reader.solid(id)? {
         Solid::Csg { root } => (root, reader.solid(root).map_err(|e| e.within(id))?),
         solid => (id, solid),
     };
     let plan = planned(ex, node, &solid, &mut reader, context);
-    Ok((node, plan.map_err(|e| e.within(id))?))
+    let plan = plan.map_err(|e| e.within(id))?;
+    Ok((node, solid, plan))
 }
 
 /// `solid`, the entity `#id`, as `scx-make` is asked for it.
@@ -221,8 +222,8 @@ pub(crate) fn build(
     body: &ImportedBody,
     cx: &mut Cx<'_>,
     work: &mut Budget,
-) -> Result<(Brep, Vec<Note>), BuildError> {
-    let (node, plan) = read(ex, body.entity, &body.context)?;
+) -> Result<(Brep, Vec<Note>, Solid), BuildError> {
+    let (node, source, plan) = read(ex, body.entity, &body.context)?;
     let (context, mut notes) = (&body.context, Vec::new());
     let made = match plan {
         Plan::Primitive(of) => {
@@ -275,7 +276,7 @@ pub(crate) fn build(
             made
         }
     };
-    made.map(|made| (made, notes)).map_err(|cause| {
+    made.map(|made| (made, notes, source)).map_err(|cause| {
         if cause.kind() == ErrorKind::Cancelled {
             return BuildError::Cancelled;
         }

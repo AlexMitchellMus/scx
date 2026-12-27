@@ -1213,6 +1213,14 @@ pub struct Built {
     pub kind: SolidOrSheet,
     /// The body.
     pub body: Brep,
+    /// The primitive or sweep at [`Self::entity`], in part coordinates (mm, radians),
+    /// before build corrections. Absent for bodies given by their boundaries. A sweep
+    /// refers to its area or face in the original [`scx_p21::Exchange`].
+    ///
+    /// For a product body, [`crate::ProductTree::placements_of`] takes the entity id
+    /// and gives each occurrence and its world transform. The source describes the
+    /// import only and does not track later edits.
+    pub source_solid: Option<Box<scx_p21::part42::geom::Solid>>,
     /// The faces built on a quadric the file wrote as another kind, with the proved
     /// deviation, in the file's order.
     pub recognized: Vec<Recognition>,

@@ -112,12 +112,14 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 /// [`build`] on `work`.
 fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     if solids::is_constructed(ex, body.entity) {
-        let (made, notes) = solids::build(ex, body, cx, work)?;
+        let (made, notes, source) = solids::build(ex, body, cx, work)?;
         let parts = Assembled {
             notes,
             ..Assembled::default()
         };
-        return finished(body, made, parts, None, cx, work);
+        let mut built = finished(body, made, parts, None, cx, work)?;
+        built.source_solid = Some(Box::new(source));
+        return Ok(built);
     }
     uses::bounded(ex, body.entity, faces_of(body))?;
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
@@ -778,6 +780,7 @@ fn finished(
         name: body.name.clone(),
         kind: built_kind(body.kind, &body_out),
         body: body_out,
+        source_solid: None,
         recognized: parts.recognized,
         raised: parts.raised,
         notes: parts.notes,

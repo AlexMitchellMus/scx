@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use scx_p21::part42::geom::Solid;
+use scx_step::pmi::{self, Item, on_bodies};
 use scx_step::validation::{Found, Measured, Outcome, PartBodies, PartItem, compare};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 
@@ -79,6 +81,41 @@ fn what_a_skipped_tree_is_done_on() {
     }
 }
 
+/// The two instance maps move the same source, whose own axes and origin
+/// stay in the part. Neither its geometry nor its source is duplicated.
+#[test]
+fn the_turned_block_keeps_its_three_lengths_and_both_places() {
+    let records = format!(
+        "{}#40=BLOCK('block',#30,10.,20.,30.);\n{TWICE}",
+        TURNED.records()
+    );
+    let got = read(&part(Unit::Mm, "#40", &records));
+    let [block] = &got.built[..] else {
+        panic!("expected one block")
+    };
+    let Some(Solid::Block { position, size }) = block.source_solid.as_deref() else {
+        panic!("missing block source");
+    };
+    assert_eq!(*size, [10., 20., 30.]);
+    assert_eq!(position.origin, TURNED.at);
+    assert_eq!(position.axis, Some(TURNED.z));
+    assert_eq!(position.ref_direction, Some(TURNED.x));
+    let m = measure(&block.body);
+    near(m.volume, 6000., 6000., "volume");
+    near(m.area, 2200., 2200., "area");
+    let origin = Point3::new(7., -3., 11.);
+    let places: Vec<_> = got
+        .read
+        .products
+        .placements_of(block.entity)
+        .map(|p| p.world.placed().unwrap().apply(origin))
+        .collect();
+    assert_eq!(
+        places,
+        [Point3::new(107., -3., 11.), Point3::new(3., 7., 61.)]
+    );
+}
+
 /// A solid by construction is numbered after the bodies that were read before it could be: what
 /// was kept of a file then still names the same bodies.
 #[test]
@@ -95,6 +132,18 @@ fn the_others_keep_their_numbers() {
         )
     });
     let text = block.unwrap().into_parts().0.text;
+    // Attach a datum to the original boundary before adding the primitive.
+    let ex = exchange(&text);
+    let id = |kind: &str| ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+    let shape = id("PRODUCT_DEFINITION_SHAPE");
+    let rep = id("ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let face = id("ADVANCED_FACE");
+    let datum = format!(
+        "#9042=DATUM_FEATURE('',$,#{shape},.T.);
+#9043=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9042,#{rep},#{face});
+#9044=DATUM('',$,#{shape},.F.,'A');
+#9045=SHAPE_ASPECT_RELATIONSHIP('',$,#9042,#9044);"
+    );
     let (before, after) = text
         .split_once("=ADVANCED_BREP_SHAPE_REPRESENTATION(")
         .unwrap();
@@ -102,13 +151,27 @@ fn the_others_keep_their_numbers() {
     let (data, end) = items.rsplit_once("ENDSEC;").unwrap();
     let text = format!(
         "{before}=ADVANCED_BREP_SHAPE_REPRESENTATION({name},(#9040,{data}\
-         #9040=SPHERE('ball',1.,#9041);\n#9041=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;{end}"
+         #9040=SPHERE('ball',1.,#9041);\n#9041=CARTESIAN_POINT('',(0.,0.,0.));\n{datum}\nENDSEC;{end}"
     );
     let got = read(&text);
     let names: Vec<_> = got.built.iter().map(|b| (&b.name[..], b.number)).collect();
     assert_eq!(names, [("part", 0), ("ball", 1)]);
     let placed: Vec<_> = got.read.products.placed.iter().map(|p| p.number).collect();
     assert_eq!(placed, [0, 1]);
+    let part = &got.built[0];
+    assert!(part.source_solid.is_none());
+    assert_eq!(got.built[1].entity, 9040);
+    assert!(matches!(
+        got.built[1].source_solid.as_deref(),
+        Some(Solid::Sphere { .. })
+    ));
+    let linked = on_bodies(&pmi::read(&exchange(&text)), &got.built);
+    let [target] = &linked.parts[0].pmi.datums[0].items[..] else {
+        panic!("expected one datum target");
+    };
+    let (_, original) = part.faces.iter().find(|(id, _)| *id == face).unwrap();
+    assert_eq!(target.body, 0);
+    assert_eq!(target.item, Item::Face(*original));
 }
 
 /// A mapped item copies such a solid as it does any body, and it is read once.
@@ -229,4 +292,5 @@ fn a_solid_of_construction_geometry() {
     assert!(got.built.is_empty());
     assert_eq!(got.construction.len(), 1);
     assert_eq!(got.construction[0].body.faces().count(), 6);
+    assert!(got.read.products.placements_of(40).next().is_none());
 }
