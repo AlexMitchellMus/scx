@@ -16,7 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_make::{EndOrder, nurbs_sheet};
+use scx_make::{EndOrder, SheetBlendError, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent2d::Extent2d;
@@ -27,6 +27,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_stitch::Want;
+use scx_surface::SurfaceError;
 use scx_surfacing::bridge::{
     Between, BetweenFace, BridgeError, ChainSide, CornerFault, FaceEnd, blend_between, stitch_blend,
 };
@@ -912,30 +913,53 @@ fn a_corner_left_over_beside_a_pair_is_refused_there() {
     }
 }
 
-/// The pairing of corners stops when asked, and when its budget is spent.
-#[test]
-fn the_pairing_of_corners_stops_and_keeps_to_its_budget() {
+/// The refusal of a blend from a square rim up to a smaller one, each side aligned or not.
+fn unmet(aligned: bool, settings: &Settings, stop: &Stop) -> BridgeError {
     let low = boxed(0.0, 0.0, 0.0, 40.0, 10.0);
     let high = boxed(0.0, 0.0, 30.0, 24.0, 10.0);
     let (rl, rh) = (ring(&low, 10.0), ring(&high, 30.0));
-    let (a, b) = (
+    let (mut a, mut b) = (
         side(&low, &rl, EndOrder::G0),
         side(&high, &rh, EndOrder::G0),
     );
-    let run = |settings: Settings, stop: &Stop| {
-        let (d, mut scratch) = (doc(), Scratch::new());
-        let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
-        blend_between(&a, &b, [0.0; 2], 41, &mut cx).unwrap_err()
-    };
+    if aligned {
+        a.align = Some(p(0.0, 0.0, 100.0));
+        b.align = Some(p(0.0, 0.0, -100.0));
+    }
+    let (d, mut scratch) = (doc(), Scratch::new());
+    let mut cx = Cx::new(&d, settings, &mut scratch, stop, &NoTrace);
+    blend_between(&a, &b, [0.0; 2], 41, &mut cx).unwrap_err()
+}
+
+/// The pairing of corners stops when asked, and when its budget is spent. The sides are aligned,
+/// so no side is chosen before it.
+#[test]
+fn the_pairing_of_corners_stops_and_keeps_to_its_budget() {
     let stop = Stop::new();
     assert_eq!(
-        run(Settings::default().with_budget(1), &stop),
+        unmet(true, &Settings::default().with_budget(1), &stop),
         BridgeError::Exhausted(Exhausted { limit: 1 })
     );
     stop.set();
     assert_eq!(
-        run(Settings::default(), &stop),
+        unmet(true, &Settings::default(), &stop),
         BridgeError::Stopped(Stopped)
+    );
+}
+
+/// So does choosing the side each chain is left on: a unit for each of the four straight edges.
+#[test]
+fn choosing_the_sides_stops_and_keeps_to_its_budget() {
+    let side = |e| BridgeError::Frames(SheetBlendError::Surface(e));
+    let stop = Stop::new();
+    assert_eq!(
+        unmet(false, &Settings::default().with_budget(3), &stop),
+        side(SurfaceError::Exhausted(Exhausted { limit: 3 }))
+    );
+    stop.set();
+    assert_eq!(
+        unmet(false, &Settings::default(), &stop),
+        side(SurfaceError::Stopped)
     );
 }
 
