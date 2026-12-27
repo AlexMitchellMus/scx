@@ -275,7 +275,7 @@ fn filled(
         return Ok(None);
     }
     let faces: Vec<FaceId> = holes.iter().flat_map(|h| h.faces.iter().copied()).collect();
-    match scx_local::delete_faces(body, &faces, cx) {
+    match scx_local::delete_picks_alone(body, &faces, cx) {
         Ok(done) => Ok(Some((done, holes))),
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
         Err(e) if e.spent() => Err(OffsetError::Local(e)),

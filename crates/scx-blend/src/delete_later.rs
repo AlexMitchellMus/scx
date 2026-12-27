@@ -53,7 +53,9 @@ use scx_bodyq::{BodyqError, Tangency, closest_to_point, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins};
 use scx_curve::{Curve, CurveError};
-use scx_local::{DeleteRefusal, Deleted, LocalDefect, LocalError, delete_faces};
+use scx_local::{
+    DeleteRefusal, Deleted, LocalDefect, LocalError, delete_faces, delete_picks_alone,
+};
 use scx_num::budget::Exhausted;
 use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -380,7 +382,7 @@ fn through_later_round(
             Err(_) => return Ok(None),
         }
     }
-    let unrounded = match delete_faces(body, &whole, cx) {
+    let unrounded = match delete_picks_alone(body, &whole, cx) {
         Ok(d) => d,
         Err(e) if e.spent() => return Err(e),
         // (the pin then undoes the round by the body before it: PF4891)
@@ -398,7 +400,7 @@ fn through_later_round(
     if picked.len() != del.len() {
         return Ok(None);
     }
-    let sharp = match delete_faces(&unrounded.body, &picked, cx) {
+    let sharp = match delete_picks_alone(&unrounded.body, &picked, cx) {
         Ok(d) => d,
         Err(e) if e.spent() => return Err(e),
         // (the pin then undoes a later neighbouring feature: PF4891)

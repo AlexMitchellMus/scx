@@ -1168,7 +1168,7 @@ fn without_corners(
             cx,
             remaining,
             |cx| {
-                scx_local::delete_faces(body, &gone, cx).map_err(|error| match error {
+                scx_local::delete_picks_alone(body, &gone, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
                     other => OffsetError::Local(other),
                 })
