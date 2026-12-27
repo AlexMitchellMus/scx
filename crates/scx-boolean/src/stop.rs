@@ -16,8 +16,9 @@
 //!
 //! A sheet that crosses only part of the walls' width cuts no piece off them: its section ends
 //! inside a face and the imprint drops it. Where an imprint dropped one, the pieces kept are
-//! imprinted once more with such sections as slits (`none_inside`), and one that crosses them is
-//! the same refusal: the walls beside the sheet run on, those at it do not.
+//! imprinted once more with such sections as slits (`none_inside`), and a run of them that spans
+//! more than the resolution across the way the walls run is the same refusal: the walls beside the
+//! sheet run on, those at it do not.
 //!
 //! The pin's caps (10 000 bodies, 100 000 start points) are the budget here: one unit per
 //! body and per start edge, the imprints' own work, and one per piece of an edge enclosed.
@@ -34,21 +35,23 @@ pub use side::{DEPTH, Side, TOUCH, Work, side};
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report, settle};
+use scx_brep::op::{Cx, Done, Event, Report, settle};
 use scx_brep::{
     Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Operand, Origin, RegionId, ShellId, UseGeom,
     VertexId,
 };
+use scx_curve::CurveError;
 use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
+use scx_num::rational::scale_by_pow2;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::imprint_op::{imprint_telling, imprint_with_slits};
-use crate::{BooleanError, Imprint, NoItems, imprint};
+use crate::{BooleanError, NoItems};
 
 /// Where the walls start and which way they run.
 #[derive(Debug, Clone, Copy)]
@@ -256,43 +259,37 @@ pub fn stop_at_bodies(
 ) -> Result<Stop, Error> {
     // the notes of the imprints, those read and set aside too, are the result's (PF3476)
     let mark = cx.scratch.owed_mark();
-    let mut out = stopped_at(walls, start, reach, bodies, cx)?;
+    let mut out =
+        cx.own_budget(|budget, cx| stopped_at(walls, start, reach, bodies, budget, cx))?;
     if let Stop::Stopped(done) = &mut out {
         done.settle(cx.scratch, mark);
     }
     Ok(out)
 }
 
-/// [`stop_at_bodies`] before its notes are settled.
+/// [`stop_at_bodies`] on `budget`, before its notes are settled.
 fn stopped_at(
     walls: &Brep,
     start: Start<'_>,
     reach: Reach<'_>,
     bodies: &[&Brep],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
-    let along = start.along;
-    let len = along.dot(along).sqrt();
-    if !(len.is_finite() && len > 0.0) {
-        return Err(fail(Phase::Params, StopCause::Direction));
-    }
+    let along = scaled(start.along).ok_or_else(|| fail(Phase::Params, StopCause::Direction))?;
     if start.edges.is_empty() {
         return Err(fail(Phase::Params, StopCause::NoStart));
     }
     if let Some(&e) = start.edges.iter().find(|&&e| walls.edge(e).is_none()) {
         return Err(fail(Phase::Params, StopCause::NotAStartEdge(e)));
     }
-    let mut budget = cx.budget();
     let units = u64::try_from(bodies.len() + start.edges.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
 
     if let Reach::Extension { original } = reach {
         for (k, body) in bodies.iter().enumerate() {
-            let done = imprint(original, body, Imprint::Edges, cx)
+            let (done, _) = imprint_telling(original, body, budget, cx)
                 .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
-            budget
-                .charge(done.report.work)
-                .map_err(spent(Phase::Imprint))?;
             if done
                 .changes
                 .edges
@@ -312,11 +309,8 @@ fn stopped_at(
     let mut ending: Vec<(usize, &Brep)> = Vec::new();
     for (k, &body) in bodies.iter().enumerate() {
         cx.stop.check().map_err(halted(Phase::Imprint))?;
-        let (done, dropped) = imprint_telling(&cur, body, cx)
+        let (done, dropped) = imprint_telling(&cur, body, budget, cx)
             .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
-        budget
-            .charge(done.report.work)
-            .map_err(spent(Phase::Imprint))?;
         if dropped {
             ending.push((k, body));
         }
@@ -345,7 +339,7 @@ fn stopped_at(
     let Some(changes) = changes else {
         // Walls no body stops stay whole; an extension's caller asks what is met first.
         if matches!(reach, Reach::Walls) {
-            none_inside(&cur, None, &ending, &against, &mut budget, &mut work, cx)?;
+            none_inside(&cur, None, &ending, &against, budget, cx)?;
         }
         return Ok(Stop::Clear {
             work: budget.used(),
@@ -377,8 +371,7 @@ fn stopped_at(
         let faces: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
         if is_start(id) {
             for (i, &f) in faces.iter().enumerate() {
-                let s =
-                    side(edge, i, along, &mut budget, &mut work).map_err(spent(Phase::Select))?;
+                let s = side(edge, i, along, budget, &mut work).map_err(spent(Phase::Select))?;
                 if s != Side::Past {
                     return Err(fail(Phase::Select, StopCause::StartNotBehind(id)));
                 }
@@ -416,7 +409,7 @@ fn stopped_at(
                 if !kept.contains(&u.face().id()) {
                     continue;
                 }
-                match side(edge, i, along, &mut budget, &mut work).map_err(spent(Phase::Select))? {
+                match side(edge, i, along, budget, &mut work).map_err(spent(Phase::Select))? {
                     Side::Past | Side::Along => {}
                     Side::Behind | Side::Mixed => {
                         return Ok(Stop::Clear {
@@ -440,7 +433,7 @@ fn stopped_at(
             edge,
             &|f| kept.contains(&f),
             &against,
-            &mut budget,
+            budget,
             &mut work,
             cx,
         )?;
@@ -448,7 +441,7 @@ fn stopped_at(
 
     let (body, last) =
         without(&cur, &kept, *cx.doc).ok_or_else(|| fail(Phase::Select, StopCause::Build))?;
-    none_inside(&body, before, &ending, &against, &mut budget, &mut work, cx)?;
+    none_inside(&body, before, &ending, &against, budget, cx)?;
     let changes = changes.then(last, &body, |op| op);
     let report = Report::empty(budget.used());
     Ok(Stop::Stopped(Box::new(Done::new(body, changes, report))))
@@ -607,12 +600,9 @@ fn stop_extension_on(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
-    if let Some(a) = along {
-        let len = a.dot(a).sqrt();
-        if !(len.is_finite() && len > 0.0) {
-            return Err(fail(Phase::Params, StopCause::Direction));
-        }
-    }
+    let along = along
+        .map(|a| scaled(a).ok_or_else(|| fail(Phase::Params, StopCause::Direction)))
+        .transpose()?;
     if seeds.is_empty() {
         return Err(fail(Phase::Params, StopCause::NoStart));
     }
@@ -623,11 +613,8 @@ fn stop_extension_on(
     let mark = cx.scratch.owed_mark();
     let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
-    let first = imprint(original, body, Imprint::Edges, cx)
+    let (first, _) = imprint_telling(original, body, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
-    budget
-        .charge(first.report.work)
-        .map_err(spent(Phase::Imprint))?;
     if first
         .changes
         .edges
@@ -694,15 +681,7 @@ fn stop_extension_on(
     let (mut out, last) =
         without(&cur, &kept, *cx.doc).ok_or_else(|| fail(Phase::Select, StopCause::Build))?;
     if dropped {
-        sampled |= none_inside(
-            &out,
-            Some(original),
-            &[(0, body)],
-            &against,
-            budget,
-            &mut work,
-            cx,
-        )?;
+        sampled |= none_inside(&out, Some(original), &[(0, body)], &against, budget, cx)?;
     }
     if sampled {
         // Sampled: the side at the pin's seven fractions only (Owed doc).
@@ -764,26 +743,12 @@ fn held_back(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Err(fail(Phase::Select, StopCause::SideUndecided(id)));
     };
-    let tol = coincident(
-        cx.doc.resolution(),
-        edge.accuracy().map_or_else(Accuracy::default, |r| r.acc),
-        Accuracy::default(),
-    )
-    .mm();
+    let tol = accept(edge, cx);
     let mut sampled = false;
     for s in SIDE_SAMPLES {
-        budget.charge(1).map_err(spent(Phase::Select))?;
         let t = interval.min() + s * (interval.max() - interval.min());
         let p = curve.point(t);
-        let foot = scx_bodyq::closest_to_point(original, faces, &[], p, budget, cx.stop)
-            .map_err(|e| match e {
-                scx_bodyq::BodyqError::Exhausted { .. } => {
-                    fail(Phase::Select, StopCause::Exhausted)
-                }
-                scx_bodyq::BodyqError::Cancelled => fail(Phase::Select, StopCause::Cancelled),
-                _ => fail(Phase::Select, StopCause::NoFoot(id)),
-            })?
-            .ok_or_else(|| fail(Phase::Select, StopCause::NoFoot(id)))?;
+        let foot = foot_on(original, faces, (id, p), budget, cx)?;
         if foot.distance.mm() <= tol {
             // A cut through the original surface itself: it already meets the body.
             if edge.uses().len() > 1 {
@@ -819,87 +784,102 @@ fn held_back(
     Ok(sampled)
 }
 
+/// A section of a body that ends inside a face of a sheet, as the imprint keeps it.
+struct Slit<'a> {
+    /// Which of the bodies looked at.
+    body: usize,
+    /// The slit's edge, with the sheet on both its sides.
+    edge: Edge<'a>,
+    /// Its ends.
+    ends: [Point3; 2],
+    /// How far it runs across the way the walls run ([`width_across`], [`width_sampled`]).
+    width: f64,
+}
+
 /// Refuses the kept sheet `out` where one of `bodies` (each with its place in the caller's
 /// list) still crosses it: a section that ends inside a face, which the imprint that cut the
-/// sheet dropped. Here it is a slit with `out` on both its sides, one of them past it
-/// ([`held_back`]). What the bodies cross beyond the pieces kept is not looked at.
+/// sheet dropped. Here it is a slit with `out` on both its sides, so one that spans any width has
+/// the sheet running on past it: how steeply it leans is not asked. What the bodies cross beyond
+/// the pieces kept is not looked at.
 ///
-/// Two kinds of slit stop nothing: one along the generators, which has no width across them (none
-/// over the document's resolution: [`width_across`]), and one that lies wholly on `original` or its
-/// rim, the surface before it was extended, which the extension starts past. Whether a side was read at
-/// samples.
+/// Two kinds stop nothing: a run of slits joined end to end, whichever bodies made them, that
+/// together span no more than the document's resolution across the generators ([`wide`]), and a slit
+/// that lies on `original`, the surface before it was extended, or its rim, over all its length
+/// ([`Traces::hold`]), which the extension starts past. Whether a width was read at samples.
 // perf: one more imprint of the kept sheet for each body that had a section dropped, and one of
-// the original where a section has a width; none for any other body (PF10630).
+// the original where a run has a width; none for any other body (PF10630).
 fn none_inside(
     out: &Brep,
     original: Option<&Brep>,
     bodies: &[(usize, &Brep)],
     against: &Against<'_>,
     budget: &mut Budget,
-    work: &mut Work,
     cx: &mut Cx<'_>,
 ) -> Result<bool, Error> {
+    if bodies.is_empty() {
+        return Ok(false);
+    }
+    cx.trace.event(Event::Phase("stop.slits"));
     let zone = cx.doc.resolution().zone().mm();
-    let mut sampled = false;
+    let mut done = Vec::with_capacity(bodies.len());
     for &(k, body) in bodies {
-        cx.stop.check().map_err(halted(Phase::Select))?;
-        let done = slit_by(out, (k, body), budget, cx)?;
-        let mut across = Vec::new();
-        for edge in done.body.edges() {
-            if of_long(&done.changes, edge.id()) {
+        done.push(slit_by(out, (k, body), budget, cx)?);
+    }
+    let mut slits = Vec::new();
+    for (i, d) in done.iter().enumerate() {
+        for edge in d.body.edges() {
+            cx.stop.check().map_err(halted(Phase::Select))?;
+            budget.charge(1).map_err(spent(Phase::Select))?;
+            if of_long(&d.changes, edge.id()) {
                 continue;
             }
-            if let Against::Along(along) = *against
-                && width_across(edge, along, budget)?.is_some_and(|w| w <= zone)
-            {
-                continue;
-            }
-            across.push(edge);
-        }
-        if across.is_empty() {
-            continue;
-        }
-        let ends = |b: &Brep, e: Edge<'_>| {
-            let [p, q] = e.ends().map(|v| b.vertex(v).map(scx_brep::Vertex::point));
-            p.zip(q)
-        };
-        let own = original
-            .map(|b| slit_by(b, (k, body), budget, cx))
-            .transpose()?;
-        let near = |a: Point3, b: Point3| (a - b).length() <= zone;
-        for edge in across {
-            // The same ends as an edge the body leaves on the original, and the middle on it too.
-            let shared = own.as_ref().zip(ends(&done.body, edge));
-            let on_original = match (shared, edge.shape()) {
-                (Some((on, (p, q))), EdgeShape::Curve { curve, interval })
-                    if on
-                        .body
-                        .edges()
-                        .filter_map(|e| ends(&on.body, e))
-                        .any(|(a, b)| (near(p, a) && near(q, b)) || (near(p, b) && near(q, a))) =>
-                {
-                    let faces: Vec<FaceId> = on.body.faces().map(scx_brep::Face::id).collect();
-                    let middle = curve.point(0.5 * (interval.min() + interval.max()));
-                    scx_bodyq::closest_to_point(&on.body, &faces, &[], middle, budget, cx.stop)
-                        .map_err(|e| match e {
-                            scx_bodyq::BodyqError::Exhausted { .. } => {
-                                fail(Phase::Select, StopCause::Exhausted)
-                            }
-                            scx_bodyq::BodyqError::Cancelled => {
-                                fail(Phase::Select, StopCause::Cancelled)
-                            }
-                            _ => fail(Phase::Select, StopCause::NoFoot(edge.id())),
-                        })?
-                        .is_some_and(|at| at.distance.mm() <= zone)
+            let ends = ends_of(&d.body, edge)
+                .ok_or_else(|| fail(Phase::Select, StopCause::SideUndecided(edge.id())))?;
+            let width = match *against {
+                Against::Along(along) => width_across(edge, along, budget)?,
+                Against::Nearest { original, faces } => {
+                    width_sampled(edge, original, faces, budget, cx)?
                 }
-                _ => false,
             };
-            if !on_original {
-                sampled |= held_back(edge, &|_| true, against, budget, work, cx)?;
-            }
+            slits.push(Slit {
+                body: i,
+                edge,
+                ends,
+                width,
+            });
         }
     }
-    Ok(sampled)
+    let sampled = matches!(against, Against::Nearest { .. }) && !slits.is_empty();
+    let mut slits = wide(slits, zone, budget, cx)?;
+    if let Some(original) = original
+        && !slits.is_empty()
+    {
+        let mut left = Vec::with_capacity(slits.len());
+        let mut on: BTreeMap<usize, Traces> = BTreeMap::new();
+        for slit in slits {
+            if let std::collections::btree_map::Entry::Vacant(e) = on.entry(slit.body)
+                && let Some(&body) = bodies.get(slit.body)
+            {
+                e.insert(Traces::new(
+                    slit_by(original, body, budget, cx)?.body,
+                    budget,
+                    cx,
+                )?);
+            }
+            let held = match on.get(&slit.body) {
+                Some(t) => t.hold(&slit, zone, budget, cx)?,
+                None => false,
+            };
+            if !held {
+                left.push(slit);
+            }
+        }
+        slits = wide(left, zone, budget, cx)?;
+    }
+    match slits.first() {
+        Some(s) => Err(fail(Phase::Select, StopCause::PartialShadow(s.edge.id()))),
+        None => Ok(sampled),
+    }
 }
 
 /// `sheet` imprinted by `body` (`bodies[k]` of the caller), a section that ends inside a face
@@ -910,50 +890,320 @@ fn slit_by(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, Error> {
-    let done = imprint_with_slits(sheet, body, cx)
-        .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
-    budget
-        .charge(done.report.work)
-        .map_err(spent(Phase::Imprint))?;
-    Ok(done)
+    cx.stop.check().map_err(halted(Phase::Select))?;
+    imprint_with_slits(sheet, body, budget, cx)
+        .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))
+}
+
+/// The points an edge of `b` runs between.
+fn ends_of(b: &Brep, e: Edge<'_>) -> Option<[Point3; 2]> {
+    let [p, q] = e.ends().map(|v| b.vertex(v).map(scx_brep::Vertex::point));
+    Some([p?, q?])
+}
+
+/// The coordinate `points` spread most along, to order them by.
+fn widest(points: impl Iterator<Item = Point3>) -> fn(Point3) -> f64 {
+    const AXES: [fn(Point3) -> f64; 3] = [|p| p.x, |p| p.y, |p| p.z];
+    let mut span = [(f64::INFINITY, f64::NEG_INFINITY); 3];
+    for p in points {
+        for ((lo, hi), axis) in span.iter_mut().zip(AXES) {
+            *lo = lo.min(axis(p));
+            *hi = hi.max(axis(p));
+        }
+    }
+    let [x, y, z] = span.map(|(lo, hi)| hi - lo);
+    let [ax, ay, az] = AXES;
+    if x >= y && x >= z {
+        ax
+    } else if y >= z {
+        ay
+    } else {
+        az
+    }
+}
+
+/// The least slit of the run slit `i` is in, by the links `of`.
+fn root(of: &mut [usize], mut i: usize) -> usize {
+    while let Some(&up) = of.get(i)
+        && up != i
+    {
+        let next = of.get(up).copied().unwrap_or(up);
+        if let Some(x) = of.get_mut(i) {
+            *x = next;
+        }
+        i = next;
+    }
+    i
+}
+
+/// The slits in runs that span more than `zone`: those whose ends meet within it are one run, and
+/// its width is at most the sum of theirs. A section split at vertices is one section, whatever the
+/// width of its pieces; slits apart from each other are judged apart.
+fn wide<'a>(
+    slits: Vec<Slit<'a>>,
+    zone: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Slit<'a>>, Error> {
+    if slits.iter().map(|s| s.width).sum::<f64>() <= zone {
+        return Ok(Vec::new());
+    }
+    let axis = widest(slits.iter().flat_map(|s| s.ends));
+    let mut ends: Vec<(f64, Point3, usize)> = slits
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| s.ends.map(|p| (axis(p), p, i)))
+        .collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut of: Vec<usize> = (0..slits.len()).collect();
+    for (n, &(at, p, i)) in ends.iter().enumerate() {
+        cx.stop.check().map_err(halted(Phase::Select))?;
+        for &(_, q, j) in ends
+            .iter()
+            .skip(n + 1)
+            .take_while(|(x, _, _)| x - at <= zone)
+        {
+            budget.charge(1).map_err(spent(Phase::Select))?;
+            if (p - q).length() <= zone {
+                let (a, b) = (root(&mut of, i), root(&mut of, j));
+                if let Some(x) = of.get_mut(a.max(b)) {
+                    *x = a.min(b);
+                }
+            }
+        }
+    }
+    let mut widths: BTreeMap<usize, f64> = BTreeMap::new();
+    let runs: Vec<usize> = (0..slits.len()).map(|i| root(&mut of, i)).collect();
+    for (&r, s) in runs.iter().zip(&slits) {
+        *widths.entry(r).or_default() += s.width;
+    }
+    Ok(slits
+        .into_iter()
+        .zip(runs)
+        // a width not told is no width within the zone
+        .filter(|(_, r)| !widths.get(r).is_some_and(|w| *w <= zone))
+        .map(|(s, _)| s)
+        .collect())
+}
+
+/// The edges a body leaves on the original surface, found by their ends.
+struct Traces {
+    /// The original with the body's sections on it, as slits where they end inside a face.
+    body: Brep,
+    /// The coordinate the ends are ordered by.
+    axis: fn(Point3) -> f64,
+    /// Each edge from both its ends, least first: the coordinate, the end, the other end, the edge.
+    ends: Vec<(f64, [Point3; 2], EdgeId)>,
+}
+
+impl Traces {
+    fn new(body: Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<Self, Error> {
+        let mut all = Vec::with_capacity(body.edges().len());
+        for e in body.edges() {
+            cx.stop.check().map_err(halted(Phase::Select))?;
+            budget.charge(1).map_err(spent(Phase::Select))?;
+            all.extend(ends_of(&body, e).map(|ends| (ends, e.id())));
+        }
+        let axis = widest(all.iter().flat_map(|(ends, _)| *ends));
+        let mut ends: Vec<_> = all
+            .into_iter()
+            .flat_map(|([p, q], e)| [(axis(p), [p, q], e), (axis(q), [q, p], e)])
+            .collect();
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(Self { body, axis, ends })
+    }
+
+    /// Whether all of `slit` is proved to lie within `zone` of one of these edges, a section on the
+    /// original or a piece of its rim, that runs between the same ends.
+    fn hold(
+        &self,
+        slit: &Slit<'_>,
+        zone: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, Error> {
+        let EdgeShape::Curve { curve, interval } = slit.edge.shape() else {
+            return Ok(false);
+        };
+        let [p, q] = slit.ends;
+        let at = (self.axis)(p);
+        let from = self.ends.partition_point(|(x, _, _)| *x < at - zone);
+        for (_, [a, b], e) in self
+            .ends
+            .iter()
+            .skip(from)
+            .take_while(|(x, _, _)| *x <= at + zone)
+        {
+            cx.stop.check().map_err(halted(Phase::Select))?;
+            budget.charge(1).map_err(spent(Phase::Select))?;
+            if (p - *a).length() > zone || (q - *b).length() > zone {
+                continue;
+            }
+            let Some(EdgeShape::Curve {
+                curve: other,
+                interval: over,
+            }) = self.body.edge(*e).map(Edge::shape)
+            else {
+                continue;
+            };
+            let near = curve.proved_near(interval, other, over, zone, &[], budget, cx.stop);
+            match near {
+                Ok(true) => return Ok(true),
+                Err(CurveError::Exhausted(_)) => {
+                    return Err(fail(Phase::Select, StopCause::Exhausted));
+                }
+                Err(CurveError::Stopped) => {
+                    return Err(fail(Phase::Select, StopCause::Cancelled));
+                }
+                // not proved
+                Ok(false) | Err(_) => {}
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The power of two `2^k` that `x`, finite and above zero, is at least and less than twice.
+fn binade(x: f64) -> i64 {
+    let (x, lift) = if x < f64::MIN_POSITIVE {
+        (x * 9_007_199_254_740_992.0, 53)
+    } else {
+        (x, 0)
+    };
+    i64::try_from((x.to_bits() >> 52) & 0x7ff).unwrap_or(0) - 1023 - lift
+}
+
+/// `v` times the power of two that brings its largest component to `[1, 2)`, so that neither its
+/// length nor its products underflow or overflow; `None` where it is zero or not finite.
+fn scaled(v: Vec3<f64>) -> Option<Vec3<f64>> {
+    if !(v.x.is_finite() && v.y.is_finite() && v.z.is_finite()) {
+        return None;
+    }
+    let most = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    (most > 0.0).then(|| {
+        let by = -binade(most);
+        Vec3::new(
+            scale_by_pow2(v.x, by),
+            scale_by_pow2(v.y, by),
+            scale_by_pow2(v.z, by),
+        )
+    })
 }
 
 /// How many pieces [`width_across`] encloses an edge's derivative over.
 const WIDTH_PIECES: u32 = 16;
 
-/// An upper bound of how far `edge` runs across `along`: the length of its tangent's part square
-/// to `along`, summed over [`WIDTH_PIECES`] pieces it is enclosed on. `None` for an edge with no
-/// curve.
-fn width_across(
-    edge: Edge<'_>,
-    along: Vec3<f64>,
-    budget: &mut Budget,
-) -> Result<Option<f64>, Error> {
+/// What the plain interval sums of [`width_across`] may be off by for want of outward rounding, over
+/// the product of the lengths (as [`side()`]'s margin).
+const WIDTH_MARGIN: f64 = 1e-13;
+
+/// An upper bound of how far `edge` runs across `along` ([`scaled`]): the length of its tangent's
+/// part square to `along`, enclosed on [`WIDTH_PIECES`] pieces, each times its own length of
+/// parameter. Infinite where it is not told (no curve, or a box that is not finite).
+fn width_across(edge: Edge<'_>, along: Vec3<f64>, budget: &mut Budget) -> Result<f64, Error> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(None);
+        return Ok(f64::INFINITY);
     };
     budget
         .charge(u64::from(WIDTH_PIECES))
         .map_err(spent(Phase::Select))?;
     let len = along.length();
     let a = Vec3::new(Ivl::from(along.x), Ivl::from(along.y), Ivl::from(along.z));
-    let step = (interval.max() - interval.min()) / f64::from(WIDTH_PIECES);
-    let at = |i: u32| {
-        if i == WIDTH_PIECES {
-            interval.max()
+    let (lo, hi) = (interval.min(), interval.max());
+    let mut from = lo;
+    let mut sum = 0.0;
+    for i in 1..=WIDTH_PIECES {
+        // Consecutive stored parameters from one end to the other, whatever their rounding.
+        let to = if i == WIDTH_PIECES {
+            hi
         } else {
-            interval.min() + step * f64::from(i)
+            (lo + (hi - lo) * (f64::from(i) / f64::from(WIDTH_PIECES))).clamp(from, hi)
+        };
+        let t = curve.enclose_jet_over(from, to).d[0];
+        let bound = |c: Ivl| c.lo.abs().max(c.hi.abs());
+        let most = bound(t.x).max(bound(t.y)).max(bound(t.z));
+        let told = [t.x, t.y, t.z]
+            .iter()
+            .all(|c| c.lo.is_finite() && c.hi.is_finite());
+        if !told {
+            return Ok(f64::INFINITY);
         }
+        if most > 0.0 {
+            let by = binade(most);
+            let down = |c: Ivl| Ivl {
+                lo: scale_by_pow2(c.lo, -by),
+                hi: scale_by_pow2(c.hi, -by),
+            };
+            let t = Vec3::new(down(t.x), down(t.y), down(t.z));
+            let c = t.cross(a);
+            let part = Vec3::new(bound(c.x), bound(c.y), bound(c.z)).length() / len;
+            let size = Vec3::new(bound(t.x), bound(t.y), bound(t.z)).length();
+            sum += scale_by_pow2((part + WIDTH_MARGIN * size) * (to - from), by);
+        }
+        from = to;
+    }
+    Ok(if sum.is_nan() { f64::INFINITY } else { sum })
+}
+
+/// How far `edge` runs across the way `original` was extended, read at [`SIDE_SAMPLES`]: at each,
+/// the part of the tangent square to the direction away from the nearest point of `original`; all
+/// of the tangent at a sample on `original` itself, which has no such direction. Sampled
+/// ([`Owed::ExtensionSide`]).
+fn width_sampled(
+    edge: Edge<'_>,
+    original: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<f64, Error> {
+    let id = edge.id();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(f64::INFINITY);
     };
-    Ok(Some(
-        (0..WIDTH_PIECES)
-            .map(|i| {
-                let c = curve.enclose_jet_over(at(i), at(i + 1)).d[0].cross(a);
-                let m = |c: Ivl| c.lo.abs().max(c.hi.abs());
-                Vec3::new(m(c.x), m(c.y), m(c.z)).length() * step / len
-            })
-            .sum(),
-    ))
+    let tol = accept(edge, cx);
+    let span = interval.max() - interval.min();
+    let mut sum = 0.0;
+    for s in SIDE_SAMPLES {
+        let t = interval.min() + s * span;
+        let p = curve.point(t);
+        let foot = foot_on(original, faces, (id, p), budget, cx)?;
+        let run = curve.jet::<1>(t, Approach::Above).d[0] * span;
+        sum += if foot.distance.mm() <= tol {
+            run.length()
+        } else {
+            run.cross(p - foot.point).length() / foot.distance.mm()
+        };
+    }
+    let width = sum * (1.0 / 7.0);
+    Ok(if width.is_nan() { f64::INFINITY } else { width })
+}
+
+/// How near the original surface a point of `edge` counts as on it.
+fn accept(edge: Edge<'_>, cx: &Cx<'_>) -> f64 {
+    coincident(
+        cx.doc.resolution(),
+        edge.accuracy().map_or_else(Accuracy::default, |r| r.acc),
+        Accuracy::default(),
+    )
+    .mm()
+}
+
+/// The nearest point of `original` to `p`, a point of the cut edge `id`.
+fn foot_on(
+    original: &Brep,
+    faces: &[FaceId],
+    (id, p): (EdgeId, Point3),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<scx_bodyq::Nearest, Error> {
+    budget.charge(1).map_err(spent(Phase::Select))?;
+    scx_bodyq::closest_to_point(original, faces, &[], p, budget, cx.stop)
+        .map_err(|e| match e {
+            scx_bodyq::BodyqError::Exhausted { .. } => fail(Phase::Select, StopCause::Exhausted),
+            scx_bodyq::BodyqError::Cancelled => fail(Phase::Select, StopCause::Cancelled),
+            _ => fail(Phase::Select, StopCause::NoFoot(id)),
+        })?
+        .ok_or_else(|| fail(Phase::Select, StopCause::NoFoot(id)))
 }
 
 /// Whether edge `e` of an imprint is an edge of the imprinted body or a piece of one (the rest
@@ -988,11 +1238,8 @@ fn imprinted_kept(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
-    let (done, dropped) = imprint_telling(long, body, cx)
+    let (done, dropped) = imprint_telling(long, body, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
-    budget
-        .charge(done.report.work)
-        .map_err(spent(Phase::Imprint))?;
     if done.changes.is_empty() {
         return Ok(None);
     }
@@ -1133,11 +1380,8 @@ fn faces_met_first_on(
         owed: None,
     };
     // A section that ends inside a face of `long` kept as a slit (the pin's `imprint_edges`).
-    let done = imprint_with_slits(long, body, cx)
+    let done = imprint_with_slits(long, body, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
-    budget
-        .charge(done.report.work)
-        .map_err(spent(Phase::Imprint))?;
     if done.changes.is_empty() {
         return Ok(none);
     }

@@ -59,7 +59,8 @@ pub fn imprint(
 }
 
 /// [`imprint`] with [`Imprint::Edges`], and whether a section that ends inside a target face was
-/// left out of it: the tool crosses the target there, and the result does not show it.
+/// left out of it: the tool crosses the target there, and the result does not show it. On the
+/// caller's `budget`: the result's work is what that has spent, with what the caller spent before.
 ///
 /// # Errors
 ///
@@ -67,9 +68,10 @@ pub fn imprint(
 pub(crate) fn imprint_telling(
     target: &Brep,
     tool: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, bool), BooleanError> {
-    imprinted(target, tool, Imprint::Edges, Dangling::Dropped, cx)
+    imprinted_on(target, tool, Imprint::Edges, Dangling::Dropped, budget, cx)
 }
 
 /// [`imprint`] with [`Imprint::Edges`], a section that ends inside a target face kept as a
@@ -79,7 +81,7 @@ pub(crate) fn imprint_telling(
 /// that ends inside an extension is seen where it meets it ([`crate::stop::faces_met_first`]).
 /// The result is no valid body where it holds a slit (`scx_check`'s `Finding::Slit`,
 /// `PF3668`): it is for reading where the tool meets the target, never returned by an
-/// operation as its result.
+/// operation as its result. On the caller's `budget`, as [`imprint_telling`].
 ///
 /// # Errors
 ///
@@ -87,9 +89,10 @@ pub(crate) fn imprint_telling(
 pub(crate) fn imprint_with_slits(
     target: &Brep,
     tool: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    Ok(imprinted(target, tool, Imprint::Edges, Dangling::Slits, cx)?.0)
+    Ok(imprinted_on(target, tool, Imprint::Edges, Dangling::Slits, budget, cx)?.0)
 }
 
 /// [`imprint`], the dangling cuts of the target's faces as `dangling` says, and whether one was

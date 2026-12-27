@@ -398,6 +398,129 @@ fn a_sheet_that_stops_no_width_leaves_the_walls() {
     assert!(matches!(c, ToNextCause::PartialShadow(_)), "{c:?}");
 }
 
+/// The sheet from (4, 12) to (4 + `width`, 23) in xz, folded at `n` - 1 points of its one line.
+fn leaning(width: f64, n: u32) -> Vec<[f64; 2]> {
+    (0..=n)
+        .map(|i| {
+            let t = f64::from(i) / f64::from(n);
+            [4.0 + t * width, 12.0 + 11.0 * t]
+        })
+        .collect()
+}
+
+/// How a sheet is split into faces does not say how much of the wall it stops: one leaning by
+/// 2^-14 over z 12 to 23, six resolutions wide, is refused in one piece, in 4, 8 or 16 (each of the
+/// last two narrower than the resolution), and as eight bodies end to end; so is it with every
+/// height ten thousand times as much, where it leans by less than any angle told apart, and with the
+/// way the wall runs given as a vector of length 2^-530. Two fifths of a resolution wide in all it
+/// stops nothing, in one piece or eight, and neither do three such sheets apart: 10 x 36.
+#[test]
+fn how_a_sheet_is_split_does_not_hide_its_width() {
+    let w = wall(0.0, 10.0, 0.0, 0.0, 50.0);
+    let short = wall(0.0, 10.0, 0.0, 0.0, 2.0);
+    let high = level(-3.0, 13.0, -4.0, 4.0, 36.0);
+    let shadow = |walls: &Brep, up: Vec3<f64>, reach: Reach<'_>, bodies: &[&Brep]| {
+        let c = cause(go(walls, &edges_at(walls, 0.0), up, reach, bodies));
+        assert!(matches!(c, ToNextCause::PartialShadow(_)), "{c:?}");
+    };
+    let six = 2.0_f64.powi(-14);
+    let tiny = Vec3::new(0.0, 0.0, 2.0_f64.powi(-530));
+    for reach in [Reach::Walls, Reach::Extension { original: &short }] {
+        for n in [1, 4, 8, 16] {
+            let near = folded(&leaning(six, n), 8.0);
+            shadow(&w, UP, reach, &[&near, &high]);
+            shadow(&w, UP, reach, &[&high, &near]);
+            shadow(&w, tiny, reach, &[&near, &high]);
+        }
+        let apart: Vec<Brep> = leaning(six, 8).windows(2).map(|p| folded(p, 8.0)).collect();
+        let mut bodies: Vec<&Brep> = apart.iter().collect();
+        bodies.push(&high);
+        shadow(&w, UP, reach, &bodies);
+        for n in [1, 8] {
+            let near = folded(&leaning(4e-6, n), 8.0);
+            close(stopped(&w, reach, &[&near, &high]).0, 360.0);
+        }
+        let three = [2.0, 5.0, 8.0].map(|x| folded(&[[x, 12.0], [x + 6e-6, 23.0]], 8.0));
+        let [a, b, c] = &three;
+        close(stopped(&w, reach, &[a, b, c, &high]).0, 360.0);
+    }
+    let tall = wall(0.0, 10.0, 0.0, 0.0, 500_000.0);
+    let low = wall(0.0, 10.0, 0.0, 0.0, 20_000.0);
+    let high = level(-3.0, 13.0, -4.0, 4.0, 360_000.0);
+    for reach in [Reach::Walls, Reach::Extension { original: &low }] {
+        for n in [1, 8] {
+            let mut line = leaning(six, n);
+            for p in &mut line {
+                p[1] *= 10_000.0;
+            }
+            shadow(&tall, UP, reach, &[&folded(&line, 8.0), &high]);
+        }
+    }
+}
+
+/// Sets the stop flag when the kept sheet is looked at once more.
+struct AtSlits<'a>(&'a Stop);
+
+impl scx_brep::op::Trace for AtSlits<'_> {
+    fn event(&self, event: scx_brep::op::Event) {
+        if matches!(event, scx_brep::op::Event::Phase("stop.slits")) {
+            self.0.set();
+        }
+    }
+}
+
+/// The work of the second look at the kept sheet is on the one budget of the call: the units a stop
+/// says it used build it, one less runs out, and what a failure spent is told once, also where the
+/// answer is a refusal. The caller's stop ends it there.
+#[test]
+fn the_second_look_is_metered_and_can_be_stopped() {
+    let w = wall(0.0, 10.0, 0.0, 0.0, 50.0);
+    let high = level(-3.0, 13.0, -4.0, 4.0, 36.0);
+    let upright = folded(&leaning(0.0, 1), 8.0);
+    let part = level(3.0, 7.0, -4.0, 4.0, 17.0);
+    let doc = Document::default();
+    let edges = edges_at(&w, 0.0);
+    let start = Start {
+        edges: &edges,
+        along: UP,
+    };
+    let run = |bodies: &[&Brep], limit: Option<u64>| {
+        let settings = limit.map_or_else(Settings::new, |n| Settings::new().with_budget(n));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let r = to_next(&w, start, Reach::Walls, bodies, &mut cx);
+        (r, scratch.unreported())
+    };
+    let (Ok(ToNext::Stopped(built)), 0) = run(&[&upright, &high], None) else {
+        panic!("not built, or its work told twice");
+    };
+    let units = built.report.work;
+    assert!(matches!(
+        run(&[&upright, &high], Some(units)),
+        (Ok(ToNext::Stopped(_)), 0)
+    ));
+    let (r, spent) = run(&[&upright, &high], Some(units - 1));
+    assert_eq!(r.unwrap_err().kind(), ErrorKind::Exhausted);
+    assert!(0 < spent && spent < units, "{spent} of {units}");
+    let (r, spent) = run(&[&part, &high], None);
+    assert!(matches!(cause(r), ToNextCause::PartialShadow(_)));
+    assert!(spent > 0);
+    // Exactly what it takes to say so, and no less.
+    assert!(matches!(
+        cause(run(&[&part, &high], Some(spent)).0),
+        ToNextCause::PartialShadow(_)
+    ));
+    let (r, _) = run(&[&part, &high], Some(spent - 1));
+    assert_eq!(r.unwrap_err().kind(), ErrorKind::Exhausted);
+
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let trace = AtSlits(&stop);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+    let r = to_next(&w, start, Reach::Walls, &[&upright, &high], &mut cx);
+    assert_eq!(r.unwrap_err().kind(), ErrorKind::Cancelled);
+    assert!(scratch.unreported() > 0);
+}
+
 /// A cylinder across the wall (axis along y through x 5, z 40, radius 8) cuts it in an arc:
 /// the wall below keeps `10 x 40` less the circle's segment over `x` 0..10, and its top is
 /// where the arc meets the wall's sides. The side is proved along the curved cut.
