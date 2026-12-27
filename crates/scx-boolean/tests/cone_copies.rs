@@ -270,6 +270,48 @@ fn a_small_hole_in_a_cone_meshes() {
     }
 }
 
+/// PR #966's review: a window whose sides are all rulings and level arcs (a quarter of the cone
+/// from 3 to 5 up cut out to its axis) has its nodes between the cone's few rows, as a slanted
+/// cut does: `Defect(Refinement)` at a chord of 0.01.
+#[test]
+fn a_window_of_rulings_and_level_sides_meshes() {
+    let frame = Frame::new(Point3::new(0., 0., 3.), Vec3::Z, Vec3::X).unwrap();
+    let size = [50., 50., 2.].map(Length::from_mm);
+    let tool = made::block(&frame, size, &Document::default())
+        .unwrap()
+        .body;
+    let stump = frustum(0., 5., 1., 8.);
+    let part = with_cx(|cx| {
+        boolean(&stump, &tool, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    // Frusta of radii 5 to 1 over 8, and 3.5 to 2.5 over 2.
+    let want = std::f64::consts::PI * (8. * 31. / 3. - 2. * 27.25 / 12.);
+    let v = volume(&part);
+    assert!((v - want).abs() < 1e-6, "{v} vs {want}");
+    for chord in [0.05, 0.02, 0.01, 0.005, 0.002, 0.001] {
+        meshed(&part, chord, want);
+    }
+}
+
+/// PR #966's review: a cone 1 km long with a slanted foot asks for 5.1 million rows, which a
+/// short budget refuses at once.
+#[test]
+fn a_long_slanted_cone_ends_on_a_short_budget() {
+    use scx_tess::{TessError, TessSpec, tessellate};
+    let part = cut_part([5., 2., 1e6], [50., 0.1], BooleanOp::Subtract);
+    let spec = TessSpec::new(Length::from_mm(0.002), part.resolution()).unwrap();
+    let mut budget = Budget::new(1_000_000);
+    let got = tessellate(&part, &spec, &mut budget, &Stop::new());
+    assert!(
+        matches!(got, Err(TessError::Exhausted { .. })),
+        "{:?}",
+        got.err()
+    );
+    assert!(budget.used() > 500_000_000, "{}", budget.used());
+}
+
 /// The display mesh of the cut stump of #740, which never had the fault.
 #[test]
 fn a_slanted_cone_cut_has_a_display_mesh() {
