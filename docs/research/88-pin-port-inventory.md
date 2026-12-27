@@ -171936,3 +171936,27 @@ touched.
 - Test: scx-boolean `trough_touch`: both orders of the intersect, the cut, the plate cut off, two cuts in one
   step, and the halves joined again; volumes and extents of each solid from the closed form, Full clean.
 - pin d3f0f86edc, asked of the same bodies: block less trough 2 solids, cradle 1, cradle and box 2 in either order, cradle less box 3 (109172.0615 and 96237.6492 mm3), cradle less plate 2. The same as here.
+
+### PF10098 as built (12-26), `atan` and `atan2`
+
+**`fmath::atan` and `fmath::atan2` have a fast path of their own** (outside PR #732 by Mattias Grönlund, written for this repository): one step in a table of 65 rows (2 KB), one division and a rounding test. Where the test fails (1 call in 130) or the arguments are outside its limits, the functions of before answer, unchanged. No result changes. Research 70, section 4.4, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 33 million on wasm32, no difference.
+- slow-downs: an argument the fast path does not take pays one more test and a call, 1 to 3 ns: `atan` of 0 or below `2^-27` or above `2^60`, `atan2` where a side is 0 or the ratio is below `2^-60`.
+- pin: nothing to port. Its `det::atan2` is stated to one unit in the last place. sampled: none. retries: none new.
+
+### PF10098 as built (12-26), `ln`, `log2` and `log10`
+
+**`fmath::ln`, `log2` and `log10` have a fast path of their own** (outside PR #733 by Mattias Grönlund, after the logarithm of Rattle, Apache-2.0; `NOTICE`): a table of 128 rows (3 KB), a series to `r^9` and a rounding test, with no fused multiply-add in `fast_ln`. Where the test fails (1 call in 2,000), and for an argument that is subnormal, 0, negative or not finite, the functions of before answer, unchanged. No result changes. Research 70, section 4.2, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 34 million on wasm32, no difference. The numbers `c` are those of the file named in docs/06.
+- slow-downs: an argument the fast path does not take pays about 1 ns.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-26), `exp2`
+
+**`fmath::exp2` takes the fast path of `exp`** (outside PR #734 by Mattias Grönlund, from his Fushimi), with `x ln(2)` in two parts. What the rounding test leaves goes to `accurate::exp2`, which is unchanged. No result changes. Research 70, section 4.1, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 36 million on wasm32, among them every whole number of the domain, no difference.
+- slow-downs: none that matters (an `x` of 1024 or more pays 1 to 2 ns).
+- pin: nothing to port. sampled: none. retries: none new.
