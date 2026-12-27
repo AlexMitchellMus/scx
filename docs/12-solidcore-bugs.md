@@ -9555,3 +9555,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, run on the whole body; e5dbdcde30 on the pair): the three stay three solids, valid. The ball and the cylinder alone are joined at 1e-5; the cut leaves the cylinder whole and the common part is empty, up to 1.5e-5.
 - scx: one solid, the dent and the cap, from the resolution up (PF7694).
 - Evidence: crates/scx-lab/cases/acid_4_bored_cube.points (`final`, `pair`), crates/scx-boolean/tests/ball_at_the_zone.rs.
+
+### `rounds-that-cross-beside-an-off-centre-hole-refused`
+
+**solidcore refuses to round both rims of an off-centre hole where the wall is thinner than two radii.**
+
+- Input: a disc of radius 15 and height 5, a through hole of radius 5 whose axis is 9.9 or 9.4 off the disc's; both top rims rounded 0.5. Seams of disc and hole at 0/0, 180/0, 180/180, 0/180, 90/90, 37/37 and 0/90 degrees.
+- Truth: 3135.087086 at 9.9, by quadrature over the height of the disc's area less what the hole takes of it, in closed form.
+- solidcore (pin 58b1877ee3, every fix on, run): 9.9 fails at six pairs (status 1001, a blend past its faces does not sew) and is `TooLarge` with size 0 at 37/37; 9.4 is `TooLarge` with size 0 at all seven. 9 and 5 are right at all.
+- scx: 9.9 right at all; 9.4 right at some seams, `TooLarge` naming 0.3 at others.
+- Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9841.
