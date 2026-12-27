@@ -942,7 +942,7 @@ fn a_crossing_beside_a_walls_own_seam_is_ordered_by_the_side_it_stands_on() {
         let shared: f64 = (0..200)
             .map(|i| {
                 let c = (d + s * 3.0 * (f64::from(i) + 0.5) / 200.0).abs();
-                2.0 * SHANK * SHANK * (c / (2.0 * SHANK)).asin()
+                2.0 * SHANK * SHANK * fmath::asin(c / (2.0 * SHANK))
                     + c * (SHANK * SHANK - 0.25 * c * c).sqrt()
             })
             .sum::<f64>()
