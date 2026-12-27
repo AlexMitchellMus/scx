@@ -1,0 +1,360 @@
+// Written for solidcorex. Apache-2.0.
+//! Trims that pass a knot line of their surface by a hair, or the cut of a closed net, where the
+//! surface goes on with another slope (issue #953): the volume's enclosure holds the exact volume,
+//! and the sign is right. Each body is a box `[-w, 0] x [0, l] x [0, t]` with a net of degree
+//! (1, 1) for its top; the net stays in the top's plane, so its trim's error does not change the
+//! volume.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_brep::op::Scratch;
+use scx_brep::record::{EdgeShape, UseGeom};
+use scx_brep::{Brep, Document, Draft};
+use scx_curve::Curve2;
+use scx_mass::{Settle, Sign, enclose_volume, volume_sign};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::Surface;
+use scx_testkit::bodies::{Kind, generate};
+use std::sync::Arc;
+
+/// A box with a net for its top, and for its bottom too where `both`.
+struct Body {
+    size: [f64; 3],
+    /// The net's rows `(u, x, z)`; `x = 0` and `-w` are at the parameters `u0` and `u0 - w`.
+    rows: Vec<[f64; 3]>,
+    closed: bool,
+    u0: f64,
+    /// The trim of the edge `x = 0`: `(part of the edge, u - u0)`, a polyline.
+    trim: Vec<(f64, f64)>,
+    both: bool,
+}
+
+/// A trim that passes `u0` by `d` between each two of 17 even samples, and is `2.5 d` short there.
+fn spikes(d: f64) -> Vec<(f64, f64)> {
+    let mut v = vec![(0.0, -2.5 * d)];
+    for i in 0..16 {
+        v.push(((f64::from(i) + 0.5) / 16.0, 0.9 * d));
+        v.push((f64::from(i + 1) / 16.0, -2.5 * d));
+    }
+    v
+}
+
+fn polyline(ts: &[f64], ps: Vec<[f64; 2]>) -> Curve2 {
+    let ends = [ts[0], ts[ts.len() - 1]];
+    let knots = [&ends[..1], ts, &ends[1..]].concat();
+    let k = KnotVector::new(1, knots).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(k, ps, None).unwrap()))
+}
+
+fn block(size: [f64; 3]) -> Draft {
+    let [w, l, t] = size;
+    let map = Affine::from_axes(
+        Vec3::new(w, 0.0, 0.0),
+        Vec3::new(0.0, l, 0.0),
+        Vec3::new(0.0, 0.0, t),
+        Point3::new(-w, 0.0, 0.0),
+    );
+    let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+    d.transform(&map, &Document::default()).unwrap();
+    d
+}
+
+impl Body {
+    fn build(&self) -> Brep {
+        let (doc, l) = (Document::default(), self.size[1]);
+        let mut d = block(self.size);
+        let b = block(self.size).finish(&doc).unwrap().0;
+        for f in b.faces() {
+            let Surface::Plane(p) = f.surface() else {
+                panic!("a block's face is a plane")
+            };
+            let at = |u, v| p.point(Point2::new(u, v));
+            let n = (at(1.0, 0.0) - at(0.0, 0.0)).cross(at(0.0, 1.0) - at(0.0, 0.0));
+            let z = at(0.0, 0.0).z;
+            if n.z.abs() < 0.5 || !(z > 0.0 || self.both) {
+                continue;
+            }
+            // `v` along `+y` or `-y`, so that the net's normal is the plane's.
+            let q = n.z.signum();
+            let vs = if q > 0.0 { [0.0, l] } else { [-l, 0.0] };
+            let pts = (self.rows.iter())
+                .flat_map(|&[_, x, dz]| vs.map(|v| [x, q * v, z + dz]))
+                .collect();
+            let us: Vec<f64> = self.rows.iter().map(|r| r[0]).collect();
+            let ku = [&us[..1], &us[..], &us[us.len() - 1..]].concat();
+            let mut net = NurbsSurface::new(
+                KnotVector::new(1, ku).unwrap(),
+                KnotVector::new(1, vec![vs[0], vs[0], vs[1], vs[1]]).unwrap(),
+                Net::new(us.len(), 2, pts).unwrap(),
+                None,
+            )
+            .unwrap();
+            if self.closed {
+                net = net.with_period(ParamAxis::U).unwrap();
+            }
+            let r = d.face_mut(f.id()).unwrap();
+            r.surface = Surface::Nurbs(Arc::new(net));
+            for (lp, rl) in f.loops().zip(&mut r.loops) {
+                for (u, ru) in lp.uses().zip(&mut rl.uses) {
+                    let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                        panic!("a block's edge is a curve")
+                    };
+                    let (a, b) = (interval.min(), interval.max());
+                    let (pa, pb) = (curve.point(a), curve.point(b));
+                    let on = |x: f64, du: f64| self.u0 + if x == 0.0 { du } else { x };
+                    let whole = [(0.0, self.trim[0].1), (1.0, self.trim[0].1)];
+                    let trim = if pa.x == 0.0 && pb.x == 0.0 {
+                        &self.trim[..]
+                    } else {
+                        &whole[..]
+                    };
+                    let ts: Vec<f64> = (trim.iter())
+                        .map(|&(s, _)| if s == 1.0 { b } else { a + (b - a) * s })
+                        .collect();
+                    let ps = (trim.iter())
+                        .map(|&(s, du)| {
+                            let x = if s == 1.0 { pb.x } else { pa.x };
+                            [on(x, du), q * (pa.y + (pb.y - pa.y) * s)]
+                        })
+                        .collect();
+                    ru.geom = UseGeom::Pcurve {
+                        curve: polyline(&ts, ps),
+                        interval: Extent1d::new(a, b).unwrap(),
+                    };
+                }
+            }
+        }
+        d.finish(&doc).unwrap().0
+    }
+
+    /// The enclosure at `ask` reaches it and holds the exact volume, and each shell's sign is
+    /// its region's.
+    fn holds(&self, ask: f64) {
+        let (b, stop) = (self.build(), Stop::new());
+        let exact: f64 = self.size.iter().product();
+        let v = enclose_volume(&b, ask, &mut Budget::unlimited(), &stop).unwrap();
+        assert_eq!(v.settle, Settle::Reached, "{v:?}");
+        assert!(v.lo <= exact && exact <= v.hi, "{v:?} misses {exact}");
+        for s in b.shells() {
+            let want = if s.region().is_solid() {
+                Sign::Positive
+            } else {
+                Sign::Negative
+            };
+            let mut scratch = Scratch::new();
+            let sign = volume_sign(&b, s.id(), &mut scratch, &mut Budget::unlimited(), &stop);
+            assert_eq!(sign.unwrap(), want);
+        }
+    }
+}
+
+/// An open net with a knot line at `u = 0`, `x = u` before it, and past it `x` steps by `step`
+/// over a span as short as eight units in the last place of 1.
+fn past_a_line(size: [f64; 3], step: f64, both: bool) -> Body {
+    let e = 8.0 * f64::EPSILON;
+    Body {
+        size,
+        rows: vec![[-size[0], -size[0], 0.0], [0.0, 0.0, 0.0], [e, step, 0.0]],
+        closed: false,
+        u0: 0.0,
+        trim: spikes(e),
+        both,
+    }
+}
+
+/// A net closed round the box, its cut on the edge `x = 0`: past it `x` grows by `step` over `d`.
+fn past_a_cut(d: f64, step: f64, copy: f64) -> Body {
+    let [w, l, t] = [4.0, 5.0, 6.0];
+    let p = d + 2.0 * (t + w) + step;
+    Body {
+        size: [w, l, t],
+        rows: vec![
+            [0.0, 0.0, 0.0],
+            [d, step, 0.0],
+            [d + t, step, -t],
+            [d + t + w + step, -w, -t],
+            [p - w, -w, 0.0],
+            [p, 0.0, 0.0],
+        ],
+        closed: true,
+        u0: p + copy * p,
+        trim: spikes(d),
+        both: false,
+    }
+}
+
+/// Case 1a: the step is below the zone a trim may miss its edge by, so nothing refuses the body.
+#[test]
+fn a_trim_past_a_knot_line_by_a_rounding_holds_its_volume() {
+    past_a_line([4.0, 5.0, 6.0], 5e-6, false).holds(1e-6);
+}
+
+/// Case 1c: the strip's part that was not seen was larger than the body, and turned its sign.
+#[test]
+fn a_steep_step_past_a_knot_line_does_not_turn_the_sign() {
+    past_a_line([4.0, 5.0, 1.0], -120.0, true).holds(1e-3);
+}
+
+/// Case 3: past the cut a strip was read by the last span's formula continued.
+#[test]
+fn a_trim_past_a_closed_net_s_cut_holds_its_volume() {
+    past_a_cut(5e-9, 5e-6, 0.0).holds(1e-6);
+}
+
+/// Case 3 with the cut passed far enough that most cells about it are the next copy's: a range
+/// across the cut was not moved onto that copy, and read by the last span of this one.
+#[test]
+fn a_range_across_the_cut_is_read_on_the_copy_it_is_asked_on() {
+    past_a_cut(1e-5, 1.0, 0.0).holds(1e-2);
+    past_a_cut(5e-9, 5e-6, -1.0).holds(1e-7);
+}
+
+/// A body with no line passed keeps its cells, and its range to the bit.
+#[test]
+fn a_body_with_no_line_passed_keeps_its_range() {
+    let b = generate(Kind::Cone, 1, 1).unwrap().draft;
+    let b = b.finish(&Document::default()).unwrap().0;
+    let v = enclose_volume(&b, 1e-4, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    // As the enclosure gave them before a line passed by a rounding was counted.
+    let kept = (0x4023_88a3_2782_4b8f, 0x4023_88b0_2040_fcdc, 116);
+    assert_eq!((v.lo.to_bits(), v.hi.to_bits(), v.cells), kept);
+}
+
+/// A cubic piece of a path, in units of the path's size.
+type Span = [[f64; 2]; 4];
+
+fn straight(a: [f64; 2], b: [f64; 2]) -> Span {
+    let at = |k: f64| [0, 1].map(|i| a[i] + (b[i] - a[i]) * k / 3.0);
+    [a, at(1.0), at(2.0), b]
+}
+
+/// A box `[-4, 0] x [0, 5] x [0, 6]` whose top is a net closed both ways, folded flat in the
+/// top's plane. Its two cuts cross at the middle of the edge `x = 0`, `(0, 0)` of `path`, which
+/// the edge's trim follows there, a millionth in size. The face is on the net's third copy along
+/// `u`, where a line's float is off its place.
+fn about_a_corner(path: &[Span]) -> Brep {
+    let ([w, l, t], size) = ([4.0, 5.0, 6.0], 1e-6);
+    let doc = Document::default();
+    let mut d = block([w, l, t]);
+    let b = block([w, l, t]).finish(&doc).unwrap().0;
+    let us = [0.0, 1.1, 2.2 + w + 1.0, 2.0 * (1.1 + w + 1.0)];
+    let u0 = 3.0 * us[3];
+    for f in b.faces() {
+        let Surface::Plane(p) = f.surface() else {
+            panic!("a block's face is a plane")
+        };
+        let at = |u, v| p.point(Point2::new(u, v));
+        let n = (at(1.0, 0.0) - at(0.0, 0.0)).cross(at(0.0, 1.0) - at(0.0, 0.0));
+        let z = at(0.0, 0.0).z;
+        if n.z.abs() < 0.5 || z < 0.5 * t {
+            continue;
+        }
+        let q = n.z.signum();
+        let lo = if q > 0.0 { 0.0 } else { -l };
+        let vs = [lo + 0.5 * l, lo + l, lo + 2.0 * l, lo + 2.5 * l];
+        let ys = [vs[0], vs[1], lo, vs[0]];
+        let pts = ([0.0, 1.1, -w - 1.0, 0.0].iter())
+            .flat_map(|&x| ys.map(|y| [x, q * y, z]))
+            .collect();
+        let knots = |k: &[f64]| KnotVector::new(1, [&k[..1], k, &k[k.len() - 1..]].concat());
+        let net = Net::new(4, 4, pts).unwrap();
+        let net = NurbsSurface::new(knots(&us).unwrap(), knots(&vs).unwrap(), net, None).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        let net = net.with_period(ParamAxis::V).unwrap();
+        let r = d.face_mut(f.id()).unwrap();
+        r.surface = Surface::Nurbs(Arc::new(net));
+        for (lp, rl) in f.loops().zip(&mut r.loops) {
+            for (u, ru) in lp.uses().zip(&mut rl.uses) {
+                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                    panic!("a block's edge is a curve")
+                };
+                let (a, b) = (interval.min(), interval.max());
+                let (pa, pb) = (curve.point(a), curve.point(b));
+                let ends = [pa, pb].map(|p| {
+                    let x = if p.x == 0.0 { -2.0 * size } else { p.x };
+                    [u0 + x, q * p.y]
+                });
+                let (mut ts, mut spans) = (vec![a], vec![]);
+                if pa.x == 0.0 && pb.x == 0.0 {
+                    let way = (ends[1][1] - ends[0][1]).signum();
+                    let place = |c: [f64; 2]| [u0 + size * c[0], vs[0] + way * size * c[1]];
+                    let path: Vec<Span> = path.iter().map(|s| s.map(place)).collect();
+                    let (n, m) = (path.len(), a + 0.5 * (b - a));
+                    let half = 2.0 * size / l * (b - a);
+                    ts.extend((0..=n).map(|k| m - half + 2.0 * half * k as f64 / n as f64));
+                    spans.push(straight(ends[0], path[0][0]));
+                    spans.extend(&path);
+                    spans.push(straight(path[n - 1][3], ends[1]));
+                } else {
+                    spans.push(straight(ends[0], ends[1]));
+                }
+                ts.push(b);
+                let mut k = vec![a];
+                k.extend(ts.iter().flat_map(|&t| [t; 3]));
+                k.push(b);
+                let mut ps = vec![ends[0]];
+                ps.extend(spans.iter().flat_map(|s| [s[1], s[2], s[3]]));
+                let c = NurbsCurve::new(KnotVector::new(3, k).unwrap(), ps, None).unwrap();
+                ru.geom = UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(c)),
+                    interval: Extent1d::new(a, b).unwrap(),
+                };
+            }
+        }
+    }
+    d.finish(&doc).unwrap().0
+}
+
+/// The enclosure of `about_a_corner(path)` reaches `ask` and holds the box's volume.
+fn corner_holds(path: &[Span], ask: f64) {
+    let b = about_a_corner(path);
+    let v = enclose_volume(&b, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(v.settle, Settle::Reached, "{v:?}");
+    assert!(v.lo <= 120.0 && 120.0 <= v.hi, "{v:?} misses 120");
+}
+
+/// A trim that winds round the crossing of two cuts passes each line the same way at each turn.
+#[test]
+fn a_trim_that_winds_round_a_net_s_corner_holds_its_volume() {
+    for turns in [1, 3] {
+        let mut path = vec![straight([-2.0, -2.0], [0.0, -1.0])];
+        let turn = [[0.0, -1.0], [3.0, 1.5], [-3.0, 1.5], [0.0, -1.0]];
+        path.extend(vec![turn; turns]);
+        path.push(straight([0.0, -1.0], [-2.0, -2.0]));
+        corner_holds(&path, 1e-8);
+    }
+}
+
+/// `(t^2, t^3)`: however short a piece about the cusp is, both of its speeds have a zero in it.
+#[test]
+fn a_trim_with_a_cusp_on_a_net_s_corner_keeps_a_bound() {
+    let third = 1.0 / 3.0;
+    let path = [
+        straight([-2.0, -2.0], [1.0, -1.0]),
+        [[1.0, -1.0], [-third, 1.0], [-third, -1.0], [1.0, 1.0]],
+        straight([1.0, 1.0], [-2.0, 2.0]),
+    ];
+    corner_holds(&path, 1e-6);
+}
+
+/// A double control point on the crossing: the trim's speed is zero there.
+#[test]
+fn a_trim_that_stops_on_a_net_s_corner_keeps_a_bound() {
+    let path = [
+        [[-2.0, -2.0], [-1.0, -1.0], [0.0, 0.0], [0.0, 0.0]],
+        [[0.0, 0.0], [0.0, 0.0], [-1.0, 1.0], [-2.0, 2.0]],
+    ];
+    corner_holds(&path, 1e-6);
+}

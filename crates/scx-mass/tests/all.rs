@@ -21,6 +21,7 @@ mod placed;
 mod rounding;
 mod short_spans;
 mod spans;
+mod strip_lines;
 mod thin;
 mod tp_kernel_d;
 mod truth;

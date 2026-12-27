@@ -93,35 +93,53 @@ pub(crate) fn eval<const L: usize>(
 }
 
 /// A closed net's parameter series moved by whole periods onto the net's own knots, with
-/// `near`, where its range lies on another copy (PF826). The net's tables hold one period:
+/// `near`, where `near` lies on another copy (PF826). The net's tables hold one period:
 /// read there, the end span's formula continued a period past the cut is no longer the
 /// surface, and an enclosure of a face put on the copy below its net's own is only as
-/// narrow as its strips to the 3D edges. A range that straddles a cut, and a direction with
-/// no period, are as given; so is a range a rounding past the cut ([`ParamDomain::up_to_cut`]).
+/// narrow as its strips to the 3D edges. A range that straddles a cut is moved as a whole: it is
+/// read by the formula at `near` continued over the cut. A direction with no period is as given.
 ///
 /// What is on the net's own `knots` is there already: one whose period does not meet its last knot
-/// to the bit has spans past `base + period` (row PF9314).
+/// to the bit has spans past `base + period` (row PF9314). Which copy `near` is on, and which span
+/// of it, is told by the lines as [`crate::breaks::net_lines`] writes them, never by a quotient's
+/// or a difference's rounding: the two sides of a line are then two formulas.
 fn own_copy<const L: usize>(d: ParamDomain, knots: &[f64], x: Ser<L>, near: f64) -> (Ser<L>, f64) {
-    let ParamDomain::Periodic { period, base, .. } = d else {
+    let (ParamDomain::Periodic { period, base, .. }, Some(&last)) = (d, knots.last()) else {
         return (x, near);
     };
-    let m = ((near - base) / period).floor();
-    if base <= near && knots.last().is_some_and(|&end| near < end) {
+    if base <= near && near < last {
         return (x, near);
     }
-    if m == 0.0 || !m.is_finite() {
-        return (x, near);
+    let start = |m: f64| copy_start(period, [base, last], m);
+    let m = ((near - base) / period).floor();
+    let m = if near < start(m) {
+        m - 1.0
+    } else if start(m + 1.0) <= near {
+        m + 1.0
+    } else {
+        m
+    };
+    if !(start(m) <= near && near < start(m + 1.0)) {
+        // So far out that whole numbers of periods run together.
+        return (x + Ser::constant(Ivl::whole(), Ser::<L>::TOP), base);
     }
     let shift = Ivl::from(m) * Ivl::from(period);
     let moved = x - Ser::constant(shift, Ser::<L>::TOP);
-    let c = moved.at(0, 0);
-    let (lo, hi) = d.up_to_cut(c.lo, c.hi);
-    let end = base + period;
-    if base <= lo && hi <= end {
-        (moved, (near - m * period).clamp(base, end))
-    } else {
-        (x, near)
-    }
+    let at = m * period;
+    let i = knots.partition_point(|&k| k + at <= near);
+    let lo = i
+        .checked_sub(1)
+        .and_then(|i| knots.get(i))
+        .map_or(base, |&k| k);
+    let hi = knots.get(i).map_or(last, |&k| k).next_down();
+    (moved, (near - at).max(lo).min(hi.max(lo)))
+}
+
+/// Where the copy `m` periods from a closed net's own begins, its knots' ends `[base, last]`: the
+/// net's own ends to the bit (a rounded period does not take one to the other), else the start
+/// moved, rounded.
+pub(crate) fn copy_start(period: f64, [base, last]: [f64; 2], m: f64) -> f64 {
+    if m == 1.0 { last } else { base + m * period }
 }
 
 /// A polynomial in `d = x - m`: its coefficients, lowest first.
@@ -954,6 +972,54 @@ mod tests {
         // not closed along `v`: its own knots only
         assert_eq!(surface_breaks(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
         assert_eq!(cell_lines(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
+    }
+
+    /// On each copy of a closed net with period 0.7, the formula just below a line is the span's
+    /// below it, and on it the one's above: 3.4999999999999996 lies below `5 * 0.7`, though
+    /// `3.4999999999999996 / 0.7` rounds to 5.
+    #[test]
+    fn a_place_beside_a_line_is_read_on_its_side() {
+        let knots = [0.0, 0.0, 0.1, 0.4, 0.7, 0.7];
+        // The speed along `u` is 1, 2 and 3 on the three spans, in x, y and z.
+        let rows = [
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.1, 0.6, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let pts = (rows.iter())
+            .flat_map(|&[x, y, z]| [[x, y, z], [x, y, z + 1.0]])
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, pts).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(net));
+        let speed = |u: f64| {
+            let at = Ser::<SMALL>::var_t(Ivl::from(u), 1);
+            let p = eval(&s, &at, &Ser::lift(0.5), Point2::new(u, 0.5)).unwrap();
+            [p[0].at(1, 0).mid(), p[1].at(1, 0).mid()].map(f64::round)
+        };
+        // Below each line of a copy: its last knot's, then its two inner ones'.
+        let (first, second, third) = ([1.0, 0.0], [0.0, 2.0], [0.0, -2.0]);
+        for m in -40..=60 {
+            let m = f64::from(m);
+            let start = copy_start(0.7, [0.0, 0.7], m);
+            for (c, below, above) in [
+                (start, third, first),
+                (0.1 + m * 0.7, first, second),
+                (0.4 + m * 0.7, second, third),
+            ] {
+                assert_eq!(speed(c.next_down()), below, "below {c} on copy {m}");
+                assert_eq!(speed(c), above, "at {c} on copy {m}");
+            }
+        }
+        assert_eq!(speed(3.4999999999999996), third);
     }
 
     /// The last spans of a closed net whose period, `4 h` more than `2^40`, rounds to `2^40`: a

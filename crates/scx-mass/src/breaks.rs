@@ -141,7 +141,7 @@ pub(crate) fn net_lines(s: &Surface, dir: Dir, (lo, hi): (f64, f64), which: Line
         m += 1.0;
     }
     if which == Lines::Inner {
-        out.extend(cuts_within(period, base, (lo, hi)));
+        out.extend(cuts_within(period, [base, last], (lo, hi)));
     }
     if out.len() > own {
         out.sort_by(f64::total_cmp);
@@ -150,17 +150,18 @@ pub(crate) fn net_lines(s: &Surface, dir: Dir, (lo, hi): (f64, f64), which: Line
     out
 }
 
-/// The cuts `base + m period` of a closed direction that `(lo, hi)` runs past by more than a
-/// rounding on both sides, in order: where a range ends at a cut, its enclosure is grown
-/// past it by a rounding ([`ParamDomain::up_to_cut`]'s scale), and is read on the one copy.
+/// The cuts of a closed direction ([`patch::copy_start`]) strictly inside `(lo, hi)`, in order,
+/// however little it runs past them.
 ///
 /// A cell across a cut read as one patch takes one copy's end span continued past the cut,
 /// which is not the surface there: on a coil whose profile seam runs through a face cut by a
 /// plane, the net's enclosure of the cut piece missed the net's volume by 3.2e-4 (coil-sign-2).
-fn cuts_within(period: f64, base: f64, (lo, hi): (f64, f64)) -> Vec<f64> {
+fn cuts_within(period: f64, ends: [f64; 2], (lo, hi): (f64, f64)) -> Vec<f64> {
+    let [base, _] = ends;
+    // One more each way: the quotients round.
     let (m0, m1) = (
-        ((lo - base) / period).floor(),
-        ((hi - base) / period).ceil(),
+        ((lo - base) / period).floor() - 1.0,
+        ((hi - base) / period).ceil() + 1.0,
     );
     let mut out = Vec::new();
     if !(m0.is_finite() && m1.is_finite() && period > 0.0) {
@@ -168,9 +169,8 @@ fn cuts_within(period: f64, base: f64, (lo, hi): (f64, f64)) -> Vec<f64> {
     }
     let mut m = m0;
     while m <= m1 {
-        let c = base + m * period;
-        let near = scx_num::domain::cut_rounding(period, c);
-        if lo + near < c && c < hi - near {
+        let c = patch::copy_start(period, ends, m);
+        if lo < c && c < hi {
             out.push(c);
         }
         m += 1.0;
@@ -376,6 +376,25 @@ pub(crate) fn edge_joins(c: &Curve, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     match c {
         Curve::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
         _ => Vec::new(),
+    }
+}
+
+/// How many times at most `c` crosses one line `u = const` or `v = const` over `[t0, t1]`
+/// (where it runs along the line it does not cross it): the zeros of a coordinate less a
+/// constant. A span of a spline of degree `p` has `p`, a rational one too, its numerator
+/// being of that degree. Infinite where no count is known.
+pub(crate) fn line_hits(c: &Curve2, t0: f64, t1: f64) -> f64 {
+    match c {
+        // Each coordinate is constant or goes one way.
+        Curve2::Line(_) | Curve2::AngleLine(_) | Curve2::BoostLine(_) => 1.0,
+        Curve2::Parabola(_) | Curve2::Hyperbola(_) => 2.0,
+        // Two in each turn; 6 is less than a turn, so no rounding loses one.
+        Curve2::Circle(_) | Curve2::Ellipse(_) | Curve2::AngleWave(_) => {
+            2.0 * (((t1 - t0) / 6.0).floor() + 1.0)
+        }
+        Curve2::Nurbs(n) => (n.degree() * (curve_joins(c, t0, t1).len() + 1)) as f64,
+        // `OnChart`, an analytic surface's pcurve: no net has it.
+        _ => f64::INFINITY,
     }
 }
 
@@ -641,16 +660,19 @@ pub(crate) fn bracket(
 #[cfg(test)]
 mod tests {
 
-    /// coil-sign-2: a closed net's cuts inside a range by more than a rounding are lines
-    /// (across one lies the next copy's first span); a cut the range only touches, or
-    /// passes by a rounding (an enclosure of a range ending there), is not.
+    /// coil-sign-2: a closed net's cuts inside a range are lines, however little the range
+    /// runs past them (across one lies the next copy's first span); a cut the range only
+    /// touches is not.
     #[test]
     fn a_closed_net_s_cuts_are_lines_where_a_range_runs_past_them() {
-        assert_eq!(cuts_within(1.0, 0.0, (-0.165, 0.165)), vec![0.0]);
-        assert_eq!(cuts_within(1.0, 0.0, (-1.5, 1.2)), vec![-1.0, 0.0, 1.0]);
-        assert!(cuts_within(1.0, 0.0, (0.0, 0.5)).is_empty());
-        assert!(cuts_within(1.0, 0.0, (-1e-17, 1.0 + 1e-16)).is_empty());
-        assert!(cuts_within(1.0, 0.0, (0.2, 0.8)).is_empty());
+        let cuts = |lo, hi| cuts_within(1.0, [0.0, 1.0], (lo, hi));
+        assert_eq!(cuts(-0.165, 0.165), vec![0.0]);
+        assert_eq!(cuts(-1.5, 1.2), vec![-1.0, 0.0, 1.0]);
+        assert!(cuts(0.0, 0.5).is_empty());
+        assert!(cuts(0.0, 1.0).is_empty());
+        // However little a range runs past a cut, the surface past it is the next copy's.
+        assert_eq!(cuts(-1e-17, 1.0), vec![0.0]);
+        assert!(cuts(0.2, 0.8).is_empty());
     }
 
     use super::*;
