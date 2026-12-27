@@ -9230,7 +9230,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a block of 20, one edge rounded 4. The round moved out by 0.1 along both walls, each wall leaned to touch it at one end and to stand 0.1 inside it at the other. Also by 0.5 with 0.5 and 1 inside, and by -0.5 with 0.5.
 - Truth: 7978.375917 for the first, the section's area summed along the round.
 - solidcore (0b976da3bc, every fix on, run): refused, `Status(1001)`, at whichever end they touch. With both ends inside, 0.01 and 0.1, it builds 7975.053546, right.
-- scx (PF9428): builds all of them, Full clean.
+- The same with both ends of the block sheared along the round, x += 0.02 y - 0.01 z and two others, which keeps the volume (pin e1f9a0303d, every fix on, run): all 16 requests that touch refused, `Status(1001)` or `Status(1027)`, straight ends or leaned; the 8 with both ends inside are right.
+- scx (PF9428; leaned ends PF10508): builds all of them, Full clean.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/moved_round.rs.
 
 ### `rounds-on-edges-that-touch`
