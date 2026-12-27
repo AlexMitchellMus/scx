@@ -823,6 +823,33 @@ fn a_closed_walls_far_turns_are_read_as_they_are_enclosed() {
     }
 }
 
+/// Row PF10788: the partials of a closed wall one turn on, by hand. The first span runs with
+/// `S_u = (-4, 4 - 32 u)`, so at `u = 1 + 1/32` it is `(-4, 3)`. The last span carried on past its
+/// knot has `(-4 - 32 (u - 1), 4)`, `(-5, 4)` there, and the enclosure held that alone.
+#[test]
+fn a_closed_walls_partials_one_turn_on_are_its_first_spans() {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0]).unwrap();
+    let pts = [
+        [0.5, 0.5, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.5, 0.5, 0.0],
+    ];
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts.to_vec(), None).unwrap()));
+    let surf = crate::Surface::from(wall(&g, ext(0.0, 1.0), 0.0, 1.0).unwrap());
+    let u = 1.0 + 1.0 / 32.0;
+    let e = Extent2d::from_bounds(u - 1.0 / 256.0, 0.4, u + 1.0 / 256.0, 0.6).unwrap();
+    let (du, dv) = surf.partials_over(e).unwrap();
+    // `S_u` over the box: x -4 throughout, y from 2.875 to 3.125
+    for (b, [lo, hi]) in [(du.x, [-4.0, -4.0]), (du.y, [2.875, 3.125])] {
+        assert!(b.lo <= lo && hi <= b.hi, "{b:?} {lo} {hi}");
+        assert!(lo - 0.3 < b.lo && b.hi < hi + 0.3, "{b:?} {lo} {hi}");
+    }
+    assert!(dv.z.lo <= 1.0 && 1.0 <= dv.z.hi, "{dv:?}");
+}
+
 /// Row PF10765 (#1011): from `2^51` turns out on the turns of a parameter cannot be counted, and the
 /// enclosures were read about another place of the wall. `%` is exact, so it says where `u` lies.
 #[test]
@@ -854,6 +881,9 @@ fn a_closed_wall_is_held_however_many_turns_out() {
                 assert!(surf.box_over(e).unwrap().contains_point(at, 1e-12), "{u}");
                 let jet = s.jet::<1>(place, [Approach::Above; 2]);
                 let [su, sv] = [(1, 0), (0, 1)].map(|(i, j)| jet.get(i, j).unwrap());
+                if let Some((du, dv)) = surf.partials_over(e) {
+                    assert!(holds(du, su) && holds(dv, sv), "{u}: {du:?} {dv:?}");
+                }
                 if let Some(n) = surf.normal_over(e) {
                     assert!(holds(n, su.cross(sv)), "{u}: {n:?}");
                 }
@@ -915,6 +945,17 @@ fn a_closed_walls_every_turn_is_its_own() {
                     let own = s.point(own);
                     let b = surf.box_over(e).unwrap();
                     assert!(b.contains_point(own, 1e-12), "{lo} {hi}: {b:?} {own:?}");
+                    // the partials too, which ran on along the end spans (row PF10788)
+                    if let Some((du, dv)) = surf.partials_over(e) {
+                        for (b, x) in [(du, (1, 0)), (dv, (0, 1))] {
+                            let x = a.get(x.0, x.1).unwrap();
+                            for (b, x) in [(b.x, x.x), (b.y, x.y), (b.z, x.z)] {
+                                assert!(b.lo - 1e-12 <= x && x <= b.hi + 1e-12, "{lo}: {b:?} {x}");
+                            }
+                        }
+                    } else {
+                        assert!(hi - lo > 1.0, "{lo} {hi}");
+                    }
                     let d = Vec3::new(0.6, 0.8, 0.0);
                     let r = surf.along(d, e).unwrap().range;
                     let at = own.to_vec().dot(d);
