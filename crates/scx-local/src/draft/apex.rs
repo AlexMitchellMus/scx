@@ -3,22 +3,166 @@
 //! in a point. There is no intersection curve to trace. Identify the vertices
 //! on that rim before writing the new rulings. The remaining straight sides
 //! of the cap bound a smaller polygon, coincide along a ridge, or disappear.
+//!
+//! The route is chosen from the body and the draft before anything is built. The cones close
+//! at the cap where their poles stand on it to rounding. Where they do not, but the rim left
+//! on the cap is no wider than the resolution, or the poles are no further than the
+//! resolution short of the cap, the asked angle and the closing one cannot be told apart: the
+//! walls take the closing angle, and the sliver between is recorded and named by a
+//! [`WarningKind::FeatureRemoved`] warning on each cone.
 
+use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Removal, Removed, Report, Warning, WarningKind};
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
-use super::{Drafted, Pull};
+use super::{Drafted, Move, Pull, made_each, stated_each};
 use crate::error::{LocalDefect, LocalError};
 
-/// Each closing arc keeps one endpoint at the pole. A ridge keeps one edge.
+/// The draft that closes `body`'s cap, or `None` where none does: the one asked, or the one
+/// within the resolution of it (module docs).
+pub(super) fn closing(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    moves: &[(FaceId, Move)],
+    d: &Pull,
+) -> Result<Option<Closing>, LocalError> {
+    let zone = body.resolution().zone().mm();
+    let Some(rims) = rims(body, with, d) else {
+        return Ok(None);
+    };
+    // The rim left at the cap, negative past the pole, and how far the pole is before it.
+    let left = rims.radius - fmath::tan(d.angle.abs()) * rims.height;
+    let before = rims.height - rims.radius / fmath::tan(d.angle.abs());
+    if left.abs() <= rims.round {
+        return Ok(arranged(body, with, d, &rims).map(|shape| Closing {
+            shape,
+            with: with.to_vec(),
+            moves: moves.to_vec(),
+            angle: d.angle,
+            sliver: None,
+        }));
+    }
+    // A wider top is the ordinary replacement's to build.
+    if 2.0 * left > zone || before > zone {
+        return Ok(None);
+    }
+    let angle = fmath::atan2(rims.radius, rims.height).copysign(d.angle);
+    let near = Pull { angle, ..*d };
+    let faces: Vec<FaceId> = with.iter().map(|w| w.0).collect();
+    let (stated, not) = stated_each(body, &faces, &near)?;
+    if !not.is_empty() {
+        return Ok(None);
+    }
+    let (with, moves, _, _) = made_each(body, stated, &near, &BTreeMap::new())?;
+    Ok(arranged(body, &with, &near, &rims).map(|shape| Closing {
+        shape,
+        with,
+        moves,
+        angle,
+        sliver: Some(rims.sliver(left.abs())),
+    }))
+}
+
+/// The rims of the walls asked, read before any new surface is placed.
+struct Rims {
+    /// The closing arcs' radius, and the cap's height over the neutral plane.
+    radius: f64,
+    height: f64,
+    /// What rounding leaves of a coordinate here, mm.
+    round: f64,
+    /// The length of the fixed rim, an upper bound.
+    base: Ivl,
+}
+
+impl Rims {
+    /// The film between the walls as asked and as closed: nowhere thicker than `left`, since
+    /// both turn about the fixed rim, and no section of either is longer round than that rim.
+    fn sliver(&self, left: f64) -> Removed {
+        let [r, h] = [self.radius, self.height].map(Ivl::from);
+        let area = (self.base * (r * r + h * h).sqrt()).hi;
+        Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: (Ivl::from(area) * Ivl::from(left)).hi,
+            owed: None,
+        }
+    }
+}
+
+/// `None` where the walls' arcs away from the fixed rim are not of one radius at one height.
+fn rims(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Option<Rims> {
+    let zone = body.resolution().zone().mm();
+    let far = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let mut top: Option<(f64, f64)> = None;
+    let mut size = far(d.origin);
+    let mut base = Ivl::from(0.0);
+    let mut low = 0.0_f64;
+    for (id, surface) in with {
+        let round = matches!(surface, Surface::Cone(_));
+        for u in body.face(*id)?.uses() {
+            let e = u.edge();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let h = [e.start(), e.end()].map(|v| (v.point() - d.origin).dot(d.dir).abs());
+            size = size.max(far(e.start().point()));
+            if h[0] <= zone && h[1] <= zone {
+                low = low.max(h[0]).max(h[1]);
+                base = base
+                    + match curve {
+                        Curve::Circle(c) => {
+                            let turn = (Ivl::from(interval.max()) - Ivl::from(interval.min()))
+                                / Ivl::from(c.domain().period()?);
+                            // the double is below the number
+                            let tau = Ivl::new(TAU, TAU.next_up());
+                            turn * tau * Ivl::from(c.radius().mm())
+                        }
+                        _ => Ivl::from((e.end().point() - e.start().point()).length()),
+                    };
+                continue;
+            }
+            if let (Curve::Circle(c), true) = (curve, round) {
+                let r = c.radius().mm();
+                size = size.max(r);
+                match top {
+                    None => top = Some((r, h[0])),
+                    Some((r0, h0)) if (r - r0).abs() <= zone && (h[0] - h0).abs() <= zone => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+    }
+    let (radius, height) = top?;
+    let round = (64.0 * f64::EPSILON * size.max(height)).min(zone);
+    // The fixed rim keeps its curves, so it has to be the walls' line on the neutral plane.
+    (low <= round).then_some(Rims {
+        radius,
+        height,
+        round,
+        base,
+    })
+}
+
+/// Walls that meet at their cap, on the surfaces they take.
 pub(super) struct Closing {
+    shape: Shape,
+    pub(super) with: Vec<(FaceId, Surface)>,
+    pub(super) moves: Vec<(FaceId, Move)>,
+    pub(super) angle: f64,
+    sliver: Option<Removed>,
+}
+
+/// Each closing arc keeps one endpoint at the pole. A ridge keeps one edge.
+struct Shape {
     cap: FaceId,
     hole: Option<usize>,
     arcs: BTreeSet<EdgeId>,
@@ -29,7 +173,8 @@ pub(super) struct Closing {
 
 /// Only a whole loop of a plane cap, opposite the fixed rim. Every corner
 /// must belong to a closing arc, so no unrelated plane intersection moves.
-pub(super) fn closing(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Option<Closing> {
+/// What the walls sweep over on the way is the caller's to look for.
+fn arranged(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> Option<Shape> {
     if !with.iter().any(|(_, s)| matches!(s, Surface::Cone(_)))
         || d.dir.cross(d.normal).length() > 1e-12
     {
@@ -37,6 +182,8 @@ pub(super) fn closing(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Opti
     }
     let zone = body.resolution().zone().mm();
     let height = |p: Point3| (p - d.origin).dot(d.dir);
+    // A radius off by the rounding moves the pole by that over the slope.
+    let slope = fmath::tan(d.angle.abs()).min(1.0);
     let mut cap = None;
     let mut arcs = BTreeSet::new();
     let mut tips = BTreeMap::new();
@@ -54,7 +201,6 @@ pub(super) fn closing(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Opti
             (Surface::Plane(_), Surface::Plane(_)) => None,
             _ => return None,
         };
-        let mut tip = None;
         let mut has_base = false;
         let mut has_top = false;
         for u in wall.uses() {
@@ -101,19 +247,13 @@ pub(super) fn closing(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Opti
             has_top = true;
             match (curve, pole) {
                 (Curve::Circle(c), Some(point)) => {
-                    // A distinct rim, however small, still belongs to replacement.
-                    let round = 64.0 * f64::EPSILON * c.radius().mm().max(height(a).abs());
-                    if (c.frame().origin() - point).length() > round.min(zone) {
+                    if (c.frame().origin() - point).length() > 2.0 * rims.round / slope {
                         return None;
                     }
-                    let v = *tip.get_or_insert_with(|| e.start().id());
-                    for end in e.ends() {
-                        if tips
-                            .insert(end, (v, point))
-                            .is_some_and(|(old, _)| old != v)
-                        {
-                            return None;
-                        }
+                    // Arcs that share an end close at one pole, whichever walls they are on.
+                    let [a, b] = e.ends().map(|v| *tips.entry(v).or_insert((v, point)));
+                    for tip in tips.values_mut().filter(|t| t.0 == b.0) {
+                        *tip = a;
                     }
                     arcs.insert(e.id());
                 }
@@ -135,8 +275,8 @@ pub(super) fn closing(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Opti
         .find(|l| l.uses().any(|u| arcs.contains(&u.edge().id())))?;
     if ring.uses().len() != arcs.len() + top.len()
         || !ring.uses().all(|u| tips.contains_key(&u.start().id()))
-        || (ring.index() == 0 && (face.loops().len() != 1 || body.faces().len() != with.len() + 2))
-        || (ring.index() != 0 && (with.len() != 1 || !top.is_empty()))
+        || (ring.index() == 0 && face.loops().len() != 1)
+        || (ring.index() != 0 && !top.is_empty())
     {
         return None;
     }
@@ -180,7 +320,7 @@ pub(super) fn closing(body: &Brep, with: &[(FaceId, Surface)], d: &Pull) -> Opti
         [_] => return None,
         _ => None,
     };
-    Some(Closing {
+    Some(Shape {
         cap,
         hole: (ring.index() != 0).then_some(ring.index()),
         arcs,
@@ -195,13 +335,46 @@ fn defect() -> LocalError {
 }
 
 impl Closing {
-    pub(super) fn build(
-        self,
+    /// The cap a closed hole's tip stands on, inside it.
+    pub(super) fn met(&self) -> Option<FaceId> {
+        self.shape.hole.map(|_| self.shape.cap)
+    }
+
+    pub(super) fn build(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Done<Drafted>, LocalError> {
+        let mut draft = body.edit();
+        let warnings = self.sliver.map_or_else(Vec::new, |sliver| {
+            draft.note_removed(sliver);
+            let closed = |s: &Surface| matches!(s, Surface::Cone(_));
+            let how = sliver.how;
+            self.with
+                .iter()
+                .filter(|w| closed(&w.1))
+                .map(|w| Warning {
+                    entity: Entity::Face(w.0),
+                    kind: WarningKind::FeatureRemoved { how },
+                })
+                .collect()
+        });
+        self.shape.write(body, &self.with, &mut draft, cx)?;
+        let (made, changes) = draft
+            .finish(cx.doc)
+            .map_err(|u| LocalDefect::Finish(u.cause))?;
+        Ok(Done::new(
+            made,
+            changes,
+            Report::new(warnings, Vec::new(), Vec::new(), 0),
+        ))
+    }
+}
+
+impl Shape {
+    fn write(
+        &self,
         body: &Brep,
         with: &[(FaceId, Surface)],
-        cx: &mut Cx<'_>,
-    ) -> Result<Done<Drafted>, LocalError> {
-        let mut draft = body.edit();
+        draft: &mut Draft,
+        cx: &Cx<'_>,
+    ) -> Result<(), LocalError> {
         let unit = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
         for (&v, &(keep, p)) in &self.tips {
             if v == keep {
@@ -296,20 +469,19 @@ impl Closing {
                     .ok_or_else(defect)?;
             }
         }
-        if let Some((_, two, _)) = self.ridge {
-            dropped.insert(two);
-        }
         for e in dropped {
             draft.remove_edge(e).ok_or_else(defect)?;
         }
-        for (v, (keep, _)) in self.tips {
+        // Two sides are the one ridge, and the ends of an arc the one tip: merged, not removed,
+        // so whatever names either finds it.
+        if let Some((one, two, _)) = self.ridge {
+            draft.merge_edge(two, one).ok_or_else(defect)?;
+        }
+        for (&v, &(keep, _)) in &self.tips {
             if v != keep {
-                draft.remove_vertex(v).ok_or_else(defect)?;
+                draft.merge_vertex(v, keep).ok_or_else(defect)?;
             }
         }
-        let (made, changes) = draft
-            .finish(cx.doc)
-            .map_err(|u| LocalDefect::Finish(u.cause))?;
-        Ok(Done::new(made, changes, Report::empty(0)))
+        Ok(())
     }
 }

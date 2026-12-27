@@ -1951,8 +1951,11 @@ fn a_side_drafted_just_under_a_right_angle_is_refused() {
 /// #646. Integrate the shrinking circular sectors separately from the strips.
 mod closing_arcs {
     use super::*;
+    use scx_brep::EdgeShape;
     use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
     use scx_check::Scope;
+    use scx_curve::Curve;
+    use std::collections::BTreeSet;
 
     fn run(body: &Brep, z: f64, slope: f64, proofs: Proofs) -> Result<Done<Drafted>, LocalError> {
         let picked: Vec<_> = body
@@ -1973,13 +1976,39 @@ mod closing_arcs {
         draft_faces(body, &picked, &plane, up(), fmath::atan(slope), &mut cx)
     }
 
+    /// A solid in which the Full check finds nothing, and leaves nothing open but, under Prove,
+    /// two walls of one cone that share its tip and no edge.
+    fn sound(body: &Brep, proofs: Proofs) {
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+        let edges = |id: FaceId| {
+            let face = body.faces().find(|f| f.id() == id).unwrap();
+            assert!(matches!(face.surface(), Surface::Cone(_)), "{report:?}");
+            face.loops()
+                .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        for open in &report.undecided {
+            let scx_check::Undecided::SsiRefused { a, b, .. } = open else {
+                panic!("{report:?}");
+            };
+            let (one, two) = (edges(*a), edges(*b));
+            assert!(proofs == Proofs::Prove && !one.iter().any(|e| two.contains(e)));
+        }
+        assert!(
+            report.class == Class::Solid && report.list.is_empty(),
+            "{report:?}"
+        );
+    }
+
     fn check(body: &Brep, z: f64, slope: f64, want: f64, faces: usize) {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let b = run(body, z, slope, proofs).unwrap().body;
             assert_eq!(b.faces().len(), faces);
             close(vol(&b), want);
-            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
-            assert_eq!(report.class, Class::Solid, "{report:?}");
+            sound(&b, proofs);
         }
     }
 
@@ -2063,5 +2092,189 @@ mod closing_arcs {
             16.0 * 16.0 * 10.0 + 4.0 * 16.0 * 10.0 + cone,
             10,
         );
+    }
+
+    /// The warnings of a draft within the resolution of the closing one: one on each cone.
+    fn collapsed(done: &Done<Drafted>) -> usize {
+        let how = scx_brep::op::Removal::Collapsed;
+        let left = |w: &&Warning| w.kind == WarningKind::FeatureRemoved { how };
+        done.report.warnings.iter().filter(left).count()
+    }
+
+    /// `n` equal arcs a corner, about the corners `at`, radius 5, extruded by 10 on `frame`.
+    fn round_cornered(at: &[[f64; 2]], n: u32, frame: &Frame) -> Brep {
+        let p = Point2::new;
+        let count = at.len();
+        let mut outline = Vec::new();
+        for (i, &[x, y]) in at.iter().enumerate() {
+            let [px, py] = at[(i + count - 1) % count];
+            let [qx, qy] = at[(i + 1) % count];
+            let from = fmath::atan2(px - x, y - py);
+            let mut to = fmath::atan2(x - qx, qy - y);
+            while to <= from {
+                to += 2.0 * PI;
+            }
+            let on = |x: f64, y: f64, a: f64| {
+                let (s, c) = fmath::sin_cos(a);
+                p(x + 5.0 * c, y + 5.0 * s)
+            };
+            let arc = |k: u32| on(x, y, from + (to - from) * f64::from(k) / f64::from(n));
+            for k in 0..n {
+                outline.push(Segment::arc(p(x, y), arc(k), arc(k + 1), Sense::Forward));
+            }
+            outline.push(Segment::line(arc(n), on(qx, qy, to)));
+        }
+        let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+        with_cx(|cx| scx_make::extrude(&region, frame, Span::new(mm(0.0), mm(10.0)), cx))
+            .unwrap()
+            .body
+    }
+
+    /// The angle a user types is not the closing one to the last bit. The top left is narrower
+    /// than the resolution, or the walls meet less than it under the top: closed, and named.
+    #[test]
+    fn a_top_within_the_resolution_of_a_point_closes_with_a_warning() {
+        let cone = PI * 250.0 / 3.0;
+        let square = [[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]];
+        let square = round_cornered(&square, 1, &plain());
+        let slot = round_cornered(&[[-10.0, 0.0], [10.0, 0.0]], 1, &plain());
+        // the angle in degrees with six decimals, and slopes to each side
+        let typed = fmath::tan(26.565_051 * DEG);
+        for slope in [typed, 0.5 - 4e-7, 0.5 - 1e-12, 0.5 + 1e-12, 0.5 + 4e-7] {
+            for (body, want, faces, cones) in [
+                (&post(0.0, 37.0), cone, 2, 1),
+                (&slot, 1000.0 + cone, 5, 2),
+                (&square, 2560.0 + 1600.0 + cone, 10, 4),
+            ] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let done = run(body, 0.0, slope, proofs).unwrap();
+                    assert_eq!(done.body.faces().len(), faces);
+                    close(vol(&done.body), want);
+                    sound(&done.body, proofs);
+                    assert_eq!(collapsed(&done), cones, "{slope}");
+                    let [gone] = done.body.removed() else {
+                        panic!("one record of what was left out");
+                    };
+                    // at least what the post's frustum, its top of radius `e`, holds past the cone
+                    let e = (5.0 - 10.0 * slope).abs();
+                    let more = PI * 10.0 / 3.0 * 5.0 * e;
+                    assert!(gone.bound >= more && gone.bound < 0.01, "{gone:?}");
+                }
+            }
+        }
+        // Exact to rounding: nothing is left out. Past the resolution: refused by name.
+        let exact = run(&slot, 0.0, 0.5, Proofs::Prove).unwrap();
+        assert_eq!((collapsed(&exact), exact.body.removed().len()), (0, 0));
+        assert!(run(&slot, 0.0, 0.500_002, Proofs::Prove).is_err());
+        // The top is gone; its two sides are the ridge, and its four corners the two tips.
+        let top = |p: Point3| (p.z - 10.0).abs() < 1e-9;
+        let cap = slot
+            .faces()
+            .find(|f| f.uses().all(|u| top(u.start().point())))
+            .unwrap();
+        assert!(exact.changes.faces.kept(cap.id()).is_empty());
+        let sides = cap.uses().map(scx_brep::Use::edge);
+        let sides = sides.filter(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        });
+        let ridge: BTreeSet<_> = sides
+            .flat_map(|e| exact.changes.edges.kept(e.id()))
+            .collect();
+        assert_eq!(ridge.len(), 1);
+        let corners = slot.vertices().filter(|v| top(v.point()));
+        let tips: Vec<_> = corners
+            .map(|v| exact.changes.vertices.kept(v.id()))
+            .collect();
+        assert_eq!(tips.len(), 4);
+        assert!(tips.iter().all(|t| t.len() == 1));
+        assert_eq!(tips.iter().collect::<BTreeSet<_>>().len(), 2);
+    }
+
+    #[test]
+    fn walls_in_several_pieces_and_far_from_the_origin_close() {
+        let cone = PI * 250.0 / 3.0;
+        for n in [1, 2, 3] {
+            let slot = round_cornered(&[[-10.0, 0.0], [10.0, 0.0]], n, &plain());
+            check(&slot, 0.0, 0.5, 1000.0 + cone, 3 + 2 * n as usize);
+        }
+        // turned, 1e5 from the origin
+        let z = Vec3::new(0.3, -0.5, 0.8);
+        let o = Point3::new(1e5, -7e4, 4e4);
+        let far = Frame::new(o, z, Vec3::new(0.2, 1.0, 0.1)).unwrap();
+        let slot = round_cornered(&[[-10.0, 0.0], [10.0, 0.0]], 1, &far);
+        let up = far.z();
+        let across = |p: &Plane| p.frame().z().dot(*up).abs() > 0.5;
+        let walls: Vec<FaceId> = slot
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(p) if across(p)))
+            .map(scx_brep::Face::id)
+            .collect();
+        let done =
+            with_cx(|cx| draft_faces(&slot, &walls, &Plane::new(far), up, fmath::atan(0.5), cx))
+                .unwrap();
+        assert_eq!(done.body.faces().len(), 5);
+        assert!((vol(&done.body) - 1000.0 - cone).abs() < 1e-6);
+        assert_eq!(collapsed(&done), 0);
+    }
+
+    /// A boss closes on its plate and a post round a void its cone clears; the walls of a hole
+    /// do not close over a pin that stands in it, nor a post over a void in its shoulder.
+    #[test]
+    fn what_the_closing_walls_sweep_over_refuses_them() {
+        let plate = block_at([-30.0, -30.0, 0.0], [60.0, 60.0, 10.0]).body;
+        let rod = |r: f64, z: f64, h: f64| {
+            let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(h), cx))
+                .unwrap()
+                .body
+        };
+        let join = |a: &Brep, b: &Brep, op| with_cx(|cx| boolean(a, b, op, cx)).unwrap().body;
+        let holed = join(&plate, &rod(5.0, -1.0, 12.0), BooleanOp::Subtract);
+        let pinned = join(&holed, &rod(1.0, 0.0, 10.0), BooleanOp::Union);
+        let boss = join(&plate, &rod(5.0, 9.0, 11.0), BooleanOp::Union);
+        let post =
+            |r: f64, z: f64| join(&rod(5.0, 0.0, 10.0), &rod(r, z, 1.0), BooleanOp::Subtract);
+        let cone = PI * 250.0 / 3.0;
+        for (body, base, want) in [
+            (&boss, 10.0, Some(36_000.0 + cone)),
+            (&post(2.0, 3.0), 0.0, Some(cone - 4.0 * PI)),
+            (&post(2.0, -0.5), 0.0, Some(cone - 2.0 * PI)),
+            (&post(3.0, 6.0), 0.0, None),
+            (&pinned, 10.0, None),
+        ] {
+            let wall: Vec<FaceId> = body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 4.0))
+                .map(scx_brep::Face::id)
+                .collect();
+            let plane = neutral([0.0, 0.0, base], [0.0, 0.0, 1.0]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = draft_faces(body, &wall, &plane, up(), fmath::atan(0.5), &mut cx);
+                if let Some(want) = want {
+                    let made = got.unwrap().body;
+                    close(vol(&made), want);
+                    sound(&made, proofs);
+                    continue;
+                }
+                assert!(
+                    matches!(
+                        got,
+                        Err(LocalError::Refused(LocalRefusal::Draft(
+                            DraftRefusal::BreaksThrough { .. }
+                        )))
+                    ),
+                    "{got:?}"
+                );
+            }
+        }
     }
 }
