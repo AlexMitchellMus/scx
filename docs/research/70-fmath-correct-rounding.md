@@ -384,6 +384,10 @@ outside the range of the fast path.
   `|c| <= 2^-43 r`, and the result is above `2^-14`.
 - **`atanh`** is half of `ln((1 + a)/(1 - a))`. The two sums are exact pairs. The error of the quotient and of the
   next term is below `2^-94` together.
+- **The bound, by hand,** is that of `fast_ln`, `2^-67.5`, for the three, and the test allows `2^-64.99`. The pair
+  adds less than `2^-89` of the result; most of that is the next term of the root of `acosh`, at its least argument.
+  It takes only that `two_prod_err` is exact, and for these factors it is, on wasm32 too. The largest error seen is
+  `2^-69.5`, in 2,000 million inputs of each function.
 - **The last phase does not change.** `accurate::asinh`, `accurate::acosh` and `accurate::atanh` take what the
   double-double phase leaves: 128 bits, and then 512. It is the same code as before.
 - **What decides at the end of the ladder.** No result is a midpoint: the three functions are transcendental at
