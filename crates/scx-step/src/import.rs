@@ -1463,10 +1463,12 @@ pub struct SourceSolid {
     /// `CSG_SOLID`. Several bodies may have one root.
     pub entity: u64,
     /// Its sizes and placement as the file has them, in millimetres and radians, in the frame of
-    /// the part. A sweep names its area or face by entity id, a [`Solid::Boolean`] its operands and
-    /// a [`Solid::Replica`] what it copies, in the
+    /// the part. A sweep names its area or face by entity id, a [`Solid::SweptDisk`] its directrix,
+    /// whose place and sizes are not in this, a [`Solid::Boolean`] its operands and a
+    /// [`Solid::Replica`] what it copies, in the
     /// [`Exchange`](scx_p21::Exchange) that was read: to follow such a reference a caller needs that
-    /// same exchange and the units of the representation the body is in.
+    /// same exchange and the units of the representation the body is in. The `span` of a swept disc is
+    /// as the file writes it, neither millimetres nor radians: parameters of that directrix.
     pub solid: Solid,
 }
 

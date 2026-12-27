@@ -19,7 +19,7 @@ them.
   document tells apart is refused, as is a ring whose hole is that small.
   `Built::source_solid` keeps the primitive or sweep such a body was made from, in the frame of its
   part: a block's three lengths, for example. Of a tree with operations, or a copy, it keeps the
-  last operation or copy. A sweep names its area or face by entity id, an operation or a copy what
+  last operation or copy. A sweep names its area, face or directrix by entity id, an operation or a copy what
   it is made of, so keep the `Exchange` to look that up. `ProductTree::placements_of` gives the
   places of the body in the assembly. The writer writes the faces of such a body, not its
   construction.
