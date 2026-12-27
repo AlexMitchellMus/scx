@@ -84,6 +84,18 @@ The results have the same bits as before.
   overflow. The result is the rounding of a number within one part in `2^465` of the true value. So it is the nearest
   double, but for a value that is so near a midpoint. A power that is a double or a midpoint is found exactly.
 - **What is not proved.** The last phases of `erfc` and `ln_gamma` keep their text of before. `unit2` has no proof.
+- **By hand.** The proof was not run by us. Our own check of the text: `recip` and `sqrt` start within `2^-51.4`, and
+  each step doubles that. The steps they take (2 at 128 and 192 bits, 3 at 256, 4 at 512) end below `2^-203`,
+  `2^-407` and `2^-812`, so the roundings alone are left, a few units of `2^(1-64p)`. `reduce` leaves out less than
+  `2^-(64p+80)` of a quarter turn, no double is nearer than `2^-62` to a multiple of `pi/2`, and the table has 1,792
+  bits of `2/pi`, where 1,616 are the most that a double needs. A quotient word of `quotient_and_rest` is right or
+  one too small before its correction, and no product there passes 64 bits. Every series stops, as its terms shrink.
+- **The errors, measured.** Against MPFR at 1,400 bits, on 21,000 arguments of each function with the vendored
+  worst cases, the values at 128, 192 and 512 bits are within `2^15` units of `2^(1-64p)` (`powf` has the
+  most of those with this allowance). `C` allows `2^47`, and `erfc`, with its own constant, needs `2^63` of the `2^71` allowed.
+  Every result was the nearest double.
+- **Compared with the text before,** bit for bit: 7 million arguments of each last phase, and 2 million of each with 512 bits
+  only, so that each one goes through the last step. No difference.
 - **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
   reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
   have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
@@ -751,6 +763,27 @@ even. The proof is in Rattle (<https://github.com/anthropics/rattle>), about the
 `hypot` and `exact_root`, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). For wasm32, which
 uses `two_prod_split`, tests cover this link. `python3 proofs/compare.py --part slow-roots --scx SCX` compares the
 two texts in a checkout of that tag.
+
+**The search, by hand.** The text above is a claim of the author's proof, which we did not run. This is our own check.
+
+- **The numbers.** A size is `digits 2^twos` in units of `2^-1075`, with `digits` below `2^54`; a subnormal number has
+  `twos = 0`. The tie after a float has an odd last digit in the same form.
+- **`hypot`.** Where the tie's `twos` is below that of the longer side, the tie is below that side. Where it is two
+  or more above, the tie is at least twice the longer side, and so above the root. Else both sides of the comparison
+  are counted in the unit of the longer side: the squares are below `2^110` and `2^108`, so 128 bits hold them. The
+  square of the shorter side is divided by `2^(2 gap)` and rounded up. An integer is below a number exactly if it is
+  below that number rounded up, so this loses nothing at any gap, and the gap here is at most 62 (a subnormal side
+  included). The slack of 1 makes "above" into "above or equal", for a tie whose lower float is odd.
+- **`cbrt`.** The cube is below `2^162`. `high_cube` takes it in two parts, each below `2^118`, and gives its floor
+  over `2^104`, below `2^58`. An integer is above a number exactly if it is above its floor, so this loses nothing.
+  Where the shift would be negative, the cube is above `2^159` and the size below `2^54`.
+- **The end.** The ties grow with the float, so one of the two loops moves and stops at the first float that is
+  right. At the top it stops at infinity, at the bottom at 0. The guess is a root of the fast path and is within two
+  doubles, also for a subnormal result.
+- **At once.** `2^-60` of the longer side adds less than `2^-121` of it to the root, and half a gap is at least
+  `2^-54`. The product may round for a longer side below `2^-962`; the ratio is then still below `2^-59`.
+- **Checked** with exact integers of our own on 7 million pairs of `hypot`, about 1,000 of them exact ties, and 6 million arguments of `cbrt`: all are the nearest double. Compared with the functions
+  before, bit for bit: 1,000 million inputs of each function and 7 million of each slow path alone, no difference.
 
 **Time.** MEASURED 2026-12-27 on a Ryzen 9 3900X, one core pinned, in ns for a call, before and after. The time
 before is of `hypot` with its fast path and of `cbrt` without one:

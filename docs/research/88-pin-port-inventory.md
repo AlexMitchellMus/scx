@@ -174548,3 +174548,20 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - A ball whose circle ends short of the rim but passes over the rim by less than the resolution touches it there: the union says `Pinched` at that point of the rim, and rightly.
 - pin: solidcore (e5dbdcde30) joins at the zone, cuts nothing and shares nothing up to 1.5e-5; not followed (docs/12 `bodies-the-resolution-deep-in-each-other-left-apart`).
 - Tests: scx-boolean `ball_at_the_zone.rs`, `ball_ring/tests.rs`; scx-ssi `seam_circles.rs`; `thin_lens.rs` changes its answer for a ball on a block at the zone, from the weld to the circle. Acid test 4's `final` and `pair` are held to their truths. sampled: none. retries: none. slow-downs: three exact dot products for a ball's seam on a plane's face with no hit; closed forms only.
+
+### PF10539 as built (12-27), `cbrt` and `hypot`
+
+**`fmath`'s `cbrt` and `hypot` end in an exact search in 128-bit integers** (outside PR #857 by Mattias Grönlund, `exact_root.rs` from Rattle). It takes the place of a second root in double-double and of a search in numbers of 512 bits, for what the rounding test of the fast path leaves. No result changes. Research 70, section 4.5, has the details and our check by hand.
+
+- Compared with the functions before, bit for bit: 1,000 million inputs of each, no difference; with exact integers: 7 million pairs of `hypot`, about 1,000 of them exact ties, and 6 million arguments of `cbrt`, no error.
+- slow-downs: one that the test leaves (1 in 2,000) pays 150 instructions more in `hypot` (274 to 426 on x86-64) and 23 in `cbrt`, a subnormal `cbrt` 50. The hardest `hypot` goes from 2,023 to 269.
+- pin: nothing to port (`vector3d::cbrt` calls the platform's). sampled: none. retries: none new.
+
+### PF10539 as built (12-27), the last phase of `fmath`
+
+**`accurate.rs`, `big.rs` and `dd.rs` have a new text** (outside PR #861 by Mattias Grönlund): the same series, constants and precisions, with fewer steps in the numbers of 512 bits and a reduction by `2/pi` in whole words. No result changes. Research 70, section 4.0, has our check by hand and the measured errors.
+
+- Compared with the text before, bit for bit: 1,000 million inputs of each public function, 7 million of each last phase alone and 2 million of each at 512 bits only, no difference.
+- cost: the vendored worst cases take 2 to 15% fewer instructions. The kernel hardly calls a last phase: 13 times in the largest of eleven whole runs, so the gain is a shorter worst case.
+- ours on top: `dd::scale` keeps its common case inline. As a call it made the helix sweep of `twisted_star_sweeps` 1.5% dearer (645.6 to 655.5 G instructions), through the approximations of exact sums; inline it is 641.9 G.
+- pin: nothing to port. sampled: none. retries: none new. slow-downs: none.
