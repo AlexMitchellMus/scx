@@ -11,14 +11,31 @@ use super::{
     Turn,
 };
 use crate::thin::outward_plane;
-use scx_brep::{EdgeShape, Face};
+use scx_brep::{EdgeShape, EntityChanges, Face, Origin, Tracked};
 use scx_curve::{Circle, Curve};
 use scx_local::Moved;
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::vector3d::{Point3, Vec3};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How far two stored unit directions may part and still be one: the rounding of a turn.
 const EPS: f64 = 128. * f64::EPSILON;
+
+/// Pays for `work` reads before they are made, and polls the caller's stop.
+fn pay(budget: &mut Budget, cx: &mut Cx<'_>, work: usize) -> Result<(), OffsetError> {
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    let work = u64::try_from(work).unwrap_or(u64::MAX);
+    cx.scratch.note_charged(work);
+    budget.charge(work).map_err(|_| OffsetError::Exhausted)
+}
+
+/// `n · (q - p)`, rounded once. A stored plane's origin may lie anywhere along it, so the terms
+/// can be far longer than their sum.
+fn height(p: Point3, n: Vec3, q: Point3) -> f64 {
+    Expansion::dot(&Expansion::between(p, q), &Expansion::vector(n)).quotient(&Expansion::of(1.))
+}
 
 /// A bevel of equal setbacks between a flat cap and a cylinder, clipped by a flat at each end.
 struct Land<'a> {
@@ -48,23 +65,36 @@ enum End {
 
 impl End {
     /// The end of a bevel whose small circle, of `radius` about `center`, lies in the plane square
-    /// to `axis`, at the flat through `p` with outward normal `n`. The distance is that of the line
-    /// the flat cuts in that plane: a leaning flat is read at the cap's own height. `None` where
-    /// the flat is parallel to the cap, or leaves the axis no room.
+    /// to `axis`, once its cap has gone out by `lift` and the clipping flat through `p` with
+    /// outward normal `n` by `out`. The cone stands still, so the circle shrinks by the lift. The
+    /// distance is that of the line the flat cuts in the moved cap: a leaning flat is read at the
+    /// cap's own height. `None` where the flat is parallel to the cap, or leaves the axis no room.
+    ///
+    /// `p` may lie anywhere on the flat, and a move of a few zones added to a far one is lost. So
+    /// the moves are added to the flat's height over the old centre, and nothing is rounded before
+    /// the circle is taken off it.
     fn at(
-        (p, n): (Point3, Vec3),
+        (p, n, out): (Point3, Vec3, f64),
         (center, axis, radius): (Point3, Vec3, f64),
+        lift: f64,
         zone: f64,
     ) -> Option<Self> {
         let sine = n.cross(axis).length();
         if sine <= EPS {
             return None;
         }
-        let away = (p - center).dot(n) / sine;
-        (away > zone).then(|| {
-            if (away - radius).abs() <= zone {
+        let sine = Expansion::of(sine);
+        let n = Expansion::vector(n);
+        let climb = Expansion::of(lift).mul(&Expansion::dot(&Expansion::vector(axis), &n));
+        let room = Expansion::dot(&Expansion::between(center, p), &n)
+            .add(&Expansion::of(out))
+            .sub(&climb);
+        let past = room.sub(&Expansion::difference(radius, lift).mul(&sine));
+        let past = past.quotient(&sine);
+        (room.quotient(&sine) > zone).then(|| {
+            if past.abs() <= zone {
                 Self::Touching
-            } else if away > radius {
+            } else if past > 0. {
                 Self::Stopped
             } else {
                 Self::Through
@@ -110,7 +140,7 @@ fn stop(body: &Brep, face: Face<'_>, tip: Face<'_>, cap: FaceId) -> Option<FaceI
     let zone = body.resolution().zone().mm();
     let axis = cone.frame().z().as_vec();
     let origin = cone.frame().origin();
-    if (origin - p).dot(v).abs() > zone {
+    if height(p, v, origin).abs() > zone {
         return None;
     }
     let mut side = None;
@@ -211,7 +241,7 @@ fn recognize<'a>(body: &'a Brep, face: Face<'a>) -> Option<Land<'a>> {
         own.next().is_none().then_some((side, tip))
     };
     let (_, axis) = outward_plane(cap)?;
-    let width = (near.frame().origin() - far.frame().origin()).dot(axis);
+    let width = height(far.frame().origin(), axis, near.frame().origin());
     let zone = body.resolution().zone().mm();
     if cone.radius().mm() <= zone
         || axis.cross(cone.frame().z().as_vec()).length() > EPS
@@ -232,22 +262,14 @@ fn recognize<'a>(body: &'a Brep, face: Face<'a>) -> Option<Land<'a>> {
 }
 
 impl Land<'_> {
-    /// Whether `faces`, each going out by its distance in `by`, change how an end of the bevel is
+    /// Whether the faces of `by`, each going out by its distance, change how an end of the bevel is
     /// made. `None` where the bevel or its wall moves too, or is not left as such a bevel: those
     /// are other edits.
-    fn changes(&self, body: &Brep, by: &[(FaceId, Length)]) -> Option<bool> {
+    fn changes(&self, body: &Brep, by: &BTreeMap<FaceId, f64>) -> Option<bool> {
         let zone = body.resolution().zone().mm();
-        let out = |id| by.iter().find(|m| m.0 == id).map_or(0., |m| m.1.mm());
-        let picked = |id| by.iter().any(|m| m.0 == id);
-        let [(a, _), (b, _)] = self.ends;
-        // Where the two flats share an edge the small circle can pass their corner and part
-        // before it touches either: the section of the whole taper decides which arcs stay.
-        let corner = body
-            .face(a)?
-            .uses()
-            .any(|u| u.edge().fins().any(|f| f.face == b));
-        if corner
-            || picked(self.face)
+        let out = |id| by.get(&id).copied().unwrap_or(0.);
+        let picked = |id| by.contains_key(&id);
+        if picked(self.face)
             || picked(self.wall)
             || self.ends.iter().any(|e| e.1.is_some_and(picked))
         {
@@ -262,15 +284,90 @@ impl Land<'_> {
         let mut changed = false;
         for (side, tip) in self.ends {
             let (p, n) = outward_plane(body.face(side)?)?;
-            let was = End::at((p, n), (center, self.axis, radius), zone)?;
+            let circle = (center, self.axis, radius);
+            let was = End::at((p, n, 0.), circle, 0., zone)?;
             if (was == End::Stopped) != tip.is_some() {
                 return None;
             }
-            let small = (center + self.axis * lift, self.axis, radius - lift);
-            changed |= was != End::at((p + n * out(side), n), small, zone)?;
+            changed |= was != End::at((p, n, out(side)), circle, lift, zone)?;
         }
         Some(changed)
     }
+}
+
+/// Whether the faces `a` and `b` share an edge.
+fn beside(
+    body: &Brep,
+    [a, b]: [FaceId; 2],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    for u in body.face(a).iter().flat_map(|a| a.uses()) {
+        pay(budget, cx, 1)?;
+        if u.edge().fins().any(|f| f.face == b) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The one cone beside the planes `faces`. `None` where there is none or a second, or one of
+/// `faces` is no plane between solid and void. Every side of every face is paid for as it is read.
+fn cone_beside(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<FaceId>, OffsetError> {
+    let mut cone = None;
+    for &id in faces {
+        pay(budget, cx, 1)?;
+        let Some(face) = body.face(id).filter(|&f| outward_plane(f).is_some()) else {
+            return Ok(None);
+        };
+        for u in face.uses() {
+            pay(budget, cx, 1)?;
+            if let Some(other) = across(body, u.edge(), id)
+                && matches!(other.surface(), Surface::Cone(_))
+                && cone.replace(other.id()).is_some_and(|c| c != other.id())
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(cone)
+}
+
+/// Reads the record `faces` once, paying for each entry: `each` gets every face that went
+/// somewhere other than to itself alone, as [`EntityChanges::kept`] tells it.
+fn gone_on(
+    faces: &EntityChanges<FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    mut each: impl FnMut(Origin),
+) -> Result<(), OffsetError> {
+    for m in &faces.merged {
+        pay(budget, cx, 1 + m.absorbed.len() + m.taken.len())?;
+        m.absorbed.iter().for_each(|a| each(a.origin()));
+        let own = m.survivor.origin();
+        m.taken.iter().filter(|&&o| o != own).for_each(|&o| each(o));
+    }
+    for &id in &faces.removed {
+        pay(budget, cx, 1)?;
+        each(id.origin());
+    }
+    for s in &faces.split {
+        pay(budget, cx, 1 + s.pieces.len())?;
+        if s.pieces.iter().any(|&p| p != s.from) {
+            each(s.from.origin());
+        }
+    }
+    for (made, from) in &faces.created {
+        pay(budget, cx, 1 + from.as_slice().len())?;
+        let own = made.origin();
+        from.iter().filter(|&&o| o != own).for_each(|&o| each(o));
+    }
+    Ok(())
 }
 
 /// An edit that changes how a clipped bevel ends, with what comes off for it.
@@ -297,54 +394,62 @@ impl Recut {
         if turn.is_some_and(|t| t.corner.is_some()) {
             return Ok(None);
         }
-        let read = || {
-            let mut cone = None;
-            for &id in faces {
-                let face = body.face(id)?;
-                outward_plane(face)?;
-                for u in face.uses() {
-                    let Some(other) = across(body, u.edge(), id) else {
-                        continue;
-                    };
-                    if matches!(other.surface(), Surface::Cone(_))
-                        && cone.replace(other.id()).is_some_and(|c| c != other.id())
-                    {
-                        return None;
-                    }
-                }
-            }
-            let land = recognize(body, body.face(cone?)?)?;
-            land.changes(body, &levels()?)?.then_some(land)
-        };
-        let Some(land) = read() else {
+        // One balance for all that is read here, whatever comes of it.
+        let mut budget = cx.budget();
+        let Some(cone) = cone_beside(body, faces, &mut budget, cx)?.and_then(|c| body.face(c))
+        else {
             return Ok(None);
         };
+        // at most six sides, each with a stop of three
+        pay(&mut budget, cx, 24)?;
+        let Some(land) = recognize(body, cone) else {
+            return Ok(None);
+        };
+        // Where the two flats share an edge the small circle can pass their corner and part
+        // before it touches either: the section of the whole taper decides which arcs stay.
+        if beside(body, land.ends.map(|e| e.0), &mut budget, cx)? {
+            return Ok(None);
+        }
+        pay(&mut budget, cx, faces.len())?;
+        let Some(by) = levels() else {
+            return Ok(None);
+        };
+        let by = by.into_iter().map(|(f, d)| (f, d.mm())).collect();
+        if land.changes(body, &by) != Some(true) {
+            return Ok(None);
+        }
         // A side that moves along the round need not take it off: it is read on the cap.
+        let read;
         let round = match turn {
-            Some(turn) => turn.carried.clone(),
-            None if faces.contains(&land.cap) => Vec::new(),
+            Some(turn) => turn.carried.as_slice(),
+            None if by.contains_key(&land.cap) => &[],
             None => {
                 let before = cx.scratch.overruns();
-                let read = found(
-                    body,
-                    &OwnSurfaces::new(),
-                    &[(land.cap, Length::ZERO)],
-                    Moves::Turned,
-                    (Picks::Not, &std::collections::BTreeSet::new()),
-                    cx,
-                );
-                match read {
-                    // a reading cut short is no answer about the body
-                    Ok(_) if cx.scratch.overruns() > before => return Err(OffsetError::Exhausted),
+                let found = cx.metered(&mut budget, |cx| {
+                    found(
+                        body,
+                        &OwnSurfaces::new(),
+                        &[(land.cap, Length::ZERO)],
+                        Moves::Turned,
+                        (Picks::Not, &BTreeSet::new()),
+                        cx,
+                    )
+                });
+                // A reading cut short is no answer about the body, whatever it says.
+                if cx.scratch.overruns() > before || budget.used() > budget.limit() {
+                    return Err(OffsetError::Exhausted);
+                }
+                read = match found {
                     Ok(round) => round,
                     Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => {
                         return Ok(None);
                     }
                     Err(e) => return Err(e),
-                }
+                };
+                read.as_slice()
             }
         };
-        let carries = match round.as_slice() {
+        let carries = match round {
             [] => true,
             [round] => {
                 round.section == Section::Circle
@@ -359,7 +464,7 @@ impl Recut {
             cap: land.cap,
             wall: land.wall,
             tips: land.ends.iter().filter_map(|e| e.1).collect(),
-            round,
+            round: round.to_vec(),
         }))
     }
 
@@ -381,6 +486,7 @@ impl Recut {
         let mut gone = land.tips;
         gone.push(land.face);
         gone.extend(carried.iter().map(|r| r.face));
+        pay(&mut budget, cx, faces.len())?;
         super::super::flat_end::include(body, carried, faces, &mut gone, cx)?;
         let mut removed = crate::direct::stage(
             cx,
@@ -388,13 +494,18 @@ impl Recut {
             |cx| scx_local::delete_picks_alone(body, &gone, cx).map_err(OffsetError::Local),
             |out| Some(&out.report),
         )?;
+        let mut went = BTreeSet::new();
+        gone_on(&removed.changes.faces, &mut budget, cx, |o| {
+            went.insert(o);
+        })?;
         for id in carried
             .iter()
             .flat_map(|r| r.supports)
             .chain([land.wall, land.cap])
             .chain(faces.iter().copied())
         {
-            if removed.changes.faces.kept(id) != [id]
+            pay(&mut budget, cx, 1)?;
+            if went.contains(&id.origin())
                 || removed.body.face(id).map(Face::surface) != body.face(id).map(Face::surface)
             {
                 return Err(bad());
@@ -414,20 +525,23 @@ impl Recut {
         // A split or a second rim between these supports would make the
         // edge to chamfer ambiguous. The wall also has to be unchanged.
         {
-            let cap = moved.body.face(land.cap).ok_or_else(bad)?;
-            let mut rails = cap
-                .uses()
-                .filter(|u| u.edge().fins().any(|f| f.face == land.wall));
-            if !rails.next().is_some_and(|u| {
-                matches!(
-                    u.edge().shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Circle(_),
-                        ..
-                    }
-                )
-            }) || rails.next().is_some()
-            {
+            let mut rails = Vec::new();
+            for u in moved.body.face(land.cap).ok_or_else(bad)?.uses() {
+                pay(&mut budget, cx, 1)?;
+                if u.edge().fins().any(|f| f.face == land.wall) {
+                    rails.push(u.edge());
+                }
+            }
+            let [rail] = rails.as_slice() else {
+                return Err(bad());
+            };
+            if !matches!(
+                rail.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) {
                 return Err(bad());
             }
         }
@@ -445,7 +559,7 @@ impl Recut {
                 _ => None,
             })
             .ok_or_else(bad)?;
-        let width = (p - foot).dot(n);
+        let width = height(foot, n, p);
         if width <= body.resolution().zone().mm() {
             return Err(bad());
         }
@@ -485,6 +599,7 @@ impl Recut {
                 )
             })?
         };
+        gone_on(&out.changes.faces, &mut budget, cx, |_| ())?;
         let fresh = out.changes.faces.kept(land.face);
         let [new] = fresh.as_slice() else {
             return Err(bad());
@@ -500,3 +615,7 @@ impl Recut {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

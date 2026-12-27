@@ -1599,7 +1599,10 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
                 let face = b.face(*f)?;
                 let at = face.uses().next()?.start().point();
                 let m = to.frame().z().as_vec();
-                let d = m.dot(to.frame().origin() - at) / m.dot(n);
+                // The terms can be as far apart as the origin is far, so they are summed exactly.
+                let m = Expansion::vector(m);
+                let d = Expansion::dot(&Expansion::between(at, to.frame().origin()), &m)
+                    .quotient(&Expansion::dot(&m, &Expansion::vector(n)));
                 parallel_target(b, face.surface(), new, n * d).then_some((*f, Length::from_mm(d)))
             })
             .collect(),
