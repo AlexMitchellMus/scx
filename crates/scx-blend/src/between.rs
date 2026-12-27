@@ -41,12 +41,13 @@
 //! chance: one that four faces share, two a hair either side of the line, or none. So the
 //! filling leaves each wall before the line and runs straight through the material behind it
 //! ([`wall::through_touch`]). The line and its edges lie inside the filling and go, two solids
-//! that met only there become one, and what is added is still the section alone. The filling aims
-//! to run no deeper than half the way to the nearest other face behind the wall, to stay out of
-//! a tube's bore ([`Place::kept_clear`]); but it runs as deep as it must to hold the touch, and
-//! where that is deeper, what the union did says whether a face was in its way. Walls within
-//! [`LEAST_ZONES`] of touching, apart or crossing, are filled this way, so nothing jumps at the
-//! line. Walls that cross by more share an edge, which [`blend`](crate::blend) rounds.
+//! that met only there become one, and what is added is still the section alone. The filling
+//! aims to run no deeper than half the proved way to the nearest other face behind the wall, a
+//! tube's bore say ([`Place::kept_clear`]), but always as deep as it takes to bury the touch. Where
+//! that least depth is the greater, what the union did and [`placed`] decide whether a face is in
+//! its way. Walls within [`LEAST_ZONES`] of touching, apart or
+//! crossing, are filled this way, so nothing jumps at the line. Walls that cross by more share an edge, which
+//! [`blend`](crate::blend) rounds.
 //!
 //! **Where it ends.** Along the axes the filling runs as far as both walls stand across the
 //! gap ([`wall::reach`]): to the face they stand on, or to the nearer of their own ends, whose
@@ -697,9 +698,9 @@ impl Place<'_> {
         })
     }
 
-    /// `strips` with the filling, behind a touch, aimed no deeper than half the way from the wall
-    /// to the nearest other face of the body: so it stays within the material of a tube's wall,
-    /// whatever is on the wall's other side. The way is a proved lower bound, read once over the
+    /// `strips` with the filling, behind a touch, no deeper than half the way from the wall to
+    /// the nearest other face of the body, as far as the least depth allows: so it stays within the
+    /// material of a tube's wall, whatever is on the wall's other side. The way is a proved lower bound, read once over the
     /// deepest the filling may run. Where it is too short for the least depth the filling keeps
     /// that, and what the union did says whether a face is in its way.
     fn kept_clear(

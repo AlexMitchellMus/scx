@@ -492,7 +492,10 @@ fn a_knot_beside_a_narrow_end_steps_into_the_run_and_stays_in_it() {
     let step = 1e-5;
     let of = |over: [f64; 2], narrows: [bool; 2]| {
         let line = Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
-        let mut b = square(1.0, Section::Circle, Curve::Line(line)).narrowing_to(narrows);
+        let mut b = square(1.0, Section::Chord, Curve::Line(line));
+        // of all sizes only a chamfer's two distances narrow
+        b.size = Size::Chords([mm(1.0); 2]);
+        b = b.narrowing_to(narrows);
         b.opens.over = over;
         b
     };

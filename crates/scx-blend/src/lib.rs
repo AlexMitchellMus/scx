@@ -155,6 +155,7 @@ mod law_split;
 mod law_turn;
 mod leave;
 mod link_edge;
+mod low_corner;
 mod low_step;
 mod made_corner;
 mod made_merge;
@@ -167,6 +168,7 @@ mod narrowing;
 mod nested;
 mod off_judge;
 mod on_edge;
+mod one_face;
 mod open_corners;
 mod open_end;
 mod opening;
@@ -286,6 +288,7 @@ pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
     ThreeTwoStep, mixed_vertices,
 };
+pub use one_face::OneFaceError;
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
 pub use past_voids::Voids;
