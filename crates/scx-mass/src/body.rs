@@ -8,6 +8,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::axial::Axial;
 use crate::error::{MassError, MassRefusal, MassUnsupported};
 use crate::face::{debt, meets, reference, rim};
 use crate::guard::Shells;
@@ -94,6 +95,7 @@ pub fn volume(
     stop: &Stop,
 ) -> Result<Estimate, MassError> {
     let about = body_reference(body, None)?;
+    let axial = Axial::of(body);
     let mut meter = Meter::new(budget, stop);
     let (mut value, mut error, mut owed) = (Sum::default(), 0.0, None);
     let (mut gaps_proved, mut rounding_estimated) = (true, false);
@@ -104,7 +106,12 @@ pub fn volume(
             shells.skip(f);
             continue;
         }
-        let mut r = memo::integrate(f, Set::Volume, accuracy.get(), scratch, &mut meter)?;
+        let native = axial.as_ref().and_then(|a| a.native(f));
+        let acc = accuracy.get();
+        let mut r = memo::integrate_on(f, Set::Volume, acc, scratch, &mut meter, native)?;
+        if let Some(a) = &axial {
+            a.restore(f, Set::Volume, &mut r);
+        }
         shift(Set::Volume, r.reference - about, &mut r.value, &mut r.error);
         value.add(sign * r.value[1]);
         error += r.error[1];
@@ -303,6 +310,7 @@ pub fn mass(
         (Some(p), Some(b)) => Some((b.min_distance_to_point(p), b.max_length())),
         _ => None,
     };
+    let axial = Axial::of(body);
     let mut meter = Meter::new(budget, stop);
     let mut sums = [Sum::default(); MAX_COMPONENTS];
     let mut sum_err = [0.0; MAX_COMPONENTS];
@@ -319,7 +327,12 @@ pub fn mass(
         if sign == 0.0 && !in_area {
             continue;
         }
-        let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
+        let native = axial.as_ref().and_then(|a| a.native(f));
+        let acc = spec.accuracy.get();
+        let mut r = memo::integrate_on(f, Set::Full, acc, scratch, &mut meter, native)?;
+        if let Some(a) = &axial {
+            a.restore(f, Set::Full, &mut r);
+        }
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
         rounding_estimated |= sign != 0.0 && meets(f);
         if let Some((away, size)) = lever.filter(|&(away, _)| sign != 0.0 && away > 0.0) {

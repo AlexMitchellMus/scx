@@ -2272,7 +2272,7 @@ fn two<'a>(
         }
         return Ok(());
     }
-    if matches!(lies, Lies::Off) && nested(a.curve, b.curve) {
+    if matches!(lies, Lies::Off) && circles_apart(a.curve, b.curve) {
         return Ok(());
     }
     if budget.charge(2).is_err() {
@@ -2387,7 +2387,7 @@ pub fn loops_crossed(
             let allowed = round_up(a.reach + b.reach);
             if a.ends.iter().any(|v| b.ends.contains(v))
                 || gap(&a.bx, &b.bx) > allowed
-                || nested(a.curve, b.curve)
+                || circles_apart(a.curve, b.curve)
             {
                 continue;
             }
@@ -2426,7 +2426,7 @@ pub fn loops_crossed(
 /// from the first's centre, `d` the centres' distance, and the first's all at `r1`. The rims of a
 /// ring 2e-5 wide at a radius of 12200 (PF7887) are parted so at once, and by no number of
 /// boxes this search takes.
-fn nested(a: &Curve, b: &Curve) -> bool {
+fn circles_apart(a: &Curve, b: &Curve) -> bool {
     let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
         return false;
     };
@@ -2435,7 +2435,25 @@ fn nested(a: &Curve, b: &Curve) -> bool {
     // a point of either is written within some ulps of its centre's coordinates and radius
     let far = [p, q].map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
     let slack = 16.0 * f64::EPSILON * (far[0].max(far[1]) + r1.max(r2));
-    (r1 - r2).abs() > p.distance(q) + slack
+    if (r1 - r2).abs() > p.distance(q) + slack {
+        return true;
+    }
+    // Two close parallels seen obliquely can overlap in every coordinate box (#825).
+    // Project the whole circles on a plane normal. Enclose both radial terms, even
+    // the first circle's: a stored frame need not be exactly square.
+    let centres = q.map(Ivl::from) - p.map(Ivl::from);
+    let wave = Ivl::new(-1.0, 1.0);
+    let apart = |n: Vec3| {
+        let span = |c: &scx_curve::Circle| {
+            let f = c.frame();
+            let x = along(n, f.x().as_vec().map(Ivl::from));
+            let y = along(n, f.y().as_vec().map(Ivl::from));
+            (wave * x + wave * y).times_point(c.radius().mm())
+        };
+        let gap = along(n, centres) + span(b) - span(a);
+        gap.is_finite() && clear(gap)
+    };
+    apart(*a.frame().z()) || apart(*b.frame().z())
 }
 
 fn starved(f: Face<'_>, a: &Bound<'_>, b: &Bound<'_>, allowed: Length) -> Undecided {

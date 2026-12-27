@@ -862,3 +862,20 @@ fn the_most_pieces_of_a_pair_are_no_spent_budget() {
     crossed_in_each_span(16, &mut short);
     assert!(short.used() > short.limit());
 }
+
+/// The radii alone cannot part these. Tilting one through the other must put
+/// the pair back through the crossing search.
+#[test]
+fn the_planes_part_two_turned_rims_only_while_they_are_clear() {
+    let n = Vec3::new(0.768, -0.576, 0.28);
+    let x = Vec3::new(0.6, 0.8, 0.0);
+    let o = Point3::new(1e5, -2e5, 5e4);
+    let ring = |h: f64, tilt: f64| {
+        let f = Placed::new(o + n * h, n + x * tilt, x).unwrap();
+        Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(3e4), Sense::Forward).unwrap())
+    };
+    let a = ring(0.0, 0.0);
+    assert!(circles_apart(&a, &ring(2e-5, 0.0)));
+    assert!(!circles_apart(&a, &ring(2e-5, 1e-9)));
+    assert!(!circles_apart(&a, &a));
+}

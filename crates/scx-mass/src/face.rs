@@ -2748,6 +2748,19 @@ pub(crate) fn integrate(
     accuracy: f64,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
+    integrate_on(face, set, accuracy, meter, None)
+}
+
+/// Read an analytic patch in its own frame when the body takes flux along its
+/// axis. Its trims are unchanged and there are no strips in world coordinates.
+/// The scale of the rule, like its samples, must be independent of the pose.
+pub(crate) fn integrate_on(
+    face: Face<'_>,
+    set: Set,
+    accuracy: f64,
+    meter: &mut Meter<'_>,
+    native: Option<(&Surface, f64)>,
+) -> Result<FaceIntegral, MassError> {
     let Some(b) = face.bounding_box() else {
         return attempt(
             face,
@@ -2755,6 +2768,7 @@ pub(crate) fn integrate(
             accuracy / 10.0,
             0.0,
             &Near::WORLD,
+            native,
             InnerError::Carried,
             meter,
         );
@@ -2763,24 +2777,34 @@ pub(crate) fn integrate(
     // A net or analytic face far out is evaluated about its own origin, where its terms round
     // at its size; then only what that frame still cannot give is the coordinates'.
     let reference = reference(b.mid(), size);
-    let near = &Near::of(face, set, reference, size);
+    let near = &if native.is_some() {
+        Near::WORLD
+    } else {
+        Near::of(face, set, reference, size)
+    };
     let shift = reference - Point3::new(0.0, 0.0, 0.0);
-    let noise = near.reachable(face, shift, (min, max), size);
+    let noise = if native.is_some() {
+        0.0
+    } else {
+        near.reachable(face, shift, (min, max), size)
+    };
     let held = accuracy / 10.0;
+    let carried = InnerError::Carried;
     let (first, held, reported) = if noise <= held {
         meter.allow(Some(ANY_FIRST_WORK));
-        let first = attempt(face, set, held, 0.0, near, InnerError::Carried, meter);
+        let first = attempt(face, set, held, 0.0, near, native, carried, meter);
         meter.allow(None);
         (first, held, 0.0)
     } else {
         meter.allow(Some(FIRST_WORK));
-        let first = attempt(face, set, held, 0.0, near, InnerError::Carried, meter);
+        let first = attempt(face, set, held, 0.0, near, native, carried, meter);
         meter.allow(None);
         (first, noise, noise)
     };
     match first {
         Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-            attempt(face, set, held, reported, near, InnerError::Noise, meter).map(retried)
+            let rule = InnerError::Noise;
+            attempt(face, set, held, reported, near, native, rule, meter).map(retried)
         }
         done => done,
     }
@@ -2899,6 +2923,7 @@ fn attempt(
     held: f64,
     reported: f64,
     near: &Near,
+    native: Option<(&Surface, f64)>,
     inner_error: InnerError,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
@@ -2910,9 +2935,13 @@ fn attempt(
     let bbox = face
         .bounding_box()
         .ok_or(MassError::Unsupported(MassUnsupported::NoBox { at }))?;
-    let size = bbox.max_length();
-    let reference = reference(bbox.mid(), size);
-    let surface = face.surface();
+    let (surface, size, reference, sides) = if let Some((s, d)) = native {
+        (s, d, Point3::ORIGIN, Vec3::new(d, d, d))
+    } else {
+        let size = bbox.max_length();
+        let at = reference(bbox.mid(), size);
+        (face.surface(), size, at, bbox.max() - bbox.min())
+    };
     let domain = surface.domain();
     let periods = (domain.u.period(), domain.v.period());
     let Boundary {
@@ -2967,7 +2996,6 @@ fn attempt(
         .map(|(pts, _)| Extent::of(pts.iter().map(|(_, q)| *q)))
         .collect();
     let base = base_v(surface, &extents);
-    let sides = bbox.max() - bbox.min();
     let area = area_estimate(sides);
     let powers = set.powers();
     let mut scale = [0.0; MAX_COMPONENTS];
