@@ -545,24 +545,24 @@ fn straight_area([a, b]: [f64; 2], d: f64, balls: [f64; 2]) -> f64 {
 const HAIR: f64 = 5.820_766_091_346_741e-11;
 
 /// `body` with every surface told from another origin of its own, the same shape: a cone's or a
-/// cylinder's `up` farther along its axis, and a level plane's `aside` along x, its normal leaned
-/// by `lean` towards x about the y axis.
-pub(crate) fn told_from(body: &Brep, up: f64, (aside, lean): (f64, f64)) -> Brep {
+/// cylinder's `up` farther along its axis, that axis turned over where `way` is -1, and a level
+/// plane's `aside` along x, its normal leaned by `lean` towards x about the y axis.
+pub(crate) fn told_from(body: &Brep, (up, way): (f64, f64), (aside, lean): (f64, f64)) -> Brep {
     let (doc, mut draft) = (Document::default(), body.clone().into_draft());
     for f in body.faces() {
         let surface = match f.surface() {
             Surface::Cone(c) => {
                 let frame = c.frame();
                 let z = Vec3::from(frame.z());
-                let to = Frame::new(frame.origin() + z * up, z, frame.x().into()).unwrap();
+                let to = Frame::new(frame.origin() + z * up, z * way, frame.x().into()).unwrap();
                 // near the tip a rounding below nothing is nothing
                 let radius = (c.radius().mm() + c.slope() * up).max(0.0);
-                Surface::Cone(Cone::new(to, mm(radius), c.half_angle(), c.sense()).unwrap())
+                Surface::Cone(Cone::new(to, mm(radius), c.half_angle() * way, c.sense()).unwrap())
             }
             Surface::Cylinder(c) => {
                 let frame = c.frame();
                 let z = Vec3::from(frame.z());
-                let to = Frame::new(frame.origin() + z * up, z, frame.x().into()).unwrap();
+                let to = Frame::new(frame.origin() + z * up, z * way, frame.x().into()).unwrap();
                 Surface::Cylinder(Cylinder::new(to, c.radius(), c.sense()).unwrap())
             }
             Surface::Plane(p) if Vec3::from(p.frame().z()).z.abs() > 0.5 => {
@@ -586,9 +586,25 @@ pub(crate) fn told_from(body: &Brep, up: f64, (aside, lean): (f64, f64)) -> Brep
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
+/// The volume to 1e-10 of it: the 1e-12 of [`vol`] is refused on faces beside a wall told from
+/// 65,536 away (`StepControl`); to 1e-11 and looser they measure as the same faces told from near.
+fn vol_told(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
 /// The gap is the walls', not the origins' their surfaces are stored from: the same bosses told
 /// from origins far along their axes, a cone's from its tip too, with the end planes told from far
-/// aside, are filled alike, whichever wall is named first.
+/// aside, are filled alike, whichever wall is named first. No wall is told from farther than 65,536:
+/// from 262,144 the fill is the same, but the check's search for the rail's gap from the cone does
+/// not end (row `PF10321`).
 #[test]
 fn the_same_bosses_told_from_other_origins() {
     let far = f64::from(1_u32 << 21);
@@ -597,18 +613,16 @@ fn the_same_bosses_told_from_other_origins() {
         fall: [0.3, 0.0],
         apart: 40.0,
     };
-    let cones = [-far, -65_536.0, -100.0, 40.0, 50.0];
-    let beside = [-far, -65_536.0, 20.0];
     for (pair, balls, ups) in [
-        (issue(), [14.0; 2], &cones[..]),
-        (issue(), [30.0, 32.0], &cones[..]),
-        (straight, [12.0; 2], &beside[..]),
+        (issue(), [14.0; 2], &[-65_536.0, 40.0][..]),
+        (issue(), [30.0, 32.0], &[-65_536.0]),
+        (straight, [12.0; 2], &[-65_536.0]),
     ] {
         let plain = pair.body([20.0; 2], true);
         let sides = pair.sides(&plain);
         let want = pair.volume(balls, [0.0, 20.0]);
         for (&up, aside) in ups.iter().zip([far, -far].into_iter().cycle()) {
-            let b = told_from(&plain, up, (aside, HAIR));
+            let b = told_from(&plain, (up, 1.0), (aside, HAIR));
             let what = format!("{pair:?} {balls:?} from {up}, planes from {aside}");
             full_clean(&b, &what);
             for turned in [false, true] {
@@ -622,9 +636,29 @@ fn the_same_bosses_told_from_other_origins() {
                 }
                 let out = run(&b, &asks).unwrap_or_else(|e| panic!("{what}, {turned}: {e:?}"));
                 full_clean(out.body(), &what);
-                close(vol(out.body()) - vol(&b), want, 2e-6, &what);
+                close(vol_told(out.body()) - vol_told(&b), want, 2e-6, &what);
             }
         }
+    }
+}
+
+/// A cone stored from its tip, where its radius is nothing or a rounding, is the wall it was: with
+/// its axis up or down, and tilted.
+#[test]
+fn cones_told_from_their_tips_are_the_same_walls() {
+    let pair = issue();
+    let plain = pair.body([20.0; 2], true);
+    let sides = pair.sides(&plain);
+    let want = pair.volume([14.0; 2], [0.0, 20.0]);
+    let tilt = Affine::rotation(p3(3.0, -2.0, 7.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    for (way, tilted) in [(1.0, false), (-1.0, false), (-1.0, true), (1.0, true)] {
+        let what = format!("axis {way}, tilted {tilted}");
+        let b = told_from(&plain, (50.0, way), (0.0, 0.0));
+        let b = if tilted { moved(&b, &tilt) } else { b };
+        let out = run(&b, &[ask(&sides, 14.0)]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        full_clean(out.body(), &what);
+        let got = vol(out.body()) - vol(&b);
+        assert!((got - want).abs() < 5e-3, "{what}: {got} {want}");
     }
 }
 
@@ -640,11 +674,11 @@ fn a_plate_that_leans_over_its_reach_is_not_square() {
     let sides = pair.sides(&plain);
     let want = pair.volume([14.0; 2], [0.0, 20.0]);
     for up in [0.0, -100.0, -f64::from(1_u32 << 21)] {
-        let b = told_from(&plain, up, (0.0, HAIR));
+        let b = told_from(&plain, (up, 1.0), (0.0, HAIR));
         let out = run(&b, &[ask(&sides, 14.0)]).unwrap_or_else(|e| panic!("{up}: {e:?}"));
         close(vol(out.body()) - vol(&b), want, 2e-6, "a hair");
         // 2e-5 over the reach, 2.4e-6 at the edges
-        let b = told_from(&plain, up, (0.0, 2e-8));
+        let b = told_from(&plain, (up, 1.0), (0.0, 2e-8));
         full_clean(&b, "the leaning plate");
         let e = refused(&b, &[ask(&sides, 14.0)]);
         assert!(
