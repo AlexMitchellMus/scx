@@ -1263,7 +1263,8 @@ pub struct SourceSolid {
     pub entity: u64,
     /// Its sizes and placement as the file has them, in millimetres and radians, in the frame of
     /// the part. A sweep names its area or face by entity id, in the
-    /// [`Exchange`](scx_p21::Exchange) that was read.
+    /// [`Exchange`](scx_p21::Exchange) that was read: to follow such a reference a caller needs that
+    /// same exchange and the units of the representation the body is in.
     pub solid: Solid,
 }
 
