@@ -174782,14 +174782,17 @@ Each repair is the author's commit, with ours after it where named.
   passing that is no proof of the least width.
 - A tip shown to rise no more than the zone, every corner and edge of it, is left, with no word: the plane holds it at the resolution. A later move that brings it out farther cuts it.
 - Where the corner is within the zone, its edges say whether the tip rises, before and after: each edge's highest point is enclosed, read up to four times, each finer by 64, while the zone lies inside
-  the enclosure. It is cut only where the old tip is shown to be within the zone and the new one over it. Where either is still not told (an edge as high as the zone to the last bits, or a curve without an
-  enclosure) the plain edit stands with no word, as with an open side. (First built on the lower end alone, which took "not shown to rise" for "low", for the old tip too.)
+  the enclosure. It is cut only where the old tip is shown to be within the zone and the new one over it. Where a height is still not told (an edge as high as the zone to the last bits, a curve without an
+  enclosure, a span with no number between its ends) the plain edit stands.
+- Such an open height can hide a tip of any size, so where it decides (low before and open after, or open before and not low after) the edit says so: `WarningKind::WebTipUnread` on the corner, with the
+  face, once for each corner and face, and not beside a tip that is cut there. The heights read for the warning alone take what the budget has left and never refuse the edit: past it the warning is given.
+  Nothing is said of a side that is not told. (First built on the lower end alone, which took "not shown to rise" for "low", for the old tip too.)
 - The block goes 1024 zones round the tip at least, a measured margin: with 64 the Boolean lost its crossings with arcs of radius 100.
 - No tip: a corner of a piece of the same flat. A split flat with one piece moved has a step there, and its corners go over the other piece's plane by right (`offset_step_walls`, and the cap split
   by a recess, hold it).
 - Back again: the piece of the top closes to its far corner, where the bevel then meets the two walls. `passes::closes_at` read faces bounded by lines only; it now reads a plane face with arcs for
   sides that run from the moved plane to one far corner. On nets, and by `replace_faces`, it is refused (`GapDoesNotClose`), as closing such a piece was before.
-- Table, 6,774 sequences of one to three moves: 0 wrong bodies, 0 that fail the Full check, no tip left higher than 0.96 zones. Of the 6,310 rows also in the first table of main, main b6eba297e0 had a
+- Table, 6,774 sequences of one to three moves: 0 wrong bodies, 0 that fail the Full check, no tip left whose corners stand higher than 0.96 zones (read at corners, not along edges). Of the 6,310 rows also in the first table of main, main b6eba297e0 had a
   body in 3,584 that is wrong or fails a check, and in 5,389 one that is, or keeps a tip over a zone (1e393faabc the same); 0 rows right on main are refused (2,276 end in `WebOver` where main left such a tip). The rows of
   thin tips were chosen near the limit and swell these counts: without them main was wrong in 939 of 2,630. Two bores (radii 0.6,
   1, 1.7, rims 0.06 to 0.14 from the edge, 0.2 to 1.2 apart), three, a slot with four, a bore and a slot, a bore through the end, square pockets, leaning and blind bores, two bosses; ratios 0.3 to 4,
@@ -174801,4 +174804,4 @@ Each repair is the author's commit, with ours after it where named.
 - pin (0b976da3bc): the same wrong bodies as scx had at the four widths run (0.2 right; 0.13, 0.11, 0.105 wrong); no route to port.
 - sampled: none new. retries: none. slow-downs: every edit reads its corners against the planes beside them, one Boolean for a tip: the bevel moved to 0.11 takes 21.1 M instructions for 8.9 M (the wrong body), moved to 0.2 9.2 M for 8.8 M; debug builds of the tests' kind. The reading of both bodies has one budget: a unit for each reading of an edge whose heights are
   enclosed, and one for every 1024 points or uses looked at, so that a small budget that does for a plain move still does.
-- Tests: scx-offset `direct/web.rs`, three, two of them with the edges stored either way; `web_tip.rs`, six on where a face lies, a tip's height and the one budget.
+- Tests: scx-offset `direct/web.rs`, four, two of them with the edges stored either way; `web_tip.rs`, ten on where a face lies, a tip's height, the one budget and the warning.
