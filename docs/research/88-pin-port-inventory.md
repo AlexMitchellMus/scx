@@ -174676,8 +174676,16 @@ One round alone was right, since then its mate is only carried. This is the pin'
   `picked` took the `Chain` of its read for "no round", so it moved as a face about its axis and grew: 24412.695787 for 24381.477628 at 0.5 with the top, clean. Nothing moves now (`rounds_an_edge`); the sides are counted before a normal is read.
   Not touched by this: the end of a slot, between parallel walls, and a round picked with both its faces, or beside one at another distance, move as faces as before; so does a round one of whose side normals can't be read (a row of its own, with the same reading in `drop::in_a_corner`).
   To build it, the arc of the rim must come off with the upright and be made again by the corner.
-- Left: five rounds with a ball at each end of one of them, asked together, don't come off (`NeighbourCount`, scx-local's delete). A corner whose upright round differs from the top ones is no ball and refuses as before, but where the picked round vanishes: then the arc between stays at its size. Rounds stored as nets are not read when asked themselves: they move as faces, mostly refused.
+- Left: five rounds with a ball at each end of one of them, asked together, don't come off (`NeighbourCount`, scx-local's delete). A corner whose upright round differs from the top ones is no ball and refuses as before, also where the picked rim vanishes (the four moves below). Rounds stored as nets are not read when asked themselves: they move as faces, mostly refused.
   Beside a blend's square end (PF9234) the rounds of a ball corner don't come off with it (`GapDoesNotClose`); a mitred pair does. Under a moved top the ball is made again but not found from the old one, as before, with or without such an end.
+- **Four right bodies this row built before it was joined with PF9234, refused since** (`RunOn`, `NotStraight`). Block 40 x 30 x 20, rims 3 on the top front and top right edges, upright 5 between them; a rim or both moved by 3, so that they vanish. The arc of the rims that rolls round the upright was not picked and stays:
+  a quarter turn of the section `A = 9 (1 - PI/4)`, its centroid 0.670103817 in from the wall, so `A PI/2 (5 - 0.670103817) = 13.136307450`. The upright takes `25 (1 - PI/4)` times the height, a rim that stays `25 A`. By hand, and as built then:
+  - front rim alone: 23831.277361. Main built it before PF9234, and refuses it since.
+  - front rim and top: 27415.182223. The same.
+  - both rims: 23879.562774. Never built on main (`Junction` before the join, and on main now).
+  - both rims and top: 27463.467637. Never built on main (`Chain`, the same).
+  One cause for the four, traced: `flat_end::Styles::read` reads each blend's ends with the blend alone. The arc met the rims without a flat, so both its ends are taken for ends run on. With the rim gone that end is asked to run on, and a run-on carries only a straight wedge between flat faces. The refusal is that limit; it says nothing about the arc, which stopped square before.
+  Against main nothing right is lost by this row.
 - sampled: none new. retries: none.
 - Tests: scx-offset `offset_mitred_groups.rs`, against closed forms or an own integral.
 
