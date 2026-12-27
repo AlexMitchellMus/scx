@@ -174806,3 +174806,12 @@ Each repair is the author's commit, with ours after it where named.
 - **Which seams.** Only line edges are put on one line: cylinders, cones and nets. The seams of spheres and tori are arcs and are joined by `Draft::join_edges_at` where their circles are equal.
 - pin: solidcore joins two edges at a vertex (`stitch.rs::join_edges_at`) and has no step that turns a run over; nothing to port.
 - Tests: scx-stitch `sew.rs`: `two_stacked_bars_with_downward_seams_merge_into_one_bar` (the author's), `a_run_of_seams_joins_whichever_way_each_runs` (bars and cones of 2 to 4 pieces, each piece up or down, 84 bodies), `a_run_that_cannot_be_written_leaves_the_body_as_it_was`. sampled: none. retries: none.
+
+## PF10537 as built (12-27, PR #879): the plan and report number of each QIF result set
+
+- `ResultSet` of scx-qif has `report_number` and `plan`, from the set's own `InspectionTraceability`. Before, both were only named as not read, so two inspections with one start and one value could not be told apart. What the results as a whole have there stays apart and is named.
+- `PlanReference` is `ThisFile` (`ReferencedQIFPlan`, whose value the schema fixes) or `Instance` with the item's identifier and all document identifiers in the file's order. No plan is opened, and whether the file has one is not looked at.
+- A reference that can't be read is no reference and is named in `Results::skipped`: a wrong identifier for the item or any document, two items, another text than `ThisFile`, both kinds at once, or two of one kind. Two report numbers are none, and named. The document is read all the same, as it was before.
+- A report number is an `xs:string`: white space round it is kept, unlike that of other texts.
+- The list of documents is bounded by the reader's limits on bytes and elements.
+- Left: the occurrence path of a nominal (issue #889). Solidcore has no QIF reader. sampled: none. retries: none.
