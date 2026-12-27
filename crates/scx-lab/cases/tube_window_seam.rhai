@@ -9,8 +9,9 @@
 // What the sliders change: nothing may change with the seam. It stands clear of the window
 // (90), crosses it (-90) or lies on its corner (-53.130102 = -acos(6/10)), and the solid is the
 // same each time. With `r` the window's rounds grow till they meet across its height. Chamfers of
-// all the edges run on to one point at each corner of the window, 1.5 `r` deep in a flat wall: past
-// a third of the wall the points from outside and inside pass each other, so 0.9953 is the most here.
+// all the edges run on to one point at each corner of the window. In a flat wall it lies 1.5 `r` deep,
+// so the points from the two sides meet at a third of the wall. Here the outer and the inner bevels'
+// boundaries meet on the corner's own chamfer, at 0.9953 at the bore's wide end: that is the most.
 // With NURBS faces and the seam on the window's corner scx's body is invalid, and takes minutes: no
 // point here (PF9776).
 // The case opens without them, as a default has to build on both kernels and in both modes: Prove takes minutes over the rounds.
