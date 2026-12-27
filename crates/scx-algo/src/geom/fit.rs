@@ -31,7 +31,7 @@
 //!   below the plane are never measured: a set bent to one side of its plane passes for
 //!   planar however far it is bent. Here the gap is `|n · (p - c)|`.
 //! - Upstream gives `M` to the eigen solve as it is. The solve stops at an absolute limit, so
-//!   the direction of a small set is wrong. Here a power of two enlarges a small `M` first.
+//!   the direction of a small set can be wrong. Here a power of two enlarges a small `M` first.
 
 use scx_num::error::Result;
 use scx_num::math::Point3;
@@ -151,8 +151,8 @@ fn scatter(points: &[Point3], c: Point3) -> Result<Matrix> {
 }
 
 /// `m` times a power of two when its trace is below 1, else `m`. The eigenvectors stay the
-/// same: the products are exact. The new trace is in [1, 2); it can be less for a subnormal
-/// trace.
+/// same: the products are exact, but digits that an entry lost as a subnormal stay lost. The new
+/// trace is in [1, 2); it can be less for a subnormal trace, and is 0 where every square is.
 ///
 /// The eigen solve has absolute limits: it stops when the off-diagonal sum is below
 /// `SM_EFF_ZERO`, and it drops entries near 1e-14. They are too large for the matrix of a
@@ -222,10 +222,14 @@ fn line_fit(points: &[Point3], tol_3d: f64) -> Result<(LineFit, Option<[Vec3; 3]
 
 /// The least-squares line through `points` and whether they all lie within `tol_3d` of it
 /// (`smgu_BestFitLineToPoints`). The direction of a small set is as accurate as that of the
-/// same set at unit size, down to about 1e-155, where the squares vanish.
+/// same set at unit size, down to about 1e-154. Below that the squares are subnormal and lose
+/// digits, and the direction with them; from about 1e-162 they are all 0.
 ///
 /// # Errors
-/// The eigen solve's, when it does not converge (non-finite points).
+/// The eigen solve's, when an entry of the matrix is not finite (non-finite points, or squares
+/// that overflow). Running out of sweeps is no error: the solver's last state is then the
+/// answer, and it can be wrong. That is known only where the entries are finite and an
+/// eigenvalue is not, for sets of about 7e153 to 1e154.
 pub fn best_fit_line(points: &[Point3], tol_3d: f64) -> Result<LineFit> {
     line_fit(points, tol_3d).map(|(line, _)| line)
 }
@@ -251,10 +255,14 @@ pub struct PlaneFit {
 /// The least-squares plane through `points` and whether they all lie within `tol_3d` of it
 /// (`smgu_BestFitPlaneToPoints`): the smallest-eigenvalue eigenvector of the scatter
 /// matrix. The normal of a small set is as accurate as that of the same set at unit size, down
-/// to about 1e-155, where the squares vanish.
+/// to about 1e-154. Below that the squares are subnormal and lose digits, and the normal with
+/// them; from about 1e-162 they are all 0.
 ///
 /// # Errors
-/// The eigen solve's, when it does not converge (non-finite points).
+/// The eigen solve's, when an entry of the matrix is not finite (non-finite points, or squares
+/// that overflow). Running out of sweeps is no error: the solver's last state is then the
+/// answer, and it can be wrong. That is known only where the entries are finite and an
+/// eigenvalue is not, for sets of about 7e153 to 1e154.
 pub fn best_fit_plane(points: &[Point3], tol_3d: f64) -> Result<PlaneFit> {
     let (line, vectors) = line_fit(points, tol_3d)?;
     let fit = PlaneFit {
