@@ -426,7 +426,9 @@ fn a_third_pick_beside_the_earlier_flat_is_built_with_the_two() {
     }
 }
 
-/// The work of taking the flat out is in the result's: more than the same three chamfers in one call.
+/// The work of taking the flat out, 4 units, is in the result's: no less than the same three chamfers
+/// in one call, which also read the finished body beside the third, 4 units not spent here. Left out,
+/// the result would say 4 less.
 #[test]
 fn the_deletion_s_work_is_counted() {
     let one = chamfer(&stepped(), &[edge_at(&stepped(), UPRIGHT)], 2.0).unwrap();
@@ -435,7 +437,7 @@ fn the_deletion_s_work_is_counted() {
         .done
         .report
         .work;
-    assert!(after > together, "{after} after {together}");
+    assert!(after >= together, "{after} after {together}");
 }
 
 /// Both ends of the foot, each with an upright chamfered 2 before: two mitres, `c^3 / 6` for the

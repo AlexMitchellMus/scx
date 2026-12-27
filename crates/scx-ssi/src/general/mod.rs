@@ -1002,6 +1002,13 @@ fn moved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
+    // two level tubes that touch by less than they are off being level, the touch within both extents
+    // (issue #636): the survey would halve the gap there down to its limit, a minute, and tell no more
+    let size = coincident(res, acc[0], acc[1]);
+    if let Some(at) = analytic::unresolved_touch([a, b], [ae, be], size) {
+        stop.check()?;
+        return Err(SsiError::Unresolved { at, size });
+    }
     let (mut t, owed) = moved_in(
         a,
         ae,
@@ -1021,11 +1028,12 @@ fn moved(
     )?;
     over_cuts(&mut t, [a, b], [ae, be]);
     let tangent = |b: &Branch| b.contact() == Contact::Tangent;
-    if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
-        let tol = coincident(res, acc[0], acc[1]);
-        if analytic::beside_tangents([a, b], [ae, be], tol, &t.branches).is_some() {
-            t.may_meet_beside();
-        }
+    if !t.branches.is_empty()
+        && t.coincident.is_empty()
+        && t.branches.iter().all(tangent)
+        && analytic::beside_tangents([a, b], [ae, be], size, &t.branches).is_some()
+    {
+        t.may_meet_beside();
     }
     Ok((t, owed))
 }
