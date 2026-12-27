@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A round along an upright edge of a prism whose top is two faces, the round's two rails
-//! leaving onto the two (rows `PF8622`, `PF8896`, `angled_corner_block`), and a chamfer or round
+//! leaving onto the two (rows `PF8622`, `PF8896`, `PF10874`, `angled_corner_block`), and a chamfer or round
 //! of an edge between a bulging and a hollow wall there (row `PF8943`).
 //!
 //! The body is an upright prism cut by a top `z = h` that is a prism the other way, and the
@@ -162,6 +162,62 @@ fn a_round_rolled_onto_a_side_ends_across_a_rounded_top() {
         let got = taken(&body, edge, Size::Radius(mm(r)), Section::Circle)
             .unwrap_or_else(|e| panic!("r {r}: {e:?}"));
         assert!((got - truth).abs() < 1e-6, "r {r}: {got}, not {truth}");
+    }
+}
+
+/// PF10874: the body of [`a_round_rolled_onto_a_side_ends_across_a_rounded_top`], its top level only
+/// up to `x = 0.5`: the line it falls from crosses the arc the ball rolls off, so that wall ends on
+/// both top faces and all of it lies in the round. The top falls as a round r 20 or as a slope.
+#[test]
+fn a_round_uses_up_a_wall_that_ends_on_two_top_faces() {
+    let (rim, fall, level, far): (f64, f64, f64, f64) = (5.0, 20.0, 0.5, 15.0);
+    let section = vec![
+        Segment::arc(q(rim, 3.0), q(0.0, 3.0), q(1.0, 0.0), Sense::Forward),
+        Segment::line(q(1.0, 0.0), q(20.0, 0.0)),
+        Segment::line(q(20.0, 0.0), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+        Segment::line(q(0.0, 20.0), q(0.0, 3.0)),
+    ];
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let gone = 3.0 * rim - (6.0 + 0.5 * rim * rim * fmath::atan2(3.0, 4.0));
+    let arc = |x: f64| 3.0 - (rim * rim - (rim - x) * (rim - x)).sqrt();
+    for rounded in [true, false] {
+        let drop = |x: f64| match x - level {
+            d if rounded => fall - (fall * fall - d * d).sqrt(),
+            d => 0.25 * d,
+        };
+        let end = q(far, H - drop(far));
+        let start = q(level, H);
+        let top = vec![
+            Segment::line(q(-5.0, -1.0), q(far, -1.0)),
+            Segment::line(q(far, -1.0), end),
+            if rounded {
+                Segment::arc(q(level, H - fall), end, start, Sense::Forward)
+            } else {
+                Segment::line(end, start)
+            },
+            Segment::line(start, q(-5.0, H)),
+            Segment::line(q(-5.0, H), q(-5.0, -1.0)),
+        ];
+        let body = under(section.clone(), &prism(top, &frame, [-25.0, 5.0]));
+        for r in [3.05, 3.2, 3.6] {
+            let ball = |x: f64| r - (r * r - (r - x) * (r - x)).sqrt();
+            let truth = H * (r * r * (1.0 - PI / 4.0) - gone)
+                - integral(level, 1.0, |x| drop(x) * (ball(x) - arc(x)))
+                - integral(1.0, r, |x| drop(x) * ball(x));
+            let edge = upright_at(&body, 1.0, 0.0);
+            let got = taken(&body, edge, Size::Radius(mm(r)), Section::Circle)
+                .unwrap_or_else(|e| panic!("rounded {rounded}, r {r}: {e:?}"));
+            assert!(
+                (got - truth).abs() < 1e-6,
+                "rounded {rounded}, r {r}: {got}, not {truth}"
+            );
+        }
     }
 }
 
