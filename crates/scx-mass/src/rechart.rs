@@ -311,9 +311,10 @@ pub(crate) fn value(face: Face<'_>, flux: Flux) -> Option<Ivl> {
     // through the strip joining their boundaries, the reach times its area.
     let between = i(4.0) * pi * (big + d) * (big + d) * d
         + reach * i(2.0) * pi * (i(rho) + d) * d * i(rings.len() as f64);
-    // The closed form takes the axes as orthonormal: the cross products it reads off them
-    // are within `3 eps` of the true ones, over a domain of `sweep * pi` with an integrand
-    // at most `reach R^2` per unit of each.
+    // Room for the axes' cross products within `3 eps` of the axes, over a domain of
+    // `sweep * pi` with an integrand at most `reach R^2` per unit of each. The closed form
+    // takes the true products (issue #953), so nothing known needs it; it stays because
+    // the rest of this pad has no proof.
     let axes = reach * big * big * i(2.0) * i(3.0) * eps * sweep * pi;
     // A loop's arcs not closing to a whole turn: a column of that width.
     let gaps = reach * big * big * pi * miss;

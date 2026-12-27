@@ -115,6 +115,8 @@ struct Kind {
     na: Ivl,
     nb: Ivl,
     nc: Ivl,
+    /// `a na + b nb`, `a na - b nb` and `a nb + b na`: the products `A2` takes.
+    products: [Ivl; 3],
     /// The span of one quarter arc of `u` (`period / 4`).
     u_span: f64,
     /// What `v` is.
@@ -192,15 +194,19 @@ impl Kind {
         let y = flux.turn(frame.y().to_array());
         let z = flux.turn(frame.z().to_array());
         let h = i(flux.coord(frame.origin())) - i(flux.at);
+        let (a, b) = (i(x[2]), i(y[2]));
+        let (na, nb) = (cross_last(y, z) * i(det), cross_last(z, x) * i(det));
+        let (along_x, along_y) = (a * na, b * nb);
         Some(Self {
             shape,
             h,
-            a: i(x[2]),
-            b: i(y[2]),
+            a,
+            b,
             c: i(z[2]) * i(det),
-            na: cross_last(y, z) * i(det),
-            nb: cross_last(z, x) * i(det),
+            na,
+            nb,
             nc: cross_last(x, y),
+            products: [along_x + along_y, along_x - along_y, a * nb + b * na],
             u_span,
             v,
         })
@@ -226,32 +232,43 @@ impl Kind {
     /// The integral over the angle range `phi` and the range `theta` of the formulas' own
     /// `v` (an angle in radians, or a height).
     fn rect_in(&self, phi: (Ivl, Ivl), theta: (Ivl, Ivl)) -> Ivl {
-        let p = |u, v| self.prim(u, v);
-        (p(phi.1, theta.1) - p(phi.0, theta.1)) - (p(phi.1, theta.0) - p(phi.0, theta.0))
+        // Each side of the rectangle is read once, for the two corners on it.
+        let (from, to) = (self.along_u(phi.0), self.along_u(phi.1));
+        let (start, end) = (self.along_v(theta.0), self.along_v(theta.1));
+        let p = |u: &AlongU, v: &AlongV| self.prim(u, v);
+        (p(&to, &end) - p(&from, &end)) - (p(&to, &start) - p(&from, &start))
     }
 
-    /// `P(phi, theta)`.
-    fn prim(&self, u: Ivl, v: Ivl) -> Ivl {
-        let (su, cu) = u.sin_cos();
+    /// `P` at the corner of the sides `u` and `v`.
+    fn prim(&self, u: &AlongU, v: &AlongV) -> Ivl {
+        let wall = u.n1 * v.h1 + u.a2 * v.g2;
+        match v.rise {
+            Some((g0, g1)) => self.nc * (u.phi * g0 + u.a1 * g1) + wall,
+            None => wall,
+        }
+    }
+
+    /// The factors of `P` at the angle `phi`.
+    fn along_u(&self, phi: Ivl) -> AlongU {
+        let (su, cu) = phi.sin_cos();
         let s2u = i(2.0) * su * cu;
-        let (a, b, na, nb) = (self.a, self.b, self.na, self.nb);
-        let a1 = a * su - b * cu;
-        let m1 = na * su - nb * cu;
-        let a2 = (a * na + b * nb) * u * i(0.5)
-            + (a * na - b * nb) * s2u * i(0.25)
-            + (a * nb + b * na) * su * su * i(0.5);
-        let (g0, g1, h1, g2) = self.g(v);
-        self.nc * (u * g0 + a1 * g1) + m1 * h1 + a2 * g2
+        let [sum, difference, mixed] = self.products;
+        AlongU {
+            phi,
+            a1: self.a * su - self.b * cu,
+            n1: self.na * su - self.nb * cu,
+            a2: sum * phi * i(0.5) + difference * s2u * i(0.25) + mixed * su * su * i(0.5),
+        }
     }
 
-    /// `(G0, G1, H1, G2)(v)`, the integrals of `g0, g1, n1, g2`.
-    fn g(&self, v: Ivl) -> (Ivl, Ivl, Ivl, Ivl) {
+    /// The factors of `P` at `v`.
+    fn along_v(&self, v: Ivl) -> AlongV {
         let (h, c) = (self.h, self.c);
-        match self.shape {
+        let (rise, h1, g2) = match self.shape {
             Shape::Cylinder { r } => {
                 let r = i(r);
                 let h1 = -r * (h * v + c * v * v * i(0.5));
-                (i(0.0), i(0.0), h1, -r * r * v)
+                (None, h1, -r * r * v)
             }
             Shape::Cone { r0, k } => {
                 let (r0, k) = (i(r0), i(k));
@@ -259,7 +276,7 @@ impl Kind {
                 // `rho' = k eta'`, so `g0 = -k n1` and `g1 = -k g2`.
                 let p = r0 * h * v + (r0 * c + k * h) * v2 + k * c * v3;
                 let q = r0 * r0 * v + r0 * k * (v * v) + k * k * v3;
-                (k * p, k * q, -p, -q)
+                (Some((k * p, k * q)), -p, -q)
             }
             Shape::Sphere { r } => {
                 let r = i(r);
@@ -269,7 +286,7 @@ impl Kind {
                 let g1 = rr * (r * t.sc2);
                 let h1 = rr * (h * t.c2 + r * c * t.sc2);
                 let g2 = rr * (r * t.c3);
-                (g0, g1, h1, g2)
+                (Some((g0, g1)), h1, g2)
             }
             Shape::Torus { big, small } => {
                 let (rb, r) = (i(big), i(small));
@@ -280,10 +297,29 @@ impl Kind {
                 let h1 =
                     -r * (rb * h * t.sin + rb * c * r * t.s1 + r * h * t.c2 + c * r * r * t.sc2);
                 let g2 = -r * (rb * rb * t.sin + i(2.0) * rb * r * t.c2 + r * r * t.c3);
-                (g0, g1, h1, g2)
+                (Some((g0, g1)), h1, g2)
             }
-        }
+        };
+        AlongV { rise, h1, g2 }
     }
+}
+
+/// What `P` takes of a side of the rectangle at one angle `u`.
+struct AlongU {
+    /// The angle.
+    phi: Ivl,
+    a1: Ivl,
+    n1: Ivl,
+    a2: Ivl,
+}
+
+/// What `P` takes of a side of the rectangle at one `v`.
+struct AlongV {
+    /// `G0` and `G1`; `None` where they are 0, on a cylinder, whose radius is the same at
+    /// every height.
+    rise: Option<(Ivl, Ivl)>,
+    h1: Ivl,
+    g2: Ivl,
 }
 
 /// The antiderivatives in `v` the sphere and torus use.
@@ -453,6 +489,85 @@ mod tests {
             "{got:?} vs {want}"
         );
         assert!(got.hi - got.lo <= 1e-11, "{got:?}");
+    }
+
+    /// Each kind and sense on axes that are square within roundings only, the field's zero a
+    /// thousand off. Of the axes `e_x`, `e_y` and `Z = (8 eps, 0, 1)` every flux below is known
+    /// exactly, the frame's part of it being `det(e_x, e_y, Z) = 1`:
+    /// - the upper half of a ball and of a torus, and a cone to its apex, the field along `x`:
+    ///   the flux through the flat base is 0 (its normal is `z`), so theirs is the volume,
+    ///   whatever the height of the origin;
+    /// - the half `|u| < pi / 2` of a cylinder over heights 0 to 1, the field along `z`:
+    ///   `16 eps (h + 1/2)`, and `16 eps (h - 1/2)` for heights along `-z`, its sign changed.
+    ///
+    /// A closed form that reads the cross products off the axes is off by `h` times the base's
+    /// area times `8 eps`, and gives 0 for the cylinder.
+    #[test]
+    fn every_kind_keeps_its_flux_on_axes_a_rounding_off_square() {
+        const LEAN: f64 = 8.0 * f64::EPSILON;
+        const FAR: f64 = 1000.0;
+        let mm = Length::from_mm;
+        let (pi, half_pi) = (
+            Ivl::new(PI.next_down(), PI.next_up()),
+            Ivl::new((PI / 2.0).next_down(), (PI / 2.0).next_up()),
+        );
+        let zero = i(0.0);
+        let turn = (zero, pi + pi);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let s = sense.sign();
+            // A reversed kind's own axis is `-z`, so it is mirrored: its flux changes sign.
+            // Each case: the surface, the field and the rectangle, the flux, and the base's area.
+            let on = |origin| Frame::from_axes(origin, Vec3::X, Vec3::new(LEAN, 0.0, 1.0)).unwrap();
+            let side = on(Point3::new(FAR, 0.0, 0.0));
+            let above = on(Point3::new(0.0, 0.0, FAR));
+            let cone = Cone::new(side, mm(1.0), -PI / 4.0, sense).unwrap();
+            let k = cone.slope();
+            let cases = [
+                (
+                    "sphere",
+                    Surface::Sphere(Sphere::new(side, mm(1.0), sense).unwrap()),
+                    (Axis::X, turn, (zero, half_pi)),
+                    -s * 2.0 * PI / 3.0,
+                    PI,
+                ),
+                (
+                    "torus",
+                    Surface::Torus(Torus::new(side, mm(3.0), mm(1.0), sense).unwrap()),
+                    (Axis::X, turn, (zero, pi)),
+                    -s * 3.0 * PI * PI,
+                    12.0 * PI,
+                ),
+                (
+                    "cone",
+                    Surface::Cone(cone),
+                    (Axis::X, turn, (zero, i(1.0))),
+                    -s * PI * (1.0 + k + k * k / 3.0),
+                    PI,
+                ),
+                (
+                    "cylinder",
+                    Surface::Cylinder(Cylinder::new(above, mm(1.0), sense).unwrap()),
+                    (Axis::Z, (-half_pi, half_pi), (zero, i(1.0))),
+                    2.0 * LEAN * (FAR * s + 0.5),
+                    2.0,
+                ),
+            ];
+            for (name, surface, (axis, phi, theta), want, base) in cases {
+                let flux = Flux { axis, at: 0.0 };
+                let frame = if name == "cylinder" { &above } else { &side };
+                let got = rect_on(&surface, frame, flux, phi, theta).unwrap();
+                let slack = 8.0 * f64::EPSILON * want.abs();
+                assert!(
+                    got.lo <= want + slack && got.hi >= want - slack,
+                    "{name} {sense:?}: {got:?} against {want}"
+                );
+                // Narrower than what reading the products off the axes leaves out.
+                assert!(
+                    got.hi - got.lo < FAR * base * LEAN,
+                    "{name} {sense:?}: {got:?}"
+                );
+            }
+        }
     }
 
     /// The closed-form rectangle integral against Simpson's rule on the same integrand from
