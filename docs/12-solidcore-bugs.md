@@ -9160,7 +9160,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **A wide round at the foot of a pipe on a drum's side comes out with a face that crosses itself where it lies on the drum's rounded rim, with no failure.**
 
 - Input: the drum and pipe of `foot-chamfer-over-rim-rounds-lost-at-the-seam` at h 21.5, the foot rounded 24 and 25.
-- Truth: the ball rolls on the pipe (radius 12) and the rim's round (tube 6). Its centre's curve there turns more tightly than the ball is wide, so its touch circles run back (`|c'|^2 - (p - c) . c'' < 0`) and the surface they sweep crosses itself. The largest radius that does not fold is between 23 and 23.13. No volume of a right body was worked out.
+- Truth: the ball rolls on the pipe (radius 12) and the rim's round (tube 6). Its centre's curve there turns more tightly than the ball is wide, so its touch circles run back (`|c'|^2 - (p - c) . c'' < 0`) and the surface they sweep crosses itself. At h 21.5 the fold sets in at about 23.19769. No volume of a right body was worked out.
 - solidcore (pin 58b1877ee3, every fix on, run): 340260.9065749 at 24 and 340582.7386941 at 25, the check finds nothing; 26 is refused as an invalid result. scx built the same volumes to 3e-6 with the ball's whole surface as the face, and its full check finds the face folded (`FaceFolds`).
 - scx: refused as `BallFolds`, with a radius that builds.
 - Row: PF10674. Evidence: crates/scx-blend/tests/foot_off_a_closed_side.rs.
