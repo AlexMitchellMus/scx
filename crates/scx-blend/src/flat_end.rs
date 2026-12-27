@@ -158,6 +158,7 @@ pub fn say_ends_gone<K>(
             kind: WarningKind::EndWentWithBlend { blend },
         });
     }
+    done.report.warnings.sort();
     done
 }
 
