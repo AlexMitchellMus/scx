@@ -174658,3 +174658,13 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+## PF10603 as built (12-27, PR #922): one similarity scales every surface by one number
+
+- **Before:** a cylinder, cone, sphere or torus took the mean stretch of its own frame's three axes as its scale. Two radii alike came out of one turned and scaled placement up to three roundings apart: of 4000 random such maps, each on four frames, 2,534 to 2,632 parted them. A turn alone kept them (PF7245).
+- **Now** the scale is read from the map alone (`edit::shared_scale`): the scale it states along the axes, else the mean stretch of the world's axes. It is the number a placed blend's size was read by already (`edit::length_scale`). The frame test, and so what is refused, is as it was.
+- **It is the same scale.** The squares of a map's stretches add up to its Frobenius norm squared over any three square directions, so two frames' means differ only by the square of the misfit a similarity may have (16 roundings), and by their own rounding.
+- **A map that is a similarity in some frames only,** at the edge of the 16 roundings, takes the shared scale too. So the path never depends on the surface, and the radii of the surfaces that take such a map stay equal.
+- **Beside the edges:** a circle's radius is still scaled by the mean stretch of its own two axes. The gap between a surface's scale and its circle's is at most 7.3 roundings, as on main, at sizes 1e-3 to 1e6 with maps up to the edge of what is taken; for a plain turn and scale 3 on both. What `scx_brep`'s transform adds to a kept certificate (`Rounding`) covers it unchanged.
+- Not changed: two circles alike may still come out a rounding or two apart, as may a plane's uv.
+- pin: moves these surfaces as nets and keeps no radius.
+- Tests: scx-surface `one_similarity_keeps_equal_radii_in_different_frames` (the author's), `a_similarity_in_a_surfaces_own_axes_only_keeps_equal_radii`. sampled: none. retries: none. slow-downs: none measured; nine products and three roots a surface moved, no work in the loop.
