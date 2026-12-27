@@ -296,7 +296,8 @@ impl Curve {
     /// excludes 0 (its ends are taken) or when its range along `d` reaches no further than
     /// the best point so far, past rounding. A cell that is not halved further (no `f64`
     /// between its ends, or 60 halvings deep) is settled by its ends and middle only where
-    /// the curve moves along `d` inside it by no more than rounding. The pin isolates the roots of the same derivative on Bernstein pieces; both
+    /// the curve moves along `d` inside it by no more than the rounding of its own extent
+    /// along `d`, wherever it is. The pin isolates the roots of the same derivative on Bernstein pieces; both
     /// end at a point within rounding of the stationary point.
     ///
     /// The projection is taken relative to the curve's point at `lo`, as the pin recentres
@@ -305,7 +306,9 @@ impl Curve {
     ///
     /// `None` when `lo > hi`, a bound or `d` is not finite, `d` is zero, or a search needs
     /// more than its cell cap or is left with a smallest cell that may reach past the best
-    /// point: never a point that is not proved extreme to rounding. So a curve whose extreme
+    /// point: never a point that is not proved extreme to rounding. The points are the curve's as
+    /// [`Curve::point`] evaluates them: far from the origin they carry the rounding of their
+    /// coordinates, a few ulps. A curve whose extreme
     /// lies between two neighbouring `f64` parameters, which a knot span of a few ulps can
     /// have far from both, has no answer.
     #[must_use]
@@ -394,7 +397,8 @@ impl Curve {
         let (r, d) = (ends.from, ends.d);
         let di = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
         let mut cells = 0u32;
-        // the size of the numbers a projection is summed from, the largest of any cell
+        // the farthest the curve reaches from `r` along `d`: what is rounding of a projection.
+        // Never the size of the coordinates, which a curve far from the origin has in plenty
         let mut size = 0.0_f64;
         let mut stack = vec![(lo, hi, 0u32)];
         while let Some((a, b, depth)) = stack.pop() {
@@ -423,7 +427,7 @@ impl Curve {
                 stack.push((a, m, depth + 1));
                 continue;
             }
-            size = size.max(p.x.mag() * d.x.abs() + p.y.mag() * d.y.abs() + p.z.mag() * d.z.abs());
+            size = size.max(e.mag());
             let best = sign * ends.value(sign);
             if e.hi <= best + ALONG_ROUNDING * e.lo.abs().max(e.hi.abs()) {
                 continue;
@@ -708,6 +712,49 @@ mod tests {
                 close(low.x, 0.0) && close(high.x, 10.0),
                 "{low:?} .. {high:?}"
             );
+        }
+    }
+
+    /// A dip of `2^-15` below every parameter of a span of three ulps, near the origin and
+    /// `2^35` from it, where it is four steps of the coordinates and `16` roundings of them
+    /// would hide it: `1 + 72 (u - 1/6)^2 - 2` units of `2^-16` along `d`, or as much with
+    /// weights. Along y and along (0, 1, 1); no answer over the three ulps, and over [0, 1]
+    /// the least value the same curve has at the origin.
+    #[test]
+    fn a_small_dip_is_not_lost_far_from_the_origin() {
+        let h = 1.0 / 65_536.0;
+        let slanted = Vec3::new(0.0, 1.0, 1.0);
+        for (d, weights) in [
+            (Vec3::new(0.0, 1.0, 0.0), None),
+            (Vec3::new(0.0, 1.0, 0.0), Some(vec![1.0, 2.0, 1.0])),
+            (slanted, None),
+            (slanted, Some(vec![1.0, 2.0, 1.0])),
+        ] {
+            let part = if d == slanted { 0.5 } else { 1.0 };
+            let least = |far: f64, [a, b]: [f64; 2]| {
+                let points = [(0.0, 1.0), (5.0, -11.0), (10.0, 49.0)].map(|(x, over)| {
+                    let y = over * h * part;
+                    [x, far + y, d.z * (far + y)]
+                });
+                let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+                let n = NurbsCurve::<3>::new(knots, points.to_vec(), weights.clone()).unwrap();
+                let at = Point3::new(0.0, far, d.z * far);
+                let ends = Curve::from(n).ends_along(a, b, d);
+                ends.map(|[low, _]| (low - at).dot(d) / h)
+            };
+            let far = 34_359_738_368.0; // 2^35
+            let tight = [1.0, 1.0 + 3.0 * f64::EPSILON];
+            let near = least(0.0, [0.0, 1.0]).unwrap();
+            if weights.is_none() {
+                assert!((near + 1.0).abs() < 1e-9, "{near}");
+            } else {
+                assert!(near < -3.0, "{near}");
+            }
+            assert_eq!(least(0.0, tight), None, "{d:?} {weights:?}");
+            assert_eq!(least(far, tight), None, "{d:?} {weights:?}");
+            // a point there is evaluated to a few steps of its coordinates, half a unit each
+            let there = least(far, [0.0, 1.0]).unwrap();
+            assert!((there - near).abs() <= 2.0, "{there} for {near}");
         }
     }
 
