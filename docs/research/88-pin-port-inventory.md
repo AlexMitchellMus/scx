@@ -174738,3 +174738,10 @@ Each repair is the author's commit, with ours after it where named.
 - Open (PF10605): the branch test compares each end with every other and the search walks the pieces left one by one; 60,000 pieces take 42 s.
 - slow-downs, instructions a call for 1 to 6 pieces: 1,432 to 1,558, 3,649 to 3,821, 4,203 to 4,915, 5,499 to 6,144, 7,744 to 8,306, 9,628 to
   9,965. 100 pieces take 6% less, 2,000 7% less.
+
+## PF10223 as built (12-27): a seam read again on its net keeps to its side of the cut
+
+- A side edge that a blend ends is read again on a net where it may run past the net's last arc, and a ball's seam does by a rounding, at its pole. The walk could read the seam's second use at the other end of the net's domain, so
+  both ran along one side of its cut and the face's loop stood open by the whole turn, refused `AtSeam`. The image read is now moved to the copy the old one was on (`unroll::to_copy_of`), proved against the edge over its whole length there, on the same
+  budget and stop, and records that bound. Not proved within the aim, it stays where it was with its own bound.
+- Tests: scx-blend `insert/run_on_image`, `sc_d3_ball_rims`. sampled: none. retries: none. slow-downs: the moved image is proved once more.
