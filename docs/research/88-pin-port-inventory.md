@@ -173886,3 +173886,52 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - Not covered: the Boolean asked for this common part with the ball and the rod turned first refuses it (`SsiPair`, `Unresolved` beside the touch). The pin builds it. The hollow block of the same issue has another cause (a ball on a round's axis, `coaxial.rs`).
 - Tests: scx-boolean `turned_ball_and_rod.rs`, four: ten poses for at most twice the unturned work, walls that cross beside the touch, sheets that cross within it, an edge pushed off beside it. scx-check `cross/node/tests.rs`, five: a gap that narrows past the touch and a wide one, a neighbour trimmed short of its edge, the budget at its last unit and one short with a set stop, a far rim of 200 and of 800 edges read once, the budget and the stop in that reading.
 - sampled: none. retries: none. slow-downs: none; a ball and a rod pair pays one distance in plain numbers, and one near the touch the proof.
+
+- **Before:** a cup with a notch in its rim, beside the wall's seam. The inset moves the notch's corner past the seam. The seam's end stood on an arc of the rim that is then gone, and the replacement was refused (`SeamPassed`). A wall whose seam stands alone was then turned clear of the notch and the replacement run again. The wall's seam of a cup with a rounded bottom stands on the round's and is not turned, so the four walls asked were refused.
+- **Now** (`scx_local::replace::seam_end`): the seam stays where it is, and its end goes on along the outline of its face. The rim's two arcs become one from the corner that passed, and the edge the seam now meets (the notch's floor, or the rim where a notch shrinks) is cut there. So too where the seam stood at the notch's corner, and where the corner lands on the seam. Decided from the moved curves and corners before anything is built.
+- pin `periodic_boundary_end`, `reconstruct_periodic_boundaries` -> `Work::seam_ends`, `seam_end::build` (replaced). Traced at 0b976da3bc with the seam 10 degrees from the notch: the four walls ask `periodic_boundary_end`, and no boundary plan is applied. The pin goes through the offset twice, its seams turned in between (`seams_clear_of_loops`), and builds on the second. Here no seam is turned for them.
+- Only a straight seam (a cylinder's or cone's ruling), followed the way the old one ran, and only where it meets its outline once. A side of the notch that lies along the seam is one meeting: each corner on it is joined to the next by a straight edge. A second meeting beyond, or a seam that leaves its face whole, is refused as before, and a wall whose seam turns is tried again as before. A seam on a circle keeps its old path: both ways round lead to its old end.
+- Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
+- Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
+- sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF9562 as built (12-26): a second chamfer a hair wider than the flat the first left
+
+- A box 10 wide, both long edges of its top chamfered by 5.00001, one call each: the second was refused, `Crease { Boolean(Defect(Piece)) }`; the same between about 5.000007 and 5.00003, with walls that lean, with
+  unlike sizes that together pass the width by as much, and where two fills meet over a groove's floor.
+- Cause: the second chamfer is wider than what is left of the flat, so the crease trim takes its region away. The region stood on the two supports, its chord's foot an edge in the flat's own plane a resolution or two
+  past the flat's end. The one call of both cuts prisms that pass clear of the faces (PF9472); this is the same fault in the other route, not one the second call could have read off the first.
+- Cure, `crease::Clear`: a chamfer's region between two planes carries its chord on past both feet and moves its corner out from the edge, a tenth of the shorter foot, so no side of it lies on a face of the body. It
+  takes the same material: a face that stands (or, under a fill, a hollow that opens) where the region passes over a support is looked for first, and with one there the region keeps its sides on the supports. The
+  shape is chosen once, before any Boolean, at every size. The pin's route is alike: it sections the body's faces by the chamfer's sheet and lays no solid on them.
+- Not so for a round (its arc is tangent to the supports), an end that a neighbour's region, a wall or a curved end face trims, or a fill kept behind walls.
+- **What stands there is read from bounds** (review 1321E, `Clear::holds_nothing`): a descent of the body's face boxes, then, for a face whose box is not clear, a plane's edges in their own hulls
+  (`Curve::hull_points`, so a bent edge counts by its bend) and a net's certified hulls over the spans it covers (`visit_hulls_over`: enclosed homogeneous points over positive weights), all projected in intervals,
+  with the rim's records and a zone of margin. A net run on past an open end, a net read by another's formula, a weight not shown positive, any other surface past its box: not shown clear, and the region keeps its sides
+  on the supports.
+- **A stored box may leave a piece of its face out** (review 1324M): it is made over `Face::uv_box`, cut to a net's open ends and, at a closed net's cut, by up to four roundings of the parameter (`cut_rounding`), so a
+  node's box over it may too. `past_its_box` tells such faces of nets and procedural surfaces (`Face::uv_reach_by` is not the uv box) and they are read whole before the descent, and once. The review's net, closed with period 1
+  from 2^34, hung a point 0.037 into what the region passes over and was cleared by the root's box. Since PF9314 its strip of 1 / 128 is in the box; one three roundings wide is not. A wide and a narrow one are pinned at 0 and +-2^34, each beside a flat one.
+- **What tells so is charged too** (review 1337D): a side of the uv box that was not cut reads nothing. For each one that was, every use's weights, points or spans are read some hundreds at a time, each batch charged and the
+  stop polled before it. A face far clear of the chamfer whose trim is a spline of 65,536 spans costs 524,280 units more than with one span (weights and points, for four sides), on a net and on a surface kept as its definition.
+- A pcurve on a chart at a shifted parameter is counted on its 3-D spline's own knots, over the range the enclosure takes back outward (`OnChart::spans_over`, review 1340E): 65,535 of them can be one number on the
+  shifted parameter. A part that would take in more than 257 spans is not read; the side is then not proved and stays as wide as the loops' own enclosure.
+- One edge can hold any number of spline spans: they are found by halving among the knots, and each is charged, the stop polled and its hull taken before the next, so no list of them is made.
+- The first build read `NurbsSurface::points()`. They need not be the surface: with a middle weight of 5 and the rest 2, scaled from the smallest numbers there are, nine points at 0.5 give a middle at 5 / 11. A block on
+  such a net over the rail lost 0.16697 mm3 to a complete chamfer, the Full check clean; never on main. Pinned beside a flat net.
+- The walk charges a unit for each node, face, edge and span and polls the stop. `CreaseError::Exhausted` is new; it and `Stopped` leave a crease trim as the insert's own, not as a refusal.
+- Measured against main (12eae4ae33), and again on the code after review 1324M with the same counts, two calls: seven pairs of walls, three places, first sizes 5, 3, 6.5 and 8 and the second from 4e-6 short to 1 past in 41 steps, both orders, Prove and Sample,
+  13,776 bodies: 2790 refused before, none now, so none of the cured falls back to a refusal; none wrong, every volume within 4e-10 of the clipped section. A groove at 13 hairs, both orders, six placements (first build):
+  refusals near 1.3e-5 and 2e-5 gone.
+- Six things near the rails (under the rail, a ledge along the whole wall, over the top, beside the wall, over the corner, past the end) at 14 gaps from 1e-6 to 2, ten second sizes, two first ones, both orders, Prove and
+  Sample, 6720 bodies: against main 524 more build and none is lost. 32 that the first build made are refused again as on main: 14 with a gap of
+  1e-5 and 18 with one of 0.5 or 0.50001, where the thing stands within the new margin of what the region passes over. 188 of those that build, all at gaps of 1e-6 and
+  1e-5, where the weld can change the edge the second chamfer has, are not the simple expected volume: 108 are that of the shorter edge to 1e-7 mm3; 80 are off by no more than the gap's own volume, at most 2e-5 mm3,
+  with no exact volume known apart from that. All are Full clean.
+- **Left as they were** (base alike): a groove tilted in space, exactly 1e-5 past its floor, is refused naming a smaller size (the plan reads it before the crease trim does). A body of nets read as planes, chamfered
+  in two calls whose sizes together reach the flat's width, is refused at every size (`Flatten`: the first chamfer's face is procedural); one of nets not read as planes is refused at the sizes where the second rail
+  lies on the first's within the resolution, and builds past them. A chamfer beside something that stands within a tenth of its size of the rail, and a zone more, keeps the refusal in the narrow band.
+- pin (0b976da3bc): builds the box in two calls at 5.000005, 5.00001, 5.0001 and 6 with these volumes; refuses one call from 5.00001 on.
+- Tests: scx-blend `two_calls.rs`, `crease/tests/over_supports.rs`. sampled: none. retries: none.
+- slow-downs: the walk (`// perf:`). Optimised dev build: 0.6M instructions on 25 faces, 36M on 2,005, 173M on 10,005 (the first build's own walk 0.09M, 8M, 41M). Nearly all of it is the edges of the two end faces,
+  one of which has as many as the body has teeth; the other faces go by their boxes. On the 2,005 faces, timed once each: region 7.3 ms (base 5.1), the Boolean after it 100 ms (base 294).

@@ -180,14 +180,16 @@ use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Place, Region, Segment};
 use scx_surface::blend::{
     Blend, ExactRound, Law, LawRound, Measure, NetError, Section, SmoothOrder, Support, linear,
@@ -254,6 +256,8 @@ pub enum CreaseError {
     /// A curved law's region is not written ([`crate::crease_net`]): a refusal where its
     /// faces' geometry gives it no exact form or does not close a solid.
     Region(RegionError),
+    /// The budget ran out.
+    Exhausted(Exhausted),
     /// Stopped.
     Stopped,
 }
@@ -272,7 +276,18 @@ impl CreaseError {
             Self::Flatten(e) => e.kind(),
             Self::Net(e) => e.kind(),
             Self::Surface(e) => e.kind(),
+            Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// The insert's error for this: its own where the call was stopped or its budget ran out, which
+    /// no caller takes for a refusal, else what `named` makes of it.
+    pub(crate) fn or(self, named: impl FnOnce(Self) -> InsertError) -> InsertError {
+        match self {
+            Self::Exhausted(e) => InsertError::Exhausted(e),
+            Self::Stopped => InsertError::Stopped,
+            cause => named(cause),
         }
     }
 }
@@ -292,6 +307,7 @@ impl core::fmt::Display for CreaseError {
             Self::Net(e) => write!(f, "a curved law's net is not made: {e}"),
             Self::Surface(e) => write!(f, "a curved law's net is no surface: {e}"),
             Self::Region(e) => write!(f, "a curved law's region is not written: {e}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
         }
     }
@@ -2959,10 +2975,10 @@ fn prepare(
             Ok(Ok(w)) => w,
             Ok(Err(why)) => return Err(refuse(why)),
             Err(cause) => {
-                return Err(InsertError::Crease {
+                return Err(cause.or(|cause| InsertError::Crease {
                     chain: r.chain,
                     cause,
-                });
+                }));
             }
         };
         regions.push(made);
@@ -3024,9 +3040,11 @@ fn prepare(
             budget.charge(1)?;
             // the cut's point is the vertex ([`crossed`])
             let at = c.map_or(r.start, |c| c.at);
-            let crease = |cause| InsertError::Crease {
-                chain: r.chain,
-                cause,
+            let crease = |cause: CreaseError| {
+                cause.or(|cause| InsertError::Crease {
+                    chain: r.chain,
+                    cause,
+                })
             };
             let piece = match corner_piece((r, rb), (o, ob), at, body, budget, cx) {
                 Ok(Ok(p)) => p,
@@ -10561,8 +10579,15 @@ fn region(
     let Some(bulge) = bulge(r) else {
         return Ok(Err(RollWhy::Section));
     };
+    // a chamfer's region passes clear of its supports where nothing stands there ([`Clear`])
+    // perf: PF9562: one descent of the body's face boxes a chamfer, which its Boolean reads too,
+    // and the edges or net of each face whose box meets what the region passes over
+    let wide = match Clear::of(r, cuts).filter(|_| walls.is_empty() && foot.is_none()) {
+        Some(c) if c.holds_nothing(body, budget, cx.stop)? => Some(c),
+        _ => None,
+    };
     // a parallelogram about the section, a little wider: the slab's lines along the edge
-    let eps = 0.05 * size + bulge;
+    let eps = 0.05 * size + bulge + if wide.is_some() { CLEAR * size } else { 0.0 };
     let (sa, sb) = (fa.length(), fb.length());
     let quad = [
         ua * -eps + ub * -eps,
@@ -10660,7 +10685,17 @@ fn region(
         }
         None => Segment::line(from, to),
     };
-    let segs = vec![side(0, p, a), mid, side(1, b, p)];
+    let segs = match &wide {
+        Some(c) => {
+            let [p, a, b] = c.section.map(local);
+            vec![
+                Segment::line(p, a),
+                Segment::line(a, b),
+                Segment::line(b, p),
+            ]
+        }
+        None => vec![side(0, p, a), mid, side(1, b, p)],
+    };
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
     let (lo, hi) = ts
@@ -10730,6 +10765,327 @@ fn region(
     };
     let id = round.id();
     Ok(Ok((w, id)))
+}
+
+/// How far a chamfer's region passes over its supports, in its shorter foot ([`Clear`]).
+const CLEAR: f64 = 0.1;
+
+/// The section of a chamfer's region passed clear of the two planes it stands on (row `PF9562`):
+/// its chord carried on past both feet and its corner moved out from the edge, so no side of the
+/// region lies on a face of the body. With sides on the supports the chord's foot is an edge in a
+/// face's own plane, and where the face ends within a resolution or two of it (what a chamfer
+/// before this one left of a flat, `carry_on::cutter` in one call) the Boolean cannot tell the two
+/// lines apart. The chord's plane crosses every face, as the pin sections the body's faces by the
+/// chamfer's sheet.
+struct Clear {
+    /// The corner and the chord's ends, from the edge.
+    section: [Vec3; 3],
+    /// The planes through these points square to these unit vectors, which what a face reaches is
+    /// read from ([`Reaches`]): the two that end the region, towards it; then for each support the
+    /// support, away from the region's own side, and the edge, along the foot.
+    from: [(Point3, Vec3); 6],
+    /// For each support how far the region goes past it, and its reach along the foot there.
+    over: [(f64, [f64; 2]); 2],
+}
+
+/// How far something reaches along each of [`Clear::from`].
+type Reaches = [Ivl; 6];
+
+impl Clear {
+    /// `r`'s, where it is a chamfer of one size between two planes along a line, each end cut by a
+    /// plane alone or run on through one. `None` for any other: the region stands on its supports.
+    fn of(r: &Round, cuts: &[Cut; 2]) -> Option<Self> {
+        let chord = r.circle.is_none()
+            && r.turned.is_none()
+            && r.taper.is_none()
+            && r.walls.iter().all(Option::is_none);
+        let ends = cuts.iter().all(|c| {
+            c.gap.is_none() && c.crossing.is_none() && c.wall.is_none() && c.end_wall.is_none()
+        });
+        if !(chord && ends) {
+            return None;
+        }
+        let [fa, fb] = r.feet;
+        let (ua, ub) = (unit(fa)?, unit(fb)?);
+        let (la, lb) = (fa.length(), fb.length());
+        // over both supports by the same height
+        let by = CLEAR * la.min(lb);
+        let section = [
+            (ua + ub) * -by,
+            fa + (fa - fb) * (by / lb),
+            fb + (fb - fa) * (by / la),
+        ];
+        let over = |(f, u): (Vec3, Vec3), other: Vec3, [own, far]: [Vec3; 2]| {
+            let n = unit(u * other.dot(u) - other)?;
+            let [p, h] = [section[0], far].map(|q| (q.dot(u), q.dot(n)));
+            // where the side from the corner to the other end comes through the support
+            let through = p.0 + (h.0 - p.0) * (p.1 / (p.1 - h.1));
+            let reach = [p.0.min(through), own.dot(u).max(f.dot(u))];
+            reach
+                .iter()
+                .all(|x| x.is_finite())
+                .then_some((n, u, (p.1, reach)))
+        };
+        let [_, a, b] = section;
+        let (na, ua, over_a) = over((fa, ua), fb, [a, b])?;
+        let (nb, ub, over_b) = over((fb, ub), fa, [b, a])?;
+        let [c, d] = cuts;
+        let towards = |c: &Cut, other: &Cut| c.normal * (other.at - c.at).dot(c.normal).signum();
+        Some(Self {
+            section,
+            from: [
+                (c.at, towards(c, d)),
+                (d.at, towards(d, c)),
+                (r.start, na),
+                (r.start, ua),
+                (r.start, nb),
+                (r.start, ub),
+            ],
+            over: [over_a, over_b],
+        })
+    }
+
+    /// How far the box `q` reaches.
+    fn reach(&self, q: [Ivl; 3]) -> Reaches {
+        let [x, y, z] = q;
+        self.from.map(|(o, d)| {
+            (x - Ivl::from(o.x)) * Ivl::from(d.x)
+                + (y - Ivl::from(o.y)) * Ivl::from(d.y)
+                + (z - Ivl::from(o.z)) * Ivl::from(d.z)
+        })
+    }
+
+    /// Whether what reaches no farther than `reach` by more than `gap` is all outside what the
+    /// region passes over: past an end or under a support, or on it, within the approximation
+    /// tolerance (the support itself is there), or a zone clear of the rest, more than the region's
+    /// own places round by.
+    fn is_outside(&self, reach: &Reaches, gap: f64, res: Resolution) -> bool {
+        let [c, d, ha, wa, hb, wb] = reach;
+        let (on, off) = (res.approx().mm(), gap + res.zone().mm());
+        c.hi + gap <= on
+            || d.hi + gap <= on
+            || [(ha, wa), (hb, wb)]
+                .iter()
+                .zip(self.over)
+                .all(|((h, w), (height, [from, to]))| {
+                    h.hi + gap <= on
+                        || h.lo - off >= height
+                        || w.lo - off >= to
+                        || w.hi + off <= from
+                })
+    }
+
+    /// Whether no face of `body` is where the region passes over a support: what is there is all
+    /// air at a convex edge and all material at a concave one, so the region takes, or adds, what
+    /// it does with its sides on the supports. Each face is held in its box, then in
+    /// [`Clear::reach_of`]; one not shown outside so is one in the way. A face its box may not
+    /// hold ([`past_its_box`]) is read by itself first, since neither its box nor a node's over it
+    /// can clear it, and not again in the descent.
+    ///
+    /// # Errors
+    ///
+    /// [`CreaseError::Exhausted`] and [`CreaseError::Stopped`]: a unit for each node, face, span
+    /// of an edge or a net, and use, weight and point of a pcurve read.
+    fn holds_nothing(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CreaseError> {
+        let res = body.resolution();
+        // a face's box is grown by all its rim records and the zone
+        let boxed = |b: &Extent3d| {
+            let (lo, hi) = (b.min(), b.max());
+            let q = [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)].map(|(lo, hi)| Ivl::new(lo, hi));
+            self.is_outside(&self.reach(q), 0.0, res)
+        };
+        let tree = body.face_tree();
+        if !tree.unboxed().is_empty() {
+            return Ok(false);
+        }
+        let mut read = BTreeSet::new();
+        for f in body.faces() {
+            step(budget, stop)?;
+            if let Some(uv) = past_its_box(f, budget, stop)? {
+                if !self.is_clear_of(f, Some(uv), res, budget, stop)? {
+                    return Ok(false);
+                }
+                read.insert(f.id());
+            }
+        }
+        let mut stack: Vec<_> = tree.root().into_iter().collect();
+        while let Some(node) = stack.pop() {
+            step(budget, stop)?;
+            if boxed(&node.bounding_box()) {
+                continue;
+            }
+            if let Some(two) = node.children() {
+                stack.extend(two);
+                continue;
+            }
+            for (id, b) in node.faces() {
+                step(budget, stop)?;
+                if boxed(b) || read.contains(id) {
+                    continue;
+                }
+                let Some(f) = body.face(*id) else {
+                    return Ok(false);
+                };
+                if !self.is_clear_of(f, f.uv_box(), res, budget, stop)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the face `f`, held by `uv`, is shown outside by [`Clear::reach_of`], its rim's
+    /// records included.
+    fn is_clear_of(
+        &self,
+        f: scx_brep::Face<'_>,
+        uv: Option<Extent2d>,
+        res: Resolution,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CreaseError> {
+        let gap = f.rim_accuracy().map_or(0.0, |a| a.length().mm());
+        let reach = self.reach_of(f, uv, budget, stop)?;
+        Ok(reach.is_some_and(|x| self.is_outside(&x, gap, res)))
+    }
+
+    /// How far the bounded face `f`, held by `uv`, reaches, to within its records: a plane's in the hull of its
+    /// edges, each in its own hull ([`Curve::hull_points`]) or its box; a net's in the certified
+    /// hulls of the spans it lies over, its points divided by positive weights with their rounding.
+    /// `None` for a face on another surface, one that runs on past an open end of its net, which
+    /// no span holds, and one on a piece that is read by the formula of the net it is cut from and
+    /// not by its own points.
+    fn reach_of(
+        &self,
+        f: scx_brep::Face<'_>,
+        uv: Option<Extent2d>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Reaches>, CreaseError> {
+        let mut all: Option<Reaches> = None;
+        let mut take = |q: [Ivl; 3]| {
+            let x = self.reach(q);
+            match &mut all {
+                None => all = Some(x),
+                Some(all) => all.iter_mut().zip(x).for_each(|(a, x)| *a = a.hull(x)),
+            }
+        };
+        match f.surface() {
+            Surface::Plane(_) => {
+                for e in f.uses().map(scx_brep::Use::edge) {
+                    step(budget, stop)?;
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        continue;
+                    };
+                    let (lo, hi) = (interval.min(), interval.max());
+                    let inner = match curve {
+                        Curve::Nurbs(n) => {
+                            let ks = n.knots();
+                            let ends = [
+                                ks.partition_point(|k| *k <= lo),
+                                ks.partition_point(|k| *k < hi),
+                            ];
+                            ks.get(ends[0]..ends[1]).unwrap_or_default()
+                        }
+                        _ => &[],
+                    };
+                    // span by span, since one edge can have any number of them
+                    let mut from = lo;
+                    for &to in inner.iter().chain([&hi]) {
+                        step(budget, stop)?;
+                        if to == from && from > lo {
+                            continue;
+                        }
+                        let Some((points, by)) = curve.hull_points(from, to) else {
+                            let Some(b) = e.curve_box() else {
+                                return Ok(None);
+                            };
+                            let (lo, hi) = (b.min(), b.max());
+                            take(
+                                [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)]
+                                    .map(|(lo, hi)| Ivl::new(lo, hi)),
+                            );
+                            break;
+                        };
+                        for p in points {
+                            take([p.x, p.y, p.z].map(|x| Ivl::from(x) + Ivl::new(-by, by)));
+                        }
+                        from = to;
+                    }
+                }
+            }
+            Surface::Nurbs(n) if core::ptr::eq(n.formula(), &raw const **n) => {
+                let Some(uv) = uv else {
+                    return Ok(None);
+                };
+                let d = n.domain();
+                let held = |axis, [lo, hi]: [f64; 2], [from, to]: [f64; 2]| {
+                    n.period(axis).is_some() || (from <= lo && hi <= to)
+                };
+                let (u, v) = (ParamAxis::U, ParamAxis::V);
+                if !(held(u, [uv.x_min(), uv.x_max()], [d.x_min(), d.x_max()])
+                    && held(v, [uv.y_min(), uv.y_max()], [d.y_min(), d.y_max()]))
+                {
+                    return Ok(None);
+                }
+                let mut halt = None;
+                let seen = n.visit_hulls_over(&uv, |hull| {
+                    halt = step(budget, stop).err();
+                    if halt.is_some() {
+                        return None;
+                    }
+                    hull.points().iter().for_each(|q| take(*q));
+                    Some(())
+                });
+                if let Some(e) = halt {
+                    return Err(e);
+                }
+                if seen.is_none() {
+                    return Ok(None);
+                }
+            }
+            _ => return Ok(None),
+        }
+        Ok(all)
+    }
+}
+
+/// The parameters `f` reaches ([`scx_brep::Face::uv_reach_by`]) where it may run on past the box it is
+/// stored with, which holds the surface over [`scx_brep::Face::uv_box`] alone: that is cut to the open
+/// ends of the surface's domain, and at a net's period by a few roundings of its parameters, however
+/// wide those are (rows `PF7782`, `PF9314`). `None` where the stored box holds the face.
+///
+/// Of the analytic surfaces only the sphere has a bounded direction that is cut there, at its poles. A
+/// face past a pole goes no farther from it than its records and the zone, which the stored box is
+/// grown by, and the pole is in the box.
+///
+/// perf: the loops' stored numbers read once for each side that was cut, and charged.
+fn past_its_box(
+    f: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CreaseError> {
+    if !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return Ok(None);
+    }
+    let reach = f.uv_reach_by(|n| steps(n, budget, stop))?;
+    Ok(reach.filter(|_| reach != f.uv_box()))
+}
+
+/// One unit of the budget, and whether the call is stopped.
+fn step(budget: &mut Budget, stop: &Stop) -> Result<(), CreaseError> {
+    steps(1, budget, stop)
+}
+
+/// `n` units of the budget, and whether the call is stopped.
+fn steps(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), CreaseError> {
+    stop.check().map_err(|_| CreaseError::Stopped)?;
+    budget.charge(n).map_err(CreaseError::Exhausted)
 }
 
 /// The apex of `c`, the unit axis from it along the nappe that holds `c`'s circle, and the
@@ -12616,9 +12972,12 @@ impl scx_brep::Located for CreaseError {
             Self::SideUnread { face } => {
                 vec![scx_brep::Locus::Entity(Entity::Face(*face))]
             }
-            Self::NoRound | Self::PastEnds | Self::Net(..) | Self::Surface(..) | Self::Stopped => {
-                Vec::new()
-            }
+            Self::NoRound
+            | Self::PastEnds
+            | Self::Net(..)
+            | Self::Surface(..)
+            | Self::Exhausted(_)
+            | Self::Stopped => Vec::new(),
         }
     }
 }
@@ -12635,6 +12994,8 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
+
+    mod over_supports;
 
     /// A circle once round is the same started at any point; a part of it, two turns of it,
     /// the other way round or another circle is not.
@@ -13843,11 +14204,22 @@ mod tests {
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let wedge = |b: &Brep, x0: f64, cx: &mut Cx<'_>| {
-            let (r, cuts) = chamfer(b, x0, 0.0, 1.0);
-            region(&r, &cuts, &[], None, b, &mut Budget::unlimited(), cx)
-                .unwrap()
-                .unwrap()
-                .0
+            // its sides on the two faces, whatever section [`region`] takes: which piece of a split
+            // chamfer keeps the face's id hangs on it, and the tests need the one they cut away to
+            let (r, _) = chamfer(b, x0, 0.0, 1.0);
+            let [fa, fb] = r.feet;
+            let frame = Frame::new(r.start, r.dir, unit(fa).unwrap()).unwrap();
+            let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
+            let local = |w: Vec3| Point2::new(w.dot(x), w.dot(y));
+            let (p, q, t) = (Point2::ORIGIN, local(fa), local(fb));
+            let sides = vec![
+                Segment::line(p, q),
+                Segment::line(q, t),
+                Segment::line(t, p),
+            ];
+            let section = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+            extrude(&section, &frame, span, cx).unwrap().body
         };
         let block = cuboid([0.0, 0.0, -15.0], [30.0, 20.0, 15.0]);
         let w = wedge(&block, 0.0, &mut cx);
