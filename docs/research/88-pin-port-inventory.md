@@ -174548,3 +174548,9 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - A ball whose circle ends short of the rim but passes over the rim by less than the resolution touches it there: the union says `Pinched` at that point of the rim, and rightly.
 - pin: solidcore (e5dbdcde30) joins at the zone, cuts nothing and shares nothing up to 1.5e-5; not followed (docs/12 `bodies-the-resolution-deep-in-each-other-left-apart`).
 - Tests: scx-boolean `ball_at_the_zone.rs`, `ball_ring/tests.rs`; scx-ssi `seam_circles.rs`; `thin_lens.rs` changes its answer for a ball on a block at the zone, from the weld to the circle. Acid test 4's `final` and `pair` are held to their truths. sampled: none. retries: none. slow-downs: three exact dot products for a ball's seam on a plane's face with no hit; closed forms only.
+
+## PF10409 as built (12-27): a round whose reading ran out of work is not called untangent
+
+- **Cause.** `scx_local::blend::identify` answers a tangency its proof could not finish as undecided, also where the work ran out. The offset's readers took that as an answer about the part: `BlendWhy::NotTangent`, or no round at all.
+- **Cure:** `blends::identified`, used by the face offset, the readers of net rounds and the direct moves: undecided after a step budget ran out is `Exhausted`. Undecided on enough work is as before.
+- sampled: none. retries: none. slow-downs: none. Tests: `spent_chain`.
