@@ -15,7 +15,7 @@
 //!
 //! Not named is what lies outside of the results (the model, plans, resources; statistics are
 //! named), the address of another document, how many digits a value claims, and any element of
-//! another namespace. White space round a text is not kept.
+//! another namespace. White space round a text is kept only for report numbers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,8 +72,26 @@ pub struct ResultSet {
     /// When the inspection started (`InspectionStart`), the document's own `xs:dateTime`. One
     /// without a zone at its end says no zone.
     pub started: Option<String>,
+    /// The plan this set names in its own `InspectionTraceability`. No plan is opened.
+    pub plan: Option<PlanReference>,
+    /// The set's `ReportNumber`, kept as text, including any leading zeroes.
+    pub report_number: Option<String>,
     /// The measured characteristics, in the document's order.
     pub measurements: Vec<Measurement>,
+}
+
+/// The plan an inspection names (QIF 3.0 `InspectionTraceabilityType`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanReference {
+    /// `ReferencedQIFPlan` names the plan in [this document](Results::document).
+    ThisFile,
+    /// `ReferencedQIFPlanInstance` names a plan instance by persistent identifiers.
+    Instance {
+        /// The plan instance's `ItemQPId`.
+        item: Uuid,
+        /// Every `DocumentQPId` in order. An empty list leaves the document unspecified.
+        documents: Vec<Uuid>,
+    },
 }
 
 /// A measured characteristic.
@@ -184,7 +202,7 @@ pub enum Skipped {
         /// The result set's number; `None` for what is in none.
         set: Option<u32>,
         /// Its name (`MeasuredFeatures`), after the element it is in where that is read as a
-        /// part of the same thing (`InspectionTraceability/ReportNumber`, `Value/meanError`).
+        /// part of the same thing (`InspectionTraceability/InspectionEnd`, `Value/meanError`).
         name: String,
         /// The measurements or, outside of a set, the parts measured that have it, by their
         /// numbers; none for what the set or the results have themselves.
@@ -465,6 +483,53 @@ fn time(
     None
 }
 
+/// A `QPIdFullReferenceType` carries one item and zero or more documents. Losing the
+/// only document would turn a scoped reference into an unscoped one.
+fn plan_instance(at: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
+    let mut item = None;
+    let mut documents = Vec::new();
+    for c in at.children() {
+        match c.name() {
+            "ItemQPId" if item.is_none() => item = Some(c.uuid().ok()?),
+            "ItemQPId" => return None,
+            "DocumentQPId" => documents.push(c.uuid().ok()?),
+            name => unread.add(
+                Some("InspectionTraceability/ReferencedQIFPlanInstance"),
+                name,
+                None,
+            ),
+        }
+    }
+    Some(PlanReference::Instance {
+        item: item?,
+        documents,
+    })
+}
+
+/// The two plan elements are alternatives. Name an unusable or ambiguous reference and
+/// keep the rest of the inspection, without choosing by order.
+fn plan(trace: At<'_, '_>, unread: &mut Unread) -> Result<Option<PlanReference>, Wrong> {
+    let local = trace.only("ReferencedQIFPlan")?;
+    let instance = trace.only("ReferencedQIFPlanInstance")?;
+    let reference = match (local, instance) {
+        // The schema fixes the value to ThisFile even for an empty element.
+        (Some(p), None) => {
+            let token = p.text().trim_matches([' ', '\t', '\r', '\n']);
+            let local = p.text().is_empty() || token == "ThisFile";
+            (local && !p.has_children() && p.given("xId").is_none())
+                .then_some(PlanReference::ThisFile)
+        }
+        (None, Some(p)) => plan_instance(p, unread),
+        _ => None,
+    };
+    if reference.is_none() {
+        for p in [local, instance].into_iter().flatten() {
+            unread.add(Some(trace.name()), p.name(), None);
+        }
+    }
+    Ok(reference)
+}
+
 /// The verdict on the set or part `of`; one that is none is named.
 fn inspection(
     at: Option<At<'_, '_>>,
@@ -573,6 +638,8 @@ impl<'t, 'a> Reader<'t, 'a> {
         let set = s.id()?;
         let mut unread = Unread::default();
         let mut started = None;
+        let mut reference = None;
+        let mut report_number = None;
         // What the measurements lack, named after what the set does.
         let mut lost = Vec::new();
         let mut measurements = Vec::new();
@@ -581,8 +648,22 @@ impl<'t, 'a> Reader<'t, 'a> {
                 "InspectionTraceability" => {
                     s.only("InspectionTraceability")?;
                     started = part.only("InspectionStart")?;
+                    reference = plan(part, &mut unread)?;
+                    if let Some(report) = part.only("ReportNumber")? {
+                        if report.has_children() {
+                            unread.add(Some(part.name()), report.name(), None);
+                        } else {
+                            report_number = Some(report.text().to_owned());
+                        }
+                    }
                     for c in part.children() {
-                        if c.name() != "InspectionStart" {
+                        if !matches!(
+                            c.name(),
+                            "InspectionStart"
+                                | "ReportNumber"
+                                | "ReferencedQIFPlan"
+                                | "ReferencedQIFPlanInstance"
+                        ) {
                             unread.add(Some(part.name()), c.name(), None);
                         }
                     }
@@ -637,6 +718,8 @@ impl<'t, 'a> Reader<'t, 'a> {
             status: inspection(s.only("InspectionStatus")?, set, skipped)?,
             components,
             started: time(started, set, None, skipped),
+            plan: reference,
+            report_number,
             measurements,
         })
     }
