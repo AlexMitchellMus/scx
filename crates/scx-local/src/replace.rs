@@ -5431,7 +5431,8 @@ impl Work<'_, '_> {
         // When two cone bands share a complete rim, their seam
         // vertex is common even if the two zero angles differ. If
         // their frames turn together, keep each seam's own angle.
-        // Leave an independently replaced band to the usual placement.
+        // Leave an independently replaced band to the usual placement,
+        // and a pair whose new zero angles already meet at the rim.
         let pair = match (&old, &new) {
             (Surface::Cone(a), Surface::Cone(b))
                 if !same
@@ -5439,7 +5440,7 @@ impl Work<'_, '_> {
                     && a.radius() == b.radius()
                     && a.half_angle() == b.half_angle() =>
             {
-                let turned = |g| {
+                let turned = |g, rim: f64| {
                     let Surface::Cone(c) = self.body.face(g)?.surface() else {
                         return None;
                     };
@@ -5457,8 +5458,10 @@ impl Work<'_, '_> {
                         (on(a.frame(), x) - on(b.frame(), y)).length()
                             <= scx_num::certified::gamma(32)
                     };
+                    let zeros = b.frame().x().as_vec() - d.frame().x().as_vec();
                     Some(
-                        c.sense() == d.sense()
+                        zeros.length() * rim > self.tol
+                            && c.sense() == d.sense()
                             && c.radius() == d.radius()
                             && c.half_angle() == d.half_angle()
                             && agrees(c.frame().x().as_vec(), d.frame().x().as_vec())
@@ -5472,12 +5475,13 @@ impl Work<'_, '_> {
                             && matches!(
                                 e.shape(),
                                 EdgeShape::Curve {
-                                    curve: Curve::Circle(_),
+                                    curve: Curve::Circle(c),
                                     ..
-                                }
+                                } if e.fins().any(|fin| {
+                                    fin.face != f
+                                        && turned(fin.face, c.radius().mm()) == Some(true)
+                                })
                             )
-                            && e.fins()
-                                .any(|fin| fin.face != f && turned(fin.face) == Some(true))
                     })
                 })
             }
