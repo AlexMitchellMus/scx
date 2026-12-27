@@ -24,8 +24,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
+use scx_brep::{Brep, Edge, EdgeId, Entity, FaceId, VertexId};
 use scx_local::blend::Recognised;
 use scx_local::{LocalError, TANGENT_ANGLE};
 use scx_num::budget::{Budget, Stop};
@@ -76,7 +76,9 @@ pub fn flat_ends(
     Ok(out)
 }
 
-/// `faces` with the flat ends of the rounds among them: what comes off `body` when those rounds do.
+/// `faces` with the flat ends of the rounds and the square ends of the blends among them
+/// ([`crate::square_ends_of`]): what comes off `body` when those blends do. [`say_ends_gone`] tells
+/// the caller which they were.
 /// A face is read as a round only where a flat could go on from a curved face beside it
 /// ([`may_end_flat`]), and then by [`scx_local::blend::identify`], which names its supports.
 ///
@@ -94,6 +96,17 @@ pub fn with_flat_ends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
     let mut out = faces.to_vec();
+    match crate::square_ends_of(body, faces, &mut cx.budget(), cx.stop) {
+        Ok(ends) => {
+            for face in ends.iter().flat_map(crate::SquareEnd::faces) {
+                if !out.contains(&face) {
+                    out.push(face);
+                }
+            }
+        }
+        Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+        Err(_) => {}
+    }
     let mut budget = cx.budget();
     for &f in faces {
         match may_end_flat(body, f, &mut budget, cx.stop) {
@@ -125,6 +138,28 @@ pub fn with_flat_ends(
         }
     }
     Ok(out)
+}
+
+/// `done`, the deletion of `picked` from `body` with the ends `gone` holds besides
+/// ([`with_flat_ends`]), saying each such end and the picked blend it went with.
+#[must_use]
+pub fn say_ends_gone<K>(
+    mut done: Done<K>,
+    body: &Brep,
+    picked: &[FaceId],
+    gone: &[FaceId],
+) -> Done<K> {
+    for &end in gone.iter().filter(|f| !picked.contains(f)) {
+        let Some(blend) = about(body, end).find(|f| picked.contains(f)) else {
+            continue;
+        };
+        done.report.warnings.push(Warning {
+            entity: Entity::Face(end),
+            kind: WarningKind::EndWentWithBlend { blend },
+        });
+    }
+    done.report.warnings.sort();
+    done
 }
 
 /// Whether a flat could go on from a curved face at an end of `blend`, whatever its supports: at a
@@ -290,7 +325,7 @@ fn goes_on_from(body: &Brep, blend: FaceId, (wall, curved): (FaceId, FaceId), e:
 }
 
 /// The faces across `f`'s edges.
-fn about(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> + '_ {
+pub(crate) fn about(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> + '_ {
     body.face(f)
         .into_iter()
         .flat_map(scx_brep::Face::uses)
@@ -313,7 +348,7 @@ fn in_plane_of(body: &Brep, f: FaceId, g: FaceId, e: EdgeId) -> bool {
 }
 
 /// A point and the unit normal of the plane `s` is, or, a net, lies within `tol` of all over.
-fn plane_of(s: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
+pub(crate) fn plane_of(s: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
     match s {
         Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
         Surface::Nurbs(net) => {

@@ -125,6 +125,7 @@ mod end_notes;
 mod end_read;
 mod end_sheet;
 mod end_tight;
+mod ends;
 mod ends_shown;
 mod enters_past_end;
 mod error;
@@ -219,9 +220,12 @@ mod side_trim;
 mod size;
 mod split_back;
 mod split_support;
+mod square_end;
+mod square_fill;
 mod square_run;
 mod stand_in;
 mod still_line;
+mod straight_on;
 mod strip;
 mod strip_end;
 mod strip_inside;
@@ -268,12 +272,16 @@ pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
 pub use delete_later::delete_faces_past_later_round;
 pub use end_face::EndFaceStep;
 pub use end_notes::{ends_by_choice, ends_that_follow};
+pub use ends::{
+    BlendEnd, EndAt, EndAtWhy, EndChoice, EndRecord, EndStyle, EndsNow, NoChoice, OldRule,
+    RunOnWhy, blend_ends,
+};
 pub use ends_shown::{EndsShown, Kept, ends_shown};
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scale, setback_fill};
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
-pub use flat_end::{FlatEnd, flat_ends, with_flat_ends};
+pub use flat_end::{FlatEnd, flat_ends, say_ends_gone, with_flat_ends};
 pub use foot::Unread;
 pub use geom::{
     BlendFace, CapPiece, Crest, FaceEnd, FaceRail, FarCut, GeomError, Lens, NextValley, Rib,
@@ -320,6 +328,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_at_wedge};
 pub use split_back::BackError;
+pub use square_end::{SquareEnd, square_end_at, square_ends, square_ends_of};
 pub use tangent_roll::ROLL_BASIS;
 pub use too_small::{least_round, radius_supported};
 pub use touching_faces::TouchingError;

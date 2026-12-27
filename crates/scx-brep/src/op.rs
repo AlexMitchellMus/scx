@@ -1703,6 +1703,18 @@ pub enum WarningKind {
         /// The flat's width.
         has: Mm,
     },
+    /// A blend was asked to run on past the ends of its edges, and none of them has a choice: each
+    /// runs out of the part there already, or has no end (row `PF7967`, Brett D166). The body is
+    /// the one it would be without asking. The entity is the first picked edge by id, an id of the
+    /// body given. An end without a choice beside one that has it is not named.
+    RunOnChangedNothing,
+    /// The flat face a blend stopped in went with the blend, though it was not picked: it is the
+    /// blend's own end, and has no place on the body without it (row `PF9234`). The entity is that
+    /// face, an id of the body given.
+    EndWentWithBlend {
+        /// The picked blend it was the end of.
+        blend: FaceId,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).

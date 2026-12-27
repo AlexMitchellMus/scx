@@ -505,6 +505,10 @@ pub enum BlendWhy {
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
     Chain,
+    /// Three rounds or more meet in one point with no other face there, so that one blend of them all may
+    /// give another corner ([`BlendWhy::Chain`]), and which of them each new edge belongs to is not told:
+    /// alike rounds between the same two faces, whose pieces of the edge can't be matched (row `PF9234`).
+    WhichEdge,
     /// The blend's supports are not one face on each side.
     Supports,
     /// The blend's size is a law, offsets or setbacks: reblending those is not built.
@@ -556,6 +560,13 @@ pub enum BlendWhy {
     /// ordinary face it would be cut where the moved face now passes, and touch it no more
     /// (row `PF8350`).
     Unread,
+    /// The round stops square at the round `at` of another radius, both tangent to one face there,
+    /// and both grow with the body. Grown, they meet along a curve that starts in the point where
+    /// they touch the face and each other, and that curve is not built (row `PF9234`).
+    StopsAt {
+        /// The round it stops at.
+        at: FaceId,
+    },
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -764,6 +775,12 @@ impl fmt::Display for OffsetUnsupported {
                 ..
             } => {
                 "the round or chamfer round a boss's foot would be left hanging over the edge of the moved face or of a round that follows it"
+            }
+            Self::Blend {
+                why: BlendWhy::StopsAt { .. },
+                ..
+            } => {
+                "a round stops square at a round of another radius, and the wall that grows from both is not built"
             }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
             Self::Hole { why, .. } => match why {
@@ -1426,11 +1443,13 @@ impl scx_brep::Located for BlendWhy {
         match self {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Cut { by } => by.map_or_else(Vec::new, |f| f.loci()),
+            Self::StopsAt { at } => at.loci(),
             Self::Distance
             | Self::Hanging
             | Self::NotExact
             | Self::OtherPatch
             | Self::Chain
+            | Self::WhichEdge
             | Self::Supports
             | Self::Size
             | Self::NoEdge

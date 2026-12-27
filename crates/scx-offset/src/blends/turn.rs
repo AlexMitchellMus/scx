@@ -144,12 +144,15 @@ fn take_off(
     if let Picks::Corner { patch, .. } = picks {
         return Err(unsupported(patch, BlendWhy::Chain));
     }
-    stop::collect_ends(body, faces, &mut carried);
+    stop::collect_ends(body, faces, &mut carried, cx)?;
+    cx.metered(&mut budget, |cx| {
+        stop::under_square_ends(body, faces, &mut carried, &asks, cx)
+    })?;
     let stop::Layers {
         outer,
         middle,
         inner,
-    } = stop::layers(body, &carried)?;
+    } = stop::layers(body, &carried, cx)?;
     // The end triangles of nested bevels stay until their own layer.
     // Refuse an explicitly picked triangle before any layer is removed.
     let between = with_ends(body, &middle, faces, cx)?;
@@ -507,7 +510,7 @@ fn apply_turn<K>(
         outer,
         middle,
         inner,
-    } = stop::layers(body, carried)?;
+    } = stop::layers(body, carried, cx)?;
     let laid = (bridges, Offsetting::Faces, mixed_patch);
     let mut out = rebuild(
         body,
@@ -537,7 +540,7 @@ fn apply_turn<K>(
         },
     )?;
     for c in carried {
-        stop::restore(body, c, &mut out)?;
+        stop::restore(body, c, &mut out, cx)?;
         let mut found = false;
         for id in out.changes.faces.kept(c.face) {
             let Some(face) = out.body.face(id) else {
@@ -690,8 +693,9 @@ fn upright(body: &Brep, faces: &[FaceId]) -> Option<(FaceId, [FaceId; 2])> {
 }
 
 /// [`heal`] of a user's pick: the bare ends of a bevel across a round's
-/// end arc go with it and are said ([`end_bevel`]). A step inside another
-/// operation asks [`heal`] itself, which takes and says nothing more.
+/// end arc go with it and are said ([`end_bevel`]), and so is the flat a
+/// blend stopped in ([`scx_blend::say_ends_gone`]). A step inside another
+/// operation asks [`heal`] itself, which says nothing of them.
 pub(crate) fn heal_picked(
     body: &Brep,
     faces: &[FaceId],
@@ -699,8 +703,14 @@ pub(crate) fn heal_picked(
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let mut picks = faces.to_vec();
     let ends = end_bevel::include(body, &mut picks, cx.stop)?;
-    match heal(body, &picks, cx) {
-        Ok(done) => Ok(ends.say(done)),
+    let mut gone = Vec::new();
+    match heal_with(body, &picks, &mut gone, cx) {
+        Ok(done) => Ok(scx_blend::say_ends_gone(
+            ends.say(done),
+            body,
+            &picks,
+            &gone,
+        )),
         Err(OffsetError::Local(error)) => Err(OffsetError::Local(ends.name(body, error))),
         Err(error) => Err(error),
     }
@@ -711,9 +721,25 @@ pub(crate) fn heal(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    heal_with(body, faces, &mut Vec::new(), cx)
+}
+
+/// [`heal`], `gone` left with the faces deleted where the blends' own ends were read: `faces` and
+/// those ends.
+fn heal_with(
+    body: &Brep,
+    faces: &[FaceId],
+    gone: &mut Vec<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    if let Some(off) = super::Aside::off(body, faces, &[], cx)? {
+        return off.back(body, Offsetting::Faces, cx, |b, cx| {
+            heal_with(b, faces, gone, cx).map(Some)
+        });
+    }
     let Some((wall, caps)) = upright(body, faces) else {
-        let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local);
+        *gone = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
+        return scx_local::delete_picks_alone(body, gone, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();
@@ -722,7 +748,7 @@ pub(crate) fn heal(
         .ok_or_else(lost)?;
     // The rims must be off already. Where a blend stands on one of them
     // only that blend is, and the heal below would meet the round itself.
-    if !stop::layers(body, &turn.carried)?.inner.is_empty() {
+    if !stop::layers(body, &turn.carried, cx)?.inner.is_empty() {
         return Err(unsupported(wall, BlendWhy::Chain));
     }
     let mut patches = Vec::new();
