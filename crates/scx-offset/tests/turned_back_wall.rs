@@ -20,7 +20,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{Join, OffsetError, Thicken, offset_faces, shell, thicken};
 use scx_planar::{Region, Segment};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -49,7 +49,7 @@ fn held(made: Result<Brep, OffsetError>, want: f64, what: &str) {
     .unwrap()
     .value;
     assert!((got - want).abs() <= 1e-7 * want, "{what}: {got} != {want}");
-    let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Import).unwrap().class);
+    let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap().class);
     assert_eq!(class, Class::Solid, "{what}");
 }
 
@@ -287,6 +287,49 @@ fn a_sheet_that_turns_back_past_its_edges_is_thickened() {
                 plan * 8.0,
                 &format!("{turn:?}, {how:?}"),
             );
+        }
+    }
+}
+
+/// A drum's wall in two halves, the frame of one turned about the axis by less than the resolution
+/// is wide: its trims lie off its edges by that, as an imported file's may, and the check finds
+/// nothing. The halves' normals are read where the edge is, so they are one along it.
+#[test]
+fn a_sheet_whose_trims_lie_a_little_off_its_edges_is_thickened() {
+    let p = Point2::new;
+    let (c, a, b) = (p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0));
+    let outline = vec![
+        Segment::arc(c, a, b, Sense::Forward),
+        Segment::arc(c, b, a, Sense::Forward),
+    ];
+    let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(8.0));
+    let m =
+        scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc())).unwrap();
+    let wall = m.faces.walls[0][1];
+    let Surface::Cylinder(own) = m.body.face(wall).unwrap().surface().clone() else {
+        panic!("a wall that is no cylinder");
+    };
+    let (z, x) = (own.frame().z().as_vec(), own.frame().x().as_vec());
+    for turn in [2e-8, -9e-8] {
+        let x = x + z.cross(x) * turn;
+        let frame = Frame::new(own.frame().origin(), z, x).unwrap();
+        let mut d = m.body.edit();
+        d.face_mut(wall).unwrap().surface =
+            Surface::from(Cylinder::new(frame, own.radius(), own.sense()).unwrap());
+        let body = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+        let class = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid);
+        let caps = [m.faces.start, m.faces.end];
+        let sheet = with_cx(|cx| scx_local::remove_faces(&body, &caps, cx)).unwrap();
+        let sheet = sheet.done.body;
+        for (how, r) in [
+            (Thicken::Out(mm(0.8)), 10.8_f64),
+            (Thicken::In(mm(0.8)), 9.2),
+        ] {
+            let want = core::f64::consts::PI * (r * r - 100.0).abs() * 8.0;
+            let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx));
+            held(made.map(|d| d.body), want, &format!("{turn}, {how:?}"));
         }
     }
 }

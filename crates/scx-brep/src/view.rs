@@ -432,8 +432,23 @@ impl<'a, S: Stage> Face<'a, S> {
         self.loops().flat_map(Loop::uses)
     }
 
+    /// The use at `position` of the loop `index`, with no walk.
+    pub(crate) fn use_at(self, [index, position]: [usize; 2]) -> Option<Use<'a, S>> {
+        let rec = self.rec.loops.get(index)?;
+        let lp = Loop {
+            face: self,
+            index,
+            rec,
+        };
+        let rec = rec.uses.get(position)?;
+        Some(Use { lp, position, rec })
+    }
+
     /// Where parameter `t` of edge `e` lies on the face's surface ([`Use::uv_at`]), on the
     /// first of its uses where `e` is a seam; `None` where the face does not use `e`.
+    ///
+    /// perf: walks the face's loops up to `e`. Where every edge of a face is asked, ask
+    /// [`crate::FirstUses`].
     #[must_use]
     pub fn uv_on_edge(self, e: EdgeId, t: f64) -> Option<Point2> {
         self.uses().find(|u| u.rec.edge == e).map(|u| u.uv_at(t))
@@ -442,6 +457,8 @@ impl<'a, S: Stage> Face<'a, S> {
     /// Where the face's corner at `v` lies on its surface: the start of the first use that
     /// leaves `v` ([`Use::start_uv`]). A seam's corner has one such place on each side of the
     /// seam: with an edge in hand, ask [`Face::uv_on_edge`]. `None` where no use leaves `v`.
+    ///
+    /// perf: walks the loops, as [`Face::uv_on_edge`] does.
     #[must_use]
     pub fn uv_at_corner(self, v: VertexId) -> Option<Point2> {
         let tables = self.at.t;

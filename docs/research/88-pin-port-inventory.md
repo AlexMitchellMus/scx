@@ -176747,3 +176747,58 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - **Budget**: the reading (one unit a face, a use, an edge, a side and a face asked at a carried end; each corner and each far end read once a face, the edit's faces indexed once; misses too, the stop asked at each), the space and the replacement share one budget; the work is in the report, or noted in the scratch on an error. The sweep's own error exits (`sound`, `summed`) note the work of the Booleans finished before them.
 - **Left as they were**: an end within the zone of the new plane; a plane that comes back out to the bevel below the lower top (`LoopCrossesItself`).
 - Tests: scx-offset `replaced_past_a_bevel.rs`: tilts 0 and 1e-12 to 1e-2, both signs, over the width and over the height, volumes by hand, both proof modes; the replacement alone, refused by name; and an end moved with its bevel (`ChainCutTwice`). scx-local `motion/unread.rs`: a miss paid and polled, one budget over all three, a defect that is the answer, what is not given up. sampled: none. retries: one, by name (above): the replacement after a space that does not represent the move, on what the budget has left. slow-downs: the far ends of the edges at a replaced flat face are read; one past such an end pays a Boolean.
+
+## PF9496 as built (12-26): a wall that turns back over itself is read where its own edges lie (PR #583, jyviko)
+
+- A net whose pace changes along a wall may turn back over itself where it is continued past the wall. It stays in the wall's own surface, and a point of the wall has two places on it whose normals are opposite. The nearest point of the
+  whole net is either: a delete ended in `LoopOpen` or `Jumps`, and shells, offsets and thickenings were refused.
+- The place is known: an edge that stays is followed from its old pcurve and a new one from where the edge before it in the loop ends (`Draft::write_pcurves_fitting_from`); a corner or a point of an edge is read from the edge's own
+  pcurve (`Face::uv_on_edge`, `Face::uv_at_corner`).
+- **A pcurve says which part and no more** (ours): it lies off its edge by up to its bound, and the normal read there is off by that over the radius. `thicken` holds two normals alike to 1e-8, so a drum whose trims lie 2e-7 mm off its
+  edges, clean under the full check, was refused where main thickens it. `Surface::foot_by` takes the edge's own point to its foot on the known part; `thicken`, the test whether two sides' offsets part (`sides_offset_apart`), the
+  direction an extension leaves an edge in and the run of an edge on a face that stays use it. The readers that ask for a sign or for an angle of half a degree and more read the pcurve's place itself.
+- **The foot is walked to on that part** (ours, `part_foot`, review 1316R): Newton's step from the right place may leap the turn and end on the other part with nothing left over. Each step is taken only where its whole box has its normal
+  proved within a quarter turn of the normal at the known place, else halved; it may cross knot lines, never the turn. Where no foot is proved so (a start on the turn itself, a point the part does not pass) the answer is none and the whole
+  net's nearest point is not taken instead: `thicken` refuses by the edge or corner, an extension by its edge, a run is compared without its faces, two sides count as parted. Closed forms keep the nearest point, and so, as an exception with no promise of the side, do procedural surfaces whose
+  normals have no enclosure and that are not exactly their net.
+- **A pcurve followed from a known place stays on that part** (ours, reviews 1319W and 1324K): Newton's foot, or the whole net's nearest, is taken only where the straight way to it in uv is proved to cross no turn (`Parts::same_part`), else the walked one. A step
+  with none is halved, 10 times at most, then the fit is refused as `Jumps`. A pcurve with no known place is searched as before. A spike a hair wide between the known place and the edge is refused though the edge has an image past it.
+- **The place proved is the place handed back**: a row narrower than the resolution has a normal at each of its places, and may have two of them for one point, on parts that face opposite ways. No coordinate is taken from the other place there, and no piece of
+  the way is taken unproved. Only on a real pole (a side that is one point by its own numbers, also where only their products with the weights are rounded, as a turned ball's are, or known to be one: `NurbsSurface::pole_factors` decides, no rule of its own beside it) is every place one point: it is reached and left on the line across it, its normals read from the pole's factor, in the whole band beside it too: a foot a hair beside the pole has none of its own to rounding. The way back to an edge's start ends one
+  sample before it, and the start is read from there as the far end is: a foot on the pole may have any coordinate along it, which is no step of the way (the ball pockets of row `PF10223`). The
+  factor holds one turn of the net: a way over the cut of a net with a period is read there as its two pieces of that turn. A
+  coordinate the fit holds at an end, or reads beside a degenerate edge, is proved from the place before it as any foot is.
+- **A place past an open end is a place of its own** (ours, review 1337L): the net goes on there as its last piece does and may turn over and pass the end's points again, facing the other way. It is not moved to the end before it is compared: the walk, the fit and the
+  exact forms join it to the domain only by a way proved to turn back nowhere (`Parts::inside`), else there is no foot, no form and no fit from it.
+- **An exact form is proved over its whole length** (`Parts::unturned`): a line of the net may run over a turn of it and back, both ends facing as the known place does. The form is cut into pieces, each with its normal within a quarter turn of its own middle's and each
+  joint one way on all its sides, so a long turn passes; else the fit is asked. A line on a knot line is held on both sides of it.
+- **The cut of a net with a period is one line with two sides** (ours, review 1353N). A pole's factor holds one turn and knows no
+  other side at its ends, so a flat fan that turns back at its cut faced up at one spelling of it and down at the other, and a
+  foot on the cut was taken from either part, at any distance from the pole. Each side is read at the end it is at, and the
+  two must agree at either spelling. A place some turns away is taken home exactly where
+  the numbers allow it (review 1357E); where that rounds it is known only to lie in a range, and counts only where the surface is proved to
+  face one way over that whole range, across the cut and the knot lines in it. Two places are one without more only by exact numbers.
+  The net's evaluator takes the same place home by a sum of its own, which may round past a line the net turns back at where ours is
+  exact (review 1372P). The range holds the place it reads too (`NurbsSurface::home`, called, not copied), wherever a place is
+  judged, and the fit asks the same of a foot it moves by whole periods. The way a place faces is read where the evaluator reads it, and
+  the far place, all its range too, is held to the way the start faces: two places each within a quarter turn of a third may face
+  more than one apart (review 1373I). A box that touches the
+  cut is read a rounding past it, so a path that touches and turns back meets both sides; each piece of a box over the cut is proved
+  by the surface or by a pole's factor.
+- **The poles are found on the caller's work** (ours, review 1353N): the plane of a pole's fan is the widest of all pairs of its
+  directions, 8.4 million for 4,096 points along it. `NurbsSurface::pole_factors_within` pays the pairs before the first is
+  compared, 64 a unit, reads the same way, and asks the stop at each direction. A followed fit passes on the end of the work and
+  the stop; an exact form has its own bound of a million units and leaves a longer fan to the fit. `pole_factors` itself, for
+  its other callers, has no limit, as before.
+  What the search and the walk spend is on the caller's budget however the fit ends, and the stop is asked every 1,024 pairs.
+- Across the seam of a net that closes on itself without a period, the two sides are seen to meet and to face alike at the place crossed. That is local evidence and does not say that the two boundaries close.
+- `PcurveAim::known` (row `PF7972`) and the known start are one field, `PcurveAim::start`.
+- A trim that runs whole turns past a closed net's own is taken home before the net's seam is moved (`reseamed`).
+- 14,848 operations beside main, Prove and Sample, promotion on and off, every volume in closed form, every body asked by the full check: 4,228 go from refused to right, none is lost, none is wrong. Refused still: the draft of the wall itself (by name), shells of a round
+  that turns back (`ContinuationUndefined`), a 4 degree draft of the side beside the wall (4, `LoopCrossesItself`, `PF10493`), and 312 offsets of the top alone, 152 of them as `EdgeVanishes`, though no edge does (`PF10494`).
+- **What a body then holds**: the whole net, the part that turns back too. It lies outside the trims, which `Finding::FaceFolds` does not ask about by design; it is written to a file as it is.
+- **The edge's own use is found once a face** (ours, review 1344F): `thicken` asked it by a walk of the face's loops, three times at every join and once in a sheet of revolution, unpaid: the square of the joins on a face of many. `scx_brep::FirstUses` walks each face
+  once, a unit for each use, with the stop asked at each; `thicken`, the plan of a replacement and the reading of rounds (`blend/nurbs.rs`, review 1346Y: a side split into many edges) ask it. A walk cut short tells nothing. It gives the use the walk found, the first of two at a seam. The test for a round in a corner (`drop.rs`) carries the use from its own paid walk (PF9872).
+- **Two readings of a normal at an edge**: at the stored pcurve's place it is off by up to the use's bound over the radius, at the refined foot it is not. A round's rails (`rail_normal`, two degrees) take the first, so a record wide for its radius, about a thirtieth of it, can
+  move that verdict; `thicken` (1e-8) takes the second.
+- Tests: scx-brep `bodies.rs` (1); scx-local `delete.rs` (2), `blend/nurbs.rs` (1), `split_joint.rs` (1); scx-offset `turned_back_wall.rs` (7), `thicken.rs` (1); scx-surface `part_foot.rs` (18); scx-nurbs-surface `pole_factor/tests.rs` (2). sampled: none new. retries: a step not proved is halved, 64 times at most; a pcurve's step with no foot on its part is halved, 10 times at most, then refused. pin: not asked.

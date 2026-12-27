@@ -82,8 +82,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
 use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, GeometryCause,
-    PcurveWriteError, VertexId,
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, FirstUses,
+    GeometryCause, PcurveWriteError, VertexId,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
@@ -1527,7 +1527,7 @@ fn pinch_at(
     let mut apart = touches.is_empty();
     for sides in &touches {
         if !apart {
-            apart = touch::sides_offset_apart(body, face, v, sides, reach)?;
+            apart = touch::sides_offset_apart(body, face, v, sides, reach, budget, stop)?;
         }
     }
     if !apart {
@@ -1618,6 +1618,7 @@ fn replace_once(
         owed: Vec::new(),
         traced: Vec::new(),
         feet: Feet::default(),
+        first: FirstUses::default(),
         sampled: Some(Sampled::under(cx.settings.proofs)),
         fits: std::mem::take(&mut known.fits),
         definitions: std::mem::take(&mut known.definitions),
@@ -2003,7 +2004,8 @@ fn replace_once(
         let ridge = ridge.flat_map(|s| &s.ridge).any(|(g, _, _)| g == f);
         let near = ridge || stepped.contains(f) || through.contains(f);
         if near || plan.reshape.bends(*f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
-            let starts = if wide.contains_key(f) {
+            // a face on a new surface has no place there yet: its old uv is the old surface's
+            let starts = if wide.contains_key(f) && !new.contains_key(f) {
                 crate::delete::known_starts(body, &draft, *f)
             } else {
                 Vec::new()
@@ -2868,6 +2870,9 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) traced: Vec<Owed>,
     /// The feet found on NURBS curves so far ([`Feet`]).
     pub(crate) feet: Feet,
+    /// Where the edges and corners asked so far lie on their faces of `body`
+    /// ([`Self::uv_on_edge`], [`Self::uv_at_corner`]).
+    pub(crate) first: FirstUses,
     /// Where a loose traced branch may be taken by the pin's sampled span test (the face
     /// replacement's own sections, `PT16b`), what was so taken; `None` refuses it
     /// `Uncertified` as before.
@@ -3698,6 +3703,51 @@ impl Work<'_, '_> {
         Ok((f.at, f.distance))
     }
 
+    /// The foot of `p` on the part of `s` that holds `uv` ([`Surface::foot_by`]), `None` where it
+    /// is not proved on it.
+    pub(crate) fn foot_by(
+        &mut self,
+        s: &Surface,
+        p: Point3,
+        uv: Point2,
+    ) -> Result<Option<Point2>, LocalError> {
+        let near = (uv, Length::from_mm(self.tol));
+        Ok(s.foot_by(p, near, self.budget, self.stop)?)
+    }
+
+    /// [`Face::uv_on_edge`] of the body's face `f`, whose loops are walked once in a plan,
+    /// charged a unit for each use.
+    pub(crate) fn uv_on_edge(
+        &mut self,
+        f: FaceId,
+        e: EdgeId,
+        t: f64,
+    ) -> Result<Option<Point2>, LocalError> {
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        self.walk(face)?;
+        Ok(self.first.uv_on_edge(face, e, t))
+    }
+
+    /// [`Face::uv_at_corner`] of the body's face `f`, walked as in [`Self::uv_on_edge`].
+    pub(crate) fn uv_at_corner(
+        &mut self,
+        f: FaceId,
+        v: VertexId,
+    ) -> Result<Option<Point2>, LocalError> {
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        self.walk(face)?;
+        Ok(self.first.uv_at_corner(face, v))
+    }
+
+    fn walk(&mut self, face: Face<'_>) -> Result<(), LocalError> {
+        let (budget, stop) = (&mut *self.budget, self.stop);
+        self.first.read(face, || -> Result<(), CurveError> {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        })?;
+        Ok(())
+    }
+
     /// Two full planar sections of a fixed cylinder run the same way
     /// round it if their oriented normals point the same way along its
     /// axis. A tilt can move the rim so far along that axis that the
@@ -3859,8 +3909,8 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         // The old faces are read at the edge's own place on them.
-        let place = |f: FaceId| self.body.face(f)?.uv_on_edge(e, old_t);
-        let (Some(pa), Some(pb)) = (place(a), place(b)) else {
+        let (pa, pb) = (self.uv_on_edge(a, e, old_t)?, self.uv_on_edge(b, e, old_t)?);
+        let (Some(pa), Some(pb)) = (pa, pb) else {
             return Ok(None);
         };
         let old = |f: FaceId, at: Point2| {
@@ -3873,16 +3923,12 @@ impl Work<'_, '_> {
         // A face that stays keeps its uv: its new point is on the part its old one is on.
         let mut new = |f: FaceId, near: Point2| -> Result<Option<Vec3>, LocalError> {
             let s = self.surface_of(f)?.clone();
-            let known = if self.new.contains_key(&f) {
-                None
+            let uv = if self.new.contains_key(&f) {
+                Some(self.foot(&s, new_p)?.0)
             } else {
-                let near = (near, Length::from_mm(self.tol));
-                s.known_foot(new_p, near, self.budget, self.stop)?
+                self.foot_by(&s, new_p, near)?
             };
-            let uv = match known {
-                Some(uv) => uv,
-                None => self.foot(&s, new_p)?.0,
-            };
+            let Some(uv) = uv else { return Ok(None) };
             Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
         };
         let (Some(na), Some(nb)) = (new(a, pa)?, new(b, pb)?) else {
@@ -5983,10 +6029,10 @@ impl Work<'_, '_> {
             let ((ua, _), (um, _)) = (self.foot(&on, a)?, self.foot(&on, m)?);
             (period, ua, um)
         } else {
-            let at = |t: f64| face.uv_on_edge(e, t).ok_or_else(|| absent(e.into()));
             let Some(period) = own else {
                 return Ok(false);
             };
+            let mut at = |t: f64| self.uv_on_edge(f, e, t)?.ok_or_else(|| absent(e.into()));
             (period, at(interval.min())?, at(interval.mid())?)
         };
         let du = (ua.x - um.x).rem_euclid(period);
@@ -6173,7 +6219,7 @@ impl Work<'_, '_> {
         });
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
-        let touching = self.touching_at(&faces, v);
+        let touching = self.touching_at(&faces, v)?;
         let ways: Vec<&beside::Side> = into.iter().map(|i| &i.side).collect();
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
@@ -6851,28 +6897,32 @@ impl Work<'_, '_> {
     /// The two moved faces of `faces` (those given new surfaces) where they are exactly two
     /// and their old surfaces are tangent at their corner `v` (the sine between their
     /// normals within [`SQUARE`], as [`Self::run_against_faces`] reads a touch); else none.
-    fn touching_at(&self, faces: &BTreeSet<FaceId>, v: VertexId) -> Vec<FaceId> {
+    fn touching_at(
+        &mut self,
+        faces: &BTreeSet<FaceId>,
+        v: VertexId,
+    ) -> Result<Vec<FaceId>, LocalError> {
         let moved: Vec<FaceId> = faces
             .iter()
             .copied()
             .filter(|f| self.new.contains_key(f))
             .collect();
         let &[a, b] = moved.as_slice() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let normal = |f: FaceId| {
-            let face = self.body.face(f)?;
-            let n = face.surface().normal(face.uv_at_corner(v)?, SIDES)?;
+        let (pa, pb) = (self.uv_at_corner(a, v)?, self.uv_at_corner(b, v)?);
+        let normal = |f: FaceId, at: Option<Point2>| {
+            let n = self.body.face(f)?.surface().normal(at?, SIDES)?;
             Some(n.as_vec())
         };
-        let (Some(na), Some(nb)) = (normal(a), normal(b)) else {
-            return Vec::new();
+        let (Some(na), Some(nb)) = (normal(a, pa), normal(b, pb)) else {
+            return Ok(Vec::new());
         };
-        if na.cross(nb).length() <= SQUARE {
+        Ok(if na.cross(nb).length() <= SQUARE {
             moved
         } else {
             Vec::new()
-        }
+        })
     }
 
     /// How far `p` lies past face `f`'s own domain on its new surface, in mm: its foot's
@@ -9249,6 +9299,7 @@ pub(crate) mod reach_extent_tests {
             owed: Vec::new(),
             traced: Vec::new(),
             feet: Feet::default(),
+            first: FirstUses::default(),
             sampled: None,
             fits: BTreeMap::new(),
             definitions: Vec::new(),
@@ -9999,6 +10050,7 @@ pub(crate) mod reach_extent_tests {
             owed: Vec::new(),
             traced: Vec::new(),
             feet: Feet::default(),
+            first: FirstUses::default(),
             sampled: None,
             fits: BTreeMap::new(),
             definitions: Vec::new(),

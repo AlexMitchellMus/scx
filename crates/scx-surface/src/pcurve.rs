@@ -85,6 +85,7 @@ use crate::chart_check::{Most, Verdict, certify};
 use crate::common::Axes;
 use crate::fit_pcurve::PcurveStart;
 use crate::invert::Closest;
+use crate::part_foot::Parts;
 use crate::procedural::TURN;
 use crate::{Cone, Definition, Generator, Motion, Plane, Pole, Procedural, Revolution, Surface};
 
@@ -793,6 +794,50 @@ pub fn pcurve_standing(
 ///
 /// As [`pcurve_standing`].
 pub fn pcurve_standing_from(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    start: Option<PcurveStart>,
+    res: Resolution,
+) -> Result<(Curve2, Standing), PcurveError> {
+    let made = standing_from(curve, surface, over, start, res)?;
+    let net = match surface {
+        Surface::Nurbs(n) => Some(&**n),
+        Surface::Procedural(p) => p.exact_net(),
+        _ => None,
+    };
+    let (Some(start), Some(n)) = (start, net) else {
+        return Ok(made);
+    };
+    // The form's place where the curve is known is on the known place's part, and the form turns
+    // back nowhere on its way to both ends: a line of the net may run over a turn of it and back, its two
+    // ends facing as the known place does. The fit follows the curve otherwise.
+    let form = &made.0;
+    let uv = form.point(start.at.clamp(over.min(), over.max()));
+    let tol = res.approx().mm();
+    let (mut budget, stop) = (Budget::new(ISO_BUDGET), Stop::new());
+    let no_form = PcurveError::NoClosedForm {
+        curve: CurveKind::of(curve),
+        surface: SurfaceKind::of(surface),
+    };
+    // a net whose poles are not worked out in that work is followed by the fit, on the caller's budget
+    let Ok(parts) = Parts::with_poles(surface, n, &mut budget, &stop) else {
+        return Err(no_form);
+    };
+    // On a pole the place comes back on another line: the same point, the way it faces to be alike.
+    let there = matches!(
+        parts.same_part((start.uv, uv), tol, &mut budget, &stop),
+        Ok(Some(at)) if at == uv || parts.alike(at, uv)
+    );
+    let ends = (over.min(), over.max());
+    if there && parts.unturned(form, ends, &mut budget, &stop) == Ok(true) {
+        return Ok(made);
+    }
+    Err(no_form)
+}
+
+/// [`pcurve_standing_from`] before its form is held to the known place's part.
+fn standing_from(
     curve: &Curve,
     surface: &Surface,
     over: Extent1d,
@@ -2214,10 +2259,11 @@ fn fixed(axis: ParamAxis, at: Point2) -> f64 {
     }
 }
 
-/// [`crate::nurbs_invert::known_foot`] under a budget of its own; `None` where it runs out.
-fn known_foot(surface: &NurbsSurface<3>, p: Point3, uv: Point2, tol: f64) -> Option<Point2> {
+/// [`Surface::known_foot`] on a net under a budget of its own; `None` where it runs out.
+fn known_foot(n: &Arc<NurbsSurface<3>>, p: Point3, uv: Point2, tol: f64) -> Option<Point2> {
     let mut budget = Budget::new(ISO_BUDGET);
-    crate::nurbs_invert::known_foot(surface, p, (uv, tol), &mut budget, &Stop::new())
+    Surface::Nurbs(n.clone())
+        .known_foot(p, (uv, Length::from_mm(tol)), &mut budget, &Stop::new())
         .ok()
         .flatten()
 }
@@ -2234,7 +2280,7 @@ fn known_foot(surface: &NurbsSurface<3>, p: Point3, uv: Point2, tol: f64) -> Opt
 /// to the fit, as [`nurbs_iso`] leaves it. `None` where no row holds the line.
 fn affine_iso(
     line: &scx_curve::Line,
-    surface: &NurbsSurface<3>,
+    surface: &Arc<NurbsSurface<3>>,
     known: Option<Point2>,
     over: Extent1d,
     tol: f64,

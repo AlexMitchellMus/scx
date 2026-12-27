@@ -144,6 +144,7 @@ mod offset;
 mod on_plane;
 mod one_plane;
 pub mod one_to_one;
+mod part_foot;
 pub mod parting;
 pub mod patch;
 mod pcurve;

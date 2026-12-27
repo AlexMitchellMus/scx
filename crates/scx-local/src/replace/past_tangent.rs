@@ -85,7 +85,7 @@ impl Work<'_, '_> {
     /// Whether the faces `a` and `b` are tangent at the ends and middle of the edge `e` between
     /// them, which runs over `run`.
     fn tangent_along(
-        &self,
+        &mut self,
         e: EdgeId,
         a: FaceId,
         b: FaceId,
@@ -94,8 +94,9 @@ impl Work<'_, '_> {
         for t in [run.min(), run.mid(), run.max()] {
             let mut normals = [None; 2];
             for (n, f) in normals.iter_mut().zip([a, b]) {
+                let uv = self.uv_on_edge(f, e, t)?;
+                let uv = uv.ok_or_else(|| absent(e.into()))?;
                 let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-                let uv = face.uv_on_edge(e, t).ok_or_else(|| absent(e.into()))?;
                 *n = face.surface().normal(uv, SIDES);
             }
             let [Some(m), Some(n)] = normals else {

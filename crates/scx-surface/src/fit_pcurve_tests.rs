@@ -2250,7 +2250,7 @@ fn held_direction(
         net,
         (over, None),
         (1e-9, 1e-9),
-        &Budget::unlimited(),
+        &mut Budget::unlimited(),
         &stop,
     )
     .unwrap();
@@ -2406,13 +2406,14 @@ fn a_turn_by_an_edges_end_is_read_inside_the_edge() {
                         to(Point3::new(0.0, 0.0, 0.0))
                     );
                     let (edge, t) = edge_over_the_crease(d, turned, to);
-                    let budget = Budget::unlimited();
+                    let mut budget = Budget::unlimited();
                     let source = InverseSource::new(
-                        (&edge, over, None),
+                        &edge,
                         &face,
                         &net,
+                        (over, None),
                         (1e-9, 1e-9),
-                        &budget,
+                        &mut budget,
                         &stop,
                     )
                     .unwrap();

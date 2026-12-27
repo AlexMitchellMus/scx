@@ -31,10 +31,10 @@
 //!
 //! [`Identified::Sampled`]: super::Identified::Sampled
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FirstUses};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -553,6 +553,39 @@ fn hermite(a: &[[f64; 3]; 4], b: &[[f64; 3]; 4], degree: u8) -> Result<NurbsCurv
     )
 }
 
+/// What [`tangent`] reads of a face whichever of its edges is asked, kept over all the edges one
+/// request asks: where they lie on it and its uv box. Asked anew at each edge, a side split into
+/// many is the square of their number.
+#[derive(Debug, Default)]
+pub(super) struct Sides {
+    first: FirstUses,
+    boxes: BTreeMap<FaceId, Option<Extent2d>>,
+}
+
+impl Sides {
+    /// The uv box of `face`, its loops walked the first time it is asked, for the edge `e`: a unit
+    /// for each use, with the stop asked at each.
+    fn read(
+        &mut self,
+        face: Face<'_>,
+        e: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, LocalError> {
+        if let Some(over) = self.boxes.get(&face.id()) {
+            return Ok(*over);
+        }
+        self.first.read(face, || {
+            stop.check().map_err(|_| LocalError::Stopped)?;
+            let paid = budget.charge(1);
+            paid.map_err(|_| LocalError::SeamProofExhausted(e))
+        })?;
+        let over = face.uv_box();
+        self.boxes.insert(face.id(), over);
+        Ok(over)
+    }
+}
+
 /// Whether the faces across `e` are proved tangent along it within the pin's 5 degrees
 /// ([`RAIL_TANGENCY`]), by the certified largest angle of their normals
 /// (`scx_surface::seam_proved_within`) over their exact NURBS images. An analytic face's image is
@@ -565,15 +598,16 @@ fn hermite(a: &[[f64; 3]; 4], b: &[[f64; 3]; 4], degree: u8) -> Result<NurbsCurv
 /// (no bound to be had, or none finer in floating point) is not tangent, as the pin skips an
 /// edge its test rejects. A proof the budget cut short is no answer: read as not tangent, it
 /// would end a chain early or drop a rail. A route by the faces' kinds, decided before any
-/// proof: no retry.
+/// proof: no retry. `known` is the request's, one for all the edges it asks.
 ///
 /// # Errors
 ///
-/// [`LocalError::SeamProofExhausted`] where the budget runs out, in the images or in the
-/// proof; [`LocalError::Stopped`]; a defect for an edge or face the body does not have.
+/// [`LocalError::SeamProofExhausted`] where the budget runs out, in the walk of a face, in the
+/// images or in the proof; [`LocalError::Stopped`]; a defect for an edge or face the body does not have.
 pub(super) fn tangent(
     body: &Brep,
     e: EdgeId,
+    known: &mut Sides,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
@@ -588,7 +622,7 @@ pub(super) fn tangent(
     let mut sides = Vec::with_capacity(2);
     for f in [a, b] {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-        let Some(over) = face.uv_box() else {
+        let Some(over) = known.read(face, e, budget, stop)? else {
             return Ok(false);
         };
         sides.push((face, one_turn(face.surface(), over)));
@@ -612,9 +646,8 @@ pub(super) fn tangent(
         };
         let mut images = Vec::with_capacity(2);
         for (face, over) in &sides {
-            let at = face
-                .uv_on_edge(e, piece.mid())
-                .ok_or_else(|| absent(e.into()))?;
+            let at = known.first.uv_on_edge(*face, e, piece.mid());
+            let at = at.ok_or_else(|| absent(e.into()))?;
             let image = match face.surface() {
                 Surface::Nurbs(n) => {
                     let Some(image) = reseamed(n, at) else {
@@ -674,6 +707,8 @@ fn reseamed(n: &Arc<NurbsSurface<3>>, at: Point2) -> Option<NurbsSurface<3>> {
             ParamAxis::U => at.x,
             ParamAxis::V => at.y,
         };
+        // a trim may run whole turns past the net's own
+        let c = lo + (c - lo).rem_euclid(hi - lo);
         let t = if c - lo < half { c + half } else { c - half };
         // the seam goes in the middle of the knot span holding `t`, away from every knot:
         // a cut within rounding of a knot leaves the two, once the new domain's length is
@@ -738,6 +773,12 @@ pub(super) fn supports(body: &Brep, f: FaceId, rails: &[Vec<EdgeId>; 2]) -> BTre
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use core::f64::consts::TAU;
+
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_surface::Cylinder;
+
     use super::*;
 
     #[test]
@@ -778,6 +819,26 @@ mod tests {
             .unwrap();
         assert_eq!(called, [a, b, d]);
         assert_eq!(rails, Some([vec![b], vec![b, d]]));
+    }
+
+    /// A trim may run whole turns past the net's own: the seam is moved as at the same place
+    /// inside it.
+    #[test]
+    fn a_net_is_reseamed_alike_from_a_place_whole_turns_away() {
+        let wall = Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 10.0 * TAU, 8.0).unwrap();
+        let net = Surface::from(wall).to_nurbs(&over).unwrap();
+        let net = Arc::new(net.with_period(ParamAxis::U).unwrap());
+        let turn = net.period(ParamAxis::U).unwrap();
+        for at in [0.1, 0.4, 0.8] {
+            let here = Point2::new(at * turn, 3.0);
+            let own = reseamed(&net, here).unwrap();
+            assert_ne!(own, *net);
+            for turns in [-2.0, -1.0, 1.0, 2.0] {
+                let away = Point2::new((at + turns) * turn, 3.0);
+                assert_eq!(reseamed(&net, away), Some(own.clone()), "{at} {turns}");
+            }
+        }
     }
 
     /// A quarter circle's end points and tangents are on one circle, of its radius.

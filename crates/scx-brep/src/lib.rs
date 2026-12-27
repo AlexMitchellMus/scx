@@ -35,6 +35,7 @@ mod draft;
 pub mod error;
 mod fill_shells;
 pub mod finish;
+mod first_uses;
 pub mod id;
 mod inner;
 pub mod iso_face;
@@ -79,6 +80,7 @@ pub use draft::{
 pub use error::{Absent, TableFull};
 pub use fill_shells::FillShellsError;
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
+pub use first_uses::FirstUses;
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
