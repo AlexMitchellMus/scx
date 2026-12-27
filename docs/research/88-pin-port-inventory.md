@@ -175536,3 +175536,22 @@ line with a flat triangle and past its end is at its distance, where both copies
 - `Surface::partials_over` read the generator of a closed drafted wall past its knots, along its end span, where the point, the box, the range and the normal go round to the wall's own turn (PF8949). On a closed quadratic at `u = 1 + 1/32` it stated `S_u` about `(-5, 4)`; it is `(-4, 3)`. The box is taken onto the turn now, with the guard the normal has.
 - Read by `scx-boolean` `build::edge_stays` (whether an edge stays within the tolerance where its face goes onto a flat) and `scx-bodyq` `either_side::climbs` (whether a face climbs off a plane), each a yes or no. Only a closed drafted wall with a box past its seam can be answered differently, either way.
 - Found while the callers for #1011 were read. sampled: none. retries: none. slow-downs: a box across the seam is read in two parts.
+
+### PF10745 as built (12-27): a value wrapped from very far out (PR #997)
+
+- **`Extent1d::periodic_wrap`.** From about `2^52` periods out the count of the periods and its product round by a period or
+  more, and the one correction at the end could leave the value outside: `5646439963011533` on `±0.6268805704310044`
+  ended 0.119 past the end. The author found it and counts a second time from there.
+- **Ours.** The second count is in the interval, but the product has already lost the value's place in the period: here
+  -0.508 where 0.348 is right, so that `contains_periodic_value` took it into `[-0.627, -0.4]`. Where the first count
+  misses, the place now comes from the value as given: the exact remainders of it and of the interval's start by the
+  period itself (not by the rounded ends' distance), so also in a window that starts elsewhere. Whole periods from an
+  end give the start from below and the end from above, as before.
+- Against exact fractions, 160,000 of those answers (centred, tiny, huge, off-centre windows): all right to the rounding of
+  the ends; main had 155,000 of them elsewhere in the period. Over 170 million calls no answer that was in the interval has other bits.
+- **Not changed.** Answers main has in the interval can be as far from their place: the error is about `2^-53` of a period
+  for each period out. On random centred intervals 7% are off by more than a thousandth of the period at `2^43` periods,
+  93% at `2^47`, nearly all from `2^50`. So `[-0.854, -0.627]` still takes in the negated value of the example, whose
+  place is -0.348.
+- A value already inside comes back at once: 59 instructions a call where main took 80. One outside takes 135 for 116,
+  one that the first count misses 322 for 117.
