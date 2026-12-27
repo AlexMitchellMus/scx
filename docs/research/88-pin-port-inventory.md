@@ -171559,6 +171559,10 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
   The reach is what the lean moves the second wall off the section over the shared heights, so a length neither wall shares adds nothing to it.
   Read off the section at the second's own origin, the bounds stood past a rim's meeting with the wall wherever the crevice narrowed toward the other end: a screw 1.2 to 2 zones off its hole and leaning -1e-8 to -1.5e-6 was refused
   (`Trace`, `UndecidedSpan`) in one order or both.
+- **A band holds its crossing.** Within the tolerance of both walls all along is not enough: a lean across the offset turns the crossing round the walls, out of the strip (radii 1, 1.5 zones off, lean 8e-7 over 20: 0.43 beside
+  it at the end, and two strips were the whole answer; review 1342R). `band::ends` proves by the signs of `stands` that the strip's two rulings are one outside the second wall and one inside it at every shared height, and that the gap turns back nowhere
+  in it. `band::thin` holds PF670's scope over the heights: one crescent parts by no more than two zones at both ends of them, not in the middle section alone. A crossing that is no ruling is its band or nothing, never a line (`parallel`); `in_band` asks the same.
+  Of 880 screws, 81 bands whose crevice opens past two zones toward the foot are exact now, 19 exact with something the check reports, and 40 are refused (`Trace`, `Seeds`: the seam beside a crossing).
 - **Left: a seam beside a crossing.** Past two zones the crossings are lines. Where the hole's own seam is a zone or two beside one, one rim joins the crossing to the seam's end and the other does not, and the walk is lost there between two
   edges of one direction (`Trace`, `Seeds`). Main refuses most of these places too; where it read a band off a farther section it built some that are refused now.
 - **One limit for two cylinders**, parallel or leaning: `Depth::walls`, the document's zone less the rounding of copies (PF7777). The rim's reading (`arc_inside`) holds the same limit. A plane or a line against a circle keeps PF6252's.
@@ -171580,7 +171584,7 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
 - pin 0b976da3bc: refuses one order and gives the other the parallel reading's lens (docs/12 `leaning-cylinders-lens-past-the-resolution-by-order`), so no guide.
 - Tests: scx-ssi `quadrics.rs` `a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read`, `a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands`,
   `a_leaning_pairs_lines_are_the_crossing_all_along_the_wall`, `a_thin_band_keeps_its_bounds_under_a_lean`,
-  `a_ruling_near_both_walls_is_no_crossing_where_the_crossing_runs_off_it`; scx-boolean `interference.rs`
+  `a_ruling_near_both_walls_is_no_crossing_where_the_crossing_runs_off_it`, `a_band_holds_its_crossing_at_every_height_or_is_none`; scx-boolean `interference.rs`
   `a_screw_leaning_so_its_crevice_narrows_is_joined_in_both_orders`; `zone_depth.rs`
   `two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on`, `a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall`, `a_short_rod_far_up_a_leaning_one_shares_the_lens_where_it_stands`,
   `a_rod_beside_a_ring_joins_it_wherever_the_ring_is_cut`, and `a_bar_driven_into_a_ring...` with the ring's cut in three places; scx-make `bend_drill.rs` at the zone and just under it.
