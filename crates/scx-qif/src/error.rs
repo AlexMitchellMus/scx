@@ -69,7 +69,7 @@ pub enum Omission {
     /// items, more than one below a frame, or too many.
     Composite,
     /// A datum target that is not a placed shape, an area of faces, or one straight or
-    /// circular edge.
+    /// circular edge; or a placed point or line on no face, whose normal QIF has from there.
     Target,
     /// It says more than the document has an element for: what is given would then be another
     /// requirement.
@@ -114,7 +114,7 @@ pub enum Unsaid {
     UpperLimit,
     /// Which items are one element.
     Elements,
-    /// The one centre of several faces.
+    /// The one centre of several faces, but for a distance to that of one whole cylinder.
     CentreOfFaces,
     /// A path a dimension is measured along.
     Path,
