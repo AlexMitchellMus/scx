@@ -19,6 +19,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -29,6 +30,7 @@ use super::Branch;
 use super::march::solve4;
 use super::pieces::PiecePair;
 use super::rim_curves::runs_through;
+use super::touch_end::height_hessian_over;
 use crate::error::SsiError;
 
 /// The pin's most Newton steps (`set_maximum_iterations(20)`, `surface/surface/p11.rs`).
@@ -50,9 +52,8 @@ const FAR_STEP: f64 = 1e-3;
 /// The pin's node tolerance as a part of the coincidence (`distance_tolerance / 100.0`).
 const NODE_TOL: f64 = 0.01;
 
-/// The part of its terms by which a form's determinant is below zero where the form is taken for
-/// a saddle's: far above the rounding of a surface's second derivatives, and above what the place's
-/// own error of a hundredth of the coincidence makes of them at any radius worth a pair.
+/// The part of its largest terms, squared, by which a form's determinant is below zero where the form
+/// is taken for a saddle's: beside zero the surfaces are as good as tangent along a line.
 const SADDLE: f64 = 1e-6;
 
 /// The point both surfaces reach from the middles of `pair`'s pieces, with its parameters,
@@ -111,44 +112,50 @@ pub(super) fn start(
     (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
 }
 
-/// Whether the height between two surfaces along their common normal, at a place where they have
-/// one, is told to have a saddle there: the determinant of its second derivatives (the difference
-/// of the second forms, in the first surface's parameters) is below zero by more than [`SADDLE`] of
-/// the terms it is taken from. Numbers, not enclosures. Beside zero, as where the surfaces are
-/// nearly tangent along a line, and where the second's tangents are parallel, it is not told.
+/// Whether the height between two surfaces along their common normal has a clear saddle at `uv`, a
+/// place where they have one, `au` and `av` being the first's tangents there.
+///
+/// Each surface's second derivatives are taken as a height over one plane square to the normal and
+/// are enclosed, the change from its own parameters to the plane's included
+/// ([`height_hessian_over`]), over a box about the place as wide as the solve left it uncertain. It
+/// is a clear saddle where the determinant of their difference is below zero by more than
+/// [`SADDLE`] of the largest terms it is taken from. Anything else is not told: tangents so nearly
+/// parallel that the change of parameters is not proved, a box over a knot the curvature jumps at,
+/// surfaces nearly tangent along a line.
+///
+/// The sign is sure for the box; the place is not proved, and a saddle there says nothing of
+/// another loop in the pair. So it decides only what a sampled answer looks for.
+// perf: one enclosed jet of each surface, for a pair whose solve found a place in it.
 fn saddle(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    uv: [Point2; 2],
     [au, av]: [Vec3; 2],
-    [auu, auv, avv]: [Vec3; 3],
-    [bu, bv]: [Vec3; 2],
-    [buu, buv, bvv]: [Vec3; 3],
+    wide: [[f64; 2]; 2],
 ) -> bool {
-    // The second surface's parameters along each of the first's tangents.
-    let [e, f, g] = [bu.dot(bu), bu.dot(bv), bv.dot(bv)];
-    let det = e * g - f * f;
-    let above = |x: f64| x.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater);
-    let Some(n) = au.cross(av).normalized().filter(|_| above(det)) else {
+    let (Some(n), Some(e1)) = (au.cross(av).normalized(), au.normalized()) else {
         return false;
     };
-    let n = n.as_vec();
-    let along = |t: Vec3| {
-        let [p, q] = [t.dot(bu), t.dot(bv)];
-        [(g * p - f * q) / det, (e * q - f * p) / det]
+    let (n, e1) = (n.as_vec(), e1.as_vec());
+    let frame = [e1, n.cross(e1), n];
+    let form = |k: usize| {
+        let (s, e, q, [du, dv]) = (s.get(k)?, e.get(k)?, uv.get(k)?, wide.get(k)?);
+        let about = Extent2d::from_bounds(
+            (q.x - du).max(e.x_min()),
+            (q.y - dv).max(e.y_min()),
+            (q.x + du).min(e.x_max()),
+            (q.y + dv).min(e.y_max()),
+        )?;
+        height_hessian_over(s, about, frame)
     };
-    let (cu, cv) = (along(au), along(av));
-    // An entry of the form, and the size of the terms it is the difference of: a curvature both
-    // surfaces share cancels in the entry, not in its rounding.
-    let entry = |a: Vec3, x: [f64; 2], y: [f64; 2]| {
-        let (uu, uv, vv) = (x[0] * y[0], x[0] * y[1] + x[1] * y[0], x[1] * y[1]);
-        (
-            n.dot(a) - (n.dot(buu) * uu + n.dot(buv) * uv + n.dot(bvv) * vv),
-            a.length()
-                + buu.length() * uu.abs()
-                + buv.length() * uv.abs()
-                + bvv.length() * vv.abs(),
-        )
+    let (Some([a11, a12, a22]), Some([b11, b12, b22])) = (form(0), form(1)) else {
+        return false;
     };
-    let [(p, sp), (q, sq), (r, sr)] = [entry(auu, cu, cu), entry(auv, cu, cv), entry(avv, cv, cv)];
-    p * r - q * q < -SADDLE * (sp * sr + sq * sq)
+    let (h11, h12, h22) = (a11 - b11, a12 - b12, a22 - b22);
+    let det = h11 * h22 - h12 * h12;
+    let size = |a: Ivl, b: Ivl| a.lo.abs().max(a.hi.abs()) + b.lo.abs().max(b.hi.abs());
+    let most = size(a11, b11).max(size(a12, b12)).max(size(a22, b22));
+    det.hi < -SADDLE * most * most
 }
 
 /// The place near `pair` where one line is normal to both surfaces, by Newton's method from its
@@ -192,7 +199,9 @@ pub(super) fn common_normal(
                     && past(q.y, uv.y_min(), uv.y_max()) * dv.length() <= tol
             };
             let inside = held(&pair.a.uv, uv[0], au, av) && held(&pair.b.uv, uv[1], bu, bv);
-            let saddle = || saddle([au, av], [auu, auv, avv], [bu, bv], [buu, buv, bvv]);
+            let near = |du: Vec3, dv: Vec3| [du, dv].map(|d| NODE_TOL * tol / d.length());
+            let wide = [near(au, av), near(bu, bv)];
+            let saddle = || saddle([sa, sb], e, uv, [au, av], wide);
             return (inside && !saddle()).then_some(uv);
         }
         let d = pa - pb;

@@ -2652,3 +2652,40 @@ fn a_common_normal_is_passed_over_at_a_clear_saddle_only() {
         }
     }
 }
+
+/// A common normal at a strict extreme is taken however the second surface's parameters lie (row
+/// PF9787, review 1341Z): the height `2^-14 - (x^2 + y^2) / 2` between a saddle sheet and one whose
+/// two tangents are 1.1e-8 apart in direction. A change of parameters worked out through the squares
+/// of those tangents made a saddle of it, with the saddle sheet asked first.
+#[test]
+fn a_common_normal_at_an_extreme_is_taken_in_skew_parameters() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let sheet = |w: f64, at: &dyn Fn([f64; 2], [f64; 2]) -> [f64; 3]| {
+        // Controls of the coordinate and of its square over -w to w.
+        let row = [(-w, w * w), (0.0, -w * w), (w, w * w)];
+        let points = (row.iter())
+            .flat_map(|&(u, uu)| row.map(|(v, vv)| at([u, uu], [v, vv])))
+            .collect();
+        let k = || KnotVector::new(2, vec![-w, -w, -w, w, w, w]).unwrap();
+        let s = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None);
+        Surface::Nurbs(Arc::new(s.unwrap()))
+    };
+    let (d, h) = (3.0 * 2.0_f64.powi(-28), 2.0_f64.powi(-14));
+    let wide = 2.0_f64.powi(21);
+    let a = sheet(1.0, &|[x, xx], [y, yy]| [x, y, h + (yy - xx) / 2.0]);
+    let b = sheet(wide, &|[u, _], [v, vv]| [u + v, d * v, d * d * vv]);
+    let over = |w: f64| Extent2d::from_bounds(-w, -w, w, w).unwrap();
+    let (ae, be) = (over(1.0), over(wide));
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for ([a, b], [ae, be]) in [([&a, &b], [&ae, &be]), ([&b, &a], [&be, &ae])] {
+        let acc = [Accuracy::ZERO; 2];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let survey = super::Survey::new(a, ae, b, be, acc, res, &mut budget, &stop).unwrap();
+        let found = survey.candidates();
+        let any = (found.pairs().iter()).any(|p| {
+            super::interior::common_normal([a, b], [ae, be], p, found.tolerance()).is_some()
+        });
+        assert!(any);
+    }
+}

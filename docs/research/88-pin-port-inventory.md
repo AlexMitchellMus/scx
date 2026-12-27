@@ -173189,9 +173189,11 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   nothing), or such a place found. Neither stands in for the other: the solve may miss a place the critical points show (a leaning bump over a flat sheet lost its loop with the solve alone, 18 of 18
   asks). A point solve is no proof: the answer owes `Owed::InteriorStart`, as before.
 - **Not at a saddle** (`interior::saddle`). A loop surrounds an extreme of the height between the surfaces. Where they touch at a saddle two curves cross, and the edges solved beside it gave the
-  march a start it stalled on: two spindle tori that touch were refused (`near_spindles`). So such a place is no reason. It is told by numbers, not enclosures: the determinant of the height's
-  second derivatives is below zero by more than 1e-6 of the terms they are the difference of. Measured against the entries themselves, a rounding read as a clear saddle where the surfaces share a
-  curvature and are nearly tangent along a line. What is not told keeps the inner edges solved.
+  march a start it stalled on: two spindle tori that touch were refused (`near_spindles`). So such a place is no reason.
+  It is told by enclosures: each surface's second derivatives as a height over one plane square to the normal (`touch_end::height_hessian_over`), over a box as wide as the solve left the place
+  uncertain, the change of parameters included. The determinant of their difference must be below zero by more than 1e-6 of its largest terms, squared. What is not told keeps the inner edges
+  solved: tangents too nearly parallel for the change of parameters to be proved (worked out in numbers, through the squares of tangents 1.1e-8 apart in direction, it made a saddle of a strict
+  maximum), a knot the curvature jumps at, surfaces nearly tangent along a line. The place itself is a point solve's and not proved, and a saddle there does not exclude another loop in the pair.
 - **PF9780, what was wrong.** Where the search takes over from the plans, all pairs are set aside with none. A small loop beside another curve then had no start, and as the answer was not empty
   nothing asked again. Now each such pair that holds a common normal gets the starts on the ray from it and on its edges (`Survey::loop_starts`), at most 256 boxes for each of the two.
   A place counted in from just past the first piece's edge gives no ray: past a knot the piece's own formula is another surface's, and the root was up to 1.6e-4 mm off the one asked.
@@ -173203,6 +173205,6 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - **Not changed:** a lens no deeper than the coincidence may be a touch (PF9950); two net tori 1.001e-5 and 1.1e-5 deep still lose theirs in eight rows (PF9951).
 - **Given up:** with a saddle counted as a reason the slot loft's shell 2 thick, open at its bottom, built under Sample at the integrated volume. Its saddles are touches too (gaps 5e-7 and 1.3e-6 mm), as
   the spindles' are, so no rule of the place tells the two apart. It is refused there as before (the march stalls), and builds under Prove.
-- **Cost,** eight ordinary cuts of nets, instructions of the operation alone: two balls +1.2 %, a leaning cylinder +1.1 %, ball and rod +0.6 %, the other five within 0.1 %.
+- **Cost,** eight ordinary cuts of nets, instructions of the operation alone: a leaning cylinder +1.2 %, two balls +1.1 %, ball and rod +0.6 %, the other five within 0.1 %.
 - Tests: scx-boolean `net_lenses.rs`; scx-ssi `a_search_that_finds_one_curve_keeps_the_small_loop_beside_it`, `a_leaning_bump_keeps_its_small_loop_beside_a_long_curve`,
-  `a_ray_from_a_common_normal_stays_on_its_own_piece` and `a_common_normal_is_passed_over_at_a_clear_saddle_only`, each of which fails without its part of the cure. sampled: none new. retries: none.
+  `a_ray_from_a_common_normal_stays_on_its_own_piece`, `a_common_normal_is_passed_over_at_a_clear_saddle_only` and `a_common_normal_at_an_extreme_is_taken_in_skew_parameters`, each of which fails without its part of the cure. sampled: none new. retries: none.
