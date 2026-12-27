@@ -147,11 +147,19 @@ fn query_error(err: BodyqError) -> Error {
 // ray or circle. All local minima form one connected set of global
 // minima, including the circle-centre tie. If any survived in the
 // interior, this set would have crossed the searched boundary.
-fn round_support(surface: &scx_surface::Surface) -> bool {
+fn round_support(surface: &scx_surface::Surface, p: Point3) -> bool {
     use scx_surface::Surface;
     match surface {
         Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
-        Surface::Torus(t) => t.major().mm() > t.minor().mm(),
+        // A stored skew or stretch can move the meridian minimum
+        // across the trim. Require signed coordinate axes here and
+        // leave other frames to the whole-torus distance bound.
+        // At a horn pole every meridian tangent is axial, so nonzero
+        // height gives a descent direction. A pole on the rim was
+        // already searched. Keep equatorial queries on the fallback.
+        Surface::Torus(t) => t.frame().signed_axis_offsets(p).is_some_and(|d| {
+            t.major().mm() > t.minor().mm() || (t.pole().is_some() && d.z.mig() > 0.)
+        }),
         _ => false,
     }
 }
@@ -483,7 +491,7 @@ impl BrepSolid {
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
             if exterior
                 && *self.round_domains.get(pos).ok_or(Error::Defect)?
-                && round_support(face.surface())
+                && round_support(face.surface(), p)
             {
                 continue;
             }
@@ -575,8 +583,13 @@ impl BrepSolid {
                     continue;
                 }
             }
-            // Never use a face's own upper estimate to dismiss that face.
-            if hit.member == Entity::Face(id) {
+            // The winning face cannot exclude itself by a support gap.
+            // An exterior ring can still prove its own rim sufficient by
+            // independently excluding closer stationary points inside.
+            let own = hit.member == Entity::Face(id);
+            let ring = exterior
+                && matches!(face.surface(), Surface::Torus(t) if t.major().mm() > t.minor().mm());
+            if own && !ring {
                 return Ok(Some(id));
             }
             let gap = match face.surface() {
@@ -599,7 +612,21 @@ impl BrepSolid {
                 scx_field::charge(budget, stop, 1)?;
             }
             let rim = face.rim_accuracy();
-            if support::farther(gap, p, hit, zone, rim.map_or(0., |a| a.length().mm())) {
+            if !own && support::farther(gap, p, hit, zone, rim.map_or(0., |a| a.length().mm())) {
+                continue;
+            }
+            if ring
+                && let Some(upper) =
+                    support::upper(p, hit, zone, rim.map_or(0., |a| a.length().mm()))
+                && scx_bodyq::excludes_interior_minimum(
+                    face,
+                    p,
+                    Length::from_mm(upper),
+                    budget,
+                    stop,
+                )
+                .map_err(query_error)?
+            {
                 continue;
             }
             if foot.side == Some(UvSide::Near)

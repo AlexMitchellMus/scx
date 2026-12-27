@@ -113,8 +113,19 @@ between the poles. Where a trim continues past a pole, a separate check
 encloses the reflected strip at every longitude. Only when the strip fits
 the original surface box and lies strictly farther than the witness and
 its margins can the exterior projection rule apply. The check uses the
-cached strip after the charged rim search. Horn tori and projections in
-the coincidence band do not qualify.
+cached strip after the charged rim search.
+
+For ring and horn tori, the exterior projection shortcut requires the
+stored axes to be a signed permutation of the coordinate axes. On a horn
+the query point must also have nonzero axial height relative to the pole.
+For other torus frames a competing face can still be excluded by the
+whole-torus distance bound. If that fails for a ring torus with an
+exterior projection, the query can also rule out closer interior minima
+using interval derivatives of the stored surface over the actual trim
+cover. This interior check also applies when the rim of the ring itself
+supplies the nearest witness. It requires the entire cover in `[-2, 3]` on
+each axis and stops at 24 levels or 2,048 cells. Projections in the
+coincidence band do not qualify for the exterior projection argument.
 
 This relies on `scx-bodyq` comparing vertices and searching the trimmed
 edges, including secondary minima on conic arcs. `scx-brep` rejects a

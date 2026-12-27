@@ -891,26 +891,159 @@ fn a_tilted_support_rejects_a_rounded_false_tie() -> Result<(), Error> {
 }
 
 #[test]
-fn ring_shortcut_excludes_a_horn() -> Result<(), Error> {
+fn horn_pole_needs_a_meridian_descent() -> Result<(), Error> {
     use scx_num::frame::Sense;
     use scx_surface::{Surface, Torus};
     let r = Length::from_mm(2.);
     let horn = Torus::horn(Frame::WORLD, r, Sense::Forward).map_err(|_| Error::Invalid)?;
     let ring = Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
         .map_err(|_| Error::Invalid)?;
-    assert!(round_support(&Surface::Torus(ring)));
-    assert!(!round_support(&Surface::Torus(horn)));
+    let p = Point3::new(1., 0., 0.);
+    assert!(round_support(&Surface::Torus(ring), p));
+    let horn = Surface::Torus(horn);
+    assert!(!round_support(&horn, p));
+    assert!(!round_support(&horn, Point3::ORIGIN));
+    for z in [-1., 1.] {
+        assert!(round_support(&horn, Point3::new(0., 0., z)));
+    }
+    let origin = Point3::new(1., 4., 3.);
+    let frame = Frame::from_axes(origin, -Axis::X, Axis::Y).map_err(|_| Error::Invalid)?;
+    let horn = Surface::Torus(Torus::horn(frame, r, Sense::Reversed).map_err(|_| Error::Invalid)?);
+    assert!(!round_support(&horn, Point3::new(0., 4., 7.)));
+    assert!(round_support(&horn, Point3::new(1., 4_f64.next_down(), 3.)));
     Ok(())
 }
 
 #[test]
-fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
+fn a_skew_torus_can_keep_a_closer_point_opposite_the_projected_foot() -> Result<(), Error> {
+    use scx_num::{extent2d::Extent2d, frame::Sense, vector2d::Point2};
+    use scx_surface::{Inversion, Surface, Torus};
+    let major = 1_099_511_627_776.; // 2^40
+    let tilt = 8. * f64::EPSILON;
+    let x = Axis::new(1., 0., tilt);
+    assert_eq!(x.length_squared(), 1.);
+    let frame = Frame::from_axes(Point3::ORIGIN, x, Axis::Z).map_err(|_| Error::Invalid)?;
+    let r = Length::from_mm(major);
+    let lower = Extent2d::from_bounds(-0.5, 0.5, 0.5, 1.).ok_or(Error::Invalid)?;
+    let p = Point3::new(major, 0., major * tilt / 4.);
+    for torus in [
+        Torus::horn(frame, r, Sense::Forward),
+        Torus::new(frame, r, Length::from_mm(major / 2.), Sense::Forward),
+    ] {
+        let t = torus.map_err(|_| Error::Invalid)?;
+        // The query has positive axial height, so the projected foot
+        // lies above the retained half. Both equators are at least
+        // one minor radius away in the xy plane. But the skew lifts
+        // the bottom of this meridian strictly closer than either rim.
+        assert!(matches!(t.invert(p, Some(&lower)), Inversion::Outside(_)));
+        let d = t.point(Point2::new(0., 0.75)).distance(p);
+        assert!(d < t.minor().mm());
+        let gap = support::torus(&t, p, &mut Budget::new(1), &Stop::new())?;
+        assert!(gap.is_finite() && gap.mig() <= d);
+        assert!(!round_support(&Surface::Torus(t), p));
+    }
+    Ok(())
+}
+
+fn imported_ring(text: &str) -> Result<BrepSolid, Error> {
+    let exchange = scx_p21::parse(text).map_err(|_| Error::Defect)?.exchange;
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(20_000_000);
+    let mut cx = plain.cx(&doc);
+    let mut import = scx_step::import(&exchange, &scx_step::ReadOptions::default(), &mut cx)
+        .map_err(|_| Error::Defect)?;
+    assert!(import.unbuilt.is_empty() && import.built.len() == 1);
+    let part = import.built.pop().ok_or(Error::Defect)?;
+    assert!(part.findings.is_clean());
+    scx_check::contract(&part.body, &mut cx, scx_check::Contacts::Manifold)
+        .map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(part.body)
+}
+
+#[test]
+fn a_ring_can_supply_its_own_nearest_rim() -> Result<(), Error> {
+    let solid = imported_ring(include_str!(
+        "../../../scx-step/tests/data/curve_warnings_block.step"
+    ))?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let p = Point3::new(-184.43, -85.381, -6.048);
+    let hit = solid.nearest(p, &mut work, &stop)?.hit;
+    let Entity::Face(id) = hit.member else {
+        return Err(Error::Defect);
+    };
+    assert!(!hit.exact);
+    let face = solid.body.face(id).ok_or(Error::Defect)?;
+    assert!(matches!(face.surface(), scx_surface::Surface::Torus(_)));
+    assert!(!round_support(face.surface(), p));
+    let foot = face_uv(&solid.body, id, p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Outside));
+
+    // The nearest point belongs to the lower circular rim (#93).
+    // Its axis is vertical to within 1e-15 in this file.
+    let rho = hypot(p.x + 162.3883159281991, p.y + 29.988905739569844);
+    let want = hypot(rho - 59.619004054415655, p.z + 6.045196167594998);
+    let got = solid.query(p.to_array(), &mut work, &stop)?;
+    assert!((got - want).abs() < 1e-12, "{got} {want}");
+    Ok(())
+}
+
+#[test]
+fn the_two_trims_of_a_ring_have_different_stationary_feet() -> Result<(), Error> {
+    use scx_bodyq::excludes_interior_minimum;
+    let text = include_str!("../../../scx-step/tests/data/b19_torus_patch_and_rest.step");
+    let solid = imported_ring(text)?;
+    // Together the two trims form the full ring. Only one retains
+    // the nearest point, very close to the end of a quarter arc.
+    let [x, y, z] = [
+        13.837974652296339,
+        -0.023633275289696384,
+        -0.8077706368792857,
+    ];
+    let p = Point3::new(x, y, z);
+    let want = hypot(hypot(x, y) - 12., z) - 2.;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let got = solid.query(p.to_array(), &mut work, &stop)?;
+    assert!((got - want).abs() < 1e-12);
+    let run = |n| solid.query(p.to_array(), &mut Budget::new(n), &stop);
+    assert_eq!(run(work.used()), Ok(got));
+    assert_eq!(run(work.used() - 1), Err(Error::Limit));
+
+    let mut counts = [0; 2];
+    for f in solid.body.faces() {
+        let side = face_uv(&solid.body, f.id(), p, &mut work, &stop)
+            .map_err(query_error)?
+            .side;
+        assert!(matches!(side, Some(UvSide::Inside | UvSide::Outside)));
+        let through = Length::from_mm(want + 1e-8);
+        let prove = |work: &mut Budget, stop: &Stop| {
+            excludes_interior_minimum(f, p, through, work, stop).map_err(query_error)
+        };
+        let mut proof = Budget::unlimited();
+        let excludes = prove(&mut proof, &stop)?;
+        assert_eq!(excludes, side == Some(UvSide::Outside));
+        counts[usize::from(excludes)] += 1;
+        let short = &mut Budget::new(proof.used() - 1);
+        assert_eq!(prove(short, &stop), Err(Error::Limit));
+        let cancelled = Stop::new();
+        cancelled.set();
+        assert_eq!(prove(short, &cancelled), Err(Error::Cancelled));
+    }
+    assert_eq!(counts, [1, 1]);
+    stop.set();
+    assert_eq!(run(0), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn removed_azimuth_on_a_quarter_ball_horn_and_ring() -> Result<(), Error> {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment, Sense};
     use scx_surface::Surface;
     let doc = Document::default();
     let pt = Point2::new;
-    for major in [0., 5.] {
+    for major in [0., 2., 5.] {
         let c = pt(major, 0.);
         let bottom = pt(major, -2.);
         let top = pt(major, 2.);
@@ -935,7 +1068,7 @@ fn removed_azimuth_on_a_quarter_ball_and_a_quarter_ring() -> Result<(), Error> {
             .faces()
             .find(|f| match f.surface() {
                 Surface::Sphere(_) => major == 0.,
-                Surface::Torus(_) => major == 5.,
+                Surface::Torus(t) => major == t.major().mm(),
                 _ => false,
             })
             .ok_or(Error::Defect)?;
