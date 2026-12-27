@@ -1364,9 +1364,11 @@ fn square_to(u: Vec3, v: Vec3) -> Vec3 {
 }
 
 /// Whether the units `u` and `v` run along one direction, either way, within
-/// [`ONE_PRISM_ANGLE`]: the one test of it, for [`Apart`] and for all who ask it.
+/// [`ONE_PRISM_ANGLE`]: the one test of it, for [`Apart`] and for all who ask it. The square
+/// taken from each to the other can differ by a rounding, so both must be within it: which pick
+/// comes first does not count.
 pub(crate) fn parallel(u: Vec3, v: Vec3) -> bool {
-    square_to(u, v).length() <= ONE_PRISM_ANGLE
+    square_to(u, v).length() <= ONE_PRISM_ANGLE && square_to(v, u).length() <= ONE_PRISM_ANGLE
 }
 
 /// The distance between two lines or edges, read from each to the other's line: the least and the
@@ -2665,6 +2667,55 @@ mod tests {
         }
     }
 
+    /// `a` and `c` with either first and either run the other way.
+    fn every_order(a: &Wedge, c: &Wedge) -> [[Wedge; 2]; 8] {
+        let (ra, rc) = (reversed(a), reversed(c));
+        [
+            [*a, *c],
+            [*c, *a],
+            [ra, *c],
+            [*c, ra],
+            [*a, rc],
+            [rc, *a],
+            [ra, rc],
+            [rc, ra],
+        ]
+    }
+
+    /// Two edges whose angle is the limit's to a rounding: the square from the first to the second
+    /// is one step past it, the other way on it. They are skew in every order, 0.835 apart, and so
+    /// not clear of each other at reaches of 0.9; read as parallel they would be, 1 apart.
+    #[test]
+    fn edges_at_the_limit_of_parallel_decide_alike_in_every_order() {
+        let straight = |start: Point3, end: Point3| {
+            let (_, along) = (end - start).length_and_unit().unwrap();
+            edge_wedge(start, end, Vec3::from(along))
+        };
+        let a = straight(Point3::ORIGIN, Point3::new(60.0, 80.0, 0.0));
+        let c = straight(
+            Point3::new(-0.8, 0.6, 0.0),
+            Point3::new(
+                59.199_999_956_000_006,
+                80.600_000_033,
+                8.351_646_829_468_425e-8,
+            ),
+        );
+        // the case is the rounding: one square is past the limit, the other is not
+        assert!(square_to(a.along, c.along).length() > ONE_PRISM_ANGLE);
+        assert!(square_to(c.along, a.along).length() <= ONE_PRISM_ANGLE);
+        for [m, n] in every_order(&a, &c) {
+            assert!(!parallel(m.along, n.along));
+            let apart = Apart::edges([&m, &n]);
+            for d in [apart.least, apart.most] {
+                assert!((d - 0.835_164_682_946_842_5).abs() < 1e-14, "{apart:?}");
+            }
+            assert!(
+                apart.least <= 0.9 + 1.01e-7,
+                "clear in one order: {apart:?}"
+            );
+        }
+    }
+
     /// Two edges parallel within the angle, but parting along their length, are read the same with
     /// either first and either way round, and what they decide holds at all their ends: not clear
     /// of each other and not one prism where only one end says so.
@@ -2672,26 +2723,13 @@ mod tests {
     fn edges_that_part_decide_alike_in_every_order() {
         let v = Vec3::new(9e-10, -1.0, 0.0);
         let a = edge_wedge(Point3::ORIGIN, Point3::new(0.0, 40.0, 0.0), Vec3::Y);
-        let every = |c: &Wedge| {
-            let (ra, rc) = (reversed(&a), reversed(c));
-            [
-                [a, *c],
-                [*c, a],
-                [ra, *c],
-                [*c, ra],
-                [a, rc],
-                [rc, a],
-                [ra, rc],
-                [rc, ra],
-            ]
-        };
         let tolerance = 1.01e-7;
         for (x, grouped) in [(0.5, false), (6e-8, false), (1e-9, true)] {
             let from = Point3::new(x, 100.0, 0.0);
             let c = edge_wedge(from, from + v * 40.0, v);
             let first = Apart::edges([&a, &c]);
             assert!(first.most - first.least > 1e-9);
-            for [m, n] in every(&c) {
+            for [m, n] in every_order(&a, &c) {
                 let apart = Apart::edges([&m, &n]);
                 assert!((apart.least - first.least).abs() < 1e-15);
                 assert!((apart.most - first.most).abs() < 1e-15);
@@ -2705,7 +2743,7 @@ mod tests {
         // side by side over 30 of their 40: read there, not at the far ends
         let from = Point3::new(0.5, 50.0, 0.0);
         let c = edge_wedge(from, from + v * 40.0, v);
-        for [m, n] in every(&c) {
+        for [m, n] in every_order(&a, &c) {
             let apart = Apart::side_by_side([&m, &n]);
             assert!((apart.least - (0.5 + 9e-9)).abs() < 1e-12, "{apart:?}");
             assert!((apart.most - (0.5 + 3.6e-8)).abs() < 1e-12, "{apart:?}");
