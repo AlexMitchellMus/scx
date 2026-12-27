@@ -823,6 +823,8 @@ pub struct Roll {
     /// that end has no side edge, far vertex or trim; the far edge is cut where it crosses
     /// the end face and only its piece between the ends is consumed.
     open: [Option<Open>; 2],
+    /// Per end, where the face rolled off ends on two end faces (row `PF10874`, [`Split`]).
+    split: [Option<Split>; 2],
     /// The closed form's round and face; `None` for a traced roll.
     closed: Option<(Blend, BlendFace)>,
 }
@@ -842,6 +844,21 @@ struct Open {
     end_face: FaceId,
     t: f64,
     point: Point3,
+}
+
+/// An end of a rolled-off face on two end faces in turn (row `PF10874`: the round left of a
+/// block's upright edge, under a cut whose own round's tangent line crosses its top). The side
+/// edge at the rounded edge's vertex runs on the first end face to `inner`, `side` on the second,
+/// `face`, from there to the far edge's vertex, and `between` parts the two end faces from `inner`
+/// on. The rail on the face rolled onto leaves onto `face`, so all of the face rolled off lies in
+/// the round: both side edges and `inner` go, and `between` is re-ended where the round's cuts by
+/// the two end faces meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Split {
+    inner: VertexId,
+    side: EdgeId,
+    face: FaceId,
+    between: EdgeId,
 }
 
 /// The vertex an [`Open`] end's cut made on the far edge (row `PF1871`), for the insert:
@@ -1128,6 +1145,9 @@ impl OverflowPlan {
                     out.push((*u, w, v));
                 }
             }
+            for (v, x) in r.at.into_iter().zip(r.split) {
+                out.extend(x.map(|x| (x.between, x.inner, v)));
+            }
         }
         out
     }
@@ -1216,6 +1236,9 @@ impl OverflowPlan {
                     vertices.push(w);
                     draft.remove_vertex(w);
                 }
+            }
+            for x in r.split.iter().flatten() {
+                draft.remove_vertex(x.inner);
             }
         }
         for end in self.slivers.iter().filter_map(Sliver::strip_end) {
@@ -1598,6 +1621,7 @@ pub fn plan_overflow(
                 at: [b.v0, b.v0],
                 turned: [false; 2],
                 open: [None; 2],
+                split: [None; 2],
                 closed: None,
             });
             continue;
@@ -1644,7 +1668,10 @@ pub fn plan_overflow(
             onto: r.onto,
             far: r.far,
             far_reversed: strip.far_reversed,
-            sides: fulls(strip.s),
+            sides: fulls(strip.s)
+                .into_iter()
+                .chain(strip.split.iter().flatten().map(|x| x.side))
+                .collect(),
             far_ends: strip
                 .w
                 .into_iter()
@@ -1660,10 +1687,12 @@ pub fn plan_overflow(
                 .enumerate()
                 .filter(|(k, _)| full(*k))
                 .filter_map(|(_, (g, s))| g.map(|g| (g, s)))
+                .chain(strip.split.iter().flatten().map(|x| (x.face, x.side)))
                 .collect(),
             at: strip.v,
             turned: strip.turned,
             open: strip.open,
+            split: strip.split,
             closed: None,
         });
     }
@@ -1700,6 +1729,8 @@ struct StripAt {
     /// Per end, an open end (row `PF1871`, [`Open`]): its `w` is `v` and its `u` the edge,
     /// standing for nothing; its `s` is the end face's edge on the face rolled off, kept.
     open: [Option<Open>; 2],
+    /// Per end, the second of two end faces the strip ends on (row `PF10874`, [`Split`]).
+    split: [Option<Split>; 2],
 }
 
 /// A closed rim's band ([`At::band`]): the rim's circle and span and its vertex `v0`, the
@@ -1838,7 +1869,10 @@ impl At<'_> {
         // the strip: E, s0 at v0, E2, s1 at v1
         let strip = self.face_edges(off);
         let one_loop = body.face(off).is_some_and(|f| f.loops().len() == 1);
-        let whole = one_loop && strip.len() == 4 && strip.contains(&e);
+        // an end on two end faces in turn (row PF10874) adds one side edge
+        let split = far_hint.map_or([None; 2], |far| [v0, v1].map(|v| self.split_end(v, far)));
+        let sides = 2 + split.iter().flatten().count();
+        let whole = one_loop && strip.len() == 2 + sides && strip.contains(&e);
         // a face that is no strip may be rolled off part of the way (row PF1871): the far
         // edge is the plan's, and the face's other loops (a slot's rim) stay as they are
         let partial = !whole && strip.contains(&e) && far_hint.is_some();
@@ -1847,7 +1881,7 @@ impl At<'_> {
         }
         let s0 = why!(self.at(&strip, &[e], v0));
         let s1 = why!(self.at(&strip, &[e], v1));
-        let far = if whole {
+        let far = if whole && sides == 2 {
             strip.iter().copied().find(|x| ![e, s0, s1].contains(x))
         } else {
             far_hint.filter(|x| strip.contains(x) && ![e, s0, s1].contains(x))
@@ -1876,7 +1910,10 @@ impl At<'_> {
             _ => return Ok(Err(RollWhy::NotLine { edge: far })),
         };
         for (k, (v, s)) in [(v0, s0), (v1, s1)].into_iter().enumerate() {
-            let w = why!(other_end(s, v));
+            let mut w = why!(other_end(s, v));
+            if let Some(x) = split.get(k).copied().flatten().filter(|_| whole) {
+                w = why!(other_end(x.side, x.inner));
+            }
             let (wk, ok, pk) = if far_ends.first() == Some(&w) {
                 (w, None, far_span.min())
             } else if far_ends.get(1) == Some(&w) {
@@ -1956,7 +1993,8 @@ impl At<'_> {
                 }
                 (*uk, None, None)
             } else {
-                let end = why!(self.strip_end(v, s, w, far, onto));
+                let at = split.get(k).copied().flatten().filter(|_| whole);
+                let end = why!(self.strip_end(v, s, w, far, onto, at));
                 if let Some(slot) = turned.get_mut(k) {
                     *slot = end.turned;
                 }
@@ -1969,6 +2007,10 @@ impl At<'_> {
             }
         }
         why!(self.apart([v0, v1], &[off, onto], g, [w0, w1]));
+        let split = if whole { split } else { [None; 2] };
+        for x in split.iter().flatten() {
+            why!(self.apart([v0, v1], &[], [Some(x.face), None], [x.inner; 2]));
+        }
         Ok(Ok(StripAt {
             v: [v0, v1],
             s: [s0, s1],
@@ -1981,7 +2023,53 @@ impl At<'_> {
             onto,
             turned,
             open,
+            split,
         }))
+    }
+
+    /// The second end face of the strip's end at the rounded edge's vertex `v` (row `PF10874`,
+    /// [`Split`]), told by the rail: the side edge at `v` stops short of the far edge `far` at a
+    /// vertex of three edges, the face rolled off's next edge there runs to an end of `far`, and
+    /// a rail of the chain leaves the face beyond `far`, across its edge from that end, onto the
+    /// next edge's end face. `None` for any other end: one a rail leaves onto the first end face
+    /// is an open end's ([`Self::open_end`]).
+    fn split_end(&self, v: VertexId, far: EdgeId) -> Option<Split> {
+        let of_off = self.face_edges(self.off);
+        let next = |x: EdgeId, v: VertexId| {
+            let [a, b] = self.ends(x).ok()?;
+            (a != b).then_some(if a == v { b } else { a })
+        };
+        let across = |x: EdgeId| {
+            let on = self.body.edge_faces(x);
+            on.into_iter().find(|f| *f != self.off)
+        };
+        let first = self.at(&of_off, &[self.edge], v).ok()?;
+        let far_ends = self.ends(far).ok()?;
+        let inner = next(first, v).filter(|m| first != far && !far_ends.contains(m))?;
+        let round = self.three(inner).ok()?;
+        let side = self.at(&of_off, &[first], inner).ok()?;
+        let between = self.at(&round, &[first, side], inner).ok()?;
+        let w = next(side, inner).filter(|w| far_ends.contains(w))?;
+        let (g, face, onto) = (across(first)?, across(side)?, across(far)?);
+        let parts = self.body.edge_faces(between);
+        if g == face || !(parts.contains(&g) && parts.contains(&face)) {
+            return None;
+        }
+        let leaves = self.plan.chains().get(self.chain)?.leaves();
+        leaves
+            .iter()
+            .flatten()
+            .any(|l| {
+                l.onto() == face
+                    && self.ends(l.edge()).is_ok_and(|e| e.contains(&w))
+                    && self.body.edge_faces(l.edge()).contains(&onto)
+            })
+            .then_some(Split {
+                inner,
+                side,
+                face,
+                between,
+            })
     }
 
     /// Refused where another chain changes `faces`, an end face of `ends` or a far vertex of
@@ -2013,7 +2101,8 @@ impl At<'_> {
     }
 
     /// The strip's end at the rounded edge's vertex `v` on the end face across the side edge
-    /// `s`, whose far vertex `w` the far edge `far` onto face `onto` ends at.
+    /// `s`, whose far vertex `w` the far edge `far` onto face `onto` ends at; with `split`, `w` is
+    /// the far vertex of its second side edge, and the edge on `onto` there is its end face's.
     fn strip_end(
         &self,
         v: VertexId,
@@ -2021,6 +2110,7 @@ impl At<'_> {
         w: VertexId,
         far: EdgeId,
         onto: FaceId,
+        split: Option<Split>,
     ) -> Result<StripEnd, RollWhy> {
         let not = RollWhy::NotStrip { face: self.off };
         let crowded = RollWhy::Crowded { vertex: v };
@@ -2064,9 +2154,11 @@ impl At<'_> {
             }
             b.along
         } else {
-            self.at(&self.three(w)?, &[s, far], w)?
+            self.at(&self.three(w)?, &[split.map_or(s, |x| x.side), far], w)?
         };
-        if ![t, u].iter().all(|x| self.body.edge_faces(*x).contains(&g)) {
+        let last = split.map_or(g, |x| x.face);
+        let on = |x: EdgeId, f: FaceId| self.body.edge_faces(x).contains(&f);
+        if !(on(t, g) && on(u, last)) {
             return Err(not);
         }
         Ok(StripEnd {
@@ -2105,7 +2197,7 @@ impl At<'_> {
         if !self.ends(r.far)?.contains(&w) {
             return Ok(None);
         }
-        let end = self.strip_end(base, s, w, r.far, r.onto)?;
+        let end = self.strip_end(base, s, w, r.far, r.onto, None)?;
         self.apart(ends, &[self.off, r.onto], [Some(end.g), None], [w, w])?;
         Ok(Some(SliverEnds::Strip { v, end }))
     }
@@ -2274,6 +2366,7 @@ impl At<'_> {
             onto,
             turned,
             open,
+            split: _,
         } = why!(self.strip(None)?);
         // a closed form takes a whole strip only (an open end is a traced roll's, row PF1871)
         if open.iter().any(Option::is_some) {
@@ -2466,6 +2559,7 @@ impl At<'_> {
             at: [v0, v1],
             turned: [false; 2],
             open: [None; 2],
+            split: [None; 2],
             closed: Some((
                 blend,
                 BlendFace {
@@ -2795,6 +2889,7 @@ impl At<'_> {
             at: [v0, v0],
             turned: [false; 2],
             open: [None; 2],
+            split: [None; 2],
             closed: Some((
                 blend,
                 BlendFace {
