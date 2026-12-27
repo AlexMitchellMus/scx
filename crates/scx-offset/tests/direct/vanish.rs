@@ -3830,7 +3830,7 @@ fn different_bevels_close_in_order_with_the_other_end_selected() {
 }
 
 /// The face of `b` on the plane through (`x`, `z`), square to y, that looks along (`u`, `w`).
-fn looking(b: &Brep, [x, z]: [f64; 2], [u, w]: [f64; 2]) -> FaceId {
+fn flat_through(b: &Brep, [x, z]: [f64; 2], [u, w]: [f64; 2]) -> FaceId {
     let n = Vec3::new(u, 0., w);
     let n = n / n.length();
     let on = |f: &scx_brep::Face<'_>| {
@@ -3864,9 +3864,9 @@ fn a_bevel_closes_beside_a_floor_wherever_the_part_stands() {
     let along = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
     let span = scx_make::Span::new(mm(0.), mm(20.));
     let part = scx_make::extrude(&region, &along, span, cx).unwrap().body;
-    let bevel = looking(&part, [9., 9.], [1., 1.]);
-    let floor = looking(&part, [0., -10.], [0., -1.]);
-    let back = looking(&part, [-10., 0.], [-1., 0.]);
+    let bevel = flat_through(&part, [9., 9.], [1., 1.]);
+    let floor = flat_through(&part, [0., -10.], [0., -1.]);
+    let back = flat_through(&part, [-10., 0.], [-1., 0.]);
     let turn = Affine::rotation(Point3::new(1., 2., 3.), Vec3::new(1., 2., 3.), 0.7).unwrap();
     let far = Affine::translation(Vec3::new(1e3, -7e2, 4e2)) * turn;
     let limit = 2_f64.sqrt();
