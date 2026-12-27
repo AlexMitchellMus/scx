@@ -25,7 +25,7 @@ class Grid:
     top: float
     pitch: float
     step_down: float
-    band: float  # Field units, not a spatial tolerance.
+    band: float  # Field units, not a spatial tolerance. Must exceed the f32 error for "inside" to hold.
 
     @property
     def shape(self):

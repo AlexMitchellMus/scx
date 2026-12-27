@@ -212,6 +212,12 @@ through k count as reached. When only the first predicate has matched,
 keep the result ambiguous. The indices summarize descent from above, so
 a hit persists even if a lower layer is empty.
 
+Both predicates compare the rounded f32 value. An inside index says that
+this value is below −b. It says that the field itself is negative at that
+sample only where the f32 error is smaller than b, and nothing here bounds
+that error. With b = 0 a sign that rounding flipped is reported as inside.
+Choose b for the graph and the grid, and check it against the f64 worker.
+
 This is a sampled preview. Between-site features can disappear. Rounding
 can merge coordinates and change signs. Choose local, well-scaled grids.
 The fixture band of 2⁻¹⁶ is in field units and has no geometric guarantee.
@@ -241,7 +247,8 @@ The checker tests an uneven grid, halo-only hits, exact boundaries,
 an error in the first slab only, cancellation during a refresh, retry and
 both budgets. Record the adapter it prints and the date for each run.
 
-Manual run on 2026-12-26 using the existing recovered graph, an RTX 4090,
+Manual run by the example's author on 2026-12-26, not repeated on another
+machine, using the existing recovered graph, an RTX 4090,
 Vulkan and driver 621.01. The 1,943-node layer gave 230,400
 matching depth pairs against the Rust f64 query worker and a CPU disk
 reduction. The 160 × 160 display uses XY pitch 1/128 mm starting at
