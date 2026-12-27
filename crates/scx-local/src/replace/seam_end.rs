@@ -39,8 +39,12 @@
 //!   the seam is one such place, from its floor's corner up.
 //!
 //! Both only where the face's other boundaries, the run round the end that stays and the other
-//! loops, are known to be clear of the seam up to there ([`Read::clear`]): one that is not, or
-//! of which nothing can be said, leaves the seam as it is.
+//! loops, are known to be clear of the seam up to there ([`Read::clear`]): each stretch of them
+//! that may meet the line ends behind the end that stays or begins past the latest place the
+//! seam may end at, its record counted; but for an edge that comes to the very corner that stays
+//! and does not meet the line ahead of it again. One that is not clear, or of which nothing can
+//! be said, leaves the seam as it is. So does one ahead, where how far the edge the seam ends at
+//! may be met is not known.
 //!
 //! A touch is neither: it may stand for two crossings on either side of it, so where the seam
 //! leaves the face is not known. With no answer
@@ -81,6 +85,9 @@ struct Meet {
     d: f64,
     /// Where the seam can end there, if it can.
     onto: Option<Onto>,
+    /// How far from there it may really be, for all that the meeting itself says: for a corner,
+    /// its record and the line's tolerance. A place inside an edge may be farther ([`near`]).
+    doubt: f64,
 }
 
 /// The line of a seam, ahead of the end that stays.
@@ -103,10 +110,12 @@ impl Ahead {
         self.start + self.along * d
     }
 
-    /// The meeting with a corner at `p`, where it stands on the line past its start.
-    fn corner(&self, p: Point3, onto: Option<Onto>, tol: f64) -> Option<Meet> {
+    /// The meeting with a corner at `p`, known to `acc`, where it stands on the line past its
+    /// start.
+    fn corner(&self, (p, acc): (Point3, f64), onto: Option<Onto>, tol: f64) -> Option<Meet> {
         let d = self.of(p);
-        (p.distance(self.at(d)) <= tol && d > tol).then_some(Meet { d, onto })
+        let doubt = tol + acc.max(tol);
+        (p.distance(self.at(d)) <= tol && d > tol).then_some(Meet { d, onto, doubt })
     }
 }
 
@@ -147,6 +156,44 @@ struct Taken {
     ends: [VertexId; 2],
 }
 
+/// A stretch of an edge of the face that may meet the line, and where it comes from.
+#[derive(Clone, Copy, Debug)]
+struct Stretch {
+    edge: EdgeId,
+    /// Its span along the line has the edge's record in it.
+    near: Near,
+    /// Whether the edge ends in it at the very corner that stays, and does not meet the line
+    /// ahead of that corner again ([`Near::leaves`]).
+    leaves: bool,
+}
+
+impl Stretch {
+    /// The stretch `near` of `edge`, which runs between `ends` and is known to `off`, on a face
+    /// whose seam keeps its end at `start`.
+    fn of(edge: EdgeId, ends: [VertexId; 2], start: VertexId, mut near: Near, off: f64) -> Self {
+        let [lo, hi] = near.span;
+        near.span = [lo - off, hi + off];
+        let [first, last] = ends.map(|v| v == start);
+        let leaves = match [first && near.ends[0], last && near.ends[1]] {
+            [true, false] => near.leaves(false),
+            [false, true] => near.leaves(true),
+            // round to the corner again, or not there at all
+            _ => false,
+        };
+        Self { edge, near, leaves }
+    }
+
+    /// Whether it is no hindrance to a cut from the end that stays to `cut`, the earliest and
+    /// the latest: it ends behind the start, begins past the latest, or leaves the very start
+    /// before the earliest. With no `cut` known nothing is past it.
+    fn clear_of(&self, cut: Option<[f64; 2]>, tol: f64) -> bool {
+        let [lo, hi] = self.near.span;
+        hi < -tol
+            || cut.is_some_and(|c| lo > c[1])
+            || (self.leaves && cut.is_none_or(|c| hi < c[0]))
+    }
+}
+
 /// All that is read of a face to say where its seam ends, lengths in mm along the seam's line
 /// from the end that stays.
 struct Read<'a> {
@@ -156,11 +203,13 @@ struct Read<'a> {
     met: &'a [Meet],
     /// Where the outline's straight edges run, by their ends.
     straight: &'a [[VertexId; 2]],
-    /// The stretches of the rest of the outline that may meet the line; `None` where not all of
-    /// them are known.
-    rest: Option<&'a [(EdgeId, Near)]>,
-    /// Those of the face's other boundaries, so too.
-    others: Option<&'a [[f64; 2]]>,
+    /// The stretches of the rest of the outline that may meet the line, of each edge that could be
+    /// read.
+    rest: &'a [Stretch],
+    /// Whether that is every edge of it.
+    whole: bool,
+    /// The stretches of the face's other boundaries; `None` where not all of them are known.
+    others: Option<&'a [Stretch]>,
     /// The other seams on the line.
     taken: &'a [Taken],
     /// Whether the rest of the outline has one.
@@ -168,46 +217,45 @@ struct Read<'a> {
     tol: f64,
 }
 
-/// Whether what lies over `o` is no hindrance to a cut from the end that stays to `cut`: it is
-/// past it, or behind the start, or at the start and over before `cut`.
-fn past_or_behind(o: [f64; 2], cut: [f64; 2], tol: f64) -> bool {
-    o[0] > cut[1] || (o[0] <= tol && o[1] < cut[0])
-}
-
 impl Read<'_> {
-    /// Where the seam ends (module docs), and the latest it may be there.
-    fn end(&self) -> Option<(Onto, f64)> {
+    /// Where the seam ends (module docs), and the latest it may be there, where that is known.
+    fn end(&self) -> Option<(Onto, Option<f64>)> {
         let first = self.met.first()?;
         let onto = first.onto?;
-        let own = |e: EdgeId, t: f64| {
-            let near = self.rest?.iter();
-            near.copied()
-                .find(|(x, n)| *x == e && n.run[0] <= t && t <= n.run[1])
-        };
-        let near = match onto {
-            Onto::Edge(e, t) => own(e, t),
+        let least = [first.d - first.doubt, first.d + first.doubt];
+        // the stretch of the edge met, whatever of the other edges could not be read
+        let own = match onto {
+            Onto::Edge(e, t) => self.rest.iter().find(|s| {
+                let [from, to] = s.near.run;
+                s.edge == e && from <= t && t <= to
+            }),
             Onto::Corner(_) => None,
         };
-        // a meeting whose stretch is not known stands where it was found, to the tolerances
-        let least = [first.d - 2.0 * self.tol, first.d + 2.0 * self.tol];
-        let cut = near.map_or(least, |(_, n)| {
-            [n.span[0].min(least[0]), n.span[1].max(least[1])]
-        });
+        let cut = match (onto, own) {
+            (Onto::Corner(_), _) => Some(least),
+            (Onto::Edge(..), Some(s)) => {
+                let [lo, hi] = s.near.span;
+                Some([lo.min(least[0]), hi.max(least[1])])
+            }
+            // nothing says how far from the place found the edge may be met
+            (Onto::Edge(..), None) => None,
+        };
+        let latest = cut.map(|c| c[1]);
         if !self.clear(cut, onto) {
             return None;
         }
-        let alone = near.is_some_and(|(e, own)| {
-            let another = |(x, n): &&(EdgeId, Near)| *x != e || n.run != own.run;
-            own.once
+        let alone = own.zip(cut).is_some_and(|(own, cut)| {
+            own.near.once()
                 && cut[0] > self.tol
-                && self.rest.is_some_and(|rest| {
-                    rest.iter()
-                        .filter(another)
-                        .all(|(_, n)| past_or_behind(n.span, cut, self.tol))
-                })
+                && self.whole
+                && self
+                    .rest
+                    .iter()
+                    .filter(|s| !core::ptr::eq(*s, own))
+                    .all(|s| s.clear_of(Some(cut), self.tol))
         });
         if alone {
-            return Some((onto, cut[1]));
+            return Some((onto, latest));
         }
         // no first exit is known: the outline met in one place only. Past a corner it may only go
         // on along the seam, corner to corner: a line that touches a corner and crosses farther on
@@ -228,21 +276,20 @@ impl Read<'_> {
                 .any(|e| e == &[*a, *b] || e == &[*b, *a]),
             _ => false,
         });
-        (one && !self.seams).then_some((onto, cut[1]))
+        (one && !self.seams).then_some((onto, latest))
     }
 
     /// Whether the face's other boundaries and its other seams on the line are known to leave the
     /// line free up to `cut`, where it ends at `onto`. Another seam is past it from a tolerance
     /// after the latest the cut may be, or from the very corner it ends at; and behind the start
-    /// by as much, or up to the very end that stays.
-    fn clear(&self, cut: [f64; 2], onto: Onto) -> bool {
+    /// by as much, or up to the very end that stays. With no `cut` known none is past it.
+    fn clear(&self, cut: Option<[f64; 2]>, onto: Onto) -> bool {
         let shared = |v: VertexId| matches!(onto, Onto::Corner(c) if c == v);
         self.others
-            .is_some_and(|others| others.iter().all(|&o| past_or_behind(o, cut, self.tol)))
+            .is_some_and(|others| others.iter().all(|o| o.clear_of(cut, self.tol)))
             && self.taken.iter().all(|t| {
                 let ([from, to], [v, w]) = (t.span, t.ends);
-                from - self.tol > cut[1]
-                    || (shared(v) && from >= cut[0])
+                cut.is_some_and(|c| from - self.tol > c[1] || (shared(v) && from >= c[0]))
                     || to + self.tol < 0.0
                     || (w == self.start && to <= self.tol)
             })
@@ -808,10 +855,11 @@ impl Work<'_, '_> {
         let stays = |e: EdgeId| l.rim.is_some_and(|r| r.stays == e);
         let named = |v: VertexId| l.rim.filter(|_| v == l.end).map_or(v, |r| r.corner);
         let mut met: Vec<Meet> = Vec::new();
-        // the stretches that may meet the line, of the rest of the outline and of the face's other
-        // boundaries, while all of them are known
-        let mut near: Option<Vec<(EdgeId, Near)>> = Some(Vec::new());
-        let mut others: Option<Vec<[f64; 2]>> = Some(Vec::new());
+        // the stretches that may meet the line: of the rest of the outline, and whether every edge
+        // of it could be read; of the face's other boundaries, while all of them could
+        let mut near: Vec<Stretch> = Vec::new();
+        let mut whole = true;
+        let mut others: Option<Vec<Stretch>> = Some(Vec::new());
         let mut taken: Vec<Taken> = Vec::new();
         let mut seams = false;
         let mut round: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -827,7 +875,9 @@ impl Work<'_, '_> {
             places.push(p);
             // a corner the outline passes twice says nothing of where the seam goes in
             let onto = (uses == 2).then_some(Onto::Corner(v));
-            met.extend(ahead.corner(p, onto, self.tol));
+            let known = body.vertex(v).ok_or_else(|| absent(v.into()))?.accuracy();
+            let acc = known.map_or(0.0, |r| r.acc.length().mm());
+            met.extend(ahead.corner((p, acc), onto, self.tol));
         }
         // the straight edges that bound the face, by their ends
         let mut straight: Vec<[VertexId; 2]> = Vec::new();
@@ -845,6 +895,8 @@ impl Work<'_, '_> {
                 continue;
             }
             let Some((curve, ivl)) = run_of(edge, edges) else {
+                // a point of the outline: its corner is met or not, and how near it is is not read
+                whole = false;
                 continue;
             };
             if matches!(curve, Curve::Line(_)) {
@@ -866,11 +918,10 @@ impl Work<'_, '_> {
                 return Ok(None);
             }
             met.extend(found.at);
-            let here = self.near(&ahead, u.edge, (&curve, &ivl))?;
-            if let (Some(all), Some(here)) = (&mut near, &here) {
-                all.extend(here.iter().map(|n| (u.edge, *n)));
-            } else {
-                near = None;
+            let ends = edge.ends().map(named);
+            match self.near(&ahead, (u.edge, ends, other), (&curve, &ivl))? {
+                Some(here) => near.extend(here),
+                None => whole = false,
             }
         }
         // the rim's arc as it will be, a part of the outline too
@@ -878,16 +929,19 @@ impl Work<'_, '_> {
             let mut rewired = vertices.clone();
             rewired.insert(l.end, self.place(rim.corner, vertices)?);
             let arc = match self.edge(rim.stays, curves.get(&rim.stays), &rewired) {
-                Ok((curve, ivl)) => self.near(&ahead, rim.stays, (&curve, &ivl))?,
+                Ok((curve, ivl)) => {
+                    let arc = body.edge(rim.stays);
+                    let ends = arc.ok_or_else(|| absent(rim.stays.into()))?.ends();
+                    self.near(&ahead, (rim.stays, ends.map(named), other), (&curve, &ivl))?
+                }
                 // refused, it leaves the rest unknown; a stop, a spent budget or a defect is the
                 // answer
                 Err(e) if e.refused() => None,
                 Err(e) => return Err(e),
             };
-            if let (Some(all), Some(arc)) = (&mut near, &arc) {
-                all.extend(arc.iter().map(|n| (rim.stays, *n)));
-            } else {
-                near = None;
+            match arc {
+                Some(arc) => near.extend(arc),
+                None => whole = false,
             }
         }
         // the face's other boundaries: the run round the end that stays, and the other loops
@@ -904,17 +958,29 @@ impl Work<'_, '_> {
                 continue;
             }
             let here = if matches!(edge.shape(), EdgeShape::Collapsed) {
-                let [v, _] = edge.ends();
-                let p = self.place(v, vertices)?;
+                let ends = edge.ends();
+                let at = body.vertex(ends[0]).ok_or_else(|| absent(ends[0].into()))?;
+                let acc = at.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                let off = acc.max(self.tol);
+                let p = self.place(ends[0], vertices)?;
                 let d = ahead.of(p);
-                let off = p.distance(ahead.at(d)) > 2.0 * self.tol;
-                Some(if off { Vec::new() } else { vec![[d, d]] })
+                let here = (p.distance(ahead.at(d)) <= self.tol + off).then(|| Stretch {
+                    edge: e,
+                    near: Near {
+                        span: [d - off, d + off],
+                        run: [0.0; 2],
+                        across: false,
+                        along: 0,
+                        ends: [true; 2],
+                    },
+                    leaves: ends[0] == other,
+                });
+                Some(here.into_iter().collect())
             } else if seam && !edges.contains_key(&e) {
                 // a seam whose end is not decided yet
                 None
             } else if let Some((curve, ivl)) = run_of(edge, edges) {
-                let near = self.near(&ahead, e, (&curve, &ivl))?;
-                near.map(|near| near.iter().map(|n| n.span).collect())
+                self.near(&ahead, (e, edge.ends(), other), (&curve, &ivl))?
             } else {
                 None
             };
@@ -929,7 +995,8 @@ impl Work<'_, '_> {
             start: other,
             met: &met,
             straight: &straight,
-            rest: near.as_deref(),
+            rest: &near,
+            whole,
             others: others.as_deref(),
             taken: &taken,
             seams,
@@ -941,7 +1008,7 @@ impl Work<'_, '_> {
         // an end that is still a place on the outline is let go of only for one before it
         if l.rim.is_none() && l.gap.is_none() {
             let p = self.place(l.end, vertices)?;
-            if latest >= ahead.of(p) - self.tol {
+            if latest.is_none_or(|d| d >= ahead.of(p) - self.tol) {
                 return Ok(None);
             }
         }
@@ -949,14 +1016,14 @@ impl Work<'_, '_> {
     }
 
     /// The stretches of the edge `e`, on its curve and run after the move, that may meet the
-    /// line: what it stands for lies within its recorded accuracy of it, or the tolerance where
+    /// line, for a seam that keeps its end at `start`; `None` where they cannot be told. What it stands for lies within its recorded accuracy of it, or the tolerance where
     /// that is more, and the line is read to the tolerance.
     fn near(
         &mut self,
         ahead: &Ahead,
-        e: EdgeId,
+        (e, ends, start): (EdgeId, [VertexId; 2], VertexId),
         (curve, ivl): (&Curve, &Extent1d),
-    ) -> Result<Option<Vec<Near>>, LocalError> {
+    ) -> Result<Option<Vec<Stretch>>, LocalError> {
         let now = self.sampled.as_ref().and_then(|s| s.edges.get(&e));
         let was = self.body.edge(e).and_then(scx_brep::Edge::accuracy);
         let off = [now.map(|t| t.acc), was.map(|r| r.acc)]
@@ -964,14 +1031,10 @@ impl Work<'_, '_> {
             .flatten()
             .map(|a| a.length().mm())
             .fold(self.tol, f64::max);
-        Ok(stretches(
-            ahead,
-            curve,
-            ivl,
-            self.tol + off,
-            self.budget,
-            self.stop,
-        )?)
+        let allow = self.tol + off;
+        let near = stretches(ahead, curve, ivl, allow, self.budget, self.stop)?;
+        let of = |n: Near| Stretch::of(e, ends, start, n, off);
+        Ok(near.map(|near| near.into_iter().map(of).collect()))
     }
 
     /// Where the seam `edge` lies along `ahead`'s line, both its ends as they
@@ -1089,6 +1152,7 @@ impl Work<'_, '_> {
             found.at.push(Meet {
                 d,
                 onto: inside.then_some(Onto::Edge(asked.edge, at)),
+                doubt: 2.0 * self.tol,
             });
         }
         Ok(Some(found))
@@ -1249,34 +1313,46 @@ mod tests {
         }
     }
 
+    const T: f64 = 1e-5;
+
+    /// A stretch over `span` of an edge that crosses the line once.
+    fn over(edge: EdgeId, span: [f64; 2]) -> Stretch {
+        Stretch {
+            edge,
+            near: Near {
+                span,
+                run: span,
+                across: true,
+                along: 0,
+                ends: [false; 2],
+            },
+            leaves: false,
+        }
+    }
+
     /// What is read of a face whose seam crosses its outline at 6 first, the crossing known to
     /// 0.002, and again at 9: `change` makes the case, and the answer is whether the seam ends
     /// at 6.
     fn ends_at_6(change: impl FnOnce(&mut Seen)) -> bool {
         let body = notched(false, 1.0);
         let mut es = body.edges().map(scx_brep::Edge::id);
-        let near = |lo: f64, hi: f64| Near {
-            span: [lo, hi],
-            run: [lo, hi],
-            once: true,
-        };
         let (a, b) = (es.next().unwrap(), es.next().unwrap());
         let vs: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).collect();
+        let mut rim = over(b, [-T, T]);
+        rim.leaves = true;
+        let meet = |d: f64, e: EdgeId| Meet {
+            d,
+            onto: Some(Onto::Edge(e, d)),
+            doubt: 2.0 * T,
+        };
         let mut seen = Seen {
             vs: [vs[0], vs[1], vs[2]],
-            met: vec![
-                Meet {
-                    d: 6.0,
-                    onto: Some(Onto::Edge(a, 6.0)),
-                },
-                Meet {
-                    d: 9.0,
-                    onto: Some(Onto::Edge(b, 9.0)),
-                },
-            ],
-            rest: Some(vec![(a, near(5.998, 6.002)), (b, near(8.99, 9.01))]),
-            // the end that stays, behind it, and past the exit
-            others: Some(vec![[-1e-5, 1e-5], [-4.0, -3.0], [7.0, 8.0]]),
+            edge: b,
+            met: vec![meet(6.0, a), meet(9.0, b)],
+            rest: vec![over(a, [5.998, 6.002]), over(b, [8.99, 9.01])],
+            whole: true,
+            // the rim at the end that stays, behind it, and past the exit
+            others: Some(vec![rim, over(b, [-4.0, -3.0]), over(b, [7.0, 8.0])]),
             taken: Vec::new(),
             seams: false,
         };
@@ -1285,11 +1361,12 @@ mod tests {
             start: seen.vs[0],
             met: &seen.met,
             straight: &[],
-            rest: seen.rest.as_deref(),
+            rest: &seen.rest,
+            whole: seen.whole,
             others: seen.others.as_deref(),
             taken: &seen.taken,
             seams: seen.seams,
-            tol: 1e-5,
+            tol: T,
         };
         read.end().is_some()
     }
@@ -1297,9 +1374,12 @@ mod tests {
     struct Seen {
         /// The end that stays, and two more.
         vs: [VertexId; 3],
+        /// Another edge than the one met at 6.
+        edge: EdgeId,
         met: Vec<Meet>,
-        rest: Option<Vec<(EdgeId, Near)>>,
-        others: Option<Vec<[f64; 2]>>,
+        rest: Vec<Stretch>,
+        whole: bool,
+        others: Option<Vec<Stretch>>,
         taken: Vec<Taken>,
         seams: bool,
     }
@@ -1308,8 +1388,14 @@ mod tests {
         /// The outline met at 6 alone.
         fn once(&mut self) -> &mut Self {
             self.met.truncate(1);
-            self.rest.iter_mut().for_each(|r| r.truncate(1));
+            self.rest.truncate(1);
             self
+        }
+
+        /// The edge met at 6 could not be read.
+        fn unread(&mut self) {
+            self.rest.remove(0);
+            self.whole = false;
         }
 
         fn take(&mut self, span: [f64; 2], from: usize, to: usize) {
@@ -1321,44 +1407,149 @@ mod tests {
     }
 
     /// The first exit gives way to a stretch of the outline that may come before it, or lies over
-    /// it, and to one of its own that does not simply cross; not to one farther on. With nothing
-    /// known of the rest of the outline it is taken where the outline is met but once.
+    /// it, and to one of its own that does not simply cross; not to one farther on. With an edge
+    /// of the outline unread it is taken where the outline is met but once.
     #[test]
     fn a_first_exit_stands_clear() {
-        let set =
-            |s: &mut Seen, i: usize, span: [f64; 2]| s.rest.as_mut().unwrap()[i].1.span = span;
+        let set = |s: &mut Seen, i: usize, span: [f64; 2]| s.rest[i].near.span = span;
         assert!(ends_at_6(|_| ()));
         assert!(ends_at_6(|s| {
             s.once();
         }));
         assert!(!ends_at_6(|s| set(s, 1, [5.0, 5.1])));
         assert!(!ends_at_6(|s| set(s, 1, [6.0015, 9.0])));
+        assert!(!ends_at_6(|s| set(s, 1, [-T, 3.0])));
         assert!(!ends_at_6(|s| set(s, 0, [5.998, 8.995])));
         assert!(!ends_at_6(|s| set(s, 0, [0.0, 6.002])));
-        assert!(!ends_at_6(|s| s.rest.as_mut().unwrap()[0].1.once = false));
-        assert!(!ends_at_6(|s| s.rest = None));
-        assert!(ends_at_6(|s| s.once().rest = None));
+        assert!(!ends_at_6(|s| s.rest[0].near.across = false));
+        assert!(!ends_at_6(|s| s.whole = false));
+        assert!(ends_at_6(|s| s.once().whole = false));
     }
 
     /// The face's other boundaries must be known to be clear, both for the first exit and for the
-    /// one meeting: one not known, or that may lie before, leaves the seam alone.
+    /// one meeting: one not known, or that may lie before, leaves the seam alone. Only an edge
+    /// that leaves the very end that stays may begin there.
     #[test]
     fn another_boundary_must_be_known_to_be_clear() {
         for once in [false, true] {
-            let ends = |others: Option<Vec<[f64; 2]>>| {
+            let ends = |others: Option<(bool, [f64; 2])>| {
                 ends_at_6(|s| {
                     if once {
                         s.once();
                     }
-                    s.others = others;
+                    let edge = s.edge;
+                    s.others = others.map(|(leaves, span)| {
+                        let mut o = over(edge, span);
+                        o.leaves = leaves;
+                        vec![o]
+                    });
                 })
             };
-            assert!(ends(Some(Vec::new())), "{once}");
-            assert!(ends(Some(vec![[6.003, 7.0]])), "{once}");
+            assert!(ends(Some((false, [6.003, 7.0]))), "{once}");
             assert!(!ends(None), "{once}");
-            assert!(!ends(Some(vec![[2.0, 3.0]])), "{once}");
-            assert!(!ends(Some(vec![[6.001, 7.0]])), "{once}");
-            assert!(!ends(Some(vec![[-1.0, 6.0]])), "{once}");
+            assert!(!ends(Some((false, [2.0, 3.0]))), "{once}");
+            assert!(!ends(Some((false, [6.001, 7.0]))), "{once}");
+            for leaves in [false, true] {
+                assert!(ends(Some((leaves, [-3.0, -2.0 * T]))), "{once}");
+                assert_eq!(ends(Some((leaves, [-3.0, 0.0]))), leaves, "{once}");
+                assert_eq!(ends(Some((leaves, [-T, 16.0 * T]))), leaves, "{once}");
+                assert!(!ends(Some((leaves, [-1.0, 6.0]))), "{once}");
+            }
+        }
+    }
+
+    /// Where the edge met could not be read, how far along the line it may be met is not known:
+    /// nothing ahead of the start is past it. With nothing there the one meeting stands. Where it
+    /// was read, its own stretch counts, whatever other edge was not.
+    #[test]
+    fn nothing_is_past_an_end_that_is_not_known() {
+        let past = [6.0 + 10.0 * T, 8.0];
+        let alone = |s: &mut Seen| {
+            s.once();
+            s.others.as_mut().unwrap().truncate(2);
+        };
+        assert!(ends_at_6(|s| {
+            alone(s);
+            s.unread();
+        }));
+        assert!(!ends_at_6(|s| {
+            alone(s);
+            s.unread();
+            s.take(past, 1, 2);
+        }));
+        assert!(!ends_at_6(|s| {
+            alone(s);
+            s.unread();
+            let o = over(s.edge, [7.0, 8.0]);
+            s.others.as_mut().unwrap().push(o);
+        }));
+        assert!(ends_at_6(|s| {
+            alone(s);
+            s.unread();
+            s.take([-3.0, 0.0], 1, 0);
+        }));
+        for (to, ends) in [(2.0, true), (24.5, false)] {
+            for whole in [false, true] {
+                let got = ends_at_6(|s| {
+                    alone(s);
+                    s.whole = whole;
+                    s.rest[0].near.span = [6.0 - 2.0 * T, 6.0 + to * T];
+                    s.take(past, 1, 2);
+                });
+                assert_eq!(got, ends, "{to} {whole}");
+            }
+        }
+    }
+
+    /// A slender window whose corners lie at (-1.9, -2), (3, 20) and (3, 200) tolerances across
+    /// and along the seam: its sides may meet the line from behind the end that stays to well
+    /// inside the cut, and do at 6.5 and 76.3. It holds the seam, beside the rim that ends at the
+    /// very end that stays and does not.
+    #[test]
+    fn a_window_over_the_start_is_not_the_rim_there() {
+        let body = notched(false, 1.0);
+        let vs: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).collect();
+        let edge = body.edges().next().unwrap().id();
+        let ahead = Ahead {
+            line: Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
+            start: Point3::ORIGIN,
+            along: Vec3::Z,
+        };
+        let read = |a: [f64; 2], b: [f64; 2], ends: [VertexId; 2]| {
+            let [a, b] = [a, b].map(|[x, z]| Point3::new(x * T, 0.0, z * T));
+            let line = Curve::Line(scx_curve::Line::through(a, b).unwrap());
+            let run = Extent1d::new(0.0, 1.0).unwrap();
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let stop = scx_num::budget::Stop::new();
+            let near = stretches(&ahead, &line, &run, 2.0 * T, &mut budget, &stop);
+            let of = |n: Near| Stretch::of(edge, ends, vs[0], n, T);
+            near.unwrap().unwrap().into_iter().map(of).collect()
+        };
+        let corners = [[-1.9, -2.0], [3.0, 20.0], [3.0, 200.0]];
+        let sides: [Vec<Stretch>; 3] =
+            [(0, 1), (1, 2), (2, 0)].map(|(i, j)| read(corners[i], corners[j], [vs[1], vs[2]]));
+        assert_eq!(sides.each_ref().map(Vec::len), [1, 0, 1]);
+        for (side, hi) in [(0, 15.51), (2, 158.78)] {
+            let span = sides[side][0].near.span;
+            assert!((span[0] + 3.0 * T).abs() < 0.01 * T, "{span:?}");
+            assert!((span[1] - (hi + 1.0) * T).abs() < 0.01 * T, "{span:?}");
+        }
+        let far = 1e5;
+        let rim: [Vec<Stretch>; 2] = [
+            read([0.0; 2], [far, 0.0], [vs[0], vs[1]]),
+            read([-far, 0.0], [0.0; 2], [vs[2], vs[0]]),
+        ];
+        assert!(rim.iter().flatten().all(|s| s.leaves));
+        for once in [false, true] {
+            for (held, sides) in [(false, &[][..]), (true, &sides[..1]), (true, &sides[2..])] {
+                let ends = ends_at_6(|s| {
+                    if once {
+                        s.once();
+                    }
+                    s.others = Some(rim.iter().chain(sides).flatten().copied().collect());
+                });
+                assert_eq!(ends, !held, "{once}");
+            }
         }
     }
 
@@ -1386,6 +1577,7 @@ mod tests {
         let corner = |from: usize| {
             ends_at_6(|s| {
                 s.once();
+                s.others.as_mut().unwrap().truncate(1);
                 s.met[0].onto = Some(Onto::Corner(s.vs[1]));
                 s.take([6.0, 8.0], from, 2);
             })

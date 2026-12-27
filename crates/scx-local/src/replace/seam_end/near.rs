@@ -28,9 +28,31 @@ pub(super) struct Near {
     pub(super) span: [f64; 2],
     /// Which of the edge's parameters, from and to.
     pub(super) run: [f64; 2],
-    /// Whether the edge goes from the line's one side to the other all along the stretch, and
-    /// comes clear of the line at both its ends: it crosses once.
-    pub(super) once: bool,
+    /// Whether the edge goes one way across the line all along the stretch: it meets the line in
+    /// one place of it at most.
+    pub(super) across: bool,
+    /// Whether it goes one way along the line all along the stretch: the line's own way (1), back
+    /// (-1), or for all that is known neither (0).
+    pub(super) along: i8,
+    /// Whether the stretch reaches the edge's first end, and its last.
+    pub(super) ends: [bool; 2],
+}
+
+impl Near {
+    /// Whether the edge crosses the line once in the stretch: it goes one way across it, and
+    /// comes clear of it at both ends.
+    pub(super) fn once(&self) -> bool {
+        self.across && self.ends == [false, false]
+    }
+
+    /// Whether the edge, where one of its ends is on the line and the stretch reaches it (the
+    /// last one, or the first), does not meet the line ahead of that end again in the stretch: it
+    /// goes one way across the line, or back along it.
+    pub(super) fn leaves(&self, last: bool) -> bool {
+        let [first_end, last_end] = self.ends;
+        let back = if last { 1 } else { -1 };
+        (if last { last_end } else { first_end }) && (self.across || self.along == back)
+    }
 }
 
 /// Two directions of length 1 square to `along` and to one another.
@@ -111,24 +133,45 @@ pub(super) fn stretches(
             .fold([f64::INFINITY, f64::NEG_INFINITY], |s, (_, d)| {
                 [s[0].min(d[0]), s[1].max(d[1])]
             });
-        let mut once = over[0] > run.min() && over[1] < run.max();
-        if once {
-            // the way across the line the edge goes in the middle, and all along
-            let goes = curve.jet::<1>(0.5 * (over[0] + over[1]), Approach::Above).d[0];
-            let [x, y] = axes;
-            let across = (x * goes.dot(x) + y * goes.dot(y)).map(Ivl::from);
-            for &([a, b], _) in near {
-                budget.charge(1)?;
-                once &= curve.enclose_jet_over(a, b).d[0].dot(across).lo > 0.0;
-            }
-        }
+        let (across, along) = ways(ahead, axes, curve, near, budget, stop)?;
         out.push(Near {
             span,
             run: over,
-            once,
+            across,
+            along,
+            ends: [over[0] <= run.min(), over[1] >= run.max()],
         });
     }
     Ok(Some(out))
+}
+
+/// Whether `curve` goes one way across the line of `ahead` over all the pieces `near`, and which
+/// way along it ([`Near`]).
+fn ways(
+    ahead: &Ahead,
+    [x, y]: [Vec3; 2],
+    curve: &Curve,
+    near: &[([f64; 2], [f64; 2])],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(bool, i8), CurveError> {
+    let (Some(([a, _], _)), Some(([_, b], _))) = (near.first(), near.last()) else {
+        return Ok((false, 0));
+    };
+    // the way across the line the edge goes in the middle
+    let goes = curve.jet::<1>(0.5 * (a + b), Approach::Above).d[0];
+    let side = (x * goes.dot(x) + y * goes.dot(y)).map(Ivl::from);
+    let (mut across, mut on, mut back) = (true, true, true);
+    for &([a, b], _) in near {
+        budget.charge(1)?;
+        stop.check()?;
+        let d = curve.enclose_jet_over(a, b).d[0];
+        across &= d.dot(side).lo > 0.0;
+        let up = d.dot(ahead.along.map(Ivl::from));
+        on &= up.lo > 0.0;
+        back &= up.hi < 0.0;
+    }
+    Ok((across, i8::from(on) - i8::from(back)))
 }
 
 /// [`stretches`] of a straight edge: one at most, read off its ends.
@@ -172,7 +215,9 @@ fn straight(
     vec![Near {
         span: [ends[0].min(ends[1]) - pad, ends[0].max(ends[1]) + pad],
         run: [over(s), over(t)],
-        once: crosses && s > 0.0 && t < 1.0,
+        across: crosses,
+        along: i8::from(b[0] - a[0] > pad) - i8::from(a[0] - b[0] > pad),
+        ends: [s <= 0.0, t >= 1.0],
     }]
 }
 
@@ -258,7 +303,7 @@ mod tests {
                 assert!(lo < 6.0 - 1.9 * T && lo > 6.0 - 4.0 * T, "{near:?}");
                 assert!(hi >= 6.0 + far, "{near:?}");
                 // it does not come clear of the line again
-                assert!(!near[0].once, "{near:?}");
+                assert!(!near[0].once(), "{near:?}");
             }
         }
         for back in [false, true] {
@@ -269,7 +314,7 @@ mod tests {
             assert_eq!(near.len(), 1);
             let [lo, hi] = near[0].span;
             assert!(
-                near[0].once && (lo - 6.0 + 2.0 * T).abs() < 1e-9,
+                near[0].once() && (lo - 6.0 + 2.0 * T).abs() < 1e-9,
                 "{near:?}"
             );
             assert!((hi - 6.0 - 2.0 * T).abs() < 1e-9, "{near:?}");
@@ -291,11 +336,14 @@ mod tests {
         assert_eq!(near.len(), 2, "{near:?}");
         for (n, z) in near.iter().zip([[5.2, 6.8], [5.2, 6.8]]) {
             let [lo, hi] = n.span;
-            assert!(n.once && z.iter().any(|z| lo < *z && *z < hi && hi - lo < 10.0 * T));
+            assert!(n.once() && z.iter().any(|z| lo < *z && *z < hi && hi - lo < 10.0 * T));
         }
         for off in [0.0, -5e-6, 5e-6] {
             let near = found(&circle(0.01 + off, 0.01), &run);
-            assert!(near.iter().all(|n| !n.once) && !near.is_empty(), "{near:?}");
+            assert!(
+                near.iter().all(|n| !n.once()) && !near.is_empty(),
+                "{near:?}"
+            );
             assert!(near[0].span[0] < 5.9996 && near[0].span[1] > 6.0004);
             let mut budget = Budget::unlimited();
             let big = circle(1.0 + off, 1.0);
@@ -324,6 +372,11 @@ mod tests {
         let mut budget = Budget::unlimited();
         let got = stretches(&up(), &curve, &run, 2.0 * T, &mut budget, &stop);
         assert!(matches!(got, Err(CurveError::Stopped)));
+        // in the pass over the derivatives too
+        let axes = square_to(Vec3::Z);
+        let pieces = [([0.9, 1.1], [5.999, 6.001])];
+        let got = ways(&up(), axes, &curve, &pieces, &mut budget, &stop);
+        assert!(matches!(got, Err(CurveError::Stopped)));
 
         let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let ends = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 9.0]];
@@ -332,5 +385,36 @@ mod tests {
         let mut budget = Budget::unlimited();
         let got = stretches(&up(), &along, &run, 2.0 * T, &mut budget, &Stop::new());
         assert!(matches!(got, Ok(None)));
+    }
+
+    /// An edge that ends on the line meets it nowhere ahead of that end where it goes one way
+    /// across it or back along it; not where it goes on along it, or comes back to it.
+    #[test]
+    fn an_edge_that_ends_on_the_line_leaves_it_or_not() {
+        let edge = |points: [[f64; 3]; 3]| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let curve = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            Curve::Nurbs(Arc::new(curve))
+        };
+        let run = Extent1d::new(0.0, 1.0).unwrap();
+        let leaves = |points: [[f64; 3]; 3]| {
+            let mut back = points;
+            back.reverse();
+            let [a, b] = [(points, false), (back, true)].map(|(points, last)| {
+                let near = found(&edge(points), &run);
+                let at = near.iter().find(|n| n.ends[usize::from(last)]).unwrap();
+                assert!(!at.once(), "{near:?}");
+                at.leaves(last)
+            });
+            assert_eq!(a, b);
+            a
+        };
+        let o = [0.0; 3];
+        assert!(leaves([o, [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]]));
+        assert!(leaves([o, [0.5, 0.0, 0.2], [1.0, 0.0, 0.8]]));
+        assert!(leaves([o, [0.0, 0.0, -50.0 * T], [0.0, 0.0, -100.0 * T]]));
+        assert!(!leaves([o, [0.0, 0.0, 50.0 * T], [0.0, 0.0, 100.0 * T]]));
+        // it goes off by half the tolerance and crosses the line at 60 tolerances up
+        assert!(!leaves([o, [T, 0.0, 50.0 * T], [-T, 0.0, 100.0 * T]]));
     }
 }
