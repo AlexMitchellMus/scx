@@ -423,8 +423,8 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
             };
             sound_owing(&got.done.body, owed);
             owes_only_its_reading(&got, &edges);
-            // picked the other way round: said on the same pick, and each as that body records it. What the
-            // Booleans leave out on the way may differ, as they are then done in another order
+            // picked the other way round: the same body, said on the same pick, and each as that body records
+            // it. What the Booleans leave out on the way may differ, as they are then done in another order
             let back = edges.iter().rev().copied().collect();
             let back = run(&body, back, case.2, case.3).unwrap();
             owes_only_its_reading(&back, &edges);
@@ -440,10 +440,13 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
                 .collect()
             };
             assert_eq!(named(&got), named(&back));
-            assert_eq!(counts(&got.done.body), counts(&straight));
-            let (v, a) = measures(&got.done.body);
-            assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
-            assert!((a - case.5).abs() <= 1e-7 * case.5, "{a} != {}", case.5);
+            sound_owing(&back.done.body, owed);
+            for body in [&got.done.body, &back.done.body] {
+                assert_eq!(counts(body), counts(&straight));
+                let (v, a) = measures(body);
+                assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
+                assert!((a - case.5).abs() <= 1e-7 * case.5, "{a} != {}", case.5);
+            }
         }
     }
 }

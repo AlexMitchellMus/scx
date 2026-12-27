@@ -6,10 +6,12 @@
 //! recorded, so here the bound is on the stored curve itself: a line is read relative to the point before its
 //! parameter term is added, any other curve's hull with its rounding. What is not decided is not held.
 
-use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted};
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::{Ivl, norm3_upper, round_up};
 use scx_num::vector3d::Point3;
+
+use crate::error::BooleanError;
 
 /// How often [`stays`] halves a stretch: as [`Curve::stays_within`] does.
 const HALVINGS: u32 = 10;
@@ -28,14 +30,33 @@ pub(crate) fn off(q: Point3, by: f64, p: Point3) -> f64 {
     norm3_upper([along(q.x, p.x), along(q.y, p.y), along(q.z, p.z)])
 }
 
+/// [`Curve::walk_hull`]: its budget and its stop as the Boolean's own, so a walk they end is never read as a
+/// curve without a hull.
+pub(crate) fn walk(
+    curve: &Curve,
+    (a, b): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+    piece: impl FnMut(&[Point3], f64) -> bool,
+) -> Result<Option<bool>, BooleanError> {
+    let walked = curve.walk_hull(a, b, budget, stop, piece);
+    walked.map_err(|e| match e {
+        CurveError::Exhausted(x) => BooleanError::of_budget(x),
+        // it gives no other than a stop
+        _ => BooleanError::Cancelled,
+    })
+}
+
 /// An upper bound on how far `curve` goes from `p` over `[a, b]` (`a <= b`; one point where they are equal).
-/// Infinite where the piece has no hull or a term is not finite. One unit of work for each hull point.
+/// Infinite where the piece has no hull or a term is not finite. The hull is charged and may be stopped piece
+/// by piece ([`walk`]).
 pub(crate) fn farthest(
     curve: &Curve,
     (a, b): (f64, f64),
     p: Point3,
     budget: &mut Budget,
-) -> Result<f64, Exhausted> {
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
     budget.charge(1)?;
     if let Curve::Line(l) = curve {
         let (o, d) = (l.origin(), l.direction());
@@ -57,14 +78,15 @@ pub(crate) fn farthest(
         };
         return Ok(at(a).max(at(b)));
     }
-    let Some((hull, by)) = curve.hull_points(a, b) else {
-        return Ok(f64::INFINITY);
-    };
-    budget.charge(u64::try_from(hull.len()).unwrap_or(u64::MAX))?;
-    if hull.is_empty() {
-        return Ok(f64::INFINITY);
-    }
-    Ok(hull.iter().map(|&q| off(q, by, p)).fold(0.0, f64::max))
+    let mut far = None::<f64>;
+    let whole = walk(curve, (a, b), budget, stop, |hull, by| {
+        for &q in hull {
+            let d = off(q, by, p);
+            far = Some(far.map_or(d, |f| f.max(d)));
+        }
+        true
+    })?;
+    Ok(far.filter(|_| whole == Some(true)).unwrap_or(f64::INFINITY))
 }
 
 /// Whether the whole of `curve` between `a` and `b` (either order, or one point) is proved within `reach` of
@@ -76,14 +98,15 @@ pub(crate) fn stays(
     p: Point3,
     reach: f64,
     budget: &mut Budget,
-) -> Result<bool, Exhausted> {
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     // a not finite `reach` or parameter holds nothing
     if !(a.is_finite() && b.is_finite() && reach.is_finite()) {
         return Ok(false);
     }
     let mut open = vec![((a.min(b), a.max(b)), HALVINGS)];
     while let Some(((a, b), halvings)) = open.pop() {
-        if farthest(curve, (a, b), p, budget)? <= reach {
+        if farthest(curve, (a, b), p, budget, stop)? <= reach {
             continue;
         }
         let mid = 0.5 * (a + b);
@@ -104,15 +127,26 @@ pub(crate) fn stays(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::sync::Arc;
+
     use scx_curve::{Circle, Line};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
 
     fn held(curve: &Curve, over: (f64, f64), p: Point3, reach: f64) -> bool {
-        stays(curve, over, p, reach, &mut Budget::unlimited()).unwrap()
+        stays(
+            curve,
+            over,
+            p,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
     }
 
     /// A line's stretch past its reach is past it wherever it lies, and one within it is held there: its
@@ -133,7 +167,8 @@ mod tests {
                 assert_eq!(held(&line, (t, 0.0), p, reach), want, "{h}: {t} of {reach}");
                 // one point alone, a stretch of no length
                 assert_eq!(held(&line, (t, t), p, reach), want, "{h}: at {t}");
-                let far = farthest(&line, (t, t), p, &mut Budget::unlimited()).unwrap();
+                let far =
+                    farthest(&line, (t, t), p, &mut Budget::unlimited(), &Stop::new()).unwrap();
                 assert!(t <= far && far <= t * (1.0 + 1e-12), "{h}: {far} for {t}");
             }
         }
@@ -166,5 +201,56 @@ mod tests {
             1.0
         ));
         assert_eq!(off(Point3::ORIGIN, f64::NAN, Point3::ORIGIN), f64::INFINITY);
+    }
+
+    /// The segment from the origin to `(long, 0, 0)` as a spline of `spans` straight pieces.
+    fn spline(spans: u32, long: f64) -> Curve {
+        let n = f64::from(spans);
+        let mut knots = vec![0.0];
+        knots.extend((0..=spans).map(|i| f64::from(i) / n));
+        knots.push(1.0);
+        let points = (0..=spans).map(|i| [long * (f64::from(i) / n), 0.0, 0.0]);
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, points.collect(), None).unwrap(),
+        ))
+    }
+
+    /// One trim over many knots, held or past its reach: a budget cut before its knots are listed or among
+    /// its pieces is that, and a stop is that, neither ever an answer about the curve.
+    #[test]
+    fn a_long_trims_work_is_charged_and_stopped_within_it() {
+        const SPANS: u32 = 5000;
+        let o = Point3::ORIGIN;
+        for (long, held) in [(1e-5, true), (3e-5, false)] {
+            let c = spline(SPANS, long);
+            let go = Stop::new();
+            let mut all = Budget::unlimited();
+            assert_eq!(stays(&c, (0.0, 1.0), o, 2e-5, &mut all, &go), Ok(held));
+            // the listing and one walk at least
+            assert!(all.used() >= 2 * u64::from(SPANS), "{}", all.used());
+            for limit in [0, 1, 2, 100, 4999, 5002, 5003, 7000, 9999] {
+                let mut budget = Budget::new(limit);
+                let cut = stays(&c, (0.0, 1.0), o, 2e-5, &mut budget, &go);
+                assert_eq!(cut, Err(BooleanError::Exhausted { limit }), "{long}");
+                let mut budget = Budget::new(limit);
+                let cut = farthest(&c, (0.0, 1.0), o, &mut budget, &go);
+                assert_eq!(cut, Err(BooleanError::Exhausted { limit }), "{long}");
+            }
+            // a stop set while a piece is read ends the walk before the next
+            let (stop, mut read) = (Stop::new(), 0);
+            let mut budget = Budget::unlimited();
+            let halted = walk(&c, (0.0, 1.0), &mut budget, &stop, |_, _| {
+                read += 1;
+                if read == 10 {
+                    stop.set();
+                }
+                true
+            });
+            assert_eq!((halted, read), (Err(BooleanError::Cancelled), 10));
+            let mut budget = Budget::unlimited();
+            let halted = stays(&c, (0.0, 1.0), o, 2e-5, &mut budget, &stop);
+            assert_eq!(halted, Err(BooleanError::Cancelled));
+        }
     }
 }

@@ -53,7 +53,7 @@ use scx_brep::{
 };
 use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Meeting};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -16850,7 +16850,8 @@ fn to_own_end(
     (t, ends): (Extent1d, [Option<usize>; 2]),
     points: [&[Point]; 2],
     budget: &mut Budget,
-) -> Result<Option<(Extent1d, [usize; 2])>, Exhausted> {
+    stop: &Stop,
+) -> Result<Option<(Extent1d, [usize; 2])>, BooleanError> {
     let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
     let body = ops.of(side);
     let off = ed
@@ -16865,13 +16866,13 @@ fn to_own_end(
     };
     let [v0, v1] = ed.ends();
     let mut carried =
-        |open: f64, end: f64, v: VertexId| -> Result<Option<(f64, usize)>, Exhausted> {
+        |open: f64, end: f64, v: VertexId| -> Result<Option<(f64, usize)>, BooleanError> {
             let Some((&i, p)) = held.get(&v).and_then(|i| Some((i, merged(points, *i)?))) else {
                 return Ok(None);
             };
             // what the record leaves, rounded down
             let left = Ivl::difference(p.gap, off).lo;
-            let stays = enclosed::stays(curve, (open, end), p.at, left, budget)?;
+            let stays = enclosed::stays(curve, (open, end), p.at, left, budget, stop)?;
             Ok(stays.then_some((end, i)))
         };
     let low = match ends[0] {
@@ -17143,6 +17144,7 @@ fn lying(
                 (t, ends),
                 points,
                 budget,
+                stop,
             )? {
                 out.push(Lying {
                     side,

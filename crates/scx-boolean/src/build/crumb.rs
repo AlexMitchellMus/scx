@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Raise, Removal, Warning, WarningKind};
 use scx_brep::{Document, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::interval::round_up;
 use scx_num::vector3d::Point3;
@@ -56,8 +56,8 @@ const LEAST: usize = 3;
 ///
 /// The budget out, a stop asked, and a draft that does not hold its own entities (a defect).
 // perf: the distance of its two vertices for each edge, a stop asked for between them; the finish's measure of an
-// edge only where that is within their reach. From there on one unit of work for each edge measured, each use, hull
-// point and vertex read. Crumbs are joined by their vertices and each is read with the edges at its own, so many
+// edge only where that is within their reach. From there on one unit of work for each edge measured, each use and vertex read, and
+// those of [`Curve::walk_hull`](scx_curve::Curve::walk_hull) for each piece of a hull, taken before it is made. Crumbs are joined by their vertices and each is read with the edges at its own, so many
 // crumbs apart cost a multiple of their number, but for the loops they share.
 pub(super) fn close(
     draft: &mut Draft,
@@ -159,7 +159,8 @@ fn small(
     edge: EdgeId,
     doc: Document,
     budget: &mut Budget,
-) -> Result<bool, Exhausted> {
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     budget.charge(1)?;
     let Some(e) = draft.edge(edge) else {
         return Ok(false);
@@ -173,11 +174,11 @@ fn small(
     if past(curve.point(interval.max()).distance(from), reach) {
         return Ok(false);
     }
-    let Some((hull, _)) = curve.hull_points(interval.min(), interval.max()) else {
-        return Ok(false);
-    };
-    budget.charge(units(hull.len()))?;
-    Ok(hull.iter().all(|p| p.distance(from) <= reach))
+    let over = (interval.min(), interval.max());
+    let within = enclosed::walk(curve, over, budget, stop, |hull, _| {
+        hull.iter().all(|p| p.distance(from) <= reach)
+    })?;
+    Ok(within == Some(true))
 }
 
 /// The plane faces bounded by one loop of small edges, one of them `short`, those that meet at a vertex
@@ -210,7 +211,7 @@ fn patches(
             continue;
         }
         for u in &one.uses {
-            if !small(draft, u.edge, doc, budget)? {
+            if !small(draft, u.edge, doc, budget, stop)? {
                 continue 'faces;
             }
         }
@@ -391,11 +392,13 @@ impl Patch {
                 points.push(curve.point(a));
                 continue;
             }
-            let Some((hull, _)) = curve.hull_points(a, b) else {
+            let whole = enclosed::walk(curve, (a, b), budget, stop, |hull, _| {
+                points.extend_from_slice(hull);
+                true
+            })?;
+            if whole != Some(true) {
                 return Ok(None);
-            };
-            budget.charge(units(hull.len()))?;
-            points.extend(hull);
+            }
         }
         let Some(at) = middle(&points) else {
             return Ok(None);
@@ -403,7 +406,7 @@ impl Patch {
         let mut far = 0.0_f64;
         for &(curve, over) in &pieces {
             stop.check()?;
-            let d = enclosed::farthest(curve, over, at, budget)?;
+            let d = enclosed::farthest(curve, over, at, budget, stop)?;
             if past(d, zone) {
                 return Ok(None);
             }
@@ -558,13 +561,18 @@ fn middle(points: &[Point3]) -> Option<Point3> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{Brep, FinishCause, GeometryCause};
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
     use super::*;
@@ -778,6 +786,58 @@ mod tests {
         assert!(short_edges(&draft, doc, &mut short_of, &go).is_err());
         let mut short_of = Budget::new(20);
         assert!(patches(&draft, &short, doc, &mut short_of, &go).is_err());
+    }
+
+    /// A crumb with one side a spline of many knots goes as with the line; a budget that ends within that one
+    /// side's hull, in either read of it, and a stop are that and never an answer about the crumb.
+    #[test]
+    fn a_crumbs_side_of_many_knots_is_charged_for_and_stops() {
+        const SPANS: u32 = 5000;
+        let doc = Document::default();
+        let s = 6e-6;
+        let body = cut(&cube(), [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]]);
+        let mut draft = body.edit();
+        let (go, mut free) = (Stop::new(), Budget::unlimited());
+        let short = short_edges(&draft, doc, &mut free, &go).unwrap();
+        let &long = short.first().unwrap();
+        let [p, q] = draft.edge(long).unwrap().geometry().ends;
+        let [p, q] = [p, q].map(|v| draft.vertex(v).unwrap().point());
+        let mut knots = vec![0.0];
+        knots.extend((0..=SPANS).map(|i| f64::from(i) / f64::from(SPANS)));
+        knots.push(1.0);
+        let on = |i: u32| p + (q - p) * (f64::from(i) / f64::from(SPANS));
+        let points = (0..=SPANS).map(|i| [on(i).x, on(i).y, on(i).z]).collect();
+        let net = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        draft.edge_mut(long).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(net)),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let run = |limit: u64, stop: &Stop| {
+            let (mut draft, mut budget) = (draft.clone(), Budget::new(limit));
+            let gone = close(&mut draft, doc, &[], &mut Vec::new(), &mut budget, stop);
+            (gone.map(|g| g.len()), budget.used())
+        };
+        let (gone, all) = run(u64::MAX, &go);
+        assert_eq!(gone, Ok(1));
+        // the listing and the pieces, in `small` and twice in `Patch::read`
+        assert!(all >= 6 * u64::from(SPANS), "{all}");
+        for k in 0..60 {
+            let limit = all / 60 * k;
+            let (gone, used) = run(limit, &go);
+            assert_eq!(gone, Err(BooleanError::Exhausted { limit }), "{limit}");
+            // no more than one listing over it
+            assert!(used <= limit + u64::from(SPANS) + 2, "{used} of {limit}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let halted = small(&draft, long, doc, &mut free, &stop);
+        assert_eq!(halted, Err(BooleanError::Cancelled));
+        let around = Around::of(&draft, &mut free, &go).unwrap();
+        let faces = patches(&draft, &short, doc, &mut free, &go).unwrap();
+        for faces in faces {
+            let halted = Patch::read(&draft, faces, (&short, &around), doc, &mut free, &stop);
+            assert!(halted.is_err_and(|e| e == BooleanError::Cancelled));
+        }
     }
 
     /// One crumb's vertex stands in the middle of its corners' box.
