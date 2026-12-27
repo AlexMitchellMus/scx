@@ -224,7 +224,12 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
     if height.is_nan() || height <= zone || radius <= zone {
         return None;
     }
-    let reach = low.abs().max(high.abs());
+    let extent = |[low, high]: [f64; 2]| low.abs().max(high.abs());
+    let reach = extent([low, high]);
+    // The part as it stood, read the same way: a picked end may have shortened it.
+    let stood = Axis::beside(old, z, Vec3::ZERO, near);
+    let ends = [flat(false, false)?, flat(true, false)?];
+    let stood_reach = extent(ends.map(|cap| cap.meets(stood.at, z).mid()));
     // What is built are planes square to the wall and cones about its direction, through
     // rounded points. Where that is not the asked part to a hair, the ordinary route has it.
     let hair = zone * 1e-4;
@@ -253,13 +258,7 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
         // moved loops do not hold. One still wider keeps the ordinary route. A bevel
         // opened before can close into a full ring again.
         let now = Left::read(c, cap, &axis, grown, reach);
-        let before = Left::read(
-            c,
-            &flat(upper, false)?,
-            &Axis::beside(old, z, Vec3::ZERO, near),
-            was,
-            reach,
-        );
+        let before = Left::read(c, &flat(upper, false)?, &stood, was, stood_reach);
         change |= now.pinched(zone) || before.pinched(zone);
         let a = c.frame().z().as_vec() * c.sense().sign();
         let origin = c.frame().origin();
