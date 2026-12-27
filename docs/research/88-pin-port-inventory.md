@@ -174728,3 +174728,13 @@ Each repair is the author's commit, with ours after it where named.
 - **`global_solve::may_contain` (#883)** widens the distance of `AtDistance` by the tolerance on both sides; it narrowed
   it, as upstream does (docs/12 `at-distance-tolerance-narrows`). No solve in the kernel uses that operation.
   `Endless::nearest_of` halves two heights whose difference is too large.
+
+## PF10569 as built (12-27), #900: `Chain::of` without recursion
+
+- `scx_algo::geom::chain::Chain::of` keeps its search on the heap, one entry a piece at most. On 1,000,000 generated sets (open, closed, one
+  piece, gaps, branches, ambiguous, short pieces) it measures the same ends in the same order as before and gives the same answer to the bit,
+  but for 58 whose length overflows.
+- A length whose sum is not finite is `NotOnePath::TooLong`.
+- Open (PF10605): the branch test compares each end with every other and the search walks the pieces left one by one; 60,000 pieces take 42 s.
+- slow-downs, instructions a call for 1 to 6 pieces: 1,432 to 1,558, 3,649 to 3,821, 4,203 to 4,915, 5,499 to 6,144, 7,744 to 8,306, 9,628 to
+  9,965. 100 pieces take 6% less, 2,000 7% less.
