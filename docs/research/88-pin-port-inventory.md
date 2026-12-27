@@ -172481,7 +172481,9 @@ Outside PR #677 (voki6): a plane wall offset past the junction where a ring roun
 - **Beside PF9058's flips** (the join, 12-27): a changed edge between other curved faces flips by the chord that orders its ends, once both the edge and the crossing are longer than the section tolerance.
   An edge where a wall passes a ring's end is this row's alone. The place is told first, by its faces (`at_ring`): one moved plane, the ring beside it, a cone and a lid at the other two places, the axes within a
   tenth of a radian of where they belong. Only then is anything proved. Where a proof fails or stays open the gap is refused as before, and the chord is not asked (review 1329Y: a ring the wall does not
-  cut in two ovals went on to it). So a wall whose new normal leans by 1e-12 is refused past the ring's end, as on main.
+  cut in two ovals went on to it). So a wall whose new normal leans by 1e-13 or more is refused past the ring's end, by the arc's name
+  (`EndsPassed`; row PF10226). By the chord alone, in 156 moves of a rounded and bevelled notch's wall (leans 0 to 0.2), 57 with leans from 1e-13 to 0.09 were built, 56 past the end and one short of it, with no finding;
+  the volumes of seven agree with an own integral to 8e-5 of about 9000. They are given up: a small lean and a right volume do not show that an oval is not lost (review 1330B). PF10226 is to prove the leaned wall.
 - **A plane's loop that crosses itself** refuses either kind of curved flip. It is asked of the loops that the new edge's two ends stand on, inner ones too, on the planes among the four faces. It is a further
   veto and proves nothing where it says no: other loops of those faces are not read, nor are two loops held against each other, and a meeting the search cannot decide counts as none.
 - **What is not claimed:** the largest of the three foot distances is a residual at the point found. It does not bound where a nearly tangent corner of three faces lies. It keeps a wall nearer to the point than that from being called past it, no more.
