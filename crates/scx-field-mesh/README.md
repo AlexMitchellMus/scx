@@ -240,6 +240,25 @@ For an exported SCX preview with plain positive OBJ triangle indices run
 This reads geometry only. OBJ comments do not reconstruct unresolved
 cells or any other source field evidence.
 
+## Variable detail for display
+
+Use `mesh_adaptive_preview` for a lighter display mesh when the field cannot
+resolve every cell. Supply the same fine settings and coarsening controls
+as below and a positive `Length` for the probe offset. At each proposed
+edge contraction, check the field on both sides of each changed triangle
+at its center and two incident edge midpoints. If the signs do not bracket
+the surface in the outward direction, keep the vertex. Smaller offsets
+tend to keep more triangles on curved regions. Keep the offset well below
+the thinnest wall and gap: a longer one can step over a neighboring sheet,
+and a changed face may then turn or touch. Coarsening can be slower
+than fine extraction alone. It reduces display and storage costs.
+
+The preview keeps the original unresolved boxes and checks indexed closure
+before and after adaptation. Its displacement bound measures vertex travel
+from the fine mesh. It does not bound field error. Sign probes cannot
+prove coverage or rule out contacts. Use `mesh_adaptive` for the stricter
+contract below. Neither method recovers features missed at the fine scale.
+
 ## Adaptive manifold preview
 
 `mesh_adaptive` retains the finest crossing search above and adapts the

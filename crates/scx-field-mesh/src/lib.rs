@@ -20,7 +20,9 @@ mod contour_tests;
 pub mod panel;
 pub mod sections;
 pub mod sheet;
-pub use adaptive::{AdaptiveMesh, Coarsening, mesh_adaptive};
+pub use adaptive::{
+    AdaptiveMesh, AdaptivePreview, Coarsening, mesh_adaptive, mesh_adaptive_preview,
+};
 mod audit;
 mod bounded;
 pub mod embedding;
