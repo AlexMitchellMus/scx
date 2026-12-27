@@ -173648,3 +173648,21 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - The seam records its certificate's bound (`turn::traced_rounds`), also where `exact_side_turn` calls it.
 - Left: where the axes pass within twice the approximation tolerance the turn is refused by name (`blend_near_straight`), as before. The fitted seam can hold a span as short as that gap, and the full check finds its bend. The pin builds these (row `PF10372`).
 - Against main: 3611 requests (leans, turns, folds, places, sizes, mirrored, NURBS twins), volumes from an integral of their own, the full check on each. No body of main's is lost or changed, none has a finding, and an end has one answer whatever stands at the far end.
+
+## PF10133 as built (12-27): a round between three flat faces that replaces the middle one (PR #727, issue #669 step 1)
+
+- **What it adds.** `blend_full` takes two walls and the flat face between them. The ball that touches all three gives the radius; the middle face's edges go to `blend` in one call. The pin has no such call.
+- **An opening in the wall does not count against the contact** (coordinator's ruling, 12-27): the rounds are made as though it were filled, and the opening cuts them. The reason is that `blend` does so today: of the same edges and radius, on a plate 60 by 80 and 40 thick with a window where the top's ball touches,
+  178 of 178 calls of plain rounds were built, clean and with the volume of the slices, however much of the line the window takes. One kernel has one rule. For a window from `l` to `60 - l` along the wall, 17 to 23 down, rounded over the top and both ends:
+
+  | l | volume, `blend` and `blend_full` | slices |
+  |---:|---:|---:|
+  | 10 | 147916.579294 | 147916.579295 |
+  | 18 | 151549.832786 | 151549.832788 |
+  | 22 | 153465.152131 | 153465.152132 |
+
+- **The wall's outer edge does count**, and a notch open to it is part of it. A round is refused as `TooShort` where that edge is nearer than the contact, also where plain rounds build. Where several balls share a wall, each must keep a piece of its line inside the outer edge, half the resolution long; the others' strips are measured one resolution short, so two lines that touch at a point build.
+  A piece past the end of a run counts only where the wall is shown there. A curved side is not followed past the end; under the run it is read where it crosses the line.
+- **The radius between leaning walls** is a rounding less than the width asks, so that `blend` finds room for two rounds whatever the last bits of the part's place are. `blend` itself is as it was.
+- The faces named, the outlines of the walls and their holes are charged for and read under the stop.
+- Tests: scx-blend `full_faces.rs`. sampled: none new. retries: none.

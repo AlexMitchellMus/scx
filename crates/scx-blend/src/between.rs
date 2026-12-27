@@ -1390,7 +1390,7 @@ fn definition(
     let support = |(face, foot): (FaceId, Point2)| {
         let surface = body.face(face)?.surface();
         // the ball is out of the material, beside a boss wall as beside a flat one
-        let side = match wall::material(body, face)? {
+        let side = match material(body, face)? {
             (true, _) => Side::Back,
             (false, _) => Side::Front,
         };

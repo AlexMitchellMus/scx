@@ -750,19 +750,30 @@ fn by_slices(area: impl Fn(f64) -> f64) -> f64 {
     (0..n).map(slice).sum()
 }
 
-/// `asks` in either order and in both proof modes: one volume, `want`, that of the plain rounds
-/// of the same edges, and clean.
-fn built_either_way(b: &Brep, mut asks: [FullAsk; 2], want: f64, within: f64, what: &str) {
+/// The rounds of 20 that [`blend`] makes along the edges of `asks`.
+fn plain_rounds(b: &Brep, asks: &[FullAsk]) -> Brep {
     let rim = |f: FaceId| -> Vec<EdgeId> {
         let uses = b.face(f).unwrap().uses();
         uses.map(|u| u.edge().id()).collect()
     };
-    let plain = asks.each_ref().map(|a| {
+    let round = |a: &FullAsk| {
         let top = rim(a.middle[0]);
         let walls = a.sides.iter().flat_map(|s| rim(s[0]));
         round_ask(walls.filter(|e| top.contains(e)).collect(), 20.0)
-    });
-    let plain = blend(b, &plain).unwrap();
+    };
+    blend(b, &asks.iter().map(round).collect::<Vec<_>>()).unwrap()
+}
+
+/// `asks` in either order and in both proof modes: one volume, `want`, that of the plain rounds
+/// of the same edges, and clean.
+fn built_either_way<const N: usize>(
+    b: &Brep,
+    mut asks: [FullAsk; N],
+    want: f64,
+    within: f64,
+    what: &str,
+) {
+    let plain = plain_rounds(b, &asks);
     close(vol(&plain), want, within, what);
     for _ in 0..2 {
         for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -780,7 +791,7 @@ fn built_either_way(b: &Brep, mut asks: [FullAsk; 2], want: f64, within: f64, wh
 }
 
 /// `asks` are refused in either order, for a wall that is too short for a ball of radius 20.
-fn too_short_either_way(b: &Brep, mut asks: [FullAsk; 2], what: &str) {
+fn too_short_either_way<const N: usize>(b: &Brep, mut asks: [FullAsk; N], what: &str) {
     let [near, far] = [0, 1].map(|k: usize| asks[0].sides[k][0]);
     for _ in 0..2 {
         too_short_for_20(b, &asks, [near, far], what);
@@ -960,6 +971,153 @@ fn the_ceiling_of_a_window_is_a_middle_face_too() {
             too_short_either_way(&b, both, "the ceiling and the top");
         }
     }
+}
+
+/// An opening in the wall does not count against the contact: the rounds are made as though it were
+/// filled, and it cuts them, as the plain rounds of the same edges are (ruled 12-27). Here the opening
+/// lies where the top's ball touches; with 10 and 18 left beside it, it takes all that the balls of the
+/// two ends leave of that line.
+#[test]
+fn an_opening_does_not_count_against_the_contact() {
+    let whole = plate(&[[0.0, -80.0], [60.0, -80.0], [60.0, 0.0], [0.0, 0.0]]);
+    for (beside, volume) in [
+        (10.0, 147_916.579_295),
+        (18.0, 151_549.832_788),
+        (22.0, 153_465.152_132),
+    ] {
+        let b = cut(
+            &whole,
+            &block([-50.0, beside, -23.0], [50.0, 60.0 - beside, -17.0]),
+        );
+        let area = |d: f64| {
+            (60.0 - 2.0 * d) * (80.0 - d)
+                - (60.0 - 2.0 * beside.max(d)) * (23.0 - d).clamp(0.0, 6.0)
+        };
+        close(by_slices(area), volume, 1e-3, "the slices");
+        let asks = [[30.0, 0.0], [60.0, -40.0], [0.0, -40.0]].map(|m| over(&b, [12.0, -60.0], m));
+        built_either_way(
+            &b,
+            asks,
+            volume,
+            1e-5,
+            &format!("{beside} beside the opening"),
+        );
+    }
+}
+
+/// A short top on a wider wall, so that the whole line of contact can lie in the opening, past both
+/// ends of the top: built too, as the filled part's round with the opening cut out of it.
+#[test]
+fn the_whole_line_of_contact_may_lie_in_an_opening() {
+    let b = cut(
+        &plate(&[
+            [0.0, -80.0],
+            [60.0, -80.0],
+            [60.0, -15.0],
+            [40.0, -15.0],
+            [40.0, 0.0],
+            [20.0, 0.0],
+            [20.0, -15.0],
+            [0.0, -15.0],
+        ]),
+        &block([-50.0, 1.0, -23.0], [50.0, 59.0, -19.5]),
+    );
+    // the opening's top half millimetre takes a little of what the round takes
+    let area = |d: f64| {
+        20.0 * (15.0 - d).max(0.0) + 60.0 * 65.0 - 20.0 * (d - 15.0).max(0.0) - 58.0 * 3.5
+            + 20.0 * (d - 19.5).max(0.0)
+    };
+    let asks = [over(&b, [30.0, -50.0], [30.0, 0.0])];
+    built_either_way(&b, asks, by_slices(area), 1e-3, "all of it in the opening");
+}
+
+/// The same opening, 18 from one end, run out through the other. It is a notch in the wall's outer
+/// edge there, and that edge counts: the notch is nearer than the contact. The plain round of the top
+/// alone builds, and the notch cuts it.
+#[test]
+fn a_notch_open_to_the_outer_edge_counts() {
+    let b = cut(
+        &plate(&[[0.0, -80.0], [60.0, -80.0], [60.0, 0.0], [0.0, 0.0]]),
+        &block([-50.0, 18.0, -23.0], [50.0, 70.0, -17.0]),
+    );
+    let top = over(&b, [12.0, -60.0], [30.0, 0.0]);
+    let sides = [0, 1].map(|k: usize| top.sides[k][0]);
+    too_short_for_20(&b, std::slice::from_ref(&top), sides, "a notch");
+    let plain = plain_rounds(&b, std::slice::from_ref(&top));
+    let area = |d: f64| 60.0 * (80.0 - d) - 42.0 * (23.0 - d).clamp(0.0, 6.0);
+    full_clean(&plain, "the plain round");
+    close(vol(&plain), by_slices(area), 1e-3, "the plain round");
+}
+
+/// Two middle faces that meet at a corner, 60 deep at the other end, where the wall ends in an arc that
+/// is hollow. Past 48.3 along the top's line neither ball is in the other's way. An arc 5 deep leaves
+/// the wall there; one 14 deep takes it, though both ends of the arc are where the straight end's were.
+#[test]
+fn a_curved_side_gives_a_line_of_contact_only_where_the_wall_is() {
+    let whole = plate(&[[0.0, 0.0], [60.0, -60.0], [60.0, 0.0]]);
+    for (deep, enough) in [(5.0_f64, true), (14.0, false)] {
+        let radius = (900.0 + deep * deep) / (2.0 * deep);
+        let centre = 60.0 - deep + radius;
+        let b = cut(
+            &whole,
+            &cylinder([-60.0, centre, -30.0], [1.0, 0.0, 0.0], radius, 120.0),
+        );
+        let asks = [[20.0, 0.0], [20.0, -20.0]].map(|m| over(&b, [40.0, -15.0], m));
+        if !enough {
+            too_short_either_way(&b, asks, "14 deep");
+            continue;
+        }
+        // from the slope, d inside it, to the arc, over the heights below the top's strip
+        let area = |d: f64| {
+            let wide = |z: f64| {
+                let arc = centre - (radius * radius - (z + 30.0) * (z + 30.0)).sqrt();
+                arc + z - d * 2.0_f64.sqrt()
+            };
+            let (mut low, mut high) = (-60.0, -d);
+            for _ in 0..50 {
+                let half = 0.5 * (low + high);
+                if wide(half) < 0.0 {
+                    low = half;
+                } else {
+                    high = half;
+                }
+            }
+            let step = (-d - high) / 200.0;
+            (0..200)
+                .map(|i| wide(high + (f64::from(i) + 0.5) * step) * step)
+                .sum()
+        };
+        built_either_way(&b, asks, by_slices(area), 1e-2, "5 deep");
+    }
+}
+
+/// Two rounds of [`blend`] on a rib whose walls lean by 10 degrees, their bands on its top overlapping
+/// by 0.0005: one round over the corner of the walls, and no less so with another solid a kilometre
+/// away. Only the rounds that fill the top exactly are two.
+#[test]
+fn rounds_that_overlap_a_little_are_one_wherever_another_solid_stands() {
+    let [_, _, leaning] = shapes();
+    let b = leaning.body(false);
+    let whole = leaning.ask(&b, false);
+    full_clean(
+        run(&b, std::slice::from_ref(&whole)).unwrap().body(),
+        "full",
+    );
+    let far = union(&b, &block([1e6, 0.0, 0.0], [1e6 + 10.0, 10.0, 10.0]));
+    let radius = 20.0005 / (2.0 * fmath::tan(40.0_f64.to_radians()));
+    // the walls meet at 20 degrees over the top, which cuts off the corner's tip
+    let tip = 100.0 / fmath::tan(10.0_f64.to_radians());
+    let want = vol(&b) - LONG * (corner_area(radius, 20.0) - tip);
+    let made = [(&b, 0.0), (&far, 1000.0)].map(|(b, more)| {
+        let ([one, two], top) = named(&leaning.ask(b, false));
+        let edges = [one, two].map(|w| edge_between(b, w, top));
+        let out = blend(b, &[round_ask(edges.to_vec(), radius)]).unwrap();
+        full_clean(&out, "overlapping");
+        (vol(&out) - more, faces(&out) - faces(b))
+    });
+    close(made[0].0, want, 1e-6, "one round");
+    close(made[1].0, want, 1e-4, "with a solid far away");
+    assert_eq!(made[0].1, made[1].1);
 }
 
 /// A chamfer or a round between the middle face and a wall, and a notch in one end of the
@@ -1187,4 +1345,44 @@ fn a_stop_and_a_budget_end_it() {
         }
     }
     assert!((1..24).contains(&spent), "{spent}");
+}
+
+/// Many faces to a side, and many holes in a wall, are paid for before they are looked through: a
+/// short budget ends the operation there, and so does a stop.
+#[test]
+fn the_faces_named_and_the_holes_of_a_wall_are_paid_for() {
+    let [upright, ..] = shapes();
+    let b = upright.body(false);
+    let one = upright.ask(&b, false);
+    let long = FullAsk {
+        sides: one.sides.clone().map(|s| vec![s[0]; 50_000]),
+        ..one.clone()
+    };
+    let doc = Document::default();
+    let kind = |limit: u64, stop: &Stop| {
+        let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let e = blend_full(&b, std::slice::from_ref(&long), &mut cx).unwrap_err();
+        (e.kind(), scratch.unreported())
+    };
+    let set = Stop::new();
+    set.set();
+    assert_eq!(kind(10_000, &Stop::new()).0, ErrorKind::Exhausted);
+    assert_eq!(kind(u64::MAX, &set).0, ErrorKind::Cancelled);
+
+    // walls too short for the ball, so that only the reading is paid for
+    let read = |holes: u32| {
+        let mut b = plate(&[[0.0, -19.0], [100.0, -19.0], [100.0, 0.0], [0.0, 0.0]]);
+        for y in (0..holes).map(|i| 5.0 + 8.0 * f64::from(i)) {
+            b = cut(&b, &block([-50.0, y, -12.0], [50.0, y + 4.0, -8.0]));
+        }
+        let asks = [over(&b, [2.0, -2.0], [50.0, 0.0])];
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = blend_full(&b, &asks, &mut cx).unwrap_err();
+        assert!(matches!(e, FullError::TooShort { .. }), "{e:?}");
+        scratch.unreported()
+    };
+    // four edges to a hole, in the first wall
+    assert!(read(12) >= read(0) + 12 * 4, "{} {}", read(12), read(0));
 }
