@@ -153,8 +153,22 @@ pub(crate) fn length_scale(a: &Affine) -> Option<f64> {
     if !a.is_finite() || !similar(&axes) {
         return None;
     }
-    let k = stated_scale(&axes).unwrap_or_else(|| scale_of(a, &axes.map(Vec3::length_any_order)));
+    let k = shared_scale(a);
     (k.is_finite() && k > 0.0).then_some(k)
+}
+
+/// The one scale of a map already taken as a similarity, in the world's axes or in a surface's
+/// own: the scale it states ([`stated_scale`]), else the mean stretch of the world's axes. It is
+/// read from the map alone, so every surface it moves is scaled by the same number and equal
+/// radii stay equal to the bit.
+///
+/// The mean over a surface's own axes is the same but for rounding: the squares of a map's
+/// stretches add up to one sum over any three square directions (its Frobenius norm, squared),
+/// so two such means differ by no more than the square of the misfit [`similar`] allows, far
+/// below a rounding.
+fn shared_scale(a: &Affine) -> f64 {
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| a.apply_vec(v));
+    stated_scale(&axes).unwrap_or_else(|| scale_of(a, &axes.map(Vec3::length_any_order)))
 }
 
 /// The scale a map states: the one length its axes' `images` have along the axes, signed or
@@ -190,7 +204,7 @@ pub(crate) fn length_scale_bounds(a: &Affine) -> Option<[f64; 2]> {
 }
 
 /// The image frame, its sense and scale under a similarity: the frame through
-/// [`Frame::transformed`], the scale shared across frames where the map is a similarity in world coordinates.
+/// [`Frame::transformed`], the scale the map's own ([`shared_scale`]), whatever the frame.
 fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {
     if !a.is_finite() {
         return Err(SurfaceError::MapNotFinite);
@@ -204,15 +218,7 @@ fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {
     if !similar(&axes) {
         return Err(SurfaceError::NotSimilar);
     }
-    // A solid has many local frames but one similarity. Measuring the
-    // stretch in each frame separately can split equal radii by one
-    // rounding. Keep the frame test above and its scale for a map
-    // that only passes the similarity test in the local frame.
-    let k = length_scale(a).unwrap_or_else(|| {
-        let [x, y, z] = axes;
-        let [u, v, w] = units;
-        scale_of(a, &[stretch(x, u), stretch(y, v), stretch(z, w)])
-    });
+    let k = shared_scale(a);
     if !k.is_finite() {
         return Err(SurfaceError::MapNotFinite);
     }
@@ -758,6 +764,67 @@ mod tests {
                     assert!((size - 2. * factor).abs() < 1e-13);
                     assert_eq!(*radius.get_or_insert(size), size);
                 }
+            }
+        }
+    }
+
+    /// A map just outside a similarity in the world's axes and inside in others (its stretches
+    /// along x and y differ by 24 roundings, so along their diagonals they are alike): the
+    /// surfaces that take it take one scale too, and it is their own axes' mean stretch.
+    #[test]
+    fn a_similarity_in_a_surfaces_own_axes_only_keeps_equal_radii() {
+        let (x, y) = (Vec3::X, Vec3::Y);
+        let frames: Vec<Frame> = [
+            (Vec3::Z, x + y),
+            (Vec3::Z, x - y),
+            (Vec3::Z, y - x),
+            (-Vec3::Z, x + y),
+            (x + y, Vec3::Z),
+            (x - y, Vec3::Z),
+            (x + y, x - y),
+            (y - x, x + y),
+        ]
+        .into_iter()
+        .map(|(z, x)| Frame::new(Point3::ORIGIN, z, x).unwrap())
+        .collect();
+        let half = 12.0 * f64::EPSILON;
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74).unwrap();
+        let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(0.2, 0.9, -0.4)).unwrap();
+        for factor in [1e-3, 0.3, 1.0, 7.3, 12.1, 1e6] {
+            let uneven = Affine::from_axes(
+                x * (factor * (1.0 + half)),
+                y * (factor * (1.0 - half)),
+                Vec3::Z * factor,
+                Point3::ORIGIN,
+            );
+            for map in [turn * uneven, mirror * uneven] {
+                assert!(length_scale(&map).is_none(), "{factor}");
+                let mut sizes = std::collections::BTreeSet::new();
+                for f in &frames {
+                    let (c, _) = Cylinder::new(*f, length(2.0), Sense::Forward)
+                        .unwrap()
+                        .transformed(&map)
+                        .unwrap();
+                    let (s, _) = Sphere::new(*f, length(2.0), Sense::Forward)
+                        .unwrap()
+                        .transformed(&map)
+                        .unwrap();
+                    let (k, _) = Cone::new(*f, length(2.0), 0.5, Sense::Forward)
+                        .unwrap()
+                        .transformed(&map)
+                        .unwrap();
+                    let (t, _) = Torus::new(*f, length(5.0), length(2.0), Sense::Forward)
+                        .unwrap()
+                        .transformed(&map)
+                        .unwrap();
+                    assert_eq!(k.half_angle(), 0.5);
+                    for r in [c.radius(), s.radius(), k.radius(), t.minor()] {
+                        let off = r.mm() / (2.0 * factor) - 1.0;
+                        assert!(off.abs() <= 8.0 * f64::EPSILON, "{factor}: {off:e}");
+                        sizes.insert(r.mm().to_bits());
+                    }
+                }
+                assert_eq!(sizes.len(), 1, "{factor}");
             }
         }
     }
