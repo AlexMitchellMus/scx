@@ -170,7 +170,12 @@ fn an_upright_too_wide_for_its_height_is_refused() {
     let both = feet(&feet(&l_block(10.0), 0.0, 2.0), 10.0, 2.0);
     for (b, fits, most) in [(low, 13.9, 14.0), (both, 5.9, 6.0)] {
         let up = [edge_at(&b, [0.0, 0.0, 5.0])];
-        sound("just below", &chamfered(&b, &up, fits));
+        // what the chamfer adds between the ends, each a foot at the bottom and, where there is one,
+        // at the top
+        let ends = if most > 10.0 { 1.0 } else { 2.0 };
+        let feet = if most > 10.0 { 3.0 } else { 4.0 };
+        let added = (10.0 - feet) * fits * fits / 2.0 - ends * rise(fits, fits, 1.0, 1.0);
+        adds("just below", &b, &chamfered(&b, &up, fits), added);
         for d in [most, most + 1e-4, most + 4.0] {
             let size = Size::Chamfer(Chamfer::Equal(mm(d)));
             let made = blended(&b, &up, size, Section::Chord);

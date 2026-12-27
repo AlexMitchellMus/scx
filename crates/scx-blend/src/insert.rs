@@ -20298,7 +20298,7 @@ fn once_routed(
             Err(_) => Err(bands_cross(body, &all, x, reach)),
         };
     }
-    crate::pinched_end::none_pinched(plan, &all, &caps, reach, budget, cx.stop)?;
+    crate::pinched_end::none_pinched(&all, &caps, reach, budget, cx.stop)?;
     let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
     let on_cap = untold_steps(body, &caps, cx)?;
