@@ -173178,3 +173178,27 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - `Cone::slope()` counts along the cone's own axis, which runs against the frame's z for a reversed cone, as every mirrored body has. `between/lid.rs` used it along the frame's z in two places: `Form::of` (the apex of the quadric) and `leaves` (how a cone leaves the wall's rim). Both read `Cone::slope_along_z()` now. The third reading there is squared and doesn't change.
 - Before: chamfered feet in a mirrored body were filled 2 mm short of the plate, with nothing found by the Full check; chamfered rims were refused `EndNotSquare`, conical ends `InTheWay`. The unmirrored twins were refused, and built right. It came with #665 and was never on main.
 - Tests: scx-blend `between_lids.rs`: rims and conical ends mirrored, proved and sampled, as many faces and the volume worked out apart; the chamfered foot refused both ways. sampled: as before. retries: none. slow-downs: none expected, not measured.
+
+## PF10188 as built (12-27): a value box keeps its result, not the table it was summed from
+
+- **Before:** an order-zero box about its middle (`About::Middle`) stored both its result and the table of homogeneous sums it came from. For a rational biquartic in three dimensions that is 100 intervals beside the three of the box.
+- **Now** (outside PR #778 by brett19): on a miss such a box sums its table and does not store it. A table that is there is still read. Expansions, derivatives, the tight enclosure and the other centres store as before.
+- **Same results:** a table is a pure function of its key, so reading it or summing it again gives the same bits. A full run that held every such read against fresh sums, the lab's points included, found no differing bit. No work is charged here, before or now.
+- **slow-downs:** a box of another width, or a derivative, about the same middle sums the table again (`// perf:` in `piece_in`). Instructions of whole tests, and peak memory:
+
+| test | instructions | peak memory, MiB |
+|---|---|---|
+| two rotated boxes as nets, outside rounds | +3.45 percent | 7,608 to 4,423 |
+| the same, inside rounds, Prove | +2.40 percent | 3,128 to 1,317 |
+| groove junction, all nets | +1.16 percent | 537 to 456 |
+| groove junction on a moved part | +1.05 percent | 534 to 373 |
+| groove rim on net sides | +0.81 percent | 402 to 311 |
+| hood corner thickened | +1.19 percent | 142 to 131 |
+| loft thickened | -0.01 percent | 456 to 442 |
+| convex crossings of the rotated boxes | -0.09 percent | 54 to 54 |
+
+- The enclosure call alone: one box a middle 0.7 to 1.8 percent fewer; a box, then first derivatives over it, 57 to 74 percent more; eight widths about one middle 3.0 to 4.3 times as many. No test measured comes near the last.
+- **forgone:** keeping a table from the second time its middle is asked for, to win the time back: row PF10418.
+- pin: `nurbs_enclosure.rs` keeps every middle it sums, up to 2,048, whatever was asked. This differs from it in what is kept, not in an answer.
+- Tests: scx-nurbs-surface `a_value_box_and_an_expansion_share_the_same_middle_bits`.
+- sampled, retries: none.
