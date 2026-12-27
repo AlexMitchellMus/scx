@@ -3052,12 +3052,12 @@ enum Loose {
 }
 
 /// A curve [`Work::vertex`] places a vertex on: its rank, the curve, the faces it lies on,
-/// the run of an unchanged edge of a curved face that stays, and an unchanged edge's record.
+/// an unchanged edge, with its run beside a curved face that stays, and an unchanged edge's record.
 type Candidate = (
     u8,
     Curve,
     Vec<FaceId>,
-    Option<(EdgeId, Extent1d)>,
+    Option<(EdgeId, Option<Extent1d>)>,
     Option<HeldEdge>,
 );
 
@@ -5414,8 +5414,8 @@ impl Work<'_, '_> {
             return self.placed(v, old, &all);
         }
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
-        // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
-        // come first, and an unchanged edge's interval and recorded accuracy ([`HeldEdge`]).
+        // An unchanged edge with its run beside a curved face that stays, whose hits on it
+        // come first, and its interval and recorded accuracy ([`HeldEdge`]).
         let into = self.round_sides(v)?;
         let mut cands: Vec<Candidate> = Vec::new();
         for e in round {
@@ -5439,7 +5439,7 @@ impl Work<'_, '_> {
                                 .face(*f)
                                 .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
                     });
-                    let run = kept_curved.then_some((id, *interval));
+                    let run = Some((id, kept_curved.then_some(*interval)));
                     // A straight edge stored as a NURBS line is its line (same parameter),
                     // which runs on past its knots to a face moved past its end (#14412's
                     // cone seam, a recorded body's).
@@ -5558,9 +5558,18 @@ impl Work<'_, '_> {
                         self.tol,
                     );
                 let run = match run.as_ref().filter(|_| !across) {
-                    Some((e, run)) if self.ends_short(*e, v, t, &s) => Some(OnRun::Never(run)),
-                    Some((_, run)) => Some(OnRun::First(run)),
-                    None => None,
+                    Some((e, Some(run))) if self.ends_short(*e, v, t, &s) => {
+                        Some(OnRun::Never(run))
+                    }
+                    Some((e, run))
+                        if matches!(c, Curve::Line(_))
+                            && let Some(start) = self.chord_start(*e, v, t, &s) =>
+                    {
+                        let run = run.as_ref();
+                        Some(OnRun::Chord { run, start })
+                    }
+                    Some((_, Some(run))) => Some(OnRun::First(run)),
+                    Some((_, None)) | None => None,
                 };
                 let into = if across { &[] } else { ways.as_slice() };
                 match self.hit_contact(c, &s, (old, run), (&prefer, &touching, into), corners) {
@@ -5946,7 +5955,8 @@ impl Work<'_, '_> {
     /// the interval of an unchanged edge of a curved face that stays, hits on the run come
     /// first, or where a plane moved off the edge's end ([`Self::ends_short`]) not at all: a surface that crosses the face's arc cuts the face back there (a plane turned
     /// into a round it was tangent to cuts the round's arc, not the circle past it, PF1430).
-    /// With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
+    /// Of a line's two crossings of a moved cylinder the one the end had goes before all of these
+    /// ([`Self::chord_start`]). With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
     /// whose lead in nearness is less than how much farther it lies past those faces' own
     /// domains gives way first (row PF2571). Beside the ruling of a round that stays, `into` the
     /// way into its face there ([`Self::round_sides`]), a hit on the other side of it gives way
@@ -5966,6 +5976,16 @@ impl Work<'_, '_> {
             Some(OnRun::Never(run)) => {
                 hits.retain(|&(t, _, _)| !self.on_run(c, run, t));
                 None
+            }
+            Some(OnRun::Chord { run, start }) => {
+                if let [(u, _, HitContact::Crossing), (v, _, HitContact::Crossing)] =
+                    hits.as_slice()
+                    && u != v
+                {
+                    let pick = if (*u < *v) == start { *u } else { *v };
+                    hits.retain(|(t, _, _)| *t == pick);
+                }
+                run
             }
             Some(OnRun::First(run)) => Some(run),
             None => None,
