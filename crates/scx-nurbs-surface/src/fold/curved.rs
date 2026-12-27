@@ -137,6 +137,11 @@ pub(super) const CLEAR: f64 = 1e3;
 /// by less than twice the quotient.
 const HELD: f64 = 8.0;
 
+/// The part of the zone the stored products of an end row may stand off the one point they are of
+/// ([`NurbsSurface::ends_at_one_point`]): a tenth of what any side drawn to a point is moved by
+/// ([`NOTHING`]).
+const ROUNDED: f64 = 1e-7;
+
 /// The parts of the zone control points are moved by, together, to make coefficients of the normal
 /// that vanish 0. With `e` for it, the surface moved covers a disc wider than the zone as often,
 /// less a rim that wide, in a slab that much thicker, and it may step by `2 e` zones between two
@@ -393,22 +398,25 @@ fn ways(cell: &Cell, zone: f64) -> Option<[Cone; 2]> {
 /// With a side drawn to a point, the forms are taken about that point and the side's own values,
 /// no longer than a rounding, as 0 ([`super::steps`], steps of no length): then `N'` and its
 /// rounding are 0 on that side too, its row of coefficients is left out, and the others hold
-/// every normal off the side.
+/// every normal off the side. On a side that is one point as numbers they are 0 whatever the
+/// forms' rounding ([`at_one_point`]).
 ///
 /// Others may be 0 but for a small part of the zone ([`vanishing`]). Where the cone of all is not
 /// narrow, or there is none, that of the others is read too, with what the net is moved by to
 /// make them 0 counted, and the narrower taken: both hold every normal.
 fn normals(cell: &Cell, zone: f64) -> Option<Cone> {
-    let pole = drawn_to_a_point(cell, zone);
+    let pole = drawn_to_a_point(cell, zone)
+        .map(|(side, at)| (side, at, 0.0))
+        .or_else(|| at_one_point(cell));
     let moved;
     let p = match pole {
-        Some((side, at)) => {
-            moved = about(cell, side, at)?;
+        Some((side, at, off)) => {
+            moved = about(cell, side, at, off)?;
             &moved
         }
         None => &cell.p,
     };
-    let side = pole.map(|(side, _)| side);
+    let side = pole.map(|(side, ..)| side);
     let of = |p: &Bounded3, zeros: &[Zeros]| {
         let n = reduced_normal(p, told_weight(cell, zone))?;
         let (c, err) = coefficients(&n);
@@ -622,8 +630,39 @@ fn drawn_to_a_point(cell: &Cell, zone: f64) -> Option<((ParamAxis, bool), Vec3)>
     })
 }
 
-/// The forms of a cell about `at`, which its `side` is drawn to, that side's values 0.
-fn about(cell: &Cell, side: (ParamAxis, bool), at: Vec3) -> Option<Bounded3> {
+/// The side of a cell that lies on an end of the net whose row is one point ([`Cell::one_point`],
+/// row PF10695), that point from the cell's base, and how far it may be off along an axis.
+///
+/// What the forms' rounding makes of that side says nothing of the surface: the row is read off
+/// the net. Where it is one point `Q` as numbers nothing is moved to make the side's values 0:
+/// about `Q` they are `w (Q - Q)`, and the normals are the same about any point. Where it is the
+/// rounded products of one `Q` it is moved by what they stand off it, under a tenth of what any side
+/// is ([`ROUNDED`]). That and the rounding `Q` is known to are counted in the values off
+/// the side ([`about`]).
+fn at_one_point(cell: &Cell) -> Option<(Side, Vec3, f64)> {
+    let (side, stands) = [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .zip(cell.one_point)
+        .flat_map(|(axis, [low, high])| [((axis, false), low), ((axis, true), high)])
+        .find_map(|(side, stands)| Some((side, stands?)))?;
+    let (points, err) = coefficients(&cell.p);
+    let (du, dv) = cell.p.x.f.degrees();
+    let k = (0..points.len()).find(|&k| on_side(k, du, dv, side))?;
+    let (w, we) = match &cell.w {
+        Some(w) => (*w.f.coefficients().get(k)?, w.err),
+        None => (1.0, 0.0),
+    };
+    let least = w - we;
+    let at = *points.get(k)? / w;
+    // `(p + e) / (w + f)` less `p / w`, and the division's rounding
+    let off =
+        (stands + (err + we * at.length()) / least + f64::EPSILON * at.length()) * (1.0 + gamma(8));
+    (least > 0.0 && off.is_finite()).then_some((side, at, off))
+}
+
+/// The forms of a cell about `at`, which its `side` is drawn to, that side's values 0; those off
+/// the side hold them about any point within `off` of `at` along each axis.
+fn about(cell: &Cell, side: Side, at: Vec3, off: f64) -> Option<Bounded3> {
     let w = cell.w.as_ref();
     let most = w.map_or(1.0, |w| w.f.max_coefficient() + w.err);
     let of = |c: &Bounded, by: f64| {
@@ -642,8 +681,10 @@ fn about(cell: &Cell, side: (ParamAxis, bool), at: Vec3) -> Option<Bounded3> {
             Some(x)
         });
         let f = Bernstein2::new(du, dv, moved.collect::<Option<Vec<f64>>>()?).ok()?;
-        let err =
-            c.err + lost + w.map_or(0.0, |w| w.err) * by.abs() + f64::EPSILON * most * by.abs();
+        let err = c.err
+            + lost
+            + w.map_or(0.0, |w| w.err) * by.abs()
+            + (f64::EPSILON * by.abs() + off) * most;
         Some(Bounded {
             f,
             err: err * (1.0 + gamma(8)),
@@ -1252,6 +1293,8 @@ struct Search<'a> {
     creases: [Vec<(usize, f64)>; 2],
     /// Three directions square to one another, the last the one the net is thinnest along.
     frame: [Vec3; 3],
+    /// [`NurbsSurface::ends_at_one_point`].
+    one_point: [[Option<f64>; 2]; 2],
     made: BTreeMap<Key, Option<Rc<Made>>>,
     sides: BTreeMap<Key, TrimSide>,
     /// The turns looked at on their own.
@@ -1269,7 +1312,18 @@ impl Search<'_> {
         let made = if lu == 0 && lv == 0 {
             let [_, nv] = self.spans;
             match self.places.get(iu * nv + iv) {
-                Some(&place) => Some(Cell::new(self.surface.local_patch_at(place)?)),
+                Some(&place) => {
+                    let mut cell = Cell::new(self.surface.local_patch_at(place)?);
+                    let [[u0, u1], [v0, v1]] = self.one_point;
+                    cell.one_point = [
+                        [
+                            u0.filter(|_| iu == 0),
+                            u1.filter(|_| iu + 1 == self.spans[0]),
+                        ],
+                        [v0.filter(|_| iv == 0), v1.filter(|_| iv + 1 == nv)],
+                    ];
+                    Some(cell)
+                }
                 None => None,
             }
         } else {
@@ -1818,6 +1872,27 @@ impl NurbsSurface<3> {
         square.unwrap_or([Vec3::X, Vec3::Y, Vec3::Z])
     }
 
+    /// For the net's row at the low and the high end of u, and of v, how far it stands off one
+    /// point: 0 where it is one as numbers ([`Self::one_point_exactly`]); where it is one point's
+    /// products by the weights, rounded, what they stand off it ([`Self::rows_rounding`]), if that
+    /// is less than [`ROUNDED`] zones; `None` for any other row.
+    fn ends_at_one_point(&self, zone: f64) -> [[Option<f64>; 2]; 2] {
+        let domain = self.domain();
+        [
+            (ParamAxis::V, [domain.x_min(), domain.x_max()]),
+            (ParamAxis::U, [domain.y_min(), domain.y_max()]),
+        ]
+        .map(|(along, ends)| {
+            ends.map(|at| {
+                if self.one_point_exactly(along, at) {
+                    return Some(0.0);
+                }
+                let by = self.rows_rounding(along, &[at])?.by;
+                (by < ROUNDED * zone).then_some(by)
+            })
+        })
+    }
+
     /// How far the partial along `axis` jumps at most across the knot numbered `at`, the last of
     /// `p` equal ones: by the steps of the net on its two sides, rounding counted. Infinite where
     /// that is not read, as for a surface in two parts there.
@@ -1936,6 +2011,7 @@ impl NurbsSurface<3> {
             made: BTreeMap::new(),
             sides: BTreeMap::new(),
             frame: self.frame(),
+            one_point: self.ends_at_one_point(zone),
             probed: Vec::new(),
         };
         let spans = first.as_ref().map_or(search.places.len(), Vec::len);
@@ -2223,6 +2299,182 @@ mod tests {
         let mut few = Budget::new(1_000);
         let got = still.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), &mut few);
         assert_eq!(got.unwrap(), CurvedFold::NotFound);
+    }
+
+    /// `s`, its points `at` of the ones it has, its numerators the products as numbers.
+    fn moved(s: &NurbsSurface<3>, at: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
+        let net = s.points();
+        let points = net.points().iter().map(|p| at(*p)).collect();
+        NurbsSurface::new(
+            s.knot_vector(ParamAxis::U).clone(),
+            s.knot_vector(ParamAxis::V).clone(),
+            Net::new(net.nrows(), net.ncols(), points).unwrap(),
+            s.weights().cloned(),
+        )
+        .unwrap()
+    }
+
+    /// `s` with u and v exchanged, or v reversed: the pole on each of the four sides.
+    fn four_ways(s: &NurbsSurface<3>) -> [NurbsSurface<3>; 4] {
+        let r = s.reversed(ParamAxis::V);
+        [s.swapped(), r.swapped(), r, s.clone()]
+    }
+
+    /// A quarter of a ball's cap of radius `r` about the origin, its rim at `v = 0` and its apex
+    /// at `v = 1`, a row of one point.
+    fn cap(r: f64) -> NurbsSurface<3> {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (c, s, w) in [(1.0, 0.0, 1.0), (1.0, 1.0, h), (0.0, 1.0, 1.0)] {
+            points.extend([[r * c, r * s, 0.0], [r * c, r * s, r], [0.0, 0.0, r]]);
+            weights.extend([w, w * h, w]);
+        }
+        let net = |p| Net::new(3, 3, p).unwrap();
+        let weights = Net::new(3, 3, weights).unwrap();
+        NurbsSurface::new(k(), k(), net(points), Some(weights)).unwrap()
+    }
+
+    /// Row PF10695: a side that is one point as numbers is taken for one whatever the rounding of the
+    /// forms, on each side of the net; a side as short as 1e-12 is not, nor one a halving made.
+    #[test]
+    fn only_a_row_of_one_point_is_taken_for_one() {
+        let first = |s: &NurbsSurface<3>| {
+            let mut cell = Cell::new(s.local_patches().unwrap().remove(0));
+            cell.one_point = s.ends_at_one_point(ZONE);
+            cell
+        };
+        let flat = quadratic([0.0, 0.5, 1.0].map(|u| {
+            [0.0, 0.5, 1.0].map(|v| [1e3 * u * v + 0.1, 1e3 * v + 0.7, 100.0 * u * v * v])
+        }));
+        for (i, s) in four_ways(&flat).iter().enumerate() {
+            let cell = first(s);
+            let (side, at, off) = at_one_point(&cell).unwrap();
+            // `flat`'s point is at v = 0
+            let axis = if i < 2 { ParamAxis::U } else { ParamAxis::V };
+            assert_eq!(side, (axis, i == 1 || i == 2), "{i}");
+            let q = cell.base + at - Point3::new(0.1, 0.7, 0.0);
+            assert!(q.length() <= 2.0 * off + 1e-12, "{i}: {q:?}, {off}");
+            // of two halves across the side one has it, of two along it both
+            for across in [ParamAxis::U, ParamAxis::V] {
+                let halves = cell.halves(across).unwrap();
+                let has = halves.map(|h| at_one_point(&h).is_some());
+                let want = if across == axis {
+                    [!side.1, side.1]
+                } else {
+                    [true, true]
+                };
+                assert_eq!(has, want, "{i}");
+            }
+        }
+        for long in [1e-9, 1e-12] {
+            // a real edge there: one point of the row moved
+            let mut net = flat.points().points().to_vec();
+            net[6][0] += long;
+            let net = Net::new(3, 3, net).unwrap();
+            let k = |a| flat.knot_vector(a).clone();
+            let edge = NurbsSurface::new(k(ParamAxis::U), k(ParamAxis::V), net, None).unwrap();
+            for s in four_ways(&edge) {
+                assert_eq!(s.ends_at_one_point(ZONE), [[None; 2]; 2], "{long}");
+                assert!(at_one_point(&first(&s)).is_none(), "{long}");
+            }
+        }
+    }
+
+    /// Row PF10695: a ball's cap turned out of the axes, its apex one point in the net and up to
+    /// 1e-12 off it in the stored products, does not fold however large it is.
+    #[test]
+    fn a_large_cap_s_pole_is_one() {
+        for r in [1.0, 100.0, 1e3, 2e3, 4e3] {
+            for s in four_ways(&moved(&cap(r), |p| turned(p, 3.0))) {
+                let stands = s.ends_at_one_point(ZONE);
+                let given: Vec<f64> = stands.iter().flatten().copied().flatten().collect();
+                let mut budget = Budget::unlimited();
+                let got = s.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), &mut budget);
+                assert_eq!(got.unwrap(), CurvedFold::NotFound, "{r}: {given:?}");
+            }
+        }
+    }
+
+    /// Row PF10695: a row is taken for the one point its stored products are of, and for no more: not
+    /// with an edge of 1e-12 or longer in it, nor with one product a unit in the last place off,
+    /// nor so far from the origin that the products stand 1e-12 off the point.
+    #[test]
+    fn a_row_off_its_point_by_more_than_its_products_rounding_is_none() {
+        let near = moved(&cap(1.0), |p| turned(p, 3.0));
+        let stands = |s: &NurbsSurface<3>| s.ends_at_one_point(ZONE)[1][1];
+        assert!(stands(&near).is_some_and(|by| by > 0.0 && by < 1e-14));
+        let of = |points, stored| {
+            let net = |p| Net::new(3, 3, p).unwrap();
+            let k = |a| near.knot_vector(a).clone();
+            let (u, v, w) = (k(ParamAxis::U), k(ParamAxis::V), near.weights().cloned());
+            if stored {
+                NurbsSurface::from_homogeneous(u, v, net(points), w.unwrap()).unwrap()
+            } else {
+                NurbsSurface::new(u, v, net(points), w).unwrap()
+            }
+        };
+        // the row's controls are the last of each three
+        for k in [2, 5, 8] {
+            for long in [1e-9, 1.01e-12, 1e-12] {
+                let mut points = near.points().points().to_vec();
+                points[k][0] += long;
+                assert_eq!(stands(&of(points, false)), None, "{k} {long}");
+            }
+            let mut products = near.weighted_points().unwrap().points().to_vec();
+            assert!(stands(&of(products.clone(), true)).is_some());
+            products[k][0] = products[k][0].next_up().next_up();
+            assert_eq!(stands(&of(products, true)), None, "{k}");
+        }
+        for far in [1e5, 1e6] {
+            let s = moved(&cap(1.0), |p| turned(p, far));
+            let end = s.domain().y_max();
+            let by = s.rows_rounding(ParamAxis::U, &[end]).unwrap().by;
+            assert!(by > 1e-12, "{by}");
+            assert_eq!(stands(&s), None);
+        }
+    }
+
+    /// Row PF10695: a sheet whose row is one point and that turns back over itself beside it folds, in
+    /// every place and size; the same sheet with room under it does not, nor do a ball's cap and a
+    /// cone.
+    #[test]
+    fn a_fold_beside_a_pole_is_found() {
+        // `lean` over a side drawn to a point: x, y and the depth fall to it as v
+        let beside = |s: f64, h: f64| {
+            bicubic(|i, j, b| {
+                let v = j / 3.0;
+                [(2.0 * i / 3.0 - 1.0 - s * b) * v * 4.0, j, h * b]
+            })
+        };
+        let folds = |got| matches!(got, CurvedFold::Folds(_));
+        for size in [1e-3, 1.0, 1e2, 1e4] {
+            let by = |s: &NurbsSurface<3>| moved(s, |p| p.map(|x| size * x));
+            for s in four_ways(&by(&beside(3.0, 1e-4 / size.max(1.0)))) {
+                let got = asked(&s);
+                // a sheet narrower than the zone's width of a fold is none
+                assert!(
+                    got != CurvedFold::NotFound || size < 1.0,
+                    "size {size}: {got:?}"
+                );
+                assert!(folds(got) || size != 1.0, "size {size}: {got:?}");
+            }
+            let cone = moved(&cap(1.0), |[x, y, z]| {
+                // the arc's middle control on the line from the rim to the apex
+                let half = if z == 1.0 { 0.5 } else { 1.0 };
+                [
+                    half * x,
+                    half * y,
+                    if x == 0.0 && y == 0.0 { z } else { 1.0 - half },
+                ]
+            });
+            for s in four_ways(&by(&cap(1.0)))
+                .iter()
+                .chain(&four_ways(&by(&cone)))
+            {
+                assert_eq!(asked(s), CurvedFold::NotFound, "size {size}");
+            }
+        }
     }
 
     /// A wall that narrows to a point past its end is clear at once: the tip is outside the trims.

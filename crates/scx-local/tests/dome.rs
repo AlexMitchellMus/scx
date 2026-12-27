@@ -32,6 +32,7 @@ use scx_make::{Bound, Span, block, cylinder, extrude, face};
 use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -386,6 +387,38 @@ fn the_apex_of_a_spherical_dome_is_one_point_to_the_bit() {
         let points = net.points();
         let apex = |i: usize| points.row(i).unwrap().last().unwrap().map(f64::to_bits);
         assert!((1..points.nrows()).all(|i| apex(i) == apex(0)), "h {h}");
+    }
+}
+
+/// A large spherical dome turned, mirrored and scaled is clean by the Full check: the net's own
+/// apex is one point to its products' rounding, where the check's forms of so large a cap round by
+/// more than it takes for a point (row PF10695).
+#[test]
+fn a_large_spherical_dome_is_clean_wherever_it_stands() {
+    let turned =
+        Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let mirrored = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 1.0, 0.3)).unwrap();
+    let scaled = Affine::uniform_scaling(Point3::ORIGIN, 3.7).unwrap();
+    for (r, h) in [(50.0, 1000.0), (500.0, 550.0), (1000.0, 1100.0)] {
+        let rod = cylinder(&plain(), mm(r), mm(2.0 * r), &mut PlainCx::new().cx(&doc())).unwrap();
+        let shape = DomeShape::Outward(Profile::Spherical);
+        let body = run(&rod.body, rod.faces.top, h, shape).unwrap();
+        for (name, by) in [
+            ("turned", &turned),
+            ("mirrored", &mirrored),
+            ("scaled", &scaled),
+        ] {
+            let mut moved = body.clone().into_draft();
+            moved.transform(by, &doc()).unwrap();
+            let moved = moved.finish(&doc()).unwrap().0;
+            let found =
+                scx_check::check(&moved, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+            assert!(
+                found.is_clean(),
+                "radius {r}, {name}: {:?}",
+                found.undecided
+            );
+        }
     }
 }
 
