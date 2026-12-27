@@ -174561,7 +174561,7 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 
 **`accurate.rs`, `big.rs` and `dd.rs` have a new text** (outside PR #861 by Mattias Grönlund): the same series, constants and precisions, with fewer steps in the numbers of 512 bits and a reduction by `2/pi` in whole words. No result changes. Research 70, section 4.0, has our check by hand and the measured errors.
 
-- Compared with the text before, bit for bit: 1,000 million inputs of each public function, 7 million of each last phase alone and 2 million of each at 512 bits only, no difference.
+- Compared with the text before, bit for bit: 1,000 million inputs of each public function (`ln_gamma`, `powf` and `sin_cos` 600 million), 7 million of each last phase alone and 2 million of each at 512 bits only (`erfc` and `ln_gamma` 1.6 and 0.5 million), no difference.
 - cost: the vendored worst cases take 2 to 15% fewer instructions. The kernel hardly calls a last phase: 13 times in the largest of eleven whole runs, so the gain is a shorter worst case.
 - ours on top: `dd::scale` keeps its common case inline. As a call it made the helix sweep of `twisted_star_sweeps` 1.5% dearer (645.6 to 655.5 G instructions), through the approximations of exact sums; inline it is 641.9 G.
 - pin: nothing to port. sampled: none. retries: none new. slow-downs: none.

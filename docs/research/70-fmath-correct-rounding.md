@@ -95,7 +95,7 @@ The results have the same bits as before.
   most of those with this allowance). `C` allows `2^47`, and `erfc`, with its own constant, needs `2^63` of the `2^71` allowed.
   Every result was the nearest double.
 - **Compared with the text before,** bit for bit: 7 million arguments of each last phase, and 2 million of each with 512 bits
-  only, so that each one goes through the last step. No difference.
+  only, so that each one goes through the last step (`erfc` and `ln_gamma` 1.6 and 0.5 million). No difference.
 - **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
   reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
   have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
