@@ -20,7 +20,8 @@
 //! parts the edge in two stored pieces that are one edge of the part. A blend of either piece
 //! covers both, in every style, and its ends are those of the two together ([`past_seams`]).
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
@@ -444,6 +445,7 @@ fn ends_of(
     // one edge alone keeps its face's far edge; every larger request rolls past it
     let keeps = opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1;
     let mut out = Vec::new();
+    let boxes = RefCell::default();
     for place in places(body, asks, budget, stop)? {
         let (e, v) = place.at;
         let end = End {
@@ -452,6 +454,7 @@ fn ends_of(
             v,
             ask: place.ask,
             keeps,
+            boxes: &boxes,
             direction: place.direction,
         };
         let found = if place.read {
@@ -523,9 +526,12 @@ fn own_seam(body: &Brep, o: EdgeId) -> bool {
     })
 }
 
+/// The boxes of the faces read so far.
+type Boxes = BTreeMap<FaceId, Option<Extent3d>>;
+
 /// Whether `o` only parts one surface: a face's seam, or an edge between two faces on one surface, so
-/// that the two are one support.
-fn one_surface(body: &Brep, o: EdgeId) -> bool {
+/// that the two are one support. A face's box is a walk along its uses: read once, and kept in `boxes`.
+fn one_surface(body: &Brep, o: EdgeId, boxes: &mut Boxes) -> bool {
     let of: Vec<FaceId> = body
         .edge(o)
         .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
@@ -541,11 +547,13 @@ fn one_surface(body: &Brep, o: EdgeId) -> bool {
     // each face within the tolerance of the other's plane all over, not at its corners alone: a half disc
     // hinged on its diameter has both its corners on the plane it leans from
     let tol = body.resolution().approx().mm();
-    let over = |f: scx_brep::Face<'_>, g: scx_brep::Face<'_>| {
+    let mut over = |f: scx_brep::Face<'_>, g: scx_brep::Face<'_>| {
         let (Surface::Plane(p), Surface::Plane(q)) = (f.surface(), g.surface()) else {
             return false;
         };
-        g.bounding_box()
+        boxes
+            .entry(g.id())
+            .or_insert_with(|| g.bounding_box())
             .is_some_and(|within| height_over(p, q, &within) <= tol)
     };
     over(f, g) && over(g, f)
@@ -596,7 +604,7 @@ fn height_over(p: &Plane, q: &Plane, within: &Extent3d) -> f64 {
 fn pieces(
     body: &Brep,
     (e, v): (EdgeId, VertexId),
-    seam: impl Fn(&Brep, EdgeId) -> bool,
+    mut seam: impl FnMut(&Brep, EdgeId) -> bool,
     until: impl Fn(EdgeId) -> bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -678,6 +686,8 @@ struct End<'a> {
     ask: &'a BlendAsk,
     /// Whether a round wider than its face keeps the face's far edge.
     keeps: bool,
+    /// The boxes read for the ends of this blend.
+    boxes: &'a RefCell<Boxes>,
     direction: Vec3,
 }
 
@@ -903,7 +913,14 @@ impl End<'_> {
         // or each by itself
         let mut on: BTreeSet<EdgeId> = goes_on.iter().copied().collect();
         for v in body.edge(e).into_iter().flat_map(|x| x.ends().to_vec()) {
-            let run = pieces(body, (e, v), one_surface, |_| false, budget, stop)?;
+            let run = pieces(
+                body,
+                (e, v),
+                |b, o| one_surface(b, o, &mut self.boxes.borrow_mut()),
+                |_| false,
+                budget,
+                stop,
+            )?;
             let (last, end) = run.at;
             on.extend(run.all);
             let next = body
@@ -973,6 +990,7 @@ pub(crate) fn refuse_wide_on_nets(
     if opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1 {
         return Ok(());
     }
+    let boxes = RefCell::default();
     for place in places(body, asks, budget, stop)? {
         let (e, v) = place.at;
         if !place.read || !place.faces.iter().any(net) {
@@ -984,6 +1002,7 @@ pub(crate) fn refuse_wide_on_nets(
             v,
             ask: place.ask,
             keeps: false,
+            boxes: &boxes,
             direction: place.direction,
         };
         let goes_on: Vec<EdgeId> = body.vertex(v).map_or_else(Vec::new, |x| {
@@ -1348,7 +1367,7 @@ mod tests {
         };
         // the half with no other corner; the drum's seam ends on the other
         assert_eq!(faces.iter().map(corners).min(), Some(2));
-        assert!(!one_surface(&cut, e));
+        assert!(!one_surface(&cut, e, &mut Boxes::new()));
     }
 
     /// A wall parted by a line, the planes of its two halves moved apart along their normal: one surface where
@@ -1395,7 +1414,11 @@ mod tests {
                     }
                 }
                 let moved = d.finish(&doc).unwrap().0;
-                assert_eq!(one_surface(&moved, line), one, "{apart} zones, {turns}");
+                assert_eq!(
+                    one_surface(&moved, line, &mut Boxes::new()),
+                    one,
+                    "{apart} zones, {turns}"
+                );
             }
         }
     }
@@ -1424,7 +1447,9 @@ mod tests {
             .unwrap()
             .id();
         let walk = |budget: &mut Budget, stop: &Stop| {
-            pieces(&b, (first.id(), on), one_surface, |_| false, budget, stop)
+            let mut boxes = Boxes::new();
+            let seam = |b: &Brep, o| one_surface(b, o, &mut boxes);
+            pieces(&b, (first.id(), on), seam, |_| false, budget, stop)
         };
         let mut whole = Budget::new(100_000);
         let run = walk(&mut whole, &Stop::new()).unwrap();

@@ -25,6 +25,9 @@ use crate::features::{full_round, hollow_round};
 /// between parallel faces, which blends no edge either way (`at_an_angle`).
 const PARALLEL: f64 = 1e-6;
 
+/// The asked edges at a vertex, each with the rounds it may be of and whether it is told.
+type Here = BTreeMap<EdgeId, (bool, Vec<FaceId>)>;
+
 /// A round that meets two others or more at one point of `body`, no other face there, where three edges asked
 /// of `sharp`, of three of those rounds, meet in one vertex again. Two rims mitred over an upright edge's
 /// round are such a point: the rims and the upright were made one after the other, either first. One blend of
@@ -35,8 +38,9 @@ const PARALLEL: f64 = 1e-6;
 /// `whose` gives the blends an asked edge may be the edge of. Where it gives several, and three edges are of
 /// three rounds only by one choice of them, that is refused too, by its own name ([`BlendWhy::WhichEdge`]).
 ///
-/// One unit of `budget` for each use of a round's face, each edge at a point of three rounds, each owner of
-/// each asked edge and each edge read at a vertex they come to; nothing for fewer than three rounds.
+/// One unit of `budget` for each asked edge and each owner of it, each use of a round's face, each edge at a
+/// point of three rounds, and each place in the one index of which edges come to a vertex for which point,
+/// as it is made and as it is read. Nothing for fewer than three asked edges.
 ///
 /// # Errors
 ///
@@ -53,15 +57,30 @@ pub(super) fn parted<'a>(
         stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(n as u64).map_err(|_| OffsetError::Exhausted)
     };
-    // each asked edge of a round, with the rounds it may be of
-    let edges: Vec<(EdgeId, &[FaceId])> = asks
+    let round = |a: &&BlendAsk| a.section != Section::Chord;
+    // three rounds take three edges
+    if asks
         .iter()
-        .filter(|a| a.section != Section::Chord)
-        .flat_map(|a| &a.edges)
-        .filter_map(|&e| Some((e, whose(e)?.as_slice())))
-        .collect();
-    let rounds: BTreeSet<FaceId> = edges.iter().flat_map(|(_, of)| *of).copied().collect();
-    if rounds.len() < 3 {
+        .filter(round)
+        .map(|a| a.edges.len())
+        .sum::<usize>()
+        < 3
+    {
+        return Ok(None);
+    }
+    // each asked edge of a round, with the rounds it may be of, and all of those rounds
+    let mut edges: Vec<(EdgeId, &[FaceId])> = Vec::new();
+    let mut rounds: BTreeSet<FaceId> = BTreeSet::new();
+    for &e in asks.iter().filter(round).flat_map(|a| &a.edges) {
+        pay(1)?;
+        let Some(of) = whose(e) else { continue };
+        for &f in of {
+            pay(1)?;
+            rounds.insert(f);
+        }
+        edges.push((e, of));
+    }
+    if edges.len() < 3 || rounds.len() < 3 {
         return Ok(None);
     }
     let mut met: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
@@ -73,8 +92,9 @@ pub(super) fn parted<'a>(
             }
         }
     }
-    // the points where three meet and nothing else does
-    let mut bare: Vec<BTreeSet<FaceId>> = Vec::new();
+    // the points where three meet and nothing else does, and those of each round
+    let mut bare: Vec<Option<FaceId>> = Vec::new();
+    let mut points: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
     for (v, rounds) in met.into_iter().filter(|(_, r)| r.len() > 2) {
         let mut alone = true;
         for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
@@ -82,51 +102,48 @@ pub(super) fn parted<'a>(
             alone &= e.fins().all(|n| rounds.contains(&n.face));
         }
         if alone {
-            bare.push(rounds);
+            for &f in &rounds {
+                pay(1)?;
+                points.entry(f).or_default().push(bare.len());
+            }
+            bare.push(rounds.first().copied());
         }
     }
     if bare.is_empty() {
         return Ok(None);
     }
-    // the asked edges at each vertex of `sharp`, and the vertices each round's edges come to
-    let mut at: BTreeMap<VertexId, BTreeMap<EdgeId, &[FaceId]>> = BTreeMap::new();
-    let mut comes: BTreeMap<FaceId, BTreeSet<VertexId>> = BTreeMap::new();
-    for &(e, of) in &edges {
-        pay(of.len())?;
-        for v in sharp.edge(e).into_iter().flat_map(Edge::ends) {
-            at.entry(v).or_default().insert(e, of);
-            for &f in of {
-                comes.entry(f).or_default().insert(v);
+    // at each such point, by the vertices of `sharp` its rounds' edges come to: the edges there, each with
+    // those of the point's rounds it may be of, and whether it is told. Made from the owner lists in one
+    // reading of them, so a list many edges share is not read again for every point
+    let mut meet: BTreeMap<(usize, VertexId), Here> = BTreeMap::new();
+    for (e, of) in edges {
+        let ends = sharp.edge(e).map(Edge::ends);
+        for &f in of {
+            pay(1)?;
+            for &at in points.get(&f).into_iter().flatten() {
+                for v in ends.into_iter().flatten() {
+                    pay(1)?;
+                    let here = meet.entry((at, v)).or_default().entry(e);
+                    here.or_insert((of.len() == 1, Vec::new())).1.push(f);
+                }
             }
         }
     }
     let mut untold = None;
-    for rounds in &bare {
-        let again: BTreeSet<VertexId> = rounds
-            .iter()
-            .filter_map(|f| comes.get(f))
-            .flatten()
-            .copied()
-            .collect();
-        for here in again.iter().filter_map(|v| at.get(v)) {
-            pay(here.len())?;
-            let mut sure: BTreeSet<FaceId> = BTreeSet::new();
-            let mut may: Vec<Vec<FaceId>> = Vec::new();
-            for of in here.values() {
-                if let [f] = of
-                    && rounds.contains(f)
-                {
-                    sure.insert(*f);
-                }
-                may.push(of.iter().filter(|f| rounds.contains(f)).copied().collect());
-            }
-            let first = rounds.first().copied();
-            if sure.len() > 2 {
-                return Ok(first.map(|f| (f, BlendWhy::Chain)));
-            }
-            if untold.is_none() && three_apart(&may) {
-                untold = first.map(|f| (f, BlendWhy::WhichEdge));
-            }
+    for ((at, _), here) in meet {
+        let mut sure: BTreeSet<FaceId> = BTreeSet::new();
+        let mut may: Vec<Vec<FaceId>> = Vec::new();
+        for (told, of) in here.into_values() {
+            pay(of.len())?;
+            sure.extend(of.iter().filter(|_| told));
+            may.push(of);
+        }
+        let first = bare.get(at).copied().flatten();
+        if sure.len() > 2 {
+            return Ok(first.map(|f| (f, BlendWhy::Chain)));
+        }
+        if untold.is_none() && three_apart(&may) {
+            untold = first.map(|f| (f, BlendWhy::WhichEdge));
         }
     }
     Ok(untold)
@@ -736,47 +753,84 @@ mod tests {
         assert_eq!(told(&sharp, &b, &all, &lists), None);
     }
 
-    /// Many points of three rounds whose edges meet no more: read in work that grows as their number, on
-    /// the caller's balance, and stopped when asked.
+    /// Many points of three rounds whose edges meet no more: read in work that grows as what is read, the
+    /// owners told or not, on the caller's balance, and stopped when asked.
     #[test]
     fn many_points_of_three_rounds_are_read_once_each() {
-        let read = |n: u32| {
+        type Many = (Brep, Brep, [BlendAsk; 1], Owned);
+        // each round's edge is on another cube than the two it met; where `untold`, an edge along x may be
+        // of every such round
+        let read = |n: u32, untold: bool| -> Many {
             let (sharp, b, of) = mitred(n);
-            // each round's edge is on another cube than the two it met
+            let along: Vec<FaceId> = of.iter().map(|rounds| rounds[0].0).collect();
             let mut owners = Owned::new();
             let m = of.len();
             for (k, rounds) in of.iter().enumerate() {
                 for (i, (f, _)) in rounds.iter().enumerate() {
-                    owners.insert(of[(k + i) % m][i].1, vec![*f]);
+                    let own = if untold && i == 0 {
+                        along.clone()
+                    } else {
+                        vec![*f]
+                    };
+                    owners.insert(of[(k + i) % m][i].1, own);
                 }
             }
             let edges: Vec<EdgeId> = owners.keys().copied().collect();
             (sharp, b, [asked(&edges, Section::Circle)], owners)
         };
-        let run =
-            |(sharp, b, asks, owners): &(Brep, Brep, [BlendAsk; 1], Owned),
-             budget: &mut Budget,
-             stop: &Stop| { parted(b, sharp, asks, |e| owners.get(&e), budget, stop) };
-        let work = |of: &(Brep, Brep, [BlendAsk; 1], Owned)| {
-            let mut budget = Budget::unlimited();
-            assert_eq!(run(of, &mut budget, &Stop::new()).unwrap(), None);
-            budget.used()
+        let run = |(sharp, b, asks, owners): &Many, budget: &mut Budget, stop: &Stop| {
+            parted(b, sharp, asks, |e| owners.get(&e), budget, stop)
         };
-        let (few, many) = (read(4), read(16));
-        let (a, w) = (work(&few), work(&many));
-        assert!(a > 0 && w <= 4 * a, "{a} and {w}");
-        assert!(run(&many, &mut Budget::new(w), &Stop::new()).is_ok());
-        for less in [w - 1, w / 2, 1] {
-            let mut budget = Budget::new(less);
-            let got = run(&many, &mut budget, &Stop::new());
-            assert!(
-                matches!(got, Err(OffsetError::Exhausted)),
-                "{less}: {got:?}"
-            );
+        for untold in [false, true] {
+            let mut last = None;
+            for n in [4, 16, 64] {
+                let many = read(n, untold);
+                let mut whole = Budget::unlimited();
+                assert_eq!(run(&many, &mut whole, &Stop::new()).unwrap(), None);
+                let w = whole.used();
+                // no more work for each owner named than on fewer cubes
+                let named = many.3.values().map(Vec::len).sum::<usize>() as u64;
+                assert!(w > named);
+                if let Some((fewer, by)) = last {
+                    assert!(w * by <= fewer * named, "{n}, {untold}: {w}");
+                }
+                last = Some((w, named));
+                assert!(run(&many, &mut Budget::new(w), &Stop::new()).is_ok());
+                for less in [w - 1, w / 2, 10, 1] {
+                    let mut budget = Budget::new(less);
+                    let got = run(&many, &mut budget, &Stop::new());
+                    assert!(
+                        matches!(got, Err(OffsetError::Exhausted)),
+                        "{less}: {got:?}"
+                    );
+                    // no list is read past the balance
+                    assert!(budget.used() <= less + 3, "{less}: {}", budget.used());
+                }
+                let stop = Stop::new();
+                stop.set();
+                let got = run(&many, &mut Budget::unlimited(), &stop);
+                assert!(matches!(got, Err(OffsetError::Stopped)), "{got:?}");
+            }
         }
-        let stop = Stop::new();
-        stop.set();
-        let got = run(&many, &mut Budget::unlimited(), &stop);
-        assert!(matches!(got, Err(OffsetError::Stopped)), "{got:?}");
+    }
+
+    /// Points no three rounds meet at bare: what was read to tell so is paid for, and three edges at least
+    /// are asked for before anything is.
+    #[test]
+    fn owners_are_paid_for_where_no_three_rounds_meet() {
+        let (sharp, b, of) = mitred(1);
+        let [(x, ex), (y, ey), (_, ez)] = of[0];
+        let owners: Owned = [(ex, vec![x, y]), (ey, vec![x, y]), (ez, vec![x])].into();
+        let read = |edges: &[EdgeId], budget: &mut Budget| {
+            let asks = [asked(edges, Section::Circle)];
+            let own = |e| owners.get(&e);
+            parted(&b, &sharp, &asks, own, budget, &Stop::new())
+        };
+        let mut two = Budget::new(0);
+        assert_eq!(read(&[ex, ey], &mut two).unwrap(), None);
+        let mut three = Budget::unlimited();
+        assert_eq!(read(&[ex, ey, ez], &mut three).unwrap(), None);
+        assert_eq!(three.used(), 3 + 5);
+        assert!(read(&[ex, ey, ez], &mut Budget::new(7)).is_err());
     }
 }
