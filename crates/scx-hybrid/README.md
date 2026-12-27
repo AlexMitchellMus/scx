@@ -487,6 +487,51 @@ survives reopening. See [the proof assumptions](../scx-field-eval/proofs/README.
 An empty part can also satisfy it. Establish material, frame, correct
 registration, import accuracy and geometric tolerances separately.
 
+### A bracket after a cylinder edit
+
+Run `cargo run --locked -p scx-hybrid --example bracket_rebind` on the CPU.
+This [#172 fixture](https://github.com/tangency-labs/scx/issues/172#issuecomment-8115978547)
+reopens the graph and binds a fresh B-rep cylinder spanning z = −20 to
+20 mm. The 32 × 28 × 10 mm stock is centred on the cylinder, so the wall
+of its through hole is 15 mm or more from either end plane.
+
+| State | Cylinder radius (mm) | Opening radius (mm) | Ideal radial gap (mm) |
+| --- | ---: | ---: | ---: |
+| Reopened | 10.00 | 10.25 | 0.25 |
+| Fixed opening after edit | 10.10 | 10.25 | 0.15 |
+| Saved offset rebound to the new revision | 10.10 | 10.35 | 0.25 |
+
+The symbolic bound holds throughout the ideal cut. Along positive X at
+z = 0, field intervals prove that material remains 0.0005 mm beyond the
+opening and is absent the same distance inside it. This brackets the
+clearance to within 0.001 mm for this fixture. Changing the revision
+invalidates binding, clearance and preview generation for the saved graph. A translated cut
+also loses the original frame's symbolic proof.
+
+The example measures the nearest point on the triangle section at z = 0
+at two mesh resolutions. It checks those gaps within 0.01 mm. This checks
+one slice only. A closed preview can still hide crossings or intersect
+itself. As a separate control, an inscribed regular polygon of radius
+10.25 mm misses that allowance with 71 sides and meets it with 72.
+
+For an optional GPU check, use a new graph path and the Python environment
+in [scx-field-gpu](../scx-field-gpu/README.md). On Windows add `.exe`
+to the preview executable.
+
+```sh
+cargo run --locked -p scx-hybrid --example bracket_rebind -- target/bracket.scfg
+cargo build --locked -p scx-field-gpu --example preview
+python3 -B crates/scx-hybrid/examples/verify_bracket.py target/debug/examples/preview target/bracket.scfg
+```
+
+The GPU cannot bind an external body. The exported display graph uses an
+analytic radial cut for the original opening. On the CPU, 256 × 256
+section samples at 0.15 mm spacing must agree with the B-rep graph in
+sign and within 10⁻¹⁰ mm in value. The GPU script checks signs against
+the formula and times sampling with transfer and readback. Subtract the
+2²³ mm origin before packing local coordinates. Rounding the two world
+coordinates first loses the distinction between the bore and the wall.
+
 ### Kernel query types
 
 `BrepSolid::closest` and `closest_with` take a kernel `Point3`. The witness
