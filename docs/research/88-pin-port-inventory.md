@@ -174606,6 +174606,25 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
 
+## PF10248, the figures (12-27): ridges between tapered bosses that the Full check leaves undecided
+
+Two rounds of one ball between two tapered bosses meet in a ridge (issue 610, PR #684). Where the ridge opens by about 2.1 to 3.3 degrees at its tip, the Full check does not decide which round lies in front there (`RadialOrder`, `Why::Ceiling`). Each body below is built with six rounds, has no finding, and has the right volume. `R` is a boss's radius at the foot, `fall` how much it loses per mm of height. The volume is what the filling adds, summed on a grid with no part of scx (good to about 4e-5 of itself); scx's differs from the tests' finer sum by the last column.
+
+| R | fall | apart | tops | ball | volume added, mm3 | scx against the finer sum | undecided |
+|---|---|---|---|---|---|---|---|
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 15.65 | 2259.83 | -1.2e-7 | `RadialOrder`, in the test |
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 15.7 | 2281.01 | -1.1e-7 | `RadialOrder` |
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 15.8 | 2323.51 | -9.3e-8 | `RadialOrder` |
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 16 | 2409.19 | -6.8e-8 | `RadialOrder`, in the test |
+| 8.17666, 14.1585 | 0.460786, 0.680982 | 30.29507 | 13.54328, 16.14087 | 8.76494 | 119.6935 | 2.7e-7 | `RadialOrder` |
+| 18.33986, 11.23186 | 0.581334, 0.499996 | 42.83351 | 17.04596, 9.89976 | 11.81878 | 121.2365 | -1.4e-7 | `RadialOrder` |
+| 20.48507, 26.07708 | 0.516906, 0.068525 | 52.44231 | 18.85585, 11.29477 | 7.46751 | 1038.151 | -1.1e-7 | `RadialOrder` |
+| 21.99137, 21.72836 | 0.392579, 0.377571 | 56.40244 | 20.59734, 25.54524 | 14.5322 | 1790.369 | 5.0e-9 | `SsiRefused`, `Stalled`; opens by 14.7 degrees, in the test |
+
+- With R 25 the balls of 16.5, 17 and 18 are decided. The author's own head leaves the same four undecided.
+- What the check would need, by reading (not traced): `Edgewise::tie_stretch` (`scx-check/src/radial.rs`) shows the order from the tip on only where the slope of the angle has one sign over the whole stretch, in one box, up to where the angle clears its margin. On so flat a ridge that place lies too far out for one box. The slope's sign shown piece by piece from the tip on would do.
+- Test: `crates/scx-blend/tests/between_ridge.rs`, `ridges_the_check_leaves_undecided_are_right`. All eight passed there on 12-27 before five were taken out for their time (90 s in all).
+
 ## PF10508 as built (12-27, PR #860 by voki6): a moved round beside leaned ends
 
 - **The faults**, both refusals: a wall that touches a moved round at one end, where the end planes lean. The old contact line becomes an ellipse whose tangent there can point back along the ruling, so nearly the whole ellipse was taken (`Winds`, `EndsPassed`). And two cuts that leave one corner the same way round, almost touching, read as `LoopCrossesItself`.
@@ -175628,3 +175647,23 @@ line with a flat triangle and past its end is at its distance, where both copies
 - The change at `R = 8r` is a step in the number of triangles (to 0.02 to 0.55 of before), not in what is proved.
 - Open: under a turning bound a proved mesh of such a ring is still laid by the tube's size (1,366,144 triangles at r 0.003); the display has 8,192, as the pin.
 - Tests: scx-offset `torus_shell::thin_ring`, scx-tess `the_seam_grid_is_only_for_thin_rings_at_chord_alone`, `a_thin_ring_far_from_the_origin_is_within_its_chord_as_stored`, `a_mirrored_thin_ring_takes_the_same_triangles`. sampled: none. retries: none. slow-downs: none.
+
+## PF10492 as built (12-27): the plane between two nets is tried last
+
+- `band::crease::halves` (PR #684) proves that two nets lie on either side of a plane through their shared edges. It stood before the search and was tried on every such pair the bands left an ask; #684 was taken out of a join for that. It is asked now only of a pair the search leaves undecided. A pair the search decides pays at most for `may_part` (next point), and a finding stands.
+- Up to 131,072 units, and no more than a quarter of the pair's grant or half of what is left, are set aside before the search. Under a small grant that is done only where the poles of both nets leave a plane to try (`may_part`), whose reading is paid first and is not part of what is set aside. What the search leaves goes to the proof too. Out of units, the pair is open for the budget; a stop ends the check.
+- The rule changed (coordinator, 12-27): a check is clean only where every pair was proved, by its search or by this proof, whatever the budget was. It read: a budget short of the check never ends clean. A pair whose search runs out of its grant may still be proved on the part set aside: the loft to a tangent tip takes 153,783 units in all and is clean from about 70,200 on.
+- A cell beside an edge is charged a unit for every 16 points of the pcurve it encloses and four for each jet of the surface; both were free. How far an edge lies from its image on a face is measured once a pair and handed to the next proof.
+- Instructions, 1,047 cases with their checks, in thousand millions:
+
+| case | without the proof | proof first | last, not charged | charged, first | as built |
+|---|---|---|---|---|---|
+| all | 13,381 | 1.031 of it | 0.999 | 1.029 | 0.999 |
+| 4149 internal thread | 176.8 | 273.2 | 176.9 | 267.6 | 176.8 |
+| window rim of two cubics, d0.002 | 7.66 | 11.44 | 7.66 | 11.09 | 7.66 |
+| 015 internal tr20x4 nut | 70.5 | 92.1 | 70.5 | 91.1 | 70.5 |
+| 15858 spline loft, round, larger end | 8.55 | 10.73 | 10.73 | 8.57 | 8.57 |
+| 15858 spline loft, chamfer, larger end | 8.90 | 11.04 | 8.90 | 8.88 | 8.93 |
+
+- 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
+- Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
