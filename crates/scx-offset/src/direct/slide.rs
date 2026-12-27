@@ -303,7 +303,7 @@ pub(super) fn slide(
             .uses()
             .flat_map(|u| u.edge().fins().map(|a| a.face))
             .collect::<BTreeSet<_>>();
-        if ids.len() == 1 && chamfers.is_empty() && matches!(request, Request::Motion(_)) {
+        if ids.len() == 1 && chamfers.is_empty() {
             for &other in &near {
                 let Some(g) = b.face(other) else {
                     return Ok(None);
@@ -365,7 +365,11 @@ pub(super) fn slide(
         return Ok(None);
     }
     if !cuts.is_empty() {
-        let Some(targets) = carried_cut(b, f, &sides, &cuts, n * distance) else {
+        let to = match request {
+            Request::Supports([(_, to)]) => Some(to),
+            _ => None,
+        };
+        let Some(targets) = carried_cut(b, (f, to), &sides, &cuts, n * distance) else {
             return Ok(None);
         };
         let picked = targets.iter().map(|(id, _)| *id).collect::<Vec<_>>();
@@ -429,7 +433,7 @@ fn hollow(g: scx_brep::Face<'_>) -> bool {
 // perf: visit the ends of rounds only beside a spherical recess.
 fn carried_cut(
     b: &Brep,
-    cap: scx_brep::Face<'_>,
+    (cap, onto): (scx_brep::Face<'_>, Option<&Surface>),
     sides: &BTreeMap<FaceId, FaceId>,
     cuts: &BTreeSet<FaceId>,
     delta: Vec3,
@@ -439,7 +443,11 @@ fn carried_cut(
         return None;
     };
     let zone = b.resolution().zone().mm();
-    let mut targets = vec![(cap.id(), cap.surface().transformed(&map).ok()?.0)];
+    let onto = match onto {
+        Some(s) => s.clone(),
+        None => cap.surface().transformed(&map).ok()?.0,
+    };
+    let mut targets = vec![(cap.id(), onto)];
     let mut loses_edge = false;
     for (&id, &side) in sides {
         let f = b.face(id)?;
@@ -450,7 +458,6 @@ fn carried_cut(
         let (Surface::Cylinder(c), Surface::Cylinder(to)) = (f.surface(), &target) else {
             return None;
         };
-        let mut cut = false;
         for other in f.uses().flat_map(|u| u.edge().fins().map(|fin| fin.face)) {
             if other == id || other == cap.id() || other == side {
                 continue;
@@ -466,7 +473,6 @@ fn carried_cut(
             if !cuts.contains(&other) {
                 return None;
             }
-            cut = true;
             let center = s.frame().origin();
             // The virtual edge is the intersection of two perpendicular
             // planes. Use its distance only to choose the construction.
@@ -490,9 +496,6 @@ fn carried_cut(
                     return None;
                 }
             }
-        }
-        if !cut {
-            return None;
         }
         targets.push((id, target));
     }
