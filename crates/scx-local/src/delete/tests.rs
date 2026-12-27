@@ -3215,3 +3215,76 @@ fn an_unproved_crossing_does_not_choose_a_closure() {
         }
     }
 }
+
+/// A trim of thousands of spans is read a few spans at a time, each read charged and the stop
+/// asked before it: a budget one unit short and a stop on the way are the answer.
+#[test]
+fn a_dense_trim_is_read_on_the_callers_budget_and_stop() {
+    use super::{Proved, inside_trim, metered, trim_passes};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (tol, near) = (2e-5, Point3::new(0.01, 0., 0.));
+    let whole = Extent1d::new(0., 1.).unwrap();
+    let mut last = 0;
+    for (n, rational) in [(64_u32, true), (512, true), (4096, true), (4096, false)] {
+        let at = |i: u32| f64::from(i) / f64::from(n);
+        let mut knots = vec![0.];
+        knots.extend((0..=n).map(at));
+        knots.push(1.);
+        let poles = (0..=n).map(|i| [0., -8. + 16. * at(i), 0.]).collect();
+        let weights = rational.then(|| (0..=n).map(|i| f64::from(1 + i % 2)).collect());
+        let knots = KnotVector::new(1, knots).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, weights).unwrap()));
+        let ask = |mut budget: Budget, stop: &Stop, point| {
+            let mut work = planning(
+                &body,
+                (doc.resolution(), tol),
+                &mut budget,
+                stop,
+                Distances::Automatic,
+            );
+            let read = inside_trim(&mut work, &curve, whole, point);
+            (read, budget.used())
+        };
+        let go = Stop::new();
+        let (read, used) = ask(Budget::unlimited(), &go, near);
+        assert_eq!(read.unwrap(), Proved::No);
+        assert_eq!(ask(Budget::new(used), &go, near).0.unwrap(), Proved::No);
+        let short = ask(Budget::new(used - 1), &go, near).0.unwrap_err();
+        assert!(
+            short.spent() && !matches!(short, LocalError::Stopped),
+            "{short:?}"
+        );
+        let on = Point3::new(0., 0.1, 0.);
+        assert_eq!(ask(Budget::unlimited(), &go, on).0.unwrap(), Proved::Yes);
+
+        // The walk alone, stopped at its tenth read.
+        let mut budget = Budget::unlimited();
+        let mut reads = 0;
+        let mut walk = |stop_at: u32| {
+            let stop = Stop::new();
+            reads = 0;
+            let before = budget.used();
+            let read = trim_passes(&curve, whole, 0.5, near, tol, &mut |units| {
+                assert!(units <= 17, "{units} spans in one read");
+                reads += 1;
+                if reads == stop_at {
+                    stop.set();
+                }
+                metered(&mut budget, &stop, units)
+            });
+            (read, reads, budget.used() - before)
+        };
+        let (read, _, spans) = walk(0);
+        assert_eq!(read.unwrap(), Proved::No);
+        assert!(spans >= u64::from(n), "{spans} units for {n} spans");
+        if rational {
+            assert!(spans > last, "{spans} after {last}");
+            last = spans;
+        }
+        let stop_at = if n == 64 { 5 } else { 10 };
+        let (read, reads, _) = walk(stop_at);
+        assert!(matches!(read, Err(LocalError::Stopped)), "{read:?}");
+        assert_eq!(reads, stop_at);
+    }
+}

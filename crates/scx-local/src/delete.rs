@@ -101,7 +101,7 @@ use scx_brep::{
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::proximity::Overlap;
-use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported};
+use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
@@ -11043,70 +11043,108 @@ enum Proved {
     Open,
 }
 
+/// Charges `units` of the caller's budget and asks its stop: either is the answer, never an open
+/// reading.
+fn metered(budget: &mut Budget, stop: &Stop, units: u64) -> Result<(), LocalError> {
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    Ok(budget.charge(units).map_err(CurveError::Exhausted)?)
+}
+
 /// Whether `curve` passes `point` within the tolerance strictly inside the trim `span`, both the
-/// trim's ends farther than that. Every distance is enclosed with `point` taken off the curve's
-/// origin first, so a body far out is not read to its coordinates' rounding. The foot on the whole
-/// curve, lifted by whole periods, is only the first place tried. [`Work::on_run`] takes a point
-/// past an end by the tolerance over the speed there, which on a flat ellipse is far.
+/// trim's ends farther than that ([`trim_passes`], from the foot on the whole curve, lifted by
+/// whole periods). [`Work::on_run`] takes a point past an end by the tolerance over the speed
+/// there, which on a flat ellipse is far.
 fn inside_trim(
     work: &mut Work<'_, '_>,
     curve: &Curve,
     span: Extent1d,
     point: Point3,
 ) -> Result<Proved, LocalError> {
-    /// Pieces of the trim read before the answer stays open.
-    const PIECES: usize = 256;
-    let tol = work.tol;
-    let (lo, hi) = (span.min(), span.max());
-    let gap = |a: f64, b: f64| match curve {
-        Curve::Nurbs(_) if a < b => {
-            let q = curve.enclose_over(a, b);
-            Vec3::new(
-                q.x - Ivl::from(point.x),
-                q.y - Ivl::from(point.y),
-                q.z - Ivl::from(point.z),
-            )
-            .norm()
+    let at = work.foot_on(curve, point)?.foot().at;
+    let at = match curve.domain() {
+        ParamDomain::Periodic { period, .. } if period > 0. => {
+            span.min() + (at - span.min()).rem_euclid(period)
         }
-        _ => curve.point_about(Ivl::new(a, b), point).norm(),
+        _ => at,
     };
-    let ends = [gap(lo, lo), gap(hi, hi)];
+    let (tol, budget, stop) = (work.tol, &mut *work.budget, work.stop);
+    trim_passes(curve, span, at, point, tol, &mut |units| {
+        metered(budget, stop, units)
+    })
+}
+
+/// [`inside_trim`] by enclosures alone, `at` only the first place tried. Every distance is
+/// enclosed with `point` taken off the curve's origin first, so a body far out is not read to its
+/// coordinates' rounding. `charge` is asked before every piece, for what its hull reads.
+fn trim_passes(
+    curve: &Curve,
+    span: Extent1d,
+    at: f64,
+    point: Point3,
+    tol: f64,
+    charge: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<Proved, LocalError> {
+    /// Pieces halved before the answer stays open.
+    const PIECES: usize = 256;
+    /// Knots inside a piece at most when its hull is read.
+    const KNOTS: usize = 16;
+    let (lo, hi) = (span.min(), span.max());
+    let unit = enclosure_units(curve);
+    let mut gap = |a: f64, b: f64, spans: usize| -> Result<Ivl, LocalError> {
+        charge(unit * spans as u64)?;
+        Ok(match curve {
+            Curve::Nurbs(_) if a < b => {
+                let q = curve.enclose_over(a, b);
+                Vec3::new(
+                    q.x - Ivl::from(point.x),
+                    q.y - Ivl::from(point.y),
+                    q.z - Ivl::from(point.z),
+                )
+                .norm()
+            }
+            _ => curve.point_about(Ivl::new(a, b), point).norm(),
+        })
+    };
+    let ends = [gap(lo, lo, 1)?, gap(hi, hi, 1)?];
     if ends.iter().any(|d| d.hi <= tol) {
         return Ok(Proved::No);
     }
     if !ends.iter().all(|d| d.lo > tol) {
         return Ok(Proved::Open);
     }
-    let at = work.foot_on(curve, point)?.foot().at;
-    let at = match curve.domain() {
-        ParamDomain::Periodic { period, .. } if period > 0. => lo + (at - lo).rem_euclid(period),
-        _ => at,
-    };
-    if lo < at && at < hi && gap(at, at).hi <= tol {
+    if lo < at && at < hi && gap(at, at, 1)?.hi <= tol {
         return Ok(Proved::Yes);
     }
+    let mut halved = 0;
     let mut left = vec![(lo, hi)];
-    for _ in 0..PIECES {
-        let Some((a, b)) = left.pop() else {
-            return Ok(Proved::No);
-        };
-        if gap(a, b).lo > tol {
+    while let Some((a, b)) = left.pop() {
+        // A hull reads every span it meets, so a long piece is parted at a knot first.
+        let mut inner = 0;
+        if let Curve::Nurbs(n) = curve {
+            let from = n.knots().partition_point(|k| *k <= a);
+            let to = n.knots().partition_point(|k| *k < b);
+            inner = to.saturating_sub(from);
+            if inner > KNOTS
+                && let Some(&m) = n.knots().get(from + inner / 2)
+            {
+                left.extend([(a, m), (m, b)]);
+                continue;
+            }
+        }
+        if gap(a, b, inner + 1)?.lo > tol {
             continue;
         }
         let m = a.midpoint(b);
-        if !(a < m && m < b) {
+        if halved == PIECES || !(a < m && m < b) {
             return Ok(Proved::Open);
         }
-        if gap(m, m).hi <= tol {
+        halved += 1;
+        if gap(m, m, 1)?.hi <= tol {
             return Ok(Proved::Yes);
         }
         left.extend([(a, m), (m, b)]);
     }
-    Ok(if left.is_empty() {
-        Proved::No
-    } else {
-        Proved::Open
-    })
+    Ok(Proved::No)
 }
 
 /// A junction of one closure can be strictly inside both of the
