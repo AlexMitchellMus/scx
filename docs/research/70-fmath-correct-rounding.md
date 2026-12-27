@@ -183,7 +183,7 @@ the three functions as they were. They take over where the rounding test of the 
 2,000 (seen on 10 million random inputs), and for the arguments that are not normal or not above 0.
 
 - **The reduction.** `x = 2^k m` with `m` in `[0.708, 1.418)` and `k` from -1022 to 1024 (1024 for an `x` from
-  `2^1023 1.418` up), and `ln(x) = k ln(2) - ln(c) + ln(1 + r)`, with
+  `1.41796875 2^1023` up), and `ln(x) = k ln(2) - ln(c) + ln(1 + r)`, with
   `r = m c - 1` and `|r| < 0.0053`. The table has 128 rows. Its numbers `c` have at most 9 significant bits, so
   no step of `fast_ln` needs a fused multiply-add: `m` splits into 24 places and a rest, and both products
   with `c` are exact.
@@ -446,8 +446,9 @@ square are normal numbers. A shorter side whose square underflows loses less tha
 - **A side of 0.** The other side is the result at once, when it is in the range. The proof covers this.
 - **The last phase does not change.** `hypot_rare` has the text of the function before. It takes the pairs
   that fail the test, the longer sides outside the range, the infinities and the NaNs. It also takes a shorter
-  side of at most `2^-60` of the longer one, because the test would fail there. First it makes the
-  double-double root of the table, and then it calls `accurate::hypot_exact`.
+  side of at most `2^-60` of the longer one: its early return, from before, already settles such a pair, and the
+  longer side is the result. (The test need not fail there: at `(1, 2^-60)` the correction is about `2^-121`.)
+  For the others it first makes the double-double root of the table, and then it calls `accurate::hypot_exact`.
 - **The search always decides.** `accurate::hypot_exact` compares exact numbers (§5), so no pair is left,
   and a midpoint goes to the even double.
 - **The time has a limit.** A call makes at most two double-double roots and one exact search in numbers of
@@ -512,9 +513,11 @@ square are normal numbers. A shorter side whose square underflows loses less tha
   high part, and its square is left out at each squaring: `2^-82.9` for the largest `|n|`, and `2^-81.4` with the
   reciprocal. The test allows `2^-64.99`, so an exact midpoint always fails it. The largest error seen is
   `2^-85.0`.
-- **The limits.** `|n|` is at most 4,096, and `x^|n|` is from `2^-900` to `2^900`. Every step moves away
-  from 1. So a last power in this range shows that no step before it lost bits or overflowed. An `x` outside
-  the range, also 0 and the infinities, goes to the slow path at once.
+- **The limits.** `|n|` is at most 4,096, and `|h|`, the rounded high part of `x^|n|`, is from `2^-900` to
+  `2^900`. The exact power can be just outside: for `x = 0x1.428a2f98d728bp+33` and `n = 27`, `h` is `2^900` and
+  the power is larger by `5.6e-16` of it. This costs no accuracy. Every step moves `|h|` away from 1 or leaves it. So
+  a last `|h|` in this range shows that no step before it lost bits or overflowed. An `x` outside the range,
+  also 0 and the infinities, goes to the slow path at once.
 - **The slow path does not change.** `powi_rare` takes the arguments that the limits or the test leave. It
   has the double-double of before, its test, and then `accurate::powi`: the check for exact powers, 128 bits,
   and then 512.

@@ -14,7 +14,7 @@
 //! MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, before the fast path and after,
 //! for `x` from -10 to 10: `n = 3` 20 ns and 10 ns, `n = 8` 23 ns and 13 ns, `n = 17` 34 ns and
 //! 19 ns, a random `n` from -8 to 8 29 ns and 22 ns. `powi` is slower than before where only the
-//! power `x^|n|` is outside `2^-900` to `2^900`, because it then takes both paths. An `x` outside
+//! rounded power is outside `2^-900` to `2^900`, because it then takes both paths. An `x` outside
 //! that range, also 0 and the infinities, goes to [`powi_rare`] at once: 0 takes 6 ns (before:
 //! 4 ns). For `x` and `n` of random bits, a call takes 178 ns (before: 160 ns). The slowest call
 //! seen takes 3 µs, as before (research note 70, section 4.6). The figures for `powi` in the docs
@@ -26,11 +26,12 @@ use crate::eft::{fast_two_sum, two_prod_err};
 const ONE: f64 = 1.0;
 /// The largest `|n|` of the fast path.
 const LARGEST: u32 = 4096;
-/// `2^-900` and `2^900`, the powers `x^|n|` that the fast path takes. Every step of [`power`] moves
-/// away from 1, so `x` and the steps before a power in this range are in it too. Then the factors
-/// that [`two_prod_err`] gets are normal and below `2^996`, and each product is from `2^-900` to
-/// `2^900`: that is inside its range, and the error of each product is exact. For any other power
-/// [`powi`] does not use the pair.
+/// `2^-900` and `2^900`, the limits of `|h|` in the fast path, where `h` is the rounded high part of
+/// `x^|n|` from [`power`]. The exact power can be just outside them, which costs no accuracy. No step
+/// of [`power`] moves `|h|` towards 1, so `x` and the steps before an `|h|` in this range are in it
+/// too. Then the factors that [`two_prod_err`] gets are normal and below `2^996`, and each product
+/// is from `2^-900` to `2^900`: that is inside its range, and the error of each product is exact. For
+/// any other `|h|`, [`powi`] does not use the pair.
 const LEAST: f64 = f64::from_bits(0x07b0_0000_0000_0000);
 const MOST: f64 = f64::from_bits(0x7830_0000_0000_0000);
 /// `1 + 129 2^-18`, the margin of the rounding test.
@@ -138,7 +139,7 @@ mod tests {
         h + l * CLEAR != h
     }
 
-    /// Whether `x^|n|` is in the range of the fast path.
+    /// Whether the rounded high part of `x^|n|` is in the range of the fast path.
     fn in_range(x: f64, n: i32) -> bool {
         let size = power(x, n.unsigned_abs()).0.abs();
         (LEAST..=MOST).contains(&size)
