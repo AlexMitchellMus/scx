@@ -198,10 +198,8 @@ pub(crate) fn collapsing(
                 Ok(_) | Err(_) => return Ok(BTreeSet::new()),
             }
         }
-        if convex_end {
-            if !in_a_corner(face, face.uses(), &rails, &mut budget, stop)? {
-                return Ok(BTreeSet::new());
-            }
+        if convex_end && !in_a_corner(face, face.uses(), &rails, &mut budget, stop)? {
+            return Ok(BTreeSet::new());
         }
     }
     if measured && !dropped.is_empty() {
