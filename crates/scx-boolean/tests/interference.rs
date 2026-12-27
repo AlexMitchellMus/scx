@@ -917,6 +917,10 @@ fn a_crossing_beside_a_walls_own_seam_is_ordered_by_the_side_it_stands_on() {
         (1.8e-5, 1e-6, 200.0, false),
         (2e-5, 1.5e-6, 270.0, false),
         (2.1e-5, -1e-7, 200.0, true),
+        // The shank's seam elsewhere, the same body: the check read the walls as one surface at the
+        // reach the loose vertex gives, and found them to cross.
+        (2.1e-5, -1e-7, 90.0, true),
+        (3e-5, -1e-7, 270.0, true),
     ] {
         let name = format!("{d:e} off, lean {s:e}, seam at {seam}, screw first {screw_first}");
         let n = (1.0 + s * s).sqrt();
