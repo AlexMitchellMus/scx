@@ -250,6 +250,10 @@ The range starts with the point enclosure used by `distance_range_with`.
 For general solids each stored face box contains some boundary point.
 Its farthest radius bounds the magnitude above. On an unresolved face,
 each accuracy-expanded rim vertex box supplies another upper bound.
+For a coincident face, a second inversion suggests a parameter. If the
+trim test proves it lies inside, the surface box at that one parameter
+also bounds the magnitude above. Add the face's own accuracy and the
+body's resolution to its radius. This does not settle the sign.
 Every boundary point belongs to some face box. Once the sign is known,
 the smallest box gap bounds the magnitude from below. At each face box
 take the Euclidean length of the three nonnegative axis gaps, rounding
@@ -268,7 +272,9 @@ the snapshot and are independent of STEP entity numbers.
 
 A decided report costs the same as the point query. An undecided one adds
 one enclosure. On general bodies with face boxes, each visited box (including
-tree nodes) costs one more unit, as does each rim use of a face named by `Nearest`. When the nearest
+tree nodes) costs one more unit, as does each rim use of a face named by
+`Nearest`. A face named by `Sign` adds the cost of one face inversion and
+one unit for the surface enclosure when the parameter is inside. When the nearest
 point is unresolved and both signs remain possible, the report spends
 one more unit plus a kernel region classification. A definite region
 cuts the range at zero. A coincidence, unsupported classification or
