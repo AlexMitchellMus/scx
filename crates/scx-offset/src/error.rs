@@ -560,6 +560,10 @@ pub enum BlendWhy {
     /// ordinary face it would be cut where the moved face now passes, and touch it no more
     /// (row `PF8350`).
     Unread,
+    /// The ball of a corner is picked, and it can't go along with the rounds that meet in it: they
+    /// would not all have its new radius, or would be gone (row `PF9762`). A ball that was not
+    /// picked is made again, or not, as its rounds need.
+    Ball,
     /// The round stops square at the round `at` of another radius, both tangent to one face there,
     /// and both grow with the body. Grown, they meet along a curve that starts in the point where
     /// they touch the face and each other, and that curve is not built (row `PF9234`).
@@ -775,6 +779,12 @@ impl fmt::Display for OffsetUnsupported {
                 ..
             } => {
                 "the round or chamfer round a boss's foot would be left hanging over the edge of the moved face or of a round that follows it"
+            }
+            Self::Blend {
+                why: BlendWhy::Ball,
+                ..
+            } => {
+                "the ball picked at a corner would be lost, because the rounds that meet in it would not all have its new radius; pick the rounds without the ball, or move them so that they stay equal"
             }
             Self::Blend {
                 why: BlendWhy::StopsAt { .. },
@@ -1459,7 +1469,8 @@ impl scx_brep::Located for BlendWhy {
             | Self::Standing
             | Self::NoSection
             | Self::Unread
-            | Self::Short => Vec::new(),
+            | Self::Short
+            | Self::Ball => Vec::new(),
         }
     }
 }

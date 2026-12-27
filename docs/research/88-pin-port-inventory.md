@@ -174674,6 +174674,40 @@ Each repair is the author's commit, with ours after it where named.
   budget and stop, and records that bound. Not proved within the aim, it stays where it was with its own bound.
 - Tests: scx-blend `insert/run_on_image`, `sc_d3_ball_rims`. sampled: none. retries: none. slow-downs: the moved image is proved once more.
 
+### PF9762 as built (12-26)
+
+**Rounds that meet, offset together, come off together and go back each at its own new radius.** Both rounds of a mitred pair asked at once were refused (`Chain`): `analytic` took a chain only where none of its other rounds was asked.
+One round alone was right, since then its mate is only carried. This is the pin's `picked_rounds` with `with_rounds_at_their_ends`; no second route and no second try.
+
+- `scx_offset::blends::analytic`, `each`: where faces of a body are offset and the rest kept, any rounds of the chain may be asked. An asked one is made at `r - d` on a convex edge (`r + d` in a concave one), the others at their size. A round asked with
+  both its faces moves on its own axis (`r + d`), as before; where a mate comes off, it is made again at that radius. A chain all of whose rounds are asked with both faces is still moved round by round.
+- **Sizes.** `identify` does not take a mitre of two unequal rounds into one chain. Cylinder and torus rounds of any sizes that end on each other, neither rolling on the other, are now linked at the end of `found`. That also lets a moved top take a mitred pair of unequal rounds with it.
+- **Ball corners.** Where a round at a ball is asked, all the ball's rounds come off, and the blend makes the corner again. Each such ball gives the chain one more end. The pin refuses every move of a round at a ball corner.
+  The ball made again is named for the old one, with its edges: the one corner all its rounds, made again, end on at the same end (`balls_again`).
+- **A picked ball** goes along only where all the rounds that end on it go back at one size, its own new radius: the blend makes a ball only of rounds asked at one size. That is decided from the radii before the move (`balls_go_along`), since equal distances
+  don't give equal radii: a round moved with both its faces grows. Else, also where the rounds vanish, the move is refused (`BlendWhy::Ball`). At 1 - 1e-7, 1 + 1e-7 and 1 with the ball at 1 the corner came out without a ball, 0.25 mm³ short, and nothing said so.
+  Radii within 64 units of rounding of the largest number in their sums are one size (3 - 1.1 and 3 - (3.3 - 2.2)): a ball's rounds are given its radius exactly, and `rebuild` groups its asks by exact size as before.
+  What each ball asks is read from the radii as planned. Two balls with a round in common, or joined by rounds planned at the very same radius that meet, end on one ball nobody picked or are pieces of one round, are settled together at one radius, or the move is refused; a corner with nothing in common is not touched.
+  The linked rounds are listed once by their two faces and planned size, and by the unpicked ball they end on and that size, and each list is read once: linear in the edges of the carried faces, charged to the balance of the reading, the stop polled at each step.
+  A ball nobody picked is made again or not, without a word, as its rounds need.
+- **A read that ran out of budget or was stopped** (`spent`) is passed up by `picked` and by the read of the rounds behind (`behind::passed`). Taken for "no round", it sent the rounds on as faces, to a refusal with another cause.
+- **PF10504, refused by name:** a picked cylinder or torus with exactly two faces along its sides, their normals read and at an angle, whose chain can't come off (`Chain`): an upright round of 5 under a rim of 3 that rolls round it, picked with a rim or the top.
+  `picked` took the `Chain` of its read for "no round", so it moved as a face about its axis and grew: 24412.695787 for 24381.477628 at 0.5 with the top, clean. Nothing moves now (`rounds_an_edge`); the sides are counted before a normal is read.
+  Not touched by this: the end of a slot, between parallel walls, and a round picked with both its faces, or beside one at another distance, move as faces as before; so does a round one of whose side normals can't be read (a row of its own, with the same reading in `drop::in_a_corner`).
+  To build it, the arc of the rim must come off with the upright and be made again by the corner.
+- Left: five rounds with a ball at each end of one of them, asked together, don't come off (`NeighbourCount`, scx-local's delete). A corner whose upright round differs from the top ones is no ball and refuses as before, also where the picked rim vanishes (the four moves below). Rounds stored as nets are not read when asked themselves: they move as faces, mostly refused.
+  Beside a blend's square end (PF9234) the rounds of a ball corner don't come off with it (`GapDoesNotClose`); a mitred pair does. Under a moved top the ball is made again but not found from the old one, as before, with or without such an end.
+- **Four right bodies this row built before it was joined with PF9234, refused since** (`RunOn`, `NotStraight`). Block 40 x 30 x 20, rims 3 on the top front and top right edges, upright 5 between them; a rim or both moved by 3, so that they vanish. The arc of the rims that rolls round the upright was not picked and stays:
+  a quarter turn of the section `A = 9 (1 - PI/4)`, its centroid 0.670103817 in from the wall, so `A PI/2 (5 - 0.670103817) = 13.136307450`. The upright takes `25 (1 - PI/4)` times the height, a rim that stays `25 A`. By hand, and as built then:
+  - front rim alone: 23831.277361. Main built it before PF9234, and refuses it since.
+  - front rim and top: 27415.182223. The same.
+  - both rims: 23879.562774. Never built on main (`Junction` before the join, and on main now).
+  - both rims and top: 27463.467637. Never built on main (`Chain`, the same).
+  One cause for the four, traced: `flat_end::Styles::read` reads each blend's ends with the blend alone. The arc met the rims without a flat, so both its ends are taken for ends run on. With the rim gone that end is asked to run on, and a run-on carries only a straight wedge between flat faces. The refusal is that limit; it says nothing about the arc, which stopped square before.
+  Against main nothing right is lost by this row.
+- sampled: none new. retries: none.
+- Tests: scx-offset `offset_mitred_groups.rs`, against closed forms or an own integral.
+
 ## PF9725 and PF9727 taken out (12-27): a slope beside a level was cut off flat
 
 - The merge 3e714b8399 is reverted in code and tests, but for its accounting: the steps of a join stay on one budget, no offset or direct edit succeeds with more work than its limit, and a pcurve fit that ran out of work is told as spent. The merge read a moved flat face with convex and concave edges as the end of a notch, and stopped it on the plane of the face behind its corner. A slope beside a step is such a face too, and goes on up past the step's level: it was cut off flat there without a word (row PF10599). The planes at the corner do not tell the two apart.
