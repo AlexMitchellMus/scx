@@ -566,9 +566,20 @@ fn a_build_that_does_not_end() {
     whole.unwrap();
     assert_eq!(build(u64::MAX, true).0.unwrap_err(), BuildError::Cancelled);
     build(all, false).0.unwrap();
-    let mut nodes = Vec::new();
+    let (mut nodes, mut open) = (Vec::new(), Vec::new());
     for part in 0..20 {
-        let why = build(all * part / 20, false).0.unwrap_err();
+        let why = match build(all * part / 20, false).0 {
+            Err(why) => why,
+            // The tree is done, all of it, and the check of the body has what is left: where that is
+            // too little, it says what it has not decided.
+            Ok(b) => {
+                let volume = 2000.0 - 4.5 * PI;
+                near(measure(&b.body).volume, volume, volume, "volume");
+                assert_eq!(b.findings.list, []);
+                open.push(b.findings.undecided.len());
+                continue;
+            }
+        };
         assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
         if let BuildError::Tree { entity, .. } = why {
             nodes.push(entity);
@@ -577,6 +588,9 @@ fn a_build_that_does_not_end() {
     // The further the budget reaches, the nearer to the root.
     nodes.dedup();
     assert_eq!(nodes, [43, 42, 41]);
+    // And the more of the check is done.
+    assert!(open.is_sorted_by(|a, b| a >= b), "{open:?}");
+    assert!(open[0] > 0 && open.last() == Some(&0), "{open:?}");
 }
 
 /// The build reads a tree again on its own budget: a long one ends there, before a body is made.
