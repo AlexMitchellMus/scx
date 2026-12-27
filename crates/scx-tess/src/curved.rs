@@ -52,6 +52,7 @@ use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
@@ -993,7 +994,13 @@ impl RingGrid {
         // The proved sampler halves a circle's quarters ([`crate::edge`]), so the step round
         // the axis is a quarter turn halved until the widest parallel sags two thirds of the
         // chord at most, whichever parallel the seam is. The tube has all that this leaves.
+        // What a corner's rounding takes of the chord ([`Stored`]) is left out of both: about
+        // six roundings a coordinate (the seam's own centre, the point on it) of its largest
+        // size. That is an estimate, for the spacing; each corner is measured after.
+        let o = t.frame().origin().to_vec();
+        let far = Vec3::new(o.x.abs() + outer, o.y.abs() + outer, o.z.abs() + outer);
         let chord = spec.chord().mm();
+        let chord = chord - (3.0 * f64::EPSILON * far.length()).min(0.5 * chord);
         let limit = ring_step(outer, chord * (2.0 / 3.0));
         let mut along = FRAC_PI_2;
         while along > limit {
@@ -1118,6 +1125,79 @@ pub(crate) struct Reader<'a> {
     pub(crate) zone: f64,
     pub(crate) size: f64,
     pub(crate) surface: &'a Surface,
+    /// A whole thin ring's stored corners, read with every triangle's bound ([`Stored`]).
+    pub(crate) stored: Option<&'a Stored<'a>>,
+}
+
+/// A whole thin ring ([`RingGrid`]) and how far its mesh's corners, as stored, lie from it.
+/// [`apart_sag`] bounds the triangle through the ring's own points at the corners' angles. The
+/// mesh's corners are those points rounded (the evaluation, the frame, and above all the
+/// addition of the origin: 1.5e-8 a coordinate at 2^27), a boundary corner its edge's point. By
+/// the weights of a point of the triangle, the mesh's triangle lies within the farthest corner's
+/// distance of the ideal one, so the two are added, and the sum is held to the chord asked.
+pub(crate) struct Stored<'a> {
+    rules: &'a Rules,
+    torus: &'a scx_surface::Torus,
+}
+
+impl Stored<'_> {
+    /// The farthest one of `at` lies from the ring's point at its `uv`, at most. NaN where one
+    /// is not finite: no test against a chord then holds.
+    fn off<'c>(&self, corners: impl Iterator<Item = (&'c Point2, &'c Point3)>) -> f64 {
+        let Kind::Round { v, .. } = self.rules.kind else {
+            return f64::NAN;
+        };
+        let frame = self.torus.frame();
+        let (major, tube) = (self.torus.major().mm(), self.torus.minor().mm());
+        let o = frame.origin();
+        // A corner's angles are the doubles the bound reads, so only this arithmetic is left:
+        // at most 10 roundings a term, 15 epsilon of the outer radius over the three
+        // coordinates, and axes within 8 epsilon of unit and of square (`AXIS_TOLERANCE`).
+        let own = 32.0 * f64::EPSILON * (major + tube);
+        let mut most = 0.0_f64;
+        for (uv, p) in corners {
+            let (phi, psi) = (self.rules.u.angle(uv.x), v.angle(uv.y));
+            let d = major + tube * cos(psi);
+            let q = frame.dir_to_world(Vec3::new(d * cos(phi), d * sin(phi), tube * sin(psi)));
+            // The origin is taken off without rounding, so the size of the coordinates does not
+            // come in again.
+            let part = |p: f64, o: f64, q: f64| {
+                let (s, e) = two_sum(p, -o);
+                (s - q) + e
+            };
+            let apart = Vec3::new(
+                part(p.x, o.x, q.x),
+                part(p.y, o.y, q.y),
+                part(p.z, o.z, q.z),
+            );
+            let off = apart.length() + own;
+            if off.is_nan() {
+                return off;
+            }
+            most = most.max(off);
+        }
+        most
+    }
+
+    /// The whole bound of a triangle or side of sag `sag` whose corners are `off` the ring's:
+    /// the two added, with the rounding of the sum and of the sag's few products.
+    fn whole(sag: f64, off: f64) -> f64 {
+        (sag + off) * (1.0 + 16.0 * f64::EPSILON)
+    }
+
+    /// Whether the side `i`-`j` of `c` passes the chord by itself, its ends as stored. A
+    /// triangle on it has at least its sag and its ends.
+    fn side_fails(&self, c: &Corners, i: usize, j: usize) -> bool {
+        let at = |k: usize| Some((c.uv.get(k)?, c.at.get(k)?, *c.pole.get(k)?));
+        let (Some(a), Some(b)) = (at(i), at(j)) else {
+            return false;
+        };
+        let ends = [(*a.0, a.2), (*b.0, b.2)].into_iter();
+        apart_sag(self.rules, ends, 0.0).is_none_or(|sag| {
+            let off = self.off([(a.0, a.1), (b.0, b.1)].into_iter());
+            Self::whole(sag, off) > self.rules.chord
+        })
+    }
 }
 
 impl Reader<'_> {
@@ -1130,7 +1210,17 @@ impl Reader<'_> {
         boundary: &mut Option<Vec<[u32; 2]>>,
     ) -> Option<Read> {
         let [t0, t1, t2] = t;
-        let (c, gap) = self.corners_of(s, t, boundary)?;
+        let (c, mut gap) = self.corners_of(s, t, boundary)?;
+        if let Some(stored) = self.stored {
+            // The surface's points are rounded too: each corner's whole distance from the ring
+            // takes the place of a boundary corner's from the surface's point.
+            gap = gap.map(|_| stored.off(c.uv.iter().zip(&c.at)));
+        }
+        let holds = |h: Held| {
+            self.stored
+                .is_none_or(|stored| h.sag <= stored.rules.chord)
+                .then_some(h)
+        };
         // A triangle whose sides are all within the resolution is a point to the body: it
         // lies within its longest side of its corners, which are within their gap of the
         // surface, and its normal says nothing (slivers where edges meet closer than the zone).
@@ -1141,20 +1231,25 @@ impl Reader<'_> {
             .max((a - cc).length());
         if longest <= self.zone
             && let Some(gap) = gap
-        {
-            return Some(Read::Holds(Held {
+            && let Some(h) = holds(Held {
                 sag: longest + gap,
                 leans: false,
-            }));
+            })
+        {
+            return Some(Read::Holds(h));
         }
         // With no point of the surface at a corner nothing bounds the triangle's distance.
-        match gap.and_then(|gap| Some(((self.bound)(&c)?, gap))) {
-            Some((h, gap)) if !along_ruling(&c, longest, self.size, self.surface) => {
-                Some(Read::Holds(Held {
-                    sag: h.sag + gap,
-                    ..h
-                }))
-            }
+        let read = gap.and_then(|gap| {
+            let h = (self.bound)(&c)?;
+            let sag = if self.stored.is_some() {
+                Stored::whole(h.sag, gap)
+            } else {
+                h.sag + gap
+            };
+            holds(Held { sag, ..h })
+        });
+        match read {
+            Some(h) if !along_ruling(&c, longest, self.size, self.surface) => Some(Read::Holds(h)),
             _ => {
                 // A boundary side that fails alone holds the triangle out whatever is put
                 // inside: it is cut instead of a point added.
@@ -2896,6 +2991,10 @@ pub(crate) fn curved_face(
         lattice(rules, surface, lo, hi, chart, s);
         chart
     };
+    let stored = match surface {
+        Surface::Torus(torus) if rules.ring_grid => Some(Stored { rules, torus }),
+        _ => None,
+    };
     // A structured cylinder already has its rows. Scale its chart by the
     // longest accepted interval, not the body's continuously moving cap.
     // Otherwise an unchanged rectangle can get a different Delaunay order.
@@ -2993,7 +3092,10 @@ pub(crate) fn curved_face(
         measure: &measure,
     });
     let side = |c: &Corners, i: usize, j: usize| {
-        !sampled && (rules.side_fails(surface, c, i, j) || side_folds(surface, c, i, j))
+        !sampled
+            && (rules.side_fails(surface, c, i, j)
+                || side_folds(surface, c, i, j)
+                || stored.as_ref().is_some_and(|w| w.side_fails(c, i, j)))
     };
     refine(
         mesh,
@@ -3006,6 +3108,7 @@ pub(crate) fn curved_face(
         per_triangle.then_some(&tests),
         sampled,
         rules.zone,
+        stored.as_ref(),
         fallback,
         cap.as_ref(),
         rules.folds,
@@ -3685,6 +3788,7 @@ pub(crate) fn refine(
     comparisons: Option<&Comparisons>,
     rims: bool,
     zone: f64,
+    stored: Option<&Stored<'_>>,
     fallback: Option<&dyn Fn(&mut Points)>,
     cap: Option<&Capping<'_>>,
     keep_folds: bool,
@@ -3798,6 +3902,7 @@ pub(crate) fn refine(
         zone,
         size,
         surface,
+        stored,
     };
     // The readings of the triangles that passed, kept across a mend of the folds by their
     // corners' places ([`placed_key`]): the mend moves or takes out a few points, and every
@@ -7014,6 +7119,53 @@ mod tests {
 
     use super::*;
 
+    /// PR #957's review: far from the origin a corner is stored up to half a unit in the last
+    /// place of the origin off in every coordinate, 1.5e-8 at 2^27, and a triangle that takes the
+    /// chord up otherwise passed it (1.20122790461e-5 for 1.201e-5) with a bound that said it did
+    /// not. The bound told holds the corners as stored, and is itself within the chord.
+    #[test]
+    fn a_thin_ring_far_from_the_origin_is_within_its_chord_as_stored() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let (major, tube) = (0.1, 0.0035);
+        // 2^27 and 2^30.
+        let (near, far) = (134_217_728.0, 1_073_741_824.0);
+        for (o, chord) in [
+            (Point3::ORIGIN, 1.202e-5),
+            (Point3::new(near, 0.0, 0.0), 1.201e-5),
+            (Point3::new(far, far, 0.0), 1.202e-5),
+        ] {
+            let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let b = scx_testkit::bodies::made::torus(&f, mm(major), mm(tube), &doc)
+                .unwrap()
+                .body;
+            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
+            let m =
+                crate::tessellate(&b, &spec, &mut Budget::new(6_000_000), &Stop::new()).unwrap();
+            let [(_, bound)] = m.chord_bound.as_slice() else {
+                panic!("one face");
+            };
+            let bound = bound.mm();
+            assert!(bound <= chord, "{o:?}: {bound} told for {chord}");
+            let mut worst = 0.0_f64;
+            for t in &m.triangles {
+                // The corners from the origin, before any mean: the difference of two such near
+                // doubles is exact.
+                let [a, b, c] = t.map(|i| m.positions[i as usize] - o);
+                for i in 0..=8 {
+                    for j in 0..=8 - i {
+                        let p = a + (b - a) * (f64::from(i) / 8.0) + (c - a) * (f64::from(j) / 8.0);
+                        let rho = sqrt(p.x * p.x + p.y * p.y) - major;
+                        worst = worst.max((sqrt(rho * rho + p.z * p.z) - tube).abs());
+                    }
+                }
+            }
+            assert!(worst <= bound, "{o:?}: {worst} off, {bound} told");
+            // The lattice of equal triangles, which the seams' grid replaces, takes 201,000.
+            assert!(m.triangles.len() <= 70_000, "{o:?}: {}", m.triangles.len());
+        }
+    }
+
     #[test]
     fn the_seam_grid_is_only_for_thin_rings_at_chord_alone() {
         let doc = scx_brep::Document::default();
@@ -7987,6 +8139,7 @@ mod tests {
                 rules.zone,
                 None,
                 None,
+                None,
                 false,
                 budget,
                 &stop,
@@ -8067,6 +8220,7 @@ mod tests {
                 zone: rules.zone,
                 size: 0.,
                 surface,
+                stored: None,
             };
             let strip = ruled_strip(&s, surface).unwrap();
             let misses = strip
@@ -8092,6 +8246,7 @@ mod tests {
                 None,
                 sampled,
                 rules.zone,
+                None,
                 Some(&|_| panic!("a strip never lays the lattice")),
                 sampled.then_some(&cap),
                 false,
@@ -8939,6 +9094,7 @@ mod tests {
             zone: rules.zone,
             size: 0.0,
             surface: &surface,
+            stored: None,
         };
         let Some(Read::Holds(held)) = reader.read(&s, [0, 1, 2], &mut None) else {
             panic!("not held");

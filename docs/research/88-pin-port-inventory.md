@@ -174768,8 +174768,10 @@ Each repair is the author's commit, with ours after it where named.
 - A proved mesh of a whole torus at chord alone laid triangles as short as its tube is thin all the way round the axis. Now, where `R + r >= 9r`, the seam round the axis takes a halved quarter turn whose sag on the
   widest parallel is two thirds of the chord at most, the seam round the tube the chord that leaves, and the grid is the two seams' cuts crossed (`curved::RingGrid`, `ring_lattice`).
 - Each triangle is still held by a proved bound (`apart_sag`): its corners turned into one meridian lie on one arc of the tube, so their hull stands off it by that arc's sag at most; the turning takes the widest corner parallel's sag. The sum is asked against the chord once.
+- The corners as stored are not the ring's own points: each is measured against the ring's point at its angles, the origin taken off without rounding (`curved::Stored`), and the farthest one's distance goes into the bound before it is asked
+  against the chord. At 2^27 from the origin a corner is up to 1.5e-8 a coordinate off, and without this a triangle stood 1.20122790461e-5 off for a chord of 1.201e-5 with 1.20092629305e-5 told. The two steps leave room for it.
 - A display mesh keeps the pin's grid: 11,776 triangles at R 10, r 1, chord 0.0057, where the proved steps give 16,384. So do an angle, a length, a smallest angle, a size field, a trimmed torus and a thicker ring.
 - R 10, chord 0.0057, proved, r 1 to 0.001, triangles before and now: 42,752 to 16,384; 44,974 to 4,096; 56,196 to 2,048; 160,382 to 2,048; 512,772 to 1,024; 1,571,070 to 1,024. The pin's display: 11,264; 4,096; 2,048; 1,024; 1,024; 1,024.
 - The change at `R = 8r` is a step in the number of triangles (to 0.02 to 0.55 of before), not in what is proved.
 - Open: under a turning bound a proved mesh of such a ring is still laid by the tube's size (1,366,144 triangles at r 0.003); the display has 8,192, as the pin.
-- Tests: scx-offset `torus_shell::thin_ring`, scx-tess `the_seam_grid_is_only_for_thin_rings_at_chord_alone`. sampled: none. retries: none. slow-downs: none.
+- Tests: scx-offset `torus_shell::thin_ring`, scx-tess `the_seam_grid_is_only_for_thin_rings_at_chord_alone`, `a_thin_ring_far_from_the_origin_is_within_its_chord_as_stored`. sampled: none. retries: none. slow-downs: none.
