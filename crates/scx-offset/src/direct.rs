@@ -816,6 +816,10 @@ fn evaluate<K>(
     let mut made = something_left(op(cx)?)?;
     let report = &mut made.report;
     report.work = cx.scratch.charged().saturating_sub(before);
+    // A last step may go past what the steps before it left: no edit succeeds past its limit.
+    cx.budget()
+        .charge(report.work)
+        .map_err(|_| OffsetError::Exhausted)?;
     made.settle(cx.scratch, mark);
     Ok(made)
 }

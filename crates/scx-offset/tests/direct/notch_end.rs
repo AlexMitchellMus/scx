@@ -277,11 +277,11 @@ fn a_notch_end_costs_what_it_reports() {
     }
     let pinned = [
         ("used up", "move", 782, 6),
-        ("used up", "offset", 768, 6),
+        ("used up", "offset", 885, 6),
         ("stopped", "move", 1256, 10),
-        ("stopped", "offset", 1231, 10),
-        ("with the wall", "move", 1320, 0),
-        ("with the wall", "offset", 1225, 6),
+        ("stopped", "offset", 1357, 10),
+        ("with the wall", "move", 1779, 6),
+        ("with the wall", "offset", 1674, 6),
     ];
     assert_eq!(costs, pinned);
 }

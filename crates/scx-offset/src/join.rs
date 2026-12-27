@@ -1220,22 +1220,21 @@ fn gate_one_loops(
             |cx| scx_local::resolve_plane_loops_crossing_themselves(&done.body, &ask, cavity, cx),
             |r| r.as_ref().map(|r| &r.report),
         )?;
-        match parted.map_err(|e| replaced(body, asks, e, budget))? {
-            Some(r) => done = done.then(r.kind()),
+        if let Some(r) = parted.map_err(|e| replaced(body, asks, e, budget))? {
+            done = done.then(r.kind());
+        } else {
             // A clockwise chain whose far side is no cavity: where an open face's neighbour
             // passes its plane, the region lies beyond the opening, and the offset is cut
             // there (the pin's `opening_cuts_again`, row PF4621).
-            None => {
-                let cut = counted(
-                    budget,
-                    cx,
-                    |cx| scx_local::cut_past_opening(&done.body, cavity, cx),
-                    |r| r.as_ref().map(|r| &r.report),
-                )?;
-                match cut.map_err(|e| replaced(body, asks, e, budget))? {
-                    Some(r) => done = done.then(r.kind()),
-                    None => return Err(refused),
-                }
+            let cut = counted(
+                budget,
+                cx,
+                |cx| scx_local::cut_past_opening(&done.body, cavity, cx),
+                |r| r.as_ref().map(|r| &r.report),
+            )?;
+            match cut.map_err(|e| replaced(body, asks, e, budget))? {
+                Some(r) => done = done.then(r.kind()),
+                None => return Err(refused),
             }
         }
     }
