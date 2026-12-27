@@ -116,6 +116,7 @@ pub fn move_faces(
 ) -> Result<Done<Moved>, OffsetError> {
     let request = Request::Motion(by);
     let done = offset_noted(edit(body, faces, request, cx)?, body, faces, by);
+    let done = crate::shells_meet::apart(body, done, cx)?;
     let done = done.say_used_up(body, faces);
     Ok(left_standing(done, body, faces, request, cx))
 }
@@ -164,7 +165,8 @@ pub fn replace_faces(
 ) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
     let request = Request::Supports(with);
-    let done = edit(body, &ids, request, cx)?.say_used_up(body, &ids);
+    let done = crate::shells_meet::apart(body, edit(body, &ids, request, cx)?, cx)?;
+    let done = done.say_used_up(body, &ids);
     Ok(left_standing(done, body, &ids, request, cx))
 }
 
@@ -995,6 +997,7 @@ impl Prepared<'_> {
                 None => step(self.body, cx),
             }
         })
+        .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
         .map(|done| {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);
@@ -1191,6 +1194,15 @@ fn without_corners(
         done.report = done.report.plus_work(prior);
         done
     };
+    if let Request::Supports(with) = request
+        && with.iter().any(|(_, s)| matches!(s, Surface::Cylinder(_)))
+    {
+        // perf: every edit that gives a wall another cylinder reads the bar's faces here.
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(remaining, |cx| end::resize(body, with, cx))? {
+            return Ok(include(own(made), prior));
+        }
+    }
     // Choose from the input surfaces. Never retry a refused construction.
     let shift = match request {
         Request::Supports(with) => translated_walls(body, with),
