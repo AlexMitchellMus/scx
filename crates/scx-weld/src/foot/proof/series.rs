@@ -256,6 +256,7 @@ impl Joint<'_> {
         let [m0, m1] = path.mid.map(Ivl::from);
         let [d0, d1] = path.held;
         let x = [m0 + d0 + s0 * dt, m1 + d1 + s1 * dt];
+        // an analytic kind is smooth across its own breaks
         if !sup.surface.is_analytic() && across_knot(sup.surface, x) {
             return PieceSeries::AcrossKnot;
         }

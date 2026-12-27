@@ -214,6 +214,8 @@ fn plane_and_wall<'a>(
     allowed: f64,
     kept: &mut BTreeMap<FaceId, Kept<'a>>,
 ) -> Option<Sides<'a>> {
+    // the exact net alone: a fitted one, even with a small gap bound, cannot certify the climb of
+    // the surface it approximates
     let on_plane = |flat, wall: Face<'a>, n| {
         wall.surface().exact_net().map(|_| Sides {
             flat,

@@ -365,23 +365,40 @@ impl Surface {
     /// The NURBS surface whose points this surface's are exactly, at the same uv: a NURBS
     /// surface itself, or a procedural one's exact net
     /// ([`Procedural::exact_net`](crate::Procedural::exact_net)). `None` for any other,
-    /// one of the analytic kinds or a procedural surface whose net is a fit.
+    /// one of the analytic kinds or a procedural surface whose net is a fit. The net is the
+    /// surface's own, whole and borrowed: a face's trim does not cut it.
+    #[inline]
     #[must_use]
     pub fn exact_net(&self) -> Option<&NurbsSurface<3>> {
         match self {
             Self::Nurbs(n) => Some(n),
             Self::Procedural(p) => p.exact_net(),
-            _ => None,
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => None,
         }
     }
 
-    /// Whether it is one of the five analytic kinds: a plane, cylinder, cone, sphere or torus.
+    /// Whether it is held as one of the five analytic kinds: a plane, cylinder, cone, sphere or
+    /// torus.
+    ///
+    /// It asks how the surface is held, not what shape it has: a NURBS or procedural surface is
+    /// not analytic here even where its points are a cylinder's exactly, and `false` is no cause
+    /// to [`recognize`](crate::recognize) it as one. What an operation builds must not depend on
+    /// such a reading.
+    #[inline]
     #[must_use]
     pub const fn is_analytic(&self) -> bool {
-        matches!(
-            self,
-            Self::Plane(_) | Self::Cylinder(_) | Self::Cone(_) | Self::Sphere(_) | Self::Torus(_)
-        )
+        match self {
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => true,
+            Self::Nurbs(_) | Self::Procedural(_) => false,
+        }
     }
 
     /// The closed-form inverse of the kind's uv (63 D13), as a [`Chart`]: `None` for a

@@ -25,6 +25,7 @@ use crate::tables::Tables;
 /// as they were of the faces the draft started with and wrote, `changes` the draft's splits.
 pub(crate) fn carry(t: &mut Tables, written: &[(FaceId, Arc<FaceRecord>)], changes: &Changes) {
     for (id, old) in written {
+        // the analytic kinds' extension grows from a box
         if !old.surface.is_analytic() {
             continue;
         }
