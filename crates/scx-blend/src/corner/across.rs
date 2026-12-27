@@ -7,8 +7,8 @@ use scx_brep::{Brep, FaceId, VertexId};
 /// The walls of `a` and `b` that meet across an edge at `v`, by their places: one of `a` with
 /// one of `b`, each once, `a`'s first wall first. Only the edges that end at `v` count: two walls
 /// may meet again further off, along the same edge past a notch or along one more on the line
-/// their planes share. `None` where no pairing holds at `v`, or both do, or two walls share
-/// two edges there.
+/// their planes share. Two distinct edges at `v` between the same two walls disqualify that match,
+/// not the whole corner. `None` where no pairing holds at `v`, or both do.
 pub(super) fn pairs(
     body: &Brep,
     v: VertexId,
