@@ -74,7 +74,7 @@ struct Round {
 impl Round {
     /// The cylinder or cone of a face, and whether its own normal points away from its axis;
     /// `None` for any other surface.
-    fn read(surface: &Surface, near: Point3) -> Option<(Self, bool)> {
+    fn read(surface: &Surface) -> Option<(Self, bool)> {
         match surface {
             Surface::Cylinder(c) => Some((
                 Self {
@@ -91,7 +91,13 @@ impl Round {
             )),
             Surface::Cone(c) => {
                 let (origin, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
-                let at = Point2::new(0.0, (near - origin).dot(axis));
+                // a height off the tip: a cone's circle lies on the part of it that is the surface
+                let along = if c.radius().mm() > 0.0 {
+                    0.0
+                } else {
+                    1.0 / c.slope()
+                };
+                let at = Point2::new(0.0, along);
                 let n = Vec3::from(c.normal(at)?);
                 let from = c.point(at) - origin;
                 let out = from - axis * from.dot(axis);
@@ -166,8 +172,7 @@ fn starts(body: &Brep, face: FaceId) -> Vec<Point3> {
 
 /// The cylinder or cone `face` is on, and whether its normal points away from the axis.
 fn round_of(body: &Brep, face: FaceId) -> Option<(Round, bool)> {
-    let near = starts(body, face).first().copied()?;
-    Round::read(body.face(face)?.surface(), near)
+    Round::read(body.face(face)?.surface())
 }
 
 impl<'a> Wall<'a> {

@@ -239,17 +239,37 @@ impl Track {
             return Some(param(z + self.size * self.sine(i)));
         }
         let least = self.sine(0).min(self.sine(1));
+        let [from, to] = self.balls();
         let mut lo = z + self.size * least;
         if above(lo)? > 0.0 {
-            lo = z - self.size;
+            lo = (z - self.size).max(from);
         }
         // on the half's own run there is no ball at the saddle itself
         let saddle = self.saddle();
         let hi = match run {
-            Run::Over => (z + self.size).min(saddle),
-            Run::Half { .. } => (z + self.size).min(saddle - f64::EPSILON * saddle.abs()),
+            Run::Over => (z + self.size).min(saddle).min(to),
+            Run::Half { .. } => (z + self.size)
+                .min(saddle - f64::EPSILON * saddle.abs())
+                .min(to),
         };
         Some(param(root(above, lo, hi)?))
+    }
+
+    /// The heights between which the ball's centre is less far from one axis than from the other
+    /// by no more than the axes are apart: outside them no ball touches both walls.
+    fn balls(&self) -> [f64; 2] {
+        /// The share of the stretch kept off its ends, where the centre is on the plane.
+        const INSIDE: f64 = 1e-12;
+        let [a, b] = self.reaches(0.0);
+        let [fa, fb] = self.flanks.map(|f| f.fall);
+        let (dif, by) = (a - b, fa - fb);
+        if by == 0.0 {
+            return [f64::NEG_INFINITY, f64::INFINITY];
+        }
+        let ends = [(dif - self.apart) / by, (dif + self.apart) / by];
+        let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        let inside = INSIDE * (hi - lo);
+        [lo + inside, hi - inside]
     }
 
     /// The point at the height `z` of the arc at `s` in front or behind ([`Self::at_level`]).
