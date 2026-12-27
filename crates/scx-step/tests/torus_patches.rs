@@ -955,7 +955,7 @@ fn capped_ball(r: f64, off: f64, apart: f64) -> String {
     });
     let inside = r - off;
     file.shift = z * (inside * inside - 0.01).sqrt();
-    let rim = file.rim(0.1);
+    let rim = file.rim(0.1, 0.0);
     let faces = [(true, balls[0]), (false, balls[1])].map(|(way, ball)| {
         let bound = file.bound(&[(rim, way)], false);
         file.face(&[bound], ball, true)
