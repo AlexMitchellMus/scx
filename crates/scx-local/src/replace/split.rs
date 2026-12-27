@@ -200,19 +200,19 @@ impl Flat {
 /// Which side of a plane of unit normal `out` a curve is on as it leaves a point of the plane with the
 /// derivatives `d1` and `d2`: 1 over it, -1 under it, 0 in it. Told at that point alone, so that it is one
 /// answer wherever the curve ends or is split. Its direction tells it, and its bend only where the direction
-/// is in the plane: within [`crate::TANGENT_ANGLE`], or so near that a line would leave the plane by no more
+/// is in the plane: within [`TANGENT_ANGLE`], or so near that a line would leave the plane by no more
 /// than `tol` across a part of `size`. `None` where the two tell against each other and the curve is back in
 /// the plane before it has risen by `tol`: within the tolerance it is on neither side.
 fn side_left_to(out: Vec3, [d1, d2]: [Vec3; 2], size: f64, tol: f64) -> Option<i8> {
     let speed = d1.length();
-    if !(speed > 0.0) {
+    if speed.is_nan() || speed <= 0.0 {
         return None;
     }
     let sign = |x: f64| if x > 0.0 { 1 } else { -1 };
     let way = d1 * (1.0 / speed);
     let slope = out.dot(way);
     let bend = out.dot(d2 - way * d2.dot(way)) / (speed * speed);
-    if slope.abs() <= crate::TANGENT_ANGLE.max(tol / size) {
+    if slope.abs() <= TANGENT_ANGLE.max(tol / size) {
         let sag = 0.5 * bend * size * size;
         return Some(if sag.abs() > tol { sign(bend) } else { 0 });
     }

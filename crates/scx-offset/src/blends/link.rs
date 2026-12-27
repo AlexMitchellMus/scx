@@ -1,14 +1,16 @@
 // Written for solidcorex. Apache-2.0.
-//! The round ends of a link, which blend no edge (solidcore's #37343, row `PF8061`).
+//! The round ends of a link, which blend no edge (solidcore's #37343, row `PF8061`), and rounds linked at
+//! one point ([`parted`], row `PF9234`).
 //!
 //! A link's sides run from a large round end to a small one. The large end turns through more than
 //! half a circle: the faces it touches meet behind it, so there is no sharp corner it rounds. The
 //! small end is the round of the sides' corner, and would follow a side that moves; but the large
 //! end stays, and the small one stays with it. Both are ordinary faces of the move.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeShape, Face, FaceId, Use};
+use scx_blend::MadeCorner;
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Use, VertexId};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
@@ -19,6 +21,55 @@ use crate::features::{full_round, hollow_round};
 /// Under this the sum of the unit directions to the two contacts is rounding: a half round
 /// between parallel faces, which blends no edge either way (`at_an_angle`).
 const PARALLEL: f64 = 1e-6;
+
+/// A round that met two others or more at one point of `body`, no face between them, and now has a patch
+/// between itself and them, one of `corners`: another shape than the part had. Two rims mitred over an
+/// upright edge's round were made after it, and all three made again in one blend give the corner of
+/// three rounds, which is less than they left. `owners` has the rounds each edge asked of `sharp` is the
+/// edge of. A round of the corner is named, for the refusal.
+pub(super) fn parted(
+    body: &Brep,
+    sharp: &Brep,
+    owners: &BTreeMap<EdgeId, Vec<FaceId>>,
+    corners: &[MadeCorner],
+) -> Option<FaceId> {
+    let round = |v: VertexId, b: &Brep| -> BTreeSet<EdgeId> {
+        let at = b.edges().filter(|e| e.ends().contains(&v));
+        at.map(|e| e.id()).collect()
+    };
+    corners
+        .iter()
+        .filter(|c| !c.faces().is_empty())
+        .find_map(|c| {
+            let of: BTreeSet<FaceId> = round(c.vertex(), sharp)
+                .iter()
+                .filter_map(|e| owners.get(e))
+                .flatten()
+                .copied()
+                .collect();
+            if of.len() < 3 {
+                return None;
+            }
+            // perf: only at a corner that got a patch of three rounds
+            let mut met: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
+            for &f in &of {
+                for v in body.face(f)?.uses().flat_map(|u| u.edge().ends()) {
+                    met.entry(v).or_default().insert(f);
+                }
+            }
+            let bare = |v: VertexId, rounds: &BTreeSet<FaceId>| {
+                rounds.len() > 2
+                    && body
+                        .edges()
+                        .filter(|e| e.ends().contains(&v))
+                        .flat_map(|e| e.fins().map(|n| n.face).collect::<Vec<_>>())
+                        .all(|f| rounds.contains(&f))
+            };
+            met.iter()
+                .find(|(v, rounds)| bare(**v, rounds))
+                .and_then(|(_, rounds)| rounds.first().copied())
+        })
+}
 
 /// Whether the cylinder face `f` is a round end of a link: it turns through more than half a
 /// circle between the two faces it touches, or a larger cylinder does so of the same two planes.

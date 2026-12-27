@@ -3082,6 +3082,9 @@ fn rebuild<K>(
             },
             |m| Some(&m.done.report),
         )?;
+        if let Some(f) = link::parted(body, &moved, &owners, &made.corners) {
+            return Err(unsupported(f, BlendWhy::Chain));
+        }
         let unasked = ends.said(&moved, &made, cx)?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {

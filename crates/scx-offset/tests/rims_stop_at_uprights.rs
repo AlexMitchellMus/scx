@@ -612,3 +612,92 @@ fn rims_on_nets_follow_or_are_refused() {
     wrong.retain(|w| !w.contains("REFUSED"));
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Two rims run on by the rule before D166 meet in a mitre over the upright round between them: the
+/// three share one point and no face stands there. Made again in one blend they get the corner of three
+/// rounds, which is up to 0.68 less, at any distance. On nets such a part is refused by name, as on
+/// planes, or right; the upright without a rim over its mitre follows.
+#[test]
+fn rims_mitred_over_an_upright_keep_their_mitre_or_are_refused() {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let all: &[Rim] = &[Rim::Front, Rim::Left, Rim::Below];
+    let ways = [
+        ("front", Vec3::new(0.0, -1.0, 0.0)),
+        ("lid", Vec3::Z),
+        ("back", Vec3::Y),
+    ];
+    let (mut refused, mut right) = (0, 0);
+    for (posts, rims, big, r) in [
+        (ONE, all, 2.0, 2.0),
+        (ONE, all, 3.0, 1.25),
+        (THREE, &all[..2], 2.0, 2.0),
+        (THREE, &all[..2], 2.0, 1.25),
+        (THREE, &all[..2], 3.0, 1.25),
+    ] {
+        let round = |b: &Brep, at: Vec<EdgeId>, r: f64, cx: &mut Cx<'_>| {
+            let ask = BlendAsk {
+                edges: at,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let done = scx_blend::blend(b, &[ask], cx).unwrap().done;
+            done.body.compact().0
+        };
+        let at = Frame::new(Point3::new(-H, -H, -H), Vec3::Z, Vec3::X).unwrap();
+        let b = scx_make::block(&at, [mm(2.0 * H); 3], cx).unwrap().body;
+        let up = |&(x, y): &(f64, f64)| edge(&b, |p| (p.x - x * H).abs() + (p.y - y * H).abs());
+        let b = round(&b, posts.iter().map(up).collect(), big, cx);
+        let rim = |rim: &Rim| {
+            edge(&b, |p| match rim {
+                Rim::Front => (p.y + H).abs() + (p.z - H).abs(),
+                Rim::Left => (p.x + H).abs() + (p.z - H).abs(),
+                Rim::Below => (p.y + H).abs() + (p.z + H).abs(),
+            })
+        };
+        let b = round(&b, rims.iter().map(rim).collect(), r, cx);
+        let was = scx_mass::volume(
+            &b,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let b = on_nets(&b);
+        for (what, n) in ways {
+            // the rounds that run along the way moved
+            let along = if what == "lid" {
+                posts.len() as f64 * K * big * big
+            } else {
+                K * r * r
+            };
+            let f = side(&b, n);
+            for d in [-1.0, 0.3] {
+                let want = was + d * (4.0 * H * H - along);
+                let got = offset_faces(&b, &[(f, mm(d))], Join::Extend, cx);
+                let name = format!("{} posts {big}, rims {r}, {what} {d}", posts.len());
+                match got {
+                    Err(scx_offset::OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::Blend {
+                            why: scx_offset::BlendWhy::Chain,
+                            ..
+                        },
+                    )) => refused += 1,
+                    got => {
+                        holds(told(got, |d| d.body), want, cx)
+                            .unwrap_or_else(|e| panic!("{name}: {e}"));
+                        right += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        refused <= 26 && right >= 4,
+        "{refused} refused, {right} right"
+    );
+}
