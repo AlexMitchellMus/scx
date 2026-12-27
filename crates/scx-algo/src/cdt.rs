@@ -2780,6 +2780,7 @@ mod tests {
             p(100.0, 100.0),
             p(-100.0, 100.0),
         ];
+        let mut plates = 0;
         for turn in 0..90 {
             let tilt = f64::from(turn) * 2f64.to_radians();
             let mut loops = vec![border.clone()];
@@ -2797,9 +2798,12 @@ mod tests {
             }
             let (pts, segs) = rings(&loops);
             let mut budget = Budget::unlimited();
-            let Ok(mut t) = Triangulation::new(&pts, &segs, Lenient::No, &mut budget) else {
-                continue;
+            // Where slots meet there is no plate.
+            let mut t = match Triangulation::new(&pts, &segs, Lenient::No, &mut budget) {
+                Err(CdtError::Crossing) => continue,
+                made => made.unwrap(),
             };
+            plates += 1;
             for k in 0..40 {
                 let (at, r) = (
                     f64::from(k) * 137.5f64.to_radians(),
@@ -2810,5 +2814,6 @@ mod tests {
             }
             t.triangles().unwrap();
         }
+        assert_eq!(plates, 74);
     }
 }
