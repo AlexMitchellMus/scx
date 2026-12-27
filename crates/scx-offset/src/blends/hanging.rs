@@ -22,12 +22,34 @@ use crate::error::{BlendWhy, OffsetError};
 use crate::margin::outward_sign;
 use crate::thin::outward_plane;
 
-/// Whether the foot blend `f` of `b` hangs over an edge of what it stands on: along its rails
-/// ([`runs_along`]) it has two planes that are one, facing opposite ways, the plate and its own
-/// underside. A plane held as a net is read by its normal at the rail.
-fn hangs(b: &Brep, f: FaceId, (budget, stop): (&mut Budget, &Stop)) -> Result<bool, OffsetError> {
+/// A plane beside a foot.
+#[derive(Debug, Clone, Copy)]
+struct Side {
+    /// A point of it.
+    at: Point3,
+    /// The way out of the material.
+    out: Vec3,
+    /// A stored plane; else the tangent plane of a net, read at one place.
+    exact: bool,
+}
+
+/// Whether a foot hangs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Hang {
+    No,
+    /// Two planes that may be one, facing opposite ways: a tangent plane of a net among them, one
+    /// that was not read, or two not told apart by the rounding.
+    Open,
+    /// Two stored planes that are one, facing opposite ways.
+    Shown,
+}
+
+/// Whether the foot blend `f` of `b` hangs over an edge of what it stands on: along the edges that
+/// can be its rails ([`runs_along`]) it has two planes that are one, facing opposite ways, the plate
+/// and its own underside. A plane held as a net is read by its normal at the rail.
+fn hangs(b: &Brep, f: FaceId, (budget, stop): (&mut Budget, &Stop)) -> Result<Hang, OffsetError> {
     let Some(face) = b.face(f) else {
-        return Ok(false);
+        return Ok(Hang::No);
     };
     let zone = b.resolution().zone().mm();
     // (a rail in many pieces runs along one face)
@@ -41,41 +63,71 @@ fn hangs(b: &Brep, f: FaceId, (budget, stop): (&mut Budget, &Stop)) -> Result<bo
             }
         }
     }
-    let mut planes: Vec<(Point3, Vec3)> = Vec::with_capacity(along.len());
+    let (mut sides, mut unread) = (Vec::with_capacity(along.len()), 0_usize);
     for (g, e) in along {
         let Some(on) = b.face(g) else { continue };
         if !matches!(on.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
-            planes.extend(outward_plane(on));
+            sides.extend(outward_plane(on).map(|(at, out)| Side {
+                at,
+                out,
+                exact: true,
+            }));
             continue;
         }
         let rims = rims(b, g, (&mut *budget, stop))?;
         let normal = rims.get(&e).and_then(|u| normal_at_middle(on, *u));
         let at = b.edge(e).and_then(scx_brep::Edge::middle);
-        planes.extend(at.zip(normal.map(|n| n * outward_sign(on))));
+        match at.zip(normal) {
+            Some((at, n)) => sides.push(Side {
+                at,
+                out: n * outward_sign(on),
+                exact: false,
+            }),
+            None => unread += 1,
+        }
     }
-    opposed(&planes, zone, (budget, stop))
+    let told = opposed(&sides, zone, (budget, stop))?;
+    // (one not read may face any of the others)
+    let open = unread > 0 && unread + sides.len() > 1;
+    Ok(if open { told.max(Hang::Open) } else { told })
 }
 
-/// Whether two of `planes` (a point, the way out) are one within `tol`, facing opposite ways.
+/// Whether two of `sides` are one plane within `tol`, facing opposite ways.
 ///
 /// **Cost.** A unit a pair: each two once.
 fn opposed(
-    planes: &[(Point3, Vec3)],
+    sides: &[Side],
     tol: f64,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<bool, OffsetError> {
-    let mut rest = planes.iter();
-    while let Some(&(p, n)) = rest.next() {
-        for &(q, m) in rest.clone() {
+) -> Result<Hang, OffsetError> {
+    let reach = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
+    let mut told = Hang::No;
+    let mut rest = sides.iter();
+    while let Some(a) = rest.next() {
+        for b in rest.clone() {
             pay((&mut *budget, stop))?;
+            let (n, m) = (a.out, b.out);
+            if n.dot(m) >= 0.0 || n.cross(m).length() > scx_local::TANGENT_ANGLE {
+                continue;
+            }
+            let d = a.at - b.at;
+            let exact = a.exact && b.exact;
+            // the rounding here, and that of a point read on a curve
+            let mut slack = 8.0 * f64::EPSILON * (d.x.abs() + d.y.abs() + d.z.abs());
+            if !exact {
+                slack += 8.0 * f64::EPSILON * (reach(a.at) + reach(b.at));
+            }
+            let (p, q) = (n.dot(d).abs(), m.dot(d).abs());
+            if exact && p.max(q) + slack <= tol {
+                return Ok(Hang::Shown);
+            }
             // read either way, as the two normals differ by the rounding of a tangency
-            let off = n.dot(p - q).abs().min(m.dot(p - q).abs());
-            if n.dot(m) < 0.0 && n.cross(m).length() <= scx_local::TANGENT_ANGLE && off <= tol {
-                return Ok(true);
+            if p.min(q) - slack <= tol {
+                told = Hang::Open;
             }
         }
     }
-    Ok(false)
+    Ok(told)
 }
 
 /// Refuses a result that leaves the foot blend of a boss hanging where it did not hang before. The
@@ -117,13 +169,14 @@ pub(super) fn refused(
         }
     }
     for f in feet {
-        if hangs(body, f, (&mut *budget, stop))? {
+        // (only two stored planes show that it hung before; a doubt does not excuse what follows)
+        if hangs(body, f, (&mut *budget, stop))? == Hang::Shown {
             continue;
         }
         let mut now: BTreeSet<FaceId> = changes.faces.kept(f).into_iter().collect();
         now.extend(made.remove(&f).unwrap_or_default());
         for g in now {
-            if hangs(out, g, (&mut *budget, stop))? {
+            if hangs(out, g, (&mut *budget, stop))? != Hang::No {
                 return Err(unsupported(f, BlendWhy::Hanging));
             }
         }
@@ -140,24 +193,48 @@ mod tests {
     /// plane alone.
     #[test]
     fn the_planes_beside_a_foot_are_compared_on_the_budget() {
-        let up = |x: f64| (Point3::new(x, 0.0, 8.0), Vec3::Z);
-        let mut planes: Vec<(Point3, Vec3)> = (0..100).map(|i| up(f64::from(i))).collect();
+        let side = |x: f64, z: f64, out: Vec3| Side {
+            at: Point3::new(x, 0.0, z),
+            out,
+            exact: true,
+        };
+        let mut sides: Vec<Side> = (0..100).map(|i| side(f64::from(i), 8.0, Vec3::Z)).collect();
         let go = Stop::new();
-        let scan = |planes: &[(Point3, Vec3)], limit: u64, stop: &Stop| {
+        let scan = |sides: &[Side], limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
-            let found = opposed(planes, 1e-5, (&mut budget, stop));
+            let found = opposed(sides, 1e-5, (&mut budget, stop));
             (found, budget.used())
         };
-        assert_eq!(scan(&planes, 4950, &go), (Ok(false), 4950));
+        assert_eq!(scan(&sides, 4950, &go), (Ok(Hang::No), 4950));
         for limit in [0, 1, 99, 100, 4949] {
-            assert_eq!(scan(&planes, limit, &go).0, Err(OffsetError::Exhausted));
+            assert_eq!(scan(&sides, limit, &go).0, Err(OffsetError::Exhausted));
         }
         let halt = Stop::new();
         halt.set();
-        assert_eq!(scan(&planes, 4950, &halt), (Err(OffsetError::Stopped), 0));
-        planes.push((Point3::new(3.0, 4.0, 7.0), -Vec3::Z));
-        assert_eq!(scan(&planes, 10_000, &go).0, Ok(false));
-        planes.push((Point3::new(3.0, 4.0, 8.0), -Vec3::Z));
-        assert_eq!(scan(&planes, 10_000, &go).0, Ok(true));
+        assert_eq!(scan(&sides, 4950, &halt), (Err(OffsetError::Stopped), 0));
+        sides.push(side(3.0, 7.0, -Vec3::Z));
+        assert_eq!(scan(&sides, 10_000, &go).0, Ok(Hang::No));
+        // a tangent plane of a net leaves it open, however well it fits; a stored plane shows it
+        sides.push(Side {
+            exact: false,
+            ..side(3.0, 8.0, -Vec3::Z)
+        });
+        assert_eq!(scan(&sides, 10_000, &go).0, Ok(Hang::Open));
+        sides.push(side(3.0, 8.0, -Vec3::Z));
+        assert_eq!(scan(&sides, 10_000, &go).0, Ok(Hang::Shown));
+        // far out a point read on a curve is rounded by more than the zone
+        let far = 274_877_906_944.0_f64;
+        for (exact, want) in [(true, Hang::No), (false, Hang::Open)] {
+            let at = |x: f64, out: Vec3| Side {
+                at: Point3::new(x, 0.0, 8.0),
+                out,
+                exact,
+            };
+            let off = far + 0.000_061_035_156_25;
+            assert_eq!(
+                scan(&[at(far, Vec3::X), at(off, -Vec3::X)], 1, &go).0,
+                Ok(want)
+            );
+        }
     }
 }

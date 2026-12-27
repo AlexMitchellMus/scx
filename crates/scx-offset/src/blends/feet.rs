@@ -6,9 +6,9 @@
 //! **A rail by where it runs.** [`scx_local::blend::identify`] reads a contact by the kind of its
 //! curve: a line of a cylinder, a circle of a torus. The same rail held as an ellipse of equal
 //! radii, as a net's arc or within a record is none to it, and the face no blend. Here a rail is an
-//! edge that keeps its place in the round's section ([`runs_along`]), whatever holds it. That is
-//! read at a few places along it, which misses no rail; an edge taken for one by them is told by
-//! the two faces' normals, or by their planes.
+//! edge not shown to leave its place in the round's section ([`runs_along`]), whatever holds it.
+//! That is asked at a few places along it with the rounding enclosed, so no rail is missed; more
+//! edges than the rails can pass. The normals across settle only the veto by sharpness.
 //!
 //! **Work.** One balance pays for a decision, over all its faces; each face is told once and its
 //! edges indexed once.
@@ -25,7 +25,6 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::{Carried, PIN_TANGENCY_DEG, normal_at_middle, rail_normal};
@@ -81,47 +80,69 @@ pub(super) fn beside(
     Ok(out)
 }
 
-/// Whether `edge` can be a contact of the blend `round`: it keeps one place in the round's section,
-/// a ruling of a cylinder, a parallel of a torus or a cone (a chamfer's side), within `zone` and
-/// what its record states, read at nine places. Whatever curve holds it. Any edge of a net or a
-/// procedural face can, whose section is not told from its form.
+/// Whether `edge` can be a contact of the blend `round`, whatever curve holds it: nothing shows that
+/// it leaves its place in the round's section, a ruling of a cylinder, a parallel of a torus or a
+/// cone (a chamfer's side), by more than `zone` and what its record states. Read at nine places,
+/// each to exclude it, never to prove it one: an edge in doubt, far out or not read, can be a rail.
+/// Any edge of a net or a procedural face can, whose section is not told from its form.
 pub(super) fn runs_along(round: &Surface, edge: Edge<'_>, zone: f64) -> bool {
     let record = edge.accuracy().and_then(Recorded::stated);
     let record = record.map_or(0.0, |a| a.length().mm());
-    keeps_place(round, edge.shape(), zone + record)
+    !leaves_place(round, edge.shape(), zone + record)
 }
 
-/// [`runs_along`] for the curve of `shape`, true to `within`.
-fn keeps_place(round: &Surface, shape: &EdgeShape, within: f64) -> bool {
+/// Whether the curve of `shape`, true to `within`, is shown to leave its place in the section of
+/// `round` ([`runs_along`]): two points of it lie farther apart there than two points within
+/// `within` of one place can, the rounding of the curve's points and of the projection enclosed. No
+/// section, or no curve, is no rail.
+fn leaves_place(round: &Surface, shape: &EdgeShape, within: f64) -> bool {
     const PARTS: u32 = 8;
     let EdgeShape::Curve { curve, interval } = shape else {
-        return false;
+        return true;
     };
     let (frame, ruled) = match round {
         Surface::Cylinder(s) => (s.frame(), true),
         Surface::Torus(s) => (s.frame(), false),
         Surface::Cone(s) => (s.frame(), false),
-        Surface::Nurbs(_) | Surface::Procedural(_) => return true,
-        _ => return false,
+        Surface::Nurbs(_) | Surface::Procedural(_) => return false,
+        _ => return true,
     };
     let (o, z) = (frame.origin(), frame.z().as_vec());
-    // where in the section: from the axis, or how far from it and how high
-    let place = |p: Point3| {
-        let d = p - o;
-        let high = d.dot(z);
-        let out = d - z * high;
-        if ruled {
-            out
-        } else {
-            Vec3::new(out.length(), high, 0.0)
-        }
+    // (a unit vector's part, to its rounding)
+    let axis = [z.x, z.y, z.z].map(|c| Ivl::new(c - f64::EPSILON, c + f64::EPSILON));
+    // how far along the axis `d` runs, and what is left of it across
+    let parted = |d: [Ivl; 3]| {
+        let ([x, y, w], [ax, ay, aw]) = (d, axis);
+        let high = x * ax + y * ay + w * aw;
+        (high, [x - high * ax, y - high * ay, w - high * aw])
     };
+    let length = |[x, y, w]: [Ivl; 3]| (x.square() + y.square() + w.square()).sqrt();
     let at = |i: u32| {
         let t = interval.min() + interval.length() * (f64::from(i) / f64::from(PARTS));
-        place(curve.point(t.min(interval.max())))
+        let t = t.min(interval.max());
+        // (from the frame's origin, so the rounding is that of the distance from it)
+        let p = curve.point_about(Ivl::new(t, t), o);
+        [p.x, p.y, p.z]
     };
+    let from = |p: [Ivl; 3], q: [Ivl; 3]| {
+        let ([a, b, c], [x, y, w]) = (p, q);
+        [a - x, b - y, c - w]
+    };
+    let radius = |p: [Ivl; 3]| length(parted(p).1);
     let first = at(0);
-    (1..=PARTS).all(|i| (at(i) - first).length() <= 2.0 * within)
+    let near = radius(first);
+    let allowed = Ivl::new(2.0, 2.0) * Ivl::new(within, within);
+    (1..=PARTS).any(|i| {
+        let p = at(i);
+        let (high, across) = parted(from(p, first));
+        let apart = if ruled {
+            length(across)
+        } else {
+            length([radius(p) - near, high, Ivl::new(0.0, 0.0)])
+        };
+        // (what is not finite shows nothing)
+        apart.is_finite() && apart.lo > allowed.hi
+    })
 }
 
 /// Whether the face `g` has the shape of a foot, from its kind, its side and the faces beside it
@@ -410,6 +431,8 @@ mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_num::extent1d::Extent1d;
     use scx_surface::blend::Section;
+
+    use scx_num::vector3d::{Point3, Vec3};
 
     use super::*;
 
@@ -712,7 +735,7 @@ mod tests {
         let runs = |surface: &Surface, curve: Curve, (a, b): (f64, f64), record: Option<f64>| {
             let interval = Extent1d::new(a, b).unwrap();
             let shape = EdgeShape::Curve { curve, interval };
-            keeps_place(surface, &shape, zone + record.unwrap_or(0.0))
+            !leaves_place(surface, &shape, zone + record.unwrap_or(0.0))
         };
         let turn = std::f64::consts::TAU;
         for curve in [
@@ -757,5 +780,49 @@ mod tests {
             None
         ));
         assert!(!runs(&post, circle(level, 5.0), (0.0, turn), None));
+    }
+
+    /// Far out a point of a curve is rounded by more than the zone, and that shows nothing: a
+    /// circle, an ellipse of equal radii and a ruling stay rails of a torus, a cone and a cylinder at
+    /// 2^38, where the rounded points of the first two lie 3.7e-5 off. A curve that does wander is
+    /// still excluded there, and one with no finite place is not.
+    #[test]
+    fn a_rail_far_out_is_not_missed() {
+        use scx_curve::{Circle, Curve, Ellipse, Line};
+        use scx_num::frame::Sense;
+        use scx_surface::{Cone, Cylinder, Torus};
+        let mm = Length::from_mm;
+        for q in [1.0, 1_073_741_824.0, 274_877_906_944.0] {
+            let at = |z: f64, n: Vec3| Frame::new(Point3::new(q, q, z), n, Vec3::X).unwrap();
+            let torus = Torus::new(at(9.0, Vec3::Z), mm(6.0), mm(1.0), Sense::Forward).unwrap();
+            let cone = Cone::new(at(8.0, Vec3::Z), mm(6.0), 0.75, Sense::Forward).unwrap();
+            let post = Cylinder::new(at(9.0, Vec3::Z), mm(5.0), Sense::Forward).unwrap();
+            let runs = |surface: &Surface, curve: Curve, (a, b): (f64, f64)| {
+                let interval = Extent1d::new(a, b).unwrap();
+                !leaves_place(surface, &EdgeShape::Curve { curve, interval }, 1e-5)
+            };
+            let circle = |f: Frame| Curve::Circle(Circle::new(f, mm(6.0), Sense::Forward).unwrap());
+            let ellipse = |b: f64| {
+                let f = at(8.0, Vec3::Z);
+                Curve::Ellipse(Ellipse::new(f, mm(6.0), mm(b), Sense::Forward).unwrap())
+            };
+            let turn = (0.0, std::f64::consts::TAU);
+            for round in [Surface::Torus(torus), Surface::Cone(cone)] {
+                assert!(runs(&round, circle(at(8.0, Vec3::Z)), turn), "{q}");
+                assert!(runs(&round, ellipse(6.0), turn), "{q}");
+                assert!(!runs(&round, ellipse(6.01), turn), "{q}");
+                let tilted = at(8.0, Vec3::new(0.0, 0.01, 1.0));
+                assert!(!runs(&round, circle(tilted), turn), "{q}");
+            }
+            let post = Surface::Cylinder(post);
+            let up =
+                |z: Vec3| Curve::Line(Line::new(Point3::new(q + 3.0, q + 4.0, 9.0), z).unwrap());
+            assert!(runs(&post, up(Vec3::Z), (0.0, 30.0)), "{q}");
+            assert!(
+                !runs(&post, up(Vec3::new(0.0, 0.01, 1.0)), (0.0, 30.0)),
+                "{q}"
+            );
+            assert!(runs(&post, up(Vec3::X), (0.0, f64::MAX)), "{q}");
+        }
     }
 }
