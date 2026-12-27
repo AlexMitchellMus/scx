@@ -167362,9 +167362,27 @@ Not built, refused as before: the NURBS images (row PF8923); a round whose arc o
   Where the walls at the picked edge all read as planes the crease trim answers, as for planes: an edge between two nets bowed by 1e-5 is an arc.
 - One picked round under `EdgeOverflow::KeepEdges` whose top has an edge facing the picked one (no corner shared) is left to the outline's routes,
   which keep that edge or refuse by name. Found by `net_runoff`: a side 10 deep under a round of 12 was rolled past where the edge was to be kept.
-- Still refused: a neck that opens inside the blend's solid, or a blend that reaches the part's far end.
+- Still refused here: a neck that opens inside the blend's solid, or a blend that reaches the part's far end (row PF9130, below).
 - Pin functions ported: none. Sampled: none new. Retries: none.
 - Tests: `face_used_up.rs`, six of them for this row, volumes by quadrature, both modes, on the closed forms and on nets (the tab only as built).
+### PF9130 as built (12-26, keep-edge-3): a blend over a neck that opens within it
+
+**The case.** PF8743's top between bites that taper or lean fast: the two bites part under the top, and the blend is wide and deep enough to
+  run over that neck and out at the part's far end (a piece ending at `x = 44`, 6 behind the rim, chamfer 10). scx refused `blend_unrolled`: the walls' edges on the
+  far end are within the blend's solid, and the drop where the bites meet ends there before it is clear.
+
+- `Column::stands_alone` goes on from such an edge to the face the wall ends at. Where that is a plane that faces away from the picked edge at each of its
+  corners (`Column::faces_back`), its own edges are asked in turn. All such faces must lie in one plane, split or whole. An edge that is neither clear nor on such a face
+  (a tab or a hole, inside the far end or at its outline, or a part that goes on) leaves the refusal as it was.
+- Why one plane (review 1322Z): a tab that narrows to its tip has four sides that face away from the picked edge as the far end does. A first form went on over them, right round the tab.
+  The chamfer of 10 is over `z = 60 - x`: it took the tab's foot at `x = 44` and left its tip at `x = 42` as a second lump, 769.898680924 of 889.224151300.
+- Each edge, corner and piece read on that walk is charged and polled, on planes as on nets.
+- A drop may end on such a face, and those faces' edges help place the ends of the blend's solid. All that only chooses the route: `build` shows of the piece itself that nothing bounds it but the part's faces and the blend.
+- Not the pin's route (`fillet_cliff_overflow.rs`, `fillet_overflow.rs`, trimmed at the creases): PF8550's, one step wider.
+
+**Measured** over 3712 blends (rim and straight edge; flats, tapers, slanted bores; sizes 0.5 to 12, both modes, plain and nets, alone and in the whole part): 72 refused are now
+  built, clean, their 18 volumes right to 1e-9 by the integral over the plan; no other blend changed. Not covered: a sliver still joined to the part behind the neck.
+
 ### PF8755 as built (12-25)
 
 **A closed rail whose end is a hair off its support's seam is cut where it crosses the seam.** A shaft of radius 10 with a cross hole of radius 3, the hole's seam at 0.01 degrees: the mouth chamfered 0.3 was refused `SeamUndecided` in both
@@ -173267,7 +173285,6 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
 
-
 ## PF9743 as built (12-27), slice 1: a thread's groove that starts on the bore's seam
 
 - **Before:** a closed shell of a bore with a thread whose groove starts on the bore's seam, or a degree after it, was refused at every wall (`NoPoint`, `LoopCrossesItself`). A groove of a turn or more cuts the bore's wall into one face with two seams on one line, one below the groove and one above, and that line crosses the groove's edges once a turn. The wall moves the groove's flat start past the seam. The search for the seam's new end gave up at the second seam and wherever the line met the outline more than once.
@@ -174615,3 +174632,12 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - A feature an operation leaves out as thinner than the resolution is on the body's own record (`Brep::removed`).
 - Tests: scx-step `solids/operations.rs`, `solids/copies.rs`, `solids/half_spaces.rs`, each solid written and read again. sampled: none of its own; the operations run in the caller's mode. retries: none.
 - slow-downs: none for a file without such a tree. A chain of cuts by half spaces is done one by one (the author's figures: 100 planes 0.36 s, 500 planes 7.2 s). The build reads the tree a second time, on its own budget and stop flag: a unit a node and one for each 64 entries of its lists.
+
+## PF9998 as built (12-27): a solid the Boolean does not touch keeps its records
+
+- **Before:** the pass that writes a result's nets as the planes, cones, cylinders and balls they are (PF4669) ran over every face of the result. A solid far from the tool came back on other surfaces and was told as changed. Since PF9243 a blend compares the solids beside the picked one with what they were, and refused such a body, `blend_in_the_way`. With promotion off the pass does not run, and the fault was not there.
+- **Now** (`scx-boolean` `build/bystander.rs`): a solid, or a sheet, of one operand takes no part where the result has all of its faces, each once, with the loops they had and none beside them, and no contact names one of them. It is told by ids and by the contacts found before the build, never by a box or a distance: every record of a place where the operands meet, also one whose lens, sliver or point is gone from the result (a ring that grazes a block beside its rim, or passes the rim within the resolution). That pass and the one that ends pcurves at one uv (PF801) leave it out. What a blend compares (`others_stay`) is unchanged.
+- A solid the tool only touches, at a point, along an edge or flush, takes part as before. A cavity goes with its solid; a solid standing free in the cavity is one of its own. Flat faces in one plane are paired where their boxes overlap, which is no contact: there the class of their pieces tells.
+- **Debts** this Boolean places (an operation run after it places its own, row PF7749): a sampled decision's or a retry's note went on the first edge that owed nothing, which could be such a solid's. It goes on a solid that takes part now (on the body, `Brep::noted`, where that one has no edge), and is warned of either way. Where every solid takes part nothing changes, nor where none does: then the result is what an operand was, and the note stays on it. The body keeps the kind of each besides, as two moved to one edge would leave one. The proof a net owes, where the cut took the net whole, goes on a solid that takes part as well.
+- **Pin** (e5dbdcde30, run on one body): a block and a rod far from it, both nets, a corner cut off the block: the rod's three faces stay nets. Four faces of the block stay nets too in the pin; scx writes all of the block's, as before.
+- Not covered: the operations that rewrite a whole input before they start (row PF10016).

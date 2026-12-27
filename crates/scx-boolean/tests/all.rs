@@ -26,6 +26,7 @@ mod boss_over_edge;
 mod bowed_side;
 mod bowed_tip;
 mod boxes_a_hair_apart;
+mod bystander_solid;
 mod carried_sides;
 mod cavity_pieces;
 mod close_balls;
