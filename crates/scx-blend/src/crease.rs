@@ -3502,7 +3502,7 @@ fn taken(
         changes = Some(done.changes);
     }
     let mut table = Vec::with_capacity(tools.len());
-    // what the Booleans left out under the resolution, by the picked edge of each tool (PF10170)
+    // what the Booleans left out under the resolution, by a picked edge of each tool ([`pick_of`])
     let mut left_out = BTreeSet::new();
     for (step, tool) in tools.iter().enumerate() {
         budget.charge(1)?;
@@ -3538,8 +3538,9 @@ fn taken(
                 });
             }
         };
+        let pick = pick_of(tool, &rounds, asks).unwrap_or(first.edge);
         left_out.extend(done.report.warnings.iter().filter_map(|w| match w.kind {
-            scx_brep::op::WarningKind::FeatureRemoved { how } => Some((first.edge, how)),
+            scx_brep::op::WarningKind::FeatureRemoved { how } => Some((pick, how)),
             _ => None,
         }));
         // a region that takes the whole part keeps nothing (the pin's
@@ -3794,6 +3795,32 @@ fn taken(
         (None, None) => return Err(refuse(RollWhy::Section)),
     };
     Ok((at, changes, made, Vec::new()))
+}
+
+/// A picked edge that stands for `tool` in what is said of its Boolean (PF10170): of the edges its rounds
+/// run along that were picked, the first by id, else the first pick of their asks. Which of a tool's rounds
+/// left a feature out is not known; the choice does not follow the order of the picks.
+fn pick_of(tool: &Tool, rounds: &[Round], asks: &[BlendAsk]) -> Option<EdgeId> {
+    let mut on: Option<EdgeId> = None;
+    let mut any: Option<EdgeId> = None;
+    for r in tool.members.iter().filter_map(|&i| rounds.get(i)) {
+        let alone = [(r.chain, r.edge, r.ask)];
+        let along = if r.arcs.is_empty() {
+            &alone[..]
+        } else {
+            &r.arcs
+        };
+        for &(_, edge, ask) in along {
+            let Some(picks) = asks.get(ask).map(|a| &a.edges) else {
+                continue;
+            };
+            any = any.into_iter().chain(picks.iter().copied()).min();
+            if picks.contains(&edge) {
+                on = Some(on.map_or(edge, |e| e.min(edge)));
+            }
+        }
+    }
+    on.or(any)
 }
 
 /// The definition the plan's trace of `chain` has for its run along `edge`.

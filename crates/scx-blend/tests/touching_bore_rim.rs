@@ -249,6 +249,21 @@ fn touched(far: f64, back: bool) -> Brep {
     cut(&block([far, 0.0, 0.0], [SIDE; 3]), &tool.unwrap().body)
 }
 
+/// The arcs of the bore's rim at `y`.
+fn rim_at(b: &Brep, far: f64, y: f64) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.0, 0.37, 0.8].iter().all(|k| {
+                let q = curve.point(interval.min() + k * interval.length());
+                (fmath::hypot(q.x - far - SIDE / 2.0, q.z - BORE) - BORE).abs() < 1e-7
+                    && (q.y - y).abs() < 1e-7
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
 /// The chamfer that passes the bottom's corners, `sqrt(125) - 5` = 6.18034 wide, about 1e-5 either way of
 /// that (row PF10170). Under it the trim's corner stands beside the box's on two of its edges, and the
 /// crumb of the end face between the two is under the resolution (6.1803265 to 6.180335, refused as
@@ -279,18 +294,7 @@ fn a_chamfer_that_just_passes_the_corner_is_built() {
     let mut bad = Vec::new();
     for (far, back) in [(0.0, false), (50.0, false), (0.0, true)] {
         let b = touched(far, back);
-        let edges: Vec<EdgeId> = b
-            .edges()
-            .filter(|e| match e.shape() {
-                EdgeShape::Curve { curve, interval } => [0.0, 0.37, 0.8].iter().all(|k| {
-                    let q = curve.point(interval.min() + k * interval.length());
-                    (fmath::hypot(q.x - far - SIDE / 2.0, q.z - BORE) - BORE).abs() < 1e-7
-                        && (q.y - SIDE).abs() < 1e-7
-                }),
-                EdgeShape::Collapsed => false,
-            })
-            .map(scx_brep::Edge::id)
-            .collect();
+        let edges = rim_at(&b, far, SIDE);
         for s in sizes {
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let case = format!("chamfer {s}, {far} off, back {back}, {proofs:?}");
@@ -352,4 +356,44 @@ fn a_chamfer_that_just_passes_the_corner_is_built() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Both rims chamfered at once, each leaving a crumb out at its two corners: the warnings name picked edges
+/// of the body given, the same ones whichever rim is picked first.
+#[test]
+fn a_crumb_left_out_is_said_on_a_pick_in_any_order() {
+    let b = touched(0.0, false);
+    let picks: Vec<EdgeId> = [0.0, SIDE]
+        .iter()
+        .flat_map(|&y| rim_at(&b, 0.0, y))
+        .collect();
+    let mut seen = Vec::new();
+    for back in [false, true] {
+        let mut edges = picks.clone();
+        if back {
+            edges.reverse();
+        }
+        let ask = BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(6.180_33))),
+            section: Section::Chord,
+        };
+        let made = crate::sc_taper_spline_pick::with_proofs(Proofs::Sample, |cx| {
+            blend(&b, &[ask], cx).unwrap().done
+        });
+        sound("both rims", &made.body);
+        let gone: Vec<_> = (made.report.warnings.iter())
+            .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+            .map(|w| w.entity)
+            .collect();
+        assert!(!gone.is_empty(), "{:?}", made.report.warnings);
+        for e in &gone {
+            assert!(
+                matches!(e, scx_brep::Entity::Edge(e) if picks.contains(e)),
+                "{e:?} of {picks:?}"
+            );
+        }
+        seen.push(gone);
+    }
+    assert_eq!(seen.first(), seen.last());
 }

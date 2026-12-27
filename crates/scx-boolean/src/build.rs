@@ -2106,7 +2106,7 @@ fn selected(
         warnings.extend(done.warnings);
         // PF10170: a crumb of a face, with an edge too short for a body to hold, goes to a
         // corner ([`crumb`]).
-        let crumbs = crumb::close(&mut m.draft, doc, &done.raised, &mut warnings, stop)?;
+        let crumbs = crumb::close(&mut m.draft, doc, &done.raised, &mut warnings, budget, stop)?;
         kept.retain(|f, _| !crumbs.contains_key(f));
         let mut across = done.across;
         across.extend(crumbs);

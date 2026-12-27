@@ -53,7 +53,7 @@ use scx_brep::{
 };
 use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Meeting};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -87,6 +87,7 @@ use crate::ball_ring::{SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_sur
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
+use crate::enclosed;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
@@ -16676,7 +16677,7 @@ fn within_end_vertex(
 
 /// The piece of `ed`'s curve over `t` with each open end carried on to the edge's own end there, where
 /// the merged point at that end vertex holds the whole stretch between them: the stored curve, enclosed
-/// over the stretch ([`Curve::stays_within`]), stays within the gap the point records already, less how far
+/// over the stretch with every rounding counted ([`enclosed::stays`]), stays within the gap the point records already, less how far
 /// the images of the curve on the edge's own faces may stand off it (the edge's record and its uses'). A
 /// stretch that leaves that ball anywhere, though it comes back, is not held. `None` where an end is held
 /// by no such point, and where both ends come to one point: no piece is left.
@@ -16694,7 +16695,8 @@ fn to_own_end(
     (curve, interval): (&Curve, Extent1d),
     (t, ends): (Extent1d, [Option<usize>; 2]),
     points: [&[Point]; 2],
-) -> Option<(Extent1d, [usize; 2])> {
+    budget: &mut Budget,
+) -> Result<Option<(Extent1d, [usize; 2])>, Exhausted> {
     let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
     let body = ops.of(side);
     let off = ed
@@ -16704,29 +16706,40 @@ fn to_own_end(
         .filter(|u| u.record().edge == ed.id())
         .map(|u| mm(u.record().bound.as_deref()))
         .fold(mm(ed.accuracy()), f64::max);
-    let held = ix.vertices.get(usize::from(side == Side::B))?;
+    let Some(held) = ix.vertices.get(usize::from(side == Side::B)) else {
+        return Ok(None);
+    };
     let [v0, v1] = ed.ends();
-    let carried = |open: f64, end: f64, v: VertexId| -> Option<(f64, usize)> {
-        let &i = held.get(&v)?;
-        let p = merged(points, i)?;
-        curve
-            .stays_within(open, end, p.at, p.gap - off)
-            .then_some((end, i))
-    };
-    let (lo, i) = match ends[0] {
-        Some(i) => (t.min(), i),
+    let mut carried =
+        |open: f64, end: f64, v: VertexId| -> Result<Option<(f64, usize)>, Exhausted> {
+            let Some((&i, p)) = held.get(&v).and_then(|i| Some((i, merged(points, *i)?))) else {
+                return Ok(None);
+            };
+            // what the record leaves, rounded down
+            let left = Ivl::difference(p.gap, off).lo;
+            let stays = enclosed::stays(curve, (open, end), p.at, left, budget)?;
+            Ok(stays.then_some((end, i)))
+        };
+    let low = match ends[0] {
+        Some(i) => Some((t.min(), i)),
         None if interval.min() <= t.min() => carried(t.min(), interval.min(), v0)?,
-        None => return None,
+        None => None,
     };
-    let (hi, j) = match ends[1] {
-        Some(j) => (t.max(), j),
+    let Some((lo, i)) = low else {
+        return Ok(None);
+    };
+    let high = match ends[1] {
+        Some(j) => Some((t.max(), j)),
         None if interval.max() >= t.max() => carried(t.max(), interval.max(), v1)?,
-        None => return None,
+        None => None,
+    };
+    let Some((hi, j)) = high else {
+        return Ok(None);
     };
     if i == j || lo >= hi {
-        return None;
+        return Ok(None);
     }
-    Extent1d::new(lo, hi).map(|t| (t, [i, j]))
+    Ok(Extent1d::new(lo, hi).map(|t| (t, [i, j])))
 }
 
 /// The kept pieces of one stage-2 span, into `out`.
@@ -16967,9 +16980,16 @@ fn lying(
             }
             // An open end the point of the edge's own end vertex holds (PF10170,
             // [`to_own_end`]).
-            if let Some((t, ends)) =
-                to_own_end(ops, ix, side, ed, (curve, *interval), (t, ends), points)
-            {
+            if let Some((t, ends)) = to_own_end(
+                ops,
+                ix,
+                side,
+                ed,
+                (curve, *interval),
+                (t, ends),
+                points,
+                budget,
+            )? {
                 out.push(Lying {
                     side,
                     edge: span.edge,

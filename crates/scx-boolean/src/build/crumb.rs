@@ -21,7 +21,8 @@
 //! - they are one patch without a hole, and not a body's whole boundary (its corners less its edges
 //!   plus its faces are 1);
 //! - all their edges, each enclosed along its whole length, and the ends of the other edges there lie
-//!   within the resolution of the vertex: a spread of twice it, the merge's own cap;
+//!   within the resolution of the vertex: a spread of twice it, the merge's own cap. Both are enclosed
+//!   against the vertex with every rounding counted ([`enclosed`]), and what that leaves open is refused;
 //! - every loop beside them keeps at least three edges the finish takes, and passes the vertex once.
 //!   So a wall that is thin all along, whose sides would close up, is refused as before (`PF1574`);
 //! - no other vertex is within the coincidence of the new one.
@@ -34,11 +35,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Raise, Removal, Warning, WarningKind};
 use scx_brep::{Document, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::frame::Sense;
+use scx_num::interval::round_up;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use super::defect;
+use crate::enclosed;
 use crate::error::BooleanError;
 use crate::imprint::{ball_removed, measured};
 
@@ -50,28 +54,39 @@ const LEAST: usize = 3;
 ///
 /// # Errors
 ///
-/// A stop asked, and a draft that does not hold its own entities (a defect).
-// perf: the distance of its two vertices for each edge, and the finish's measure of an edge only where that is
-// within their reach; nothing more where no edge is short.
+/// The budget out, a stop asked, and a draft that does not hold its own entities (a defect).
+// perf: the distance of its two vertices for each edge, a stop asked for between them; the finish's measure of an
+// edge only where that is within their reach. From there on one unit of work for each edge measured, each use, hull
+// point and vertex read. Crumbs are joined by their vertices and each is read with the edges at its own, so many
+// crumbs apart cost a multiple of their number, but for the loops they share.
 pub(super) fn close(
     draft: &mut Draft,
     doc: Document,
     raised: &[Raise],
     warnings: &mut Vec<Warning>,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeMap<FaceId, FaceId>, BooleanError> {
     let mut gone = BTreeMap::new();
-    let short = short_edges(draft, doc);
-    if short.is_empty() {
+    let short = short_edges(draft, doc, budget, stop)?;
+    let patches = patches(draft, &short, doc, budget, stop)?;
+    if patches.is_empty() {
         return Ok(gone);
     }
-    for faces in patches(draft, &short, doc) {
+    let around = Around::of(draft, budget, stop)?;
+    let raised: BTreeSet<EdgeId> = raised
+        .iter()
+        .filter_map(|r| match r.entity {
+            Entity::Edge(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    for faces in patches {
         stop.check()?;
-        let Some(patch) = Patch::read(draft, faces, &short, doc) else {
+        let Some(patch) = Patch::read(draft, faces, (&short, &around), doc, budget, stop)? else {
             continue;
         };
-        let named = |r: &Raise| matches!(r.entity, Entity::Edge(e) if patch.edges.contains(&e));
-        if raised.iter().any(named) {
+        if !patch.edges.is_disjoint(&raised) {
             continue;
         }
         let across = *patch.beside.first().ok_or_else(defect)?;
@@ -81,6 +96,11 @@ pub(super) fn close(
     Ok(gone)
 }
 
+/// `n` units of work.
+fn units(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
 /// The accuracy vertex `v` records, in mm.
 fn accuracy(draft: &Draft, v: VertexId) -> Option<f64> {
     let rec = draft.vertex(v)?.record();
@@ -88,7 +108,12 @@ fn accuracy(draft: &Draft, v: VertexId) -> Option<f64> {
 }
 
 /// The edges between two vertices that the finish refuses as too short.
-fn short_edges(draft: &Draft, doc: Document) -> BTreeSet<EdgeId> {
+fn short_edges(
+    draft: &Draft,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, BooleanError> {
     let zone = doc.resolution().zone().mm();
     let near = |e: &scx_brep::Edge<'_, scx_brep::Drafting<'_>>| -> Option<bool> {
         let geom = e.geometry();
@@ -100,12 +125,17 @@ fn short_edges(draft: &Draft, doc: Document) -> BTreeSet<EdgeId> {
         let off = accuracy(draft, a)?.max(zone) + accuracy(draft, b)?.max(zone);
         Some(a != b && p.distance(q) <= 3.0 * own + off)
     };
-    draft
-        .edges()
-        .filter(|e| near(e) == Some(true))
-        .map(scx_brep::Edge::id)
-        .filter(|&e| draft.edge_short(e, &doc).is_some())
-        .collect()
+    let mut out = BTreeSet::new();
+    for e in draft.edges() {
+        stop.check()?;
+        if near(&e) == Some(true) {
+            budget.charge(1)?;
+            if draft.edge_short(e.id(), &doc).is_some() {
+                out.insert(e.id());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `x` is over `limit`; not a number is.
@@ -122,48 +152,152 @@ fn ends_of(draft: &Draft, edges: impl IntoIterator<Item = EdgeId>) -> BTreeSet<V
         .collect()
 }
 
-/// Whether `edge` stays within twice the resolution of its start.
-fn small(draft: &Draft, edge: EdgeId, doc: Document) -> bool {
-    let within = || {
-        let e = draft.edge(edge)?;
-        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-            return None;
-        };
-        let from = curve.point(interval.min());
-        let (hull, _) = curve.hull_points(interval.min(), interval.max())?;
-        let reach = 2.0 * doc.resolution().zone().mm();
-        Some(hull.iter().all(|p| p.distance(from) <= reach))
+/// Whether `edge` stays within twice the resolution of its start, as its hull reads: whether a crumb goes is
+/// decided by [`Patch::read`], this only leaves out what cannot.
+fn small(
+    draft: &Draft,
+    edge: EdgeId,
+    doc: Document,
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
+    budget.charge(1)?;
+    let Some(e) = draft.edge(edge) else {
+        return Ok(false);
     };
-    within() == Some(true)
+    let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+        return Ok(false);
+    };
+    let from = curve.point(interval.min());
+    let reach = 2.0 * doc.resolution().zone().mm();
+    // its far end first, which leaves out most without a hull
+    if past(curve.point(interval.max()).distance(from), reach) {
+        return Ok(false);
+    }
+    let Some((hull, _)) = curve.hull_points(interval.min(), interval.max()) else {
+        return Ok(false);
+    };
+    budget.charge(units(hull.len()))?;
+    Ok(hull.iter().all(|p| p.distance(from) <= reach))
 }
 
 /// The plane faces bounded by one loop of small edges, one of them `short`, those that meet at a vertex
-/// together.
-fn patches(draft: &Draft, short: &BTreeSet<EdgeId>, doc: Document) -> Vec<BTreeSet<FaceId>> {
-    let mut out: Vec<(BTreeSet<FaceId>, BTreeSet<VertexId>)> = Vec::new();
-    for f in draft.faces() {
-        let [one] = f.record().loops.as_slice() else {
+/// together, however many lie between them.
+fn patches(
+    draft: &Draft,
+    short: &BTreeSet<EdgeId>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<BTreeSet<FaceId>>, BooleanError> {
+    let beside: BTreeSet<FaceId> = short
+        .iter()
+        .filter_map(|&e| draft.edge(e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect();
+    let mut crumbs: Vec<FaceId> = Vec::new();
+    // the crumb each was joined to, itself for the first of its patch; and the first crumb at each vertex
+    let mut joined: Vec<usize> = Vec::new();
+    let mut at: BTreeMap<VertexId, usize> = BTreeMap::new();
+    'faces: for f in beside {
+        stop.check()?;
+        let Some(face) = draft.face(f) else {
             continue;
         };
-        if !matches!(f.surface(), Surface::Plane(_))
-            || !one.uses.iter().any(|u| short.contains(&u.edge))
-            || !one.uses.iter().all(|u| small(draft, u.edge, doc))
-        {
+        let [one] = face.record().loops.as_slice() else {
+            continue;
+        };
+        if !matches!(face.surface(), Surface::Plane(_)) {
             continue;
         }
-        let mut faces = BTreeSet::from([f.id()]);
-        let mut at = ends_of(draft, one.uses.iter().map(|u| u.edge));
-        out.retain(|(more, corners)| {
-            let apart = corners.is_disjoint(&at);
-            if !apart {
-                faces.extend(more);
-                at.extend(corners);
+        for u in &one.uses {
+            if !small(draft, u.edge, doc, budget)? {
+                continue 'faces;
             }
-            apart
-        });
-        out.push((faces, at));
+        }
+        let k = crumbs.len();
+        crumbs.push(f);
+        joined.push(k);
+        for v in ends_of(draft, one.uses.iter().map(|u| u.edge)) {
+            budget.charge(1)?;
+            let first = *at.entry(v).or_insert(k);
+            let (a, b) = (first_of(&mut joined, first), first_of(&mut joined, k));
+            if let Some(slot) = joined.get_mut(a.max(b)) {
+                *slot = a.min(b);
+            }
+        }
     }
-    out.into_iter().map(|(faces, _)| faces).collect()
+    let mut out: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
+    for (k, f) in crumbs.into_iter().enumerate() {
+        out.entry(first_of(&mut joined, k)).or_default().insert(f);
+    }
+    Ok(out.into_values().collect())
+}
+
+/// The first of the crumbs `k` is joined with, the way to it halved.
+fn first_of(joined: &mut [usize], mut k: usize) -> usize {
+    while let Some(&up) = joined.get(k) {
+        if up == k {
+            break;
+        }
+        let over = joined.get(up).copied().unwrap_or(up);
+        if let Some(slot) = joined.get_mut(k) {
+            *slot = over;
+        }
+        k = over;
+    }
+    k
+}
+
+/// The draft's edges by vertex and its vertices by place, read once for all the patches.
+struct Around {
+    edges: BTreeMap<VertexId, Vec<EdgeId>>,
+    /// Each vertex with its x, in order of x.
+    along_x: Vec<(f64, VertexId)>,
+    /// The widest accuracy a vertex records, in mm.
+    widest: f64,
+}
+
+impl Around {
+    fn of(draft: &Draft, budget: &mut Budget, stop: &Stop) -> Result<Self, BooleanError> {
+        let mut edges: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+        for e in draft.edges() {
+            stop.check()?;
+            budget.charge(1)?;
+            let [a, b] = e.geometry().ends;
+            edges.entry(a).or_default().push(e.id());
+            if a != b {
+                edges.entry(b).or_default().push(e.id());
+            }
+        }
+        let mut along_x = Vec::new();
+        let mut widest = 0.0_f64;
+        for v in draft.vertices() {
+            stop.check()?;
+            budget.charge(1)?;
+            along_x.push((v.point().x, v.id()));
+            widest = widest.max(accuracy(draft, v.id()).unwrap_or(0.0));
+        }
+        along_x.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(Self {
+            edges,
+            along_x,
+            widest,
+        })
+    }
+
+    /// The edges with an end at one of `corners`. A patch closed since moves an edge's end to another vertex
+    /// of the same patch, and no two patches share one, so what this read of the others still holds.
+    fn at(&self, corners: &BTreeSet<VertexId>) -> BTreeSet<EdgeId> {
+        let of = corners.iter().filter_map(|v| self.edges.get(v));
+        of.flatten().copied().collect()
+    }
+
+    /// The vertices whose x was within `reach` of `x`.
+    fn near(&self, x: f64, reach: f64) -> impl Iterator<Item = VertexId> + '_ {
+        let from = self.along_x.partition_point(|v| v.0 < x - reach);
+        let rest = self.along_x.get(from..).unwrap_or(&[]).iter();
+        rest.take_while(move |v| !past(v.0, x + reach)).map(|v| v.1)
+    }
 }
 
 /// Crumbs that meet, and the vertex they go to.
@@ -171,6 +305,8 @@ struct Patch {
     faces: BTreeSet<FaceId>,
     edges: BTreeSet<EdgeId>,
     corners: BTreeSet<VertexId>,
+    /// The other edges with an end at one of `corners`.
+    others: Vec<EdgeId>,
     /// The faces that lose an edge to them.
     beside: BTreeSet<FaceId>,
     at: Point3,
@@ -183,93 +319,129 @@ impl Patch {
     fn read(
         draft: &Draft,
         faces: BTreeSet<FaceId>,
-        short: &BTreeSet<EdgeId>,
+        (short, around): (&BTreeSet<EdgeId>, &Around),
         doc: Document,
-    ) -> Option<Self> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, BooleanError> {
         let zone = doc.resolution().zone().mm();
         let mut edges = BTreeSet::new();
         for &f in &faces {
-            edges.extend(draft.face(f)?.uses().map(|u| u.record().edge));
+            let face = draft.face(f).ok_or_else(defect)?;
+            edges.extend(face.uses().map(|u| u.record().edge));
         }
         let corners = ends_of(draft, edges.iter().copied());
         if corners.len() + faces.len() != edges.len() + 1 {
-            return None;
+            return Ok(None);
         }
         let mut beside = BTreeSet::new();
         for &e in &edges {
-            let fins: Vec<FaceId> = draft.edge(e)?.fins().map(|f| f.face).collect();
+            budget.charge(1)?;
+            let edge = draft.edge(e).ok_or_else(defect)?;
+            let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
             let &[f, g] = fins.as_slice() else {
-                return None;
+                return Ok(None);
             };
             if f == g {
-                return None;
+                return Ok(None);
             }
             beside.extend([f, g].into_iter().filter(|f| !faces.contains(f)));
         }
-        if !passed_once(draft, &faces, (&edges, short), &corners)? {
-            return None;
+        let there = around.at(&corners);
+        if !passed_once(
+            draft,
+            &faces,
+            (&edges, short, &there),
+            &corners,
+            budget,
+            stop,
+        )? {
+            return Ok(None);
         }
 
         // what the vertex will stand for: the edges gone, and the ends of the others there
-        let mut points: Vec<Point3> = Vec::new();
-        let mut rounding = 0.0_f64;
-        for e in draft.edges() {
-            let on = e.geometry().ends.map(|v| corners.contains(&v));
-            if on == [false; 2] {
+        let mut pieces = Vec::new();
+        let mut others = Vec::new();
+        for &e in &there {
+            let edge = draft.edge(e).ok_or_else(defect)?;
+            let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+                return Ok(None);
+            };
+            if edges.contains(&e) {
+                pieces.push((curve, (interval.min(), interval.max())));
                 continue;
             }
-            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-                return None;
+            others.push(e);
+            let end = match edge.geometry().ends.map(|v| corners.contains(&v)) {
+                [true, false] => interval.min(),
+                [false, true] => interval.max(),
+                _ => return Ok(None),
             };
-            if edges.contains(&e.id()) {
-                let (hull, by) = curve.hull_points(interval.min(), interval.max())?;
-                points.extend(hull);
-                rounding = rounding.max(by);
-            } else {
-                if on == [true; 2] {
-                    return None;
-                }
-                let end = if on[0] {
-                    interval.min()
-                } else {
-                    interval.max()
-                };
-                points.push(curve.point(end));
+            pieces.push((curve, (end, end)));
+        }
+        let mut own = Vec::new();
+        for &v in &corners {
+            let at = draft.vertex(v).ok_or_else(defect)?.point();
+            own.push((at, accuracy(draft, v).ok_or_else(defect)?));
+        }
+        // the place is a proposal: what it is far from is enclosed against it below
+        let mut points: Vec<Point3> = own.iter().map(|&(p, _)| p).collect();
+        for &(curve, (a, b)) in &pieces {
+            if a == b {
+                points.push(curve.point(a));
+                continue;
             }
+            let Some((hull, _)) = curve.hull_points(a, b) else {
+                return Ok(None);
+            };
+            budget.charge(units(hull.len()))?;
+            points.extend(hull);
         }
-        let own: Vec<(Point3, f64)> = corners
-            .iter()
-            .map(|&v| Some((draft.vertex(v)?.point(), accuracy(draft, v)?)))
-            .collect::<Option<_>>()?;
-        points.extend(own.iter().map(|&(p, _)| p));
-        let at = middle(&points)?;
-        let far =
-            points.iter().map(|p| p.distance(at)).fold(0.0, f64::max) + rounding * 3.0_f64.sqrt();
-        if past(far, zone) {
-            return None;
+        let Some(at) = middle(&points) else {
+            return Ok(None);
+        };
+        let mut far = 0.0_f64;
+        for &(curve, over) in &pieces {
+            stop.check()?;
+            let d = enclosed::farthest(curve, over, at, budget)?;
+            if past(d, zone) {
+                return Ok(None);
+            }
+            far = far.max(d);
         }
-        let gap = own
-            .iter()
-            .map(|&(p, by)| p.distance(at) + by)
-            .fold(far, f64::max);
-        if past(gap, 2.0 * zone) {
-            return None;
+        let mut gap = far;
+        for &(p, by) in &own {
+            let d = enclosed::off(p, 0.0, at);
+            let said = round_up(d + by);
+            if past(d, zone) || past(said, 2.0 * zone) {
+                return Ok(None);
+            }
+            gap = gap.max(said);
         }
-        for v in draft.vertices().filter(|v| !corners.contains(&v.id())) {
-            let reach = accuracy(draft, v.id())?.max(gap).max(zone);
-            let off = v.point().distance(at);
+        // a vertex this pass has moved was within twice the resolution of its x
+        let window = around.widest.max(2.0 * zone) + 2.0 * zone;
+        for v in around.near(at.x, window) {
+            stop.check()?;
+            budget.charge(1)?;
+            let Some(other) = draft.vertex(v).filter(|_| !corners.contains(&v)) else {
+                continue;
+            };
+            let reach = accuracy(draft, v).ok_or_else(defect)?.max(gap).max(zone);
+            // a few roundings of the distance, and a NaN, are within it
+            let off = other.point().distance(at) * (1.0 - 1e-15);
             if off.is_nan() || off <= reach {
-                return None;
+                return Ok(None);
             }
         }
-        Some(Self {
+        Ok(Some(Self {
             faces,
             edges,
             corners,
+            others,
             beside,
             at,
             gap,
-        })
+        }))
     }
 
     /// Takes the patch out of `draft`, its corners one vertex, the first of them.
@@ -301,12 +473,7 @@ impl Patch {
             draft.remove_edge(e).ok_or_else(defect)?;
         }
         let &kept = self.corners.first().ok_or_else(defect)?;
-        let moved: Vec<EdgeId> = draft
-            .edges()
-            .filter(|e| e.geometry().ends.iter().any(|v| self.corners.contains(v)))
-            .map(scx_brep::Edge::id)
-            .collect();
-        for e in moved {
+        for &e in &self.others {
             let geom = draft.edge_mut(e).ok_or_else(defect)?;
             for v in &mut geom.ends {
                 if self.corners.contains(v) {
@@ -329,17 +496,27 @@ impl Patch {
 }
 
 /// Whether each face but `faces` passes `corners` once at most, and each loop that loses one of `edges`
-/// keeps at least [`LEAST`] that are not `short`. A loop's uses are in its order, so the ones it keeps
-/// run on as they did.
+/// keeps at least [`LEAST`] that are not `short`; `there`, the edges with an end at a corner, `edges` among
+/// them. A loop's uses are in its order, so the ones it keeps run on as they did.
 fn passed_once(
     draft: &Draft,
     faces: &BTreeSet<FaceId>,
-    (edges, short): (&BTreeSet<EdgeId>, &BTreeSet<EdgeId>),
+    (edges, short, there): (&BTreeSet<EdgeId>, &BTreeSet<EdgeId>, &BTreeSet<EdgeId>),
     corners: &BTreeSet<VertexId>,
-) -> Option<bool> {
-    for f in draft.faces().filter(|f| !faces.contains(&f.id())) {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let round: BTreeSet<FaceId> = there
+        .iter()
+        .filter_map(|&e| draft.edge(e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter(|f| !faces.contains(f))
+        .collect();
+    for f in round {
+        stop.check()?;
         let mut leaves = 0;
-        for l in &f.record().loops {
+        for l in &draft.face(f).ok_or_else(defect)?.record().loops {
+            budget.charge(units(l.uses.len()))?;
             let mut loses = false;
             let mut keeps = 0;
             for u in &l.uses {
@@ -350,25 +527,21 @@ fn passed_once(
                 if !short.contains(&u.edge) {
                     keeps += 1;
                 }
-                let [a, b] = draft.edge(u.edge)?.geometry().ends;
-                let from = if u.sense == scx_num::frame::Sense::Forward {
-                    a
-                } else {
-                    b
-                };
+                let [a, b] = draft.edge(u.edge).ok_or_else(defect)?.geometry().ends;
+                let from = if u.sense == Sense::Forward { a } else { b };
                 if corners.contains(&from) {
                     leaves += 1;
                 }
             }
             if loses && keeps < LEAST {
-                return Some(false);
+                return Ok(false);
             }
         }
         if leaves > 1 {
-            return Some(false);
+            return Ok(false);
         }
     }
-    Some(true)
+    Ok(true)
 }
 
 /// The middle of the box of `points`.
@@ -387,6 +560,7 @@ fn middle(points: &[Point3]) -> Option<Point3> {
 mod tests {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{Brep, FinishCause, GeometryCause};
+    use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::Point2;
@@ -418,9 +592,14 @@ mod tests {
 
     /// `body` less all that is on the origin's side of the plane through `p`.
     fn cut(body: &Brep, p: [[f64; 3]; 3]) -> Brep {
+        cut_from(body, p, Point3::ORIGIN)
+    }
+
+    /// `body` less all that is on `off`'s side of the plane through `p`.
+    fn cut_from(body: &Brep, p: [[f64; 3]; 3], off: Point3) -> Brep {
         let [a, b, c] = p.map(|[x, y, z]| Point3::new(x, y, z));
         let n = (b - a).cross(c - a);
-        let n = if n.dot(a.to_vec()) > 0.0 { -n } else { n };
+        let n = if n.dot(a - off) > 0.0 { -n } else { n };
         let at = Frame::new(a, n / n.length(), b - a).unwrap();
         let tool = block(&at, [-9.0, -9.0, 0.0], [9.0, 9.0, 9.0]);
         let (doc, settings) = (fine(), Settings::new());
@@ -436,7 +615,8 @@ mod tests {
         let doc = Document::default();
         let mut draft = body.edit();
         let mut warnings = Vec::new();
-        let gone = close(&mut draft, doc, &[], &mut warnings, &Stop::new()).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let gone = close(&mut draft, doc, &[], &mut warnings, &mut budget, &stop).unwrap();
         let made = draft.finish(&doc).map(|(b, _)| b).map_err(|e| e.cause);
         (gone.len(), warnings.len(), made)
     }
@@ -529,6 +709,75 @@ mod tests {
         let (gone, _, made) = closed(&grain);
         assert_eq!(gone, 0);
         assert!(made.is_err());
+    }
+
+    /// A prism over a regular polygon of `n` sides, each corner of it cut off by 5e-6: `2 n` crumbs, none
+    /// near another.
+    fn clipped(n: u32) -> Brep {
+        let s = 5e-6;
+        let corner = |k: u32| {
+            let turn = core::f64::consts::TAU * f64::from(k % n) / f64::from(n);
+            Point2::new(5.0 * fmath::cos(turn), 5.0 * fmath::sin(turn))
+        };
+        let segs = (0..n)
+            .map(|k| Segment::line(corner(k), corner(k + 1)))
+            .collect();
+        let region = Region::new(segs, vec![], fine().resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(3.0));
+        let mut body = extrude(&region, &Frame::WORLD, span, &fine()).unwrap().body;
+        for k in 0..n {
+            let (p, q, r) = (corner(k), corner(k + n - 1), corner(k + 1));
+            let to = |q: Point2| p + (q - p) * (s / (q - p).length());
+            let (q, r) = (to(q), to(r));
+            for (z, up) in [(0.0, s), (3.0, -s)] {
+                let ends = [[q.x, q.y, z], [r.x, r.y, z], [p.x, p.y, z + up]];
+                body = cut_from(&body, ends, Point3::new(p.x, p.y, z));
+            }
+        }
+        body
+    }
+
+    /// Many crumbs apart: all go, for work in step with their number, not its square; a budget too short
+    /// for them and a stop are answered while they are being found.
+    #[test]
+    fn many_crumbs_apart_are_charged_for_and_stop() {
+        let doc = Document::default();
+        let run = |body: &Brep, limit: u64, stop: &Stop| {
+            let mut draft = body.edit();
+            let mut budget = Budget::new(limit);
+            let gone = close(&mut draft, doc, &[], &mut Vec::new(), &mut budget, stop);
+            (gone.map(|g| g.len()), budget.used())
+        };
+        let (few, many) = (clipped(6), clipped(24));
+        let go = Stop::new();
+        let (gone, small) = run(&few, u64::MAX, &go);
+        assert_eq!(gone.unwrap(), 12);
+        let (gone, large) = run(&many, u64::MAX, &go);
+        assert_eq!(gone.unwrap(), 48);
+        println!("crumbs: 12 for {small}, 48 for {large}");
+        // four times the crumbs; the prism's two ends, a loop of four times the uses, are read by each
+        assert!(large <= 10 * small, "{large} for {small}");
+        for limit in [0, 1, 40, large / 2, large - 1] {
+            let (gone, used) = run(&many, limit, &go);
+            assert!(
+                matches!(gone, Err(BooleanError::Exhausted { .. })),
+                "{limit}: {gone:?}"
+            );
+            assert!(used <= limit + 200, "{used} of {limit}");
+        }
+        let (stop, mut free) = (Stop::new(), Budget::unlimited());
+        let draft = many.edit();
+        let short = short_edges(&draft, doc, &mut free, &stop).unwrap();
+        assert_eq!(short.len(), 3 * 48);
+        stop.set();
+        let halted = |e: BooleanError| matches!(e, BooleanError::Cancelled);
+        assert!(short_edges(&draft, doc, &mut free, &stop).is_err_and(halted));
+        assert!(patches(&draft, &short, doc, &mut free, &stop).is_err_and(halted));
+        assert!(Around::of(&draft, &mut free, &stop).is_err());
+        let mut short_of = Budget::new(20);
+        assert!(short_edges(&draft, doc, &mut short_of, &go).is_err());
+        let mut short_of = Budget::new(20);
+        assert!(patches(&draft, &short, doc, &mut short_of, &go).is_err());
     }
 
     /// One crumb's vertex stands in the middle of its corners' box.
