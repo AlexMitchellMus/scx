@@ -381,8 +381,12 @@ impl Ground {
 
     /// The most a linear `f` is off zero over the section.
     fn most(&self, f: impl Fn([Ivl; 2]) -> Ivl) -> f64 {
-        let all = self.feet.map(|p| f([p.x, p.y].map(Ivl::from)).mag());
-        all.into_iter().fold(0.0, f64::max)
+        most_over(&self.feet, f)
+    }
+
+    /// The four contacts, whose hull holds the section.
+    pub(super) const fn feet(&self) -> &[Point2; 4] {
+        &self.feet
     }
 
     /// A point amid the contacts, and the ways from it to every point of a box round them.
@@ -704,13 +708,19 @@ impl Form {
     }
 }
 
+/// The most a linear `f` is off zero over the hull of `corners`.
+fn most_over(corners: &[Point2; 4], f: impl Fn([Ivl; 2]) -> Ivl) -> f64 {
+    let all = corners.map(|p| f([p.x, p.y].map(Ivl::from)).mag());
+    all.into_iter().fold(0.0, f64::max)
+}
+
 /// Whether `face` lies on the plane square to the axes at `height`, within the resolution over
-/// the ground, and faces `up` along them.
+/// the hull of `corners`, which holds the filling's section there, and faces `up` along them.
 pub(super) fn on_level(
     body: &Brep,
     face: FaceId,
     (height, up): (f64, bool),
-    (seat, ground): (&Seat, &Ground),
+    (seat, corners): (&Seat, &[Point2; 4]),
 ) -> bool {
     let Some((f, (front, _))) = body.face(face).zip(material(body, face)) else {
         return false;
@@ -720,7 +730,9 @@ pub(super) fn on_level(
     };
     let level = Form::level(Ivl::from(height));
     let zone = body.resolution().zone().mm();
-    (normal_up != front) == up && level.off(&form, ground) <= zone
+    let flat = matches!(form, Form::Flat { .. });
+    flat && (normal_up != front) == up
+        && most_over(corners, |p| level.value(p) - form.value(p)) <= zone
 }
 
 /// How far the filling is made past a lid it is cut by.
@@ -1438,9 +1450,14 @@ mod tests {
             ] {
                 let what = format!("{up} {lean} {disc}");
                 let (body, face) = top(up, lean, true, disc);
-                let told = on_level(&body, face, (10.0, true), (&seat, &ground));
+                let told = on_level(&body, face, (10.0, true), (&seat, ground.feet()));
                 assert_eq!(told, on, "level: {what}");
-                assert!(!on_level(&body, face, (10.0, false), (&seat, &ground)));
+                assert!(!on_level(
+                    &body,
+                    face,
+                    (10.0, false),
+                    (&seat, ground.feet())
+                ));
                 let (own, by) = top(0.0, 0.0, false, false);
                 let edge = own.face(by).unwrap().uses().next().unwrap().edge().id();
                 let at = [(Point3::new(20.0, 0.0, 14.0), ZONE)];
