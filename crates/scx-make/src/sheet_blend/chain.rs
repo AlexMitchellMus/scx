@@ -29,7 +29,7 @@ use scx_surface::frames::{is_smooth_joint, smooth_within};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 use super::frames::{Leave, Station, Walk, Within, across, frame_and_sides, frame_at};
-use crate::blend::{MIN_STATIONS, SectionFrame};
+use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// A point of a chain: where it lies along it and the point there.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,10 +144,14 @@ impl<'b> ChainLine<'b> {
     /// keeps most of it (the pin's `support_faces`: a box's rim blended upwards leaves its
     /// walls, not its top).
     ///
+    /// The frames are for a blend that holds `order`: a term above it may be that of another panel
+    /// where the face's side is not determined.
+    ///
     /// # Errors
     ///
     /// As [`section_frames`](crate::section_frames), with [`SheetBlendRefusal::NotFinite`] for a
     /// chain of no length.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         body: &'b Brep,
         chain: &[EdgeId],
@@ -155,6 +159,7 @@ impl<'b> ChainLine<'b> {
         toward: Vec3,
         leave: Leave,
         min_in_plane: f64,
+        order: EndOrder,
         res: Resolution,
     ) -> Result<Self, SheetBlendError> {
         let toward = Some(toward)
@@ -162,7 +167,7 @@ impl<'b> ChainLine<'b> {
             .and_then(Vec3::normalized)
             .map(Vec3::from)
             .ok_or(refused(SheetBlendRefusal::NotFinite))?;
-        let walk = Walk::new(body, chain)?;
+        let walk = Walk::new(body, chain)?.holding(order);
         let middle = walk.first_middle();
         let common = match walk.support(body, &walk.faces, &middle, toward, min_in_plane) {
             Ok(f) => Some(f),

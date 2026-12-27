@@ -18,7 +18,7 @@ use scx_surface::certificate::{Node, SpanBound, span_bound};
 
 use super::definition::SectionBlendDefinition;
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
-use super::frames::{Walk, open_section_turns, section_frames_outward};
+use super::frames::{Walk, frames_outward, open_section_turns};
 use super::nurbs_face::square_sheet;
 use crate::Made;
 use crate::blend::EndOrder;
@@ -54,7 +54,8 @@ pub struct Seam {
     pub gap: SeamGap,
     /// The largest angle (radians) between the blend's and the sheet's tangent planes at the
     /// stations (the blend holds the sheet's tangent there exactly for G1 and above; between
-    /// stations it is the skin's): measured, not proved.
+    /// stations it is the skin's): measured, not proved. NaN where the sheet's tangent plane is
+    /// not determined (a crease on which the edge's way is not).
     pub angle_at_stations: f64,
 }
 
@@ -123,8 +124,8 @@ fn blend_edges_within(
         Ok(walk.first_middle().p)
     };
     let (ma, mb) = (mid(&from)?, mid(&to)?);
-    let fa = section_frames_outward(from.body, &[from.edge], mb - ma, stations)?;
-    let mut fb = section_frames_outward(to.body, &[to.edge], ma - mb, stations)?;
+    let fa = frames_outward(from.body, &[from.edge], mb - ma, stations, from.order)?;
+    let mut fb = frames_outward(to.body, &[to.edge], ma - mb, stations, to.order)?;
     let ends = |f: &[crate::SectionFrame]| match (f.first(), f.last()) {
         (Some(a), Some(b)) => Ok([a.p, b.p]),
         _ => Err(refused(SheetBlendRefusal::Stations { count: 0 })),
@@ -216,6 +217,7 @@ fn angle_at_stations(
     let Ok(walk) = Walk::new(side.body, &[side.edge]) else {
         return f64::NAN;
     };
+    let walk = walk.holding(EndOrder::G1);
     let Ok(at) = walk.stations(stations) else {
         return f64::NAN;
     };

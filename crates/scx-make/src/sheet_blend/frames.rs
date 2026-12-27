@@ -30,7 +30,7 @@ use scx_surface::Surface;
 
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
 use super::within::way;
-use crate::blend::{MIN_STATIONS, SectionFrame};
+use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// Pieces of an edge's interval its arc length is summed over.
 const PIECES: usize = 16;
@@ -347,6 +347,18 @@ pub fn section_frames_outward(
     toward: Vec3,
     stations: usize,
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
+    frames_outward(body, chain, toward, stations, EndOrder::G3)
+}
+
+/// [`section_frames_outward`] for a blend that holds `order`: a term above it may be that of
+/// another panel where the face's side is not determined.
+pub(super) fn frames_outward(
+    body: &Brep,
+    chain: &[EdgeId],
+    toward: Vec3,
+    stations: usize,
+    order: EndOrder,
+) -> Result<Vec<SectionFrame>, SheetBlendError> {
     if stations < MIN_STATIONS {
         return Err(refused(SheetBlendRefusal::Stations { count: stations }));
     }
@@ -355,7 +367,7 @@ pub fn section_frames_outward(
         .and_then(Vec3::normalized)
         .map(Vec3::from)
         .ok_or(refused(SheetBlendRefusal::NotFinite))?;
-    let walk = Walk::new(body, chain)?;
+    let walk = Walk::new(body, chain)?.holding(order);
     if walk.faces.is_empty() {
         return Err(refused(SheetBlendRefusal::NoFace));
     }
@@ -494,6 +506,9 @@ pub(super) struct Walk {
     /// The faces bounding every edge, in id order (none when the chain runs along several
     /// faces, each edge bounded by its own).
     pub(super) faces: Vec<FaceId>,
+    /// What the frames read on it have to hold. Only the terms of that order are read on the
+    /// face's own side where an edge's way is not determined ([`way`]).
+    order: EndOrder,
 }
 
 impl Walk {
@@ -554,7 +569,16 @@ impl Walk {
         }
         let faces = faces.unwrap_or_default();
         let _ = first;
-        Ok(Self { runs, faces })
+        Ok(Self {
+            runs,
+            faces,
+            order: EndOrder::G3,
+        })
+    }
+
+    /// The walk for frames that have to hold `order` alone.
+    pub(super) fn holding(self, order: EndOrder) -> Self {
+        Self { order, ..self }
     }
 
     /// The first edge's middle (by parameter), as a station.
@@ -703,7 +727,10 @@ impl Walk {
         let (uv, along) = match u.geom() {
             UseGeom::Pcurve { curve, .. } => {
                 let uv = curve.point(s.t);
-                (uv, way(curve, s.t, run.inside(s.t), f.surface(), uv)?)
+                (
+                    uv,
+                    way(curve, s.t, run.inside(s.t), f.surface(), uv, self.order)?,
+                )
             }
             UseGeom::Point(p) => (*p, [0.0; 2]),
         };

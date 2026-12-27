@@ -6,7 +6,10 @@ use scx_num::interval::Ivl;
 use scx_num::rational::Rational;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
+
+use crate::EndOrder;
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 
@@ -23,28 +26,38 @@ pub(super) fn way(
     inside: Approach,
     surface: &Surface,
     uv: Point2,
+    order: EndOrder,
 ) -> Result<[f64; 2], SheetBlendError> {
     let way = match curve {
         Curve2::Nurbs(nurbs) => way_of(nurbs, t, inside),
         _ => Some(curve.jet::<1>(t, inside).d[0].to_array()).filter(|d| *d != [0.0; 2]),
     };
-    told(way, surface, uv)
+    told(way, surface, uv, order)
 }
 
-/// `way`, or where none is known no way, and that only where nothing hangs on it: the surface
-/// reads the same on every side of `uv`.
+/// `way`, or where none is known no way, and that only where nothing hangs on it: every term that
+/// `order` holds is the same on every side of `uv`.
 ///
 /// # Errors
 ///
-/// [`SheetBlendRefusal::NoWay`] where `uv` lies on a knot of the surface past which it is another:
-/// which side the face is on there is not determined, and none is taken for it.
-fn told(way: Option<[f64; 2]>, surface: &Surface, uv: Point2) -> Result<[f64; 2], SheetBlendError> {
+/// [`SheetBlendRefusal::NoWay`] where `uv` lies on a knot of the surface past which it is another
+/// in such a term: which side the face is on there is not determined, and none is taken for it.
+fn told(
+    way: Option<[f64; 2]>,
+    surface: &Surface,
+    uv: Point2,
+    order: EndOrder,
+) -> Result<[f64; 2], SheetBlendError> {
     if let Some(way) = way {
         return Ok(way);
     }
+    let most = order.conditions() - 1;
+    if smooth_by_knots(surface, uv, most) {
+        return Ok([0.0; 2]);
+    }
     let read = |sides: [Approach; 2]| {
         let j = surface.jet::<3>(uv, sides);
-        let orders = (0..=3).flat_map(|i| (0..=3 - i).map(move |k| (i, k)));
+        let orders = (0..=most).flat_map(|i| (0..=most - i).map(move |k| (i, k)));
         orders.map(|(i, k)| j.get(i, k)).collect::<Vec<_>>()
     };
     let (up, down) = (Approach::Above, Approach::Below);
@@ -57,6 +70,21 @@ fn told(way: Option<[f64; 2]>, surface: &Surface, uv: Point2) -> Result<[f64; 2]
     } else {
         Err(refused(SheetBlendRefusal::NoWay))
     }
+}
+
+/// Whether the knots of `surface` alone prove its partials up to the order `most` the same on every
+/// side of `uv`: across a knot met `m` times a surface of degree `p` has `p - m` of them.
+fn smooth_by_knots(surface: &Surface, uv: Point2, most: usize) -> bool {
+    let Surface::Nurbs(s) = surface else {
+        return false;
+    };
+    [(ParamAxis::U, uv.x), (ParamAxis::V, uv.y)]
+        .into_iter()
+        .all(|(axis, at)| {
+            #[allow(clippy::float_cmp)] // on the knot, as a jet's side is chosen
+            let times = s.knots(axis).iter().filter(|k| **k == at).count();
+            times == 0 || times + most <= s.degree(axis)
+        })
 }
 
 /// [`way`] of a NURBS curve: the first term of its displacement from its point at `t` that is not

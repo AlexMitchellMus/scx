@@ -659,6 +659,7 @@ fn a_slanting_edge_beside_the_knot_is_read_where_it_is() {
                 v(1.0, 0.0, 0.0),
                 Leave::Across,
                 0.1,
+                EndOrder::G3,
                 doc().resolution(),
             )
             .unwrap();
@@ -813,14 +814,14 @@ fn a_curve_that_stands_still_is_refused_on_a_knot() {
     for times in 1..=3 {
         let s = sheet(times, 0.0, false);
         for on in [[1.0, 0.3], [0.3, 1.0], [1.0, 1.0]] {
-            let no = told(None, &s, Point2::from_array(on));
+            let no = told(None, &s, Point2::from_array(on), EndOrder::G3);
             assert!(matches!(
                 no,
                 Err(SheetBlendError::Refused(SheetBlendRefusal::NoWay))
             ));
         }
         for off in [[0.0, 0.3], [0.3, 0.7], [1.5, 2.0]] {
-            let none = told(None, &s, Point2::from_array(off)).unwrap();
+            let none = told(None, &s, Point2::from_array(off), EndOrder::G3).unwrap();
             assert!(none == [0.0; 2], "{off:?}");
         }
     }
@@ -965,6 +966,61 @@ fn standing_still(body: &Brep, face: FaceId, edge: EdgeId, s: &Surface, at: [f64
     d.finish(&doc()).unwrap().0
 }
 
+/// The edge whose middle is at `(x, y, 0)`.
+fn edge_at(b: &Brep, [x, y]: [f64; 2]) -> EdgeId {
+    let near = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let middle = curve.point(0.5 * (interval.min() + interval.max()));
+            middle.distance(Point3::new(x, y, 0.0)) < 1e-9
+        }
+        EdgeShape::Collapsed => false,
+    };
+    b.edges().find(near).unwrap().id()
+}
+
+/// A flat square sheet up to the knot, its edge on the knot standing still at its middle; and that
+/// edge.
+fn still_sheet(times: usize) -> (Brep, EdgeId) {
+    let at = |x, y| Point2::new(x, y);
+    let s = sheet_over([10.0; 2], times, 0.0, false);
+    let corners = [at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)];
+    let sides = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+    let b = curved(&s, sides.collect());
+    let e = edge(&b, &s, [10.0, 5.0]);
+    let f = b.faces().next().unwrap().id();
+    (standing_still(&b, f, e, &s, [10.0, 5.0]), e)
+}
+
+/// As [`still_sheet`], the top of a box.
+fn still_box(times: usize) -> (Brep, EdgeId) {
+    let s = sheet_over([10.0; 2], times, 0.0, false);
+    let size = [10.0; 3].map(scx_num::units::Length::from_mm);
+    let below = scx_num::frame::Frame::new(
+        Point3::new(0.0, 0.0, -10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let made = crate::block(&below, size, &mut PlainCx::new().cx(&doc())).unwrap();
+    let b = made.body;
+    let e = edge_at(&b, [10.0, 5.0]);
+    let top = b
+        .edge(e)
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| {
+            let normal = b
+                .face(*f)
+                .unwrap()
+                .surface()
+                .normal(Point2::new(0.5, 0.5), [Approach::Above; 2]);
+            Vec3::from(normal.unwrap()).z.abs() > 0.5
+        })
+        .unwrap();
+    (standing_still(&b, top, e, &s, [10.0, 5.0]), e)
+}
+
 /// Where the way of the first edge is not determined at its middle, on a knot, no support face is
 /// chosen, and that is said by its own name: not that there is no face, and not by taking the
 /// other face of the edge.
@@ -981,7 +1037,16 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
         no_way(section_frames_across(b, &[e], to, 5, 0.1), what);
         no_way(section_frames_outward(b, &[e], to, 5), what);
         for leave in [Leave::Along, Leave::Across] {
-            let line = ChainLine::new(b, &[e], false, to, leave, 0.1, doc().resolution());
+            let line = ChainLine::new(
+                b,
+                &[e],
+                false,
+                to,
+                leave,
+                0.1,
+                EndOrder::G3,
+                doc().resolution(),
+            );
             assert!(
                 matches!(
                     line,
@@ -991,53 +1056,88 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
             );
         }
     };
-    let at = |x, y| Point2::new(x, y);
     for times in 1..=3 {
-        let s = sheet_over([10.0; 2], times, 0.0, false);
-        // a sheet of one face
-        let corners = [at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)];
-        let sides = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
-        let b = curved(&s, sides.collect());
-        let e = edge(&b, &s, [10.0, 5.0]);
-        let f = b.faces().next().unwrap().id();
-        let still = standing_still(&b, f, e, &s, [10.0, 5.0]);
-        ask(&still, e, v(1.0, 0.0, 0.0), "one face");
-
-        // a box: the wall beside the top is a plane, and keeps all of the way asked
-        let size = [10.0; 3].map(scx_num::units::Length::from_mm);
-        let below = scx_num::frame::Frame::new(
-            Point3::new(0.0, 0.0, -10.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        )
-        .unwrap();
-        let made = crate::block(&below, size, &mut PlainCx::new().cx(&doc())).unwrap();
-        let b = made.body;
-        let near = |e: &scx_brep::Edge<'_>| match e.shape() {
-            EdgeShape::Curve { curve, interval } => {
-                let middle = curve.point(0.5 * (interval.min() + interval.max()));
-                middle.distance(Point3::new(10.0, 5.0, 0.0)) < 1e-9
-            }
-            EdgeShape::Collapsed => false,
-        };
-        let e = b.edges().find(near).unwrap().id();
-        let top = b
-            .edge(e)
-            .unwrap()
-            .fins()
-            .map(|f| f.face)
-            .find(|f| {
-                let normal = b
-                    .face(*f)
-                    .unwrap()
-                    .surface()
-                    .normal(at(0.5, 0.5), [Approach::Above; 2]);
-                Vec3::from(normal.unwrap()).z.abs() > 0.5
-            })
-            .unwrap();
-        let still = standing_still(&b, top, e, &s, [10.0, 5.0]);
+        let (sheet, e) = still_sheet(times);
+        ask(&sheet, e, v(1.0, 0.0, 0.0), "one face");
+        // the wall beside the top is a plane, and keeps all of the way asked
+        let (block, e) = still_box(times);
         for to in [v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)] {
-            ask(&still, e, to, "a box");
+            ask(&block, e, to, "a box");
+        }
+    }
+}
+
+/// Where the way of an edge is not determined on a knot, a blend that holds no more than the
+/// surface keeps across the knot is made, the same as from the edge whose curve runs evenly; one
+/// that holds more is refused.
+#[test]
+fn an_undetermined_way_is_refused_only_above_what_the_knot_keeps() {
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let mut far = trimmed(&sheet_over([10.0; 2], 1, 0.0, false), &square, &[]).edit();
+    let moved = scx_num::math::Affine::translation(v(30.0, 0.0, 0.0));
+    far.transform(&moved, &doc()).unwrap();
+    let (far, _) = far.finish(&doc()).unwrap();
+    let to = edge_at(&far, [30.0, 5.0]);
+    for times in 1..=3 {
+        let even = trimmed(&sheet_over([10.0; 2], times, 0.0, false), &square, &[]);
+        let even = (edge_at(&even, [10.0, 5.0]), even);
+        for (still, e) in [still_sheet(times), still_box(times)] {
+            // at four stations none is the middle, where the face is chosen
+            for stations in [4, 5] {
+                let orders = [EndOrder::G0, EndOrder::G1, EndOrder::G2, EndOrder::G3];
+                for (held, order) in orders.into_iter().enumerate() {
+                    let side = |body, edge| BlendSide { body, edge, order };
+                    let blend = |b, e| {
+                        let mut cx = PlainCx::new();
+                        let made = blend_edges(
+                            side(b, e),
+                            side(&far, to),
+                            stations,
+                            [0.0; 2],
+                            &mut cx.cx(&doc()),
+                        )?;
+                        let face = made.made.body.face(made.made.faces).unwrap();
+                        let Surface::Nurbs(s) = face.surface() else {
+                            panic!("a blend's surface");
+                        };
+                        Ok::<_, SheetBlendError>((
+                            s.points().clone().into_points(),
+                            made.seams[0].angle_at_stations,
+                        ))
+                    };
+                    let got = blend(&still, e);
+                    let what = format!("{times} times, {order:?}, {stations} stations");
+                    if held + times > 3 {
+                        let no =
+                            matches!(got, Err(SheetBlendError::Refused(SheetBlendRefusal::NoWay)));
+                        assert!(no, "{what}: {got:?}");
+                    } else {
+                        let ((got, angle), (want, _)) =
+                            (got.unwrap(), blend(&even.1, even.0).unwrap());
+                        assert_eq!(got.len(), want.len(), "{what}");
+                        for (p, q) in got.iter().zip(&want) {
+                            assert!(p[2].abs() < 1e-12, "{what}: {p:?}");
+                            let off = p.iter().zip(q).map(|(a, b)| (a - b).abs());
+                            assert!(off.fold(0.0, f64::max) < 1e-9, "{what}: {p:?} {q:?}");
+                        }
+                        // at a crease no tangent plane is told
+                        assert_eq!(angle.is_nan(), times == 3 && stations == 5, "{what}");
+                    }
+                    // a chain is told the order as well
+                    let line = ChainLine::new(
+                        &still,
+                        &[e],
+                        false,
+                        v(1.0, 0.0, 0.0),
+                        Leave::Across,
+                        0.1,
+                        order,
+                        doc().resolution(),
+                    );
+                    let line = line.and_then(|l| l.frame_of(&l.at(0.5 * l.length())?));
+                    assert_eq!(line.is_ok(), held + times <= 3, "{what}: {line:?}");
+                }
+            }
         }
     }
 }
