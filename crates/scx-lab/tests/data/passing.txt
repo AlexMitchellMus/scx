@@ -143,6 +143,7 @@ scx cone_flat_rim touch_round_5
 scx cone_flat_rim touch_round_5_prove
 scx cone_flat_rim touch_round_quarter
 scx cone_flat_rim touch_round_quarter_prove
+scx cone_foot_round cone_twice
 scx cone_foot_round under_boss
 scx crossed_bores equal_round0_5
 scx crossed_bores equal_round0_5_nurbs
