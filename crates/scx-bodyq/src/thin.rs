@@ -12,9 +12,9 @@
 //! bracketed by [`faces_contact`], the contact search over the two faces, their edges and
 //! their vertices, with the aim [`Aim::Decide`]: until the bracket is above `below`, at or
 //! under it, or within the body's coincidence of it. A pair whose boxes are farther apart
-//! than `below` cannot be thin and is passed over. A tree of the boxes names the others before
-//! the first search, so a body of many faces does not look at every pair; each box is a unit of
-//! work, and so are 16 steps in the tree. Pairs are visited in face id order under one budget,
+//! than `below` cannot be thin and is passed over. The others are named before the first
+//! search, on a body of many faces by a tree of the boxes, so that not every pair is looked at;
+//! 16 tests of a pair or steps in the tree are a unit of work, and so is each box in it. Pairs are visited in face id order under one budget,
 //! so the same body gives the same places and the same work.
 //!
 //! **Which side.** The witness joins a point of each face. The region its midpoint lies in
@@ -45,6 +45,9 @@ const ROUND: f64 = 8.0 * f64::EPSILON;
 
 /// Steps in the tree of the faces' boxes to a unit of work.
 const STEPS_PER_UNIT: u32 = 16;
+
+/// The most faces whose pairs are looked at one after the other, without a tree.
+const SCANNED: usize = 20;
 
 /// How a thin place's gap stands against `below`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,16 +162,10 @@ pub fn thin_places(
         width: coincidence(body, None),
     };
     let mut found = Vec::new();
-    for (i, j) in near_pairs(&faces, below, budget, stop)? {
-        let (Some((a, ca)), Some((b, cb))) = (
-            faces.get(i).zip(corners.get(i)),
-            faces.get(j).zip(corners.get(j)),
-        ) else {
+    for (i, j) in near_pairs(&faces, &corners, below, budget, stop)? {
+        let (Some(a), Some(b)) = (faces.get(i), faces.get(j)) else {
             continue;
         };
-        if !ca.is_disjoint(cb) {
-            continue;
-        }
         let pair = [a.id(), b.id()];
         let closest = match faces_contact(body, &[pair[0]], body, &[pair[1]], aim, budget, stop) {
             Ok(c) => c,
@@ -225,41 +222,75 @@ fn corners_of(face: Face<'_>) -> BTreeSet<VertexId> {
         .collect()
 }
 
-/// The pairs of `faces` (by their places in it, the lower first, ascending) that may come within
-/// `below` of each other by their boxes. A unit for each face's box, and those of the tree.
-fn near_pairs(
-    faces: &[Face<'_>],
-    below: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<(usize, usize)>, BodyqError> {
-    let mut boxes = Vec::with_capacity(faces.len());
-    for f in faces {
-        stop.check()?;
-        budget.charge(1)?;
-        boxes.push(f.bounding_box());
-    }
-    pairs_within(&boxes, below, budget, stop)
-}
-
-/// The pairs of `boxes` that are not [`apart`] by `below`, ascending; one that is `None` is near
-/// every other. A unit, and a look at the stop, every [`STEPS_PER_UNIT`] steps of the tree and
-/// pairs of a face with no box.
-fn pairs_within(
-    boxes: &[Option<Extent3d>],
-    below: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<(usize, usize)>, BodyqError> {
+/// The charge of the box tests: a unit, and a look at the stop, every [`STEPS_PER_UNIT`].
+fn charged<'a>(
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+) -> impl FnMut() -> Result<(), BodyqError> + 'a {
     let mut steps = 0_u32;
-    let mut step = || -> Result<(), BodyqError> {
+    move || {
         if steps.is_multiple_of(STEPS_PER_UNIT) {
             stop.check()?;
             budget.charge(1)?;
         }
         steps = steps.wrapping_add(1);
         Ok(())
-    };
+    }
+}
+
+/// The pairs of `faces` (by their places in it, the lower first, ascending) that share no corner
+/// and may come within `below` of each other by their boxes.
+fn near_pairs(
+    faces: &[Face<'_>],
+    corners: &[BTreeSet<VertexId>],
+    below: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, BodyqError> {
+    // perf: a tree of a few boxes costs more than it spares, and most pairs of so few faces share a
+    // corner, so their boxes are not asked for. Both ways name the same pairs.
+    if faces.len() <= SCANNED {
+        let mut step = charged(budget, stop);
+        let mut pairs = Vec::new();
+        for (i, (a, ca)) in faces.iter().zip(corners).enumerate() {
+            for (j, (b, cb)) in faces.iter().zip(corners).enumerate().skip(i + 1) {
+                step()?;
+                if ca.is_disjoint(cb)
+                    && a.bounding_box()
+                        .zip(b.bounding_box())
+                        .is_none_or(|(a, b)| !apart(&a, &b, below))
+                {
+                    pairs.push((i, j));
+                }
+            }
+        }
+        return Ok(pairs);
+    }
+    let mut boxes = Vec::with_capacity(faces.len());
+    for f in faces {
+        stop.check()?;
+        budget.charge(1)?;
+        boxes.push(f.bounding_box());
+    }
+    let mut pairs = pairs_within(&boxes, below, budget, stop)?;
+    pairs.retain(|&(i, j)| {
+        corners
+            .get(i)
+            .zip(corners.get(j))
+            .is_some_and(|(a, b)| a.is_disjoint(b))
+    });
+    Ok(pairs)
+}
+
+/// The pairs of `boxes` that are not [`apart`] by `below`, ascending; one that is `None` is near
+/// every other. Steps of the tree and pairs of a face with no box are [`charged`].
+fn pairs_within(
+    boxes: &[Option<Extent3d>],
+    below: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, BodyqError> {
+    let mut step = charged(budget, stop);
     let (at, boxed): (Vec<usize>, Vec<Extent3d>) = boxes
         .iter()
         .enumerate()
@@ -445,7 +476,7 @@ mod tests {
             let faces: Vec<Face<'_>> = body.faces().collect();
             let boxes: Vec<_> = faces.iter().map(|f| f.bounding_box()).collect();
             for below in [1e-3, 0.5, 1.0, 1.0 + 1e-12, 2.0, 2.5, 100.0] {
-                let got = near_pairs(&faces, below, &mut Budget::unlimited(), &Stop::new());
+                let got = pairs_within(&boxes, below, &mut Budget::unlimited(), &Stop::new());
                 assert_eq!(got.unwrap(), scan(&boxes, below), "{below}");
             }
         }
@@ -488,6 +519,33 @@ mod tests {
         }
     }
 
+    /// A few faces and many, each named the way its number asks for: the pairs of a scan that share
+    /// no corner; and with a unit too few, or stopped, no answer.
+    #[test]
+    fn both_ways_name_the_pairs_of_a_scan() {
+        for n in [1, 2, 3, 5] {
+            let body = holed(n, Point3::new(0.0, 0.0, 0.0));
+            let faces: Vec<Face<'_>> = body.faces().collect();
+            let corners: Vec<_> = faces.iter().map(|f| corners_of(*f)).collect();
+            let boxes: Vec<_> = faces.iter().map(|f| f.bounding_box()).collect();
+            for below in [0.5, 1.0, 2.0, 100.0] {
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    near_pairs(&faces, &corners, below, budget, stop)
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut want = scan(&boxes, below);
+                want.retain(|&(i, j)| corners[i].is_disjoint(&corners[j]));
+                assert_eq!(ask(&mut budget, &stop).unwrap(), want, "{n} {below}");
+                assert!(matches!(
+                    ask(&mut Budget::new(budget.used() - 1), &stop),
+                    Err(BodyqError::Exhausted { .. })
+                ));
+                stop.set();
+                assert_eq!(ask(&mut budget, &stop), Err(BodyqError::Cancelled));
+            }
+        }
+    }
+
     /// Four times the holes take about four times the work to name the pairs, not sixteen times.
     #[test]
     fn the_work_of_the_boxes_grows_with_the_faces() {
@@ -495,7 +553,8 @@ mod tests {
             let body = holed(n, Point3::new(0.0, 0.0, 0.0));
             let faces: Vec<Face<'_>> = body.faces().collect();
             let mut budget = Budget::unlimited();
-            near_pairs(&faces, 0.5, &mut budget, &Stop::new()).unwrap();
+            let corners: Vec<_> = faces.iter().map(|f| corners_of(*f)).collect();
+            near_pairs(&faces, &corners, 0.5, &mut budget, &Stop::new()).unwrap();
             budget.used()
         };
         let (few, many) = (work(6), work(12));

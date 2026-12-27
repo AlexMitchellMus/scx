@@ -276,23 +276,23 @@ fn a_spent_budget_gives_what_was_found() {
 }
 
 /// Wherever the budget runs out, also while a search still queues its rims, the answer is what was
-/// found and that the budget ran out, never a body without a boundary. Among the ten faces' boxes
-/// there is no pair to name yet.
+/// found and that the budget ran out, never a body without a boundary. The first three
+/// units go to the 45 pairs of ten faces, before there is a pair to name:
+/// a limit of 0, 1 or 2 is `ThinError::Query`, every other `ThinError::Short`.
 #[test]
 fn any_budget_too_small_is_a_short_answer() {
     let s = slotted();
     let mut full = budget();
     let all = thin_places(&s.body, mm(5.0), &mut full, &Stop::new()).unwrap();
-    let mut paired = false;
     for units in 0..full.used() {
         match thin_places(&s.body, mm(5.0), &mut Budget::new(units), &Stop::new()) {
             Err(ThinError::Short(cut)) => {
                 assert!(matches!(cut.why, Short::Exhausted(_)), "{units}: {cut:?}");
                 assert_eq!(cut.found[..], all[..cut.found.len()], "{units}");
-                paired = true;
+                assert!(units >= 3, "{units}: {cut:?}");
             }
             Err(ThinError::Query(BodyqError::Exhausted { .. })) => {
-                assert!(!paired && units < 20, "{units}");
+                assert!(units < 3, "{units}");
             }
             r => panic!("{units} of {}: {r:?}", full.used()),
         }
