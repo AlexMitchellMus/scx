@@ -558,7 +558,8 @@ pub enum BlendWhy {
     /// The face is a net that runs on smoothly into the moved face and into another one, as a
     /// round between them does, and it is not read as a round of one radius. Moved as an
     /// ordinary face it would be cut where the moved face now passes, and touch it no more
-    /// (row `PF8350`).
+    /// (row `PF8350`). So too a round, a cylinder or a torus, that a third face cuts along its rails:
+    /// a bar out of its side, or a slot in it (row `PF9819`).
     Unread,
     /// The ball of a corner is picked, and it can't go along with the rounds that meet in it: they
     /// would not all have its new radius, or would be gone (row `PF9762`). A ball that was not

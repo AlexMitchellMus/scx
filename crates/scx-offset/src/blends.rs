@@ -73,7 +73,7 @@ use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
 use scx_local::blend::{FilletChain, Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
@@ -281,7 +281,7 @@ fn found_each(
         if picks == Picks::Read
             && moves == Moves::Offset
             && !asked.contains_key(&f)
-            && link::end_of_link(body, f)
+            && (link::end_of_link(body, f) || link::end_of_cut_link(body, f))
         {
             continue;
         }
@@ -2638,6 +2638,32 @@ fn middle_of(rail: scx_brep::Use<'_>) -> Option<(Point2, Vec3)> {
     Some((image.point(over.mid()), along.as_vec()))
 }
 
+/// The normal of `surface` at its foot of `p`, `None` where it has none or is not inverted.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] from the inversion onto a net.
+fn normal_near(
+    surface: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, OffsetError> {
+    let foot = match surface.invert(p, None, None, budget, stop) {
+        Ok(foot) => foot,
+        Err(e) => {
+            return match e.kind() {
+                ErrorKind::Cancelled => Err(OffsetError::Stopped),
+                ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+                _ => Ok(None),
+            };
+        }
+    };
+    Ok(surface
+        .normal(foot.foot().at, [Approach::Above; 2])
+        .map(scx_num::math::UnitVec3::as_vec))
+}
+
 /// Whether the torus `g` is a second round on the end of a cylinder of `chain`: it touches that
 /// round along one of its own circles, and none of the chain runs on from its two ends. It is
 /// tangent to the round as the next of a chain is, but stands on it. The torus of a rim, rolled
@@ -2751,6 +2777,30 @@ pub(crate) fn follow_asks(
     Ok(carried.iter().any(|c| of.contains(&c.face)))
 }
 
+/// Refuse an offset of `asks` that would leave a round of a moved face where it is, the round not
+/// among `carried` ([`turn::left_behind`]), as a direct move does: a bar out of a block's side cuts
+/// the round over it, and the lid moved away from it (row `PF9819`). The feature on a round that
+/// comes off first ([`crate::standing`]) is off by now.
+fn none_left(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: &[Carried],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Relied>, OffsetError> {
+    let asked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
+    let stays = |f: &FaceId| asks.iter().any(|a| a.0 == *f && a.1.mm() == 0.0);
+    let mut relied = Vec::new();
+    let left = turn::uncarried(body, &asked, carried, &mut relied, cx)?;
+    // the round ends of a link stay where they are ([`link`])
+    let moves = |&&(round, side): &&(FaceId, FaceId)| {
+        !stays(&side) && !link::end_of_link(body, round) && !link::end_of_cut_link(body, round)
+    };
+    match left.iter().find(moves) {
+        Some(&(round, _)) => Err(unsupported(round, BlendWhy::Unread)),
+        None => Ok(relied),
+    }
+}
+
 /// The offset of `asks` with the blends they touch carried (module docs), or `None` where
 /// they touch none.
 pub(crate) fn with_blends(
@@ -2760,16 +2810,28 @@ pub(crate) fn with_blends(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Gated>, OffsetError> {
+    with_blends_noted(body, own, asks, offsetting, &mut Vec::new(), cx)
+}
+
+/// [`with_blends`], with what the walls built were held to left in `noted`.
+fn with_blends_noted(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Gated>, OffsetError> {
     if let Some(off) = aside_of(body, own, asks, offsetting, cx)? {
-        return off
-            .back(body, offsetting, cx, |b, cx| {
-                match with_blends(b, own, asks, offsetting, cx)? {
-                    Some(gated) => Ok(Some(gated.done)),
-                    None => extend_resolved(b, asks, &[], offsetting, cx).map(|g| Some(g.done)),
-                }
-            })
-            .map(Gated::unpassed)
-            .map(Some);
+        let mut inner = Vec::new();
+        let done = off.back(body, offsetting, cx, |b, cx| {
+            match with_blends_noted(b, own, asks, offsetting, &mut inner, cx)? {
+                Some(gated) => Ok(Some(gated.done)),
+                None => extend_resolved(b, asks, &[], offsetting, cx).map(|g| Some(g.done)),
+            }
+        })?;
+        let done = off.hold(inner, noted, done, cx)?;
+        return Ok(Some(Gated::unpassed(done)));
     }
     flat_end::grown_at_round(body, asks, cx)?;
     let carried = found(
@@ -2780,12 +2842,41 @@ pub(crate) fn with_blends(
         (Picks::of(offsetting), opened(offsetting)),
         cx,
     )?;
-    if carried.is_empty() {
-        return Ok(None);
-    }
+    let relied = if matches!(offsetting, Offsetting::Faces) {
+        none_left(body, asks, &carried, cx)?
+    } else {
+        Vec::new()
+    };
+    let made = if !carried.is_empty() {
+        followed(body, own, asks, carried, offsetting, cx)?
+    } else if relied.is_empty() {
+        None
+    } else {
+        Some(extend_resolved(body, asks, &[], offsetting, cx)?)
+    };
+    made.map(|made| {
+        Ok(Gated {
+            done: Relied::hold_noted(relied, noted, made.done, cx)?,
+            ..made
+        })
+    })
+    .transpose()
+}
+
+/// [`with_blends`] of the rounds `carried`.
+fn followed(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    carried: Vec<Carried>,
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Gated>, OffsetError> {
     let able = cut_rounds(body, asks, &carried, offsetting);
+    let cut = cuts::first_cut(body, &carried);
     if able.is_empty() {
-        return carried_offset(body, own, asks, carried, offsetting, None, cx);
+        return carried_offset(body, own, asks, carried, offsetting, None, cx)
+            .map_err(|e| cuts::not_off(cut, e));
     }
     // The pin's own second try (`offset_faces_or_leave_rounds`, #37343, row `PF8061`): a round
     // that cannot follow the side moved in, its faces meeting nowhere near, or that would take a
@@ -2829,10 +2920,10 @@ pub(crate) fn with_blends(
             told?;
             (staying, None)
         }
-        Ok(None) | Err(_) => return first,
+        Ok(None) | Err(_) => return first.map_err(|e| cuts::not_off(cut, e)),
     };
     if staying.is_empty() {
-        return first;
+        return first.map_err(|e| cuts::not_off(cut, e));
     }
     let rest: Vec<Carried> = carried
         .into_iter()
@@ -2853,7 +2944,7 @@ pub(crate) fn with_blends(
         }
         // a second offset that was stopped or ran out has not said that the first stands
         Err(e) if e.spent() => Err(e),
-        Ok(_) | Err(_) => first,
+        Ok(_) | Err(_) => first.map_err(|e| cuts::not_off(cut, e)),
     }
 }
 
@@ -3117,7 +3208,12 @@ fn carried_through(
 /// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
 /// beside them that is not read is refused by name, as in a direct move ([`turn::all_read`]):
 /// the draft would leave it where it stands, or follow with the read ones alone.
-fn turned(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<Carried>, OffsetError> {
+/// So is a cylinder or torus another face cuts along its rails ([`turn::left_behind`]).
+fn turned(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<Carried>, Vec<Relied>), OffsetError> {
     let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
     let picks = (Picks::Not, &BTreeSet::new());
     let mut budget = cx.budget();
@@ -3127,7 +3223,14 @@ fn turned(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<Carried>
     if cx.promotes() {
         cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
     }
-    Ok(carried)
+    let mut relied = Vec::new();
+    let left = cx.metered(&mut budget, |cx| {
+        turn::uncarried(body, faces, &carried, &mut relied, cx)
+    })?;
+    if let Some(&(round, _)) = left.first() {
+        return Err(unsupported(round, BlendWhy::Unread));
+    }
+    Ok((carried, relied))
 }
 
 /// `body` with the faces `faces` turned by `turn` (a draft onto new surfaces), the blends on
@@ -3141,7 +3244,8 @@ pub(crate) fn turned_with_blends<K>(
     turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
     let on = |b: &Brep, carried: &[Carried], cx: &mut Cx<'_>| {
-        // nothing else follows: the blends that came off before were all there were
+        // nothing else follows: the blends that came off before were all there were, or a wall was
+        // only read
         if carried.is_empty() {
             return turn(b, cx);
         }
@@ -3153,28 +3257,31 @@ pub(crate) fn turned_with_blends<K>(
             cx,
             |removed, cx| turn(removed, cx).map(Some),
         )
+        .map_err(|e| cuts::not_off(cuts::first_cut(b, carried), e))
     };
     if let Some(off) = Aside::off(body, faces, &[], cx)? {
-        return off
-            .back(body, Offsetting::Faces, cx, |b, cx| {
-                let carried = turned(b, faces, cx)?;
-                on(b, &carried, cx).map(Some)
-            })
-            .map(Some);
+        let mut noted = Vec::new();
+        let done = off.back(body, Offsetting::Faces, cx, |b, cx| {
+            let (carried, relied) = turned(b, faces, cx)?;
+            let done = on(b, &carried, cx)?;
+            Relied::hold_noted(relied, &mut noted, done, cx).map(Some)
+        })?;
+        return off.hold(noted, &mut Vec::new(), done, cx).map(Some);
     }
-    let carried = turned(body, faces, cx)?;
-    if carried.is_empty() {
+    let (carried, relied) = turned(body, faces, cx)?;
+    if carried.is_empty() && relied.is_empty() {
         return Ok(None);
     }
-    on(body, &carried, cx).map(Some)
+    let done = on(body, &carried, cx)?;
+    Relied::hold(&relied, done, cx).map(Some)
 }
 
 /// [`turned`], with the blends that come off before them ([`Aside`]).
 fn turned_all(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<Carried>, OffsetError> {
     let Some(off) = Aside::off(body, faces, &[], cx)? else {
-        return turned(body, faces, cx);
+        return Ok(turned(body, faces, cx)?.0);
     };
-    let mut all = turned(off.body(), faces, cx)?;
+    let mut all = turned(off.body(), faces, cx)?.0;
     all.extend(off.carried().iter().cloned());
     Ok(all)
 }
@@ -3243,12 +3350,20 @@ mod feet;
 mod flat_end;
 mod hanging;
 mod link;
+mod mitre;
 mod mitred;
 mod nets;
+mod onward;
+mod relied;
 mod turn;
 pub(crate) use aside::Aside;
+pub(crate) use mitre::Neighbour;
+pub(crate) use relied::Relied;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
-pub(crate) use turn::{Turn, a_round_stops, heal, heal_picked, prepare_turn};
+pub(crate) use turn::{
+    LeftBehind, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
+    prepare_turn, reach_of, rolls_on,
+};
 
 // When two old round faces share an edge they meet directly. A swept
 // turn would put a new face between them. Recover that choice only at

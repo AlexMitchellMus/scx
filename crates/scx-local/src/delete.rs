@@ -12567,43 +12567,53 @@ fn fitted(draft: &Draft, f: FaceId, plan: &Plan) -> bool {
     })
 }
 
-/// The pin's fillet removal intersects its neighbours with their surfaces evaluated out of
-/// bounds over their domains grown by twice their size each way
-/// (`FilletRemoval::find_side_edge_extensions`, `expand_relative(2.0)`), and grows a face
-/// past its domain by its boundary spans (`grow_face`, `ExpandBoundarySpan`). A NURBS
-/// neighbour `f` is so continued here, by its end pieces' own polynomials
-/// ([`scx_surface::extend`], exact), into [`Work::wide`]. A continuation refused (a weight
-/// that would not stay positive) leaves the surface as it is, cut over its own domain.
+/// The parameters a net beside a round that comes off is continued over by its end pieces' own
+/// polynomials, and no others: twice its own range past each end, as the pin's fillet removal
+/// grows its neighbours' domains (`FilletRemoval::find_side_edge_extensions`,
+/// `expand_relative(2.0)`). A net that turns about an axis is continued round it no farther than
+/// [`turn_ends`]: the pin's growth takes an end piece of a wide turn past a half turn, where its
+/// weights do not stay positive, and the refusal would leave the net short along its rulings too.
+/// A direction the net repeats along is not continued. `None` for any other surface.
 ///
-/// A net that turns about an axis is continued round it no farther than [`turn_ends`]: the
-/// pin's growth takes an end piece of a wide turn past a half turn, where its weights do not
-/// stay positive, and the refusal would leave the net short along its rulings too.
-fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+/// `continue_nurbs` continues the wall over this very box, so what is proved of a net over it is
+/// proved of all that is built that way.
+#[must_use]
+pub fn wall_range(s: &Surface) -> Option<Extent2d> {
     /// The pin's growth of a neighbour's domain, in its own sizes each way.
     const PIN_GROWTH: f64 = 2.0;
-    if work.wide.contains_key(&f) {
-        return Ok(());
-    }
-    let s = work.body.face(f).ok_or_else(|| absent(f.into()))?.surface();
     let Surface::Nurbs(n) = s else {
-        return Ok(());
+        return None;
     };
     let d = n.domain();
     let turn = turn_ends(s, n, PIN_GROWTH);
     let grow = |axis: ParamAxis, e: Extent1d| match turn {
+        _ if n.period(axis).is_some() => Some(e),
         Some((turn, to)) if turn == axis => Some(to),
         _ => {
             let by = PIN_GROWTH * e.length();
             Extent1d::new(e.min() - by, e.max() + by)
         }
     };
-    let (Some(u), Some(v)) = (
-        grow(ParamAxis::U, d.x_interval()),
-        grow(ParamAxis::V, d.y_interval()),
-    ) else {
+    let u = grow(ParamAxis::U, d.x_interval())?;
+    let v = grow(ParamAxis::V, d.y_interval())?;
+    Some(Extent2d::from_intervals(u, v))
+}
+
+/// The pin's fillet removal intersects its neighbours with their surfaces evaluated out of
+/// bounds over their grown domains, and grows a face past its domain by its boundary spans
+/// (`grow_face`, `ExpandBoundarySpan`). A NURBS neighbour `f` is so continued here over
+/// [`wall_range`], by its end pieces' own polynomials ([`scx_surface::extend`], exact), into
+/// [`Work::wide`]. A continuation refused (a weight that would not stay positive) leaves the
+/// surface as it is, cut over its own domain.
+fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+    if work.wide.contains_key(&f) {
+        return Ok(());
+    }
+    let s = work.body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+    let Some(to) = wall_range(s) else {
         return Ok(());
     };
-    if let Ok(x) = scx_surface::extend(s, Extent2d::from_intervals(u, v)) {
+    if let Ok(x) = scx_surface::extend(s, to) {
         work.wide.insert(f, x.surface);
     }
     Ok(())
