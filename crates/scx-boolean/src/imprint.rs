@@ -6445,6 +6445,7 @@ mod loops_error_tests {
             ..FaceFace::default()
         };
         let found = Interference {
+            cuts: Vec::new(),
             pairs: Vec::new(),
             points: Vec::new(),
             spans: Vec::new(),

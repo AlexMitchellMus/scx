@@ -781,7 +781,7 @@ impl Sampling {
     }
 
     /// Keeps that the result owes `owed` for a search between these faces.
-    fn owe_on(&mut self, owed: Owed, faces: Vec<(Side, FaceId)>) {
+    pub(crate) fn owe_on(&mut self, owed: Owed, faces: Vec<(Side, FaceId)>) {
         let what = Rests::Search(owed);
         let taken = Taken { what, faces };
         if !self.taken.contains(&taken) {
