@@ -7321,6 +7321,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds all five, Full clean, the volume of the integral.
 - Row: none (scx right). Evidence: scx-blend `tests/law.rs`.
 
+### `crossed-cylinders-seam-by-the-node-refused`
+
+**solidcore refuses or spoils the Boolean of two crossing cylinders of nearly equal radii when the thicker one's seam runs close by the place where the section turns back.**
+- Input (PF9974): a cylinder of radius 25 along z and one of radius 25.00001 along x, both 200 long about the origin, the second's seam turned q degrees from the axes' common normal.
+- Truth: `pi 200 (R^2 + r^2)` less the common part `8 int_0^r sqrt(R^2 - y^2) sqrt(r^2 - y^2) dy`; the seam's place does not enter.
+- solidcore (pin e5dbdcde30, run): q 0, 1e-5, 37, 180, 0.072474, 0.088762 and 0.169967 right. q 0.051502 and 0.053748: union `Status(1001)`, intersection `NoSectorForNewEdgeuse`, difference `LoopLeftOpen`. q 0.051249: right volumes, but the intersection and the difference fail its own check.
+- scx: right at every one of these seams, within 1e-4 of the integral.
+- Row: none for the pin's refusal (scx right). Evidence: scx-boolean `tests/crossed_cylinders.rs`.
+
 ### `rotated-boxes-crossing-rounds-refused`
 
 **solidcore refuses to round the edges where two cubes joined at a turn meet (CornerUnsupported), at the turn where their edges cross and at turns a hair off it. The 20 edges between the cubes are lines between planes; where the join merges each pair of crossings into one vertex (off 0 to 1e-4) the rounds meet at setback corners, each of four rounds and the cube edges through the crossing, and are well defined; scx builds them.**

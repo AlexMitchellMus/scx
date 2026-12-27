@@ -54,7 +54,7 @@ use crate::faceface::{read_spindles, spindle_torus};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
 use crate::over_seam::{OverSeams, SeamMemo};
-use crate::own_crossing::OwnCrossings;
+use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::reading::Readings;
 use crate::sampled;
 use crate::together::together;
@@ -5320,39 +5320,20 @@ fn on_face(
     } else {
         false
     };
-    // PF10947: a cylinder's own seam over the neck of its section with a nearly equal cylinder. The
-    // branches pass farther apart there than the reach, so the seam is cut where each crosses it.
-    // Read as one touch it ran on uncut through the piece the other body takes away.
-    // perf: once per seam of a cylinder with a touch on another: arithmetic on the two frames.
-    // A seam has two fins, both of its one face; an open edge has one. No radial list is walked.
-    let mut fins = ed.fins();
-    let seam_wall = match (line_touches, fins.len(), fins.next(), fins.next()) {
-        (true, 2, Some(x), Some(y)) if x.face == y.face => ops.of(side).face(x.face),
-        _ => None,
+    // A seam can dip less than the reach between two branches of the section (#698): it is
+    // split where each crosses it. One that passes as close outside, the section off it, meets
+    // nothing: a place on it there would be on neither body's edge.
+    let past = if let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) {
+        crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), k, reach)
+    } else {
+        None
     };
-    let seam_crossed = |t: f64| {
-        seam_wall
-            .and_then(|g| Some((g.surface(), g.uv_box()?)))
-            .is_some_and(|(wall, over)| {
-                scx_ssi::analytic::seam_crossed(
-                    (wall, &over),
-                    (fc.surface(), &uv_box),
-                    [acc, face_acc].map(Option::unwrap_or_default),
-                    ops.a.resolution(),
-                    curve.point(t),
-                )
-            })
-    };
+    let clear = past == Some(SeamPast::Clear);
     let cylinder_crossings = |t: f64| -> Option<[f64; 2]> {
         let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) else {
             return None;
         };
-        // A seam can dip less than the reach between two distinct branches (#698).
-        // Split it where each branch crosses it, leaving the middle of the dip intact.
-        if !planes_cross
-            && !seam_crossed(t)
-            && !crate::own_crossing::through_wall(ops.of(side), ed, k, reach)
-        {
+        if !planes_cross && !matches!(past, Some(SeamPast::Cuts { .. })) {
             return None;
         }
         crate::faceface::proved_cylinder_crossings(l, *interval, k, t, reach)
@@ -5519,6 +5500,10 @@ fn on_face(
     let hits: Vec<CurveSurfaceHit> = hits
         .into_iter()
         .flat_map(|h| match h {
+            CurveSurfaceHit::Point {
+                contact: HitContact::Tangent,
+                ..
+            } if clear => vec![],
             CurveSurfaceHit::Point {
                 t,
                 contact: HitContact::Tangent,

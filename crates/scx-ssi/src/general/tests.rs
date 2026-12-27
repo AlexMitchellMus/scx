@@ -1900,6 +1900,7 @@ fn proof_and_empty_answer([a, b]: &[(Surface, Extent2d); 2]) -> [[bool; 2]; 2] {
             res(),
             zone(),
             super::Rule::CERTIFIED,
+            &[],
             &mut budget,
             &stop,
         )
@@ -2395,6 +2396,7 @@ fn a_search_that_lands_on_no_start_owes_its_empty_answer() {
         res,
         res.approx(),
         super::Rule::SAMPLED,
+        &[],
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -2479,6 +2481,7 @@ fn a_search_that_finds_one_curve_keeps_the_small_loop_beside_it() {
             res(),
             zone(),
             super::Rule::SAMPLED,
+            &[],
             &mut Budget::unlimited(),
             &Stop::new(),
         );

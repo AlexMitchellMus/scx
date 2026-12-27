@@ -25,7 +25,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
@@ -252,6 +252,263 @@ fn a_cylinder_seam_crosses_both_branches_of_a_shallow_dip() {
             let found =
                 scx_check::check(&body, &mut plain.cx(&doc), scx_check::Scope::Full).unwrap();
             assert!(found.is_proved(), "{case}: {found:?}");
+        }
+    }
+}
+
+/// Row `PF9974`: the seam of the equal or thicker of two crossing cylinders, put where it dips by
+/// `dip` into the other's wall. Where the section goes round farther than the resolution from it
+/// the seam crosses twice (the first four and the last of 60, whose height tells the two lines apart);
+/// nearer, that is one touch. Both seams
+/// on the axes' common normal, one passing a hair over the other wall, add no vertex between
+/// two necks. The last wall's axis is off the other's, and its crest, its seam on it, a hair short
+/// of the other wall. Every order builds the volume of the integral.
+#[test]
+fn a_seam_anywhere_on_either_of_two_crossed_cylinders_changes_nothing() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let up = |dip: f64, r: f64| {
+        let c = (25.0 - dip) / r;
+        [0.0, ((1.0 - c) * (1.0 + c)).sqrt(), c]
+    };
+    let side = [0.0, 1.0, 0.0];
+    for (r, apart, a_seam, b_seam) in [
+        (25.0, 0.0, side, up(1e-6, 25.0)),
+        (25.0, 0.0, side, up(1e-5, 25.0)),
+        (25.00001, 0.0, side, up(9e-6, 25.00001)),
+        (25.001, 0.0, side, up(1e-3, 25.001)),
+        (25.001, 0.0, side, up(1e-7, 25.001)),
+        (60.0, 0.0, side, up(1e-6, 60.0)),
+        (60.0, 0.0, side, up(1e-5, 60.0)),
+        (24.999999, 0.0, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+        (22.0, 2.999_999_5, side, [0.0, 0.0, 1.0]),
+    ] {
+        let a = frame([-150.0, 0.0, 0.0], [1.0, 0.0, 0.0], a_seam);
+        let [_, s, c] = b_seam;
+        let b = frame([0.0, -150.0, apart], [0.0, 1.0, 0.0], [s, 0.0, c]);
+        let a = cylinder(&a, mm(25.0), mm(300.0), &doc).unwrap().body;
+        let b = cylinder(&b, mm(r), mm(300.0), &doc).unwrap().body;
+        let both = common(r.max(25.0), r.min(25.0), apart);
+        let [va, vb] = [25.0, r].map(|r| PI * r * r * 300.0);
+        for (x, y, op, want) in [
+            (&a, &b, BooleanOp::Union, va + vb - both),
+            (&b, &a, BooleanOp::Union, va + vb - both),
+            (&a, &b, BooleanOp::Intersect, both),
+            (&b, &a, BooleanOp::Intersect, both),
+            (&a, &b, BooleanOp::Subtract, va - both),
+            (&b, &a, BooleanOp::Subtract, vb - both),
+        ] {
+            let case = format!("r {r} apart {apart} seam {b_seam:?} {op:?}");
+            let body = try_run(x, y, op).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let got = volume(&body);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} vs {want}");
+        }
+    }
+}
+
+/// Row `PF9974`: a cylinder of 12 or 22 whose crest, its seam on it, stops 5e-8 or 5e-7 short of the wall
+/// of the 25 it crosses. The section's two branches pass each other 0.003 to 0.01 apart there, and the
+/// seam crosses each: two vertices of the body in either order, sampled or proved. The sampled trace
+/// joined the branches in one point between them. Of 1.6e-12 short they pass the middle 9e-6 off, within
+/// the resolution: there the seam's crossings, 1.8e-5 apart, are one place, the node.
+#[test]
+fn a_seam_through_a_neck_keeps_both_its_crossings_in_either_mode() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let a = frame([-150.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let a = cylinder(&a, mm(25.0), mm(300.0), &doc).unwrap().body;
+    for r in [12.0, 22.0] {
+        for (gap, places) in [(5e-8, 2), (5e-7, 2), (1.6e-12, 1)] {
+            let apart = 25.0 - r - gap;
+            let b = frame([0.0, -150.0, apart], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+            let b = cylinder(&b, mm(r), mm(300.0), &doc).unwrap().body;
+            let want = PI * 300.0 * (25.0 * 25.0 + r * r) - common(25.0, r, apart);
+            let neck = (25.0_f64 * 25.0 - (25.0 - gap) * (25.0 - gap)).sqrt();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (x, y) in [(&a, &b), (&b, &a)] {
+                    let case = format!("r {r} gap {gap:e} {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let body = boolean(x, y, BooleanOp::Union, &mut cx)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                        .body;
+                    let got = volume(&body);
+                    assert!((got - want).abs() < 1e-5, "{case}: {got} vs {want}");
+                    let ends = body.vertices().map(scx_brep::Vertex::point);
+                    let by_neck = ends.filter(|p| p.z > 24.9 && p.y.abs() < 0.1);
+                    let by: Vec<f64> = by_neck.map(|p| p.y).collect();
+                    assert_eq!(by.len(), places, "{case}: {by:?}");
+                    assert!(
+                        by.iter().all(|y| (y.abs() - neck).abs() < 1e-5),
+                        "{case}: {by:?}"
+                    );
+                    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                    // By a node the walls stay so near each other that the check may not decide how
+                    // deep they cross. It finds nothing wrong.
+                    assert!(found.list.is_empty(), "{case}: {found:?}");
+                    assert!(places == 1 || found.is_clean(), "{case}: {found:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Equal bars crossing square at the origin and 1e5 out, the seam of one on a point the section's branches
+/// cross at and the other's 0 to 2e-4 beside it. Within the resolution the node is on that seam, though the
+/// crossings beside it are up to `sqrt 2` times as far off; past it the seam cuts both branches, each
+/// crossing told from the place where the two seams pass each other. Far out the heights' difference says
+/// nothing of a seam that near; how far across it stands does.
+#[test]
+fn a_seam_by_the_node_of_two_equal_bars_is_on_it_only_within_the_resolution() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    for (far, r) in [(0.0, 0.5), (0.0, 5.0), (0.0, 50.0), (1e5, 0.5), (1e5, 5.0)] {
+        let bar = |axis: [f64; 3], seam: [f64; 3]| {
+            let [x, y, z] = axis.map(|c| -2.0 * r * c);
+            let f = frame([far + x, y - 0.7 * far, z + 0.3 * far], axis, seam);
+            cylinder(&f, mm(r), mm(4.0 * r), &doc).unwrap().body
+        };
+        let b = bar([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let (whole, both) = (PI * 4.0 * r * r * r, 16.0 / 3.0 * r * r * r);
+        for off in [0.0, 8e-6, 1e-5, 2e-5, 2e-4] {
+            let (sin, cos) = scx_num::fmath::sin_cos(off / r);
+            let a = bar([0.0, 0.0, 1.0], [-sin, cos, 0.0]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (op, want) in [
+                    (BooleanOp::Intersect, both),
+                    (BooleanOp::Union, 2.0 * whole - both),
+                ] {
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let case = format!("{far} r {r} off {off} {op:?} {proofs:?}");
+                    let body = boolean(&a, &b, op, &mut cx)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                        .body;
+                    let got = volume(&body);
+                    assert!((got - want).abs() < 1e-6 * want, "{case}: {got} vs {want}");
+                    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(found.is_clean(), "{case}: {found:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Row `PF10092`: two bars of 5 crossing square, the seam of one a hair to 0.12 degrees round from a
+/// point the section's branches cross at: off it by up to 0.01, it crosses each branch beside the node.
+#[test]
+fn a_seam_beside_the_node_of_two_equal_bars_is_none_of_it() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let a = frame([-20.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let a = cylinder(&a, mm(5.0), mm(40.0), &doc).unwrap().body;
+    for degrees in [0.0, 0.001, 0.02, 0.1, 0.12] {
+        let (sin, cos) = scx_num::fmath::sin_cos(f64::to_radians(degrees));
+        let b = frame([0.0, -20.0, 0.0], [0.0, 1.0, 0.0], [sin, 0.0, cos]);
+        let b = cylinder(&b, mm(5.0), mm(40.0), &doc).unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (x, y) in [(&a, &b), (&b, &a)] {
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let body = boolean(x, y, BooleanOp::Intersect, &mut cx)
+                    .unwrap_or_else(|e| panic!("{degrees} {proofs:?}: {e:?}"))
+                    .body;
+                let got = volume(&body);
+                assert!(
+                    (got - 2000.0 / 3.0).abs() < 1e-5,
+                    "{degrees} {proofs:?}: {got}"
+                );
+                let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(found.is_clean(), "{degrees} {proofs:?}: {found:?}");
+            }
+        }
+    }
+}
+
+/// Row `PF9974`: necks at which the section and the seam both read one node, and the common part and the
+/// sampled union build. 5e-9 short of the wall of 25, the branches turn by the neck on 2.4e-4, tighter
+/// than a trace can tell. In a wall of 1000 whose crest is at (-600, -768, 224), 1.8e-9 short, the bend is
+/// 7.6e-4, but the coordinates tell the height to 2e-10 only, which moves the branches by 1e-4.
+#[test]
+fn a_seam_at_a_neck_too_tight_to_part_is_one_node() {
+    let mm = Length::from_mm;
+    let straight = |a: [f64; 3]| a;
+    let turned = |[x, y, z]: [f64; 3]| {
+        let (x, z) = (0.8 * x - 0.6 * z, 0.6 * x + 0.8 * z);
+        [x, 0.28 * y - 0.96 * z, 0.96 * y + 0.28 * z]
+    };
+    let gap = 7.6e-4 * 2.5 * 7.6e-4 * 2.5 / 2000.0;
+    for (big, r, gap, half, turn) in [
+        (
+            25.0,
+            12.0,
+            5e-9,
+            150.0,
+            &straight as &dyn Fn([f64; 3]) -> [f64; 3],
+        ),
+        (1000.0, 400.0, gap, 3000.0, &turned),
+    ] {
+        let doc = Document::default();
+        let apart = big - r - gap;
+        let bar = |radius: f64, o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+            let f = frame(turn(o), turn(z), turn(x));
+            cylinder(&f, mm(radius), mm(2.0 * half), &doc).unwrap().body
+        };
+        let a = bar(big, [-half, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let b = bar(r, [0.0, -half, apart], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let both = common(big, r, apart);
+        let whole = PI * 2.0 * half * (big * big + r * r) - both;
+        for (op, proofs, want) in [
+            (BooleanOp::Intersect, Proofs::Sample, both),
+            (BooleanOp::Union, Proofs::Sample, whole),
+        ] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&a, &b, op, &mut cx).unwrap().body;
+            assert!((volume(&body) - want).abs() < 1e-9 * want, "{big} {op:?}");
+            let [x, y, z] = turn([0.0, 0.0, big]);
+            let crest = Point3::new(x, y, z);
+            let node = body
+                .vertices()
+                .filter(|v| (v.point() - crest).length() < 0.1);
+            assert_eq!(node.count(), 1, "{big} {op:?}");
+            let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.is_clean(), "{big} {op:?}: {found:?}");
+        }
+    }
+}
+
+/// Row `PF9974`: what one of two equal cylinders crossing square leaves of the other is two halves,
+/// `|x| > |y|` at every height, that meet at the section's two nodes alone, wherever the seams are.
+/// The operation says so at both, and the Full check finds nothing else.
+#[test]
+fn what_is_left_of_two_equal_cylinders_is_said_to_touch_itself_at_both_nodes() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let a = frame([-150.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let a = cylinder(&a, mm(25.0), mm(300.0), &doc).unwrap().body;
+    for dip in [1e-6_f64, 1e-5, 1e-4] {
+        let c = (25.0 - dip) / 25.0;
+        let seam = [((1.0 - c) * (1.0 + c)).sqrt(), 0.0, c];
+        let b = frame([0.0, -150.0, 0.0], [0.0, 1.0, 0.0], seam);
+        let b = cylinder(&b, mm(25.0), mm(300.0), &doc).unwrap().body;
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(x, y, BooleanOp::Subtract, &mut cx).unwrap();
+            let mut said: Vec<f64> = done
+                .report
+                .warnings
+                .iter()
+                .filter_map(|w| match w.kind {
+                    WarningKind::Pinched { at: [.., z] } => Some(z.mm()),
+                    _ => None,
+                })
+                .collect();
+            said.sort_by(f64::total_cmp);
+            assert_eq!(said.len(), 2, "dip {dip}: {:?}", done.report.warnings);
+            assert!((said[0] + 25.0).abs() < 1e-5 && (said[1] - 25.0).abs() < 1e-5);
+            let report = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert_eq!(report.list.len(), 2, "dip {dip}: {report:?}");
         }
     }
 }
