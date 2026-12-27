@@ -759,7 +759,11 @@ fn moved_as_given(
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
-    let carry = map.map(|map| Carry { map, faces: moved });
+    let carry = map.map(|map| Carry {
+        map,
+        faces: moved,
+        promotes: cx.promotes(),
+    });
     let mut done = match read_beside(body, &with, cx)? {
         Some(nets) => {
             let done = replace_carrying(&nets.body, &with, carry, cx)?;
