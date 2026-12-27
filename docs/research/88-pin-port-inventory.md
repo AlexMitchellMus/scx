@@ -170807,7 +170807,7 @@ where the wall's directions are far from square the box never closed. The step s
 - A face replacement settles its debts on its own result; before, `move_faces` lost them (the retries' one level up: PF9791).
 - pin: builds all six pairs of the author's lofts with the closed-form volumes; so does scx now.
 - Left: two lines of radius 1 a tenth of a tolerance past a rim are told as overlaps, as before; a touch 2e4 from the origin may be told as several overlaps; a piece beside a side is kept across a crease (PF9474), a seam that is itself a crease is read as smooth (PF9475), a Tangent hit is told without a proof that the curve is near (PF9476).
-- sampled: none. retries: none. slow-downs: a second image per foot box, 72 unchanged tests of nurbs_hits +0.7% instructions in all, before the narrowing.
+- sampled: none. retries: none. slow-downs: a second image per foot box, 72 unchanged tests of nurbs_hits +0.7% instructions in all, before the narrowing. A contact told at two parameters a rounding apart takes a step or two to be one: a raised ball's Full check 6,700 to 6,732 units.
 - Tests: scx-make `loft_on_flared_loft`, scx-surface `nurbs_hits`.
 
 ### PF9428 as built (12-26, from PR #571)
