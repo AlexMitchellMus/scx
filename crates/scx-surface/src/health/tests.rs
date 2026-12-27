@@ -1964,8 +1964,14 @@ fn a_round_about_an_upright_of_more_than_a_turn_is_flagged() {
 
 /// A surface turned about the line `x = y = h` from its pole `(h, h, h)`: the points of `section` a unit
 /// above the second row, clamped spans of degree `q` across. The second row's points are a
-/// rounding apart in height, so no equal bits make the rows the pole.
+/// rounding apart in height, each span's end from its start too, so no equal bits make the rows the
+/// pole (a rounding inside the spans alone would not keep them from it, PF9975).
 fn turned_through(section: &[[f64; 2]], q: usize) -> NurbsSurface<3> {
+    raised_through(section, q, |j| j.div_ceil(q) % 2)
+}
+
+/// [`turned_through`], the second row's point `j` raised by `up(j)` roundings.
+fn raised_through(section: &[[f64; 2]], q: usize, up: impl Fn(usize) -> usize) -> NurbsSurface<3> {
     let h = 0.75;
     let spans = (section.len() - 1) / q;
     let inner: Vec<f64> = (1..spans)
@@ -1973,7 +1979,7 @@ fn turned_through(section: &[[f64; 2]], q: usize) -> NurbsSurface<3> {
         .collect();
     surface(clamped(2, &[]), clamped(q, &inner), |i, j| match i {
         0 => [h; 3],
-        1 => [h, h, 1.75 + (j % 2) as f64 * f64::EPSILON],
+        1 => [h, h, 1.75 + up(j) as f64 * f64::EPSILON],
         _ => [h + section[j][0], h + section[j][1], 2.75],
     })
 }
@@ -2022,6 +2028,31 @@ fn a_section_that_repeats_a_quarter_through_net_points_on_the_axis_is_flagged() 
         for quarters in 1..=5 {
             let s = of(quarters, &|_| off);
             assert_eq!(row_flagged(&s), quarters == 5, "{start} {quarters}");
+        }
+    }
+}
+
+/// The row's flag is of a pinch, not of a surface that lies on itself. Where the second row's points are
+/// the pole's by their own bits, or a rounding off inside the spans alone (PF9975), no iso line but
+/// the side is a point however far the section goes round, and five quarters are not flagged
+/// either, though the fifth lies on the first. That is not asked here.
+#[test]
+fn a_row_that_is_the_pole_by_its_bits_is_no_pinch_however_far_round() {
+    let quarter = [
+        [1.0, 0.0],
+        [1.0, 0.25],
+        [1.0, 0.5],
+        [0.75, 0.75],
+        [0.5, 1.0],
+        [0.25, 1.0],
+    ];
+    for quarters in 1..=5 {
+        let points: Vec<_> = (0..=6 * quarters)
+            .map(|j| quarter_turns(quarter[j % 6], j / 6))
+            .collect();
+        for (how, up) in [("equal", 0), ("inside", 1)] {
+            let s = raised_through(&points, 6, |j| up * (j % 2));
+            assert!(!row_flagged(&s), "{how} {quarters}");
         }
     }
 }
