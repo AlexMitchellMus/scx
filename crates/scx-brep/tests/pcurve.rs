@@ -3385,6 +3385,7 @@ fn an_edge_fitted_once_is_taken_again_after_a_thousand_others() {
     assert_eq!((fits, again), (order, work));
     let (before, late) = uses.split_at(first.len());
     assert_eq!(before, first);
+    assert_eq!(late.len(), 2);
     for (u, v) in late.iter().zip([&first[0], &first[first.len() - 1]]) {
         assert_eq!((u.edge, &u.geom, &u.bound), (v.edge, &v.geom, &v.bound));
     }
