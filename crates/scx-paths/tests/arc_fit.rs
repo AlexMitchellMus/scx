@@ -346,3 +346,34 @@ fn an_arc_almost_straight_ends_on_its_point() {
         }
     }
 }
+
+/// Far out a short leg can be less than one step of the joint's coordinates: stored, it has no
+/// length or runs another way. There is no biarc then, either way round; with the same directions
+/// over a chord whose short leg the coordinates do hold there is one, as asked.
+#[test]
+fn a_leg_the_coordinates_cannot_hold_is_no_biarc() {
+    let (far, step) = (34_359_738_368.0, 1.0 / 131_072.0);
+    let from = p(far, far, 0.0);
+    assert!(from.x + step > from.x && from.x + step / 4.0 == from.x);
+    let t = unit(1.0, 0.005, 0.0);
+    for steps in [128.0, 1.0] {
+        let to = p(far + steps * step, far, 0.0);
+        for t in [t, -t] {
+            assert_eq!(biarc(from, t, to, -t), None, "{steps}");
+            assert_eq!(biarc(to, t, from, -t), None, "{steps}");
+        }
+    }
+    let to = p(far + 8192.0, far, 0.0);
+    for t in [t, -t] {
+        for (a, b) in [(from, to), (to, from)] {
+            let [first, second] = biarc(a, t, b, -t).unwrap();
+            let ((leaves, joint), (on, arrives)) =
+                (first.tangents().unwrap(), second.tangents().unwrap());
+            let as_asked = |is: Vec3, asked: Vec3| (is - asked).length() < 1e-5;
+            assert!(first.start() == a && as_asked(leaves, *t), "{first:?}");
+            assert!(as_asked(joint, on), "{first:?} {second:?}");
+            assert!(second.end().distance(b) < 1e-4, "{second:?}");
+            assert!(as_asked(arrives, *-t), "{second:?}");
+        }
+    }
+}
