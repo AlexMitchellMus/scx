@@ -20,18 +20,20 @@
 // Truth with four rails: a station is a square on a level plane with its corners on the rails,
 // so the solid is three frustums stacked,
 //   V = sum over k of dz (A(k) + A(k+1) + sqrt(A(k) A(k+1))) / 3, A = (2 h)^2:
-// 1320.001268 at rise 0.5, 2375.066214 at 0.9, 12965.669411 at 5. A smooth skin rounds the two
-// rims between the frustums: the loft holds the rails, polylines that turn there, within its
-// tolerance (1e-4 of its size, some 9e-3 mm), and the volume comes out a little off (scx 2.50 mm3
-// at rise 0.5, solidcore 2.19).
+// 1320.001268 at rise 0.5, 2375.066214 at 0.9, 12965.669411 at 5. The rails are polylines that turn at
+// the two rims between the frustums, and so do the walls, each cut into three faces there (PF10626;
+// one smooth wall before, 2.50 mm3 off at rise 0.5). solidcore keeps one smooth wall a side, which
+// rounds the rims within the loft's tolerance (1e-4 of its size, some 9e-3 mm): 2.19 mm3 off.
 //
 // Rounds, truth: between plane walls a level section stays a square, 2 w(z) wide, w the wall's
 // profile with its rounds, so what they take off is the integral of 4 (wall^2 - w^2) over z:
 //   rise 5    top 0.5 (28 degrees)      159.145458     bot 1 (178.5 degrees)  0.0000599
 //   rise 0.5  top 0.1 (2.85 degrees)     88.367952   (solidcore refuses, bug:round-on-a-knife-edge-refused)
 //
-// Counts: each side makes one wall and two caps close them, 6 faces, 12 edges, however a
-// section is drawn: one nurbs curve round it is cut at the square's corners.
+// Counts: each side makes three walls and two caps close them, 14 faces, 28 edges, however a
+// section is drawn: one nurbs curve round it is cut at the square's corners (solidcore 6 and 12).
+// At the lowest rises a rim turns by less than the loft's tolerance shows, as a smooth rail drawn
+// in chords does, and stays smooth; so the counts and the volume are asked from rise 0.5 up.
 
 describe("dish_loft_rails", "Shallow dish lofted through four level squares on corner rails, its middle starting level");
 
@@ -73,7 +75,17 @@ for i in 0..4 {
 }
 
 let body = rail_loft(frames, squares, guides, #{ wires: wires });
-expect(body, #{ check: "clean", faces: 6, edges: 12 });
+expect(body, #{ check: "clean" });
+if rise >= 0.5 {
+    expect(body, #{ faces: 14, edges: 28 });
+    let v = 0.0;
+    for k in 0..3 {
+        let a = 4.0 * h[k] * h[k];
+        let b = 4.0 * h[k + 1] * h[k + 1];
+        v += (z[k + 1] - z[k]) * (a + b + 4.0 * h[k] * h[k + 1]) / 3.0;
+    }
+    expect(body, #{ volume: [v, 1e-6] });
+}
 show(body);
 
 if top > 0.0 || bot > 0.0 {

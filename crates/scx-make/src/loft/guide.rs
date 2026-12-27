@@ -42,11 +42,29 @@
 //! So a wall away from the rails moves, within what the loft leaves free there, at the tolerance
 //! where the first station is asked for, and at no other.
 //!
-//! **Beside a rail's corner.** The skin runs smooth through a wire where a rail turns a corner (a
-//! polyline's, met at a section), and bows off the rail on both sides of it by about the turn times
+//! **A rail that turns a corner at a section.** So does the skin: a crease is an edge, and the walls
+//! are cut into faces there ([`Loft::with_corners`]'s skin, each piece between corners on its own).
+//! Smooth through it, the loft held the rail only by stations crowded beside the section, and one
+//! bent face rounded the edge off by up to the tolerance (PF10626). The plain loft the stations are
+//! read from turns the same corners ([`rails`](super::rails)). Asked of the sections, before any
+//! skin is measured, and only of a loft with free ends that is written as several faces: an open
+//! sheet, one face, runs smooth. A smooth rail drawn as a dense polyline turns at every vertex, and
+//! is no corner ([`corner_at`]).
+//!
+//! **Beside a rail's corner elsewhere.** The skin runs smooth through a station where a rail turns
+//! a corner, and bows off the rail on both sides of it by about the turn times
 //! the wires' step there. A span refined on one side of such a wire is refined on the other
 //! ([`beside_corners`]): refined where the bound fails alone, the dish's stations all came to one
 //! side of each corner, the other left at the whole tolerance.
+//!
+//! **A rail along an edge.** A rail through a corner of every section runs along the edge between
+//! two walls, and lies on both. The distance to the skin is then no proof: beside a flat wall that
+//! reaches past the rail it is nothing, while the edge and the wall on its other side bow off (four
+//! rails of two straight pieces round rectangles that widen one way gave the volume of a parabola,
+//! PF10626; the pin measures each wall the rail's ends lie on, #41707). Such a span is measured
+//! against the edge itself ([`line_bound`]): where two walls meet, where a wall turns a corner
+//! inside, and at the side of an open sheet. Both walls run through the edge, so they are held too.
+//! A rail that meets a section's corner farther off than the tolerance is not along the edge.
 //!
 //! **Not local.** 75 §4.4 asked to re-skin only the spans a station changes "where the
 //! interpolation is local". A skin of degree 2 or more interpolates globally (a banded solve
@@ -66,9 +84,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::certificate::{Node, SpanBound, span_bound};
+use scx_surface::certificate::{Node, SpanBound, line_bound, span_bound};
 
-use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailHeld, RailSpan};
+use super::build::{Loft, LoftCertificate, LoftEnd, LoftFaces, Plan, RailHeld, RailSpan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
 use super::grid::Flat;
@@ -169,15 +187,13 @@ fn beside_corners(
     failing: &mut Vec<usize>,
     rails: &[NurbsCurve<3>],
     wires: &[Held],
+    corners: &[usize],
     tol: f64,
 ) -> Result<(), LoftError> {
-    let turns = |k: usize| -> Result<bool, LoftError> {
-        for (rail, node) in rails.iter().zip(wires.get(k).iter().flat_map(|w| &w.nodes)) {
-            if corner_at(rail, node.t, tol)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    // A wire the skin turns a corner at too has nothing bowing off beside it.
+    let turns = |k: usize| match wires.get(k) {
+        Some(w) if !corners.contains(&k) => turns_at(rails, w, tol),
+        _ => Ok(false),
     };
     let mut beside = Vec::new();
     for &i in failing.iter() {
@@ -196,8 +212,42 @@ fn beside_corners(
     Ok(())
 }
 
+/// Whether one of `rails` turns a corner where it passes through `wire`.
+fn turns_at(rails: &[NurbsCurve<3>], wire: &Held, tol: f64) -> Result<bool, LoftError> {
+    for (rail, node) in rails.iter().zip(&wire.nodes) {
+        if corner_at(rail, node.t, tol, false)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The inner sections, by index, that one of `rails` turns a corner at, meeting section `k` of
+/// `count` at the parameter `met(rail, k)`: the skin turns one there too (the [module](self)).
+pub(super) fn turned_sections(
+    rails: &[NurbsCurve<3>],
+    count: usize,
+    met: impl Fn(usize, usize) -> Option<f64>,
+    tol: f64,
+) -> Result<Vec<usize>, LoftError> {
+    let mut out = Vec::new();
+    for k in 1..count.saturating_sub(1) {
+        for (i, rail) in rails.iter().enumerate() {
+            let t = met(i, k).ok_or(LoftError::Defect(LoftDefect::Matching))?;
+            if corner_at(rail, t, tol, true)? {
+                out.push(k);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `rail` turns a corner within `tol` of its point at `t`.
-fn corner_at(rail: &NurbsCurve<3>, t: f64, tol: f64) -> Result<bool, LoftError> {
+/// Where `drawn`, a polyline's vertex counts only if it is no sample of a smooth curve: one that
+/// turns by `a` over chords of `l` leaves them by `a l / 8`, and within `tol` the rail is held as
+/// well by a loft that runs smooth there.
+fn corner_at(rail: &NurbsCurve<3>, t: f64, tol: f64, drawn: bool) -> Result<bool, LoftError> {
     let (first, last) = rail.knot_vector().ends();
     let at = Point3::from_array(rail.point(t, Approach::Above)?);
     let full = |k: f64| rail.knot_vector().multiplicity(k) >= rail.degree();
@@ -210,14 +260,32 @@ fn corner_at(rail: &NurbsCurve<3>, t: f64, tol: f64) -> Result<bool, LoftError> 
         }
         let [p, below] = rail.derivs::<2>(k, Approach::Below)?;
         let [_, above] = rail.derivs::<2>(k, Approach::Above)?;
-        let [below, above] = [below, above].map(Vec3::from_array);
-        if Point3::from_array(p).distance(at) <= tol
-            && fmath::atan2(below.cross(above).length(), below.dot(above)) > CORNER
-        {
+        let angle = turn(below, above);
+        if Point3::from_array(p).distance(at) > tol || angle <= CORNER {
+            continue;
+        }
+        if !drawn || rail.degree() > 1 {
+            return Ok(true);
+        }
+        let i = knots.partition_point(|&x| x < k);
+        let j = knots.partition_point(|&x| x <= k);
+        let mut chord = f64::INFINITY;
+        for x in [i.checked_sub(1).and_then(|i| knots.get(i)), knots.get(j)] {
+            let x = *x.ok_or(LoftError::Defect(LoftDefect::Matching))?;
+            let end = Point3::from_array(rail.point(x, Approach::Above)?);
+            chord = chord.min(end.distance(Point3::from_array(p)));
+        }
+        if angle * chord / 8.0 > tol {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The angle (radians) between two tangents, 0 where one is none.
+fn turn(below: [f64; 3], above: [f64; 3]) -> f64 {
+    let [below, above] = [below, above].map(Vec3::from_array);
+    fmath::atan2(below.cross(above).length(), below.dot(above))
 }
 
 /// How far along the rails a wire is (the [module](self), "Where a wire is on the skin").
@@ -396,13 +464,15 @@ pub(super) fn guided(
         };
         start.push(Start { curve, place, v });
     }
-    let skin = |wires: &CompatibleCurves<3>, v: &[f64]| plan.skin(wires, v);
+    let skin =
+        |wires: &CompatibleCurves<3>, v: &[f64], corners: &[usize]| plan.skin(wires, v, corners);
     let done = rounds(
         start,
         plan.walls() as f64,
         guides,
         tolerance,
         &skin,
+        plan.ends.iter().all(LoftEnd::is_free),
         budget,
         stop,
     )?;
@@ -411,7 +481,8 @@ pub(super) fn guided(
     // rail keeps in its plane ([`rails`](super::rails)) is that plane.
     let zone = cx.doc.resolution().zone().mm();
     passes(&done.skinned.surface, zone, budget, stop)?;
-    let (body, faces) = plan.body(cx, &done.skinned.surface, Flat::Solid(zone))?;
+    let (body, faces) =
+        plan.body_cut(cx, &done.skinned.surface, Flat::Solid(zone), &done.corners)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
@@ -451,24 +522,29 @@ pub(super) struct Rounds {
     pub(super) wires: usize,
     /// The sections' parameters on it.
     pub(super) sections: Vec<f64>,
+    /// The parameters of the sections it turns a corner at (the [module](self), "A rail that turns
+    /// a corner at a section").
+    pub(super) corners: Vec<f64>,
     /// Every rail's bound on every span of it.
     pub(super) spans: Vec<RailSpan>,
     /// The guides' rails held through a section's point ([`Guides::held`]).
     pub(super) held: Vec<RailHeld>,
 }
 
-/// How a round skins its wires at their parameters.
+/// How a round skins its wires at their parameters, with a corner at each of the wires given last.
 pub(super) type SkinOf<'a> =
-    dyn Fn(&CompatibleCurves<3>, &[f64]) -> Result<Skinned<3>, LoftError> + 'a;
+    dyn Fn(&CompatibleCurves<3>, &[f64], &[usize]) -> Result<Skinned<3>, LoftError> + 'a;
 
 /// The [module](self)'s loop from the wires `start` (on `u` in `[0, n]`), each round's skin
-/// made by `skin`.
+/// made by `skin`, which can turn a corner at a wire if `creases`.
+#[allow(clippy::too_many_arguments)] // the wires, what they are held to and the run's
 pub(super) fn rounds(
     start: Vec<Start>,
     n: f64,
     guides: &dyn Guides,
     tolerance: Accuracy,
     skin: &SkinOf<'_>,
+    creases: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rounds, LoftError> {
@@ -484,20 +560,33 @@ pub(super) fn rounds(
             nodes,
         });
     }
+    let turned = if creases {
+        let met = |rail: usize, k: usize| Some(wires.get(k)?.nodes.get(rail)?.t);
+        turned_sections(rails, wires.len(), met, tol)?
+    } else {
+        Vec::new()
+    };
     let mut ways: Option<Ways> = None;
     loop {
         let curves: Vec<NurbsCurve<3>> = wires.iter().map(|w| w.curve.clone()).collect();
         let compatible = CompatibleCurves::from_curves(&curves)?;
         let v: Vec<f64> = wires.iter().map(|w| w.v).collect();
-        let skinned = skin(&compatible, &v)?;
-        let spans = certify(&skinned.surface, rails, &wires, tolerance, budget, stop)?;
+        let corners: Vec<usize> = (1..wires.len().saturating_sub(1))
+            .filter(|&i| {
+                wires
+                    .get(i)
+                    .is_some_and(|w| w.place.1 == 0.0 && turned.contains(&w.place.0))
+            })
+            .collect();
+        let skinned = skin(&compatible, &v, &corners)?;
+        let spans = certify(&skinned.surface, rails, &wires, n, tolerance, budget, stop)?;
         let mut failing: Vec<usize> = spans
             .iter()
             .filter(|s| !within(s.bound, tol))
             .map(|s| s.wires[0])
             .collect();
         failing.dedup();
-        beside_corners(&mut failing, rails, &wires, tol)?;
+        beside_corners(&mut failing, rails, &wires, &corners, tol)?;
         if !failing.is_empty() && wires.len() >= MAX_WIRES {
             return Err(past_cap(&spans, tol, wires.len()));
         }
@@ -509,6 +598,10 @@ pub(super) fn rounds(
                     .iter()
                     .filter(|w| w.place.1 == 0.0 || w.place.1 == 1.0)
                     .map(|w| w.v)
+                    .collect(),
+                corners: corners
+                    .iter()
+                    .filter_map(|&i| wires.get(i).map(|w| w.v))
                     .collect(),
                 spans,
                 held: guides.held(),
@@ -570,13 +663,14 @@ pub(super) fn rounds(
 
 /// The refusal of a loop at [`MAX_WIRES`] `wires` with a span of `spans` still not proved
 /// within `tol` (the pin's `skin_and_certify`): [`LoftError::Unbounded`] for the first span
-/// with no bound at all, else [`LoftRefusal::RailPastStationCap`] with the largest bound the
-/// last skin proved.
+/// with no bound at all, else [`LoftRefusal::RailPastStationCap`] with the rail and the
+/// largest bound the last skin proved.
 fn past_cap(spans: &[RailSpan], tol: f64, wires: usize) -> LoftError {
-    let mut reached = 0.0_f64;
+    let (mut rail, mut reached) = (0, 0.0_f64);
     for s in spans {
         match s.bound {
-            SpanBound::Bounded(x) => reached = reached.max(x.mm()),
+            SpanBound::Bounded(x) if x.mm() > reached => (rail, reached) = (s.rail, x.mm()),
+            SpanBound::Bounded(_) => {}
             SpanBound::Unbounded => {
                 return LoftError::Unbounded {
                     rail: s.rail,
@@ -586,6 +680,7 @@ fn past_cap(spans: &[RailSpan], tol: f64, wires: usize) -> LoftError {
         }
     }
     LoftError::Refused(LoftRefusal::RailPastStationCap {
+        rail,
         asked: tol,
         reached,
         wires,
@@ -620,11 +715,69 @@ fn checked(
     Ok(nodes)
 }
 
-/// Every rail's bound on every span between neighbouring wires of `skin`.
+/// The `u` of the edge of the walls that `rail` runs along between two neighbouring wires, its
+/// `nodes` on them, if it does (the [module](self), "A rail along an edge"): an edge both nodes
+/// are on within `tol`, on wires over `[0, n]`.
+// perf: per span and rail, one point of a wire per edge of the skin it might be on, and up to four
+// tangents where the edge is no end of a wall.
+fn edge_beside(
+    wires: [&Held; 2],
+    rail: &NurbsCurve<3>,
+    nodes: [Node; 2],
+    n: f64,
+    tol: f64,
+) -> Result<Option<f64>, LoftError> {
+    let mut at = [Point3::ORIGIN; 2];
+    for (p, node) in at.iter_mut().zip(&nodes) {
+        *p = Point3::from_array(rail.point(node.t, Approach::Above)?);
+    }
+    let point = |c: &NurbsCurve<3>, u: f64| -> Result<Point3, LoftError> {
+        Ok(Point3::from_array(c.point(u, Approach::Above)?))
+    };
+    let mut closed = true;
+    for w in wires {
+        closed &= point(&w.curve, 0.0)?.distance(point(&w.curve, n)?) <= tol;
+    }
+    let mut best: Option<(f64, f64)> = None;
+    let knots = wires[0].curve.knot_vector();
+    for (u, m) in knots.breakpoints() {
+        if m < wires[0].curve.degree() {
+            continue;
+        }
+        let mut far = 0.0_f64;
+        for (w, p) in wires.iter().zip(&at) {
+            far = far.max(point(&w.curve, u)?.distance(*p));
+        }
+        if far <= tol && best.is_none_or(|(_, d)| far < d) {
+            best = Some((u, far));
+        }
+    }
+    let Some((u, _)) = best else {
+        return Ok(None);
+    };
+    let end = u == 0.0 || u == n;
+    if (end && !closed) || (n > 1.0 && u.fract() == 0.0) {
+        return Ok(Some(u));
+    }
+    for w in wires {
+        let (below, above) = if end { (n, 0.0) } else { (u, u) };
+        let [_, below] = w.curve.derivs::<2>(below, Approach::Below)?;
+        let [_, above] = w.curve.derivs::<2>(above, Approach::Above)?;
+        if turn(below, above) > CORNER {
+            return Ok(Some(u));
+        }
+    }
+    Ok(None)
+}
+
+/// Every rail's bound on every span between neighbouring wires of `skin`, the wires over
+/// `[0, n]`.
+#[allow(clippy::too_many_arguments)] // the skin, what it is held to and the run's
 fn certify(
     skin: &NurbsSurface<3>,
     rails: &[NurbsCurve<3>],
     wires: &[Held],
+    n: f64,
     tol: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
@@ -650,7 +803,16 @@ fn certify(
                     uv: Point2::new(nb.u, b.v),
                 },
             ];
-            let bound = span_bound(&span, r, nodes[0], nodes[1], tol, budget, stop)?;
+            let bound = match edge_beside([a, b], r, nodes, n, tol.length().mm())? {
+                Some(u) => {
+                    let on = nodes.map(|x| Node {
+                        uv: Point2::new(u, x.uv.y),
+                        ..x
+                    });
+                    line_bound(&span, r, on[0], on[1], tol, budget, stop)?
+                }
+                None => span_bound(&span, r, nodes[0], nodes[1], tol, budget, stop)?,
+            };
             out.push(RailSpan {
                 rail,
                 wires: [i, i + 1],

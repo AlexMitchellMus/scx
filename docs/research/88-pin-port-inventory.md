@@ -174953,3 +174953,38 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 - **What a net costs** is a unit for each knot span an enclosure walks and each pole copied, with the stop polled every 64 spans. The spans are those on the stored knots the enclosure reads, on whatever copy of a net that closes the box is. A box of more spans than that which no parameter cuts has no proof. A question has an allowance of 2^18 units, past which it has no proof; the caller's own budget and stop are errors as elsewhere.
 - **A bent net is ruled out as the hidden side** (`turn::freeform_touches`) only where a point of the face itself, proved within its loops, is inside the ball of the round half way along its rail (what is left of a side was all there when the ball rolled on it), and the whole surface is proved not to touch that ball (its boxes and normal cones, halved). A point of the surface that the face does not hold says nothing. A round that is proved to run on into another face at its far end, as the end of a slot does, hides none. Otherwise it is not known, and the edit is refused by the round's name: so is a cylinder that ends at a sharp edge, in a solid with a bent net beside it along the axis.
 - **Right bodies refused**: the piece a bar leaves of a round, picked with the lid, where the moved rail stays hidden behind the bar (row PF10086, 16 of the table's edits). Also a net of degree 4 with an end span shorter than about 1/1000 of it (degree 3: 1/16000, degree 5: 1/128): what it does two ranges past its end is not enclosed closely enough to rule it out. On a slant the poles' own rounding moves such a net by 0.003 mm at degree 4 and 1/512 and by 0.08 mm at 1/1024; one square to the axes does not move, and is refused by the width of the enclosure alone.
+
+## PF10626 as built (12-27): a loft on rails holds the edge a rail runs along, and turns where the rail does
+
+- **Fault.** The span certificate finds each new node anywhere on the skin. A rail along the edge between a flat wall and another lies in the flat one, so it was proved on the skin with no station while the edge and the other wall ran as a parabola through the sections: 133.3333 for 120 and 338.3333 for 295. As old as the guided loft.
+- **Edges.** `scx_surface::certificate::line_bound` measures a rail against the skin's line at one `u`. The guided loop uses it where both ends of a span are within the tolerance of an edge: where two walls meet, where a wall turns a corner inside, and at the side of an open sheet. Both walls run through the edge. The pin (#41707) measures each wall instead.
+- **Corners.** Where a rail turns a corner at a section, so do the skin and the plain loft its stations are read from (`skin_cornered`, each piece between corners on its own, through as few as two sections), and the walls are cut into faces there. It is asked of the sections before any skin is measured. The pin keeps one smooth face a wall, within the tolerance.
+- **Chords.** A smooth rail drawn as a dense polyline (SolidCraft draws every curved rail so) turns at each vertex. A vertex is a corner only where a smooth curve through it would leave its chords by more than the tolerance: the turn times the shorter chord over 8. Under that the walls run smooth and hold the rail within the tolerance. So a true corner beside a chord that short stays rounded within the tolerance too.
+- **Smooth as before:** a corner between two sections (stations hold it), an open sheet (one face), and a loft with an end that is not free.
+- `LoftRefusal::RailPastStationCap` names the rail.
+- **Table**, tolerance 2.05e-3, both modes alike, every solid clean at Full; "off" is the largest distance from a rail to the nearest edge:
+
+| loft | by hand | before: volume, off | after: volume, off |
+|---|---|---|---|
+| y 2, 4, 2, four rails (also x for y, turned 0.4 rad, or 4, 6, 4 sides) | 120 | 133.333, 0.25 | 120.000000, 4e-15 |
+| y 2, 6, 3 | 295 | 338.333, 0.57 | 295.000000, 3e-15 |
+| both ways 2, 4, 2 | 186.666667 | 186.667523, 2.9e-4 | 186.666667, 4e-15 |
+| y 2, 2.02, 2 | 80.4 | 80.533, 2.5e-3 | 80.400000, 2e-15 |
+| five sections, y 2, 4, 2, 6, 2 | 280 | 280.038, 3.2e-4 | 280.000000, 1e-15 |
+| two rails turn, two are parabolas | 126.666667 | 133.333, 0.25 | 126.666707, 4.7e-4 |
+| one, two or three of the rails | 120 | 133.333, 0.25 | 120.000000, 4e-15 |
+| rails 0.001 and 0.01 off the corners | 120 | 133.333, 0.25 | 120.000000, as drawn |
+| two sections, the rails turn at z 10 | 120 | 133.333, 0.25 | 120.000228, 2.0e-4 |
+| two sections, the rails turn at z 7 | 120 | 119.999655, 7.3e-4 | 119.999881, 7.3e-4 |
+| parabola rails, two or three sections | 133.333333 | 133.333333, 2e-15 | the same |
+| flat sides, round ends | 182.83 | 195.947, 0.25 | 182.778, 4e-15 |
+| the same section at both ends only, parabola rails | 238.053088 | 238.053088, 2e-15 | the same |
+| an arch on flat sides | 91.42 | 88.442, 0.04 | 91.389, 4e-15 |
+| 2, 4 to a point, four rails | 86.666667 | 86.671176, 1.9e-4 | 86.666667, 9e-16 |
+| the same, one rail | 86.666667 | 84.221833, 1.9e-4 | 86.666667, 9e-16 |
+| one NURBS curve a section, two or four rails | 120 | 133.333, 0.25 | 120.000000, 2e-15 |
+
+  The round ends are 3e-4 under the drawn figure with no rail too: the plain loft's walls run on smooth where a flat one meets a round one.
+  Between two sections alone the stations stretch the round ends with the rails, into ellipses: (4 + pi) 100 / 3. Were they to stay circles it would be 196.165186; the rails say nothing of that.
+- **Not held, and not asked:** a rail inside a flat wall, farther than the tolerance from its edges, holds that wall and says nothing of the edges.
+- Tests: scx-make `loft_rails`: `rails_that_turn_at_a_section_crease_the_walls_there`, `rails_that_turn_between_sections_hold_the_edges_within_the_tolerance`, `rails_that_turn_where_flat_and_round_walls_meet_hold_both`, `a_smooth_rail_drawn_as_chords_creases_no_wall`. Case lab `dish_loft_rails`: 14 faces for 6, its volume the three frustums exactly. That answers PF8180. sampled: none. retries: none. slow-downs: one point of a wire per edge near a rail, a span; lofts whose rails turn at sections take fewer wires (3 for 29).

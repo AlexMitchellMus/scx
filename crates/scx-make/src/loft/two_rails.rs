@@ -119,7 +119,10 @@ fn sweep_two_rails_within(
         place: (0, 1.0),
         v: 1.0,
     };
-    let skin_of = |wires: &CompatibleCurves<3>, v: &[f64]| -> Result<Skinned<3>, LoftError> {
+    let skin_of = |wires: &CompatibleCurves<3>,
+                   v: &[f64],
+                   _corners: &[usize]|
+     -> Result<Skinned<3>, LoftError> {
         let degree = wires.count().saturating_sub(1).min(3);
         let open = Skin::Open {
             start: Edge::Point,
@@ -133,6 +136,8 @@ fn sweep_two_rails_within(
         &birail,
         tolerance,
         &skin_of,
+        // one face, so no corner
+        false,
         budget,
         stop,
     )?;
