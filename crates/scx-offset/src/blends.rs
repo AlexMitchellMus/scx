@@ -73,6 +73,7 @@ use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
@@ -2414,7 +2415,8 @@ fn neighbours(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> {
 ///
 /// **Cost.** One `identify` for a face shaped like one ([`is_foot_shape`]).
 fn is_foot(body: &Brep, g: FaceId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
-    if !is_foot_shape(body, g) {
+    let shaped = read_whole(cx, |cx| is_foot_shape(body, g, (&mut cx.budget(), cx.stop)))?;
+    if !shaped {
         return Ok(false);
     }
     // (a cone's shape says it all)
@@ -2524,45 +2526,88 @@ fn read_whole<T>(
     answer
 }
 
+/// The faces across the edges of `f`, each once.
+///
+/// # Errors
+///
+/// Exhausted (a unit an edge) or stopped.
+fn beside(
+    body: &Brep,
+    f: FaceId,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut out = BTreeSet::new();
+    for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        out.extend(u.edge().fins().map(|n| n.face).filter(|&g| g != f));
+    }
+    Ok(out)
+}
+
 /// [`is_foot`] from the face's kind, its side and the faces beside it alone: a bore's wall, hollow
 /// too, has the shape.
-fn is_foot_shape(body: &Brep, g: FaceId) -> bool {
+///
+/// # Errors
+///
+/// Exhausted or stopped in the walk round a cone ([`beside`]).
+fn is_foot_shape(
+    body: &Brep,
+    g: FaceId,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
     let Some(face) = body.face(g) else {
-        return false;
+        return Ok(false);
     };
     let out = outward_sign(face);
-    match face.surface() {
+    Ok(match face.surface() {
         Surface::Cylinder(s) => s.sense().sign() * out < 0.0,
         Surface::Torus(s) => s.sense().sign() * out < 0.0,
-        Surface::Cone(_) => {
-            let beside = |of: &dyn Fn(scx_brep::Face<'_>) -> bool| {
-                neighbours(body, g).any(|n| body.face(n).is_some_and(of))
-            };
-            let post = |n: scx_brep::Face<'_>| match n.surface() {
-                // coaxial with the cone: the wall it goes round, not a corner beside it
-                Surface::Cylinder(s) => {
-                    s.sense().sign() * outward_sign(n) > 0.0 && coaxial(face.surface(), n.surface())
+        Surface::Cone(cone) => {
+            let (mut post, mut flat) = (false, false);
+            for n in beside(body, g, (budget, stop))? {
+                let Some(n) = body.face(n) else { continue };
+                match n.surface() {
+                    // coaxial with the cone: the wall it goes round, not a corner beside it
+                    Surface::Cylinder(s) => {
+                        post |= s.sense().sign() * outward_sign(n) > 0.0
+                            && coaxial(cone.frame(), s.frame(), s.radius());
+                    }
+                    Surface::Plane(_) => flat = true,
+                    _ => {}
                 }
-                _ => false,
-            };
-            beside(&post) && beside(&|n| matches!(n.surface(), Surface::Plane(_)))
+            }
+            post && flat
         }
         // (which side of a fitted or stored round is hollow is not read)
         Surface::Nurbs(_) | Surface::Procedural(_) => true,
         _ => false,
-    }
+    })
 }
 
-/// Whether the cone `a` and the cylinder `b` have one axis, to the tangency angle.
-fn coaxial(a: &Surface, b: &Surface) -> bool {
-    let (Surface::Cone(a), Surface::Cylinder(b)) = (a, b) else {
+/// Whether the z axes of `a` and `b` can be one line, to the tangency angle at the radius `r`: how
+/// far `b`'s origin is from `a`'s axis is enclosed, with the rounding of the stored direction, so
+/// frames far apart along one axis are not told apart, and what is in doubt is one axis.
+fn coaxial(a: &scx_num::frame::Frame, b: &scx_num::frame::Frame, r: Length) -> bool {
+    let (z, w) = (a.z().as_vec(), b.z().as_vec());
+    if z.cross(w).length() > scx_local::TANGENT_ANGLE {
         return false;
+    }
+    let (o, p) = (a.origin(), b.origin());
+    // (a unit vector's part, to its rounding)
+    let near = |c: f64| Ivl::new(c - f64::EPSILON, c + f64::EPSILON);
+    let [x, y, z] = [z.x, z.y, z.z].map(near);
+    let d = [(p.x, o.x), (p.y, o.y), (p.z, o.z)].map(|(p, o)| Ivl::difference(p, o));
+    let [dx, dy, dz] = d;
+    let least = |c: Ivl| {
+        let m = c.mig();
+        m * m
     };
-    let (o, x) = (a.frame().origin(), a.frame().z().as_vec());
-    let (p, y) = (b.frame().origin(), b.frame().z().as_vec());
-    let off = (p - o) - x * (p - o).dot(x);
-    x.cross(y).length() <= scx_local::TANGENT_ANGLE
-        && off.length() <= scx_local::TANGENT_ANGLE * b.radius().mm()
+    let off = least(y * dz - z * dy) + least(z * dx - x * dz) + least(x * dy - y * dx);
+    let axis = (x * x + y * y + z * z).hi;
+    let within = scx_local::TANGENT_ANGLE * r.mm();
+    // (the last factor covers the rounding of the sums and products here)
+    off <= within * within * axis * (1.0 + 16.0 * f64::EPSILON)
 }
 
 /// The loops of the plane face `f` that open into the part: what stands along them goes down from
@@ -4106,7 +4151,6 @@ mod pf10346 {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
-    use scx_num::budget::Stop;
     use scx_num::frame::Frame;
 
     use super::*;
@@ -4187,6 +4231,34 @@ mod pf10346 {
         assert!(!moved.knot_vector(ParamAxis::U).is_clamped());
         rec.surface = Surface::Nurbs(Arc::new(moved));
         draft.finish(&doc).unwrap().0
+    }
+
+    /// A post and its foot's cone on one leaning axis are one, however far one frame has slid along
+    /// it (2^30, where the rounding of the projection was more than the radius allows), also with the
+    /// direction one rounding off; an axis beside it is another, near and far.
+    #[test]
+    fn a_post_is_told_wherever_its_frame_stands_on_the_axis() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let frame = |at: [f64; 3], s: f64| {
+            let z = Vec3::new(s, s, 0.0);
+            Frame::new(Point3::new(at[0], at[1], at[2]), z, Vec3::Z).unwrap()
+        };
+        let r = Length::from_mm(5.0);
+        let far = f64::from(1 << 30);
+        for s in [s, s.next_down(), s.next_up()] {
+            let cone = frame([0.0; 3], s);
+            for h in [0.0, 1.0, far, -far] {
+                assert!(coaxial(&cone, &frame([h, h, 0.0], s), r), "{h}");
+                for off in [0.001, 1.0, 5.0] {
+                    assert!(!coaxial(&cone, &frame([h, h, off], s), r), "{h} {off}");
+                    let across = frame([h + off, h - off, 0.0], s);
+                    assert!(!coaxial(&cone, &across, r), "{h} {off}");
+                }
+            }
+        }
+        // near by, just over the tangency at the radius
+        let cone = frame([0.0; 3], s);
+        assert!(!coaxial(&cone, &frame([1.0, 1.0, 1e-7], s), r));
     }
 
     /// A foot is not told to be none by a net that is not read (its knots not clamped) nor by a rail

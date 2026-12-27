@@ -9,7 +9,7 @@
 //! leaves under a foot is known only once it is made. It stands until such a foot comes off with
 //! its corner and goes back last.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Changes, EdgeShape, FaceId};
 use scx_curve::Curve;
@@ -17,7 +17,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Carried, is_foot_shape, neighbours, rules, unsupported};
+use super::{Carried, beside, is_foot_shape, rules, unsupported};
 use crate::error::{BlendWhy, OffsetError};
 use crate::thin::outward_plane;
 
@@ -47,26 +47,43 @@ fn hangs(b: &Brep, f: FaceId, (budget, stop): (&mut Budget, &Stop)) -> Result<bo
     let Some(face) = b.face(f) else {
         return Ok(false);
     };
-    let tol = b.resolution().zone().mm();
-    let mut planes: Vec<(Point3, Vec3)> = Vec::new();
+    // (a rail in many pieces runs along one face)
+    let mut along: BTreeSet<FaceId> = BTreeSet::new();
     for u in face.uses() {
         stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-        if !rail(face.surface(), u.edge().shape()) {
-            continue;
-        }
-        for n in u.edge().fins().filter(|n| n.face != f) {
-            planes.extend(b.face(n.face).and_then(outward_plane));
+        if rail(face.surface(), u.edge().shape()) {
+            along.extend(u.edge().fins().map(|n| n.face).filter(|&g| g != f));
         }
     }
-    let against = |&(p, n): &(Point3, Vec3)| {
-        planes.iter().any(|&(q, m)| {
-            n.dot(m) < 0.0
-                && n.cross(m).length() <= scx_local::TANGENT_ANGLE
-                && n.dot(p - q).abs() <= tol
-        })
-    };
-    Ok(planes.iter().any(against))
+    let planes: Vec<(Point3, Vec3)> = along
+        .into_iter()
+        .filter_map(|g| b.face(g).and_then(outward_plane))
+        .collect();
+    opposed(&planes, b.resolution().zone().mm(), (budget, stop))
+}
+
+/// Whether two of `planes` (a point, the way out) are one within `tol`, facing opposite ways.
+///
+/// **Cost.** A unit a pair: each two once.
+fn opposed(
+    planes: &[(Point3, Vec3)],
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let mut rest = planes.iter();
+    while let Some(&(p, n)) = rest.next() {
+        for &(q, m) in rest.clone() {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+            // read either way, as the two normals differ by the rounding of a tangency
+            let off = n.dot(p - q).abs().min(m.dot(p - q).abs());
+            if n.dot(m) < 0.0 && n.cross(m).length() <= scx_local::TANGENT_ANGLE && off <= tol {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Refuses a result that leaves the foot blend of a boss hanging where it did not hang before. The
@@ -77,7 +94,8 @@ fn hangs(b: &Brep, f: FaceId, (budget, stop): (&mut Budget, &Stop)) -> Result<bo
 ///
 /// [`BlendWhy::Hanging`], naming the foot. Stopped or exhausted.
 ///
-/// **Cost.** A walk of the edges of each carried round, and of each foot before and after.
+/// **Cost.** A walk of the edges of each carried round, of each cone beside one, and of each foot
+/// before and after, and the pairs of planes beside a foot.
 pub(super) fn refused(
     body: &Brep,
     carried: &[Carried],
@@ -85,22 +103,34 @@ pub(super) fn refused(
     (out, changes): (&Brep, &Changes),
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<(), OffsetError> {
-    let mut feet: BTreeSet<FaceId> = BTreeSet::new();
+    // each face beside the rounds asked once
+    let mut asked: BTreeMap<FaceId, bool> = BTreeMap::new();
     for c in carried {
-        for f in neighbours(body, c.face).chain([c.face]) {
+        let around = beside(body, c.face, (&mut *budget, stop))?;
+        for f in around.into_iter().chain([c.face]) {
+            if !c.supports.contains(&f) && !asked.contains_key(&f) {
+                asked.insert(f, is_foot_shape(body, f, (&mut *budget, stop))?);
+            }
+        }
+    }
+    let feet: Vec<FaceId> = asked.into_iter().filter(|a| a.1).map(|a| a.0).collect();
+    if feet.is_empty() {
+        return Ok(());
+    }
+    let mut made: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    for (n, of) in new {
+        for f in of {
             stop.check().map_err(|_| OffsetError::Stopped)?;
             budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-            if !c.supports.contains(&f) && is_foot_shape(body, f) {
-                feet.insert(f);
-            }
+            made.entry(*f).or_default().insert(*n);
         }
     }
     for f in feet {
         if hangs(body, f, (&mut *budget, stop))? {
             continue;
         }
-        let made = new.iter().filter(|(_, of)| of.contains(&f)).map(|n| n.0);
-        let now: BTreeSet<FaceId> = changes.faces.kept(f).into_iter().chain(made).collect();
+        let mut now: BTreeSet<FaceId> = changes.faces.kept(f).into_iter().collect();
+        now.extend(made.remove(&f).unwrap_or_default());
         for g in now {
             if hangs(out, g, (&mut *budget, stop))? {
                 return Err(unsupported(f, BlendWhy::Hanging));
@@ -108,4 +138,35 @@ pub(super) fn refused(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many planes that face one way are compared pair by pair, a unit each: all of it on enough
+    /// budget, short of it `Exhausted`, and a stop ends the scan. One facing back is found, on its
+    /// plane alone.
+    #[test]
+    fn the_planes_beside_a_foot_are_compared_on_the_budget() {
+        let up = |x: f64| (Point3::new(x, 0.0, 8.0), Vec3::Z);
+        let mut planes: Vec<(Point3, Vec3)> = (0..100).map(|i| up(f64::from(i))).collect();
+        let go = Stop::new();
+        let scan = |planes: &[(Point3, Vec3)], limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let found = opposed(planes, 1e-5, (&mut budget, stop));
+            (found, budget.used())
+        };
+        assert_eq!(scan(&planes, 4950, &go), (Ok(false), 4950));
+        for limit in [0, 1, 99, 100, 4949] {
+            assert_eq!(scan(&planes, limit, &go).0, Err(OffsetError::Exhausted));
+        }
+        let halt = Stop::new();
+        halt.set();
+        assert_eq!(scan(&planes, 4950, &halt), (Err(OffsetError::Stopped), 0));
+        planes.push((Point3::new(3.0, 4.0, 7.0), -Vec3::Z));
+        assert_eq!(scan(&planes, 10_000, &go).0, Ok(false));
+        planes.push((Point3::new(3.0, 4.0, 8.0), -Vec3::Z));
+        assert_eq!(scan(&planes, 10_000, &go).0, Ok(true));
+    }
 }

@@ -174110,4 +174110,5 @@ Where a plate's corner does come off from under a boss's foot round, it goes bac
 - **Where:** `blends::hanging`, in `rebuild` beside `cuts::held`, where the face offset, the direct move, a replacement and a draft all pass. It is read off the result, once the blends are back: what the blend leaves under a foot is not known before.
 - **Read:** only the feet among the rounds taken off and those such a round ends on; for each, the planes along its rails, two that are one and face opposite ways. A foot that hung before does not count. No try follows the refusal (`holes::retried`).
 - **Not up front:** a foot that reaches over the corner's new place is no sign by itself. Where it runs over the moved side too, the corner ends on it and the part is right (`a_corner_that_comes_off_under_a_foot_follows_its_side`).
-- sampled: none. retries: none. slow-downs: a walk of the edges of each carried round and of the feet beside it, charged.
+- sampled: none. retries: none. slow-downs: a walk of the edges of each carried round and of the feet beside it, charged. The planes beside a foot are compared in pairs, one a face, a unit a pair.
+- A chamfer's cone is a foot by a post on its axis: how far the two frames lie apart across it is enclosed (`coaxial`), so a frame slid along the axis changes nothing and a doubt keeps the foot.
