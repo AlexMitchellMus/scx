@@ -20,7 +20,6 @@
 //! parts the edge in two stored pieces that are one edge of the part. A blend of either piece
 //! covers both, in every style, and its ends are those of the two together ([`past_seams`]).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Warning, WarningKind};
@@ -445,7 +444,7 @@ fn ends_of(
     // one edge alone keeps its face's far edge; every larger request rolls past it
     let keeps = opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1;
     let mut out = Vec::new();
-    let boxes = RefCell::default();
+    let mut boxes = Boxes::new();
     for place in places(body, asks, budget, stop)? {
         let (e, v) = place.at;
         let end = End {
@@ -454,11 +453,10 @@ fn ends_of(
             v,
             ask: place.ask,
             keeps,
-            boxes: &boxes,
             direction: place.direction,
         };
         let found = if place.read {
-            end.read(budget, stop)
+            end.read(&mut boxes, budget, stop)
         } else {
             Err(PlanError::Read {
                 edge: e,
@@ -687,14 +685,13 @@ struct End<'a> {
     ask: &'a BlendAsk,
     /// Whether a round wider than its face keeps the face's far edge.
     keeps: bool,
-    /// The boxes read for the ends of this blend.
-    boxes: &'a RefCell<Boxes>,
     direction: Vec3,
 }
 
 impl End<'_> {
     fn read(
         &self,
+        boxes: &mut Boxes,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(EndsNow, EndChoice, OldRule), PlanError> {
@@ -771,7 +768,7 @@ impl End<'_> {
             if !square {
                 return Ok((EndsNow::OnFace { plane }, EndChoice::Offered, same));
             }
-            let old = match self.old_rule(&goes_on, mine, budget, stop)? {
+            let old = match self.old_rule(&goes_on, mine, boxes, budget, stop)? {
                 // the old run-on of a bent edge, or beside a bent face, followed the faces: no style
                 // gives that, and a straight one is not built there (row `PF9507`)
                 OldRule::Is(EndStyle::RunOn)
@@ -831,6 +828,7 @@ impl End<'_> {
         &self,
         goes_on: &[EdgeId],
         mine: Bend,
+        boxes: &mut Boxes,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<OldRule, PlanError> {
@@ -847,7 +845,7 @@ impl End<'_> {
                 EndStyle::Square
             }
         };
-        let wide = match self.wide(goes_on, budget, stop)? {
+        let wide = match self.wide(goes_on, boxes, budget, stop)? {
             Wide::Past(_) => mine == Bend::Convex,
             Wide::Within => false,
             Wide::Unread => return Ok(OldRule::Unknown),
@@ -893,6 +891,7 @@ impl End<'_> {
     fn wide(
         &self,
         goes_on: &[EdgeId],
+        boxes: &mut Boxes,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Wide, PlanError> {
@@ -917,7 +916,7 @@ impl End<'_> {
             let run = pieces(
                 body,
                 (e, v),
-                |b, o| one_surface(b, o, &mut self.boxes.borrow_mut()),
+                |b, o| one_surface(b, o, boxes),
                 |_| false,
                 budget,
                 stop,
@@ -991,7 +990,7 @@ pub(crate) fn refuse_wide_on_nets(
     if opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1 {
         return Ok(());
     }
-    let boxes = RefCell::default();
+    let mut boxes = Boxes::new();
     for place in places(body, asks, budget, stop)? {
         let (e, v) = place.at;
         if !place.read || !place.faces.iter().any(net) {
@@ -1003,7 +1002,6 @@ pub(crate) fn refuse_wide_on_nets(
             v,
             ask: place.ask,
             keeps: false,
-            boxes: &boxes,
             direction: place.direction,
         };
         let goes_on: Vec<EdgeId> = body.vertex(v).map_or_else(Vec::new, |x| {
@@ -1016,7 +1014,7 @@ pub(crate) fn refuse_wide_on_nets(
             continue;
         }
         if let Wide::Past(face) = end
-            .wide(&goes_on, budget, stop)
+            .wide(&goes_on, &mut boxes, budget, stop)
             .map_err(InsertError::Plan)?
         {
             return Err(InsertError::Unrolled {
