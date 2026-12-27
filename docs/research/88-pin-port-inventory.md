@@ -172980,3 +172980,13 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF10188 as built (12-27): the Bezier points of a span share their de Boor levels
+
+- **Before:** `bezier::blossoms` ran a whole de Boor triangle for each of a span's p + 1 Bezier points, though point after point starts with the same levels at the span's start.
+- **Now** (outside PR #780 by brett19): the levels at the start are taken once and kept in the output, and each point copies the row as it stands and finishes at the span's end. A level reads two neighbours and writes the left one, from left to right, so nothing is overwritten before its last use.
+- **Same results:** a full run with the old and the new code side by side, the lab's points included, found no differing bit in a point or its error bound.
+- **Instructions a call of `spans`** (release, 1, 2 and 16 spans): degree 1 takes 24 to 31 percent fewer, degree 3 47 percent, degree 12 64 to 70 percent. `a_loft_thickens_to_just_short_of_its_least_radius` takes 18 percent fewer; the hood corner 1 percent; the groove junctions the same. Peak memory does not move.
+- pin: nothing to port, the change is in how scx's own function works.
+- Tests: scx-nurbs-surface `shared_levels_match_separate_blossoms`: degrees 0 to 4, 11 and 12, inner restrictions, repeated knots and the shifted window of a derivative against a triangle a point, bit for bit.
+- sampled, retries, slow-downs, forgone: none.
