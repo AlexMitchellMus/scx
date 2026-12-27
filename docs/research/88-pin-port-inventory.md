@@ -174762,3 +174762,42 @@ Each repair is the author's commit, with ours after it where named.
 - 60,000 lines on 400 tubes with one to three bent joins (1e-3 to 2 degrees) within 2,000 tolerances of the seam on each side: 1,433 from undecided to right, none to wrong; units 49.7 M and 53.2 M. With the proof switched off 74 of them turn wrong.
 - Not taken: leaving the check out. It keeps back wrong answers of the search beside creases, poles and on tori: 56 undecided lines of the table turned wrong without it in every certified call, 20 of 8,000 more over a seam without it over parts, 8 of those with the feet held on every net.
 - Tests: scx-surface `over_seam_runs.rs`. sampled: none new. retries: none. slow-downs: a second check and the proof of its run, only for a curve that was refused before.
+
+### PF10559 as built (12-27): boxes far out, four small functions (PRs #888, #898)
+
+- **`PseudoBox::are_disjoint` (#888).** The two intervals of an axis are apart only where the gap is more than what the
+  arithmetic can be off by, `64 u m`, with `m` the sum of the sizes that went in. Worked out again by hand: `7 u m` for the
+  arithmetic, and for the stored ends (Cramer's rule on the three axes) about `17 u` of the point, which an orthonormal
+  basis turns into at most `30 u m`: `37 u m` together. That holds
+  for frames near orthonormal, which every caller in the kernel makes. A skew basis can have larger errors in its ends: the
+  caller must grow such a box, as the function says.
+  Up to `m` near 140 the fixed `1e-12` still decides. Two flat boxes that cross, 1 million pairs at each distance:
+
+| from the origin | called apart before | now |
+|---|---|---|
+| 0 | 0 | 0 |
+| 1e3 | 4 | 0 |
+| 1e5 | 694,193 | 0 |
+| 1e7 | 698,652 | 0 |
+
+  On 1 million ordinary pairs at each distance the answers are the same. A test takes 43% fewer instructions. The two
+  searches that ask it (curve with curve, curve with surface) asked 6,910 and 4,894 pairs on 2,221 hits at 0, 1e3, 1e5
+  and 1e7: the same pairs dropped and the same hits, 0.1 to 0.3% fewer instructions.
+- **`add_interval`, `crossing`, `exact_product`, `signed_area` (#898).** Two spans across the seam that meet are the whole
+  period, and were a point: a defect of the pin too (docs/12 `spans-that-meet-past-the-seam-become-a-point`), so
+  the differential test names those cases. No kernel code calls `add_interval` or `crossing`. `signed_area` of fewer
+  than three points is `+0`.
+
+### PF10560 as built (12-27): arcs between two points (PR #891)
+
+- **`arc_between` (#891).** Judged by where the points lie on the arc. The pin has since fixed the same fault with a rule of
+  its own, now ours: a start off the arc moves back, an end off it moves on, each by less than half a turn; a
+  start past the arc's end or an end before its start keeps nothing. At exactly half a turn: none. What an angle is off
+  by counts a few roundings, those of a start many turns on and those of the coordinates seen from the centre. The two
+  ends' places are judged together, as an arc that closes but for the rounding has two for a point there. No kernel code calls it.
+
+### PF10553 as built (12-27): one distance from a point to a triangle in the plane (PR #887)
+
+`scx_num::line::triangle_point_distance_2d` replaces the private copies of scx-mesh (`crossed.rs`) and scx-planar
+(`tidy.rs`). It is scx-mesh's bit for bit, and within two units in the last place of scx-planar's, except that a point in
+line with a flat triangle and past its end is at its distance, where both copies said 0.
