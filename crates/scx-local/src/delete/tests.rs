@@ -3859,17 +3859,36 @@ fn of_two_places_alike_the_one_that_closes_is_taken() {
 
 #[test]
 fn a_split_wall_must_clear_the_whole_heal_including_its_seam() {
-    let b = cylinder_side(Vec3::Z, Vec3::X);
+    let doc = Document::default();
+    let frame = Frame::new(Point3::new(1., 2., 3.), Vec3::Z, Vec3::X).unwrap();
+    // At z=4 all four walls have radius 1.65. The last cone also
+    // touches the axis at its apex, which must never be cleared.
+    let cone = |r, s| {
+        scx_make::cone(&frame, [mm(r), mm(s)], mm(5.), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    for b in [
+        cylinder_side(Vec3::Z, Vec3::X),
+        cone(1.55, 2.05),
+        cone(1.75, 1.25),
+        cone(2.0625, 0.),
+    ] {
+        check_wall_clearance(&b);
+    }
+}
+
+fn check_wall_clearance(b: &Brep) {
     let id = b
         .faces()
-        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
         .unwrap()
         .id();
     let res = b.resolution();
     let stop = Stop::new();
     let mut budget = Budget::unlimited();
     let mut work = planning(
-        &b,
+        b,
         (res, res.xsect().mm()),
         &mut budget,
         &stop,
@@ -3878,30 +3897,36 @@ fn a_split_wall_must_clear_the_whole_heal_including_its_seam() {
     let point = |x, y| Extent3d::hull([Point3::new(x, y, 4.)]).unwrap();
     // The full box covers the centre, but the wall does not.
     let middle = point(1., 2.);
-    assert!(super::cylinder_apart(&mut work, id, Held::WORLD, &middle).unwrap());
+    assert!(super::split_wall_apart(&mut work, id, Held::WORLD, &middle).unwrap());
     for contact in [
         point(2.65, 2.),
         point(1., 3.65),
         point(-0.65, 2.),
         point(1., 0.35),
     ] {
-        assert!(!super::cylinder_apart(&mut work, id, Held::WORLD, &contact).unwrap());
+        assert!(!super::split_wall_apart(&mut work, id, Held::WORLD, &contact).unwrap());
         assert!(
-            !super::cylinder_apart(&mut work, id, Held::WORLD, &middle.union(contact)).unwrap()
+            !super::split_wall_apart(&mut work, id, Held::WORLD, &middle.union(contact)).unwrap()
         );
     }
+    let top = Extent3d::hull([Point3::new(1., 2., 8.)]).unwrap();
+    let at_apex = b.vertices().any(|v| v.point() == Point3::new(1., 2., 8.));
+    assert_eq!(
+        super::split_wall_apart(&mut work, id, Held::WORLD, &top).unwrap(),
+        !at_apex
+    );
     let mut none = Budget::new(0);
     let mut limited = planning(
-        &b,
+        b,
         (res, res.xsect().mm()),
         &mut none,
         &stop,
         Distances::Automatic,
     );
-    assert!(super::cylinder_apart(&mut limited, id, Held::WORLD, &middle).is_err());
+    assert!(super::split_wall_apart(&mut limited, id, Held::WORLD, &middle).is_err());
     stop.set();
     assert!(matches!(
-        super::cylinder_apart(&mut work, id, Held::WORLD, &middle),
+        super::split_wall_apart(&mut work, id, Held::WORLD, &middle),
         Err(LocalError::Stopped)
     ));
 }
