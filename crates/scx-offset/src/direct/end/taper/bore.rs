@@ -120,8 +120,7 @@ fn target(
         return None;
     }
     let meet = Meet::new(w, c, p);
-    let h = meet.height;
-    let radius = add(c.radius().mm().into(), mul(h, k.into()));
+    let radius = meet.radius;
     let z = stored(z);
     let m = stored(m);
     let off = length(meet.across).div_ulp(length(z));
@@ -132,8 +131,7 @@ fn target(
     let far = add(r, off);
     let lean = length(cross(m, z)).div_ulp(dot(m, z)).mag();
     let variation = mul(mul(far, lean.into()), k.abs().into());
-    let slack =
-        128. * f64::EPSILON * (1. + k.abs()) * (off.hi + 2. * h.mag() + far.hi + radius.mag());
+    let slack = 128. * f64::EPSILON * (1. + k.abs()) * (off.hi + far.hi + radius.mag());
     let clearance = zone * scx_num::vector3d::sqrt(1. + k * k) + slack;
     let band = add(variation, clearance.into()).hi;
     let near = sub(r, off);
@@ -165,7 +163,8 @@ fn target(
         if sub(reach, clearance.into()).lo > radius.hi {
             return Some(Ring::Open);
         }
-        if reach.hi - reach.lo <= slack
+        // Both lengths must be known to less than the places are rounded by.
+        if (reach.hi - reach.lo) + (radius.hi - radius.lo) <= placed
             && reach.lo <= radius.hi + placed
             && reach.hi >= radius.lo - placed
             && slack + placed < zone
@@ -190,8 +189,8 @@ fn target(
 /// Worked out exactly from the stored numbers and rounded once at the end:
 /// a cap's point moved along the cap, or a bore's along its axis, drops out.
 struct Meet {
-    /// The height of the cap over the cone's point, along the cone's axis.
-    height: Ivl,
+    /// The cone's radius where its own axis meets the cap.
+    radius: Ivl,
     /// From the cone's point to the meeting place, crossed with the cone's axis.
     across: V,
     /// From the cone's point to the meeting place.
@@ -210,9 +209,14 @@ impl Meet {
         let dot = |[a, b, c]: &E3, [x, y, z]: &E3| a.mul(x).add(&b.mul(y)).add(&c.mul(z));
         let (cone, bore, cap) = (c.frame(), w.frame(), p.frame());
         let [z, axis, m] = [cone, bore, cap].map(|f| of(f.z().as_vec()));
-        let height = dot(&from(cone.origin(), cap.origin()), &m)
+        // R + k h for the height h = (P - C).m / z.m of the cap, all over z.m.
+        let over = dot(&z, &m);
+        let k = Expansion::of(c.slope() * c.sense().sign());
+        let radius = Expansion::of(c.radius().mm())
+            .mul(&over)
+            .add(&k.mul(&dot(&from(cone.origin(), cap.origin()), &m)))
             .enclosure()
-            .div_ulp(dot(&z, &m).enclosure());
+            .div_ulp(over.enclosure());
         // Times `by`, or there would be a quotient to round.
         let by = dot(&axis, &m);
         let way = dot(&from(bore.origin(), cap.origin()), &m);
@@ -224,15 +228,16 @@ impl Meet {
         let minor =
             |a: &Expansion, b: &Expansion, c: &Expansion, d: &Expansion| a.mul(b).sub(&c.mul(d));
         let across = [minor(y, l, u, j), minor(u, i, x, l), minor(x, j, y, i)];
-        let by = by.enclosure();
-        let gap = gap.map(|g| g.enclosure().div_ulp(by));
-        let [x, y, u] = gap.map(Ivl::mid);
         let o = cone.origin();
+        let [x, y, u] = &gap;
+        let at = [(o.x, x), (o.y, y), (o.z, u)].map(|(o, g)| Expansion::of(o).mul(&by).add(g));
+        let by = by.enclosure();
+        let whole = |g: &Expansion| g.enclosure().div_ulp(by);
         Self {
-            height,
-            across: across.map(|g| g.enclosure().div_ulp(by)),
-            gap,
-            at: [o.x + x, o.y + y, o.z + u],
+            radius,
+            across: across.each_ref().map(whole),
+            gap: gap.each_ref().map(whole),
+            at: at.each_ref().map(|g| whole(g).mid()),
         }
     }
 
@@ -267,34 +272,48 @@ impl Meet {
 /// linear function is largest along q + r t/s. Its value bounds the
 /// maximum from above. Evaluating the original function at that same
 /// direction bounds it from below. Iteration just tightens the bounds:
-/// no decision relies on convergence.
+/// no decision relies on convergence. The best s is |v+t| for its own v; the
+/// steps go to it by the secant, as plain ones may take hundreds. The direction
+/// is a plain vector and not made unit, so it carries no rounding of its own.
 fn reach(q: V, t: V, r: Ivl, tick: &mut dyn FnMut() -> Option<()>) -> Option<Ivl> {
     let constant = add(1.0.into(), dot(t, t));
     let offset = dot(q, t);
-    let mut s = Ivl::from(1.);
+    let mut s = 1.;
+    let mut last: Option<(f64, f64)> = None;
     let mut best = Ivl::whole();
     for _ in 0..12 {
         tick()?;
-        let axis = plus(q, scaled(t, r.div_ulp(s)));
-        let size = length(axis);
+        let at = Ivl::from(s);
+        let axis = plus(q, scaled(t, r.div_ulp(at)));
+        let upper = add(
+            add(length(axis), offset),
+            mul(mul(0.5.into(), r), add(at, constant.div_ulp(at))),
+        );
+        let v = axis.map(|x| Ivl::from(x.mid()));
+        let size = length(v);
         if !size.is_finite() || size.lo <= 0. {
             return None;
         }
-        let upper = add(
-            add(size, offset),
-            mul(mul(0.5.into(), r), add(s, constant.div_ulp(s))),
-        );
-        let v = scaled(axis, Ivl::from(1.).div_ulp(size));
-        let next = length(plus(v, t));
-        let lower = add(add(dot(v, q), offset), mul(r, next));
+        let next = length(plus(v, scaled(t, size)));
+        let lower = add(add(dot(v, q), mul(r, next)).div_ulp(size), offset);
         if !lower.is_finite() || !upper.is_finite() {
             return None;
         }
         best = Ivl::new(best.lo.max(lower.lo), best.hi.min(upper.hi));
-        if !next.is_finite() || next.lo <= 0. || next.mid() == s.lo {
+        let plain = next.div_ulp(size).mid();
+        if !plain.is_finite() || plain <= 0. || plain == s {
             break;
         }
-        s = Ivl::from(next.mid());
+        // Any s > 0 will do. One far off the plain step is not taken.
+        let secant = last.map_or(plain, |(from, to)| {
+            s + (plain - s) / (1. - (plain - to) / (s - from))
+        });
+        last = Some((s, plain));
+        s = if secant > 0.25 * plain && secant < 4. * plain {
+            secant
+        } else {
+            plain
+        };
     }
     (best.lo <= best.hi).then_some(best)
 }
@@ -355,39 +374,36 @@ fn seam_on_cone(w: &Cylinder, c: &Cone, p: &Plane, zone: f64) -> Option<bool> {
 /// own new place than to the other corner's. The ordinary replacement ends an
 /// edge at the crossing nearest its old end, and does not close where the
 /// mouth has turned so far that this is the other corner. In doubt, `false`.
+/// All is measured from where the bore's axis meets the cap, before and after,
+/// so it does not matter which points of the cap and the axes are stored.
 fn corners_keep(
-    b: &Brep,
-    mouth: &Mouth,
+    corners: [Point3; 2],
     [old, w]: [&Cylinder; 2],
     [before, c]: [&Cone; 2],
     p: &Plane,
     zone: f64,
 ) -> bool {
     let z = c.frame().z().as_vec();
-    let m = p.frame().z().as_vec();
-    if z.cross(m).length() > 64. * f64::EPSILON {
+    if z.cross(p.frame().z().as_vec()).length() > 64. * f64::EPSILON {
         return false;
     }
-    let base = c.frame().origin();
-    // From the bore's axis to the cone's, across them.
-    let part = |c: &Cone, w: &Cylinder| {
-        let v = c.frame().origin() - w.frame().origin();
-        v - z * v.dot(z)
+    let (was, now) = (Meet::new(old, before, p), Meet::new(w, c, p));
+    let turned = |m: &Meet| {
+        let [x, y, u] = m.across.map(Ivl::mid);
+        Vec3::new(x, y, u)
     };
-    let (was, now) = (part(before, old), part(c, w));
-    let d = now.length();
-    let high = (p.frame().origin() - base).dot(m) / z.dot(m);
-    let rim = c.radius().mm() + c.slope() * c.sense().sign() * high;
-    let r = w.radius().mm();
+    // `f` lies along the cap across the line of the axes, `e` along it.
+    let across = turned(&now);
+    let d = across.length();
+    let f = across * (1. / d);
+    let e = f.cross(z);
+    let (r, rim) = (w.radius().mm(), now.radius.mid());
     let x = (r * r + d * d - rim * rim) / (2. * d);
     let y = scx_num::vector3d::sqrt(r * r - x * x);
-    let (e, f) = (now * (1. / d), z.cross(now) * (1. / d));
-    let Some(edge) = b.edge(mouth.rim) else {
-        return false;
-    };
-    [edge.start().point(), edge.end().point()].iter().all(|q| {
-        let side = z.cross(was).dot(*q - old.frame().origin()).signum();
-        let v = *q - w.frame().origin();
+    corners.iter().all(|q| {
+        let from = |m: &Meet| Vec3::new(q.x - m.at[0], q.y - m.at[1], q.z - m.at[2]);
+        let side = turned(&was).dot(from(&was)).signum();
+        let v = from(&now);
         let (along, across) = (v.dot(e) - x, v.dot(f) * side);
         // Not a number where the circles do not cross.
         hypot(along, across + y) - hypot(along, across - y) > zone
@@ -436,11 +452,17 @@ pub(super) fn event(
         {
             return None;
         }
-        // perf: where the lower edge is whole and every corner finds its own
+        // perf: where the lower edge is a single one and every corner finds its own
         // place again, the ordinary replacement builds the same body in half
         // the time. An edge split at the seam it does not always follow.
-        if !was && old == p && corners_keep(b, &mouth, [old_wall, w], [before, c], p, zone) {
-            return None;
+        if let &[_] = &mouth.lips[..]
+            && old == p
+        {
+            let rim = b.edge(mouth.rim)?;
+            let ends = [rim.start().point(), rim.end().point()];
+            if corners_keep(ends, [old_wall, w], [before, c], p, zone) {
+                return None;
+            }
         }
     }
     if b.lumps().take(2).count() != 1 {
@@ -510,8 +532,8 @@ mod tests {
     }
 
     /// The cone's point stands 2^20 over the cap and its radius is 2^20 + 3.5
-    /// there, so at the cap the slope's last bit leaves 3.5 known to about 1e-9
-    /// alone. The rounding of the places is a thousand times less: no contact.
+    /// there. The stored slope is a last bit under 1, so at the cap the radius
+    /// is 1.2e-10 over 3.5, far more than places round by: no contact.
     #[test]
     fn a_radius_known_less_well_than_the_places_makes_no_contact() {
         let mm = Length::from_mm;
@@ -519,7 +541,17 @@ mod tests {
         let w = Cylinder::new(at(0., 0.), mm(3.), Sense::Forward).unwrap();
         let (up, turn) = (1_048_576., core::f64::consts::FRAC_PI_4);
         let c = Cone::new(at(0.5, up), mm(up + 3.5), turn, Sense::Forward).unwrap();
-        assert_eq!(target(&w, &c, &Plane::new(at(0., 0.)), Vec3::Z, 1e-5), None);
+        assert_eq!(
+            target(
+                &w,
+                &c,
+                &Plane::new(at(0., 0.)),
+                Vec3::Z,
+                1e-5,
+                &mut || Some(())
+            ),
+            None
+        );
     }
 
     /// The bore of 3 and the cone of 3.5, all along (1, 1, 0). The cap's point
@@ -549,20 +581,6 @@ mod tests {
             assert_eq!(told(0.5, cap, bore), Some(Ring::Touch), "{cap:?} {bore:?}");
             assert_eq!(told(0.5 + step, cap, bore), None, "{cap:?} {bore:?}");
         }
-    }
-
-    /// The cone's radius is stored 2^20 over the cap, and is known there only
-    /// to 1e-9. That it may be the contact's does not make it one.
-    #[test]
-    fn a_radius_known_too_loosely_makes_no_contact() {
-        let mm = Length::from_mm;
-        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0., z), Vec3::Z, Vec3::X).unwrap();
-        let far = 1_048_576.;
-        let w = Cylinder::new(at(0., 0.), mm(3.), Sense::Forward).unwrap();
-        let turn = core::f64::consts::FRAC_PI_4;
-        let c = Cone::new(at(0.5, far), mm(far + 3.5), turn, Sense::Forward).unwrap();
-        let p = Plane::new(at(0., 0.));
-        assert_eq!(target(&w, &c, &p, Vec3::Z, 1e-5, &mut || Some(())), None);
     }
 
     /// Whichever point of a cap or of an axis is stored, the answer stays. In
@@ -624,6 +642,133 @@ mod tests {
                 for d in [0.5 - step, 0.5 + step] {
                     assert_eq!(told(d, cap, bore), None, "{i} {d} {far}");
                 }
+            }
+        }
+    }
+
+    /// A cap leaning by 1 in 32, the cone's point in it or 2^20 over it. The
+    /// clearance at the far side is i/2^32, and with the point far away also
+    /// what the stored slope lacks of 1 over that height, 1.2e-10. So the far
+    /// cone meets the bore in no row: it is clear of it at i = 0 and past it at -1.
+    #[test]
+    fn a_leaning_cap_is_met_only_where_both_lengths_are_known() {
+        let mm = Length::from_mm;
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0., z), Vec3::Z, Vec3::X).unwrap();
+        let w = Cylinder::new(at(0., 0.), mm(3.), Sense::Forward).unwrap();
+        let m = Vec3::new(-1. / 32., 0., 1.);
+        let p = Plane::new(Frame::new(Point3::ORIGIN, m, Vec3::Y).unwrap());
+        for (high, met) in [(0., Some(Ring::Touch)), (1_048_576., None)] {
+            for i in -3..=3_i32 {
+                let radius = high + 3.593_75 + f64::from(i) / 4_294_967_296.;
+                let turn = core::f64::consts::FRAC_PI_4;
+                let c = Cone::new(at(0.5, high), mm(radius), turn, Sense::Forward).unwrap();
+                let told = target(&w, &c, &p, p.frame().z().as_vec(), 1e-5, &mut || Some(()));
+                assert_eq!(told, if i == 0 { met } else { None }, "{high} {i}");
+            }
+        }
+    }
+
+    /// Contacts on caps that lean every way: each is met, and 2^-30 to either side none is. With the cap's or the bore's
+    /// point moved along its cap or axis by a stored length nothing changes.
+    /// The farthest place of the rim is asked of a fine search, not of `reach`.
+    #[test]
+    fn a_leaning_contact_does_not_ask_which_points_are_stored() {
+        use scx_num::fmath::sin_cos;
+        let mm = Length::from_mm;
+        for i in 0..60_i32 {
+            let (s, c) = sin_cos(f64::from(i));
+            let (lean, d) = match i % 6 {
+                0 => (0.02, 0.2),
+                1 => (0.1, 0.5),
+                2 => (0.3, 1.4),
+                3 => (0.3, 2.5),
+                4 => (0.02, 1.4),
+                _ => (0.1, 2.5),
+            };
+            let m = Vec3::new(-lean * c, -lean * s, 1.);
+            let p = Frame::new(Point3::ORIGIN, m, Vec3::Y).unwrap();
+            let n = p.z().as_vec();
+            // On x = (3 cos a, 3 sin a) the cap stands at lean (c, s).x.
+            let loss = |a: f64| {
+                let (sin, cos) = sin_cos(a);
+                hypot(3. * cos - d, 3. * sin) - lean * 3. * (c * cos + s * sin)
+            };
+            let (mut best, mut step) = (0., 0.1);
+            for j in 0..64 {
+                let a = f64::from(j) * 0.1;
+                if loss(a) > loss(best) {
+                    best = a;
+                }
+            }
+            for _ in 0..60 {
+                step *= 0.5;
+                for a in [best - step, best + step] {
+                    if loss(a) > loss(best) {
+                        best = a;
+                    }
+                }
+            }
+            let told = |by: f64, cap: Vec3, bore: f64| {
+                let at = |q: Vec3| Frame::new(Point3::ORIGIN + q, Vec3::Z, Vec3::X).unwrap();
+                let w = Cylinder::new(at(Vec3::Z * bore), mm(3.), Sense::Forward).unwrap();
+                let turn = core::f64::consts::FRAC_PI_4;
+                let c = Cone::new(at(Vec3::X * d), mm(loss(best) + by), turn, Sense::Forward);
+                let p = Plane::new(Frame::new(Point3::ORIGIN + cap, m, Vec3::Y).unwrap());
+                target(&w, &c.unwrap(), &p, n, 1e-5, &mut || Some(()))
+            };
+            let near = Vec3::new(0., 0., 0.);
+            let fine = 1. / 1_073_741_824.;
+            for (by, want) in [(0., Some(Ring::Touch)), (fine, None), (-fine, None)] {
+                assert_eq!(told(by, near, 0.), want, "{i} {by}");
+                for far in [1_048_576., -1_073_741_824.] {
+                    let q = Vec3::new(n.z, 0., -n.x) * far;
+                    assert_eq!(told(by, q, 0.), want, "{i} {by} cap {far}");
+                    assert_eq!(told(by, near, far), want, "{i} {by} bore {far}");
+                }
+            }
+        }
+    }
+
+    /// A bore of 3 turns 2.95 while the cone goes about it, on an axis along
+    /// (1, 1, 0). At 30 degrees the corners keep their places, at 45 not,
+    /// with the points of the cap, the bores or the cones near or far.
+    #[test]
+    fn far_stored_points_do_not_move_the_corners() {
+        let mm = Length::from_mm;
+        let base = Frame::new(Point3::ORIGIN, Vec3::new(1., 1., 0.), Vec3::Z).unwrap();
+        let (z, x) = (base.z().as_vec(), base.x().as_vec());
+        let y = z.cross(x);
+        let put = |q: Vec3| Frame::new(Point3::ORIGIN + q, z, x).unwrap();
+        let far = 1_048_576.;
+        let bore = |r: f64, up: f64| {
+            Cylinder::new(put(Vec3::new(up, up, 0.)), mm(r), Sense::Forward).unwrap()
+        };
+        let cone = |deg: f64, up: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+            let turn = core::f64::consts::FRAC_PI_4;
+            let q = (x * c + y * s) * 0.6 + z * up;
+            Cone::new(put(q), mm(3.5 + up), turn, Sense::Forward).unwrap()
+        };
+        let along = 2.89 / 3.6;
+        let ends = [1., -1.].map(|side| {
+            let side = side * scx_num::vector3d::sqrt(1. - along * along);
+            Point3::ORIGIN + (x * -along + y * side) * 3.
+        });
+        for turn in [30., -30., 36.6, 36.61, 45., -45., 90.] {
+            let keep = f64::abs(turn) < 36.603;
+            for (cap, up, high) in [
+                (0., 0., 0.),
+                (far, 0., 0.),
+                (0., far, 0.),
+                (-far, -far, 0.),
+                (0., 0., far),
+                (far, -far, far),
+            ] {
+                let p = Plane::new(put(Vec3::new(cap, -cap, 0.)));
+                let (old, w) = (bore(3., up), bore(2.95, -up));
+                let (before, c) = (cone(0., high), cone(turn, high));
+                let told = corners_keep(ends, [&old, &w], [&before, &c], &p, 1e-5);
+                assert_eq!(told, keep, "{turn} {cap} {up} {high}");
             }
         }
     }
