@@ -170777,6 +170777,34 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
 
+## PF9753 as built (12-26): a bar's wall resized where a flat gains or loses an end chord (PR #631)
+
+- A round bar with square ends and flats that do not meet. Its wall gets another radius, with one flat tilted in the same request or with the wall alone. Where a flat gained or lost an end chord, main refused
+  (`GapDoesNotClose`, `EdgeVanishes`, `LoopCrossesItself`): the local edit keeps the edges it is given.
+- `direct/end/resize.rs` decides from the input surfaces: the reach of each end disk past each flat's plane, before and after. One flat with such an event is taken off, the bar resized, and the flat cut again on
+  its plane. No event, or two, and the local edit answers as before.
+- From the PR: the plan, the heal, the cut, and the separation of the other flats. Ours:
+  - the wall resized alone, the flat keeping its own plane;
+  - a flat that leans before the edit and stands on both ends. Healed directly it leaves a side edge that is no ruling (`Unsupported(Seam)`), so it is first cut parallel to the axis through its deeper chord. The PR did that at contact only;
+  - the rim that healing leaves in two arcs is joined. The vertex between them could pass the seam at the new radius, so the answer hung on where the cylinder's frame starts (84 of 10,388 requests refused with the seam in the middle of the flat);
+  - contact is read along the axis: the plane leaves the wall within the resolution of the end. The PR read the depth of the chord, and a chord 1e-6 deep is still 0.009 long; that refused 30 requests main builds;
+  - a flat with one chord that keeps it stays with the local edit.
+- Measured, 10,388 requests over nine stocks, both orders, the caps moved in some, against an integral of the section, each checked at Full. Right on main 2998, with the PR 5124, now 5710; on main 12eae4ae33 it is 3130 and 5786. No right answer lost and none wrong.
+  The counts are the same in Prove and in Sample, turned, and with the seam elsewhere. 770 m out they are 3068 and 5740: the 46 fewer all move two flats and take main's own route (`LoopCrossesItself`).
+- 1300 more within 1e-9 to 1e-2 of contact, on either side: right on main 464 (12eae4ae33), now 1208, none lost and none wrong. Of the 92 refused, all refused on main too, 70 are flats used up and 22 a chord to 5e-6 deep (one at 2e-5) that the Boolean's cut does not build (`Defect(Build)`).
+- **Names.** Healing makes one piece of the wall on the two sides of the flat, and the cut parts it again, so each old piece and each edge of its rims led to both new ones. `resize/names.rs` reads the arcs about the axis: an old
+  piece leads to the new ones it shares an arc with at an end. A new piece on both old ones has both names, and an old one that is really split leads to both parts.
+  An arc counts past 2 sqrt(2 zone/R). That is a convention for names: a chord as deep as the zone spans 2 acos(1 - zone/R), which it is to first order.
+  A piece that shares no such arc lies where a flat was. It goes by its rim, the arcs from one flat to the next (the wall's seam does not end one): to the rims its own overlaps, and only where there is none to those that start or stop at the same flat.
+  Where that is not one rim it has no successor, and a new piece no old name. Each of a pair that has no arc of its own must have the other as its one choice, whatever the other side allows, and a piece of the wall must come out the same at both ends. It never leads to two rims (the edges of one rim parted by the seam alone all follow it), and never to the nearest: a strip as far from the one side as from the other went by the last bit of an angle, so by where the chart starts.
+  Where the log said more, those pieces get new ids: one that keeps its id is the old one, whatever the log adds. The body is then finished once more.
+  The flat is cut anew: its chord at an end takes the name of the old chord there, a side that of the old side on the same hand of the flat's middle, as main names them on the bodies it builds. A corner keeps its name where its chord stays, on its own hand;
+  where the chord shrinks to a point both corners go there, as on main; with a chord that goes past the end they go, and a point that opens into a chord names neither corner.
+- pin (0b976da3bc): refuses a lost chord, and gives wrong bodies in some requests where the flat reached one end only (docs/12 `bar-resized-to-a-flat-s-chord-loses-the-flat`). No route to port.
+- Not cured, refused as before: a flat used up at both ends, two flats with an event in one edit, flats that meet, a wall held as nets.
+- sampled: none. retries: none. slow-downs: each edit that gives a wall another cylinder reads the bar's faces first, 14 to 61 units of work on the bars that main built; a body with a rim that joins is finished once more, and so is one whose pieces need new ids. Instructions not measured.
+- Tests: scx-offset `direct::resize`, and the author's `direct::bar::resize_across_one_chord_and_back`.
+
 ### PF9428 as built (12-26, from PR #571)
 
 **A wall beside a moved round meets it on the round's own side.** A block of 20 with an edge rounded 4: the round moved out 0.1 along both walls, the walls leaned to stand 0.01 and 0.1 inside it at the ends. Main answered 7976.107412,
