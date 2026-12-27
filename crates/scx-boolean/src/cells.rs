@@ -40,7 +40,7 @@ use crate::build::unused;
 use crate::classify::Class;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::Touch;
-use crate::geom::{Operands, Side, recorded};
+use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, draft_defect};
 use crate::pinch;
 
@@ -815,7 +815,7 @@ pub(crate) fn touches(
                     .map(|&of| pieces(side, of).collect::<Vec<_>>())
             });
             if let (Some(a), Some(b)) = (a, b)
-                && meet_along(m, [&a, &b], t.at, ops.coincidence(None, None))
+                && meet_along(m, [&a, &b], t.at, ops.coincidence(None, None), budget, stop)?
             {
                 continue;
             }
@@ -862,28 +862,59 @@ pub(crate) fn touches(
     Ok(())
 }
 
-/// Whether an edge that a piece of each list uses passes within `reach` of `p`: the two faces meet
-/// along it there, so a touch at `p` is already in the result (PF7804: a block's side cutting a cap
-/// thinner than the resolution off a ball at the block's own edge; the closed form reads the pair
-/// as a touch, and the edge, which bounds both the side and the ball, runs through it).
+/// Whether the edges that a piece of each list uses make one passage within `reach` of `p`: the
+/// two faces meet along it there, so a touch at `p` is already in the result (PF7804: a block's
+/// side cutting a cap thinner than the resolution off a ball at the block's own edge; the closed
+/// form reads the pair as a touch, and the edge, which bounds both the side and the ball, runs
+/// through it). A net curve's foot is searched for as any other's found ([`passes_within`]): a
+/// cylinder's wall a hair past a cone's end touches it on their own traced section.
+///
+/// Every shared edge there is counted, by its branches: one for each of its ends at `p`, two for
+/// an edge that runs through. More than two are passages that cross at the touch, as in the
+/// figure eight of a ball and a cylinder touching it from inside. The faces are pinched there
+/// and no edge joins them across it, so the touch stays refused. So does one at a curve that has
+/// no answer.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] from a search left unfinished.
 // perf: one foot per shared edge, only for a touch no piece's inside or outside holds for sure.
-fn meet_along(m: &Imprint, [a, b]: [&[FaceId]; 2], p: Point3, reach: f64) -> bool {
+fn meet_along(
+    m: &Imprint,
+    [a, b]: [&[FaceId]; 2],
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let edges = |fs: &[FaceId]| -> BTreeSet<EdgeId> {
         fs.iter()
             .filter_map(|&f| m.draft.face(f))
             .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
             .collect()
     };
-    edges(a).intersection(&edges(b)).any(|&e| {
+    let mut branches = 0;
+    for &e in edges(a).intersection(&edges(b)) {
         let view = m.draft.edge(e);
         let Some(EdgeShape::Curve { curve, interval }) = view.as_ref().and_then(|e| e.shape())
         else {
-            return false;
+            continue;
         };
-        curve
-            .invert(p, Some(interval))
-            .is_ok_and(|x| x.is_inside() && x.foot().distance <= reach)
-    })
+        match passes_within(curve, *interval, p, reach, budget, stop) {
+            Ok(true) => {
+                let ends = [interval.min(), interval.max()];
+                let ends = ends.map(|t| curve.point(t).distance(p) <= reach);
+                branches += match ends {
+                    [true, true] | [false, false] => 2,
+                    _ => 1,
+                };
+            }
+            Ok(false) => {}
+            Err(BooleanError::Defect(_)) => return Ok(false),
+            Err(unfinished) => return Err(unfinished),
+        }
+    }
+    Ok((1..=2).contains(&branches))
 }
 
 /// Whether a loop of draft face `f` passes through vertex `v`.

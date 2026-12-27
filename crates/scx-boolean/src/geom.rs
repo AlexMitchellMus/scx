@@ -793,6 +793,46 @@ mod tests {
     use super::{Operands, hull_beyond, nearest_two, passes_within, pay};
     use crate::error::BooleanError;
 
+    /// A net curve passes a point or stands clear of it only where the search says so: one cut
+    /// short by its budget or a stop is an error, never "clear".
+    #[test]
+    fn a_net_curves_unfinished_search_is_no_answer() {
+        use scx_curve::Curve;
+        let k = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0; 3], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]];
+        let n = scx_nurbs::NurbsCurve::new(k, points, None).unwrap();
+        let span = n.domain();
+        let curve = Curve::Nurbs(std::sync::Arc::new(n));
+        // The parabola's top, and a hair on either side of the reach above it.
+        let read = |up: f64, budget: &mut Budget, stop: &Stop| {
+            passes_within(
+                &curve,
+                span,
+                Point3::new(1.0, 1.0 + up, 0.0),
+                1e-5,
+                budget,
+                stop,
+            )
+        };
+        for (up, on) in [(0.0, true), (0.999e-5, true), (1.001e-5, false)] {
+            let mut budget = Budget::new(1 << 20);
+            assert_eq!(read(up, &mut budget, &Stop::new()).unwrap(), on);
+            let work = budget.used();
+            assert!(work > 1);
+            for short in 0..work {
+                let got = read(up, &mut Budget::new(short), &Stop::new());
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{got:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let got = read(up, &mut Budget::unlimited(), &stop);
+            assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        }
+    }
+
     /// A curve whose control points stand `2^-16` off the origin and whose stored numerators
     /// are zero there, at a weight of `2^-1060`: it passes through the origin, and no span of
     /// it is beyond a reach of `2^-18` (row PF8573).
