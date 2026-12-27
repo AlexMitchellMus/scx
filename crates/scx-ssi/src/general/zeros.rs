@@ -5963,6 +5963,8 @@ fn chains(
             continue;
         };
         let own = union_find::root(&mut parent, own);
+        // `i` is still a set of its own: `pair` lists a port here only where no other end is
+        // within reach of it, so no pair holds it.
         if let Some(slot) = parent.get_mut(i) {
             *slot = own;
         }
