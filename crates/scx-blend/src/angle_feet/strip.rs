@@ -104,6 +104,49 @@ pub(crate) struct Own {
     scale: f64,
 }
 
+/// The faces of a strip ([`Own::walked`]).
+#[derive(Default)]
+struct Walked {
+    /// The first smooth edge onto another surface, or one not told.
+    passed: Option<EdgeId>,
+    /// The faces of the same surface it goes on over, each with the edge it is entered by.
+    on: Vec<(EdgeId, FaceId)>,
+}
+
+/// What a foot on a surface run on past its face has passed ([`passed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Passed {
+    /// No smooth edge, or only ones between faces of the surface the foot is on.
+    Nothing,
+    /// This smooth edge, over which the face goes on where the foot does not follow it.
+    Smooth(EdgeId),
+    /// Not told.
+    Untold,
+}
+
+/// What the foot `at` of a chamfer on edge `e`, solved on the surface of `face` run on past it,
+/// has passed on its way from the edge; `n` is that surface's normal there. `face` is one of the edge's
+/// own or one its side rolled over onto, `at` in the plane at the edge's middle unless the edge is a
+/// line, `scale` the size asked.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn passed(
+    body: &Brep,
+    e: EdgeId,
+    face: FaceId,
+    foot: (Point3, Vec3),
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Passed, InsertError> {
+    match Own::read(body, e, None, scale, budget, stop)? {
+        Some(own) => own.gone(body, face, foot, budget, stop),
+        None => Ok(Passed::Untold),
+    }
+}
+
 impl Own {
     /// Read at the middle of `e`; `None` where the edge or a face's bend does not read.
     pub(crate) fn read(
@@ -196,8 +239,28 @@ impl Own {
         stop: &Stop,
     ) -> Result<bool, InsertError> {
         let bounds = [self.bound(line, 0.0), self.bound(line, foot)];
-        let mut seen = vec![face];
-        let mut next = 0;
+        let walked = self.walked(body, (&bounds, foot), face, budget, stop)?;
+        Ok(walked.passed.is_some())
+    }
+
+    /// The strip between `bounds` followed from `face` over the smooth edges in it onto faces of one
+    /// surface, to the first onto another.
+    fn walked(
+        &self,
+        body: &Brep,
+        (bounds, foot): (&[Bound; 2], f64),
+        face: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Walked, InsertError> {
+        // a face the edge's own was rolled over onto is not left back over that edge
+        let mut seen = if self.faces.contains(&face) {
+            vec![face]
+        } else {
+            vec![self.faces[0], self.faces[1], face]
+        };
+        let mut next = seen.len() - 1;
+        let mut out = Walked::default();
         while let Some(&f) = seen.get(next) {
             next += 1;
             for x in edges_of(body, f) {
@@ -213,22 +276,103 @@ impl Own {
                 if self.faces.contains(&g) && self.faces.contains(&f)
                     || seen.contains(&g)
                     || f == face && self.joint(body, x, f, g)
-                    || !self.enters(curve, *interval, (&bounds, foot), budget, stop)?
+                    || !self.enters(curve, *interval, (bounds, foot), budget, stop)?
                 {
                     continue;
                 }
                 match crate::plan::character(body, x, self.scale, budget, stop) {
                     Ok(Character::Smooth) => {}
                     Ok(_) => continue,
-                    Err(cause) => return halted(cause).map_or(Ok(true), Err),
+                    Err(cause) => {
+                        if let Some(x) = halted(cause) {
+                            return Err(x);
+                        }
+                        out.passed = Some(x);
+                        return Ok(out);
+                    }
                 }
                 if !one_surface(body, [f, g], self.p, self.tol, budget, stop)? {
-                    return Ok(true);
+                    out.passed = Some(x);
+                    return Ok(out);
                 }
                 seen.push(g);
+                out.on.push((x, g));
             }
         }
-        Ok(false)
+        Ok(out)
+    }
+
+    /// Where the foot `at`, on the surface of `face` run on, has gone from the edge ([`passed`]);
+    /// `n` is that surface's normal there.
+    fn gone(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        (at, n): (Point3, Vec3),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Passed, InsertError> {
+        let near = 16.0 * self.tol;
+        let square = self.x.cross(self.y);
+        let v = at - self.p;
+        let level = v.dot(square).abs() <= near;
+        let sides = self.lines.iter().zip(self.faces);
+        // the edge's face the run on one belongs to: its own, or the one on whose side the foot is
+        let flat = Vec2::new(v.dot(self.x), v.dot(self.y));
+        let line = sides.clone().find(|(_, f)| *f == face).or_else(|| {
+            sides.min_by(|(a, _), (b, _)| {
+                let off = |l: &Piece| (l.point(l.along(flat, near)) - flat).length();
+                off(a).total_cmp(&off(b))
+            })
+        });
+        let Some((line, _)) = line.filter(|_| level || matches!(self.course, Course::Line(..)))
+        else {
+            return Ok(Passed::Untold);
+        };
+        // away from the edge along the surface, at the foot
+        let [out, _] = line.directions(line.along(flat, near));
+        let Some(t) = n
+            .cross(square)
+            .normalized()
+            .map(|t| Vec2::new(t.dot(self.x), t.dot(self.y)))
+        else {
+            return Ok(Passed::Untold);
+        };
+        let t = if t.dot(out) < 0.0 { t * -1.0 } else { t };
+        let there = Piece {
+            q: flat,
+            t,
+            m: Vec2::new(-t.y, t.x),
+            kappa: 0.0,
+            from: 0.0,
+            len: f64::INFINITY,
+        };
+        let bounds = [self.bound(line, 0.0), self.bound(&there, 0.0)];
+        let walked = self.walked(body, (&bounds, flat.length()), face, budget, stop)?;
+        if let Some(x) = walked.passed {
+            return Ok(Passed::Smooth(x));
+        }
+        // over faces of one surface: a net run on past its end need not be that surface, so the foot is
+        // held to a face it has come over
+        let Some(&(x, _)) = walked.on.first() else {
+            return Ok(Passed::Nothing);
+        };
+        for (_, g) in walked.on {
+            let Some(s) = surface(body, g, false, budget, stop)? else {
+                continue;
+            };
+            match s.invert(at, None, None, budget, stop) {
+                Ok(i) if (s.point(i.foot().at) - at).length() <= near => {
+                    return Ok(Passed::Nothing);
+                }
+                Err(scx_surface::SurfaceError::Exhausted(x)) => {
+                    return Err(InsertError::Exhausted(x));
+                }
+                Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                _ => {}
+            }
+        }
+        Ok(Passed::Smooth(x))
     }
 
     /// Whether edge `x`, between the edge's own face `f` and face `g`, starts at an end of the edge where

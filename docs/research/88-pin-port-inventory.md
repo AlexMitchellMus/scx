@@ -174131,3 +174131,19 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   rolled onto and read the size against them. The size's face goes with them now.
 - solidcore has no law there: docs/12 `chamfer-angle-past-tangent-arcs`.
 - **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`, closed forms, both face orders.
+
+## PF10343 as built (2026-12-27): a blend on a net whose foot passes a smooth edge
+
+- **Case.** A round of 2 in two faces of 30 degrees that runs into a flat, on nets, chamfered 2.303835 along it and 0.941490 along the other
+  wall: 13.905108 taken for 13.810112, in both proof modes, with no word of the size. So 14.545670 for 13.377343, 25.875473 for 18.179373, and
+  a round of 3 past an arc of 4 split in two, 14.905457 for 11.710994.
+- **Cause.** A wall no closed form takes (`RollWhy::TracedWall`) goes to `cone_wall::tool`, which continues both supports past their faces from the
+  start and cuts on them. The face went on over a smooth edge onto another surface before the foot; between analytic faces the
+  crease refuses that (`RollWhy::Rollover`).
+- **Cure.** Once the run is traced and before the region is written, the strip of each face between the edge and its traced foot is
+  followed over its smooth edges (`angle_feet::strip::passed`). Onto another surface, or one not told: refused as `Rollover`, naming the edge
+  passed. Over a face of the same surface (a wall or a round split, a rod's seam) nothing changes, but there the foot must lie on a
+  face it came over, as a net run on past its end need not be that surface. A foot within sixteen zones of the edge has not
+  passed it and keeps its body.
+- The shape itself, on the face beyond, is not built.
+- **Tests.** `crates/scx-blend/tests/outgrown_arc.rs`.

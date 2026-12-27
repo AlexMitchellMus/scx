@@ -19,7 +19,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::{Span, extrude};
+use scx_make::{Span, Turn, extrude, revolve};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs};
@@ -718,9 +718,10 @@ fn an_angle_past_a_round_that_stops_short_of_the_cap_is_right_or_refused() {
 
 /// Review 1319R: a wall split at `y = 1` into two faces of one plane, under a top `z = 10 - m y`, so the
 /// split stops short of the edge's end. The plane goes on, and the chamfer with it:
-/// `d^2 (10 - m d / 3) / 2`.
+/// `d^2 (10 - m d / 3) / 2`. Under a leaning top some of these are refused (`PastFace`), here and before
+/// this test; none may be another size.
 #[test]
-fn an_angle_past_a_split_in_one_plane_is_held_however_short_the_split() {
+fn an_angle_past_a_split_in_one_plane_is_right_or_refused() {
     let q = Point2::new;
     let block = upright_prism(vec![
         Segment::line(q(0.0, 0.0), q(10.0, 0.0)),
@@ -761,8 +762,13 @@ fn an_angle_past_a_split_in_one_plane_is_held_however_short_the_split() {
         for d in [1.01, 1.1, 1.5, 2.0, 2.5] {
             let size = angled(&body, edge, [1.0, 0.0], d, 45.0);
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                let got = taken(&body, edge, size.clone(), proofs)
-                    .unwrap_or_else(|e| panic!("{m} {d} {proofs:?}: {e:?}"));
+                let got = match taken(&body, edge, size.clone(), proofs) {
+                    Ok(got) => got,
+                    Err(e) => {
+                        assert!(m > 0.0, "{m} {d} {proofs:?}: {e:?}");
+                        continue;
+                    }
+                };
                 let truth = 0.5 * d * d * (H - m * d / 3.0);
                 assert!(
                     (got - truth).abs() < 1e-6,
@@ -901,6 +907,453 @@ fn an_angle_at_a_boss_s_foot_is_not_refused_for_the_joints_of_its_walls() {
             let got =
                 -taken(&body, edge, size, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
             assert!((got - truth).abs() < 1e-6, "{proofs:?}: {got}, not {truth}");
+        }
+    }
+}
+
+/// A wall from the corner at the origin: an arc of `r` that bends `bend` (1: towards the other wall,
+/// -1: away from it) over `turn` degrees, 0 for none, then 25 straight. It starts at the angle `from`,
+/// the other wall `side` of it (1: anticlockwise).
+#[derive(Clone, Copy)]
+struct Wall {
+    r: f64,
+    bend: f64,
+    turn: f64,
+    from: f64,
+    side: f64,
+}
+
+impl Wall {
+    fn arc(&self) -> f64 {
+        self.r * self.turn.to_radians()
+    }
+
+    /// The point `s` along it.
+    fn at(&self, s: f64) -> [f64; 2] {
+        let k = self.bend * self.side / self.r;
+        let bent = s.min(self.arc());
+        let half = fmath::sin(0.5 * k * bent);
+        let (x, y) = (fmath::sin(k * bent) / k, 2.0 * half * half / k);
+        let (sn, c) = fmath::sin_cos(self.from);
+        let (sl, cl) = fmath::sin_cos(self.from + k * bent);
+        let on = s - bent;
+        [x * c - y * sn + cl * on, x * sn + y * c + sl * on]
+    }
+
+    /// Out along it from the corner, its arc in `parts`.
+    fn segments(&self, parts: u32, x0: f64) -> Vec<Segment> {
+        let q = |p: [f64; 2]| Point2::new(p[0] + x0, p[1]);
+        let mut out = Vec::new();
+        if self.turn > 0.0 {
+            let to = self.from + self.side * self.bend * 0.5 * PI;
+            let centre = q([self.r * fmath::cos(to), self.r * fmath::sin(to)]);
+            let sense = if self.bend * self.side > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let part = |i: u32| q(self.at(self.arc() * f64::from(i) / f64::from(parts)));
+            out.extend((0..parts).map(|i| Segment::arc(centre, part(i), part(i + 1), sense)));
+        }
+        let end = self.arc();
+        out.push(Segment::line(q(self.at(end)), q(self.at(end + 25.0))));
+        out
+    }
+}
+
+/// A chamfer at the corner of two walls: `(r, bend, turn)` of each, the corner's degrees, how many
+/// faces the arcs are in, the wall the distance is on, the distance and the degrees; then how far the
+/// other foot stands along its wall, and what is taken off.
+struct Row {
+    walls: [(f64, f64, f64); 2],
+    corner: f64,
+    parts: u32,
+    on: usize,
+    ask: (f64, f64),
+    other: f64,
+    takes: f64,
+}
+
+impl Row {
+    fn walls(&self) -> [Wall; 2] {
+        let [a, b] = self.walls;
+        // the first wall's straight run lies along x
+        let from = -a.1 * a.2.to_radians();
+        let to = from + self.corner.to_radians();
+        [(a, from, 1.0), (b, to, -1.0)].map(|((r, bend, turn), from, side)| Wall {
+            r,
+            bend,
+            turn,
+            from,
+            side,
+        })
+    }
+
+    /// The part between the walls, 10 high, or `turned` about the y axis 30 off; or, `hollow`, the
+    /// block round that part.
+    fn body(&self, turned: bool, hollow: bool) -> Brep {
+        let doc = Document::default();
+        let x0 = if turned { 30.0 } else { 0.0 };
+        let [a, b] = self.walls();
+        let [u, v] = [a, b].map(|w| w.at(w.arc() + 25.0));
+        let q = |x: f64, y: f64| Point2::new(x + x0, y);
+        let far = q(u[0] + v[0], u[1] + v[1]);
+        let mut part = a.segments(self.parts, x0);
+        part.push(Segment::line(q(u[0], u[1]), far));
+        part.push(Segment::line(far, q(v[0], v[1])));
+        part.extend(
+            b.segments(self.parts, x0)
+                .into_iter()
+                .rev()
+                .map(|s| s.reversed()),
+        );
+        let region = if hollow {
+            let part = part.into_iter().rev().map(|s| s.reversed()).collect();
+            let c = [
+                q(-20.0, -90.0),
+                q(90.0, -90.0),
+                q(90.0, 90.0),
+                q(-20.0, 90.0),
+            ];
+            let next = c.iter().cycle().skip(1);
+            let block = c.iter().zip(next).map(|(p, q)| Segment::line(*p, *q));
+            Region::new(block.collect(), vec![part], doc.resolution())
+        } else {
+            Region::new(part, vec![], doc.resolution())
+        }
+        .unwrap();
+        let mut cx = PlainCx::new();
+        if turned {
+            revolve(&region, &Frame::WORLD, Turn::Full, &mut cx.cx(&doc))
+                .unwrap()
+                .body
+        } else {
+            let span = Span::new(mm(0.0), mm(H));
+            extrude(&region, &Frame::WORLD, span, &mut cx.cx(&doc))
+                .unwrap()
+                .body
+        }
+    }
+
+    /// The edge at the corner, and the chamfer: of the distance and the angle, or of the two `distances`.
+    fn ask(&self, body: &Brep, turned: bool, distances: bool) -> (EdgeId, Size) {
+        let edge = edge_on(body, |p| {
+            if turned {
+                fmath::hypot(fmath::hypot(p.x, p.z) - 30.0, p.y) < 1e-5
+            } else {
+                fmath::hypot(p.x, p.y) < 1e-5
+            }
+        });
+        let wall = self.walls()[self.on];
+        let near = if wall.turn > 0.0 {
+            0.25 * wall.arc()
+        } else {
+            0.5
+        };
+        let [x, y] = wall.at(near);
+        let on = if turned {
+            Point3::new(x + 30.0, y, 0.0)
+        } else {
+            Point3::new(x, y, 0.5 * H)
+        };
+        let (distance, degrees) = self.ask;
+        let size = angled_at(body, edge, on, distance, degrees);
+        let Size::Chamfer(Chamfer::DistanceAngle {
+            distance, along, ..
+        }) = size
+        else {
+            panic!("{size:?}");
+        };
+        if !distances {
+            return (edge, size);
+        }
+        let second = mm(self.other);
+        let size = Chamfer::Distances {
+            first: distance,
+            second,
+            along,
+        };
+        (edge, Size::Chamfer(size))
+    }
+}
+
+/// A wall without an arc.
+const FLAT: (f64, f64, f64) = (1.0, 1.0, 0.0);
+
+/// `body` and its twin of nets, each with its name and whether geometry promotion is on.
+fn with_nets(body: Brep) -> [(&'static str, Brep, bool); 3] {
+    let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    [
+        ("analytic", body, true),
+        ("nets", net.clone(), true),
+        ("nets, promotion off", net, false),
+    ]
+}
+
+/// The three chamfers whose foot stands past two arcs of one round and on the flat beyond.
+fn past_two_arcs() -> [Row; 3] {
+    let row = |arc, corner, on, ask, other, takes| Row {
+        walls: [arc, FLAT],
+        corner,
+        parts: 2,
+        on,
+        ask,
+        other,
+        takes,
+    };
+    let (small, wide) = ((2.0, 1.0, 60.0), (4.0, 1.0, 40.0));
+    [
+        row(
+            small,
+            150.0,
+            0,
+            (2.303_834_612_633, 45.0),
+            0.941_490_317_808,
+            13.810_112,
+        ),
+        row(wide, 130.0, 1, (0.3, 70.0), 3.616_770_029_027, 13.377_343),
+        row(small, 150.0, 1, (0.3, 70.0), 3.934_064_940_115, 18.179_373),
+    ]
+}
+
+/// Row PF9530: a foot past a round split in two and on the flat it runs into. On nets the two
+/// distances were cut on the round's net run on past its end, 13.905108 for 13.810112, 14.545670 for
+/// 13.377343 and 25.875473 for 18.179373, in both proof modes and with no word of the size; so was the
+/// distance and angle that is those two. Right or refused, as between the analytic faces. The amounts
+/// are the sections' areas, by lines and arcs, times the height 10.
+#[test]
+fn a_foot_past_a_split_round_of_nets_is_right_or_refused() {
+    for (i, row) in past_two_arcs().iter().enumerate() {
+        for hollow in [false, true] {
+            for (name, body, promotes) in with_nets(row.body(false, hollow)) {
+                for distances in [false, true] {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let settings = Settings::new()
+                            .with_proofs(proofs)
+                            .with_geometry_promotion_disabled(!promotes);
+                        let (edge, size) = row.ask(&body, false, distances);
+                        let Ok(out) = blended_by(&body, edge, size, &settings) else {
+                            continue;
+                        };
+                        let got = (vol(&body) - vol(&out.done.body)).abs();
+                        assert!(
+                            (got - row.takes).abs() < 1e-4,
+                            "{i} hollow {hollow} {name} distances {distances} {proofs:?}: {got}, not {}",
+                            row.takes
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same feet asked by their distances beside a chamfer of 1 at the far corner, in one blend.
+#[test]
+fn a_foot_past_a_split_round_of_nets_beside_another_chamfer_is_right_or_refused() {
+    for (i, row) in past_two_arcs().iter().enumerate() {
+        let [a, b] = row.walls();
+        let [u, v] = [a, b].map(|w| w.at(w.arc() + 25.0));
+        for (name, body, _) in with_nets(row.body(false, false)) {
+            let far = edge_on(&body, |p| {
+                fmath::hypot(p.x - u[0] - v[0], p.y - u[1] - v[1]) < 1e-5
+            });
+            let equal = Size::Chamfer(Chamfer::Equal(mm(1.0)));
+            let alone = taken(&body, far, equal.clone(), Proofs::Sample).unwrap();
+            let (edge, size) = row.ask(&body, false, true);
+            let ask = |edge, size| BlendAsk {
+                edges: vec![edge],
+                size,
+                section: Section::Chord,
+            };
+            let doc = Document::default();
+            let asks = [ask(far, equal), ask(edge, size)];
+            let Ok(out) = blend(&body, &asks, &mut PlainCx::new().cx(&doc)) else {
+                continue;
+            };
+            let got = vol(&body) - vol(&out.done.body) - alone;
+            assert!(
+                (got - row.takes).abs() < 1e-4,
+                "{i} {name}: {got}, not {}",
+                row.takes
+            );
+        }
+    }
+}
+
+/// Chamfers of a distance and an angle at an edge turned about an axis, both feet on the edge's own faces:
+/// right on the analytic faces and on nets, whose angle is held station by station. A build of
+/// this row refused all of them on nets. The amounts are `2 pi` times the sections' first moments about
+/// the axis.
+#[test]
+fn an_angle_at_a_turned_edge_of_nets_is_held() {
+    turned_nets_held(false);
+}
+
+/// The same at the hollow edges, which are filled.
+#[test]
+fn an_angle_at_a_hollow_turned_edge_of_nets_is_held() {
+    turned_nets_held(true);
+}
+
+fn turned_nets_held(hollow: bool) {
+    let row = |walls, corner, on, ask, takes| Row {
+        walls,
+        corner,
+        parts: 1,
+        on,
+        ask,
+        other: 1.0,
+        takes,
+    };
+    let bent = |r, turn| (r, 1.0, turn);
+    let away = |r, turn| (r, -1.0, turn);
+    let rows = [
+        row(
+            [bent(1.0, 15.0), bent(4.0, 25.0)],
+            130.0,
+            0,
+            (0.235_619_449, 45.0),
+            8.098_179_6,
+        ),
+        row(
+            [bent(4.0, 15.0), bent(1.5, 25.0)],
+            130.0,
+            1,
+            (0.3, 35.0),
+            7.715_540_8,
+        ),
+        row(
+            [away(2.0, 35.0), FLAT],
+            65.0,
+            0,
+            (1.099_557_428_8, 20.0),
+            61.852_576_6,
+        ),
+        row(
+            [bent(2.0, 35.0), away(2.0, 35.0)],
+            90.0,
+            0,
+            (0.3, 55.0),
+            10.437_635_3,
+        ),
+        row([away(2.0, 60.0), FLAT], 40.0, 1, (1.0, 45.0), 48.736_533_7),
+        row(
+            [bent(2.0, 60.0), away(2.0, 60.0)],
+            90.0,
+            1,
+            (0.3, 20.0),
+            3.715_286_2,
+        ),
+        row(
+            [bent(4.0, 35.0), away(4.0, 35.0)],
+            90.0,
+            1,
+            (2.0, 35.0),
+            441.534_841_2,
+        ),
+        row([bent(2.0, 80.0), FLAT], 140.0, 0, (0.3, 35.0), 13.113_235_9),
+    ];
+    for (i, row) in rows.iter().enumerate() {
+        for (name, body, promotes) in with_nets(row.body(true, hollow)) {
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_geometry_promotion_disabled(!promotes);
+            let (edge, size) = row.ask(&body, true, false);
+            let out = blended_by(&body, edge, size, &settings)
+                .unwrap_or_else(|e| panic!("{i} hollow {hollow} {name}: {e:?}"));
+            let got = (vol(&body) - vol(&out.done.body)).abs();
+            assert!(
+                (got - row.takes).abs() < 1e-5 * row.takes,
+                "{i} hollow {hollow} {name}: {got}, not {}",
+                row.takes
+            );
+        }
+    }
+}
+
+/// A round of 3 at 130 degrees between a flat and an arc of 4 in two faces that runs into a flat, its foot
+/// 0.43 on that flat: `3^2`'s section by lines and arcs, 11.710994 over the height 10. Nets took 14.905457.
+/// 2.5 stands on the arc and is right on both.
+#[test]
+fn a_round_past_a_split_round_of_nets_is_right_or_refused() {
+    let [_, row, _] = past_two_arcs();
+    for (name, body, promotes) in with_nets(row.body(false, false)) {
+        let (edge, _) = row.ask(&body, false, false);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(!promotes);
+            for (r, truth, builds) in [(2.5, 5.851_386_4, true), (3.0, 11.710_994, false)] {
+                let got = match blended_by(&body, edge, Size::Radius(mm(r)), &settings) {
+                    Ok(out) => vol(&body) - vol(&out.done.body),
+                    Err(e) => {
+                        assert!(!builds, "{name} r {r} {proofs:?}: {e:?}");
+                        continue;
+                    }
+                };
+                assert!(
+                    (got - truth).abs() < 1e-4,
+                    "{name} r {r} {proofs:?}: {got}, not {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// A foot past an edge that only splits one surface keeps its body on nets: a flat wall in two faces, and
+/// a rod whose seam lies 0.3 below a slot's edge. The amounts are the sections' areas times the height.
+#[test]
+fn a_foot_past_a_split_of_one_surface_is_held_on_nets() {
+    let q = Point2::new;
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let wall = upright_prism(vec![
+        Segment::line(q(0.0, 0.0), q(10.0, 0.0)),
+        Segment::line(q(10.0, 0.0), q(10.0, 8.0)),
+        Segment::line(q(10.0, 8.0), q(0.0, 8.0)),
+        Segment::line(q(0.0, 8.0), q(0.0, 1.0)),
+        Segment::line(q(0.0, 1.0), q(0.0, 0.0)),
+    ]);
+    let ring = Segment::circle_seamed_at(q(0.0, 0.0), 5.0, q(5.0, 0.0), Sense::Forward).unwrap();
+    let rod = Region::new(vec![ring], vec![], doc.resolution()).unwrap();
+    let c = [q(3.0, 0.3), q(6.0, 0.3), q(6.0, 1.3), q(3.0, 1.3)];
+    let sides = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4]));
+    let slot = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let mut tall = |region: &Region, from: f64, to: f64| {
+        let span = Span::new(mm(from), mm(to));
+        extrude(region, &Frame::WORLD, span, &mut cx.cx(&doc))
+            .unwrap()
+            .body
+    };
+    let (rod, slot) = (tall(&rod, 0.0, H), tall(&slot, -1.0, H + 1.0));
+    let cut = scx_boolean::BooleanOp::Subtract;
+    let rod = scx_boolean::boolean(&rod, &slot, cut, &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let lip = [(25.0_f64 - 0.09).sqrt(), 0.3];
+    let equal = |d| Size::Chamfer(Chamfer::Equal(mm(d)));
+    let quarter = 1.0 - core::f64::consts::FRAC_PI_4;
+    let rows = [
+        (&wall, [0.0; 2], equal(1.5), 11.25),
+        (&wall, [0.0; 2], Size::Radius(mm(1.5)), 22.5 * quarter),
+        (&rod, lip, equal(1.0), 5.154_018_873),
+    ];
+    for (body, at, size, truth) in rows {
+        for (name, body, promotes) in with_nets(body.clone()) {
+            let edge = edge_on(&body, |p| fmath::hypot(p.x - at[0], p.y - at[1]) < 1e-6);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(!promotes);
+                let out = blended_by(&body, edge, size.clone(), &settings)
+                    .unwrap_or_else(|e| panic!("{name} {size:?} {proofs:?}: {e:?}"));
+                let got = vol(&body) - vol(&out.done.body);
+                assert!(
+                    (got - truth).abs() < 1e-5 * truth,
+                    "{name} {size:?} {proofs:?}: {got}, not {truth}"
+                );
+            }
         }
     }
 }

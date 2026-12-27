@@ -31,7 +31,7 @@
 
 mod strip;
 
-pub(crate) use strip::{Own, one_surface};
+pub(crate) use strip::{Own, Passed, one_surface, passed};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
