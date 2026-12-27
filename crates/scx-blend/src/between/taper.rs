@@ -93,16 +93,6 @@ impl Round {
             )),
             Surface::Cone(c) => {
                 let (origin, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
-                // a height off the tip: a cone's circle lies on the part of it that is the surface
-                let along = if c.radius().mm() > 0.0 {
-                    0.0
-                } else {
-                    1.0 / c.slope()
-                };
-                let at = Point2::new(0.0, along);
-                let n = Vec3::from(c.normal(at)?);
-                let from = c.point(at) - origin;
-                let out = from - axis * from.dot(axis);
                 Some((
                     Self {
                         frame: *c.frame(),
@@ -114,7 +104,9 @@ impl Round {
                             fall: -c.slope(),
                         },
                     },
-                    n.dot(out) > 0.0,
+                    // the cone lies where its radius is positive: there its normal's side of the axis
+                    // is its sense. Read from a point, it is lost where that is by the tip.
+                    matches!(c.sense(), Sense::Forward),
                 ))
             }
             _ => None,
