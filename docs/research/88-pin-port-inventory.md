@@ -174781,3 +174781,23 @@ Each repair is the author's commit, with ours after it where named.
 - 60,000 lines on 400 tubes with one to three bent joins (1e-3 to 2 degrees) within 2,000 tolerances of the seam on each side: 1,433 from undecided to right, none to wrong; units 49.7 M and 53.2 M. With the proof switched off 74 of them turn wrong.
 - Not taken: leaving the check out. It keeps back wrong answers of the search beside creases, poles and on tori: 56 undecided lines of the table turned wrong without it in every certified call, 20 of 8,000 more over a seam without it over parts, 8 of those with the feet held on every net.
 - Tests: scx-surface `over_seam_runs.rs`. sampled: none new. retries: none. slow-downs: a second check and the proof of its run, only for a curve that was refused before.
+
+## PF10492 as built (12-27): the plane between two nets is tried last
+
+- `band::crease::halves` (PR #684) proves that two nets lie on either side of a plane through their shared edges. It stood before the search and was tried on every such pair the bands left an ask; #684 was taken out of a join for that. It is asked now only of a pair the search leaves undecided. A pair the search decides pays nothing, and a finding stands.
+- Up to 131,072 units, and no more than a quarter of the pair's grant or half of what the bands left, are set aside before the search. Under a small grant that is done only where the poles of both nets leave a plane to try (`may_part`). What the search leaves goes to the proof too. Out of units, the pair is open for the budget; a stop ends the check.
+- The rule changed (coordinator, 12-27): a check is clean only where every pair was proved, by its search or by this proof, whatever the budget was. It read: a budget short of the check never ends clean. A pair whose search runs out of its grant may still be proved on the part set aside: the loft to a tangent tip takes 153,783 units in all and is clean from about 70,200 on.
+- A cell beside an edge is charged a unit for every 16 points of the pcurve it encloses and four for each jet of the surface; both were free. How far an edge lies from its image on a face is measured once a pair and handed to the next proof.
+- Instructions, 1,047 cases with their checks, in thousand millions:
+
+| case | without the proof | proof first | last, not charged | charged, first | as built |
+|---|---|---|---|---|---|
+| all | 13,381 | 1.031 of it | 0.999 | 1.029 | 0.999 |
+| 4149 internal thread | 176.8 | 273.2 | 176.9 | 267.6 | 176.8 |
+| window rim of two cubics, d0.002 | 7.66 | 11.44 | 7.66 | 11.09 | 7.66 |
+| 015 internal tr20x4 nut | 70.5 | 92.1 | 70.5 | 91.1 | 70.5 |
+| 15858 spline loft, round, larger end | 8.55 | 10.73 | 10.73 | 8.57 | 8.57 |
+| 15858 spline loft, chamfer, larger end | 8.90 | 11.04 | 8.90 | 8.88 | 8.93 |
+
+- 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
+- Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.

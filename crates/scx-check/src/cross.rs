@@ -790,7 +790,12 @@
 //! scored costs one unit and the foot and edge searches inside it charge their own.
 //! No pair is granted over [`PAIR_WORK`] of its share, however large the check's budget (row
 //! `PF6737`): a pair that would go on past it is [`Why::Ceiling`], its two faces named, and the
-//! rest are checked.
+//! rest are checked. Two nets that a plane through their shared edges may part have a part of the
+//! grant set aside for that proof (`band::crease::halves`), which is asked last, of a pair the
+//! search leaves undecided: a pair the search decides pays nothing for it.
+//! A check is clean only where every pair was proved, by its search or by that proof, whatever the
+//! budget was: a pair whose search ran out of its grant may still be proved on the part set aside, and a
+//! pair neither proves is open for the grant's limit.
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
@@ -837,6 +842,7 @@ use crate::findings::{Finding, Undecided, VanishingTouch, Why};
 use crate::gaps::{Found, Lifts, NEAR};
 use crate::{Fold, fold};
 
+use self::band::crease::halves::{self, HalvesEnd, halves_clean};
 use self::conic_at::ConicAt;
 use self::corner::Local;
 
@@ -1169,6 +1175,7 @@ pub(crate) fn run_pairs_capped(
     // Each face's bounds over the narrow ends it tries ([`narrow::ends`]), kept for its other
     // pairs at any room (row PF3955).
     let mut ends = NarrowEnds::default();
+    let zone = body.resolution().zone().mm();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -1177,7 +1184,7 @@ pub(crate) fn run_pairs_capped(
         };
         let grant = Grant::of(budget.remaining() / (n - i) as u64, cap);
         let mut sub = Budget::new(grant.units);
-        let before = out.undecided.len();
+        let (before, found, owing) = (out.undecided.len(), out.list.len(), out.owed.len());
         let crease = (grant.units / CREASE_SHARE).min(creases);
         out.asked = crate::gaps::PairAsked {
             crease,
@@ -1203,12 +1210,35 @@ pub(crate) fn run_pairs_capped(
             &mut out,
         );
         // Also settle work done before a cancellation in this pair.
-        budget.record(sub.used().min(grant.units));
+        let aside = out.asked.last.as_ref().map_or(0, |l| l.0);
+        let spent = sub.used().min(grant.units).saturating_sub(aside);
+        budget.record(spent);
         creases = creases.saturating_sub(crease - out.asked.crease);
         result?;
         // A charge that fails is recorded, so it leaves more used than the grant holds.
-        let lost = (out.asked.short || sub.used() > grant.units).then_some(grant.limit);
+        let mut short = out.asked.short || sub.used() > grant.units;
         let allowed = out.asked.allowed;
+        // A finding stands whatever else is open, and a tied fold (`FacesTangent`) was never asked.
+        let open = out.list.len() == found
+            && (out.undecided.iter().skip(before))
+                .any(|u| !matches!(u, Undecided::FacesTangent { .. }));
+        if let Some((_, shared)) = out.asked.last.take().filter(|_| open) {
+            let mut own = Budget::new(grant.units - spent);
+            let from = (before, owing);
+            let ended = settled_last(
+                [fa, fb],
+                &shared,
+                zone,
+                &mut spans,
+                from,
+                &mut own,
+                stop,
+                &mut out,
+            );
+            budget.record(own.used().min(own.limit()));
+            short |= !ended?;
+        }
+        let lost = short.then_some(grant.limit);
         for u in out.undecided.iter_mut().skip(before) {
             name_the_limit(u, lost, allowed);
         }
@@ -1249,6 +1279,50 @@ fn crease_clean<'b>(
         band::crease::plane_crease_clean(faces, shared, allowed, zone, spans, most, own)
     })
 }
+
+/// Asks of a pair the search left undecided whether a plane through its `shared` edges parts the two
+/// nets ([`halves_clean`]), on `budget`, what is left of the pair's grant. Where it does, the pair is
+/// clean, however its search ended: what `out` holds open of it, from `before` on, goes, and what the
+/// search's answer would owe, from `owing` on. Else the pair stays as the search left it. False
+/// where the budget ran out here.
+///
+/// perf: such a pair pays for this on top of its search, up to `halves::WORK` units on each net; a
+/// pair the search decides pays nothing.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] where the caller stopped the check.
+#[allow(clippy::too_many_arguments)]
+fn settled_last<'b>(
+    faces: [Face<'b>; 2],
+    shared: &[EdgeId],
+    zone: f64,
+    spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
+    (before, owing): (usize, usize),
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<bool, CheckError> {
+    let allowed = out.asked.allowed;
+    match halves_clean(faces, shared, allowed, zone, spans, budget, stop) {
+        Ok(true) => {
+            out.undecided.truncate(before);
+            out.owed.truncate(owing);
+            Ok(true)
+        }
+        Ok(false) => Ok(true),
+        Err(HalvesEnd::Exhausted) => Ok(false),
+        Err(HalvesEnd::Cancelled) => Err(CheckError::Cancelled),
+    }
+}
+
+/// The part of a pair's grant kept for [`halves_clean`]: at most one in this many, and at most
+/// [`halves::SHARE`] units (a choice of method). Under the cap on a
+/// pair ([`PAIR_WORK`]) that is less than a hundredth of it.
+const HALVES_SHARE: u64 = 4;
+
+/// A grant whose share for [`halves_clean`] is a sixty-fourth of it or less: it is set aside unread.
+const AMPLE: u64 = 64 * halves::SHARE;
 
 /// The part of the budget the crease proofs of a check may spend, and of its grant one pair's: at
 /// most one in this many, settled before anything is asked, so that the search has as much (a
@@ -3123,13 +3197,14 @@ fn pair<'n, 'b: 'n>(
         && !shared.is_empty()
         && !band::crease::has_flat(faces, allowed, spans)
         && on_share(budget, &mut out.asked, |own| {
-            band::both::joined_clean(faces, &shared, allowed, zone, own, stop)
+            band::both::joined_clean(faces, &shared, allowed, zone, spans, own, stop)
         })
         .map_err(|_| CheckError::Cancelled)?
     {
         return Ok(());
     }
-    let mut halved = shared.is_empty() || plane(a) || plane(b);
+    let mut aside =
+        shared.is_empty() || a.surface().exact_net().is_none() || b.surface().exact_net().is_none();
     let mut creased = !plane(a)
         && !plane(b)
         && (shared.is_empty() || !band::crease::flat_beside_curved(faces, allowed, spans));
@@ -4151,28 +4226,25 @@ fn pair<'n, 'b: 'n>(
             {
                 continue;
             }
-            // Two nets on either side of a plane through their shared edges, decided from their
-            // heights over it (`band::crease::halves`): only where the bands leave an ask, and
-            // before the first, so a pair they decide pays nothing.
-            // perf: every pole of the two nets read once for such a pair. Where the plane parts
-            // them the cells' proof, 4096 cells at most on each net, reads the other net's poles up
-            // to 16 times a cell its heights leave open: a unit for a cell and one for every 64
-            // poles read, 65,536 units at most on each net. That is its own limit, past which the
-            // search is asked; a budget spent in it is the pair's answer.
-            if !halved {
-                halved = true;
-                match band::crease::halves::halves_clean(
-                    [a, b],
-                    &shared,
-                    allowed,
-                    zone,
-                    spans,
-                    budget,
-                    stop,
-                ) {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => {}
-                    Err(end) => return halt(end.into(), open, out),
+            // What two nets that a plane may part keep of the grant for that proof, asked last
+            // ([`HALVES_SHARE`]).
+            // perf: where the share is a small part of the grant it is set aside unread; else the
+            // poles of both nets are read for the plane first, a unit for every 64 of them.
+            if !aside {
+                aside = true;
+                let left = budget.remaining();
+                let keep = left >= AMPLE
+                    || match halves::may_part([a, b], &shared, allowed, budget, stop) {
+                        Ok(may) => may,
+                        Err(HalvesEnd::Exhausted) => return halt(Halt::Exhausted, open, out),
+                        Err(HalvesEnd::Cancelled) => return halt(Halt::Cancelled, open, out),
+                    };
+                if keep {
+                    let share = halves::SHARE
+                        .min(budget.limit() / HALVES_SHARE)
+                        .min(left / 2);
+                    budget.record(share);
+                    out.asked.last = Some((share, shared.clone()));
                 }
             }
             let asked = match kept_as {
@@ -6825,15 +6897,6 @@ enum Halt {
     Exhausted,
     Cancelled,
     Enclosure,
-}
-
-impl From<band::crease::halves::HalvesEnd> for Halt {
-    fn from(e: band::crease::halves::HalvesEnd) -> Self {
-        match e {
-            band::crease::halves::HalvesEnd::Exhausted => Self::Exhausted,
-            band::crease::halves::HalvesEnd::Cancelled => Self::Cancelled,
-        }
-    }
 }
 
 impl From<BodyqError> for Halt {

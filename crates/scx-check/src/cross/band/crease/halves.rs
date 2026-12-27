@@ -10,6 +10,9 @@
 //! the crease proof ([`super`]) reads only a direction and an enclosure of the heights the faces'
 //! common points can have along it.
 //!
+//! It is asked last, of a pair the search leaves undecided: most pairs of nets the search settles for
+//! less. What it may spend is set aside before the search ([`may_part`], [`SHARE`]).
+//!
 //! **Heights.** Let `n` be the plane's normal (any vector: a choice of method), `A` and `B` the
 //! hulls of `n . P` over the two nets' poles `P`. A net is the one it stores: with weights, a pole
 //! is the stored product over its weight, enclosed, and not the point the product was rounded from
@@ -47,9 +50,10 @@
 //! Past either end of `T` a cell may run by the rounding of the box ("Past an end"); the argument
 //! there reads only that `l(p(ta))` and `l(p(tb))` bracket the cell but for `m`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Face, FaceId, Use};
+use scx_brep::{EdgeId, EdgeShape, Face, FaceId, Use, UseGeom};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -82,6 +86,9 @@ const STILL: [Ivl; 3] = [Ivl::new(0.0, 0.0); 3];
 /// ([`HalvesEnd::Exhausted`]).
 const WORK: u64 = 1 << 16;
 
+/// The most units of a pair's grant kept for this proof: the cells on either net.
+pub(in crate::cross) const SHARE: u64 = 2 * WORK;
+
 /// Why [`halves_clean`] gives no answer, which the pair then has none of either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cross) enum HalvesEnd {
@@ -94,6 +101,13 @@ pub(in crate::cross) enum HalvesEnd {
 /// How often the edge's range is halved to find the parameters that bracket a cell: past the
 /// digits of a parameter, so that the last step is a rounding wide.
 const HALVINGS: u32 = 80;
+
+/// How many points of a pcurve are enclosed for one unit of the budget ([`beside`]).
+const PLACES: u64 = 16;
+
+/// The units a jet of the surface over a box is charged: about four times what a cell's own reading
+/// takes, by the clock, over the pairs of the corpora that try the proof.
+const JET: u64 = 4;
 
 /// Whether `faces`, two nets which share the edges `shared`, lie on either side of a plane
 /// through those edges and are proved to meet along them alone, within `allowed` (module doc);
@@ -166,6 +180,96 @@ fn halves_within<'a>(
     Ok(false)
 }
 
+/// Whether a plane through the shared edges leaves some cell a chance: [`halves_clean`] up to its first
+/// cell, no image measured. False says that the proof would not come out; true says nothing of the
+/// pair. For the caller to know whether to keep units for the proof.
+///
+/// # Errors
+///
+/// As [`halves_clean`].
+pub(in crate::cross) fn may_part(
+    [a, b]: [Face<'_>; 2],
+    shared: &[EdgeId],
+    allowed: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, HalvesEnd> {
+    let (Some(on_a), Some(on_b)) = (poles(a, budget, stop)?, poles(b, budget, stop)?) else {
+        return Ok(false);
+    };
+    let shared = &shared.iter().copied().collect();
+    let may = Parted::by([a, b], [&on_a, &on_b], shared, allowed, budget, stop).is_some()
+        || Parted::by([b, a], [&on_b, &on_a], shared, allowed, budget, stop).is_some();
+    stop.check().map_err(|_| HalvesEnd::Cancelled)?;
+    if budget.used() > budget.limit() {
+        return Err(HalvesEnd::Exhausted);
+    }
+    Ok(may)
+}
+
+/// The plane two nets may lie on either side of, as the net that takes the cells reads it.
+struct Parted<'a> {
+    /// That net; a blend is read as the net it is exactly.
+    surface: Cow<'a, Surface>,
+    /// The use its face has of each shared edge, and an enclosure of what a common point's height
+    /// can differ from the pcurve's by.
+    edges: Vec<(Use<'a>, Ivl)>,
+    /// The plane's normal.
+    n: Vec3,
+    /// The heights along it that both nets' poles reach.
+    r: Ivl,
+}
+
+impl<'a> Parted<'a> {
+    /// `near` and `far` are the faces' [`poles`]. `None` where the edges give no plane, where the nets
+    /// reach no height in common, and where they reach past an edge by the allowance both ways: no
+    /// cell beside it is decided then.
+    fn by(
+        [face, other]: [Face<'a>; 2],
+        [near, far]: [&Net<[Ivl; 3]>; 2],
+        shared: &BTreeSet<EdgeId>,
+        allowed: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Self> {
+        let net = face.surface().exact_net()?;
+        let uses = uses_of(face, shared, budget, stop)?;
+        let n = plane_of([face, other], &uses, budget, stop)?;
+        let (a, b) = (heights(near, n, stop)?, heights(far, n, stop)?);
+        let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+        if lo.is_nan() || hi.is_nan() || lo > hi {
+            return None;
+        }
+        let r = Ivl::new(lo, hi);
+        let surface = match face.surface() {
+            Surface::Procedural(p) => Cow::Owned(Surface::Nurbs(p.exact_shared_net()?.clone())),
+            s => Cow::Borrowed(s),
+        };
+        let mut rows = Rows::new(net, near, n);
+        let edges: Option<Vec<_>> = uses
+            .into_iter()
+            .map(|u| {
+                stop.check().ok()?;
+                budget.charge(1).ok()?;
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    return None;
+                };
+                let p = curve.enclose_over(interval.min(), interval.max());
+                let over = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
+                let rise = r - heights_on(&surface, &mut rows, over, budget, stop)?;
+                (rise.is_finite() && (-rise.lo).min(rise.hi) < allowed).then_some((u, rise))
+            })
+            .collect();
+        let edges = edges?;
+        Some(Self {
+            surface,
+            edges,
+            n,
+            r,
+        })
+    }
+}
+
 /// [`halves_clean`] with the cells on the first face; `near` and `far` are the faces' [`poles`].
 #[allow(clippy::too_many_arguments)]
 fn clean_on<'a>(
@@ -179,50 +283,27 @@ fn clean_on<'a>(
     stop: &Stop,
     tests: &mut usize,
 ) -> bool {
-    let Some(net) = face.surface().exact_net() else {
-        return false;
-    };
-    let Some(shared) = uses_of(face, shared, budget, stop) else {
-        return false;
-    };
-    let Some(n) = plane_of([face, other], &shared, budget, stop) else {
-        return false;
-    };
-    let (Some(a), Some(b), Some(uv)) =
-        (heights(near, n, stop), heights(far, n, stop), face.uv_box())
+    let parted = Parted::by([face, other], [near, far], shared, allowed, budget, stop);
+    let (
+        Some(Parted {
+            surface,
+            edges,
+            n,
+            r,
+        }),
+        Some(uv),
+    ) = (parted, face.uv_box())
     else {
         return false;
     };
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo.is_nan() || hi.is_nan() || lo > hi {
-        return false;
-    }
-    let r = Ivl::new(lo, hi);
-    // a blend is read as the net it is exactly
-    let own;
-    let surface = match face.surface() {
-        Surface::Procedural(p) => {
-            let Some(n) = p.exact_shared_net() else {
-                return false;
-            };
-            own = Surface::Nurbs(n.clone());
-            &own
-        }
-        s => s,
-    };
-    let mut rows = Rows::new(net, near, n);
-    let creases: Option<Vec<Crease<'_>>> = shared
-        .iter()
-        .map(|&u| {
-            stop.check().ok()?;
-            budget.charge(1).ok()?;
-            let image = image_by(face, u, zone, budget, stop)?;
+    let surface = &*surface;
+    let creases: Option<Vec<Crease<'_>>> = edges
+        .into_iter()
+        .map(|(u, rise)| {
+            // the image's own searches look at the stop and charge for themselves
+            let image = image_by(face, u, zone, kept, budget, stop)?;
             let (t0, t1) = image.span;
-            let p = image.pcurve.enclose_over(t0, t1);
-            let over = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
-            let rise = r - heights_on(surface, &mut rows, over, budget, stop)?;
-            // Past the allowance both ways, no cell beside the edge is decided.
-            (rise.is_finite() && (-rise.lo).min(rise.hi) < allowed).then(|| Crease {
+            Some(Crease {
                 pcurve: image.pcurve,
                 span: image.span,
                 acc: image.acc,
@@ -683,8 +764,17 @@ fn middle(face: Face<'_>, origin: Point3, budget: &mut Budget, stop: &Stop) -> O
     (count > 0.0).then(|| sum / count)
 }
 
-/// [`super::beside`] with the direction, the range and the rise of the module doc.
-fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f64) -> bool {
+/// [`super::beside`] with the direction, the range and the rise of the module doc. perf: a unit for
+/// every [`PLACES`] points of the pcurve enclosed, and [`JET`] for each jet of the surface; `None` where the
+/// budget ends it.
+fn beside(
+    surface: &Surface,
+    c: &Crease<'_>,
+    cell: Extent2d,
+    n: Vec3,
+    allowed: f64,
+    budget: &mut Budget,
+) -> Option<bool> {
     let (t0, t1) = c.span;
     let whole = c.pcurve.enclose_over(t0, t1);
     let across_u = whole.x.hi - whole.x.lo < whole.y.hi - whole.y.lo;
@@ -705,12 +795,20 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
     // The last parameter from the edge's low side proved at or below `lo`, and the last from its
     // high side proved at or above `hi`; the end itself where none is.
     let (low_end, high_end) = if rising { (t0, t1) } else { (t1, t0) };
-    let last = |from: f64, to: f64, holds: &dyn Fn(f64) -> bool| {
+    let mut places = 0;
+    let mut last = |from: f64, to: f64, holds: &dyn Fn(f64) -> bool| {
         let (mut yes, mut no) = (from, to);
         for _ in 0..HALVINGS {
             let mid = f64::midpoint(yes, no);
+            // No number left between the two: every further step would answer the same.
+            if mid == yes {
+                break;
+            }
+            places += 1;
             if holds(mid) {
                 yes = mid;
+            } else if mid == no {
+                break;
             } else {
                 no = mid;
             }
@@ -724,8 +822,9 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
         .max((Ivl::from(hi) - Ivl::from(at(tb).lo)).hi)
         .max(0.0);
     let (ta, tb) = (ta.min(tb), ta.max(tb));
+    budget.charge(places / PLACES).ok()?;
     if !past.is_finite() || ta >= tb {
-        return false;
+        return Some(false);
     }
     let p = c.pcurve.enclose_over(ta, tb);
     let s = if across_u { u - p.x } else { v - p.y };
@@ -748,8 +847,17 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
             allowed,
         )
     };
+    budget.charge(JET).ok()?;
+    if decided(None) {
+        return Some(true);
+    }
     // perf: the heights' own form only where the jet's axis by axis leaves the cell undecided
-    decided(None) || climb_of(surface, cell, p, n, across_u).is_some_and(|k| decided(Some(k)))
+    budget.charge(JET).ok()?;
+    let Some(climb) = climb_of(surface, cell, p, n, across_u) else {
+        return Some(false);
+    };
+    budget.charge(JET).ok()?;
+    Some(decided(Some(climb)))
 }
 
 /// An enclosure of the climb `n . J d` over the hull of `cell` and the edge's range `p`, `d` the
@@ -808,7 +916,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::Finding;
+    use crate::{Finding, Undecided, Why};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{
         Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
@@ -969,10 +1077,14 @@ mod tests {
     }
 
     fn crossings(b: &Brep) -> crate::Findings {
+        crossings_on(b, Settings::new()).unwrap()
+    }
+
+    fn crossings_on(b: &Brep, settings: Settings) -> Result<crate::Findings, crate::CheckError> {
         let doc = Document::with_resolution(b.resolution());
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        crate::faces_cross(b, &mut cx).unwrap()
+        crate::faces_cross(b, &mut cx)
     }
 
     /// The sheet `(x, y, 4 x (1 - x))` along `x = 1/2`, its crest: level there, at the height 1,
@@ -1207,7 +1319,14 @@ mod tests {
             crate::gaps::trim_bound_until(u, [], zone, budget, stop).unwrap()
         };
         let image = |stop: &Stop| {
-            let image = image_by(face, u, zone, &mut Budget::unlimited(), stop)?;
+            let image = image_by(
+                face,
+                u,
+                zone,
+                &mut BTreeMap::new(),
+                &mut Budget::unlimited(),
+                stop,
+            )?;
             Some(image.acc)
         };
         let found = bound(&stop);
@@ -1215,6 +1334,169 @@ mod tests {
         stop.set();
         assert!(bound(&stop) > found, "the search did not run");
         assert_eq!(image(&stop), None);
+    }
+
+    /// An image one proof of the pair measured is handed to the next for a unit; a stop or a spent
+    /// budget hands out none.
+    #[test]
+    fn an_image_is_measured_once() {
+        let (b, _) = joined([HALF, MIRRORED], 0.0);
+        let face = b.faces().next().unwrap();
+        let u = face.uses().next().unwrap();
+        let (zone, stop) = (b.resolution().zone().mm(), Stop::new());
+        let kept = &mut BTreeMap::new();
+        let budget = &mut Budget::unlimited();
+        let first = image_by(face, u, zone, kept, budget, &stop).unwrap().acc;
+        let known = kept.get_mut(&face.id()).unwrap();
+        let (edge, other) = (u.edge().id(), 0.25);
+        assert_eq!(known.images.insert(edge, other), Some(first));
+        // told apart from a second measuring by the number put in its place
+        let mut again = |limit, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let acc = image_by(face, u, zone, kept, &mut budget, stop).map(|i| i.acc);
+            (acc, budget.used())
+        };
+        assert_eq!(again(1, &stop), (Some(other), 1));
+        assert_eq!(again(0, &stop).0, None);
+        stop.set();
+        assert_eq!(again(1, &stop), (None, 0));
+    }
+
+    /// Units are kept for the proof where a plane may part the nets, and not where the two sheets
+    /// twist through each other about their edge, which leaves no plane to try.
+    #[test]
+    fn units_are_kept_only_where_a_plane_may_part_the_nets() {
+        let twisted = |z: f64| [[0.0; 3], [0.0, 5.0, z], [10.0, 0.0, 0.0], [10.0, 5.0, -z]];
+        for (sheets, may) in [
+            ([HALF, MIRRORED], true),
+            ([twisted(3.0), twisted(-3.0)], false),
+        ] {
+            let (b, edge) = joined(sheets, 0.0);
+            let faces: Vec<Face<'_>> = b.faces().collect();
+            let (faces, zone) = ([faces[0], faces[1]], b.resolution().zone().mm());
+            let ask = |limit| {
+                let mut budget = Budget::new(limit);
+                let may = may_part(faces, &[edge], zone, &mut budget, &Stop::new());
+                (may, budget.used())
+            };
+            let (told, spent) = ask(1 << 20);
+            assert_eq!(told, Ok(may));
+            assert!(spent < 16, "{spent}");
+            assert_eq!(ask(spent - 1).0, Err(HalvesEnd::Exhausted));
+        }
+    }
+
+    /// The proof is asked after the search and on units the search never had: a budget the search
+    /// runs out of leaves the pair decided, one too small for both leaves it open for the budget.
+    #[test]
+    fn the_proof_has_its_share_where_the_search_runs_out() {
+        let (b, _) = joined([HALF, MIRRORED], 0.0);
+        let pair: Vec<FaceId> = b.faces().map(Face::id).collect();
+        let run = |limit| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let touch = crate::cross::Touching::Unasked;
+            let f = crate::cross::run_pairs(&b, &[(pair[0], pair[1])], touch, &mut budget, &stop);
+            let f = f.unwrap();
+            assert!(f.list.is_empty(), "{limit}: {:?}", f.list);
+            assert!(budget.used() <= limit, "{limit}: {}", budget.used());
+            (f.undecided, budget.used())
+        };
+        let (open, whole) = run(1 << 24);
+        assert!(open.is_empty(), "{open:?}");
+        let clean: Vec<u64> = (1..32)
+            .map(|k| whole * k / 32)
+            .filter(|&limit| {
+                let open = run(limit).0;
+                let spent = |u: &Undecided| {
+                    matches!(
+                        u,
+                        Undecided::FacesCross {
+                            why: Why::Exhausted,
+                            ..
+                        }
+                    )
+                };
+                assert!(open.iter().all(spent), "{limit} of {whole}: {open:?}");
+                open.is_empty()
+            })
+            .collect();
+        assert!(!clean.is_empty(), "never on less than {whole}");
+        assert!(!run(8).0.is_empty());
+    }
+
+    /// Between the search and the proof: a pair the search left open for its budget is settled by the
+    /// proof; with the whole budget spent by then it stays open for it, and a stop set by then ends the
+    /// check.
+    #[test]
+    fn a_budget_or_a_stop_that_ends_before_the_proof_is_named() {
+        let (b, edge) = joined([HALF, MIRRORED], 0.0);
+        let faces: Vec<Face<'_>> = b.faces().collect();
+        let zone = b.resolution().zone().mm();
+        let left_open = Undecided::FacesCross {
+            a: faces[0].id(),
+            b: faces[1].id(),
+            depth: crate::cross::whole(),
+            allowed: scx_num::units::Length::from_mm(zone),
+            why: Why::Exhausted,
+        };
+        let ask = |mut budget: Budget, stop: &Stop| {
+            let mut out = crate::gaps::Found::default();
+            out.asked.allowed = zone;
+            out.undecided.push(left_open);
+            let (faces, kept) = ([faces[0], faces[1]], &mut BTreeMap::new());
+            let ended = crate::cross::settled_last(
+                faces,
+                &[edge],
+                zone,
+                kept,
+                (0, 0),
+                &mut budget,
+                stop,
+                &mut out,
+            );
+            (ended.ok(), out.undecided.len())
+        };
+        let stop = Stop::new();
+        assert_eq!(ask(Budget::new(1 << 20), &stop), (Some(true), 0));
+        let mut spent = Budget::new(100);
+        spent.record(100);
+        assert_eq!(ask(spent, &stop), (Some(false), 1));
+        stop.set();
+        assert_eq!(ask(Budget::new(1 << 20), &stop), (None, 1));
+    }
+
+    /// Two sheets that pass through each other are proved apart on no budget, and no check of them
+    /// is clean on any.
+    #[test]
+    fn sheets_that_cross_are_clean_on_no_budget() {
+        let up = [
+            [0.0; 3],
+            [4.0, 5.0, -0.8],
+            [10.0, 0.0, 0.0],
+            [14.0, 5.0, -4.8],
+        ];
+        let down = [
+            [0.0; 3],
+            [0.0, -5.0, -3.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 5.0, 0.0],
+        ];
+        for through in [up, down] {
+            let (b, edge) = joined([HALF, through], 0.0);
+            let whole = crossings(&b).spent.work;
+            let doubled = (6..63).map(|k| 1 << k).take_while(|&l| l < whole / 4);
+            for limit in (1..=64)
+                .chain(doubled)
+                .chain((1..=5).map(|k| whole * k / 4))
+            {
+                let proved = answer(&b, edge, &mut Budget::new(limit));
+                assert!(!matches!(proved, Ok(true)), "{limit}");
+                match crossings_on(&b, Settings::new().with_budget(limit)) {
+                    Ok(f) => assert!(!f.is_clean(), "{limit} of {whole}"),
+                    Err(e) => assert!(matches!(e, crate::CheckError::Exhausted { .. }), "{e:?}"),
+                }
+            }
+        }
     }
 
     /// The four sides' heights are read once each, a unit for every 64 poles.

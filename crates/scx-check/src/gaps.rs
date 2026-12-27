@@ -103,6 +103,9 @@ pub(crate) struct PairAsked {
     /// The units its crease proof may spend, set before it is asked (`cross::CREASE_SHARE`), less
     /// what that has spent.
     pub(crate) crease: u64,
+    /// The units set aside for the proof asked last (`cross::HALVES_SHARE`), taken off its grant as
+    /// if spent, and the pair's shared edges, which that proof reads; `None` where it is not asked.
+    pub(crate) last: Option<(u64, Vec<EdgeId>)>,
 }
 
 /// The gaps' findings and what they left undecided.

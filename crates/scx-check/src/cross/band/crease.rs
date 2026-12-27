@@ -158,6 +158,8 @@ pub(in crate::cross) struct Kept<'a> {
     along: AlongKept<'a>,
     /// Its heights along its own normal, once asked ([`Heights::of`]).
     heights: OnceCell<Option<Heights>>,
+    /// How far its images of edges lie from those at most, each measured once ([`image_by`]).
+    images: BTreeMap<EdgeId, f64>,
 }
 
 impl<'a> Kept<'a> {
@@ -165,6 +167,7 @@ impl<'a> Kept<'a> {
         Self {
             along: AlongKept::new(surface),
             heights: OnceCell::new(),
+            images: BTreeMap::new(),
         }
     }
 }
@@ -437,7 +440,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     };
     let creases: Option<Vec<Crease<'_>>> = shared
         .iter()
-        .map(|&e| crease(face, plane_face, e, r, n_len, zone, allowed, budget))
+        .map(|&e| crease(face, plane_face, e, r, n_len, zone, allowed, kept, budget))
         .collect();
     let Some(creases) = creases.filter(|c| !c.is_empty()) else {
         return false;
@@ -454,7 +457,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
             (n, r),
             |image, _| Some(aside.as_mut().is_some_and(|a| a.misses(image))),
             &creases,
-            beside,
+            |s, c, cell, n, allowed, _| Some(beside(s, c, cell, n, allowed)),
             allowed,
             most,
             budget,
@@ -486,6 +489,7 @@ fn crease<'a>(
     n_len: f64,
     zone: f64,
     allowed: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
     budget: &mut Budget,
 ) -> Option<Crease<'a>> {
     let (
@@ -497,8 +501,8 @@ fn crease<'a>(
         },
         plane,
     ) = (
-        image_of(face, e, zone, budget)?,
-        image_of(plane_face, e, zone, budget)?,
+        image_of(face, e, zone, kept, budget)?,
+        image_of(plane_face, e, zone, kept, budget)?,
     );
     // `e = width(R) + |n| (acc + acc')`, rounded up ("The edge").
     let e = (Ivl::from(r.hi) - Ivl::from(r.lo)
@@ -536,6 +540,7 @@ pub(super) fn image_of<'a>(
     f: Face<'a>,
     e: EdgeId,
     zone: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
     budget: &mut Budget,
 ) -> Option<Image<'a>> {
     let mut found = f.uses().filter(|u| u.edge().id() == e);
@@ -543,15 +548,18 @@ pub(super) fn image_of<'a>(
     if found.next().is_some() {
         return None;
     }
-    image_by(f, u, zone, budget, &Stop::new())
+    image_by(f, u, zone, kept, budget, &Stop::new())
 }
 
 /// [`image_of`] the edge of `u`, the one use `f` has of it; `None` too where `stop` ends one of its
-/// searches, whose missing bound is never read as the recorded one.
+/// searches, whose missing bound is never read as the recorded one. The bound is measured once and
+/// `kept` for the proofs asked of the pair later: a unit then, where the searches are charged for
+/// themselves.
 fn image_by<'a>(
     f: Face<'a>,
     u: Use<'a>,
     zone: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Image<'a>> {
@@ -569,6 +577,18 @@ fn image_by<'a>(
     let span = (interval.min(), interval.max());
     if span.0 >= span.1 || on.min() != span.0 || on.max() != span.1 {
         return None;
+    }
+    let image = |acc| Image {
+        curve,
+        span,
+        pcurve,
+        acc,
+    };
+    let known = kept.entry(f.id()).or_insert_with(|| Kept::new(f.surface()));
+    if let Some(&acc) = known.images.get(&edge.id()) {
+        stop.check().ok()?;
+        budget.charge(1).ok()?;
+        return Some(image(acc));
     }
     // A bound on the image's distance from the edge, as the bands read it: the records raise it and
     // never stand for it, since the gaps prove none under their allowance.
@@ -592,12 +612,8 @@ fn image_by<'a>(
     if budget.used() > budget.limit() {
         return None;
     }
-    Some(Image {
-        curve,
-        span,
-        pcurve,
-        acc,
-    })
+    known.images.insert(edge.id(), acc);
+    Some(image(acc))
 }
 
 /// The pcurve's points at [`NODES`] even steps of `span`, both ends among them.
@@ -652,7 +668,7 @@ impl<'a> Aside<'a> {
 /// Whether every cell of `uv` is decided (module doc, "The proof"), within `most` cells and
 /// the budget (one unit a cell). `n` and `r` are the plane's normal and heights, `aside` the
 /// plane's face where it is a plane's, `None` from it where the proof is to end there; `beside`
-/// decides a cell beside an edge. `tests` is raised by one for every end an open cell is held against
+/// decides a cell beside an edge, and gives `None` where its budget ends it. `tests` is raised by one for every end an open cell is held against
 /// and every asking of the face for its side.
 #[allow(clippy::too_many_arguments)]
 fn cells(
@@ -663,7 +679,7 @@ fn cells(
     (n, r): (Vec3, Ivl),
     mut aside: impl FnMut(&[Ivl; 3], &mut Budget) -> Option<bool>,
     creases: &[Crease<'_>],
-    beside: impl Fn(&Surface, &Crease<'_>, Extent2d, Vec3, f64) -> bool,
+    mut beside: impl FnMut(&Surface, &Crease<'_>, Extent2d, Vec3, f64, &mut Budget) -> Option<bool>,
     allowed: f64,
     most: usize,
     budget: &mut Budget,
@@ -725,7 +741,10 @@ fn cells(
             if stopped() {
                 return false;
             }
-            by_edge = beside(surface, c, cell, n, allowed);
+            let Some(decided) = beside(surface, c, cell, n, allowed, budget) else {
+                return false;
+            };
+            by_edge = decided;
             if by_edge {
                 break;
             }
