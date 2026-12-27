@@ -772,8 +772,11 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
   `|y^3 - a| > 3 2^-16 a` is not used, and the proof needs nothing else about the start. Then `h + l` is within
   `2^-65`. The rounding test is that of `hypot`, `h + l (1 + 129 2^-18) == h`. It fails for about 1 argument in
   2,000. A root that is a double passes it. No argument was seen where the start is not good.
-- **The bound, by hand,** is `2^-66.3`, and the test allows `2^-64.99`. A start that the code takes has `|g| <= 3
-  2^-16`. The correction is then at most `2^-16` of the root and has fewer than 7 roundings, `2^-66.3`. The end of
+- **The bound, by hand,** is `2^-66.3`, and the test allows `2^-64.99`. The code compares `fl(fl(y y) y) - a`,
+  without the errors of the two products, with `fl(a 3 2^-16)`; the difference itself is exact, as the two are
+  close. The corrected `g` is made after that. So a start that the code takes has a true `|g|` below
+  `3 2^-16 + 4 2^-53`, a hair over the limit in the code. The correction is then at most `1.001 2^-16` of the root
+  and has fewer than 7 roundings, `2^-66.3`. The end of
   the series is `2^-75`. It takes only that `two_prod_err` is exact, and for these factors it is, on wasm32 too. The
   largest error seen is `2^-67.7`, in 2,000 million inputs. The four constants of the series were computed again,
   with the same bits.
@@ -832,7 +835,7 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
     product and `y l`. So its error is at most `|z| (2^-66 + 2^-90)`. `fast_exp` takes both parts.
   - **The test grows with `|z|`.** The error of the result is below `3 2^-69 + 129 2^-73 |z|` relative. So the
     factor of the low part in the test is `1 + 2^-12 + 1.25 2^-12 |z|`, and not a constant as for `ln`.
-  - **The bound, by hand,** is `|z| 2^-67.5 + 2^-70.2`. It is at most a third of what the test allows, for every
+  - **The bound, by hand,** is `|z| 2^-67.5 + 2^-70.2`. It is below 35 % of what the test allows, for every
     `|z|`: at 700 it is `2^-58.1`, and the test allows `2^-56.5`. It takes only that `two_prod_err` is exact, and
     for these factors it is, on wasm32 too. The largest error seen is `2^-60.8`, in 2,000 million inputs, near the
     largest `|z|`. An exact midpoint always fails the test.
