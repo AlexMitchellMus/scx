@@ -777,7 +777,7 @@ mod tests {
         for lift in [0.0, 0.5].map(Length::from_mm) {
             assert!(taken(u64::MAX, lift).unwrap().is_some());
             let (mut spent, mut done) = (0, 0);
-            for limit in (0..40).map(|k| 1_u64 << (k / 2)).map(|l| l + l / 3) {
+            for limit in (0..20).map(|k| 1_u64 << k).map(|l| l + l / 3) {
                 match taken(limit, lift) {
                     Ok(Some(_)) => done += 1,
                     Err(OffsetError::Exhausted) => spent += 1,

@@ -133,7 +133,8 @@ fn a_keyway_goes_through_a_bushing_s_wall_wherever_its_seams_are() {
 }
 
 /// The floor touches the outside along a line and cuts nothing; it touches the bore along one and
-/// the web, which has no thickness there, is not kept.
+/// the web, which has no thickness there, is not kept. The slit ends where the web is still within
+/// the resolution, 1e-5: at that limit it would be 0.0252982134 wide.
 #[test]
 fn a_keyway_that_touches_a_bushing_s_wall_along_a_line() {
     for clock in [0.0, 90.0] {
@@ -143,12 +144,22 @@ fn a_keyway_that_touches_a_bushing_s_wall_along_a_line() {
             [4, 6, 4],
             &format!("the outside, seams at {clock}"),
         );
+        let open = bushing(8.0, clock);
         is(
-            &bushing(8.0, clock),
+            &open,
             20.0 * (80.0 * PI - beyond(12.0, 8.0)),
             [8, 18, 12],
             &format!("the bore, seams at {clock}"),
         );
+        let ends: Vec<Point3> = (open.vertices().map(|v| v.point()))
+            .filter(|p| p.y.abs() < 1.0 && (p.x - 8.0).abs() < 1e-3)
+            .collect();
+        assert_eq!(ends.len(), 4, "seams at {clock}: {ends:?}");
+        for p in ends {
+            // the web between the bore and the floor there, without cancellation
+            let web = p.y * p.y / (8.0 + (64.0 - p.y * p.y).sqrt());
+            assert!(web > 0.0 && web <= 1.000_001e-5, "seams at {clock}: {p:?}");
+        }
     }
 }
 

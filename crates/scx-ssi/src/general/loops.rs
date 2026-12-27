@@ -4472,7 +4472,7 @@ mod tests {
     }
 
     /// Two walls 100 long share a border, one weaving 1e-6 across the other's side, each cut into
-    /// `count` pieces: their length is that of the walls, and the search along the border ends.
+    /// `count` pieces: their length is that of the walls, and the search along the border ends, undecided.
     #[test]
     fn a_long_shared_border_in_short_pieces_ends() {
         for count in [1_u32, 64] {
@@ -4507,7 +4507,7 @@ mod tests {
             assert!((survey.found.length() - 100.0).abs() < 1e-3, "{count}");
             let found = survey.plans(&mut budget, &stop).map(|p| p.len());
             assert!(
-                !matches!(found, Err(SsiError::Budget(_))),
+                matches!(found, Err(SsiError::Unresolved { .. })),
                 "{count}: {found:?}"
             );
         }
