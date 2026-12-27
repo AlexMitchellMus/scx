@@ -12,9 +12,10 @@
 //! bracketed by [`faces_contact`], the contact search over the two faces, their edges and
 //! their vertices, with the aim [`Aim::Decide`]: until the bracket is above `below`, at or
 //! under it, or within the body's coincidence of it. A pair whose boxes are farther apart
-//! than `below` cannot be thin and is passed over. The others are named before the first
-//! search, on a body of many faces by a tree of the boxes, so that not every pair is looked at;
-//! 16 tests of a pair or steps in the tree are a unit of work, and so is each box in it. Pairs are visited in face id order under one budget,
+//! than `below` cannot be thin and is passed over. The others are named face by
+//! face, on a body of many faces by a tree of the boxes, so that not every pair is looked at and
+//! only one face's are held; 16 tests of a pair or steps in the tree are a unit of work, and so is
+//! each box in it. Pairs are visited in face id order under one budget,
 //! so the same body gives the same places and the same work.
 //!
 //! **Which side.** The witness joins a point of each face. The region its midpoint lies in
@@ -24,6 +25,7 @@
 //! to itself, four ways, kept only where both moved ends still lie on their faces; a
 //! midpoint still on the boundary, or no witness, leaves it [`Across::Undecided`].
 
+use core::ops::ControlFlow;
 use std::collections::BTreeSet;
 
 use scx_algo::box_tree::BoxTree;
@@ -42,6 +44,10 @@ use crate::reads::face_contains;
 
 /// The relative rounding allowed on a box distance before a pair is passed over.
 const ROUND: f64 = 8.0 * f64::EPSILON;
+
+/// A length whose square still has all its digits (the root of the least normal number, 1.49e-154,
+/// rounded up): of a shorter one [`Extent3d::min_distance`] may lose any part.
+const LEAST: f64 = 1.5e-154;
 
 /// Steps in the tree of the faces' boxes to a unit of work.
 const STEPS_PER_UNIT: u32 = 16;
@@ -85,10 +91,11 @@ pub struct ThinPlace {
 }
 
 /// Where [`thin_places`] ended early: the pair it was on, what that pair's search reached,
-/// and the places found among the pairs before it.
+/// and the places found among the pairs before it. Where it ended between two searches, while it
+/// looked for the next pair, that is the last pair searched, and `found` holds it too if it is thin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cut {
-    /// The pair whose search ended.
+    /// The pair whose search ended, or the last one searched.
     pub faces: [FaceId; 2],
     /// The bracket and witness that pair's search reached.
     pub reached: BoundaryGap,
@@ -138,7 +145,7 @@ impl core::error::Error for ThinError {}
 ///
 /// [`ThinError::Short`] when a pair's search ends before it decides, with the places found
 /// before it; [`ThinError::Query`] with [`BodyqError::Exhausted`] or [`BodyqError::Cancelled`]
-/// when it ends among the boxes, before the first pair, with [`BodyqRefusal::Tolerance`] for a
+/// when it ends among the boxes, before the first pair is searched, with [`BodyqRefusal::Tolerance`] for a
 /// `below` that is not finite and above zero, [`BodyqRefusal::EmptyBody`] for a body with no
 /// face, and the searches' and the classification's own errors.
 pub fn thin_places(
@@ -162,38 +169,50 @@ pub fn thin_places(
         width: coincidence(body, None),
     };
     let mut found = Vec::new();
-    for (i, j) in near_pairs(&faces, &corners, below, budget, stop)? {
-        let (Some(a), Some(b)) = (faces.get(i), faces.get(j)) else {
-            continue;
-        };
-        let pair = [a.id(), b.id()];
-        let closest = match faces_contact(body, &[pair[0]], body, &[pair[1]], aim, budget, stop) {
-            Ok(c) => c,
-            Err(ContactError::Query(e)) => return Err(e.into()),
-            Err(ContactError::Short { reached, why }) => {
-                return Err(ThinError::Short(Box::new(Cut {
-                    faces: pair,
-                    reached,
-                    why,
-                    found,
-                })));
-            }
-        };
-        let under = match closest.gap.exceeds(below) {
-            Some(true) => continue,
-            Some(false) => Under::Proved,
-            None => Under::Level,
-        };
-        let across = match across(body, pair, &closest, budget, stop) {
-            Ok(a) => a,
-            Err(e) => return Err(cut(e, pair, closest, found)),
-        };
-        found.push(ThinPlace {
-            faces: pair,
-            closest,
-            under,
-            across,
-        });
+    // The last pair searched and what its search met.
+    let mut last: Option<([FaceId; 2], BoundaryGap)> = None;
+    let mut steps = Steps::default();
+    let near = Near::new(&faces, &corners, below, budget, stop)?;
+    let mut row = Vec::new();
+    for (i, a) in faces.iter().enumerate() {
+        if let Err(e) = near.row(i, &mut row, &mut steps, budget, stop) {
+            return Err(match last {
+                Some((pair, reached)) => cut(e, pair, reached, found),
+                None => e.into(),
+            });
+        }
+        for b in row.iter().filter_map(|&j| faces.get(j)) {
+            let pair = [a.id(), b.id()];
+            let closest = match faces_contact(body, &[pair[0]], body, &[pair[1]], aim, budget, stop)
+            {
+                Ok(c) => c,
+                Err(ContactError::Query(e)) => return Err(e.into()),
+                Err(ContactError::Short { reached, why }) => {
+                    return Err(ThinError::Short(Box::new(Cut {
+                        faces: pair,
+                        reached,
+                        why,
+                        found,
+                    })));
+                }
+            };
+            last = Some((pair, closest));
+            let under = match closest.gap.exceeds(below) {
+                Some(true) => continue,
+                Some(false) => Under::Proved,
+                None => Under::Level,
+            };
+            let across = match across(body, pair, &closest, budget, stop) {
+                Ok(a) => a,
+                Err(e) => return Err(cut(e, pair, closest, found)),
+            };
+            found.push(ThinPlace {
+                faces: pair,
+                closest,
+                under,
+                across,
+            });
+        }
     }
     Ok(found)
 }
@@ -222,111 +241,184 @@ fn corners_of(face: Face<'_>) -> BTreeSet<VertexId> {
         .collect()
 }
 
-/// The charge of the box tests: a unit, and a look at the stop, every [`STEPS_PER_UNIT`].
-fn charged<'a>(
-    budget: &'a mut Budget,
-    stop: &'a Stop,
-) -> impl FnMut() -> Result<(), BodyqError> + 'a {
-    let mut steps = 0_u32;
-    move || {
-        if steps.is_multiple_of(STEPS_PER_UNIT) {
+/// The box tests made so far. They cost a unit, and a look at the stop, every
+/// [`STEPS_PER_UNIT`].
+#[derive(Default)]
+struct Steps(u32);
+
+impl Steps {
+    fn step(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(), BodyqError> {
+        if self.0.is_multiple_of(STEPS_PER_UNIT) {
             stop.check()?;
             budget.charge(1)?;
         }
-        steps = steps.wrapping_add(1);
+        self.0 = self.0.wrapping_add(1);
         Ok(())
     }
 }
 
-/// The pairs of `faces` (by their places in it, the lower first, ascending) that share no corner
-/// and may come within `below` of each other by their boxes.
-fn near_pairs(
-    faces: &[Face<'_>],
-    corners: &[BTreeSet<VertexId>],
+/// Which later faces share no corner with a face and may come within `below` of it by their boxes.
+struct Near<'a, 'b> {
+    faces: &'a [Face<'b>],
+    corners: &'a [BTreeSet<VertexId>],
     below: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<(usize, usize)>, BodyqError> {
-    // perf: a tree of a few boxes costs more than it spares, and most pairs of so few faces share a
-    // corner, so their boxes are not asked for. Both ways name the same pairs.
-    if faces.len() <= SCANNED {
-        let mut step = charged(budget, stop);
-        let mut pairs = Vec::new();
-        for (i, (a, ca)) in faces.iter().zip(corners).enumerate() {
-            for (j, (b, cb)) in faces.iter().zip(corners).enumerate().skip(i + 1) {
-                step()?;
-                if ca.is_disjoint(cb)
-                    && a.bounding_box()
-                        .zip(b.bounding_box())
-                        .is_none_or(|(a, b)| !apart(&a, &b, below))
-                {
-                    pairs.push((i, j));
-                }
-            }
-        }
-        return Ok(pairs);
-    }
-    let mut boxes = Vec::with_capacity(faces.len());
-    for f in faces {
-        stop.check()?;
-        budget.charge(1)?;
-        boxes.push(f.bounding_box());
-    }
-    let mut pairs = pairs_within(&boxes, below, budget, stop)?;
-    pairs.retain(|&(i, j)| {
-        corners
-            .get(i)
-            .zip(corners.get(j))
-            .is_some_and(|(a, b)| a.is_disjoint(b))
-    });
-    Ok(pairs)
+    /// `None` for a body of few faces.
+    boxed: Option<Boxed>,
 }
 
-/// The pairs of `boxes` that are not [`apart`] by `below`, ascending; one that is `None` is near
-/// every other. Steps of the tree and pairs of a face with no box are [`charged`].
-fn pairs_within(
-    boxes: &[Option<Extent3d>],
-    below: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<(usize, usize)>, BodyqError> {
-    let mut step = charged(budget, stop);
-    let (at, boxed): (Vec<usize>, Vec<Extent3d>) = boxes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, b)| b.map(|b| (i, b)))
-        .unzip();
-    let tree = BoxTree::new(&boxed);
-    // The tree adds the tolerance to a coordinate, which rounds by the coordinate's size, where
-    // [`apart`] takes the difference of the two: wide enough that it keeps every pair that one
-    // keeps.
-    let size = tree.bounds().map_or(0.0, |b| {
-        let (lo, hi) = (b.min(), b.max());
-        [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
-            .into_iter()
-            .fold(0.0, |m: f64, x| m.max(x.abs()))
-    });
-    let tolerance = below * (1.0 + 2.0 * ROUND) + size * ROUND;
-    let mut pairs = Vec::new();
-    for (p, q) in tree.self_pairs_until(tolerance, &mut step)? {
-        if let (Some(&i), Some(&j), Some(a), Some(b)) =
-            (at.get(p), at.get(q), boxed.get(p), boxed.get(q))
-            && !apart(a, b, below)
-        {
-            pairs.push((i, j));
-        }
+impl<'a, 'b> Near<'a, 'b> {
+    /// A unit, and a look at the stop, for each box of a body of many faces.
+    fn new(
+        faces: &'a [Face<'b>],
+        corners: &'a [BTreeSet<VertexId>],
+        below: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BodyqError> {
+        // perf: a tree of a few boxes costs more than it spares, and most pairs of so few faces
+        // share a corner, so their boxes are not asked for. Both ways name the same pairs.
+        let boxed = if faces.len() <= SCANNED {
+            None
+        } else {
+            let mut boxes = Vec::with_capacity(faces.len());
+            for f in faces {
+                stop.check()?;
+                budget.charge(1)?;
+                boxes.push(f.bounding_box());
+            }
+            Some(Boxed::new(boxes, below))
+        };
+        Ok(Self {
+            faces,
+            corners,
+            below,
+            boxed,
+        })
     }
-    if at.len() < boxes.len() {
-        for (i, _) in boxes.iter().enumerate().filter(|(_, b)| b.is_none()) {
-            for j in (0..boxes.len()).filter(|&j| j != i) {
-                step()?;
-                pairs.push((i.min(j), i.max(j)));
+
+    /// Fills `row` with the faces near face `i` that come after it, by their places, ascending.
+    fn row(
+        &self,
+        i: usize,
+        row: &mut Vec<usize>,
+        steps: &mut Steps,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BodyqError> {
+        row.clear();
+        stop.check()?;
+        let (Some(a), Some(own)) = (self.faces.get(i), self.corners.get(i)) else {
+            return Ok(());
+        };
+        let joined = |j: usize| self.corners.get(j).is_none_or(|c| !own.is_disjoint(c));
+        let mut step = || steps.step(budget, stop);
+        if let Some(boxed) = &self.boxed {
+            return boxed.row(i, self.below, joined, &mut step, row);
+        }
+        for (j, b) in self.faces.iter().enumerate().skip(i + 1) {
+            step()?;
+            let boxes = || a.bounding_box().zip(b.bounding_box());
+            if !joined(j) && boxes().is_none_or(|(a, b)| !apart(&a, &b, self.below)) {
+                row.push(j);
             }
         }
-        pairs.sort_unstable();
-        pairs.dedup();
+        Ok(())
     }
-    Ok(pairs)
+}
+
+/// The boxes of many faces and a tree of those there are.
+struct Boxed {
+    boxes: Vec<Option<Extent3d>>,
+    /// The places in `boxes` of the tree's items, and those of no box, ascending.
+    at: Vec<usize>,
+    missing: Vec<usize>,
+    tree: BoxTree<Extent3d>,
+    /// What the tree is asked with.
+    tolerance: f64,
+}
+
+impl Boxed {
+    fn new(boxes: Vec<Option<Extent3d>>, below: f64) -> Self {
+        let (at, held): (Vec<usize>, Vec<Extent3d>) = boxes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.map(|b| (i, b)))
+            .unzip();
+        let missing = (0..boxes.len())
+            .filter(|&i| boxes.get(i).is_some_and(Option::is_none))
+            .collect();
+        let tree = BoxTree::new(&held);
+        // The tree adds the tolerance to a coordinate, which rounds by the coordinate's size, where
+        // [`apart`] takes the difference of the two, and squares it, which may lose a gap shorter
+        // than [`LEAST`]: wide enough that it keeps every pair that one keeps.
+        let size = tree.bounds().map_or(0.0, |b| {
+            let (lo, hi) = (b.min(), b.max());
+            [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+                .into_iter()
+                .fold(0.0, |m: f64, x| m.max(x.abs()))
+        });
+        let tolerance = below * (1.0 + 2.0 * ROUND) + size * ROUND + LEAST;
+        Self {
+            boxes,
+            at,
+            missing,
+            tree,
+            tolerance,
+        }
+    }
+
+    /// Adds to `row` the later places that are not `joined` to place `i` and whose boxes are not
+    /// [`apart`] from its box by `below`, ascending; a box there is none of is near every other. A
+    /// `step` for each node and box tested: only what is added is held.
+    fn row(
+        &self,
+        i: usize,
+        below: f64,
+        joined: impl Fn(usize) -> bool,
+        step: &mut impl FnMut() -> Result<(), BodyqError>,
+        row: &mut Vec<usize>,
+    ) -> Result<(), BodyqError> {
+        let Some(own) = self.boxes.get(i).copied().flatten() else {
+            for j in i + 1..self.boxes.len() {
+                step()?;
+                if !joined(j) {
+                    row.push(j);
+                }
+            }
+            return Ok(());
+        };
+        let walked = self.tree.visit_pruned(
+            row,
+            |_, _| false,
+            |_, b| match step() {
+                Ok(()) => ControlFlow::Continue(!b.are_disjoint(&own, self.tolerance)),
+                Err(e) => ControlFlow::Break(e),
+            },
+            |row, p| {
+                if let Some(&j) = self.at.get(p)
+                    && j > i
+                    && let Some(Some(b)) = self.boxes.get(j)
+                    && !apart(&own, b, below)
+                    && !joined(j)
+                {
+                    row.push(j);
+                }
+                ControlFlow::Continue(())
+            },
+        );
+        if let ControlFlow::Break(e) = walked {
+            return Err(e);
+        }
+        let later = self.missing.partition_point(|&j| j <= i);
+        for &j in self.missing.iter().skip(later) {
+            step()?;
+            if !joined(j) {
+                row.push(j);
+            }
+        }
+        row.sort_unstable();
+        Ok(())
+    }
 }
 
 /// Whether two boxes are farther apart than `below`, so that no point of one comes within
@@ -463,6 +555,19 @@ mod tests {
         out
     }
 
+    /// Every pair the tree names, joined to nothing.
+    fn treed(boxes: &[Option<Extent3d>], below: f64) -> Vec<(usize, usize)> {
+        let near = Boxed::new(boxes.to_vec(), below);
+        let mut out = Vec::new();
+        for i in 0..boxes.len() {
+            let mut row = Vec::new();
+            near.row(i, below, |_| false, &mut || Ok(()), &mut row)
+                .unwrap();
+            out.extend(row.into_iter().map(|j| (i, j)));
+        }
+        out
+    }
+
     /// The tree names the pairs of faces whose boxes are not apart, all of them in order, at
     /// lengths equal to a gap between boxes (1 to the plate's side, 2 between holes) and far
     /// from the origin too, where a coordinate rounds.
@@ -476,8 +581,7 @@ mod tests {
             let faces: Vec<Face<'_>> = body.faces().collect();
             let boxes: Vec<_> = faces.iter().map(|f| f.bounding_box()).collect();
             for below in [1e-3, 0.5, 1.0, 1.0 + 1e-12, 2.0, 2.5, 100.0] {
-                let got = pairs_within(&boxes, below, &mut Budget::unlimited(), &Stop::new());
-                assert_eq!(got.unwrap(), scan(&boxes, below), "{below}");
+                assert_eq!(treed(&boxes, below), scan(&boxes, below), "{below}");
             }
         }
     }
@@ -510,13 +614,89 @@ mod tests {
                         if below <= 0.0 {
                             continue;
                         }
-                        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                        let got = pairs_within(&boxes, below, &mut budget, &stop).unwrap();
+                        let got = treed(&boxes, below);
                         assert_eq!(got, scan(&boxes, below), "{shift} {missing} {below}");
                     }
                 }
             }
         }
+    }
+
+    /// Points so near that the square of a gap is lost, at spacings either side of where it is.
+    #[test]
+    fn a_gap_whose_square_is_lost_keeps_the_pair() {
+        for spacing in [
+            1e-200, 1e-170, 1e-162, 3e-162, 1e-160, 1e-155, 1e-153, 1e-20,
+        ] {
+            let boxes: Vec<Option<Extent3d>> = (0..=20)
+                .map(|i| Extent3d::from_point(Point3::new(f64::from(i) * spacing, 0.0, 0.0)))
+                .collect();
+            for below in [0.1 * spacing, spacing, 3.5 * spacing] {
+                assert_eq!(
+                    treed(&boxes, below),
+                    scan(&boxes, below),
+                    "{spacing} {below}"
+                );
+            }
+        }
+    }
+
+    /// The sides of a pyramid all meet at its apex: each box holds it and no pair is one to
+    /// search, so none is ever held; a walk ends at whichever step it is told to.
+    #[test]
+    fn a_fan_of_faces_holds_no_pair() {
+        let n = 1024;
+        let boxes: Vec<Option<Extent3d>> = (0..n)
+            .map(|i| {
+                let a = f64::from(i) * core::f64::consts::TAU / f64::from(n);
+                let foot = Point3::new(
+                    9.0 * scx_num::fmath::cos(a),
+                    9.0 * scx_num::fmath::sin(a),
+                    0.0,
+                );
+                let apex = Extent3d::from_point(Point3::new(0.0, 0.0, 5.0)).unwrap();
+                Some(apex.union(Extent3d::from_point(foot).unwrap()))
+            })
+            .collect();
+        let near = Boxed::new(boxes, 0.5);
+        let mut row = Vec::new();
+        let mut taken = 0_usize;
+        for i in 0..near.boxes.len() {
+            let mut step = || {
+                taken += 1;
+                Ok(())
+            };
+            near.row(i, 0.5, |_| true, &mut step, &mut row).unwrap();
+        }
+        assert_eq!(row.capacity(), 0);
+        // each side meets every box and at most as many nodes
+        assert!(taken <= 2 * 1024 * 1024, "{taken}");
+        for last in 0..1024 {
+            let mut left = last;
+            let mut step = || {
+                left = usize::checked_sub(left, 1).ok_or(BodyqError::Cancelled)?;
+                Ok(())
+            };
+            let ended = near.row(0, 0.5, |_| true, &mut step, &mut row);
+            assert_eq!(ended, Err(BodyqError::Cancelled), "{last}");
+        }
+    }
+
+    /// Every pair of `faces` that is named to be searched.
+    fn named(
+        faces: &[Face<'_>],
+        below: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(usize, usize)>, BodyqError> {
+        let corners: Vec<_> = faces.iter().map(|f| corners_of(*f)).collect();
+        let near = Near::new(faces, &corners, below, budget, stop)?;
+        let (mut out, mut row, mut steps) = (Vec::new(), Vec::new(), Steps::default());
+        for i in 0..faces.len() {
+            near.row(i, &mut row, &mut steps, budget, stop)?;
+            out.extend(row.iter().map(|&j| (i, j)));
+        }
+        Ok(out)
     }
 
     /// A few faces and many, each named the way its number asks for: the pairs of a scan that share
@@ -529,19 +709,25 @@ mod tests {
             let corners: Vec<_> = faces.iter().map(|f| corners_of(*f)).collect();
             let boxes: Vec<_> = faces.iter().map(|f| f.bounding_box()).collect();
             for below in [0.5, 1.0, 2.0, 100.0] {
-                let ask = |budget: &mut Budget, stop: &Stop| {
-                    near_pairs(&faces, &corners, below, budget, stop)
-                };
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 let mut want = scan(&boxes, below);
                 want.retain(|&(i, j)| corners[i].is_disjoint(&corners[j]));
-                assert_eq!(ask(&mut budget, &stop).unwrap(), want, "{n} {below}");
+                let got = named(&faces, below, &mut budget, &stop).unwrap();
+                assert_eq!(got, want, "{n} {below}");
                 assert!(matches!(
-                    ask(&mut Budget::new(budget.used() - 1), &stop),
+                    named(&faces, below, &mut Budget::new(budget.used() - 1), &stop),
                     Err(BodyqError::Exhausted { .. })
                 ));
+                // stopped once the tree is built and walked for a first face
+                let near = Near::new(&faces, &corners, below, &mut budget, &stop).unwrap();
+                let (mut row, mut steps) = (Vec::new(), Steps::default());
+                near.row(0, &mut row, &mut steps, &mut budget, &stop)
+                    .unwrap();
                 stop.set();
-                assert_eq!(ask(&mut budget, &stop), Err(BodyqError::Cancelled));
+                assert_eq!(
+                    near.row(1, &mut row, &mut steps, &mut budget, &stop),
+                    Err(BodyqError::Cancelled)
+                );
             }
         }
     }
@@ -553,8 +739,7 @@ mod tests {
             let body = holed(n, Point3::new(0.0, 0.0, 0.0));
             let faces: Vec<Face<'_>> = body.faces().collect();
             let mut budget = Budget::unlimited();
-            let corners: Vec<_> = faces.iter().map(|f| corners_of(*f)).collect();
-            near_pairs(&faces, &corners, 0.5, &mut budget, &Stop::new()).unwrap();
+            named(&faces, 0.5, &mut budget, &Stop::new()).unwrap();
             budget.used()
         };
         let (few, many) = (work(6), work(12));
