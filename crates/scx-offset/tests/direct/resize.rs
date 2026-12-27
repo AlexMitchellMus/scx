@@ -525,7 +525,6 @@ fn a_rim_with_two_places_to_go_goes_to_neither() {
                 // Beside 0 degrees, on either side.
                 if rays.contains(&5) || rays.contains(&714) {
                     let kept = out.changes.edges.kept(edge);
-                    // The seam at 0 parts the old rim in two, and both lie on the one new rim.
                     assert_eq!(kept.is_empty(), end == 0, "{seam} {end} {kept:?}");
                 }
             }
@@ -533,20 +532,21 @@ fn a_rim_with_two_places_to_go_goes_to_neither() {
     });
 }
 
-/// The same with the third flat off the middle, at 0 to 10 degrees, and the wall's seam a twentieth
-/// of a degree inside the old rim. The old edge there is too short to share an arc with a new one.
-/// It must not lead across the third flat, wherever else it goes.
+/// The same with flats that reach the low end alone, so that the wall keeps its seam, a twentieth of
+/// a degree inside the rim between two of them. The old edge there is too short to share an arc with
+/// a new one. The third flat comes to stand at 0 to 10 degrees from end to end: the short edge goes
+/// on where its rim does, on the low side, and does not lead across that flat.
 #[test]
 fn a_short_edge_at_the_seam_stays_on_its_side() {
     let d = 10. * scx_num::fmath::cos(25_f64.to_radians());
     let e = 9.4 * scx_num::fmath::cos(5_f64.to_radians());
     both_modes(|cx| {
         for seam in [-4.95, -4.7] {
-            let own = [(-30., [d, d]), (30., [d, d])];
-            let (b, ids) = stock(seam, &[own[0], own[1], (80., [9.6, 9.6])], cx);
-            let to = turned_to(&b, ids[2], 5., [e, 9.8]);
+            let own = [(-30., [d, 10.7]), (30., [d, 10.7])];
+            let (b, ids) = stock(seam, &[own[0], own[1], (80., [9.6, 10.7])], cx);
+            let to = turned_to(&b, ids[2], 5., [e, 9.3]);
             let out = resized(&b, ids[2], 9.4, Some(&to), cx);
-            let want = volume(9.4, &[own[0], own[1], (5., [e, 9.8])]);
+            let want = volume(9.4, &[own[0], own[1], (5., [e, 9.3])]);
             assert!((valid(&out.body, cx) - want).abs() < 1e-6, "{seam}");
             let short: Vec<_> = arcs(&b)
                 .into_iter()
@@ -555,10 +555,10 @@ fn a_short_edge_at_the_seam_stays_on_its_side() {
                 .collect();
             assert_eq!(short.len(), 1, "{seam}");
             let kept = out.changes.edges.kept(short[0]);
+            assert!(kept.contains(&low_rim(&out.body, 352)), "{seam} {kept:?}");
             if seam < -4.9 {
-                assert!(!kept.contains(&low_rim(&out.body, 12)), "{kept:?}");
+                assert_eq!(kept.len(), 1, "{kept:?}");
             }
-            assert!(!kept.contains(&low_rim(&out.body, 100)), "{seam} {kept:?}");
         }
     });
 }
