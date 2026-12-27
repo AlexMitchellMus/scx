@@ -25,6 +25,8 @@ use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::Surface;
 use scx_testkit::bodies::{Kind, generate};
 
 /// The box's volume.
@@ -249,5 +251,190 @@ fn a_body_with_short_spans_has_a_positive_sign() {
         let (mut scratch, mut budget) = (Scratch::new(), Budget::new(1_000_000));
         let sign = volume_sign(&b, s.id(), &mut scratch, &mut budget, &Stop::new());
         assert_eq!(sign.unwrap(), Sign::Positive);
+    }
+}
+
+/// The cylinder of radius 1 and height 2, each rim one closed edge: a rational quadratic of four
+/// quarter arcs that meet at `knots`. Its pcurve is the same spline on the cap; the wall is the
+/// net ruled between the two rims, with straight trims.
+fn splined_cylinder(knots: [f64; 3]) -> Brep {
+    let body = || generate(Kind::Cylinder, 0, 1).unwrap().draft;
+    let (plain, mut d) = (finish(body()), body());
+    let [a, b, c] = knots;
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, a, a, b, b, c, c, 1.0, 1.0, 1.0]).unwrap();
+    let weight = |i: usize| {
+        if i.is_multiple_of(2) {
+            1.0
+        } else {
+            0.5_f64.sqrt()
+        }
+    };
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    // Each rim's control points, the lower rim first.
+    let mut rims: Vec<(EdgeId, Vec<Point3>)> = Vec::new();
+    for e in plain.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("a cylinder's edge is a curve");
+        };
+        let Curve::Circle(_) = curve else { continue };
+        let q = |i: usize| curve.point(interval.min() + interval.length() * i as f64 / 4.0);
+        let points = (0..9).map(|i| match (q(i / 2), i % 2) {
+            (p, 0) => p,
+            // The tangents at an arc's ends meet across the arc from the centre.
+            (p, _) => p + ((q(i / 2 + 1) - q(0)) - (q(2) - q(0)) * 0.5),
+        });
+        rims.push((e.id(), points.collect()));
+    }
+    rims.sort_by(|a, b| a.1[0].z.total_cmp(&b.1[0].z));
+    assert_eq!(rims.len(), 2);
+    for (id, points) in &rims {
+        let at = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+        let c = NurbsCurve::new(kv(), at, Some((0..9).map(weight).collect())).unwrap();
+        d.edge_mut(*id).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(c)),
+            interval: over,
+        };
+    }
+    for f in plain.faces() {
+        let s = f.surface();
+        let rec = d.face_mut(f.id()).unwrap();
+        let cap = matches!(s, Surface::Plane(_));
+        let at = |u, v| s.point(Point2::new(u, v));
+        let (o, du, dv) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+        // The wall's `u` at its seam and round from there.
+        let turn = f.loops().flat_map(|lp| lp.uses()).flat_map(|u| {
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                panic!("a use has a pcurve");
+            };
+            [interval.min(), interval.max()].map(|t| curve.point(t).x)
+        });
+        let (from, to) = turn.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+            (a.min(x), b.max(x))
+        });
+        for (lp, rl) in f.loops().zip(&mut rec.loops) {
+            for (u, ru) in lp.uses().zip(&mut rl.uses) {
+                let UseGeom::Pcurve { curve, interval } = ru.geom.clone() else {
+                    panic!("a use has a pcurve");
+                };
+                let rim = rims.iter().find(|r| r.0 == u.edge().id());
+                let interval = if rim.is_some() { over } else { interval };
+                let c = if let (true, Some((_, points))) = (cap, rim) {
+                    let flat = points
+                        .iter()
+                        .map(|&p| [(p - o).dot(du - o), (p - o).dot(dv - o)]);
+                    let w = (0..9).map(weight).collect();
+                    NurbsCurve::new(kv(), flat.collect(), Some(w))
+                } else {
+                    let UseGeom::Pcurve { interval: old, .. } = u.geom() else {
+                        panic!("a use has a pcurve");
+                    };
+                    let ends = [old.min(), old.max()].map(|t| {
+                        let q = curve.point(t);
+                        let up = if s.point(q).z > 1.0 { 1.0 } else { 0.0 };
+                        [
+                            if q.x - from > 0.5 * (to - from) {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                            up,
+                        ]
+                    });
+                    let (a, b) = (interval.min(), interval.max());
+                    let k = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+                    NurbsCurve::new(k, ends.to_vec(), None)
+                };
+                ru.geom = UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(c.unwrap())),
+                    interval,
+                };
+            }
+        }
+        if !cap {
+            let both = (0..9).flat_map(|i| [i, i]);
+            let points = (0..9).flat_map(|i| [rims[0].1[i], rims[1].1[i]]);
+            let net = Net::new(9, 2, points.map(|p| [p.x, p.y, p.z]).collect()).unwrap();
+            let w = Net::new(9, 2, both.map(weight).collect()).unwrap();
+            let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let wall = NurbsSurface::new(kv(), up, net, Some(w)).unwrap();
+            rec.surface = Surface::Nurbs(Arc::new(wall));
+        }
+    }
+    finish(d)
+}
+
+/// Closed rational trims: a quarter of each rim, or two, lies on a span a few floats long beside
+/// the vertex. All but the first had a wrong volume, off by 0.02 to 1.57 of 6.28.
+/// Away from the vertex the wall's own spans are as short, and the enclosure may run out of its
+/// budget; what it states must hold.
+#[test]
+fn a_short_span_of_a_closed_trim_is_held() {
+    let truth = 2.0 * std::f64::consts::PI;
+    for (knots, reached) in [
+        ([0.25, 0.5, 0.75], true),
+        ([1.5e-15, 0.5, 0.75], true),
+        ([4e-16, 0.5, 0.75], true),
+        ([7e-16, 1.4e-15, 0.5], true),
+        ([up(0.4, 1), up(0.4, 2), 0.75], false),
+    ] {
+        let b = splined_cylinder(knots);
+        for width in [1e-3, 1e-9] {
+            let mut budget = Budget::new(1_000_000);
+            match enclose_volume(&b, width, &mut budget, &Stop::new()) {
+                Ok(v) => assert!(
+                    v.holds(truth) && (!reached || v.width() <= width),
+                    "{knots:?}, width {width:e}: {v:?}"
+                ),
+                Err(e) => assert!(!reached, "{knots:?}, width {width:e}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// The body of [`splined`] with every pcurve and edge along `x` the spline `c`, each face across
+/// `z` a net on its plane with a knot line at `x`, which those trims cross.
+fn over_a_line(c: &Along, x: f64) -> Brep {
+    let body = splined(c, c, c);
+    let mut d = body.edit();
+    for f in body.faces() {
+        let s = f.surface();
+        let at = |u, v| s.point(Point2::new(u, v));
+        let (o, u, v) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+        let (du, dv) = (u - o, v - o);
+        if du.cross(dv).z.abs() < 0.5 {
+            continue;
+        }
+        // The coordinate that runs along `x` has the line there, the other one off the face.
+        let line = |along: f64| {
+            if along.abs() > 0.5 {
+                (x - o.x) * along
+            } else {
+                15.0
+            }
+        };
+        let (us, vs) = ([-20.0, line(du.x), 20.0], [-20.0, line(dv.x), 20.0]);
+        let points = us.iter().flat_map(|&u| vs.map(|v| at(u, v)));
+        let net = Net::new(3, 3, points.map(|p| [p.x, p.y, p.z]).collect()).unwrap();
+        let kv = |k: [f64; 3]| KnotVector::new(1, vec![k[0], k[0], k[1], k[2], k[2]]).unwrap();
+        let plane = NurbsSurface::new(kv(us), kv(vs), net, None).unwrap();
+        d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(plane));
+    }
+    finish(d)
+}
+
+/// Corners beside the place where the trims cross a line of the face's net. The part of a column
+/// about a crossing is read by the box form, which must join both sides of a corner in it.
+#[test]
+fn a_corner_beside_a_crossed_line_is_held() {
+    for start in [0.0, 1e3] {
+        let k: f64 = start + 0.4;
+        for (n, m) in [(1, 1), (2, 5), (5, 5), (9, 1), (9, 17), (17, 9)] {
+            let knots = [f64::from_bits(k.to_bits() - n), up(k, m)];
+            // A quarter of the edge between the corners, or next to none of it.
+            for at in [[0.0, 0.3, 0.55, 1.0], [0.0, 0.4 - 1e-9, 0.4 + 2e-9, 1.0]] {
+                let c = Along::new(1, (start, start + 1.0), &knots, &at);
+                holds(&over_a_line(&c, 1.6), &format!("{start} -{n} +{m} {at:?}"));
+            }
+        }
     }
 }

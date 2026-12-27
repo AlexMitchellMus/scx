@@ -4660,7 +4660,7 @@ mod tests {
             f64::MIN_POSITIVE,
             f64::MAX,
         ];
-        from.extend((1..9_u64).map(|i| f64::from_bits(i)));
+        from.extend((1..9_u64).map(f64::from_bits));
         from.extend(from.clone().iter().map(|x| -x));
         let mut ranges = vec![(-f64::MAX, f64::MAX), (-tiny, tiny), (-1.0, tiny)];
         for lo in from {
