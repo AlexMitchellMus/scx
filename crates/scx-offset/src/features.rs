@@ -100,11 +100,12 @@
 //! the prism with `A` going on, but the point is behind both moved planes, the piece's and the
 //! neighbour's, whose corner runs on to that end as in the body's own offset.
 //!
-//! An open face is told apart from such a part along one direction, square to a side of the part. The
-//! rim's own faces share planes with those sides, so touching counts as apart, and so does reaching
-//! in by up to a zone, the body's resolution, within which two places are one. An opening that
-//! does so may be narrowed by that much and is not closed. Any other piece is refused by name
-//! before its wall is built.
+//! An open face is told apart from such a part along one tested direction, square to a side of the
+//! part, by the face's extent there. The rim's own faces share planes with those sides, so touching
+//! counts as apart, and so does an overlap of the two extents by up to a zone, the body's
+//! resolution, within which two places are one. An opening that overlaps so may be narrowed by that
+//! much and is not closed. The piece's own part is read before its wall is made, a foot's from the
+//! wall once made and before it is taken off. Any other piece is refused by name.
 //!
 //! **A landed floor** (row `PF5723`). Where a slot's moved floor lands on the face below it, or
 //! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
@@ -785,6 +786,7 @@ impl Sides {
         work: &mut CapWork<'_>,
     ) -> Result<bool, OffsetError> {
         for f in self.open.iter().filter_map(|&f| a.face(f)) {
+            pay(work, 1)?;
             if !part.free_of(f, zone, work)? {
                 return Ok(false);
             }
@@ -841,6 +843,12 @@ impl Reach {
     }
 }
 
+/// A look at the stop, and `units` of the budget.
+fn pay(work: &mut CapWork<'_>, units: u64) -> Result<(), OffsetError> {
+    work.stop.check().map_err(|_| OffsetError::Stopped)?;
+    (work.budget.charge(units)).map_err(|_| OffsetError::Exhausted)
+}
+
 /// [`extent_from`], paid for by the edges and control points it reads.
 fn span_of(
     f: Face<'_>,
@@ -848,15 +856,12 @@ fn span_of(
     u: Vec3,
     work: &mut CapWork<'_>,
 ) -> Result<Option<[f64; 2]>, OffsetError> {
-    work.stop.check().map_err(|_| OffsetError::Stopped)?;
     let net = match f.surface() {
         Surface::Nurbs(s) => s.points().points().len(),
         _ => 0,
     };
     let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net;
-    (work.budget)
-        .charge(u64::try_from(read).unwrap_or(u64::MAX))
-        .map_err(|_| OffsetError::Exhausted)?;
+    pay(work, u64::try_from(read).unwrap_or(u64::MAX))?;
     Ok(extent_from(f, from, u).map(|(lo, hi)| [lo, hi]))
 }
 
@@ -1020,10 +1025,11 @@ impl<'a> Piece<'a> {
     ) -> Result<Option<Reach>, OffsetError> {
         let ([at, end], m) = (foot.ends, foot.out);
         let mut along = vec![self.normal, m, self.normal.cross(m)];
-        let mut of: BTreeSet<FaceId> = moved.iter().copied().collect();
+        let moved: BTreeSet<FaceId> = moved.iter().copied().collect();
+        let mut of = moved.clone();
         for f in moved.iter().filter_map(|&f| prism.face(f)) {
             for u in f.uses() {
-                (work.budget.charge(1)).map_err(|_| OffsetError::Exhausted)?;
+                pay(work, 1)?;
                 let beside = (u.edge().fins().map(|x| x.face)).filter(|x| !moved.contains(x));
                 for next in beside.filter_map(|x| prism.face(x)) {
                     match outward_plane(next) {
@@ -2089,6 +2095,40 @@ mod tests {
         stop.set();
         let stopped = read(u64::MAX, &stop).0;
         assert!(matches!(stopped, Err(Unsplit::Step(OffsetError::Stopped))));
+    }
+
+    /// An open face that looks away from a part's way costs a unit and a look at the stop too: a
+    /// block's bottom, for a way up.
+    #[test]
+    fn an_open_face_that_looks_away_is_paid_for() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = (scx_make::block(&frame, [4.0, 3.0, 2.0].map(mm), cx).unwrap()).body;
+        let bottom = (body.faces())
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z < -0.9))
+            .unwrap();
+        let sides = Sides {
+            open: [bottom.id()].into(),
+            closed: Vec::new(),
+        };
+        let part = Reach {
+            at: Point3::ORIGIN,
+            to: Vec3::Z,
+            spans: vec![(Vec3::X, [1.0, 2.0])],
+        };
+        let zone = body.resolution().zone().mm();
+        let read = |limit: u64, stop: &Stop| {
+            let budget = &mut Budget::new(limit);
+            let made = sides.clear_of(&body, &part, zone, &mut CapWork { budget, stop });
+            (made, budget.used())
+        };
+        let (go, stop) = (Stop::new(), Stop::new());
+        stop.set();
+        assert!(matches!(read(1, &go), (Ok(true), 1)));
+        assert!(matches!(read(0, &go).0, Err(OffsetError::Exhausted)));
+        assert!(matches!(read(1, &stop).0, Err(OffsetError::Stopped)));
     }
 
     /// Row PF10232: past the end of a foot the wall has a corner, to a leaning end's plane or to the
