@@ -437,13 +437,15 @@ pub(crate) fn picked_regions(
 ) -> Result<BTreeSet<usize>, BooleanError> {
     let bounds = body.bounding_box().ok_or_else(defect)?;
     let worst = worst_accuracy(body);
+    cx.stop.check()?;
+    budget.charge(body.vertices().len().div_ceil(BOXES_PER_UNIT) as u64)?;
     let corners: Vec<Point3> = body.vertices().map(scx_brep::Vertex::point).collect();
     let boxes: Option<Vec<Extent3d>> = corners.iter().map(|&c| Extent3d::from_point(c)).collect();
     let tree = BoxTree::new(&boxes.ok_or_else(defect)?);
     let picked = keep
         .iter()
         .map(|&p| {
-            let vertex = nearest(&tree, &corners, p);
+            let vertex = nearest(&tree, &corners, p, budget)?;
             near_faces(body, bounds, vertex, worst, p, budget, cx)
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -496,32 +498,56 @@ fn worst_accuracy(body: &Brep) -> Accuracy {
         .fold(Accuracy::ZERO, |a, b| if b > a { b } else { a })
 }
 
+/// Vertices put in the tree, or boxes of it looked at, for one unit of work
+/// ([`picked_regions`], [`nearest`]).
+const BOXES_PER_UNIT: usize = 64;
+
 /// How far the nearest of `points` is from `p`, infinite where there is none; `tree` is over
-/// their boxes.
-fn nearest(tree: &BoxTree<Extent3d>, points: &[Point3], p: Point3) -> f64 {
+/// their boxes. One unit for each [`BOXES_PER_UNIT`] boxes begun.
+///
+/// To the bit what a loop over the points gives: a box's gap is summed as the distance is, and
+/// is no more than that of any point in it, so only what can't be nearer is passed over.
+fn nearest(
+    tree: &BoxTree<Extent3d>,
+    points: &[Point3],
+    p: Point3,
+    budget: &mut Budget,
+) -> Result<f64, BooleanError> {
     let gap = |b: &Extent3d| b.min_distance_to_point(p);
-    let mut best = f64::INFINITY;
-    match tree.visit_pruned(
-        &mut best,
+    // the least distance so far, and the boxes looked at
+    let mut found = (f64::INFINITY, 0_usize);
+    let (ControlFlow::Continue(()) | ControlFlow::Break(())) = tree.visit_pruned(
+        &mut found,
         |l, r| gap(r) < gap(l),
-        |best, b| ControlFlow::Continue(gap(b) < *best),
-        |best, i| {
+        |(best, looked), b| {
+            *looked += 1;
+            ControlFlow::Continue(gap(b) < *best)
+        },
+        |(best, _), i| {
             if let Some(q) = points.get(i) {
                 *best = best.min(q.distance(p));
             }
             ControlFlow::Continue(())
         },
-    ) {
-        ControlFlow::Continue(()) | ControlFlow::Break(()) => best,
-    }
+    );
+    let (best, looked) = found;
+    budget.charge(looked.div_ceil(BOXES_PER_UNIT) as u64)?;
+    Ok(best)
 }
 
 /// The faces of `body` that decide which region `p` picks, nearest first: every face as near as
 /// the nearest and the coincidence of any two faces (`worst`, or the resolution) together.
 ///
-/// The nearest vertex, `vertex` away, says how far to look: it is on a face, within `worst`, so the nearest
-/// face is no farther. The faces found say whether that was far enough. Where they do not (a
-/// body with no vertex, or one farther off its faces than it records), every face is measured.
+/// The nearest vertex, `vertex` away, says how far to look: a face is measured to its rim's
+/// vertices too, so the nearest face is no farther. That is only where to look. What settles
+/// the point is the faces found: a face left out has its box, or its distance, past the reach,
+/// and its box holds every point it is measured to, its rim's records included. So where the
+/// nearest found is inside the reach by more than any coincidence, no face left out is nearer
+/// or as near.
+///
+/// Otherwise every face is measured: at once on a body with no vertex; and after the near ones
+/// where the nearest vertex is on no face (a wire's), or where the foot a face is measured to
+/// is not its nearest point (a net's, or a torus's from inside its hole).
 fn near_faces(
     body: &Brep,
     bounds: Extent3d,
@@ -867,6 +893,7 @@ mod pick_tests {
             7.0,
         ];
         let (mut sure, mut unsure) = (0, 0);
+        let mut work = (0, 0);
         for x in at {
             for y in at {
                 for z in at {
@@ -897,11 +924,14 @@ mod pick_tests {
                         assert_eq!(got.unwrap(), BTreeSet::from([region[&nearest]]), "{p:?}");
                         sure += 1;
                     }
-                    assert!(near.used() <= every.used(), "{p:?}");
+                    // a unit each for the vertices' tree and the walk of it
+                    assert!(near.used() <= every.used() + 2, "{p:?}");
+                    work = (work.0 + near.used(), work.1 + every.used());
                 }
             }
         }
         assert!(sure > 100 && unsure > 100, "{sure} sure, {unsure} not");
+        assert!(work.0 < work.1, "{work:?}");
     }
 
     /// The nearest point through the tree is the nearest of them all, to the bit.
@@ -923,10 +953,48 @@ mod pick_tests {
                 let p = point(20.0);
                 let all = points.iter().map(|q| q.distance(p));
                 let want = all.fold(f64::INFINITY, f64::min);
-                let got = nearest(&tree, &points, p);
+                let got = nearest(&tree, &points, p, &mut Budget::unlimited()).unwrap();
                 assert_eq!(got.to_bits(), want.to_bits(), "{n} points, {p:?}");
             }
         }
+    }
+
+    /// A second region past the nearest vertex, but within the coincidence recorded there, still
+    /// makes the pick ambiguous: a plate 5e-4 thick, its floor a region of its own, and a point
+    /// off the top's corner. The corner is the nearest vertex, at 0.75^0.5; the floor's own is
+    /// 2.9e-4 farther. With the top's corner recorded 1e-3 the two are as near; without, not.
+    #[test]
+    fn a_region_within_the_nearest_vertexs_record_is_as_near() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [1.0, 1.0, 5e-4].map(Length::from_mm);
+        let made = block(&frame, size, &doc).unwrap();
+        let floor = made.faces.bottom;
+        let region: BTreeMap<_, _> = made
+            .body
+            .faces()
+            .map(|f| (f.id(), usize::from(f.id() == floor)))
+            .collect();
+        let corner = Point3::new(0.0, 0.0, 5e-4);
+        let p = Point3::new(-0.5, -0.5, 0.5 + 5e-4);
+        let at = made
+            .body
+            .vertices()
+            .find(|v| v.point().distance(corner) < 1e-9)
+            .unwrap()
+            .id();
+        let mut d = made.body.edit();
+        d.vertex_mut(at).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let wide = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let pick = |body: &Brep| picked_regions(body, &region, &[p], &mut Budget::unlimited(), &cx);
+        assert_eq!(pick(&made.body).unwrap(), BTreeSet::from([0]));
+        let got = pick(&wide);
+        assert!(got.is_err(), "{got:?}");
     }
 
     /// Research 98 (PF2329 S3, the trim's pick): a point is as near a second region as its
