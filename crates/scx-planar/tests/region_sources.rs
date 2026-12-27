@@ -596,17 +596,17 @@ fn a_vertex_a_hair_off_an_edge_is_joined_as_the_pin_joins_it() {
 #[test]
 fn loop_sample_matches_uniform_segment_points_and_handles_zero() {
     let r = rect(0.0, 0.0, 2.0, 4.0);
-    assert!(r.outer().sample(0).is_empty());
+    assert_eq!(r.outer().sample(0).next(), None);
 
     // 1 sample per segment yields each segment's start point (the 4 rectangle corners, CCW).
-    let corners = r.outer().sample(1);
+    let corners: Vec<_> = r.outer().sample(1).collect();
     assert_eq!(
         corners,
         vec![p(0.0, 0.0), p(2.0, 0.0), p(2.0, 4.0), p(0.0, 4.0)]
     );
 
     // 4 samples per segment on a 4-segment rectangle yields 16 points matching `point_at(k / 4)`.
-    let pts = r.outer().sample(4);
+    let pts: Vec<_> = r.outer().sample(4).collect();
     assert_eq!(pts.len(), 16);
     assert_eq!(pts[0], p(0.0, 0.0));
     assert_eq!(pts[1], p(0.5, 0.0));
@@ -614,9 +614,17 @@ fn loop_sample_matches_uniform_segment_points_and_handles_zero() {
     assert_eq!(pts[4], p(2.0, 0.0));
     assert_eq!(pts[5], p(2.0, 1.0));
 
+    // The count is the caller's: more points than memory holds are asked for, and only those
+    // taken are made.
+    for n in [1_usize << (usize::BITS - 7), usize::MAX] {
+        let first: Vec<_> = r.outer().sample(n).take(3).collect();
+        let step = 2.0 / n as f64;
+        assert_eq!(first, [p(0.0, 0.0), p(step, 0.0), p(2.0 * step, 0.0)]);
+    }
+
     // Works on curved loops too (a full circle sampled at 4 points gives the 4 cardinal points).
     let c = disc(p(1.0, -2.0), 3.0);
-    let ring = c.outer().sample(4);
+    let ring: Vec<_> = c.outer().sample(4).collect();
     assert_eq!(ring.len(), 4);
     let expected = [p(4.0, -2.0), p(1.0, 1.0), p(-2.0, -2.0), p(1.0, -5.0)];
     for (got, want) in ring.iter().zip(expected) {

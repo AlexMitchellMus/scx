@@ -662,7 +662,7 @@ pub fn emboss(
         let mut missed = Vec::new();
         let mut budget = cx.budget();
         for (i, reg) in e.regions.iter().enumerate() {
-            let c0 = centroid(&reg.outer().sample(SAMPLES));
+            let c0 = centroid(&reg.outer().sample(SAMPLES).collect::<Vec<_>>());
             let (theta, height) = laid(c0);
             let (st, ct) = fmath::sin_cos(theta);
             // The one frame the prism is made in and the fit is read in: a sketch turned on its

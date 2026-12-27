@@ -50,20 +50,13 @@ impl Loop {
     }
 
     /// `samples_per_segment` points sampled uniformly along each segment (`k / n` for
-    /// `k in 0..samples_per_segment`), in loop order. Empty when `samples_per_segment == 0`.
-    #[must_use]
-    pub fn sample(&self, samples_per_segment: usize) -> Vec<Point2> {
-        let mut out = Vec::with_capacity(self.segments.len().saturating_mul(samples_per_segment));
-        if samples_per_segment == 0 {
-            return out;
-        }
+    /// `k in 0..samples_per_segment`), in loop order, each made as it is asked for. Empty when
+    /// `samples_per_segment == 0`.
+    pub fn sample(&self, samples_per_segment: usize) -> impl Iterator<Item = Point2> + '_ {
         let denom = samples_per_segment as f64;
-        for s in &self.segments {
-            for k in 0..samples_per_segment {
-                out.push(s.point_at(k as f64 / denom));
-            }
-        }
-        out
+        self.segments
+            .iter()
+            .flat_map(move |s| (0..samples_per_segment).map(move |k| s.point_at(k as f64 / denom)))
     }
 
     /// The number of turns it makes about `p` counter-clockwise, for a point off it.

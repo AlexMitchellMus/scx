@@ -354,7 +354,10 @@ pub fn slab_under(
     let reach = hi - lo;
     let outlines = regions
         .iter()
-        .map(|r| patch_outline(&r.outer().sample(SAMPLES), reach).ok_or_else(params))
+        .map(|r| {
+            let points: Vec<Point2> = r.outer().sample(SAMPLES).collect();
+            patch_outline(&points, reach).ok_or_else(params)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let res = cx.doc.resolution();
     let mut boxes = Vec::with_capacity(outlines.len());
