@@ -312,8 +312,9 @@ fn thin(
     let [(p, p_on), (q, q_on)] = at.ends.map(|e| widest_over(r1, r2, e, over, slack + delta));
     let proved = |w: f64| w <= 2.0 * tol - err - at.off;
     if p.iter().chain(&q).all(Option::is_none) {
-        // Every place of the stretch is on a crossing.
-        return proved(p_on.max(q_on));
+        // Every place of the stretch is on a crossing, which stands as a line where the axes lean
+        // ([`super::quadric`]'s `lines_stand`).
+        return at.heights.is_none() && proved(p_on.max(q_on));
     }
     p.into_iter().zip(q).any(|(p, q)| {
         let widest = p.into_iter().chain(q).reduce(f64::max);
