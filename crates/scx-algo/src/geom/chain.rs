@@ -725,6 +725,7 @@ mod tests {
     /// A path of many pieces needs no more of the thread's stack than a path of one. The stack
     /// here is small, so a call for each piece overflows it.
     #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "wasi has no threads")]
     fn a_long_path_does_not_fill_the_stack() {
         let count = 3000;
         let on = |i: u32| Piece {
