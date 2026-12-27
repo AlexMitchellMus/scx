@@ -12,7 +12,7 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, CreaseError, InsertError, KeepError, Size, WallFoot,
     blend_with,
 };
-use scx_boolean::{BooleanDefect, BooleanError};
+use scx_boolean::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -147,9 +147,12 @@ fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
                         // curve's hits are searched for by leaves (PF8448): row PF10185
                         Err(InsertError::Crease {
                             cause:
-                                CreaseError::Boolean(BooleanError::Defect(BooleanDefect::LooseSpan {
-                                    ..
-                                })),
+                                CreaseError::Boolean(BooleanError::Unsupported(
+                                    BooleanUnsupported::Nurbs {
+                                        site: NurbsSite::AfterFoot(BooleanDefect::LooseSpan { .. }),
+                                        ..
+                                    },
+                                )),
                             ..
                         }) if kind == "nets"
                             && !bevel
