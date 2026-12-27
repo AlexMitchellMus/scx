@@ -273,7 +273,13 @@ pub fn say_ends_gone<K>(
     gone: &[FaceId],
 ) -> Done<K> {
     for &end in gone.iter().filter(|f| !picked.contains(f)) {
-        let Some(blend) = about(body, end).find(|f| picked.contains(f)) else {
+        // the flat behind a blend's last piece touches that piece alone
+        let beside = about(body, end).find(|f| picked.contains(f)).or_else(|| {
+            about(body, end)
+                .filter(|f| gone.contains(f))
+                .find_map(|last| about(body, last).find(|f| picked.contains(f)))
+        });
+        let Some(blend) = beside else {
             continue;
         };
         done.report.warnings.push(Warning {
