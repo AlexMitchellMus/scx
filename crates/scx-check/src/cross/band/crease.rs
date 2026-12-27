@@ -90,9 +90,9 @@
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
-use scx_brep::{CellSides, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide};
+use scx_brep::{CellSides, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
@@ -103,17 +103,12 @@ use scx_nurbs_surface::NurbsSurface;
 use scx_surface::patch::Jet1;
 use scx_surface::{AlongKept, Surface, net_normal};
 
-use crate::gaps::trim_bound_until;
-
-pub(in crate::cross) mod halves;
+use crate::gaps::trim_bound_charged;
 
 /// The most cells one pair is cut into: past it the pair is not decided here and is asked
 /// as before. A choice of method (the cells are a proof search; a cell left is never
 /// decided by default).
 const MAX_CELLS: usize = 4096;
-
-/// The most edges whose ends a cell is held against between two looks at the stop.
-const ENDS: usize = 512;
 
 /// The most cells a pair is cut into where the proof is tried before the side bands of an edge
 /// they could band ([`Cells::Few`]): some levels of halving at each of the edge's two corners. A
@@ -139,14 +134,13 @@ pub(super) const WIDENINGS: u32 = 10;
 pub(super) const NODES: usize = 64;
 
 /// One shared edge as the NURBS face reads it: its pcurve over the edge's parameters, the
-/// face's accuracy on it, an enclosure of what a common point's height can differ from the
-/// pcurve's by (`e` either way against a plane), the enclosures of the edge's two ends, and the
-/// pcurve's even nodes.
+/// face's accuracy on it, the bound `e` on how far its heights lie from the plane's, the
+/// enclosures of the edge's two ends, and the pcurve's even nodes.
 struct Crease<'a> {
     pcurve: &'a Curve2,
     span: (f64, f64),
     acc: f64,
-    rise: Ivl,
+    e: f64,
     ends: [Point3<Ivl>; 2],
     nodes: Vec<(f64, Point2)>,
 }
@@ -452,14 +446,11 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
             along,
             uv,
             (n, r),
-            |image, _| Some(aside.as_mut().is_some_and(|a| a.misses(image))),
+            aside.as_mut(),
             &creases,
-            beside,
             allowed,
             most,
             budget,
-            None,
-            &mut 0,
         )
     };
     if let Surface::Procedural(p) = surface {
@@ -515,7 +506,7 @@ fn crease<'a>(
         pcurve,
         span,
         acc,
-        rise: Ivl::new(-e, e),
+        e,
         ends,
         nodes: nodes_of(pcurve, span),
     })
@@ -543,18 +534,6 @@ pub(super) fn image_of<'a>(
     if found.next().is_some() {
         return None;
     }
-    image_by(f, u, zone, budget, &Stop::new())
-}
-
-/// [`image_of`] the edge of `u`, the one use `f` has of it; `None` too where `stop` ends one of its
-/// searches, whose missing bound is never read as the recorded one.
-fn image_by<'a>(
-    f: Face<'a>,
-    u: Use<'a>,
-    zone: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Option<Image<'a>> {
     let edge = u.edge();
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -574,20 +553,17 @@ fn image_by<'a>(
     // never stand for it, since the gaps prove none under their allowance.
     // perf: PF7318: the lift searched once per such edge side whose records are under its
     // allowance, in place of taking them at their word; charged to the pair.
-    let acc = trim_bound_until(u, [edge.accuracy(), u.bound()], zone, budget, stop)?;
-    stop.check().ok()?;
+    let acc = trim_bound_charged(u, [edge.accuracy(), u.bound()], zone, budget)?;
     // perf: one measured image per such edge side whose recorded accuracy is past the
     // zone, as the bands measure theirs (row PF1483).
     let acc = if acc > zone {
         super::image_gap(f.surface(), pcurve, curve, span, zone, acc, || {
-            stop.check().ok()?;
             budget.charge(1).ok()
         })
         .map_or(acc, |g| g.min(acc))
     } else {
         acc
     };
-    stop.check().ok()?;
     // Run out here, the proof is lost: nothing more is charged to it.
     if budget.used() > budget.limit() {
         return None;
@@ -651,9 +627,7 @@ impl<'a> Aside<'a> {
 
 /// Whether every cell of `uv` is decided (module doc, "The proof"), within `most` cells and
 /// the budget (one unit a cell). `n` and `r` are the plane's normal and heights, `aside` the
-/// plane's face where it is a plane's, `None` from it where the proof is to end there; `beside`
-/// decides a cell beside an edge. `tests` is raised by one for every end an open cell is held against
-/// and every asking of the face for its side.
+/// plane's face where it is a plane's.
 #[allow(clippy::too_many_arguments)]
 fn cells(
     face: Face<'_>,
@@ -661,21 +635,17 @@ fn cells(
     kept: &mut AlongKept<'_>,
     uv: Extent2d,
     (n, r): (Vec3, Ivl),
-    mut aside: impl FnMut(&[Ivl; 3], &mut Budget) -> Option<bool>,
+    mut aside: Option<&mut Aside<'_>>,
     creases: &[Crease<'_>],
-    beside: impl Fn(&Surface, &Crease<'_>, Extent2d, Vec3, f64) -> bool,
     allowed: f64,
     most: usize,
     budget: &mut Budget,
-    stop: Option<&Stop>,
-    tests: &mut usize,
 ) -> bool {
-    let stopped = || stop.is_some_and(|s| s.check().is_err());
     let mut stack = vec![uv];
     let mut count = 0usize;
     while let Some(cell) = stack.pop() {
         count += 1;
-        if stopped() || count > most || budget.charge(1).is_err() {
+        if count > most || budget.charge(1).is_err() {
             return false;
         }
         // The same bits as `surface.along(n, cell)`, its whole knot spans kept.
@@ -694,43 +664,21 @@ fn cells(
             Ivl::new(image.y_min(), image.y_max()),
             Ivl::new(image.z_min(), image.z_max()),
         ];
-        match aside(&image, budget) {
-            None => return false,
-            Some(true) => continue,
-            Some(false) => {}
-        }
-        // At an end: every point of the cell within the allowance of a boundary point.
-        let mut at_end = false;
-        for block in creases.chunks(ENDS) {
-            if stopped() {
-                return false;
-            }
-            at_end = block.iter().flat_map(|c| c.ends.iter()).any(|end| {
-                *tests += 1;
-                farthest(&image, end) <= allowed
-            });
-            if at_end {
-                break;
-            }
-        }
-        if at_end {
+        if aside.as_mut().is_some_and(|a| a.misses(&image)) {
             continue;
         }
-        *tests += 1;
+        // At an end: every point of the cell within the allowance of a boundary point.
+        if creases
+            .iter()
+            .flat_map(|c| c.ends.iter())
+            .any(|end| farthest(&image, end) <= allowed)
+        {
+            continue;
+        }
         if matches!(face.side_of_cell(cell), Some(UvSide::Outside)) {
             continue;
         }
-        let mut by_edge = false;
-        for c in creases {
-            if stopped() {
-                return false;
-            }
-            by_edge = beside(surface, c, cell, n, allowed);
-            if by_edge {
-                break;
-            }
-        }
-        if by_edge {
+        if creases.iter().any(|c| beside(surface, c, cell, n, allowed)) {
             continue;
         }
         // Halved across its longer side in space.
@@ -855,27 +803,20 @@ fn beside(surface: &Surface, c: &Crease<'_>, cell: Extent2d, n: Vec3, allowed: f
         } else {
             continue;
         };
-        let e = |_, beyond: Option<Ivl>| {
-            let e = Ivl::from(c.rise.hi);
-            beyond.map_or(e, |b| e + b)
-        };
-        return held(surface, c, cell, (ta, tb), (n, None), (d, past), e, allowed);
+        return held(surface, c, cell, (ta, tb), n, (d, past), allowed);
     }
     false
 }
 
 /// The bound of "Beside the edge" over the range `(ta, tb)` that brackets `cell` along `d`, but
-/// for `past` ("Past an end"): whether it is within `allowed`. `rise` bounds `|s (n . J d)|` from
-/// the climb `n . J d` over the hull and what the way past an end adds to it, where there is one.
-/// `known` is another enclosure of that climb, met with the jet's own; `None` where there is none.
+/// for `past` ("Past an end"): whether it is within `allowed`.
 fn held(
     surface: &Surface,
     c: &Crease<'_>,
     cell: Extent2d,
     (ta, tb): (f64, f64),
-    (n, known): (Vec3, Option<Ivl>),
+    n: Vec3,
     (d, past): (Vec2, f64),
-    rise: impl Fn(Ivl, Option<Ivl>) -> Ivl,
     allowed: f64,
 ) -> bool {
     let q = c.pcurve.enclose_over(ta, tb);
@@ -904,7 +845,6 @@ fn held(
         let length = |x: [Ivl; 3]| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt().hi;
         let jd = along(du, dv);
         let climb = height(jd);
-        let climb = known.map_or(climb, |k| Ivl::new(climb.lo.max(k.lo), climb.hi.min(k.hi)));
         let g = climb.mig();
         if g.is_nan() || g <= 0.0 || !climb.is_finite() {
             return None;
@@ -913,11 +853,11 @@ fn held(
         let (e, aside) = if past > 0.0 {
             let (jw, past) = (along(wu, wv), Ivl::from(past));
             (
-                rise(climb, Some(past * Ivl::from(height(jw).mag()))),
+                Ivl::from(c.e) + past * Ivl::from(height(jw).mag()),
                 past * Ivl::from(length(jw)),
             )
         } else {
-            (rise(climb, None), Ivl::from(0.0))
+            (Ivl::from(c.e), Ivl::from(0.0))
         };
         Some(
             ((e * Ivl::from(len)).div_ulp(Ivl::from(g)) + aside)

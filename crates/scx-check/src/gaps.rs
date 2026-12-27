@@ -309,21 +309,9 @@ pub(crate) fn trim_bound_charged<'r>(
     zone: f64,
     budget: &mut Budget,
 ) -> Option<f64> {
-    trim_bound_until(u, records, zone, budget, &Stop::new())
-}
-
-/// [`trim_bound_charged`], the search ended by `stop` too. The bound is then the allowance as where
-/// the budget ends it: the caller asks `stop` before it takes the bound.
-pub(crate) fn trim_bound_until<'r>(
-    u: Use<'_>,
-    records: impl IntoIterator<Item = Option<&'r Recorded>>,
-    zone: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Option<f64> {
     raised(u, records, zone, |_| {
         let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
-        let found = lift_in(u, JOINT_WIDTH * zone, &mut own, stop);
+        let found = lift_in(u, JOINT_WIDTH * zone, &mut own);
         budget.record(own.used().max(1));
         found
     })
@@ -529,7 +517,7 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
     // perf: the finer width where the record is near the limit: 2 % more units over 1920 edits
     // of a rounded block's end, 40 % more on the lab's `disc_rim_overflow` (46 of 108 lifts).
     let width = if near_limit { JOINT_WIDTH } else { LIFT_WIDTH };
-    let found = lift_bracket(u, width * zone, &mut Budget::new(LIFT_WORK), &Stop::new())?;
+    let found = lift_bracket(u, width * zone, &mut Budget::new(LIFT_WORK))?;
     let (Ok(reached)
     | Err(GapError::Undecided {
         reached,
@@ -543,23 +531,19 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
 
 /// [`lift`] searched until its bracket is `width` wide.
 pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
-    lift_in(u, width, &mut Budget::new(LIFT_WORK), &Stop::new())
+    lift_in(u, width, &mut Budget::new(LIFT_WORK))
 }
 
-/// [`lift_to`] on `budget`, until `stop` is set.
-fn lift_in(u: Use<'_>, width: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
-    let found = lift_bracket(u, width, budget, stop)?;
+/// [`lift_to`] on `budget`.
+fn lift_in(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<f64> {
+    let found = lift_bracket(u, width, budget)?;
     Some(found.ok()?.upper()).filter(|b| b.is_finite())
 }
 
 /// The bracket on a use's lift, searched on `budget` until it is `width` wide; `None` for a
 /// curve edge's use with no pcurve.
-fn lift_bracket(
-    u: Use<'_>,
-    width: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Option<Result<Bracket, GapError>> {
+fn lift_bracket(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<Result<Bracket, GapError>> {
+    let stop = Stop::new();
     let surface = u.face().surface();
     Some(match u.edge().shape() {
         EdgeShape::Curve { curve, interval } => {
@@ -573,7 +557,7 @@ fn lift_bracket(
                 interval,
                 Aim::Width(width),
                 budget,
-                stop,
+                &stop,
             )
         }
         // A collapsed edge's use against its point, decided at the same width.
@@ -583,7 +567,7 @@ fn lift_bracket(
             Target::Point(u.edge().start().point()),
             width,
             budget,
-            stop,
+            &stop,
         ),
     })
 }
