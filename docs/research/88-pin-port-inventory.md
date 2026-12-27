@@ -171442,3 +171442,18 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - **One file, two readings.** A corner with only its round face's flag turned and the body less that corner written wholly inside out are the same file, entity for entity. It is read as the corner, with `TurnedFace`, as before PF9292.
 - Not cured here: the same turned flag on a ball or a ring, wrong before PF9292 too.
 - Tests: scx-step `torus_patches`: corners of lemons and apples with the flag turned, alone, on a wider foot, on the floor of a cup, as a hollow, in a shell inside out, in inches far out; corners of a ring and a ball with their flags right; all of a lemon, an apple or a ball but the corner, as a body and as a hollow; a lemon and an apple with a quarter collar round them, wide and a thousandth, a cylinder's wall and a cone's, its flag right and turned, and refused with the wall backwards; and a cup with a ball's wall, read as written and told. Unit tests in `looks_in/tests.rs`: what a line crosses is proved or not settled.
+
+## PF9952 as built (2026-12-27)
+
+PR #693 (voki6). One distance on several flat faces, where some close at their ridge on the way and the others go on (`direct::move_faces` and `prepare`; the face offset, `offset_faces`, already did this).
+
+- **Before**: only a selection that closed as a whole was taken; a mixed one was refused `GapDoesNotClose`.
+- **Now**: `vanish::separate` reads each picked plane alone, up front. Those that close are taken out together, then the others are moved the whole distance on the healed body. One history, one budget, no second try.
+- **Refused as before**: a selection where two picked faces share a vertex, and anything but planes.
+- **Table**, random picks on prisms and blocks with pockets, bosses, bores, rounds, voids and a loose lump, one to three bevels, the distance at, 1e-9, 1e-7 and more either side of a ridge, out and in; volumes from the drawn section or a fresh build, Full check:
+  - plain bodies at the origin, 9,492 moves with a known body: main refuses 6,211, now 853.
+  - turned, far (1e5 mm), scaled, nets, Prove and Sample, `prepare` too, picks that may meet, 16,358 moves: main refuses 13,004, now 10,534, mostly picks that meet.
+  - none that main builds right is lost, and no new wrong body. 258 new bodies where faces pass each other: 254 as the face offset builds them on the part without the bevel; the other four, which it refuses or gets wrong (row PF10139), were followed by hand.
+- **Left out**: letting the faces that go on share a vertex (row PF10186). Main turns a riser round that is used up beside a moving tread (row PF10121), and the wider rule reaches that; it waits for the cure.
+- solidcore (e5dbdcde30) refuses all of them past the ridge: docs/12, `flat-face-offset-past-its-ridge-refused`.
+- Tests: scx-offset `direct/vanish.rs`, two of the author's and one of ours. sampled: none. retries: none. slow-downs: each face of a mixed pick is read alone first.
