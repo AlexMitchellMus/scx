@@ -2163,3 +2163,116 @@ fn unequal_flats_leave_one_at_a_time() {
         }
     }
 }
+
+/// `PF10475`. The flats of [`unequal_flats_leave_one_at_a_time`] between two ends that both lean,
+/// alike or against each other. Either flat leaves, and the other stays.
+#[test]
+fn unequal_flats_leave_between_two_leaning_ends() {
+    let segment = |x: f64| {
+        let h = ((10. - x) * (10. + x)).sqrt();
+        (
+            100. * scx_num::fmath::atan2(h, x) - x * h,
+            2. / 3. * h * h * h,
+        )
+    };
+    let disk = 100. * std::f64::consts::PI;
+    in_both(|cx| {
+        for (low, crossed) in [(-0.2_f64, false), (0.2, false), (0.75, true)] {
+            let lean = low.abs();
+            let long = scx_make::cylinder(&frame(0., 0., -30.), mm(10.), mm(60.), cx)
+                .unwrap()
+                .body;
+            let mut b = flat(&flat(&long, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 2.1, cx);
+            // The ends pass through (0, 0, 8) and (0, 0, -8) and lean along Y.
+            for (t, up) in [(lean, 1.), (low, -1.)] {
+                let (sin, cos) = scx_num::fmath::sin_cos(t);
+                b = flat(&b, 90., Vec3::new(0., sin, up * cos), 8. * cos, cx);
+            }
+            // The height over (x, y): 16 less this times y.
+            let fall = [lean, low]
+                .map(|t| {
+                    let (sin, cos) = scx_num::fmath::sin_cos(t);
+                    sin / cos
+                })
+                .iter()
+                .sum::<f64>();
+            for (n, other) in [(Vec3::Y, 2.1), (Vec3::X, 9.8)] {
+                // The ridge of two ends that meet runs inside the Y flat.
+                if crossed && n == Vec3::Y {
+                    continue;
+                }
+                let id = facing(&b, n);
+                let from = if n == Vec3::Y { 9.8 } else { 2.1 };
+                for to in [10., 10.25] {
+                    let made = direct::move_faces(&b, &[id], Motion::Offset(mm(to - from)), cx);
+                    if crossed {
+                        // The ends meet in a ridge on the bar: no two disks bound the wall.
+                        // Short of tangency and at it the local edit answers, not this one.
+                        assert!(to <= 10. || made.is_err());
+                        continue;
+                    }
+                    let made = made.unwrap();
+                    no_tool(&made.changes);
+                    assert!(made.changes.faces.kept(id).is_empty());
+                    assert_eq!(made.body.faces().count(), 4);
+                    let (area, first) = segment(other);
+                    let first = if n == Vec3::Y { 0. } else { first };
+                    let want = 16. * (disk - area) + fall * first;
+                    assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{low} {to}");
+                }
+            }
+        }
+    });
+}
+
+/// `PF10475`. The same two cuts, 9.8 and 4 from the axis, on a cone's wall: either flat leaves
+/// past the wider end, and the other stays.
+#[test]
+fn unequal_flats_leave_a_frustum() {
+    in_both(|cx| {
+        for turned in [false, true] {
+            // Radius 9.6 to 10.4 over a height of 16, the wider end up or down.
+            let radii = if turned { [10.4, 9.6] } else { [9.6, 10.4] };
+            let post = scx_make::cone(&frame(0., 0., -8.), radii.map(mm), mm(16.), cx)
+                .unwrap()
+                .body;
+            let b = flat(&flat(&post, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 4., cx);
+            for (n, from, other) in [(Vec3::Y, 9.8, 4.), (Vec3::X, 4., 9.8)] {
+                // Simpson over the radius, from where the plane that stays meets the wall.
+                let segment = |r: f64| {
+                    let h = (r - other).max(0.) * (r + other);
+                    let h = h.sqrt();
+                    r * r * scx_num::fmath::atan2(h, other) - other * h
+                };
+                let low = 9.6_f64.max(other);
+                let n_steps = 4000;
+                let step = (10.4 - low) / f64::from(n_steps);
+                let cut = (0..=n_steps)
+                    .map(|i| {
+                        let weight = match i {
+                            0 => 1.,
+                            i if i == n_steps => 1.,
+                            i if i % 2 == 1 => 4.,
+                            _ => 2.,
+                        };
+                        weight * segment(low + step * f64::from(i))
+                    })
+                    .sum::<f64>()
+                    * step
+                    / 3.
+                    * 20.;
+                let whole =
+                    std::f64::consts::PI * 16. / 3. * (9.6 * 9.6 + 9.6 * 10.4 + 10.4 * 10.4);
+                let id = facing(&b, n);
+                for to in [10.4, 10.6] {
+                    let made =
+                        direct::move_faces(&b, &[id], Motion::Offset(mm(to - from)), cx).unwrap();
+                    no_tool(&made.changes);
+                    assert!(made.changes.faces.kept(id).is_empty());
+                    assert_eq!(made.body.faces().count(), 4);
+                    assert!((valid(&made.body, cx) - (whole - cut)).abs() < 1e-5, "{to}");
+                }
+            }
+        }
+    });
+}
