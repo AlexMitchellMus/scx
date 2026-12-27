@@ -3492,7 +3492,8 @@ fn pairs_of_places_are_read_on_the_callers_budget_and_stop() {
 /// the places or the ends. Two places alike that both make the ends pass are refused.
 #[test]
 fn of_two_places_alike_the_one_that_closes_is_taken() {
-    use super::{Closing, Ranked, closing};
+    use super::slide::tests::{Step, with_errors};
+    use super::{Closing, DeleteUnsupported, Ranked, closing};
     let doc = Document::default();
     let mm = Length::from_mm;
     let mut pc = PlainCx::new();
@@ -3574,4 +3575,33 @@ fn of_two_places_alike_the_one_that_closes_is_taken() {
             }
         }
     }
+    // The way the ends pass gives another error in place of that: undecided, it is the answer
+    // beside the way that closes, asked first or second, with the spokes trimmed here or later.
+    let gone = Step::Moved(s, [left.x, left.y, left.z].map(f64::to_bits));
+    let errors: [LocalError; 2] = [
+        LocalDefect::Boundary.into(),
+        DeleteUnsupported::Junction { vertex: s }.into(),
+    ];
+    let mut first = BTreeSet::new();
+    for ids in [[s, e], [e, s]] {
+        let ids = ids.map(|v| [v; 2]);
+        let mut own = Budget::unlimited();
+        let places = [&both_ways[..]; 2];
+        let pairs = Ranked::new(&mut own, &stop, [old(7.), old(9.)], ids, places, 2e-5).unwrap();
+        let top = pairs.walk().next(&mut own, &stop).unwrap().unwrap();
+        first.insert((if ids[0][0] == s { top.a } else { top.b }) == left);
+        for trimmed in [false, true] {
+            let mut ask = || closing(&mut work, &found, &spokes, &prior, ids, &pairs, trimmed);
+            let Ok(Closing::One(p, trims)) = ask() else {
+                panic!("{ids:?}")
+            };
+            assert_eq!(if ids[0][0] == s { p.a } else { p.b }, right);
+            assert_eq!(trims.is_some(), trimmed);
+            for error in &errors {
+                let got = with_errors(&stop, vec![(gone, error.clone())], &mut ask);
+                assert_eq!(format!("{:?}", got.unwrap_err()), format!("{error:?}"));
+            }
+        }
+    }
+    assert_eq!(first.len(), 2, "each way is asked first once");
 }

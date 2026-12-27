@@ -11036,8 +11036,8 @@ enum Closing {
 /// nothing but closing tells them apart. More than one that closes is [`Closing::Tied`]. Where
 /// none does, the refusal of one is the answer: past it a farther pair closes round the far side
 /// of a cylinder. A pair refused after one strictly nearer that left no length is passed over.
-/// With `trimmed` false the spokes are trimmed later, with more moved: then a pair they refuse
-/// alone stands unless one alike closes.
+/// With `trimmed` false the spokes are trimmed later, with more moved: then a pair whose ends pass
+/// or that leaves a spoke no length stands unless one alike closes. Any other error is the answer.
 fn closing(
     work: &mut Work<'_, '_>,
     found: &[IntersectionCurve],
@@ -11096,8 +11096,8 @@ fn closing(
                     refused = Some((pair, trimmed.then(|| e.into())));
                 }
             }
-            Err(e) if trimmed || kept.is_some() || e.spent() => return Err(e),
-            Err(_) => refused = refused.or_else(|| on.then_some((pair, None))),
+            // Undecided, whatever another alike says.
+            Err(e) => return Err(e),
         }
     }
     Ok(match (kept, refused) {
@@ -11877,6 +11877,13 @@ fn extend(
     moved: &BTreeMap<VertexId, Point3>,
     prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Extended>, LocalError> {
+    #[cfg(test)]
+    for (v, p) in moved {
+        let step = slide::tests::Step::Moved(*v, [p.x, p.y, p.z].map(f64::to_bits));
+        if let Some(e) = slide::tests::enter(work.stop, step) {
+            return Err(e);
+        }
+    }
     let mut all = prior.clone();
     all.extend(moved.iter().map(|(v, p)| (*v, *p)));
     let mut out = BTreeMap::new();
