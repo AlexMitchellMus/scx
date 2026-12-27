@@ -285,14 +285,14 @@ fn flat_names(b: &Brep, flat: FaceId, out: &Done<Moved>, what: &str) -> usize {
             side && at.iter().any(|p| p.x > 0.1),
         ]
     };
-    let [new] = out.changes.faces.kept(flat)[..] else {
+    let [cut] = out.changes.faces.kept(flat)[..] else {
         panic!("{what}")
     };
     let edges = |b: &Brep, f| -> BTreeMap<EdgeId, [bool; 4]> {
         let uses = b.face(f).unwrap().uses().map(scx_brep::Use::edge);
         uses.map(|e| (e.id(), place(e))).collect()
     };
-    let new = edges(&out.body, new);
+    let new = edges(&out.body, cut);
     let mut on = 0;
     for (old, at) in edges(b, flat) {
         let meets = |to: &[bool; 4]| at.iter().zip(to).any(|(a, b)| *a && *b);
@@ -301,8 +301,8 @@ fn flat_names(b: &Brep, flat: FaceId, out: &Done<Moved>, what: &str) -> usize {
         assert_eq!(kept, want, "{what}: {old:?} {at:?}");
         on += usize::from(!kept.is_empty());
     }
-    let new = corners(&out.body, out.changes.faces.kept(flat)[0]);
-    let point = |high: bool| point(&out.body, out.changes.faces.kept(flat)[0], high);
+    let new = corners(&out.body, cut);
+    let point = |high: bool| point(&out.body, cut, high);
     for (old, at) in corners(b, flat) {
         let same = new.iter().filter(|n| n.1 == at).map(|n| n.0);
         let want: Vec<_> = same.chain(point(at[0])).collect();
@@ -318,7 +318,7 @@ fn flat_names(b: &Brep, flat: FaceId, out: &Done<Moved>, what: &str) -> usize {
 /// The corners of a flat at 90 degrees with a chord: whether at the high end, and with x > 0. A
 /// vertex where the flat only touches an end is none.
 fn corners(b: &Brep, flat: FaceId) -> Vec<(VertexId, [bool; 2])> {
-    let on = b.face(flat).unwrap().uses().map(|u| u.start());
+    let on = b.face(flat).unwrap().uses().map(scx_brep::Use::start);
     on.filter(|v| (v.point().z.abs() - 10.).abs() < 1e-9 && v.point().x.abs() > 0.1)
         .map(|v| (v.id(), [v.point().z > 0., v.point().x > 0.]))
         .collect()
@@ -327,7 +327,7 @@ fn corners(b: &Brep, flat: FaceId) -> Vec<(VertexId, [bool; 2])> {
 /// The vertex where a flat at 90 degrees only touches an end.
 fn point(b: &Brep, flat: FaceId, high: bool) -> Option<VertexId> {
     let z = if high { 10. } else { -10. };
-    let mut on = b.face(flat).unwrap().uses().map(|u| u.start());
+    let mut on = b.face(flat).unwrap().uses().map(scx_brep::Use::start);
     on.find(|v| (v.point().z - z).abs() < 1e-9 && v.point().x.abs() < 0.1)
         .map(scx_brep::Vertex::id)
 }

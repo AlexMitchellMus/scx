@@ -61,7 +61,12 @@ fn rims(
     let flat = |v: Vertex<'_>| {
         let on = v.edges().flat_map(|e| e.fins().map(|fin| fin.face));
         on.filter(|f| !ends.contains(f))
-            .find(|&f| matches!(b.face(f).map(|f| f.surface()), Some(Surface::Plane(_))))
+            .find(|&f| {
+                matches!(
+                    b.face(f).map(scx_brep::Face::surface),
+                    Some(Surface::Plane(_))
+                )
+            })
             .map(|f| called.get(&f).copied().unwrap_or(f))
     };
     // By the end and the vertex that each starts at: where it stops, and the flats there.
@@ -213,7 +218,7 @@ fn border(
         };
         out.push((e.id(), place));
     }
-    for v in f.uses().map(|u| u.start()) {
+    for v in f.uses().map(scx_brep::Use::start) {
         tick()?;
         let on = |end: &FaceId| v.edges().any(|e| e.fins().any(|fin| fin.face == *end));
         if let Some(end) = ends.iter().position(on)
@@ -477,7 +482,12 @@ fn named(
     let mut draft = made.body.edit();
     let mut new_vertices = BTreeMap::new();
     for v in misnamed(&made.changes.vertices, &vertices) {
-        let around: BTreeSet<_> = made.body.vertex(v)?.edges().map(|e| e.id()).collect();
+        let around: BTreeSet<_> = made
+            .body
+            .vertex(v)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .collect();
         let record = draft.remove_vertex(v)?;
         let new = draft.add_vertex(record).ok()?;
         draft.derive(new, Origin::Vertex(v)).ok()?;
