@@ -117,7 +117,7 @@ fn outer_flat(
         if axis.cross(end.1).length() > EPS {
             continue;
         }
-        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope()], end);
+        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope_along_z()], end);
         let slot = caps.get_mut(usize::from(axis.dot(end.1) > 0.))?;
         if disk.radius().lo <= zone || slot.replace((f.id(), end, disk)).is_some() {
             return None;

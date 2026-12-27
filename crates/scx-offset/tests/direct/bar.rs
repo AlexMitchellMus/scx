@@ -2276,3 +2276,49 @@ fn unequal_flats_leave_a_frustum() {
         }
     });
 }
+
+/// `PF10475`. A frustum in a mirror: its cone keeps the slope along its own axis, which now runs
+/// against the frame's z. The flat at 3.6 goes out part of the way and then altogether, and the
+/// body is the plain one's image.
+#[test]
+fn a_mirrored_frustum_s_flat_goes_as_the_plain_one_s() {
+    // The section integrals of two disjoint segments, by the midpoints of 100,000 slices.
+    let wants = [
+        (9.7, 4_996.255_915, 5),
+        (10., 5_010.985_578, 5),
+        (10.4, 5_015.860_763, 4),
+    ];
+    in_both(|cx| {
+        let doc = *cx.doc;
+        let post = scx_make::cone(&frame(0., 0., -8.), [mm(9.6), mm(10.4)], mm(16.), cx)
+            .unwrap()
+            .body;
+        let b = flat(&flat(&post, 90., Vec3::Y, 9.8, cx), 0., Vec3::Y, 3.6, cx);
+        let id = facing(&b, Vec3::X);
+        let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Z).unwrap();
+        // One flat alone, still on the wide end: it went whole.
+        let mut draft = flat(&post, 0., Vec3::Y, 9.8, cx).edit();
+        draft.transform(&mirror, &doc).unwrap();
+        let one = draft.finish(&doc).unwrap().0;
+        let side = facing(&one, Vec3::X);
+        let made = direct::move_faces(&one, &[side], Motion::Offset(mm(0.2)), cx).unwrap();
+        assert!((valid(&made.body, cx) - 5_024.353_886).abs() < 2e-6);
+        assert_eq!(made.changes.faces.kept(side).len(), 1);
+        let turn = Affine::rotation(Point3::new(1., 2., 3.), Vec3::X, 1.1).unwrap();
+        for maps in [vec![], vec![mirror], vec![mirror, turn], vec![turn, mirror]] {
+            let mut draft = b.edit();
+            for map in &maps {
+                draft.transform(map, &doc).unwrap();
+            }
+            let b = draft.finish(&doc).unwrap().0;
+            for (to, want, faces) in wants {
+                let made = direct::move_faces(&b, &[id], Motion::Offset(mm(to - 3.6)), cx).unwrap();
+                no_tool(&made.changes);
+                let v = valid(&made.body, cx);
+                assert!((v - want).abs() < 2e-6, "{} {to}: {v}", maps.len());
+                assert_eq!(made.body.faces().count(), faces);
+                assert_eq!(made.changes.faces.kept(id).len(), faces - 4);
+            }
+        }
+    });
+}
