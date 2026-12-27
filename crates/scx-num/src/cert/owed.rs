@@ -246,4 +246,5 @@ owed_kinds! {
     CrossingUndecided = 78, "crossing_undecided", "none", pending;
     LegacyPole = 90, "legacy_pole", "solidcore::offset::construction::sheets::detect_pole", pending;
     ShellFacing = 111, "shell_facing", "none", pending;
+    SharedCut = 123, "shared_cut", "none", pending;
 }
