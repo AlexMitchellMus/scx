@@ -607,8 +607,10 @@ fn cubic_roots(c: &Poly<4>, finish: bool) -> (Roots, Roots) {
 }
 
 /// `c2^2 - 3 c3 c1` of the cubic `c`, in twice the working precision when it cancels badly
-/// (a near-triple root), so that its sign is right. The `lo` parts count there: without
-/// them, a quartic's derivative with no critical point can seem to have two.
+/// (a near-triple root), so that its sign is right down to `16 u^2 c2^2`: critical points it
+/// could still tell wrongly are within eight units in the last place of each other. The `lo`
+/// parts count there: without them, a quartic's derivative with no critical point can seem to
+/// have two, `1e-8` of their size apart.
 fn derivative_discriminant(c: &Poly<4>) -> f64 {
     let ([_, c1, c2, c3], [_, l1, l2, l3]) = (c.hi, c.lo);
     let (a, b) = (c2 * c2, c3 * c1);
@@ -665,7 +667,12 @@ fn roots_between<const N: usize>(
     for (slot, &x) in samples.iter_mut().zip(points) {
         *slot = classify(c, x, extremum);
     }
-    let samples = samples.get(..points.len()).unwrap_or(&[]);
+    let samples = samples.get_mut(..points.len()).unwrap_or(&mut []);
+    // Two extrema a few units in the last place apart can change places as they are refined.
+    if !samples.is_sorted_by(|a, b| a.x <= b.x) {
+        samples.sort_by(|a, b| a.x.total_cmp(&b.x));
+    }
+    let samples = &*samples;
     let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
         return Roots::new();
     };
@@ -949,17 +956,26 @@ fn classify<const N: usize>(c: &Poly<N>, x: f64, extremum: bool) -> Sample {
     }
     let mut x = x;
     if extremum {
+        let (mut slope, mut curvature) = c.compensated_slope(x);
         for _ in 0..MAX_STEPS {
-            let (slope, curvature) = c.compensated_slope(x);
             let next = x - slope / curvature;
             if !next.is_finite() || next == x {
                 break;
             }
-            let step = (next - x).abs();
-            x = next;
-            if step <= FINE_STEP * x.abs() {
+            // The last step, taken without a look at the slope there: the allowance below asks
+            // the slope at the point kept.
+            if (next - x).abs() <= FINE_STEP * next.abs() {
+                x = next;
                 break;
             }
+            // Beside a near-double root of the derivative the curvature is only rounding, and
+            // a longer step by it can land anywhere: one that brings the slope no nearer zero
+            // is not taken.
+            let (next_slope, next_curvature) = c.compensated_slope(next);
+            if next_slope.abs() >= slope.abs() {
+                break;
+            }
+            (x, slope, curvature) = (next, next_slope, next_curvature);
         }
     }
     let taylor = taylor(&c.hi, x);
@@ -1161,7 +1177,7 @@ fn newton<const N: usize>(
             }
             return polish(c, bracket, x);
         }
-        let Some((mut next, mut step)) = bracket.step(x, p, d) else {
+        let Some((mut next, mut step, outward)) = bracket.step(x, p, d) else {
             break;
         };
         if let Some(beyond) = beyond.take() {
@@ -1182,7 +1198,7 @@ fn newton<const N: usize>(
             }
         }
         x = next;
-        if step <= PLAIN_STEP * x.abs() {
+        if step <= PLAIN_STEP * x.abs() && !outward {
             break;
         }
     }
@@ -1200,11 +1216,11 @@ fn polish<const N: usize>(c: &Poly<N>, mut bracket: Bracket, mut x: f64) -> f64 
         if p.abs() <= 2.0 * (U * p.abs() + g * g * size) {
             break;
         }
-        let Some((next, step)) = bracket.step(x, p, d) else {
+        let Some((next, step, outward)) = bracket.step(x, p, d) else {
             break;
         };
         x = next;
-        if step <= FINE_STEP * x.abs() {
+        if step <= FINE_STEP * x.abs() && !outward {
             break;
         }
     }
@@ -1225,28 +1241,29 @@ struct Bracket {
 impl Bracket {
     /// The bracket shrunk to `x` (where `p` is `p`, its sign sure) and the next point with
     /// the step's length: Newton's from `x`, or, when that leaves the bracket, its midpoint
-    /// (or, with an infinite end, twice the distance from the finite one). `None` when the
-    /// step does not move `x`.
-    fn step(&mut self, x: f64, p: f64, d: f64) -> Option<(f64, f64)> {
+    /// (or, with an infinite end, twice the distance from the finite one: `true`, for such a
+    /// step says nothing of how near the root is). `None` when the step does not move `x`.
+    fn step(&mut self, x: f64, p: f64, d: f64) -> Option<(f64, f64, bool)> {
         if (p > 0.0) == self.rising {
             self.b = x;
         } else {
             self.a = x;
         }
         let mut next = x - p / d;
+        let mut outward = false;
         if next == x {
             return None;
         }
         if !(next > self.a && next < self.b) {
             next = if self.a.is_finite() && self.b.is_finite() {
                 self.a + 0.5 * (self.b - self.a)
-            } else if self.a.is_finite() {
-                self.lo + 2.0 * (x - self.lo)
             } else {
-                self.hi + 2.0 * (x - self.hi)
+                outward = true;
+                let end = if self.a.is_finite() { self.lo } else { self.hi };
+                end + 2.0 * (x - end)
             };
         }
-        Some((next, (next - x).abs()))
+        Some((next, (next - x).abs(), outward))
     }
 }
 

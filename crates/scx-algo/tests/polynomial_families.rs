@@ -500,6 +500,62 @@ fn near_triple_critical_points_meet_the_contract() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Quartics near `(x - z)^4`, where the refinement of a critical point must not leave it: the
+/// first two have an inflection pair a few units in the last place apart, far from their one
+/// critical point, and the last two a pair of critical points as near. The search took steps
+/// made of rounding there, or ended on a short step outwards: a root was made up or lost, or
+/// the roots came out of order.
+#[test]
+fn near_quadruple_roots_keep_their_critical_points() {
+    let cases: [([f64; 5], usize); 4] = [
+        (
+            [
+                15.999999999817257,
+                31.999999999908646,
+                24.00000000000001,
+                8.000000000000002,
+                1.0,
+            ],
+            2,
+        ),
+        (
+            [
+                73896.01145383112,
+                36948.00572745425,
+                6927.751073931347,
+                577.3125894942788,
+                18.041018421696208,
+            ],
+            0,
+        ),
+        (
+            [
+                -36.56064434693658,
+                -73.12128869387317,
+                -54.840966520404876,
+                -18.28032217346829,
+                -2.285040271683535,
+            ],
+            3,
+        ),
+        (
+            [
+                15.999999898360812,
+                31.999999847541226,
+                23.999999923770616,
+                7.999999987295103,
+                1.0,
+            ],
+            3,
+        ),
+    ];
+    for (k, (c, roots)) in cases.iter().enumerate() {
+        assert_eq!(truth(&exact(c)).len(), *roots, "quartic {k}: true roots");
+        let failed = breaches(&format!("quartic {k}"), c).0;
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+}
+
 /// `2^k`, for `k` in the normal range.
 fn pow2(k: i32) -> f64 {
     f64::from_bits(((1023 + k) as u64) << 52)
