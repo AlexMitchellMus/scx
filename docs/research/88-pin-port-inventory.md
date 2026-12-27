@@ -174874,3 +174874,27 @@ Each repair is the author's commit, with ours after it where named.
   Before #707 is a75c593dc5, measured the same day. The 6 to 10% left was not profiled; the sizing read and the band route's try, both kept, are part of it. Of all 1,047 cases none is over the table's threshold and no status changes;
   the total falls from 13,381 to 12,781. Rounds older than #707 gain too: the peg's two r5 rounds together 80.1 to 31.2, wing cusps r2 106.2 to 44.4.
 - Test: `cross::corner::tests::a_chart_read_s_seam_is_told_from_its_runs` (the pole on either side and axis). sampled: none. retries: none. The pin was not run: it has no such check.
+
+### PF10546 as built (12-27): two repairs in scx-num and scx-algo (PRs #884 and #885)
+
+Each repair is the author's commit, with ours after it.
+
+- **`orthonormal_frame`, `rectangle_three_point` (#884).** A second vector not finite is refused; a cursor on the base's
+  line, by the exact sign, gives no rectangle. Ours: that sign is of the points as given (the author's, and main's for a
+  square, read their rounded differences), the height of `rectangle_three_point_dimensions` is 0 where it is 0, and a
+  height below `2^-20` of its two products, or with a coordinate of the unit normal or a product below the normal
+  range, is read from the same exact product over the length.
+- **Datum planes (#885).** A direction that is only rounding gives no plane. Ours, four things:
+  - `plane_from_axes`, `plane_new` and `plane_through_points` read the numbers as given. Where the plain product is not
+    clear of its rounding by `2^20`, the exact one gives the normal, right to a few units in the last place at any
+    angle. Refused is only an input that is on the line of the others but for the rounding of its own coordinates, such
+    as a vector and its rounded multiple. Above that angle every accepted frame keeps its bits. What a unit vector lost
+    below the normal range counts as rounding: `(1e308, 2e-20, 0)` and `(1e308, 1e-20, 0)` are read exactly.
+  - A line with its unit direction is allowed three roundings in each coordinate of it as well
+    (`plane_through_line_and_point`, and two parallel lines).
+  - Two unit directions whose product is only rounding are refused, never taken as parallel: only the tolerance over the
+    extent licenses the plane of parallel inputs. The author's test did both, and gave a plane to two skew lines a
+    millimetre apart over a reach of `1e12` mm.
+  - `midplane` of planes nearly but not quite parallel (a sine below about `1e-9`) is the points the same distance from
+    both, not a plane through their far line, which rounding moves: main's was off the tolerance there on up to three
+    in four pairs over `1e12` mm.
