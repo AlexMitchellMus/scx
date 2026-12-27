@@ -211,6 +211,100 @@ pub enum TessUnsupported {
     },
 }
 
+/// The test that rejected a triangle in the last triangulation examined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefinementCheck {
+    /// Proved distance bound, in mm.
+    Chord,
+    /// Sampled bend including its sampling margin, in mm.
+    SampledChord,
+    /// Bound on turning, in radians.
+    Turn,
+    /// The span reaches half a revolution, where the radial bound ends.
+    HalfTurn,
+    /// Side length, in mm.
+    Edge,
+    /// Side length against the size field at its midpoint, in mm.
+    SizeField,
+    /// A fold above the permitted bend, in mm.
+    FoldFloor,
+    /// The triangle faces away from the surface.
+    Fold,
+    /// A triangle collapsed onto a ruling.
+    Ruling,
+    /// No finite surface evaluation or bound.
+    Unresolved,
+    /// An interior side still shared with another face.
+    SharedSide,
+}
+
+/// A failed triangle in the face's own parameter space, before chart scaling.
+/// Numeric failures rank by bound / limit, then by the lowest sorted triple
+/// of face-local point indices. Failures without a number rank after them.
+#[derive(Clone, Copy, Debug)]
+pub struct RefinementCell {
+    /// The three corners, in triangle order.
+    pub uv: [[f64; 2]; 3],
+    /// The failed check, which also gives the unit.
+    pub check: RefinementCheck,
+    /// The failing bound and its limit. A structural failure has no reading.
+    pub reading: Option<(f64, f64)>,
+}
+
+// Keep TessDefect's total equality, including for unavailable surface coordinates.
+impl PartialEq for RefinementCell {
+    fn eq(&self, other: &Self) -> bool {
+        let bits = |cell: &Self| cell.uv.map(|p| p.map(f64::to_bits));
+        let reading = |cell: &Self| cell.reading.map(|(b, l)| (b.to_bits(), l.to_bits()));
+        self.check == other.check && bits(self) == bits(other) && reading(self) == reading(other)
+    }
+}
+
+impl Eq for RefinementCell {}
+
+impl fmt::Display for RefinementCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use RefinementCheck as Check;
+        let [[u0, v0], [u1, v1], [u2, v2]] = self.uv;
+        write!(
+            f,
+            "triangle at uv ({u0}, {v0}), ({u1}, {v1}), ({u2}, {v2}): "
+        )?;
+        let (name, unit) = match self.check {
+            Check::Chord => ("chord bound", "mm"),
+            Check::SampledChord => ("sampled chord", "mm"),
+            Check::Turn => ("turn bound", "rad"),
+            Check::HalfTurn => {
+                return match self.reading {
+                    Some((span, limit)) => write!(
+                        f,
+                        "span {span} rad must be below {limit} rad (excess {} rad)",
+                        span - limit
+                    ),
+                    None => f.write_str("parameter span outside the open half-turn range"),
+                };
+            }
+            Check::Edge => ("edge length", "mm"),
+            Check::SizeField => ("size field edge length", "mm"),
+            Check::FoldFloor => ("fold bend", "mm"),
+            Check::Fold => return f.write_str("folded over"),
+            Check::Ruling => return f.write_str("collapsed along a ruling"),
+            Check::Unresolved => return f.write_str("surface evaluation or bound unavailable"),
+            Check::SharedSide => return f.write_str("interior side shared with another face"),
+        };
+        write!(f, "{name}")?;
+        if let Some((bound, limit)) = self.reading {
+            write!(
+                f,
+                " {bound} {unit} exceeds {limit} {unit} by {} {unit}",
+                bound - limit
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// The mesher's own failure on a valid body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -249,6 +343,8 @@ pub enum TessDefect {
     Refinement {
         /// The face.
         face: FaceIndex,
+        /// The largest relative miss in the last pass over this face.
+        cell: RefinementCell,
     },
     /// An edge's polyline segment is not a triangle side once on each of its two faces, the
     /// two the opposite way round: the faces' triangles do not meet along it (a face
@@ -461,12 +557,8 @@ impl fmt::Display for TessError {
             Self::Defect(TessDefect::Triangulation { face }) => {
                 write!(f, "f{}: the triangulation failed", face.raw())
             }
-            Self::Defect(TessDefect::Refinement { face }) => {
-                write!(
-                    f,
-                    "f{}: a triangle still misses its bound after the most rounds",
-                    face.raw()
-                )
+            Self::Defect(TessDefect::Refinement { face, cell }) => {
+                write!(f, "f{}: refinement stopped at {cell}", face.raw())
             }
             Self::Defect(TessDefect::Crack { edge }) => {
                 write!(

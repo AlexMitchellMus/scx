@@ -66,7 +66,7 @@ use scx_surface::Surface;
 
 use crate::cdt::{CdtError, Lenient, Triangulation};
 use crate::chart::{Chart, Warp};
-use crate::error::{TessDefect, TessError, TessRefusal};
+use crate::error::{RefinementCell, RefinementCheck as Check, TessDefect, TessError, TessRefusal};
 use crate::ids::{edge_index, face_index};
 use crate::mesh::Mesh;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
@@ -523,20 +523,24 @@ impl Rules {
     #[cfg(test)]
     fn bound(&self, surface: &Surface, t: &Corners) -> Option<Held> {
         self.bound_at(surface, t, &|sag| sag <= self.chord * (1.0 + SLACK))
+            .ok()
     }
     fn bound_at(
         &self,
         surface: &Surface,
         t: &Corners,
         holds: &impl Fn(f64) -> bool,
-    ) -> Option<Held> {
+    ) -> Result<Held, Miss> {
         let [a, b, c] = t.at;
         let n = (b - a).cross(c - a);
         let g = middle(t.uv, t.pole);
-        let ns = surface.normal(g, [Approach::Above; 2])?.as_vec();
+        let ns = surface
+            .normal(g, [Approach::Above; 2])
+            .ok_or(Miss::new(Check::Unresolved))?
+            .as_vec();
         let up = n.dot(ns);
         if up <= 0.0 {
-            return None;
+            return Err(Miss::new(Check::Fold));
         }
         let held = |sag| Held {
             sag,
@@ -551,7 +555,7 @@ impl Rules {
         if let Some(e) = self.edge
             && longest > e * e * (1.0 + SLACK)
         {
-            return None;
+            return Err(Miss::over(Check::Edge, sqrt(longest), e));
         }
         let sag = match self.kind {
             Kind::Ruled { r0, slope, slant } => {
@@ -571,7 +575,7 @@ impl Rules {
                 }
                 let span = hi - lo;
                 if span.is_nan() || span >= PI {
-                    return None;
+                    return Err(Miss::over(Check::HalfTurn, span, PI));
                 }
                 // The widest corner's radius sags the most over the span (no floor: unread).
                 let widest = if self.floor > 0.0 {
@@ -582,7 +586,7 @@ impl Rules {
                 if let Some(a) = self.angle_at(widest)
                     && span > a * (1.0 + SLACK)
                 {
-                    return None;
+                    return Err(Miss::over(Check::Turn, span, a));
                 }
                 // A point of the triangle at weights `w` lies `sum w_i rho_i - |sum w_i b_i|`
                 // inside the surface along its radius (`b_i` a corner's offset from the
@@ -619,11 +623,20 @@ impl Rules {
             } => {
                 if let Some(a) = self.angle_at(tube)
                     && longest > (a * least) * (a * least) * (1.0 + SLACK)
-                    && [(0, 1), (1, 2), (2, 0)]
+                    && let Some(turn) = [(0, 1), (1, 2), (2, 0)]
                         .into_iter()
-                        .any(|(i, j)| !self.side_turns_within(t, i, j, a))
+                        .zip(sides)
+                        .filter(|&((i, j), _)| !self.side_turns_within(t, i, j, a))
+                        .map(|((i, j), length2)| {
+                            let spatial = sqrt(length2) / least;
+                            t.uv.get(i)
+                                .zip(t.uv.get(j))
+                                .and_then(|(&p, &q)| self.torus_turn(p, q))
+                                .map_or(spatial, |turn| spatial.min(turn))
+                        })
+                        .reduce(f64::max)
                 {
-                    return None;
+                    return Err(Miss::over(Check::Turn, turn, a));
                 }
                 // The bounds below are of the triangle through the surface's own points. The
                 // mesh's differ at an edge by its gap ([`Corners::gap`]), added once by the
@@ -639,15 +652,20 @@ impl Rules {
                     // A hole far under the chord lets a triangle reach far round it: one that
                     // faces the surface at its middle may face away from it at a corner.
                     if !faces_at_corners(surface, t, n) {
-                        return None;
+                        return Err(Miss::new(Check::Fold));
                     }
-                    apart_sag(self, t.uv.into_iter().zip(t.pole), r2)?
+                    apart_sag(self, t.uv.into_iter().zip(t.pole), r2)
+                        .ok_or(Miss::new(Check::Unresolved))?
                 } else {
-                    tube_sag(tube, r2)?
+                    tube_sag(tube, r2).ok_or(Miss::new(Check::Unresolved))?
                 }
             }
         };
-        holds(sag).then(|| held(sag))
+        if holds(sag) {
+            Ok(held(sag))
+        } else {
+            Err(Miss::over(Check::Chord, sag, self.chord))
+        }
     }
 
     /// Whether the side from corner `i` to corner `j` of the triangle `c`, which failed, is to be
@@ -973,6 +991,99 @@ fn rim_folds(rho: f64, span: f64, off: f64, dv: f64, dr: f64) -> bool {
 /// `depth / slant`.
 fn slanted(depth: f64, slant: f64) -> f64 {
     depth / slant
+}
+
+/// Why the bound rejected a triangle. Only the diagnostic path needs the numbers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Miss {
+    pub(crate) check: Check,
+    pub(crate) reading: Option<(f64, f64)>,
+}
+
+impl Miss {
+    pub(crate) const fn new(check: Check) -> Self {
+        Self {
+            check,
+            reading: None,
+        }
+    }
+
+    pub(crate) fn over(check: Check, bound: f64, limit: f64) -> Self {
+        if bound.is_finite()
+            && limit.is_finite()
+            && limit > 0.0
+            && (bound > limit || (check == Check::HalfTurn && bound == limit))
+        {
+            Self {
+                check,
+                reading: Some((bound, limit)),
+            }
+        } else {
+            Self::new(Check::Unresolved)
+        }
+    }
+
+    fn rank(self) -> f64 {
+        self.reading.map_or(0.0, |(bound, limit)| bound / limit)
+    }
+
+    pub(crate) fn field((length, limit): (f64, f64)) -> Self {
+        Self::over(Check::SizeField, length, limit)
+    }
+}
+
+/// Read only the triangles that failed the last pass. In particular, a
+/// successful triangle's reported sag can include a boundary gap and is
+/// neither the failed test nor its residual. Keep the original uv corners.
+#[cold]
+fn refinement_error(
+    id: FaceId,
+    s: &Points,
+    reader: &Reader<'_>,
+    failed: &[[u32; 3]],
+    bound: &dyn Fn(&Corners) -> Result<Held, Miss>,
+    shared: bool,
+) -> TessError {
+    let face = face_index(id);
+    let mut boundary = None;
+    let worst = failed
+        .iter()
+        .filter_map(|&t| {
+            if shared
+                && !sides(t).into_iter().any(|[a, b]| {
+                    let point = |k: u32| s.mesh.get(k as usize).copied().flatten();
+                    point(a)
+                        .zip(point(b))
+                        .is_some_and(|(m, n)| s.apart.contains(&[m.min(n), m.max(n)]))
+                })
+            {
+                return None;
+            }
+            let (c, gap) = reader.corners_of(s, t, &mut boundary)?;
+            let miss = if shared {
+                Miss::new(Check::SharedSide)
+            } else if gap.is_none() {
+                Miss::new(Check::Unresolved)
+            } else {
+                // A held bound on a rejected triangle means along_ruling rejected it.
+                bound(&c).err().unwrap_or(Miss::new(Check::Ruling))
+            };
+            let mut key = t;
+            key.sort_unstable();
+            Some((miss, key, c.uv))
+        })
+        .max_by(|(a, ka, _), (b, kb, _)| a.rank().total_cmp(&b.rank()).then_with(|| kb.cmp(ka)));
+    let Some((miss, _, uv)) = worst else {
+        return TessError::Defect(TessDefect::Triangulation { face });
+    };
+    TessError::Defect(TessDefect::Refinement {
+        face,
+        cell: RefinementCell {
+            uv: uv.map(|p| [p.x, p.y]),
+            check: miss.check,
+            reading: miss.reading,
+        },
+    })
 }
 
 /// A triangle within its bounds.
@@ -2818,7 +2929,7 @@ pub(crate) fn curved_face(
     };
     let held = |c: &Corners| {
         let proved = rules.bound_at(surface, c, &holds);
-        if sampled && proved.is_none() {
+        if sampled && proved.is_err() {
             sampled_bound(rules, surface, c, &sides, &folded, &holds)
         } else if sampled {
             // The reader adds no gap to a sampled bound, which shows it itself.
@@ -2832,13 +2943,14 @@ pub(crate) fn curved_face(
     };
     let plain = |c: &Corners| held(c);
     let sized = |c: &Corners| {
-        if rules.ask.long_corners(c.at, SLACK) {
-            None
+        if let Some(over) = rules.ask.long_corners(c.at, SLACK) {
+            Err(Miss::field(over))
         } else {
             held(c)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Option<Held> = if rules.ask.is_set() { &sized } else { &plain };
+    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> =
+        if rules.ask.is_set() { &sized } else { &plain };
     // The refinement cap's bound site (PF4476): a sampled face is refined by at most the pin's
     // `MAX_REFINE` points and then kept as it is, as a sampled grid's is.
     let measure = |c: &Corners| {
@@ -2919,7 +3031,7 @@ fn sampled_bound(
     sides: &crate::sampled::Sides,
     folded: &OnceLock<()>,
     within: &impl Fn(f64) -> bool,
-) -> Option<Held> {
+) -> Result<Held, Miss> {
     let [a, b, c] = t.at;
     if let Some(e) = rules.edge {
         let longest = [(b - a), (c - b), (a - c)]
@@ -2927,12 +3039,13 @@ fn sampled_bound(
             .map(|v| v.length_squared())
             .fold(0.0, f64::max);
         if longest > e * e * (1.0 + SLACK) {
-            return None;
+            return Err(Miss::over(Check::Edge, sqrt(longest), e));
         }
     }
     let n = (b - a).cross(c - a);
     let ns = surface
-        .normal(middle(t.uv, t.pole), [Approach::Above; 2])?
+        .normal(middle(t.uv, t.pole), [Approach::Above; 2])
+        .ok_or(Miss::new(Check::Unresolved))?
         .as_vec();
     let up = n.dot(ns);
     // A triangle facing away from the surface (its normal against the surface's at its middle)
@@ -2946,7 +3059,7 @@ fn sampled_bound(
     // away however finely they are cut, so each one failing took a centroid every round.
     let facing_away = up <= 0.0;
     if facing_away && !rules.folds {
-        return None;
+        return Err(Miss::new(Check::Fold));
     }
     let sag = crate::sampled::sag_read(
         surface,
@@ -2955,16 +3068,19 @@ fn sampled_bound(
         Some(sides),
         None,
         &crate::sampled::SIDE_AT,
-    )?;
+    )
+    .ok_or(Miss::new(Check::Unresolved))?;
     let seen = |x: f64| x / crate::sampled::SEEN;
     let holds = within(seen(sag.bend));
     if holds && facing_away {
         folded.get_or_init(|| ());
     }
-    holds.then(|| Held {
-        sag: seen(sag.shown).max(sag.edge),
-        leans: !facing_away && leans(up, n),
-    })
+    holds
+        .then(|| Held {
+            sag: seen(sag.shown).max(sag.edge),
+            leans: !facing_away && leans(up, n),
+        })
+        .ok_or_else(|| Miss::over(Check::SampledChord, seen(sag.bend), rules.chord))
 }
 
 /// The place on the face of a loop's corner at the vertex `at`, where the use `prev` ends and
@@ -3544,7 +3660,7 @@ pub(crate) fn refine(
     s: &mut Points,
     chart: &Chart,
     chord: Length,
-    bound: &dyn Fn(&Corners) -> Option<Held>,
+    bound: &dyn Fn(&Corners) -> Result<Held, Miss>,
     side: &SideFails<'_>,
     comparisons: Option<&Comparisons>,
     rims: bool,
@@ -3622,7 +3738,7 @@ pub(crate) fn refine(
                 .length()
                 .max((cc - b).length())
                 .max((a - cc).length());
-            longest <= zone || (bound(c).is_some() && !along_ruling(c, longest, size, surface))
+            longest <= zone || (bound(c).is_ok() && !along_ruling(c, longest, size, surface))
         };
         if !crate::cap::fan_poles(s, surface, min, chord.mm(), &holds).ok_or_else(lost)? {
             shaping = None;
@@ -3656,7 +3772,7 @@ pub(crate) fn refine(
     // triangulation held (PF2902).
     let mut live: Option<Live>;
     let reader = Reader {
-        bound,
+        bound: &|c| bound(c).ok(),
         side,
         rims,
         zone,
@@ -3805,13 +3921,19 @@ pub(crate) fn refine(
                             leaning.push(*t);
                         }
                     }
-                    Read::Cut(k) => cuts.extend(k),
+                    Read::Cut(k) => {
+                        if !s.cut_folds {
+                            failing.push(*t);
+                        }
+                        cuts.extend(k);
+                    }
                     Read::Fails => {
                         if strip {
                             failing.push(*t);
                             continue;
                         }
-                        if cap.is_some() {
+                        // Retain the rejected cells if this can be the last pass.
+                        if cap.is_some() || !s.cut_folds || round >= ROUNDS {
                             failing.push(*t);
                         }
                         let mut c = corners(s, *t).ok_or_else(lost)?;
@@ -3921,9 +4043,7 @@ pub(crate) fn refine(
             // face meshed as it is till then, as for a fold against the boundary.
             if !cuts.is_empty() {
                 if !s.cut_folds {
-                    return Err(defect(TessDefect::Refinement {
-                        face: face_index(id),
-                    }));
+                    return Err(refinement_error(id, s, &reader, &failing, bound, false));
                 }
                 cuts.sort_unstable();
                 cuts.dedup();
@@ -3956,6 +4076,9 @@ pub(crate) fn refine(
                 if cdt.len() != first {
                     return Err(lost());
                 }
+                // Re-read the rejected cells with the original boundary markings.
+                let last = (round >= ROUNDS)
+                    .then(|| refinement_error(id, s, &reader, &failing, bound, false));
                 split(s, &halve, surface).ok_or_else(lost)?;
                 // Each middle goes into the triangulation held, its side's segment made two
                 // there (PF2902). A halved side is a segment no more, its halves are new, and
@@ -3987,10 +4110,8 @@ pub(crate) fn refine(
                     l.placed = Some(placed);
                 }
                 round += 1;
-                if round > ROUNDS {
-                    return Err(defect(TessDefect::Refinement {
-                        face: face_index(id),
-                    }));
+                if let Some(error) = last {
+                    return Err(error);
                 }
                 continue;
             }
@@ -4001,9 +4122,7 @@ pub(crate) fn refine(
                 live = None;
                 round += 1;
                 if round > ROUNDS && !capped {
-                    return Err(defect(TessDefect::Refinement {
-                        face: face_index(id),
-                    }));
+                    return Err(refinement_error(id, s, &reader, &tris, bound, true));
                 }
                 continue;
             }
@@ -4065,9 +4184,14 @@ pub(crate) fn refine(
                     }
                 }
                 if room.is_none() && !done.failing.is_empty() {
-                    return Err(defect(TessDefect::Refinement {
-                        face: face_index(id),
-                    }));
+                    return Err(refinement_error(
+                        id,
+                        s,
+                        &reader,
+                        &done.failing,
+                        bound,
+                        false,
+                    ));
                 }
                 worst = done.worst;
                 leaning = done.leaning;
@@ -4085,9 +4209,7 @@ pub(crate) fn refine(
                 round += 1;
             }
             if round > ROUNDS {
-                return Err(defect(TessDefect::Refinement {
-                    face: face_index(id),
-                }));
+                return Err(refinement_error(id, s, &reader, &failing, bound, false));
             }
             // A failing triangle flat in `uv` with a point at the middle of its long side (a
             // sliver beside a tangent cusp, the side halved before) has that point for its
@@ -7797,7 +7919,7 @@ mod tests {
                     if cancel && reads.fetch_add(1, Ordering::Relaxed) == 2 {
                         stop.set();
                     }
-                    rules.bound(surface, c)
+                    rules.bound_at(surface, c, &|sag| sag <= rules.chord * (1.0 + SLACK))
                 },
                 &|c, i, j| rules.side_fails(surface, c, i, j),
                 None,
@@ -7832,6 +7954,127 @@ mod tests {
         assert_eq!(
             run(0.0006, false, &mut Budget::new(limit)),
             Err(TessError::Exhausted { limit })
+        );
+    }
+
+    /// Two triangular trims of a unit cylinder. The boundary cannot be
+    /// cut again, so an overlong chord really stops the refinement walk.
+    #[test]
+    fn refinement_names_the_worst_remaining_cylinder_cell() {
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(1.), mm(5.), &doc)
+            .unwrap()
+            .body;
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let surface = face.surface();
+        let run = |spec: &TessSpec, spans: [f64; 2]| {
+            let rules = Rules::of(surface, spec).unwrap();
+            let patch = |v, span| vec![[0., v], [rules.u.parameter(span), v], [0., v + 1.]];
+            let mut s = gathered(&[patch(0., spans[0]), patch(2., spans[1])]);
+            s.cut_folds = false;
+            s.tol = rules.chord;
+            for (p, &uv) in s.at.iter_mut().zip(&s.uv) {
+                *p = surface.point(uv);
+            }
+            let mut mesh = Mesh {
+                positions: s.at.clone(),
+                ..Mesh::default()
+            };
+            refine(
+                &mut mesh,
+                face,
+                &mut s,
+                &Chart::Scaled(1., 1.),
+                spec.chord(),
+                &|c| rules.bound_at(surface, c, &|sag| sag <= rules.chord * (1.0 + SLACK)),
+                &|c, i, j| rules.side_fails(surface, c, i, j),
+                None,
+                false,
+                rules.zone,
+                None,
+                None,
+                false,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )?;
+            Ok::<_, TessError>(mesh.triangles.len())
+        };
+        let spec = |chord| TessSpec::new(mm(chord), doc.resolution()).unwrap();
+        let miss = |spec: &TessSpec, spans, v: f64, check, bound: f64, limit, unit: &str| {
+            let err = run(spec, spans).unwrap_err();
+            assert_eq!(err, run(spec, spans).unwrap_err());
+            let TessError::Defect(TessDefect::Refinement { face: f, cell }) = err else {
+                panic!("{err}");
+            };
+            assert_eq!(f, face_index(face.id()));
+            assert_eq!(cell.check, check);
+            let (got, allowed) = cell.reading.unwrap();
+            assert_eq!(allowed, limit);
+            assert!((got - bound).abs() < 1e-12, "{err}");
+            assert!(
+                err.to_string()
+                    .contains(&format!("{limit} {unit} by {} {unit}", got - limit))
+            );
+            assert!(cell.uv.contains(&[0., v]) && cell.uv.contains(&[0., v + 1.]));
+        };
+        // At radius 1 a chord of angular span a sags 1 - cos(a/2).
+        let sag = 1.0 - cos(0.25);
+        miss(
+            &spec(0.005),
+            [0.25, 0.5],
+            2.,
+            Check::Chord,
+            sag,
+            0.005,
+            "mm",
+        );
+        miss(
+            &spec(0.005),
+            [0.5, 0.25],
+            0.,
+            Check::Chord,
+            sag,
+            0.005,
+            "mm",
+        );
+        miss(&spec(0.005), [0.5, 0.5], 0., Check::Chord, sag, 0.005, "mm");
+        miss(
+            &spec(0.04).with_angle(0.2).unwrap(),
+            [0.25, 0.5],
+            2.,
+            Check::Turn,
+            0.5,
+            0.2,
+            "rad",
+        );
+        let diagonal = sqrt(1.0 + 4.0 * sin(0.25) * sin(0.25));
+        miss(
+            &spec(0.04).with_edge_length(mm(1.01)).unwrap(),
+            [0.25, 0.5],
+            2.,
+            Check::Edge,
+            diagonal,
+            1.01,
+            "mm",
+        );
+        // The larger raw number is the second trim's turn. The first
+        // misses its chord by a larger factor, so it must be reported.
+        miss(
+            &spec(0.002).with_angle(0.3).unwrap(),
+            [0.25, 0.5],
+            0.,
+            Check::Chord,
+            1.0 - cos(0.125),
+            0.002,
+            "mm",
+        );
+        assert_eq!(
+            run(&spec(0.04).with_angle(0.6).unwrap(), [0.25, 0.5]),
+            Ok(2)
         );
     }
 
@@ -7872,14 +8115,16 @@ mod tests {
             let rules = Rules::of(surface, &spec).unwrap();
             let sides = crate::sampled::Sides::default();
             let folded = OnceLock::new();
-            let bound = |c: &Corners| match rules.bound(surface, c) {
-                None if sampled => sampled_bound(&rules, surface, c, &sides, &folded, &|sag| {
+            let bound = |c: &Corners| match rules
+                .bound_at(surface, c, &|sag| sag <= rules.chord * (1.0 + SLACK))
+            {
+                Err(_) if sampled => sampled_bound(&rules, surface, c, &sides, &folded, &|sag| {
                     sag <= rules.chord * (1.0 + SLACK)
                 }),
                 h => h,
             };
             let reader = Reader {
-                bound: &bound,
+                bound: &|c| bound(c).ok(),
                 side: &|c, i, j| !sampled && rules.side_fails(surface, c, i, j),
                 rims: sampled,
                 zone: rules.zone,

@@ -31,7 +31,8 @@ pub mod stats;
 pub mod tolerance;
 
 pub use error::{
-    ChartFault, CurveSampleError, GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported,
+    ChartFault, CurveSampleError, GuideFault, RefinementCell, RefinementCheck, TessDefect,
+    TessError, TessRefusal, TessUnsupported,
 };
 pub use form::{Form, MAX_PLAN_DEGREE, MAX_PLAN_KNOTS, MAX_PLAN_POINTS, NoForm, PlanSurface};
 pub use guided::{DisplayGuide, DisplayGuidePoint, GuidedMesh, IsoLine, MAX_ISOPARMS};
