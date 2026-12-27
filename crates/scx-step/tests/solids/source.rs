@@ -8,6 +8,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
+use scx_p21::part42::geom::SolidOperator;
 
 use super::*;
 
@@ -217,5 +218,68 @@ fn a_mirrored_and_scaled_copy() {
                 near(got, want, 100.0 * mm, "corner");
             }
         }
+    }
+}
+
+/// Of a tree with operations the last one is kept, with its operands by number, whether the tree is
+/// a body or another solid's; of a copy the copy, with its move; of a tree that is a solid by its
+/// faces nothing.
+#[test]
+fn operations_and_copies() {
+    let records = format!(
+        "{}#40=CSG_SOLID('a',#41);
+#41=BOOLEAN_RESULT('',.DIFFERENCE.,#42,#43);
+#42=BOOLEAN_RESULT('',.UNION.,#44,#45);
+#43=SPHERE('',1.,#32);
+#44=BLOCK('',#30,10.,20.,30.);
+#45=BLOCK('',#30,20.,10.,30.);
+#46=SOLID_REPLICA('b',#40,#47);
+#47=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#48,1.,$);
+#48=CARTESIAN_POINT('',(1.,2.,3.));
+#49=CSG_SOLID('c',#46);
+#60=CSG_SOLID('d',#200);
+{}",
+        PLAIN.records(),
+        faceted("MANIFOLD_SOLID_BREP", 200, PLAIN, [0.0; 3], [1.0, 2.0, 3.0])
+    );
+    for unit in [Unit::Mm, Unit::Inch] {
+        let got = read(&part(unit, "#40,#46,#49,#60", &records));
+        assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+        assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
+        let of = |id: u64| {
+            let b = got.built.iter().find(|b| b.entity == id);
+            b.unwrap().source_solid.as_deref().copied()
+        };
+        let cut = of(40).unwrap();
+        assert_eq!(cut.entity, 41);
+        let Solid::Boolean {
+            operator,
+            first,
+            second,
+        } = cut.solid
+        else {
+            panic!("{cut:?}");
+        };
+        assert_eq!(
+            (operator, first, second),
+            (SolidOperator::Difference, 42, 43)
+        );
+        for (id, entity) in [(46, 46), (49, 46)] {
+            let copy = of(id).unwrap();
+            assert_eq!(copy.entity, entity);
+            let Solid::Replica {
+                parent,
+                transformation,
+            } = copy.solid
+            else {
+                panic!("{copy:?}");
+            };
+            assert_eq!(parent, 40);
+            assert_eq!(
+                transformation.origin,
+                [1.0, 2.0, 3.0].map(|c| c * unit.mm())
+            );
+        }
+        assert_eq!(of(60), None);
     }
 }

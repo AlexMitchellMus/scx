@@ -21,7 +21,7 @@ fn trees_and_other_sweeps_are_still_reported() {
         "{}#40={BLOCK};
 #41=PLANE('',#30);
 #42=HALF_SPACE_SOLID('',#41,.T.);
-#43=BLOCK('',#30,5.,5.,5.);
+#43=ELLIPSOID('',#30,5.,5.,5.);
 #44=BOOLEAN_RESULT('',.DIFFERENCE.,#43,#42);
 #45=CSG_SOLID('',#44);
 #46=SWEPT_DISK_SOLID('',#47,1.,$,0.,1.);
@@ -114,6 +114,45 @@ fn the_turned_block_keeps_its_three_lengths_and_both_places() {
         places,
         [Point3::new(107., -3., 11.), Point3::new(3., 7., 61.)]
     );
+}
+
+/// So is one that is written as a complex instance, whose first record is of no body, and what that
+/// is made of.
+#[test]
+fn a_skipped_tree_is_done_on_a_complex_instance() {
+    let records = "#41=CSG_SOLID('',#42);
+#42=BOOLEAN_RESULT('',.DIFFERENCE.,#44,#51);
+#44=(GEOMETRIC_REPRESENTATION_ITEM()MANIFOLD_SOLID_BREP(#201)REPRESENTATION_ITEM('')SOLID_MODEL());
+#51=ELLIPSOID('',#30,5.,5.,5.);\n";
+    let by_faces = faceted("MANIFOLD_SOLID_BREP", 200, PLAIN, [0.0; 3], [1.0, 2.0, 3.0]);
+    let by_faces = by_faces.replace("#200=MANIFOLD_SOLID_BREP('',#201);", "");
+    let good = format!("#40={BLOCK};\n");
+    let records = format!("{}{records}{by_faces}{good}", PLAIN.records());
+    let got = read(&part(Unit::Mm, "#40,#41", &records));
+    let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+    assert_eq!(built, [40]);
+    let skipped: Vec<_> = got.read.skipped.iter().map(|s| s.entity).collect();
+    assert_eq!(skipped, [41]);
+    assert_eq!(unused(&got.read.report), []);
+}
+
+/// A half space is no body, and neither is what an operation gives: one that a file lists by itself
+/// is in the report, for all that it is made of.
+#[test]
+fn what_is_only_part_of_a_tree() {
+    for record in [
+        "HALF_SPACE_SOLID('',#42,.T.);\n#42=PLANE('',#30)",
+        "BOXED_HALF_SPACE('',#42,.T.,#43);\n#42=PLANE('',#30);\n#43=BOX_DOMAIN(#32,1.,1.,1.)",
+        "BOOLEAN_RESULT('',.UNION.,#42,#42);\n#42=BLOCK('',#30,1.,2.,3.)",
+    ] {
+        let records = format!("{}#40={BLOCK};\n#41={record};", PLAIN.records());
+        let got = read(&part(Unit::Mm, "#40,#41", &records));
+        let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+        assert_eq!(built, [40], "{record}");
+        assert!(got.read.skipped.is_empty(), "{record}");
+        let left = unused(&got.read.report);
+        assert_eq!(left, [("constructed solids", 1, 41)], "{record}");
+    }
 }
 
 /// A solid by construction is numbered after the bodies that were read before it could be: what
