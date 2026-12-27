@@ -692,6 +692,18 @@ fn strip_box_within(
 ) -> Option<Extent3d> {
     let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
+        .or_else(|| {
+            // A long helix can have too many lifts for the chart to enclose u. On a
+            // cylinder or cone v is still the enclosed axial height. One full turn at
+            // those heights covers every lift, however many turns the edge makes (#739).
+            if matches!(curve, Curve2::OnChart(_))
+                && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
+            {
+                Extent2d::from_bounds(0.0, trim.y.lo, surface.domain().u.period()?, trim.y.hi)
+            } else {
+                None
+            }
+        })
         .map(|uv| within_domain(surface, uv))
         .and_then(|uv| surface.box_over(uv));
     if whole.is_some() {
@@ -4060,6 +4072,41 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn a_winding_strip_needs_no_halvings_to_cover_every_lift() {
+        use core::f64::consts::TAU;
+        use scx_curve::{Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::{Cone, Cylinder, Plane};
+
+        let frame = Frame::new(Point3::new(1.0, 3.0, 7.0), Vec3::Y, Vec3::Z).unwrap();
+        let r = Length::from_mm(2.0);
+        let end = 200.0 * TAU;
+        for s in [
+            Surface::Cylinder(Cylinder::new(frame, r, Sense::Forward).unwrap()),
+            Surface::Cone(Cone::new(frame, r, 0.4, Sense::Forward).unwrap()),
+        ] {
+            let circle = Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap());
+            let u = 200.0 * s.domain().u.period().unwrap();
+            let ends = [Point2::new(0.0, 0.0), Point2::new(u, 0.0)];
+            let over = Extent1d::new(0.0, end).unwrap();
+            let pc = OnChart::new(circle.clone(), s.chart().unwrap(), over, ends).unwrap();
+            let trim = pc.enclose_over(0.0, end);
+            assert!(!trim.x.is_finite() && trim.y.is_finite());
+            let curve = Curve2::from(pc);
+            let b = strip_box(&s, &curve, 0.0, end, 0).unwrap();
+            for i in 0..4 {
+                assert!(b.contains_point(circle.point(f64::from(i) * TAU / 4.0), 0.0));
+            }
+            // An unbounded u on a plane cannot be replaced by a turn.
+            let plane = Surface::Plane(Plane::new(frame));
+            assert!(strip_box(&plane, &curve, 0.0, end, 0).is_none());
+        }
+    }
 
     /// A net sign closer to zero than its procedural faces' pad is not decided: the padded
     /// enclosure holds zero, so the sign is refused (`SignUndecided`), never taken from
