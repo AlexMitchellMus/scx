@@ -245,4 +245,5 @@ owed_kinds! {
     MissedRun = 69, "missed_run", "none", pending;
     LegacyPole = 90, "legacy_pole", "solidcore::offset::construction::sheets::detect_pole", pending;
     ShellFacing = 111, "shell_facing", "none", pending;
+    RidgeWingNet = 122, "ridge_wing_net", "none", pending;
 }

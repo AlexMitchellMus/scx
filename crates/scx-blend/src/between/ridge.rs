@@ -35,6 +35,10 @@ use super::sheet::{
 use super::track::{Run, Track};
 use super::{BetweenError, one};
 
+/// How many of a ridged filling's rounds are the nets of [`sheet`], with their proof: the first,
+/// before the wings, which owe theirs ([`scx_num::cert::Owed::RidgeWingNet`]).
+pub(super) const WHOLE: usize = 2;
+
 /// A curve on a surface, with the bound on its distance from its edge.
 type Lying = (Curve2, f64);
 

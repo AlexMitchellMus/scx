@@ -21,9 +21,10 @@ use core::f64::consts::PI;
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, FaceId, Origin, RegionId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, Origin, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -36,6 +37,7 @@ use scx_surface::{Cone, Cylinder, Surface};
 use super::apart;
 use super::crest::Crest;
 use super::lid::{self, Work};
+use super::ridge::WHOLE;
 use super::section::{Pair, Shape};
 use super::sheet::{Rounds, Shop, filling};
 use super::track::{Flank, Run, Track};
@@ -918,8 +920,13 @@ pub(super) fn fill(
         stop: cx.stop,
     };
     let made = filling(&mut shop, &rounds, levels).map_err(|e| match (&rounds, e) {
-        // a crest whose rounds are not proved
-        (Rounds::Crest(c), BetweenError::Definition) => {
+        // a crest whose rounds are not proved, or whose edges do not lie on them
+        (Rounds::Crest(c), e)
+            if matches!(
+                e,
+                BetweenError::Definition | BetweenError::Net(_) | BetweenError::Edge(_)
+            ) && !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) =>
+        {
             ridge(&gap, sizes, halves, levels, c.lowest, zone)
         }
         (_, e) => unmade(e, &gap, (sizes, halves), levels[0]),
@@ -954,6 +961,10 @@ pub(super) fn fill(
     for (k, (face, (_, mut blend))) in faces.into_iter().zip(made.rounds).enumerate() {
         // in front and behind in turn
         let half = k % 2;
+        // the wings, after the two rounds' own nets
+        if k >= WHOLE {
+            cx.scratch.owe(Owed::RidgeWingNet, Some(Entity::Face(face)));
+        }
         let (ask, mut between) = (*one(&halves, half), *one(&on, half));
         // the ask's own side A first
         if near.iter().any(|n| n.ask == ask && n.turned) {

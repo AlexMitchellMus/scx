@@ -39,9 +39,9 @@ const READ: usize = 64;
 
 /// The least angle, in degrees, at which the crest crosses the last arc of the wings. A ridge
 /// that has only just come up is nearly as flat as the round: below half a degree the wings'
-/// corner on it counts as flat ([`scx_surface::Flaw::FlatCorner`]), and up to 1.64 the
-/// check does not decide which of the two rounds lies in front near the tip. From 1.70 on it did
-/// in every body measured.
+/// corner on it counts as flat ([`scx_surface::Flaw::FlatCorner`]). Which of the two rounds lies
+/// in front near the tip the check leaves undecided in some bodies up to 3.3 degrees; those
+/// measured from this angle on have the right volume and no finding.
 const OPEN: f64 = 2.0;
 
 /// The rounds of one ball in front of the gap and behind it, that meet in a ridge.

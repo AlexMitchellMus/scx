@@ -17,10 +17,11 @@ use core::f64::consts::PI;
 
 use scx_blend::{BetweenError, BlendedBetween, MadeBetween, MadeBlend};
 use scx_bodyq::{PointClass, Tangency, classify_point, tangent_all_along};
-use scx_brep::op::{Outcome, Settings};
+use scx_brep::op::{Outcome, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, EdgeShape, FaceId, Located, RegionId};
+use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -30,7 +31,7 @@ use crate::between_tapered::{
     Pair, TURN, ask, ask_near, both, frustum, moved, named_as_asked, refused, run,
 };
 use crate::sc::b3::{
-    blend, block, chain, close, faces, full_clean, mm, p3, round_ask, shells, union, vol,
+    blend, block, chain, close, faces, full_clean, mm, p3, round_ask, shells, union, vol, with_cx,
 };
 use crate::sc::b5::{full_clean_sampled, with_settings};
 
@@ -297,6 +298,129 @@ fn a_later_round_runs_along_the_foot() {
     let later = blend(out.body(), &[round_ask(chain(out.body(), &[on]), 1.0)]).unwrap();
     full_clean(&later, "the round at the foot");
     assert!(vol(&later) > vol(out.body()));
+}
+
+/// Ridges the Full check does not decide: which round lies in front near the ridge's tip, where it
+/// opens by about 2 to 3.3 degrees, and once whether two faces cross. Each is built
+/// with the right volume and nothing found wrong. The volumes are added up on a grid, apart from
+/// [`Pair::volume`]. A finding or a volume off is a fault; a body that comes out clean is not.
+#[test]
+fn ridges_the_check_leaves_undecided_are_right() {
+    let steep = ([25.0; 2], [0.5; 2], 60.0, [30.0; 2]);
+    for ((radius, fall, apart, tops), r, want) in [
+        (steep, 15.65, 2_259.83),
+        (steep, 15.7, 2_281.01),
+        (steep, 15.8, 2_323.51),
+        (steep, 16.0, 2_409.19),
+        (
+            (
+                [8.176_66, 14.1585],
+                [0.460_786, 0.680_982],
+                30.295_07,
+                [13.543_28, 16.140_87],
+            ),
+            8.764_94,
+            119.6935,
+        ),
+        (
+            (
+                [21.991_37, 21.728_36],
+                [0.392_579, 0.377_571],
+                56.402_44,
+                [20.597_34, 25.545_24],
+            ),
+            14.5322,
+            1_790.369,
+        ),
+        (
+            (
+                [18.339_86, 11.231_86],
+                [0.581_334, 0.499_996],
+                42.833_51,
+                [17.045_96, 9.899_76],
+            ),
+            11.818_78,
+            121.2365,
+        ),
+        (
+            (
+                [20.485_07, 26.077_08],
+                [0.516_906, 0.068_525],
+                52.442_31,
+                [18.855_85, 11.294_77],
+            ),
+            7.467_51,
+            1_038.151,
+        ),
+    ] {
+        let pair = Pair {
+            radius,
+            fall,
+            apart,
+        };
+        let what = format!("{pair:?} {r}");
+        let b = pair.body(tops, true);
+        let out = run(&b, &[ask(&pair.sides(&b), r)]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let found = with_cx(|cx| scx_check::check(out.body(), cx, Scope::Full)).unwrap();
+        assert!(found.list.is_empty(), "{what}: {found:?}");
+        assert_eq!(out.made.len(), 6, "{what}");
+        let added = vol(out.body()) - vol(&b);
+        close(added, want, 1e-4, &what);
+        let sum = pair.volume([r; 2], [0.0, tops[0].min(tops[1])]);
+        close(added, sum, 1e-6, &what);
+    }
+}
+
+/// Each wing's face owes the proof of its net, under every proof mode, and no other face does.
+#[test]
+fn the_wings_owe_their_nets() {
+    let pair = issue();
+    let b = pair.body([30.0; 2], true);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let asks = [ask(&pair.sides(&b), 8.0)];
+        let out = with_settings(&settings, |cx| scx_blend::blend_between(&b, &asks, cx)).unwrap();
+        let kind = WarningKind::Sampled {
+            owed: Owed::RidgeWingNet,
+        };
+        let owing: Vec<_> = sampled_warnings(out.body())
+            .into_iter()
+            .filter(|w| w.kind == kind)
+            .collect();
+        assert_eq!(out.made.len(), 6, "{proofs:?}");
+        assert_eq!(owing.len(), 4, "{proofs:?}: {owing:?}");
+    }
+}
+
+/// Balls much larger than the bosses, one of whose edges does not lie on its round: refused as a
+/// ridge that is not built, not by the name of the edge.
+#[test]
+fn a_ridge_of_a_ball_much_larger_than_the_bosses_is_named() {
+    for (radius, fall, apart, tops, r) in [
+        (
+            [13.842_055_538_243_068, 21.795_138_038_121_642],
+            [0.358_299_348_896_230_55, 0.637_499_728_546_934_8],
+            60.032_352_116_054_25,
+            [17.321_862_632_137_698, 24.159_532_916_946_983],
+            47.139_865_857_921_13,
+        ),
+        (
+            [25.993_793_256_009_49, 19.857_159_866_677_645],
+            [0.623_870_360_185_772_4, 0.399_176_660_758_844_06],
+            70.279_251_896_837_7,
+            [33.509_979_662_766_08, 22.792_047_921_880_83],
+            55.057_669_045_933_52,
+        ),
+    ] {
+        let pair = Pair {
+            radius,
+            fall,
+            apart,
+        };
+        let b = pair.body(tops, true);
+        let e = refused(&b, &[ask(&pair.sides(&b), r)]);
+        assert!(matches!(e, BetweenError::Ridge { ask: 0, .. }), "{e:?}");
+    }
 }
 
 /// Balls of two sizes leave no edge in one plane and are refused by name. A crest that is not one
