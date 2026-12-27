@@ -640,4 +640,50 @@ mod tests {
             assert!(cone_fence(&k, &c).is_none(), "{sense:?}");
         }
     }
+
+    /// A sphere's circle has its own plane, whatever its size and place: a great circle, one in
+    /// between, a small one near a pole. One moved off the sphere by more than the edge's
+    /// accuracy, along its axis, across it or in radius, has none, nor is one given where the
+    /// caller does not read seams.
+    #[test]
+    fn a_circle_on_a_sphere_has_its_own_plane_and_one_off_it_none() {
+        use scx_curve::Circle;
+        use scx_num::units::Length;
+        let (big, tol) = (20.0, 1e-5);
+        let at = Point3::new(3.0, -2.0, 7.0);
+        let ball = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let ball =
+            Surface::Sphere(Sphere::new(ball, Length::from_mm(big), Sense::Forward).unwrap());
+        // the circles' axis leans to the ball's own
+        let axis = Vec3::new(2.0, -1.0, 2.0) / 3.0;
+        let across = Vec3::new(1.0, 2.0, 0.0) / 5f64.sqrt();
+        // the fence of the circle at height h along the axis, moved by `off` and grown by `more`
+        let of = |h: f64, off: Vec3, more: f64, seams: bool| {
+            let f = Frame::new(at + axis * h + off, axis, across).unwrap();
+            let r = (big * big - h * h).sqrt() + more;
+            let curve = Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+            let c = Candidate {
+                edge: EdgeId::from_raw(0),
+                onto: FaceId::from_raw(1),
+                across: Across::Seam,
+                curve: &curve,
+                interval: [0.0, 1.0],
+                accuracy: tol,
+                ends: [0.0, 1.0].map(|t| (VertexId::from_raw(0), curve.point(t))),
+            };
+            fence(&ball, &c, seams, None)
+        };
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        for h in [0.0, 5.0, -12.0, 19.9, -19.999_999] {
+            let form = of(h, none, 0.0, true).unwrap();
+            let (o, n, _) = form.plane().unwrap();
+            assert!(n.cross(axis).length() < 1e-14, "{h}: {n:?}");
+            assert!(((o - at).dot(axis) - h).abs() < 1e-13, "{h}: {o:?}");
+            assert!(of(h, none, 0.0, false).is_none(), "{h}");
+            assert!(of(h, across * (2.0 * tol), 0.0, true).is_none(), "{h}");
+        }
+        assert!(of(12.0, axis * (2.0 * tol), 0.0, true).is_none());
+        assert!(of(5.0, none, 2.0 * tol, true).is_none());
+        assert!(of(12.0, axis * (0.5 * tol), 0.0, true).is_some());
+    }
 }
