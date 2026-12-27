@@ -465,9 +465,13 @@ impl Beyond {
             for (k, (wk, pk)) in x.iter().enumerate() {
                 for ((wl, pl), (vl, ql)) in x.iter().zip(y).skip(k) {
                     let (vk, qk) = y.get(k)?;
-                    let [a, b, c, h] = core::array::from_fn(|m| {
-                        *wk * ql[m] - *vl * pk[m] + *wl * qk[m] - *vk * pl[m]
-                    });
+                    let mut parts = pk
+                        .iter()
+                        .zip(ql)
+                        .zip(pl.iter().zip(qk))
+                        .map(|((pk, ql), (pl, qk))| *wk * *ql - *vl * *pk + *wl * *qk - *vk * *pl);
+                    let mut part = || parts.next();
+                    let [a, b, c, h] = [part()?, part()?, part()?, part()?];
                     let way =
                         Ivl::from(scx_num::interval::norm3_upper([a.mag(), b.mag(), c.mag()]));
                     // not a number where nothing moves, and then neither
