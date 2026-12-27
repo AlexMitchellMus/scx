@@ -182,7 +182,8 @@ It is within `2^-65` relative. The text above now holds for `ln_rare`, `log2_rar
 the three functions as they were. They take over where the rounding test of the fast path fails, 1 call in
 2,000 (seen on 10 million random inputs), and for the arguments that are not normal or not above 0.
 
-- **The reduction.** `x = 2^k m` with `m` in `[0.708, 1.418)`, and `ln(x) = k ln(2) - ln(c) + ln(1 + r)`, with
+- **The reduction.** `x = 2^k m` with `m` in `[0.708, 1.418)` and `k` from -1022 to 1024 (1024 for an `x` from
+  `2^1023 1.418` up), and `ln(x) = k ln(2) - ln(c) + ln(1 + r)`, with
   `r = m c - 1` and `|r| < 0.0053`. The table has 128 rows. Its numbers `c` have at most 9 significant bits, so
   no step of `fast_ln` needs a fused multiply-add: `m` splits into 24 places and a rest, and both products
   with `c` are exact.
@@ -379,7 +380,7 @@ which is about 1 call in 130 for random arguments.
   second division. The code takes `y = (t - c)/(1 + c^2)`, with `1/(1 + c^2)` from the table. For
   `s = c y`, `(1 - s)(1 + s^2)(1 + s^4)` is `(1 - s^8)/(1 + s)`, and `u = y - y s/(1 + s)`.
 - **The bound, by hand.** The pair is within `2^-61.2` of the angle, relative, and the test allows `2^-61.0`: it
-  passes only where `l` is at least 1 part in 128 short of half a gap, and half a gap is at least `2^-54` of `h`.
+  passes only where `l` is more than 127 parts in 16384 short of half a gap, and half a gap is at least `2^-54` of `h`.
   The bound adds the largest size of every rounding, so it is far above what happens. It is reached for a
   ratio next to `1/128`, on the side of the entry `1/64`, where `1 - s` and the divisions of `y` count for
   about 1 part in 3 each, and the series for as much. The series itself is cut below `2^-73`. The largest error
