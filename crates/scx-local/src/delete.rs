@@ -3251,7 +3251,8 @@ fn tube_of(faces: &[HeldFace<'_>]) -> Option<Tube> {
 }
 
 /// Whether `faces` are a hole's tube ([`tube_of`]) lying strictly inside one nappe of `cone`
-/// by more than `tol` ([`filled_clear`]). With `s` the height along the cone's axis and `rho`
+/// by more than `tol` ([`filled_clear`]). With `s` the height along the cone's frame's z, `k` the
+/// slope that way ([`Cone::slope_along_z`](scx_surface::Cone::slope_along_z)) and `rho`
 /// the distance from it, a point inside the nappe where the cone's radius `R(s) = r + k s` is
 /// above zero lies at least `(R(s) - rho) cos(half_angle)` from the cone (its distance to the
 /// generator in its own meridian plane; the opposite one is farther). A tube point
@@ -3270,7 +3271,10 @@ fn in_cone(faces: &[HeldFace<'_>], cone: &scx_surface::Cone, tol: f64) -> bool {
     let at = |p: Point3| exact(p - Point3::ORIGIN);
     let (o, a) = (at(tube.at.origin()), exact(tube.at.z().as_vec()));
     let (c, b) = (at(cone.frame().origin()), exact(cone.frame().z().as_vec()));
-    let (r0, k) = (Ivl::from(cone.radius().mm()), Ivl::from(cone.slope()));
+    let (r0, k) = (
+        Ivl::from(cone.radius().mm()),
+        Ivl::from(cone.slope_along_z()),
+    );
     let cos = Ivl::from(1.0) / (Ivl::from(1.0) + k.square()).sqrt();
     let wide = round_reach(&tube.at, tube.radius);
     let spread = Ivl::from(k.mag()) * circle_along(&tube.at, tube.radius, b);
@@ -6380,9 +6384,9 @@ fn ring_fuse(
 /// radii and senses. Any other pair is not one surface, and rounding between two meant-equal
 /// planes or cylinders makes them not one: the caller refuses.
 ///
-/// Cones (CO28): one axis line and equal senses read along the first axis, exactly, and the
-/// second cone's radius within the tolerance of the first's over every height either face
-/// reaches, proved exactly by [`cones_within`]. A tapered profile revolved in two pieces
+/// Cones (CO28): one axis line and equal senses, exactly, and the second cone's radius within
+/// the tolerance of the first's over every height either face reaches, proved exactly by
+/// [`cones_within`]. A tapered profile revolved in two pieces
 /// rounds its slopes and radii apart by an ulp or two, so an exact test refused every such
 /// cone; the proof bounds the rounding instead, and the fused face takes the first surface,
 /// which then holds the second face's edges within the tolerance over the whole span.
@@ -6400,15 +6404,17 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
             let Some(flip) = on_axis(p.frame(), q.frame()) else {
                 return Ok(false);
             };
-            let (slope, sense) = if flip {
-                (-q.slope(), q.sense().reversed())
-            } else {
-                (q.slope(), q.sense())
-            };
-            if sense != p.sense() {
+            // The normal points away from the axis in one sense and toward it in the other,
+            // whichever way the frame's z runs, as a cylinder's does.
+            if q.sense() != p.sense() {
                 return Ok(false);
             }
-            // The heights both faces reach along the first axis: their boxes' corners.
+            let slope = if flip {
+                -q.slope_along_z()
+            } else {
+                q.slope_along_z()
+            };
+            // The heights both faces reach along the first frame's z: their boxes' corners.
             let (Some(ba), Some(bb)) = (face(fa)?.bounding_box(), face(fb)?.bounding_box()) else {
                 return Ok(false);
             };
@@ -6449,11 +6455,11 @@ fn one_plane(p: &Plane, q: &Plane) -> bool {
     n.x == m.x && n.y == m.y && n.z == m.z && dot_from(f, g.origin()).sign() == 0
 }
 
-/// Whether the cone of radius `r` (at its origin `oq`) and slope `k` (both read along `p`'s
-/// axis, on that axis line) stays within `tol` of `p`'s radius over the heights `span` of
+/// Whether the cone of radius `r` (at its origin `oq`) and slope `k` (read along the z of `p`'s
+/// frame, on that axis line) stays within `tol` of `p`'s radius over the heights `span` of
 /// `p`'s frame, exactly. The radial gap at height `v` is the line
-/// `d(v) = (r - p.r - k h) + (k - p.k) v`, `h` the height of `oq`, so it is within `tol`
-/// over the span when it is at both ends; each end is two exact signs. The surfaces' normal
+/// `d(v) = (r - p.r - k h) + (k - p.k) v`, `h` the height of `oq` and `p.k` the slope of `p` along
+/// that z, so it is within `tol` over the span when it is at both ends; each end is two exact signs. The surfaces' normal
 /// distance is at most the radial gap.
 fn cones_within(
     p: &scx_surface::Cone,
@@ -6470,7 +6476,7 @@ fn cones_within(
     let base = Expansion::of(r)
         .sub(&Expansion::of(p.radius().mm()))
         .sub(&Expansion::of(k).mul(&h));
-    let dk = Expansion::difference(k, p.slope());
+    let dk = Expansion::difference(k, p.slope_along_z());
     span.iter().all(|&v| {
         let d = base.add(&dk.mul(&Expansion::of(v)));
         d.sub(&Expansion::of(tol)).sign() <= 0 && d.add(&Expansion::of(tol)).sign() >= 0
@@ -10356,7 +10362,7 @@ fn seam_iso(
         Surface::Sphere(s) => circle(o, s.radius()),
         Surface::Torus(t) => circle(o + d * t.major().mm(), t.minor()),
         Surface::Cylinder(c) => line(o + d * c.radius().mm(), z),
-        Surface::Cone(c) => line(o + d * c.radius().mm(), z + d * c.slope()),
+        Surface::Cone(c) => line(o + d * c.radius().mm(), z + d * c.slope_along_z()),
         _ => None,
     };
     let Some(iso) = iso else { return Ok(None) };

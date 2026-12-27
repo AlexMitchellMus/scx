@@ -172700,3 +172700,15 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - **Undecided with promotion off:** in 10 of the moves (8 in Sample, 2 in Prove) the check can't settle the two net rounds
   against each other at their mitre (`SsiRefused`, `Stalled`). The volumes are right, and with promotion on all are clean.
 
+## PF10152 as built (12-27): cones read along their frame's z in a mirrored body
+
+- **Before:** a mirror turns a cone's sense and leaves its slope, which is counted along the cone's own axis. Six places in scx-local took the slope along the frame's z, so in a mirrored body a cone widened where it narrows.
+- **Now:** `Cone::slope_along_z`, the slope in the sense's sign, at all six:
+  - `delete.rs` `in_cone`: a hole with a tapered rod standing clear in it was filled through the rod, a solid the Full check fails; now refused naming the rod, as unmirrored.
+  - `delete.rs` `one_surface`: a neck between two frustums of one cone was refused `NoMeet`. Two cones on opposite frames need equal senses, as two cylinders do; they had been asked for opposite ones, so one cone drawn from its two ends was never one, mirrored or not, and two parallel cones or the halves of a barrel could pass for one where a reach was given.
+  - `reach.rs` `ring`: a barrel's two sides were said to need 3.436 and 0.745 where 2.062 and 2.236 close it.
+  - `extend.rs` `parallel`: a cone sheet grown past a rim ended in a defect or `PastCentre`.
+  - `delete.rs` `seam_iso`: a rim round beside a cone's spline seam was `NotEnclosed`.
+  - `replace/split.rs` `bevel_stop`: a bevel stop moved back to where the wall's round begins was `EdgeVanishes`.
+- **Checked** over 178 edits, each as made, mirrored in y and mirrored in z: no right body lost, no body that fails the check left, and all alike but 12. Those 12 move a bevel stop into a mirrored bar (`OffSurface`, a refusal as before): the split of a corner takes every face's own normal as pointing out of the part, which a mirror turns. Not cured here.
+- Tests: scx-local `delete_gaps`, `delete_reach`, `extend`; scx-blend `seam_spline`; scx-offset `direct/taper`. sampled: none. retries: none. slow-downs: none.
