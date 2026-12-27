@@ -174768,3 +174768,22 @@ Each repair is the author's commit, with ours after it where named.
 `past_opening/lone_piece.rs`. The lines through the corners of the blend's section are followed over the faces that carry the opening's wall on, over a smooth joint or past a fold, before any blend is made. Where they show that the ordinary blend ends on both faces, it is taken; past any other fold, and for a chamfer that comes to a third face, the piece is refused by name (`BesideWhy::Folds`). A line that touches, runs along a face, or meets a place its trim does not tell of (`face_line_meets`, scx-bodyq) is unread: the ordinary result then stands with a warning (`BlendEndUnread`), unless a known exit settles it. A flat end is never made inside another (`Cx::once`, scx-brep). The net checks charge and poll in blocks of 1,024 control points at most.
 
 One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
+
+### PF10745 as built (12-27): a value wrapped from very far out (PR #997)
+
+- **`Extent1d::periodic_wrap`.** From about `2^52` periods out the count of the periods and its product round by a period or
+  more, and the one correction at the end could leave the value outside: `5646439963011533` on `±0.6268805704310044`
+  ended 0.119 past the end. The author found it and counts a second time from there.
+- **Ours.** The second count is in the interval, but the product has already lost the value's place in the period: here
+  -0.508 where 0.348 is right, so that `contains_periodic_value` took it into `[-0.627, -0.4]`. Where the first count
+  misses, the place now comes from the value as given: the exact remainders of it and of the interval's start by the
+  period itself (not by the rounded ends' distance), so also in a window that starts elsewhere. Whole periods from an
+  end give the start from below and the end from above, as before.
+- Against exact fractions, 160,000 of those answers (centred, tiny, huge, off-centre windows): all right to the rounding of
+  the ends; main had 155,000 of them elsewhere in the period. Over 170 million calls no answer that was in the interval has other bits.
+- **Not changed.** Answers main has in the interval can be as far from their place: the error is about `2^-53` of a period
+  for each period out. On random centred intervals 7% are off by more than a thousandth of the period at `2^43` periods,
+  93% at `2^47`, nearly all from `2^50`. So `[-0.854, -0.627]` still takes in the negated value of the example, whose
+  place is -0.348.
+- A value already inside comes back at once: 59 instructions a call where main took 80. One outside takes 135 for 116,
+  one that the first count misses 322 for 117.
