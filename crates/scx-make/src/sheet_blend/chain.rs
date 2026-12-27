@@ -144,8 +144,10 @@ impl<'b> ChainLine<'b> {
     /// keeps most of it (the pin's `support_faces`: a box's rim blended upwards leaves its
     /// walls, not its top).
     ///
-    /// The frames are for a blend that holds `order`: a term above it may be that of another panel
-    /// where the face's side is not determined.
+    /// The frames are for a blend that holds `order`, and no term above it may be read: where the
+    /// face's side is not determined it may be that of another panel. For G0 that takes in the
+    /// direction, for G1 the bend, for G2 its change. An order that needs the side is refused
+    /// ([`SheetBlendRefusal::NoWay`]).
     ///
     /// # Errors
     ///
@@ -542,7 +544,8 @@ impl<'b> ChainLine<'b> {
         })
     }
 
-    /// The frame at a point of the chain that is no corner.
+    /// The frame at a point of the chain that is no corner, to the order given to
+    /// [`ChainLine::new`].
     ///
     /// # Errors
     ///

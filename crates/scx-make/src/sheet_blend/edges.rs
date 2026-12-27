@@ -54,8 +54,8 @@ pub struct Seam {
     pub gap: SeamGap,
     /// The largest angle (radians) between the blend's and the sheet's tangent planes at the
     /// stations (the blend holds the sheet's tangent there exactly for G1 and above; between
-    /// stations it is the skin's): measured, not proved. NaN where the sheet's tangent plane is
-    /// not determined (a crease on which the edge's way is not).
+    /// stations it is the skin's): measured, not proved. Of the face the blend leaves. NaN where
+    /// its tangent plane is not determined (a crease on which the edge's way is not).
     pub angle_at_stations: f64,
 }
 
@@ -124,8 +124,8 @@ fn blend_edges_within(
         Ok(walk.first_middle().p)
     };
     let (ma, mb) = (mid(&from)?, mid(&to)?);
-    let fa = frames_outward(from.body, &[from.edge], mb - ma, stations, from.order)?;
-    let mut fb = frames_outward(to.body, &[to.edge], ma - mb, stations, to.order)?;
+    let (face_a, fa) = frames_outward(from.body, &[from.edge], mb - ma, stations, from.order)?;
+    let (face_b, mut fb) = frames_outward(to.body, &[to.edge], ma - mb, stations, to.order)?;
     let ends = |f: &[crate::SectionFrame]| match (f.first(), f.last()) {
         (Some(a), Some(b)) => Ok([a.p, b.p]),
         _ => Err(refused(SheetBlendRefusal::Stations { count: 0 })),
@@ -135,7 +135,7 @@ fn blend_edges_within(
     if turned {
         fb.reverse();
     }
-    let frames = [fa.clone(), fb.clone()];
+    let count = [fa.len(), fb.len()];
     let (definition, blended) =
         SectionBlendDefinition::new(vec![fa, fb], [from.order, to.order], crown)?;
     let (body, square) = square_sheet(&blended.surface, *doc)?;
@@ -144,8 +144,9 @@ fn blend_edges_within(
     })?;
     let mut seam = |i: usize, side: &BlendSide<'_>, reversed: bool, edge| {
         let gap = seam_gap(&blended.surface, side, i, reversed, tol, budget, stop)?;
-        let angle = frames.get(i).map_or(0.0, |f| {
-            angle_at_stations(&blended.surface, i, f.len(), side, reversed)
+        let left = if i == 0 { face_a } else { face_b };
+        let angle = count.get(i).map_or(0.0, |&n| {
+            angle_at_stations(&blended.surface, i, n, side, left, reversed)
         });
         Ok::<_, SheetBlendError>(Seam {
             edge,
@@ -212,6 +213,7 @@ fn angle_at_stations(
     i: usize,
     stations: usize,
     side: &BlendSide<'_>,
+    left: FaceId,
     reversed: bool,
 ) -> f64 {
     let Ok(walk) = Walk::new(side.body, &[side.edge]) else {
@@ -226,8 +228,7 @@ fn angle_at_stations(
     let (u, last) = (i as f64, (stations - 1) as f64);
     let mut worst: f64 = 0.0;
     for (k, s) in at.iter().enumerate() {
-        let face = walk.faces.first().copied();
-        let Some(Ok(on)) = face.map(|f| walk.on_face(side.body, f, s)) else {
+        let Ok(on) = walk.on_face(side.body, left, s) else {
             return f64::NAN;
         };
         #[allow(clippy::cast_precision_loss)] // a count of stations

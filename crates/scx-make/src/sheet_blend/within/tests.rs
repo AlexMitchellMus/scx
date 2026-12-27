@@ -1142,6 +1142,121 @@ fn an_undetermined_way_is_refused_only_above_what_the_knot_keeps() {
     }
 }
 
+/// A square tube of side `wide` that repeats round `axis`, of degree 1 with a crease at each
+/// corner. Its first side is flat in `z = 0` with the parameters `x, y`, up to the knot at `wide`;
+/// its knots round the tube are moved by `shift`.
+fn tube(axis: ParamAxis, wide: f64, shift: f64) -> Surface {
+    let round = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0].map(|k| k * wide + shift);
+    let about = KnotVector::new(1, knots.to_vec()).unwrap();
+    let along = KnotVector::new(1, vec![0.0, 0.0, wide, wide]).unwrap();
+    let at = |[r, z]: [f64; 2], l: f64| match axis {
+        ParamAxis::U => [r * wide, l * wide, z * wide],
+        ParamAxis::V => [l * wide, r * wide, z * wide],
+    };
+    let ends = [0.0, 1.0];
+    let s = match axis {
+        ParamAxis::U => {
+            let p = round.iter().flat_map(|r| ends.map(|l| at(*r, l)));
+            NurbsSurface::new(about, along, Net::new(5, 2, p.collect()).unwrap(), None)
+        }
+        ParamAxis::V => {
+            let p = ends.iter().flat_map(|l| round.map(|r| at(r, *l)));
+            NurbsSurface::new(along, about, Net::new(2, 5, p.collect()).unwrap(), None)
+        }
+    };
+    Surface::Nurbs(Arc::new(s.unwrap().with_period(axis).unwrap()))
+}
+
+/// [`still_sheet`]`(1)` moved by `by`, and the edge whose middle is at `mid`.
+fn moved_sheet(by: &scx_num::math::Affine, mid: Point3) -> (Brep, EdgeId) {
+    let mut d = still_sheet(1).0.edit();
+    d.transform(by, &doc()).unwrap();
+    let (b, _) = d.finish(&doc()).unwrap();
+    let near = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let middle = curve.point(0.5 * (interval.min() + interval.max()));
+            middle.distance(mid) < 1e-9
+        }
+        EdgeShape::Collapsed => false,
+    };
+    let e = b.edges().find(near).unwrap().id();
+    (b, e)
+}
+
+/// The blend of `order` from one edge to another at five stations.
+fn blended(
+    from: (&Brep, EdgeId),
+    to: (&Brep, EdgeId),
+    order: EndOrder,
+) -> Result<crate::sheet_blend::EdgeBlend, SheetBlendError> {
+    let side = |(body, edge)| BlendSide { body, edge, order };
+    let mut cx = PlainCx::new();
+    blend_edges(side(from), side(to), 5, [0.0; 2], &mut cx.cx(&doc()))
+}
+
+/// A crease is found where the surface reads the station: also a period on, and at the period's
+/// cut, where its two sides are read at two ends of the knots. Else the two panels were taken for
+/// one, and a G1 blend of the flat face went 0.83 mm off its plane.
+#[test]
+fn a_crease_is_found_a_period_on_and_at_the_cut() {
+    let no_way =
+        |r: &SheetBlendError| matches!(r, SheetBlendError::Refused(SheetBlendRefusal::NoWay));
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        for shift in [-40.0, 0.0, 40.0] {
+            let s = tube(axis, 10.0, shift);
+            let (flat, _) = still_sheet(1);
+            let f = flat.faces().next().unwrap().id();
+            let (mid, by) = match axis {
+                ParamAxis::U => ([10.0, 5.0], v(30.0, 0.0, 0.0)),
+                ParamAxis::V => ([5.0, 10.0], v(0.0, 30.0, 0.0)),
+            };
+            let e = edge_at(&flat, mid);
+            let still = standing_still(&flat, f, e, &s, mid);
+            let middle = match axis {
+                ParamAxis::U => Point3::new(30.0, 5.0, 0.0),
+                ParamAxis::V => Point3::new(5.0, 30.0, 0.0),
+            };
+            let (far, to) = moved_sheet(&scx_num::math::Affine::translation(by), middle);
+            let what = format!("{axis:?} moved {shift}");
+            let made = blended((&still, e), (&far, to), EndOrder::G0).unwrap();
+            assert!(made.seams[0].angle_at_stations.is_nan(), "{what}");
+            let made = blended((&still, e), (&far, to), EndOrder::G1);
+            assert!(made.as_ref().is_err_and(no_way), "{what}: {made:?}");
+        }
+        let s = tube(axis, 1.0, 0.0);
+        for round in [0.0, 4.0, 8.0, -4.0] {
+            let uv = match axis {
+                ParamAxis::U => Point2::new(round, 0.5),
+                ParamAxis::V => Point2::new(0.5, round),
+            };
+            assert!(told(None, &s, uv, EndOrder::G0).is_ok(), "{axis:?} {round}");
+            let no = told(None, &s, uv, EndOrder::G1);
+            assert!(no.as_ref().is_err_and(no_way), "{axis:?} {round}: {no:?}");
+        }
+    }
+}
+
+/// The angle at a seam is that to the face the blend leaves, not to the other face of the edge:
+/// upwards from a box's top edge it goes on from the wall, whatever the top is.
+#[test]
+fn a_seam_s_angle_is_to_the_face_the_blend_leaves() {
+    // the sheet stands above the wall, its edge ten over the box's
+    let up = scx_num::math::Affine::from_axes(
+        v(0.0, 0.0, -1.0),
+        v(0.0, 1.0, 0.0),
+        v(1.0, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 30.0),
+    );
+    let (far, to) = moved_sheet(&up, Point3::new(10.0, 5.0, 20.0));
+    for (times, order) in [(1, EndOrder::G0), (1, EndOrder::G1), (3, EndOrder::G0)] {
+        let (block, e) = still_box(times);
+        let made = blended((&block, e), (&far, to), order).unwrap();
+        let angle = made.seams[0].angle_at_stations;
+        assert!(angle.abs() < 1e-7, "{times} times, {order:?}: {angle}");
+    }
+}
+
 /// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.
 fn exactly(c: &NurbsCurve<2>, t: &Rational) -> [Rational; 3] {
     let exact = |x: f64| Rational::from_f64(x).unwrap();

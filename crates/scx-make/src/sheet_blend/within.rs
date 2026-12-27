@@ -73,7 +73,9 @@ fn told(
 }
 
 /// Whether the knots of `surface` alone prove its partials up to the order `most` the same on every
-/// side of `uv`: across a knot met `m` times a surface of degree `p` has `p - m` of them.
+/// side of `uv`: across a knot met `m` times a surface of degree `p` has `p - m` of them. The knot
+/// is looked for where the surface itself reads `uv`, which along a direction with a period is in
+/// its domain. Where its two sides are read at two ends (the period's cut) no one knot tells.
 fn smooth_by_knots(surface: &Surface, uv: Point2, most: usize) -> bool {
     let Surface::Nurbs(s) = surface else {
         return false;
@@ -81,9 +83,13 @@ fn smooth_by_knots(surface: &Surface, uv: Point2, most: usize) -> bool {
     [(ParamAxis::U, uv.x), (ParamAxis::V, uv.y)]
         .into_iter()
         .all(|(axis, at)| {
+            let [above, below] =
+                [Approach::Above, Approach::Below].map(|side| s.home(axis, at, side).0);
             #[allow(clippy::float_cmp)] // on the knot, as a jet's side is chosen
-            let times = s.knots(axis).iter().filter(|k| **k == at).count();
-            times == 0 || times + most <= s.degree(axis)
+            let times = s.knots(axis).iter().filter(|k| **k == above).count();
+            #[allow(clippy::float_cmp)] // one place, to the bit
+            let one = above == below;
+            one && (times == 0 || times + most <= s.degree(axis))
         })
 }
 

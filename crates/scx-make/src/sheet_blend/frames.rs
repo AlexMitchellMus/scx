@@ -347,18 +347,19 @@ pub fn section_frames_outward(
     toward: Vec3,
     stations: usize,
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
-    frames_outward(body, chain, toward, stations, EndOrder::G3)
+    frames_outward(body, chain, toward, stations, EndOrder::G3).map(|(_, f)| f)
 }
 
-/// [`section_frames_outward`] for a blend that holds `order`: a term above it may be that of
-/// another panel where the face's side is not determined.
+/// [`section_frames_outward`] for a blend that holds `order`, with the face they leave: a term
+/// above that order may be that of another panel where the face's side is not determined, and is
+/// not to be read.
 pub(super) fn frames_outward(
     body: &Brep,
     chain: &[EdgeId],
     toward: Vec3,
     stations: usize,
     order: EndOrder,
-) -> Result<Vec<SectionFrame>, SheetBlendError> {
+) -> Result<(FaceId, Vec<SectionFrame>), SheetBlendError> {
     if stations < MIN_STATIONS {
         return Err(refused(SheetBlendRefusal::Stations { count: stations }));
     }
@@ -383,14 +384,16 @@ pub(super) fn frames_outward(
         }
     }
     let (_, face) = best.ok_or(refused(SheetBlendRefusal::NoFace))?;
-    walk.stations(stations)?
+    let frames: Result<_, _> = walk
+        .stations(stations)?
         .iter()
         .map(|s| {
             let on = walk.on_face(body, face, s)?;
             let w = on.outward().ok_or(refused(SheetBlendRefusal::NoSupport))?;
             frame_at(on.surface, on.uv, s.p, w, &on.within)
         })
-        .collect()
+        .collect();
+    Ok((face, frames?))
 }
 
 /// A station on a face it bounds.
