@@ -507,3 +507,28 @@ fn a_cone_and_a_cylinder_on_opposite_halves_keep_their_crossing() {
         assert!(kept, "{got:?}");
     }
 }
+
+/// PF10175: a cone all but flat (`k` about 1e12, radii 1 to 3 over its piece) and a cylinder that
+/// ends 5e-6 below it, 5e-5 off its axis: two places 5e-6 apart, and `Empty` by a foot rounded to a
+/// height. Cones are left to the earlier readings.
+#[test]
+fn a_flat_cone_near_a_cylinders_end_is_not_told_apart() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let angle = fmath::atan(1e12);
+    let k = fmath::tan(angle);
+    let cone = Cone::new(up([0.0; 3]), mm(k + 1.0), angle, Sense::Forward).unwrap();
+    let r = 1.114_307_812_5;
+    let cylinder = Cylinder::new(up([-5e-5, 0.0, 0.0]), mm(r), Sense::Forward).unwrap();
+    // The witness: a place of each at angle 0.
+    let on_cone = cone.point(cone.from_step(Point2::new(0.0, -1.0 + 1029.0 * 0.5 * f64::EPSILON)));
+    let on_wall = cylinder.point(cylinder.from_step(Point2::new(0.0, -1.000_005)));
+    let near = on_cone.distance(on_wall);
+    assert!(near < 0.95e-5, "{near}");
+    let (a, b) = (Surface::Cone(cone), Surface::Cylinder(cylinder));
+    let ae = ext([0.0, 1.0], [-1.0, -1.0 + 2.0 / k]);
+    let be = ext([0.0, core::f64::consts::TAU * r], [-1.1, -1.000_005]);
+    for (s, se, t, te) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+        let got = kind(&intersect(s, se, t, te, [Accuracy::ZERO; 2], res));
+        assert!(got != Kind::Empty, "{got:?}");
+    }
+}

@@ -737,12 +737,17 @@ impl<'a> Sides<'a> {
             .all(|(_, u)| vs.iter().all(|(_, v)| self.missed(u, v)))
     }
 
-    /// Two walls whose heights or angles leave a gap, by their least distance: nothing where
-    /// its lower bound ([`Self::at_least`]) is past the tolerance, else a piece of no width where
-    /// a place is within it ([`Self::told`], [`Self::closest`]). `None` where neither is shown
+    /// Two cylinders' walls whose heights or angles leave a gap, by their least distance: nothing
+    /// where its lower bound ([`Self::at_least`]) is past the tolerance, else a piece of no width
+    /// where a place is within it ([`Self::told`], [`Self::closest`]). `None` where neither is shown
     /// (axes that lean leave open what the lean slides, a gap in the angle what the snap moves,
-    /// a part of a turn the places it does not hold), where the walls may cross, and for balls
-    /// and tubes.
+    /// a part of a turn the places it does not hold), where the walls may cross, and for any other
+    /// surfaces.
+    ///
+    /// Not for cones: the place of one nearest the other is a foot on a slanted line, rounded to a
+    /// height. The distance there is no lower bound: on a cone all but flat the next number up is
+    /// 1e-4 further out, and walls 5e-6 apart were `Empty`. A cone's radius runs besides, so side by
+    /// side in height the two may cross between their ends.
     ///
     /// [`Self::told`] and [`Self::missed`] ask whether the paired points are within the
     /// tolerance all along a side, and whether every two points are apart by the whole snap
@@ -755,8 +760,14 @@ impl<'a> Sides<'a> {
     /// not move are always one or the other. Where the distance is the tolerance to the rounding
     /// both answers hold, and it is the touch.
     fn nearest(&self, a: &Surface, b: &Surface) -> Option<Closed<Intersection>> {
+        let (Form::Cylinder { r }, Form::Cylinder { r: s }) = (self.a.form, self.b.form) else {
+            return None;
+        };
         let [round, along] = self.maps;
-        let v = self.facing(along)?;
+        // The heights they share, or the two ends that face each other.
+        let (_, v) = lifts(self.a.along, self.b.along, along)
+            .into_iter()
+            .next()?;
         let angles = self.angles();
         if angles.is_nan() || angles > MOST_ANGLE {
             return None;
@@ -769,7 +780,7 @@ impl<'a> Sides<'a> {
         let bar = self.tol + 0.5 * self.rounding;
         let mut apart = true;
         for (_, u) in &us {
-            apart &= self.at_least(u, &v)? > bar;
+            apart &= self.at_least([r, s], u, &v)? > bar;
         }
         if apart {
             return Some(Closed::Solved(Intersection::Empty));
@@ -784,7 +795,7 @@ impl<'a> Sides<'a> {
             let (_, u) = us
                 .iter()
                 .filter(|(_, u)| u.width() > 0.0)
-                .filter_map(|(_, u)| self.closest(u, &v))
+                .filter_map(|(_, u)| self.closest([r, s], u, &v))
                 .filter(|(d, _)| *d <= self.tol + self.rounding)
                 .min_by(|(p, _), (q, _)| p.total_cmp(q))?;
             told = rectangles(a, b, &[u], &[v])?;
@@ -799,99 +810,35 @@ impl<'a> Sides<'a> {
         most(self.a.around) + most(self.b.around) + self.maps[0].shift.abs() + 1.0
     }
 
-    /// The heights at which two walls are nearest in the meridian plane, `b` on `a`'s axis: all
-    /// they share, else the two places where their lines, apart in height, are nearest (one of
-    /// the two is an end). `None` but for cylinders and cones that keep off the axis.
-    fn facing(&self, along: Map1) -> Option<Span1> {
-        let line = |r: &Revolution| matches!(r.form, Form::Cylinder { .. } | Form::Cone { .. });
-        let off = |r: &Revolution| r.along.iter().all(|&v| profile(r, v)[0] > 0.0);
-        if !(line(self.a) && line(self.b) && off(self.a) && off(self.b)) {
-            return None;
-        }
-        let (_, met) = lifts(self.a.along, self.b.along, along)
-            .into_iter()
-            .next()?;
-        if met.width() > 0.0 {
-            return Some(met);
-        }
-        // Each end's foot on the other's line, kept on its piece.
-        let on = |r: &Revolution, m: Map1, v: f64| {
-            let [rho, h] = profile(r, v);
-            Point2::new(rho, m.shift + m.s * h)
-        };
-        let own = Map1 {
-            s: 1.0,
-            shift: 0.0,
-            turns: false,
-        };
-        let foot = |p: Point2, r: &Revolution, m: Map1| {
-            let [v0, v1] = r.along;
-            let (q0, q1) = (on(r, m, v0), on(r, m, v1));
-            let run = q1 - q0;
-            let t = (p - q0).dot(run) / run.dot(run);
-            if t.is_nan() {
-                v0
-            } else {
-                (v0 + (v1 - v0) * t).clamp(v0, v1)
-            }
-        };
-        let gap = |x: f64, y: f64| (on(self.a, own, x) - on(self.b, along, y)).length();
-        let ends = self
-            .a
-            .along
-            .map(|x| (x, foot(on(self.a, own, x), self.b, along)));
-        let others = self
-            .b
-            .along
-            .map(|y| (foot(on(self.b, along, y), self.a, own), y));
-        ends.into_iter()
-            .chain(others)
-            .chain([(met.a[0], met.b[0])])
-            .min_by(|&(x, y), &(z, w)| gap(x, y).total_cmp(&gap(z, w)))
-            .map(|(x, y)| Span1 {
-                a: [x; 2],
-                b: [y; 2],
-            })
-    }
-
-    /// A lower bound on the distance of two walls whose angles come together at `u` and whose
-    /// heights are nearest at `v` ([`Self::facing`]). `None` for cones apart in the angle or
-    /// side by side in height, and where the walls are not shown to lie on two sides of a height, a radius or an angle: they
-    /// may cross, as walls on axes square to each other do, however near one place of each is.
+    /// A lower bound on the distance of two cylinders' walls, of radii `r` and `s`, whose angles
+    /// come together at `u` and whose heights do at `v`. `None` where they are not shown to lie on two
+    /// sides of a height, a radius or an angle: they may cross, as walls on axes square to each other
+    /// do, however near one place of each is.
     ///
-    /// The snap moves a cylinder's points less along the axis than across it ([`shared`]), so
-    /// each is taken off its own part: on parallel axes the gap in the heights is the walls' own.
-    /// The walls are on two sides only where that holds past the rounding of the reading.
-    fn at_least(&self, u: &Span1, v: &Span1) -> Option<f64> {
-        let [p, q] = [profile(self.a, v.a[0]), profile(self.b, v.b[0])];
-        let up = gap(self.maps[1], v);
+    /// The snap moves a wall's points less along the axis than across it ([`shared`]), so each is
+    /// taken off its own part: on parallel axes the gap in the heights is the walls' own. The walls
+    /// are on two sides only where that holds past the rounding of the reading.
+    fn at_least(&self, [r, s]: [f64; 2], u: &Span1, v: &Span1) -> Option<f64> {
         let turn = (gap(self.maps[0], u) - 4.0 * f64::EPSILON * self.angles()).max(0.0);
-        if let (Form::Cylinder { r }, Form::Cylinder { r: s }) = (self.a.form, self.b.form) {
-            let lean = (self.b.axes.z - self.a.axes.z * self.maps[1].s).length();
-            let far = self.b.along[0].abs().max(self.b.along[1].abs());
-            // (as [`shared`] bounds the two; the lean moves a rim's point across the axis by its
-            // own foreshortening and the frame's, `lean^2` of the radius, twice that for any lean)
-            let wall = axes_apart(self.a, self.b) + 2.0 * lean * lean * s;
-            let slide = lean * s + 0.5 * lean * lean * far;
-            let chord = 2.0 * (r * s).sqrt() * fmath::sin(0.5 * turn);
-            let (across, up) = (fmath::hypot(r - s, chord) - wall, up - slide);
-            return (across.max(up) > self.rounding)
-                .then(|| fmath::hypot(across.max(0.0), up.max(0.0)));
-        }
-        // Over heights both walls hold, a cone's radius runs: its gap to the other at one of them
-        // bounds nothing, and the two may cross between.
-        if v.width() > 0.0 {
-            return None;
-        }
-        let least = fmath::hypot(p[0] - q[0], up) - self.delta;
-        (turn == 0.0 && least > self.rounding).then_some(least)
+        let lean = (self.b.axes.z - self.a.axes.z * self.maps[1].s).length();
+        let far = self.b.along[0].abs().max(self.b.along[1].abs());
+        // (as [`shared`] bounds the two; the lean moves a rim's point across the axis by its own
+        // foreshortening and the frame's, `lean^2` of the radius, twice that for any lean)
+        let wall = axes_apart(self.a, self.b) + 2.0 * lean * lean * s;
+        let slide = lean * s + 0.5 * lean * lean * far;
+        let chord = 2.0 * (r * s).sqrt() * fmath::sin(0.5 * turn);
+        let (across, up) = (
+            fmath::hypot(r - s, chord) - wall,
+            gap(self.maps[1], v) - slide,
+        );
+        (across.max(up) > self.rounding).then(|| fmath::hypot(across.max(0.0), up.max(0.0)))
     }
 
     /// The least distance from `a`'s wall at the height of `v` to a point of `b`'s, over the
     /// angles `u` both have, and the angles it is at. Asked at the ends of `u` and where `b`'s
     /// axis stands off or leans from `a`'s: the most, the least, and where the two walls cross.
     /// Each is the distance of two points of the walls, so never less than the walls' own.
-    fn closest(&self, u: &Span1, v: &Span1) -> Option<(f64, Span1)> {
+    fn closest(&self, [r, s]: [f64; 2], u: &Span1, v: &Span1) -> Option<(f64, Span1)> {
         let apart = self.b.axes.o - self.a.axes.o;
         let angle = |r: &Revolution, d: Vec3| fmath::atan2(d.dot(r.axes.y), d.dot(r.axes.x));
         // `x` moved by whole turns to the piece `[p, q]`, and kept on it.
@@ -904,10 +851,9 @@ impl<'a> Sides<'a> {
         let off = centre - self.a.axes.z * centre.dot(self.a.axes.z);
         let lean = self.b.axes.z - self.a.axes.z * self.maps[1].s;
         let (toward, over) = (angle(self.a, off), angle(self.a, lean));
-        let radii = profile(self.a, v.a[0])[0] - profile(self.b, v.b[0])[0];
         let level = off.length();
         let half = if level > 0.0 {
-            fmath::acos((radii / level).clamp(-1.0, 1.0))
+            fmath::acos(((r - s) / level).clamp(-1.0, 1.0))
         } else {
             0.0
         };
