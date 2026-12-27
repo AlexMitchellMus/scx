@@ -455,12 +455,13 @@
 //! generator: `Surface::along` from the definition's formula) is read here as that
 //! definition instead, whose points are the face's: no pad, and every enclosure the proof
 //! reads (speeds, partials, boxes, images) is the face's own. Its asks still read the net;
-//! the band's proof is of the face's points, which is all the asks' cut needs. Only where
-//! the two pads alone are predicted to leave no band ([`pads_leave_no_band`]): elsewhere
-//! the net's tighter enclosures prove more (a drafted wall's net within 1e-6 proves its
-//! smooth joints' bands, its definition's wider partials none, which left the pairs
-//! refused). Decided from the pads and the surfaces before anything is asked (`cross`,
-//! `pair`).
+//! the band's proof is of the face's points, which is all the asks' cut needs. Read it where
+//! the two pads alone are predicted to leave no band ([`pads_leave_no_band`]) or a straight
+//! meridian screw flank's net reaches the allowance with rim records at a shared edge
+//! (#742). Elsewhere the net's tighter enclosures prove more. A drafted wall's net
+//! within 1e-6 proves its smooth joints' bands. The wider partials of its definition
+//! proved none, which left the pairs refused. The choice is made before any ask
+//! (`cross`, `pair`).
 //!
 //! **Sharp creases** (row `PF5874`). [`pads_leave_no_band`] predicts, from the pads alone,
 //! when the individual estimate through an edge (Cramer's, each side on its own) consumes
