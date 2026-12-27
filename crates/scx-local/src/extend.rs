@@ -151,8 +151,7 @@ use std::sync::Arc;
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_brep::op::{Cx, Done, Mm, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FirstUses, UseGeom, VertexId,
-    VertexRecord,
+    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
@@ -1013,7 +1012,6 @@ impl<'a, 'b> Grow<'a, 'b> {
                 owed: Vec::new(),
                 traced: Vec::new(),
                 feet: crate::feet::Feet::default(),
-                first: FirstUses::default(),
                 sampled: None,
                 fits: BTreeMap::new(),
                 definitions: Vec::new(),
@@ -1502,19 +1500,16 @@ impl Grow<'_, '_> {
             return Err(ExtendUnsupported::Curve(e).into());
         };
         let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        let used = f
+        let sense = f
             .uses()
             .find(|u| u.record().edge == e)
+            .map(scx_brep::Use::sense)
             .ok_or_else(|| absent(e.into()))?;
-        let sense = used.sense();
+        let s = f.surface().clone();
         let t = interval.mid();
         let p = curve.point(t);
         let along = curve.jet::<1>(t, Approach::Above).d[0] * sense.sign();
-        let s = f.surface().clone();
-        let uv = self
-            .work
-            .foot_by(&s, p, used.uv_at(t))?
-            .ok_or(ExtendUnsupported::Curve(e))?;
+        let (uv, _) = self.work.foot(&s, p)?;
         let n = s
             .normal(uv, [Approach::Above; 2])
             .ok_or(ExtendUnsupported::Curve(e))?;

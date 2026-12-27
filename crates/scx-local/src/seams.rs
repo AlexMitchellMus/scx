@@ -573,7 +573,7 @@ fn lens(
             old.surface(),
             s,
             points,
-            || crate::replace::inner_place(old),
+            || old.inner_point(),
             res.zone(),
             budget,
             cx.stop,
