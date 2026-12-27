@@ -173192,6 +173192,15 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - **At the join (12-27):** two reads that came to main beside these six took the stored slope along the frame's z too: `delete.rs` `ruled_within` (a cone face's apex, PF9445) and scx-blend's `common_foot.rs` `Part::only` (how round a cone is at a foot, PF9673). Both take `slope_along_z` now, each with a test. No other crate's reads were gone through.
 - Tests: scx-local `delete_gaps`, `delete_reach`, `extend`; scx-blend `seam_spline`; scx-offset `direct/taper`. sampled: none. retries: none. slow-downs: none.
 
+## PF9977 as built (12-27, PR #710): a face's mesh frame is stretched where it passes a waist
+
+- **Before:** the round between two crossing cylinders of nearly equal radii (25 and 24.999) narrows at its middle to a hundredth of its width and bends there in its own surface. With one scale across the face, a chord of two lattice steps passed the next row there: the triangle folded, and refining it only handed the fold on (`Defect(Refinement)`). Where the scale itself was read in the waist, the mesh took 880,028 triangles.
+- **Now** (scx-tess `grid.rs`): `past_waist` reads the scale across where the face is widest, and `stretched` lengthens the mesh frame along the face at a cut that is `NARROW` = 4 times narrower than that and bends past its next row over one lattice step (`passes_a_row`). Only the plane the triangulation is made in changes; the lattice and every bound keep the face's own parameters.
+- **The width is a sampled estimate:** nine places along the face, four readings each. It may miss the widest place or a waist; that costs triangles or a refusal, never a bound.
+- **Compared:** 233 cases against ab25196efe: 70 gained, none lost. In that table, rounds between radii equal or more than 2 mm apart keep their bits.
+- **Open:** at the coarse chord of 0.1 mm, 29 of the meshes have 1 to 11 triangles with a corner normal past 90 degrees, three of the 70 gained among them; before, 33 had that or a closure fault (PF10271). Also PF10268 and PF10267, and #702's wish that a refused refinement names its worst cell and the error that remains.
+- Tests: `a_face_is_stretched_only_at_a_waist` (scx-tess), `rounded_junction_of_nearly_equal_cylinders_meshes` (scx-blend). pin: builds and meshes the same radii; it samples, no code of it is ported. sampled: none in a bound. retries: none. slow-downs: a scan of first jets, linear in the cuts, on every proved grid; +0.02 % on unlike radii.
+
 ## PF9487 as built (12-26): a hollow whose corner meets a pocket's corner is joined to it there
 
 - Block 33 x 27 x 9, a pocket whose lowest inside corner is (7, 4, 5), a closed hollow 4..6 x 4..8 x 4..5 with its side moved out by 1: its corner comes to the pocket's. It built with nothing said, and
