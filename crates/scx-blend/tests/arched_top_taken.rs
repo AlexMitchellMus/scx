@@ -655,6 +655,68 @@ fn a_lens_with_a_post_or_a_hole_in_it() {
     }
 }
 
+/// #649. A hole 9.9 or 9.99 mm off centre in a disc, with both top
+/// rims rounded. At inset w the section is a disc of radius 15-w less
+/// its intersection with the hole of radius 5+w. Past first contact
+/// the intersection consists of the two circular segments.
+#[test]
+fn the_two_rounds_on_an_eccentric_bore_do_not_depend_on_the_seams() {
+    let cylinder = |x, z, r, h, degrees: f64| {
+        let direction = match degrees {
+            0. => Vec3::X,
+            90. => Vec3::Y,
+            180. => -Vec3::X,
+            _ => {
+                let (s, c) = fmath::sin_cos(degrees.to_radians());
+                Vec3::new(c, s, 0.)
+            }
+        };
+        let frame = Frame::new(Point3::new(x, 0., z), Vec3::Z, direction).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(h), cx).unwrap().body)
+    };
+    let ask = Blend {
+        size: 0.5,
+        round: true,
+    };
+    for (d, expected) in [(9.9, 3_135.087_086), (9.99, 3_135.193_930)] {
+        let area = |w: f64| {
+            let (a, b) = (15. - w, 5. + w);
+            let disc = |r: f64| 0.5 * TAU * r * r;
+            if d <= a - b {
+                return disc(a) - disc(b);
+            }
+            let x = (d * d + a * a - b * b) / (2. * d);
+            disc(a) - past(a, x) - past(b, d - x)
+        };
+        let want = volume_of(area, 5., ask);
+        assert!((want - expected).abs() < 1e-6, "{want}");
+        for (outer, inner) in [
+            (180., 180.),
+            (180., 0.),
+            (0., 180.),
+            (0., 0.),
+            (37., 37.),
+            (90., 90.),
+            (0., 90.),
+        ] {
+            let b = cut(
+                &cylinder(0., 0., 15., 5., outer),
+                &cylinder(d, -1., 5., 7., inner),
+            );
+            let edges = rim(&b, Point3::new(0., 0., 5.), Vec3::Z);
+            assert_eq!(edges.len(), 2);
+            for proofs in BOTH {
+                let case = format!("offset {d}, seams {outer}/{inner}, {proofs:?}");
+                let out =
+                    made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+                sound(&case, &out);
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            }
+        }
+    }
+}
+
 /// A crescent, a post less another moved by two: what its blends leave is no more than a line at
 /// its middle, and a blend of just that size is refused, naming none, not built round a face of no width.
 #[test]
