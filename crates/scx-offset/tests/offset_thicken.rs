@@ -332,3 +332,171 @@ fn an_open_box_thickens_in_and_out() {
 fn counts(b: &Brep) -> [usize; 3] {
     [b.faces().len(), b.edges().len(), b.vertices().len()]
 }
+
+/// #788: the actual uncapped loft, including the matching and its seam.
+mod circular_sections {
+    use super::{frame, vol};
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_brep::{Brep, Document, EdgeShape};
+    use scx_check::{Class, Scope};
+    use scx_curve::Curve;
+    use scx_make::loft::{Loft, Section, loft_uncapped};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, UnitVec2};
+    use scx_num::vector3d::Point3;
+    use scx_offset::{Join, Thicken, thicken};
+    use scx_planar::Segment;
+    use scx_surface::Surface;
+
+    fn circle(z: f64, radius: f64) -> Section {
+        let frame = frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        Section::new(
+            frame,
+            vec![Segment::Circle {
+                centre: Point2::new(0.0, 0.0),
+                radius,
+                seam: UnitVec2::X,
+                sense: Sense::Forward,
+            }],
+        )
+    }
+
+    fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_budget(1 << 30)
+            .with_proofs(Proofs::Sample);
+        f(&mut Cx::new(
+            &doc,
+            &settings,
+            &mut Scratch::new(),
+            &Stop::new(),
+            &NoTrace,
+        ))
+    }
+
+    fn loft(sections: &[Section]) -> Brep {
+        with_cx(|cx| loft_uncapped(sections, &Loft::default(), cx))
+            .unwrap()
+            .body
+    }
+
+    fn check_shell(sheet: &Brep, k: f64, sign: f64, cylinder: bool) {
+        let t = Length::from_mm(2.0 * k);
+        let how = if sign > 0.0 {
+            Thicken::Out(t)
+        } else {
+            Thicken::In(t)
+        };
+        let body = with_cx(|cx| thicken(sheet, how, Join::Extend, cx))
+            .unwrap()
+            .body;
+        assert_eq!(body.faces().len(), 4);
+        let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{report:?}");
+        // Pappus: the meridian is a rectangle, 20 by 2 (cylinder 16 by 2).
+        // Its centroid moves half the thickness along (4/5, 3/5).
+        let coefficient = if cylinder {
+            64.0 * (10.0 + sign)
+        } else {
+            80.0 * (14.0 + 0.8 * sign)
+        };
+        let want = core::f64::consts::PI * coefficient * k * k * k;
+        let got = vol(&body);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "k={k}, sign={sign}: {got} vs {want}"
+        );
+        if !cylinder {
+            assert!(
+                body.faces()
+                    .all(|f| matches!(f.surface(), Surface::Cone(_)))
+            );
+            for (r, z) in [(20.0, 0.0), (8.0, 16.0)] {
+                for s in [0.0, sign] {
+                    let centre = Point3::new(0.0, 0.0, (z + 1.2 * s) * k);
+                    let radius = (r + 1.6 * s) * k;
+                    assert!(
+                        body.edges().any(|e| matches!(e.shape(),
+                            EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                            if (c.frame().origin() - centre).length() <= 1e-9 * k
+                            && (c.radius().mm() - radius).abs() <= 1e-9 * k
+                        )),
+                        "missing rim at {centre:?}, radius {radius}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_thickness_at_three_scales() {
+        for k in [0.01, 1.0, 1000.0] {
+            for (a, b) in [(20.0, 8.0), (10.0, 10.0)] {
+                let sheet = loft(&[circle(0.0, a * k), circle(16.0 * k, b * k)]);
+                assert_eq!(sheet.faces().len(), 1);
+                for sign in [-1.0, 1.0] {
+                    check_shell(&sheet, k, sign, a == b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inward_offset_at_and_past_the_apex_is_refused() {
+        use scx_offset::{OffsetError, OffsetFacesError, OffsetSurfaceError, Part};
+        let sheet = loft(&[circle(0.0, 20.0), circle(16.0, 8.0)]);
+        // The small rim reaches the axis at 8 / 0.8 = 10 mm.
+        let at = Thicken::In(Length::from_mm(10.0));
+        assert!(with_cx(|cx| thicken(&sheet, at, Join::Extend, cx)).is_err());
+        let how = Thicken::In(Length::from_mm(10.1));
+        assert!(matches!(
+            with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)),
+            Err(OffsetError::Faces(OffsetFacesError::Face {
+                cause: OffsetSurfaceError::Collapses {
+                    part: Part::Apex,
+                    ..
+                },
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn disabling_promotion_keeps_the_loft_net() {
+        let sections = [circle(0.0, 20.0), circle(16.0, 8.0)];
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let mut scratch = Scratch::new();
+        let doc = Document::default();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = loft_uncapped(&sections, &Loft::default(), &mut cx).unwrap();
+        assert_eq!(made.faces.walls.len(), 1);
+        assert!(
+            made.body
+                .faces()
+                .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        );
+    }
+
+    #[test]
+    fn no_frustum_for_eccentric_tilted_or_bowed_lofts() {
+        let mut shifted = circle(16.0, 8.0);
+        shifted.frame = frame([0.001, 0.0, 16.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let mut tilted = circle(16.0, 8.0);
+        tilted.frame = frame([0.0, 0.0, 16.0], [0.0, 0.01, 1.0], [1.0, 0.0, 0.0]);
+        for sheet in [
+            loft(&[circle(0.0, 20.0), tilted]),
+            loft(&[circle(0.0, 20.0), shifted]),
+            loft(&[circle(0.0, 20.0), circle(8.0, 15.0), circle(16.0, 8.0)]),
+        ] {
+            assert!(
+                sheet
+                    .faces()
+                    .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            );
+        }
+    }
+}

@@ -500,6 +500,8 @@ pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<Loft
 /// The skin is [`loft`]'s, so a surface lofted and a solid lofted through the same sections have
 /// the same walls. A wall collapsed onto a curve the sections share (PF3059) is left out, of
 /// [`LoftFaces::sources`] too, with no edge in its place, so [`LoftFaces::collapsed`] is empty.
+/// With geometry promotion enabled, the default loft between two coaxial circles of
+/// resolved, unequal radii writes the same wall as a cone with circular boundary edges.
 /// The walls face as the skin runs from the first section
 /// toward the second; a sheet has no inside, so nothing is made again the other way round.
 ///
@@ -541,11 +543,30 @@ fn uncapped_within(
         plan.turn(how.leaves(leaves), how.swell, zone, cx.stop)?;
     }
     let zone = cx.doc.resolution().zone().mm();
-    let us = plan.cuts(&plan.plain.surface).us;
-    let found = crossing_alone(&plan.asked(&us), true, zone, budget, cx.stop)?;
+    let cuts = plan.cuts(&plan.plain.surface);
+    let us = &cuts.us;
+    let found = crossing_alone(&plan.asked(us), true, zone, budget, cx.stop)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
-    made(&plan, cx).map_err(|e| named(e, skin, &us, zone))
+    if cx.promotes()
+        && how == &Loft::default()
+        && plan.necks.is_empty()
+        && us.len() == 2
+        && let Some((cone, bounds, moved)) = frustum(&plan, sections, zone)
+    {
+        let side = crate::face(&cone, &crate::Bound::Box(bounds), cx)?;
+        let written = Written {
+            start: None,
+            end: None,
+            walls: vec![side.faces],
+            cuts,
+            collapsed: Vec::new(),
+            necks: Vec::new(),
+            moved,
+        };
+        return Ok(recorded(&plan, side.body, written, cx));
+    }
+    made(&plan, cx).map_err(|e| named(e, skin, us, zone))
 }
 
 /// [`loft`] under the caller's `budget`, or [`loft_piecewise`] where `piecewise`.
@@ -774,10 +795,71 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
         Flat::Solid(zone)
     };
     let (body, faces) = plan.body(cx, &plan.plain.surface, flat)?;
+    Ok(recorded(plan, body, faces, cx))
+}
+
+/// Two free circles are matched at the same directions in their carried frames.
+/// When their centres lie on the common normal, every ruling is therefore a
+/// generator of one cone. Write its full turn and both circular trims together:
+/// promoting only the surface later leaves rational edges whose parameter is
+/// not the angle required by the analytic offset.
+fn frustum(
+    plan: &Plan,
+    sections: &[Section],
+    zone: f64,
+) -> Option<(scx_surface::Surface, Extent2d, f64)> {
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_planar::Segment;
+    use scx_surface::{Cone, Surface};
+
+    let [first, last] = sections else { return None };
+    let circle = |s: &Section| {
+        let [Segment::Circle { centre, radius, .. }] = s.segments.as_slice() else {
+            return None;
+        };
+        Some((
+            s.frame.origin() + *s.frame.x() * centre.x + *s.frame.y() * centre.y,
+            *radius,
+        ))
+    };
+    let (a, r) = circle(first)?;
+    let (b, end) = circle(last)?;
+    let [start, finish] = plan.placed.as_slice() else {
+        return None;
+    };
+    let z = start.n;
+    let h = z.dot(b - a);
+    // Keep cylinders and unresolved tapers on their existing path. Require
+    // alignment to roundoff even where the modelling zone is much larger.
+    if r.min(end) <= zone || (r - end).abs() <= zone || h <= zone || z != finish.n {
+        return None;
+    }
+    let seam = Point3::from_array(*plan.plain.surface.points().rows().next()?.first()?);
+    let frame = Frame::new(a, z, seam - a)?;
+    let angle = scx_num::fmath::atan((end - r) / h);
+    let cone = Cone::new(frame, Length::from_mm(r), angle, Sense::Forward).ok()?;
+    // Include the coordinates in the error allowance, but never let a large
+    // translation make an eccentric pair appear coaxial.
+    let scale = r.max(end).max(h);
+    let round = gamma(64) * scale.max(a.max_dimension()).max(b.max_dimension());
+    let drift = (b - a - z * h).length() + (r + h * cone.slope_along_z() - end).abs();
+    if !drift.is_finite() || drift > gamma(64) * scale || round > zone / 4.0 {
+        return None;
+    }
+    Some((
+        Surface::Cone(cone),
+        Extent2d::from_bounds(0.0, 0.0, 1.0, h)?,
+        round_up(drift + round),
+    ))
+}
+
+/// Keep the same section provenance and error accounting for both wall representations.
+fn recorded(plan: &Plan, body: Brep, faces: Written, cx: &mut Cx<'_>) -> Made<LoftFaces> {
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
-    Ok(Made {
+    Made {
         body,
         faces: LoftFaces {
             start: faces.start,
@@ -812,7 +894,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 }))
                 .collect(),
         },
-    })
+    }
 }
 
 /// The warning of a vertex two lobes of a loft share alone, and where it is.
