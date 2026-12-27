@@ -103,6 +103,7 @@ mod quadric;
 mod reading;
 mod rejoin;
 mod removed;
+mod returning;
 mod rim_crossings;
 mod rim_touch;
 mod sampled;
