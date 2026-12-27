@@ -151,7 +151,7 @@ fn leaning(rad: f64, beta: f64, x0: f64, lean: f64) -> (scx_brep::Brep, scx_brep
                     Ok(scx_curve::Inversion::Inside(f)) if f.distance < 1e-6
                 )
             }
-            _ => false,
+            scx_brep::EdgeShape::Collapsed => false,
         })
         .unwrap()
         .id();
