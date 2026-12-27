@@ -242,50 +242,49 @@ fn shared(a: Arc, b: Arc) -> f64 {
 /// Pairs of an old entity and a new one.
 type Pairs<I> = BTreeSet<(I, I)>;
 
-/// The pairs of `beside` for the entities, old or new, that are in no pair of `sure`: each only
-/// where it has no choice. So none that is gone becomes two, and no new one takes two names.
-fn alone<I: Copy + Ord>(sure: &Pairs<I>, beside: &Pairs<I>) -> Pairs<I> {
-    let old: BTreeSet<I> = sure.iter().map(|p| p.0).collect();
-    let new: BTreeSet<I> = sure.iter().map(|p| p.1).collect();
-    let gaps: Pairs<I> = beside
-        .iter()
-        .filter(|(a, b)| !old.contains(a) || !new.contains(b))
-        .copied()
-        .collect();
-    let mut count: [BTreeMap<I, usize>; 2] = Default::default();
-    for &(a, b) in &gaps {
-        for (count, id) in count.iter_mut().zip([a, b]) {
-            *count.entry(id).or_default() += 1;
-        }
+/// The new ones that each old one can go to, and the old ones that each new one can come from.
+type Choices<I> = [BTreeMap<I, BTreeSet<I>>; 2];
+
+fn choices<I: Copy + Ord>(pairs: &Pairs<I>) -> Choices<I> {
+    let mut out = Choices::default();
+    let [olds, news] = &mut out;
+    for &(a, b) in pairs {
+        olds.entry(a).or_default().insert(b);
+        news.entry(b).or_default().insert(a);
     }
-    let [olds, news] = count;
-    gaps.into_iter()
-        .filter(|(a, b)| {
-            (old.contains(a) || olds.get(a) == Some(&1))
-                && (new.contains(b) || news.get(b) == Some(&1))
-        })
-        .collect()
+    out
+}
+
+/// Whether two become a pair that share no arc themselves, by the `choices` of `old` and `new`.
+/// `gaps` says which of the two shares an arc with nothing. Each that does must have the other as
+/// its one choice: what the other side would allow does not help it.
+fn settled<I: Ord>([olds, news]: &Choices<I>, [old, new]: [&I; 2], gaps: [bool; 2]) -> bool {
+    let one = |of: Option<&BTreeSet<I>>, to| of.is_some_and(|c| c.len() == 1 && c.contains(to));
+    gaps != [false; 2]
+        && (!gaps[0] || one(olds.get(old), new))
+        && (!gaps[1] || one(news.get(new), old))
 }
 
 /// The old and the new edges, and the old and the new pieces of the wall, that are one.
 ///
-/// Those that share more than `slack` about the axis are. An entity that shares no more with any
-/// goes by its rim: to the rim that its own overlaps, or else to the one that starts or stops at
-/// the same flat. Where that leaves a choice between rims it goes nowhere, and never to two. The
-/// edges of one rim, parted by the wall's seam alone, are no choice: it goes to them all.
+/// Those that share more than `slack` about the axis are. One that shares no more with any goes by
+/// its rim: to the rim that its own overlaps, and only where there is none to the one that starts
+/// or stops at the same flat. Where that leaves a choice between rims it goes nowhere, and never to
+/// two. The edges of one rim, parted by the wall's seam alone, are no choice: it goes to them all.
+/// A piece of the wall must come out the same at both ends.
 fn follow(
     was: &[Rim],
     now: &[Rim],
     slack: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<(Pairs<EdgeId>, Pairs<FaceId>)> {
-    let (mut rims, mut beside) = (Pairs::new(), Pairs::new());
+    let (mut over, mut beside) = (Pairs::new(), Pairs::new());
     let (mut edges, mut walls) = (Pairs::new(), Pairs::new());
     for (i, old) in was.iter().enumerate() {
         for (j, new) in now.iter().enumerate().filter(|(_, n)| n.end == old.end) {
             tick()?;
             if shared(old.arc, new.arc) > slack {
-                rims.insert((i, j));
+                over.insert((i, j));
             }
             let mut flats = old.flats.iter().zip(&new.flats);
             if flats.any(|(a, b)| a.is_some() && a == b) {
@@ -302,34 +301,51 @@ fn follow(
             }
         }
     }
-    let next = alone(&rims, &beside);
-    rims.extend(next);
-    let named_old: BTreeSet<_> = edges.iter().map(|e| e.0).collect();
-    let named_new: BTreeSet<_> = edges.iter().map(|e| e.1).collect();
-    let mut count = [vec![0_usize; was.len()], vec![0_usize; now.len()]];
-    for &(i, j) in &rims {
-        for (count, at) in count.iter_mut().zip([i, j]) {
-            *count.get_mut(at)? += 1;
+    let mut rims = choices(&over);
+    for (rims, beside) in rims.iter_mut().zip(choices(&beside)) {
+        for (rim, to) in beside {
+            // A rim that overlaps one does not look at its flats.
+            rims.entry(rim).or_insert(to);
         }
     }
-    let mut beside = Pairs::new();
-    for &(i, j) in &rims {
+    let [olds, news] = choices(&edges);
+    let [old_walls, new_walls] = choices(&walls);
+    let mut pieces = Choices::default();
+    for &(i, j) in over.union(&beside) {
         let (old, new) = (was.get(i)?, now.get(j)?);
-        let [of_old, of_new] = [count[0].get(i)?, count[1].get(j)?];
+        let near = [
+            rims[0].get(&i).is_some_and(|to| to.contains(&j)),
+            rims[1].get(&j).is_some_and(|to| to.contains(&i)),
+        ];
         for a in &old.parts {
             for b in &new.parts {
                 tick()?;
-                if *of_old == 1 && !named_old.contains(&a.edge)
-                    || *of_new == 1 && !named_new.contains(&b.edge)
-                {
+                let gaps = [!olds.contains_key(&a.edge), !news.contains_key(&b.edge)];
+                if settled(&rims, [&i, &j], gaps) {
                     edges.insert((a.edge, b.edge));
-                    beside.insert((a.wall, b.wall));
+                }
+                if near[0] {
+                    pieces[0].entry(a.wall).or_default().insert(b.wall);
+                }
+                if near[1] {
+                    pieces[1].entry(b.wall).or_default().insert(a.wall);
                 }
             }
         }
     }
-    let gaps = alone(&walls, &beside);
-    walls.extend(gaps);
+    let to = pieces[0]
+        .iter()
+        .flat_map(|(&a, to)| to.iter().map(move |&b| (a, b)));
+    let from = pieces[1]
+        .iter()
+        .flat_map(|(&b, from)| from.iter().map(move |&a| (a, b)));
+    for (a, b) in to.chain(from) {
+        tick()?;
+        let gaps = [!old_walls.contains_key(&a), !new_walls.contains_key(&b)];
+        if settled(&pieces, [&a, &b], gaps) {
+            walls.insert((a, b));
+        }
+    }
     Some((edges, walls))
 }
 
@@ -617,5 +633,81 @@ mod tests {
         };
         assert_eq!(pairs(&two(10), &three(20)), [(11, 22)]);
         assert_eq!(pairs(&three(10), &two(20)), [(12, 21)]);
+    }
+
+    /// A rim in two edges, parted by the wall's seam at `seam`, on one piece of the wall.
+    fn parted(ids: [u32; 2], flats: [u32; 2], [from, to]: [f64; 2], seam: f64) -> Rim {
+        let [first, last] = [
+            rim(ids[0], flats, [from, seam], 0.),
+            rim(ids[1], flats, [seam, to], 0.),
+        ];
+        let wall = FaceId::from_raw(ids[0]);
+        let parts = first.parts.into_iter().chain(last.parts);
+        Rim {
+            parts: parts.map(|p| Part { wall, ..p }).collect(),
+            ..rim(ids[0], flats, [from, to], 0.)
+        }
+    }
+
+    /// Flat 3 comes to stand at 0 to 10 degrees between flats 1 and 2. What is left on its low side
+    /// lies on the old rim, what is left on its high side does not. The old rim's first edge ends at
+    /// the seam and is too short to share an arc with any: it stays on the low side, where its rim
+    /// lies, and does not lead across flat 3 as well.
+    #[test]
+    fn an_edge_too_short_to_share_an_arc_stays_with_its_rim() {
+        // Flats 25 degrees wide on radius 10, now on 9.4, and the slack there.
+        let x = 14.613_343;
+        let slack = 0.167_149_f64.to_radians();
+        let two = |seam| {
+            [
+                parted([10, 11], [1, 2], [-5., 5.], seam),
+                rim(12, [2, 1], [55., 305.], 0.),
+            ]
+        };
+        let three = |seam| {
+            [
+                parted([20, 21], [1, 3], [-x, 0.], seam),
+                rim(22, [3, 2], [10., x], 0.),
+                rim(23, [2, 1], [60. - x, 300. + x], 0.),
+            ]
+        };
+        let pairs = |was: &[Rim], now: &[Rim]| {
+            let (edges, walls) = follow(was, now, slack, &mut || Some(())).unwrap();
+            let edges: Vec<_> = edges.iter().map(|(a, b)| (a.raw(), b.raw())).collect();
+            let walls: Vec<_> = walls.iter().map(|(a, b)| (a.raw(), b.raw())).collect();
+            (edges, walls)
+        };
+        let back = |pairs: &[(u32, u32)]| {
+            let mut back: Vec<_> = pairs.iter().map(|&(a, b)| (b, a)).collect();
+            back.sort_unstable();
+            back
+        };
+        let walls = [(10, 20), (10, 22), (12, 23)];
+        // The rim on the high side comes from the edge that has an arc of its own.
+        let short = [(10, 20), (10, 21), (11, 20), (11, 21), (11, 22), (12, 23)];
+        // Above the slack each has its own.
+        let long = [(10, 20), (10, 22), (11, 21), (11, 22), (12, 23)];
+        for (seam, edges) in [(-4.95, &short[..]), (-4.7, &long[..])] {
+            let there = pairs(&two(seam), &three(seam));
+            assert_eq!(there, (edges.to_vec(), walls.to_vec()), "{seam}");
+            let again = pairs(&three(seam), &two(seam));
+            assert_eq!(again, (back(edges), back(&walls)), "{seam}");
+        }
+    }
+
+    /// A strip whose two ends point to different pieces of the wall goes to neither.
+    #[test]
+    fn a_piece_whose_ends_disagree_goes_nowhere() {
+        let high = |rim: Rim| Rim { end: 1, ..rim };
+        let was = [
+            rim(10, [1, 2], [-5., 5.], 0.),
+            high(rim(10, [1, 2], [-5., 5.], 0.)),
+        ];
+        let now = [
+            rim(20, [1, 3], [10., 50.], 0.),
+            high(rim(21, [4, 2], [310., 350.], 0.)),
+        ];
+        let (_, walls) = follow(&was, &now, 1e-3, &mut || Some(())).unwrap();
+        assert!(walls.is_empty(), "{walls:?}");
     }
 }
