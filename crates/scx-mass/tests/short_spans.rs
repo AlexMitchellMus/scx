@@ -28,7 +28,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
-use scx_testkit::bodies::{Kind, generate};
+use scx_testkit::bodies::{Kind, generate, spline_block};
 
 /// The box's volume.
 const TRUTH: f64 = 120.0;
@@ -550,5 +550,60 @@ fn a_corner_beside_a_crossed_line_is_held() {
                 holds(&over_a_line(&c, 1.6), &format!("{start} -{n} +{m} {at:?}"));
             }
         }
+    }
+}
+
+/// The volume of a block over a polyline from `x = 0` to `10`, its back at `y = 5` and 3 high:
+/// a trapezium for each step, the steps even in `x`.
+fn under(ys: &[f64]) -> f64 {
+    let step = 10.0 / (ys.len() - 1) as f64;
+    let areas = ys.windows(2).map(|w| step * (5.0 - 0.5 * (w[0] + w[1])));
+    3.0 * areas.sum::<f64>()
+}
+
+/// A wall over a polyline of 20 spans: the rims' corners lie on the wall's knot lines, which
+/// their trims cross between two floats or at one. The columns end at the corners, and the
+/// corners cost nothing (a strip that ends beside its corner took a run or a split for each).
+#[test]
+fn a_wall_over_a_spline_costs_no_more_for_its_corners() {
+    let ys: Vec<f64> = (0..=20)
+        .map(|i| 1.0 + 0.3 * f64::from(i * 7 % 5) / 4.0)
+        .collect();
+    let net: Vec<[f64; 2]> = ys
+        .iter()
+        .zip(0..)
+        .map(|(&y, i)| [0.5 * f64::from(i), y])
+        .collect();
+    for shift in [ParamShift::NONE, ParamShift::try_affine(0.37, 0.3).unwrap()] {
+        let mut k = vec![0.0];
+        k.extend((0..=20).map(|i| f64::from(i) / 20.0));
+        k.push(1.0);
+        let doc = Document::default();
+        let mut s = spline_block((1, &k), &net, 5.0, [0.0, 3.0], &doc).unwrap();
+        if shift != ParamShift::NONE {
+            let on = [(Extent1d::new(0.0, 1.0).unwrap(), shift)];
+            s.draft.split_edge_into(s.foot, &on).unwrap();
+        }
+        let b = finish(s.draft);
+        let mut budget = Budget::new(1_000_000);
+        let v = enclose_volume(&b, 1e-9, &mut budget, &Stop::new()).unwrap();
+        assert!(v.settle == Settle::Reached && v.cells <= 164, "{v:?}");
+        assert!(budget.used() <= 5200, "{}", budget.used());
+        // the closed form is rounded some ten times
+        let miss = (v.lo - under(&ys)).max(under(&ys) - v.hi);
+        assert!(miss < 1e-12, "{v:?}, {}", under(&ys));
+    }
+}
+
+/// Where a corner at no float leaves a range wider than asked, the enclosure says so once
+/// little else is left of it, and does not go on to the cell cap.
+#[test]
+fn a_width_out_of_reach_ends_soon() {
+    for (d, by) in [(1.03e-9, 0.37), (1.03e-6, 1e3)] {
+        let b = on_charts(d, ParamShift::try_affine(by, 1.0).unwrap());
+        let mut budget = Budget::new(20_000);
+        let v = enclose_volume(&b, 1e-9, &mut budget, &Stop::new()).unwrap();
+        assert!(v.holds(TRUTH) && v.settle == Settle::Floor, "{v:?}");
+        assert!(v.width() < 1e-4 && v.cells < 500, "{v:?}");
     }
 }

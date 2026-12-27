@@ -101,7 +101,8 @@ pub enum Settle {
     Reached,
     /// It holds [`CELL_BUDGET`] cells.
     CellCap,
-    /// No cell can be split further: the arithmetic's floor.
+    /// No cell can be split further, or the most of what is left is in cells that cannot:
+    /// the arithmetic's floor.
     Floor,
 }
 
@@ -1478,6 +1479,9 @@ struct Engine<'a, 'm> {
     /// in or out times the epsilon, summed; a cell once huge and then refined away can
     /// leave the sums far from the cells', and they are summed afresh when it shows.
     drift: f64,
+    /// The width of the cells that refine no further and may hold a corner at no float
+    /// ([`loose`]): every enclosure to come is at least so wide.
+    stuck: f64,
     /// The curves' recent coefficient sets.
     memo: Memo<'a>,
     /// Each face's knot spans' ranges of `(z0 - z) J` read so far ([`span_g`]), by face and
@@ -1933,12 +1937,12 @@ impl<'a> Engine<'a, '_> {
         let (mut wt, mut ws) = (0.0, 0.0);
         let mut from = t0;
         for to in cuts.iter().copied().chain([t1]) {
-            self.charge(face, n)?;
             // Where a join may lie inside the run, at no float, the integrand's range.
             let n = match (trace, p.path) {
                 (Trace::Trim, Path::Curve(c)) if loose(c, from, to, n) => 0,
                 _ => n,
             };
+            self.charge(face, n)?;
             let part = Self::series_part(
                 &mut self.memo,
                 (&p, trace),
@@ -2091,7 +2095,12 @@ impl<'a> Engine<'a, '_> {
             let phi = eval(fc, &ut, &Self::span_v(ends, &vt, &sv), near)?;
             Ok(Self::integrand(&phi, flux, top))
         };
-        let mid = series(Ivl::from(tm), Ivl::from(sm), n, false)?;
+        // perf: at degree 0 the remainder is all, and nothing is read at the middle.
+        let mid = if n == 0 {
+            Ser::lift(0.0)
+        } else {
+            series(Ivl::from(tm), Ivl::from(sm), n, false)?
+        };
         let over = series(Ivl::new(t0, t1), Ivl::new(s0, s1), n + 1, true)?;
         let (it, at) = moments(
             Ivl::from(t0) - Ivl::from(tm),
@@ -2143,11 +2152,16 @@ impl<'a> Engine<'a, '_> {
         self.strip_runs(cell, (face, strip), &ends)
     }
 
-    /// The runs of a strip's cell ([`Engine::runs`]), each charged.
+    /// The runs of a strip's cell ([`Engine::runs`]), each charged: a series, or a range
+    /// where a join may lie inside at no float, as for a span's runs.
     fn charge_runs(&mut self, c: &Cell, at: (usize, usize)) -> Result<Vec<f64>, MassError> {
         let ends = self.runs(c, at);
-        for _ in &ends {
-            self.charge(at.0, STRIP_ORDER)?;
+        let mut run = *c;
+        for &to in &ends {
+            run.t1 = to;
+            let ranged = ends.len() > 1 && self.loose(&run, at);
+            self.charge(at.0, if ranged { 0 } else { STRIP_ORDER })?;
+            run.t0 = to;
         }
         Ok(ends)
     }
@@ -2576,16 +2590,16 @@ impl<'a> Engine<'a, '_> {
 
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
     fn run(&mut self, done: impl Fn(Ivl) -> bool) -> Result<(Ivl, Settle), MassError> {
-        self.run_unless(done, |_, _| false)
+        self.run_unless(done, |_, _, _| false)
     }
 
-    /// [`Engine::run`], ended as at the floor once `spent(inner, corners)` says, of the
-    /// enclosure without the caps' bound and of that bound, that no refinement can bring
-    /// about `done`.
+    /// [`Engine::run`], ended as at the floor once `spent(inner, corners, stuck)` says, of the
+    /// enclosure without the caps' bound, of that bound and of [`Engine::stuck`], that no
+    /// refinement can bring about `done`.
     fn run_unless(
         &mut self,
         done: impl Fn(Ivl) -> bool,
-        spent: impl Fn(Ivl, f64) -> bool,
+        spent: impl Fn(Ivl, f64, f64) -> bool,
     ) -> Result<(Ivl, Settle), MassError> {
         let mut best = self.total();
         let (mut next_check, mut next_resum) = (0, 0);
@@ -2606,8 +2620,11 @@ impl<'a> Engine<'a, '_> {
                 next_check = self.cells.len() + self.cells.len() / 8 + 1;
             }
             let quick = Ivl::new(self.lo + self.set.whole.lo, self.hi + self.set.whole.hi);
-            if self.open == 0 && spent(quick, self.set.corners) && self.cells.len() >= next_spent {
-                if spent(self.inner(), self.set.corners) {
+            if self.open == 0
+                && spent(quick, self.set.corners, self.stuck)
+                && self.cells.len() >= next_spent
+            {
+                if spent(self.inner(), self.set.corners, self.stuck) {
                     return Ok((intersect(best, self.total()), Settle::Floor));
                 }
                 next_spent = self.cells.len() + self.cells.len() / 8 + 1;
@@ -2632,8 +2649,21 @@ impl<'a> Engine<'a, '_> {
             if !current {
                 continue;
             }
-            self.refine(e.cell)?;
+            if !self.refine(e.cell)? && self.holds_corner(e.cell) {
+                self.stuck += e.width;
+            }
         }
+    }
+
+    /// Whether cell `i` may hold a corner of a moved pcurve, at no float ([`loose`]).
+    fn holds_corner(&self, i: usize) -> bool {
+        self.cells.get(i).is_some_and(|c| match c.kind {
+            Kind::Strip { face, strip } => self.loose(c, (face, strip)),
+            Kind::Span { face, piece, .. } | Kind::Column { face, piece } => {
+                let p = self.face(face).and_then(|f| f.pieces.get(piece));
+                p.is_some_and(|p| matches!(p.path, Path::Curve(x) if loose(x, c.t0, c.t1, ORDER)))
+            }
+        })
     }
 }
 
@@ -2914,7 +2944,8 @@ enum Start {
 /// What an enclosure is refined for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Goal {
-    /// A width: refining is worth its cost to the end.
+    /// A width: refining is worth its cost to the end, unless corners at no float leave it
+    /// wider than asked and most of what is left is theirs.
     Width,
     /// A sign, and what is asked only of a decided one: over once [`signless`].
     Sign,
@@ -2952,7 +2983,14 @@ fn settle(
         0.0
     };
     let done = |x: Ivl| done(padded(x, pad));
-    let spent = |inner: Ivl, corners: f64| goal == Goal::Sign && signless(inner, corners, pad);
+    let spent = |inner: Ivl, corners: f64, stuck: f64| match goal {
+        Goal::Sign => signless(inner, corners, pad),
+        // The rest refined to the end would halve the width at most. perf: such a body went
+        // on to the cell cap, some seconds.
+        Goal::Width => {
+            stuck > 0.0 && inner.hi - inner.lo <= 2.0 * stuck && !done(Ivl::new(0.0, stuck))
+        }
+    };
     let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start), done, spent)?;
     Ok((padded(v, pad), settle, cells))
 }
@@ -2964,7 +3002,7 @@ fn settle_nets(
     stop: &Stop,
     (nets, start): (Nets, Start),
     done: impl Fn(Ivl) -> bool,
-    spent: impl Fn(Ivl, f64) -> bool,
+    spent: impl Fn(Ivl, f64, f64) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
         let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
@@ -2997,6 +3035,7 @@ fn build<'a, 'm>(
         hi: 0.0,
         open: 0,
         drift: 0.0,
+        stuck: 0.0,
         memo: Memo::new(),
         spans: BTreeMap::new(),
     };
@@ -3007,18 +3046,27 @@ fn build<'a, 'm>(
     let mut count = 0_usize;
     for f in &e.set.faces {
         let s = f.face.surface();
-        let pieces: Vec<ColumnEnds> = f.pieces.iter().map(|p| piece_ends(s, p, true)).collect();
+        // A strip's edge has its corners where its trim crosses the surface's lines (a wall
+        // over a spline): both the strip and its piece end their columns at the corner.
+        let edges: Vec<Joins> = f.strips.iter().map(edge_corners).collect();
+        let pieces: Vec<ColumnEnds> = f
+            .pieces
+            .iter()
+            .zip(strip_of_piece(&f.pieces, &f.strips))
+            .map(|(p, si)| piece_ends(s, p, si.and_then(|i| edges.get(i)), true))
+            .collect();
         let strips: Vec<ColumnEnds> = f
             .strips
             .iter()
-            .map(|st| {
+            .zip(&edges)
+            .map(|(st, edge)| {
                 let p = Piece {
                     path: Path::Curve(st.pcurve),
                     lo: st.lo,
                     hi: st.hi,
                     sign: 1.0,
                 };
-                piece_ends(s, &p, false)
+                piece_ends(s, &p, Some(edge), false)
             })
             .collect();
         for (x, j, _) in pieces.iter().chain(&strips) {
@@ -3400,18 +3448,40 @@ type ColumnEnds = (Vec<f64>, Joins, Vec<Bracket>);
 /// A strip's joins: its pcurve's (`joins`), and its edge's where the strip's Taylor form fails.
 /// No column ends at a join of the edge alone, so a strip's cell can have it inside.
 fn strip_joins(mut joins: Joins, st: &Strip<'_>) -> Joins {
-    if let Target::Curve(c) = st.edge {
-        let edge = edge_joins(c, st.lo, st.hi);
-        joins.extend(edge.into_iter().filter(|j| j.1 < STRIP_ORDER));
-        in_order(&mut joins);
-    }
+    joins.extend(edge_corners(st));
+    in_order(&mut joins);
     joins
+}
+
+/// The joins of a strip's edge where the strip's Taylor form fails.
+fn edge_corners(st: &Strip<'_>) -> Joins {
+    let Target::Curve(c) = st.edge else {
+        return Vec::new();
+    };
+    let mut joins = edge_joins(c, st.lo, st.hi);
+    joins.retain(|j| j.1 < STRIP_ORDER);
+    joins
+}
+
+/// The join of `joins` that a crossing found at `t` is, to its last bits; else `t`.
+/// perf: a column that ends beside its edge's corner, and not on it, has the corner inside:
+/// its strip is then bounded across it, and split there.
+fn at_corner(joins: &[(f64, usize)], t: f64) -> f64 {
+    let i = joins.partition_point(|j| j.0 < t);
+    let off = |x: f64| (x - t).abs();
+    [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| joins.get(i).map(|j| j.0))
+        .filter(|&x| few_ulps(x, t))
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+        .unwrap_or(t)
 }
 
 /// A piece's columns: split at its own breaks and where it crosses a break line.
 #[cfg(test)]
 fn piece_columns(s: &Surface, p: &Piece<'_>) -> Vec<(f64, f64)> {
-    let (ends, joins, _) = piece_ends(s, p, false);
+    let (ends, joins, _) = piece_ends(s, p, None, false);
     columns_of(&ends, &joins, 1)
 }
 
@@ -3436,6 +3506,11 @@ fn columns_of(ends: &[f64], joins: &[(f64, usize)], every: usize) -> Vec<(f64, f
         .collect()
 }
 
+/// Whether two column ends are too near for a column between them.
+fn few_ulps(a: f64, b: f64) -> bool {
+    (b - a).abs() <= 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0)
+}
+
 /// Sorted column ends with each interior end a few ulps from the one before it dropped
 /// (the last end moves onto the last kept place instead, so the first and last stay put).
 /// A column that thin is no column: its `t` cannot be halved, so a cell over it never
@@ -3444,14 +3519,13 @@ fn columns_of(ends: &[f64], joins: &[(f64, usize)], every: usize) -> Vec<(f64, f
 /// A dropped end can be a corner of the trim, however short the span is that it ends: the cell
 /// over it finds it in its piece's joins ([`Engine::joins`]).
 fn merge_close(ends: &[f64]) -> Vec<f64> {
-    let close = |a: f64, b: f64| b - a <= 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0);
     let mut out: Vec<f64> = Vec::with_capacity(ends.len());
     for (i, &e) in ends.iter().enumerate() {
         let last_end = i + 1 == ends.len();
         match out.last().copied() {
             // The first end stays; a close end after it goes unless it is the last.
-            Some(prev) if close(prev, e) && out.len() == 1 && !last_end => {}
-            Some(prev) if close(prev, e) && out.len() > 1 => {
+            Some(prev) if few_ulps(prev, e) && out.len() == 1 && !last_end => {}
+            Some(prev) if few_ulps(prev, e) && out.len() > 1 => {
                 if last_end {
                     out.pop();
                     out.push(e);
@@ -3464,9 +3538,10 @@ fn merge_close(ends: &[f64]) -> Vec<f64> {
 }
 
 /// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins;
+/// a crossing at a corner of its edge (`edge`, [`edge_corners`]) is put on it ([`at_corner`]);
 /// with `prove` on a net, a proved bracket about each crossing whose sides its point
 /// enclosures decide.
-fn piece_ends(s: &Surface, p: &Piece<'_>, prove: bool) -> ColumnEnds {
+fn piece_ends(s: &Surface, p: &Piece<'_>, edge: Option<&Joins>, prove: bool) -> ColumnEnds {
     // Only a net's cells take a bracket apart ([`Engine::slivers`]).
     let prove = prove && patch::net_of(s).is_some();
     let pts: Vec<(f64, Point2)> = (0..=SAMPLES)
@@ -3504,7 +3579,8 @@ fn piece_ends(s: &Surface, p: &Piece<'_>, prove: bool) -> ColumnEnds {
                 let q = p.point(t);
                 if k == 0 { q.x } else { q.y }
             };
-            for c in crossings(samples, lines, coord) {
+            for mut c in crossings(samples, lines, coord) {
+                c.at = edge.map_or(c.at, |e| at_corner(e, c.at));
                 ends.push(c.at);
                 let side = |t: f64| {
                     let x = p
@@ -3835,7 +3911,7 @@ fn thick_sign_of(
         let mut thin: Option<f64> = None;
         let v = loop {
             let t = thin.unwrap_or(gate);
-            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c| spent(x, c, t))?;
+            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c, _| spent(x, c, t))?;
             if decided(v) || !inside(v, t) {
                 break v;
             }
@@ -3866,7 +3942,7 @@ fn thick_sign_of(
         let t = thin.unwrap_or(0.0);
         let (w, _) = e.run_unless(
             |x| decided(x) || (thin.is_some() && inside(x, t)),
-            |x, c| {
+            |x, c, _| {
                 if thin.is_some() {
                     spent(x, c, t)
                 } else {
@@ -4897,6 +4973,7 @@ mod tests {
             hi: 0.0,
             open: 0,
             drift: 0.0,
+            stuck: 0.0,
             memo: Memo::new(),
             spans: BTreeMap::new(),
         };

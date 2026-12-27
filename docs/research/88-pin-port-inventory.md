@@ -174769,6 +174769,19 @@ Each repair is the author's commit, with ours after it where named.
 
 One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
 
+## PF10832 as built (2026-12-28): the volume enclosure knows the corners of an edge alone and of a moved pcurve (PR #1029, on PR #1020)
+
+`scx-mass/src/enclose.rs`, `breaks.rs`. A strip's joins are its pcurve's and its edge's, and a split cell across joins is the sum of its runs. A pcurve through a chart on a moved parameter has its corners between floats: each is told as two joins, one on either side, and a run that may hold the corner itself is read by its range.
+
+Three additions of ours, for the cost and the end of a refinement:
+- A column ends on its edge's corner where it was found beside it by a few ulps (`at_corner`). A wall over a spline crosses its own knot lines there, and with the corner inside each such column the plain body took twice the instructions of main; it now takes 3 to 6 % fewer than main.
+- A run read by its range is charged as one, and nothing is read at its middle.
+- An enclosure asked for a width ends at the floor once cells that hold a corner at no float are wider together than the width and at least half of what is left. It went on to the cell cap or the budget's end.
+
+Against exact volumes (rational arithmetic over the spline) of 3,330 enclosures of blocks over random splines of degree 1 to 3, with short spans, moved and stretched rims, split rims and places out to 1e4: main missed the volume in 29, by up to 15 mm3; now none. On 187 recorded bodies of the repository's tests no answer changed, and the work is within 1.5 % but for one sign (3 %).
+
+Dearer than main: a rim whose pcurve is moved through a chart, up to 1.9 times the instructions for polylines (300 spans), 1.2 times for cubics. Its corners are read twice where main read past them. Integrating such a piece in the curve's own parameter, where its knots are floats, would save that and reach any width; open.
+
 ## PF10811 as built (2026-12-27): the volume's enclosure keeps the corners its columns drop (#1020)
 
 `scx-mass` `enclose.rs`, `patch.rs`. `merge_close` drops a column end within 8 eps of another one, and that end can be a corner of the trim. The cell over it read the formula of one side: a box of 120 was proved at 90. Each piece and strip now always keeps its joins, and a cell with one inside is taken apart there; a run one float wide is read about its start where its middle rounds onto its end.
