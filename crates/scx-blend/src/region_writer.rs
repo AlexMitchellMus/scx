@@ -176,7 +176,7 @@ fn numerators_moved(
             .zip(by.iter().zip(periods))
             .all(|((&a, &b), (&k, period))| {
                 let step = Ivl::from(k) * Ivl::from(period.unwrap_or(0.0)) * Ivl::from(w);
-                let share = period.map_or(a.abs(), |p| p * w);
+                let share = period.map_or_else(|| a.abs(), |p| p * w);
                 (Ivl::from(b) - Ivl::from(a) - step).mag() <= MOVE_ROUNDINGS * share
                     || (a == b && k == 0.0)
             })
