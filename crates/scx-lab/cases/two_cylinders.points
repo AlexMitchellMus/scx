@@ -1,5 +1,5 @@
 points 1
-pin 0b976da3bc
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point square_union
   note Two cylinders crossing square, united, no blend.
@@ -11,7 +11,7 @@ point square_union
   param rb 0.5
   param rim halves
   param size 0.1
-  pin {"area":50.444952944844665,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644803}
+  pin {"area":50.444952944844665,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.4457304176448}
   expect match
 
 point square_union_nurbs
@@ -37,7 +37,7 @@ point square_round
   param rb 0.5
   param rim halves
   param size 0.1
-  pin {"area":50.372152911418134,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031598}
+  pin {"area":50.372152911418134,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031595}
   expect match
 
 point square_round_nurbs
@@ -63,7 +63,7 @@ point lean60_chamfer
   param rb 0.5
   param rim halves
   param size 0.1
-  pin {"area":50.216819283879275,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.466009282993223}
+  pin {"area":50.21681928387928,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.46600928299322}
   expect truth 20.465451 tol 0.000001 bug equal-chamfer-distance-held-at-one-station
 
 point lean60_chamfer_nurbs
@@ -89,7 +89,7 @@ point lean15_round
   param rb 0.5
   param rim halves
   param size 0.05
-  pin {"area":53.08845085515728,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21.147512627252766}
+  pin {"area":53.08845085515727,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21.14751262725276}
   expect match
 
 point lean15_round_nurbs
@@ -104,6 +104,8 @@ point lean15_round_nurbs
   param size 0.05
   pin {"area":53.08843970715826,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":21.14751262725277}
   expect match
+  twin pin pin-lean-round-split-on-nets faces:8/10 right=both
+  equivalence explained both forms round the same joint; the pin splits two of the round's faces on the images and not on the cylinders
 
 point tangent_walls_round
   note The cylinders' walls tangent (rb = 1, equal radii), rounded: both build it (scx refused blend_via_setback until r16).
@@ -116,7 +118,7 @@ point tangent_walls_round
   param rb 1.0
   param rim halves
   param size 0.1
-  pin {"area":57.87163453597787,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910893996}
+  pin {"area":57.87163453597787,"edges":13,"faces":8,"outcome":"valid","rank":4,"vertices":7,"volume":25.613043910893992}
   expect match
 
 point tangent_walls_round_nurbs
@@ -382,7 +384,7 @@ point seam_beside_corner_15
   param rb 0.49
   param rim halves
   param size 0.11
-  pin {"area":52.8553821578337,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":21.052627673321112}
+  pin {"area":52.8553821578543,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":21.05262767332137}
   expect match
 
 point seam_beside_corner_15_nurbs
@@ -400,7 +402,7 @@ point seam_beside_corner_15_nurbs
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
   twin scx PF7209 verdict right=analytic
-  twin pin PF7209 undecided-shape right=undecided
+  twin pin PF7209 faces:8/10,undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
 
 point seam_beside_corner_16
@@ -413,7 +415,7 @@ point seam_beside_corner_16
   param rb 0.49
   param rim halves
   param size 0.11
-  pin {"area":52.23018745806512,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":20.909977002799252}
+  pin {"area":52.23018739035749,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":20.909977002799483}
   expect match
 
 point seam_beside_corner_16_nurbs
@@ -431,7 +433,7 @@ point seam_beside_corner_16_nurbs
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
   twin scx PF7209 verdict right=analytic
-  twin pin PF7209 undecided-shape right=undecided
+  twin pin PF7209 faces:8/10,undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
 
 point end_on_both_ways
