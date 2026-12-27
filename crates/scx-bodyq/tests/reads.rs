@@ -1057,3 +1057,98 @@ fn a_nearest_query_stopped_or_without_budget_charges_nothing() {
         "{none:?}"
     );
 }
+
+/// A cube of side 2 whose corner (0, 2, 2) stands 0.0075 out along x, on edges 9e-6 out, each
+/// recorded to 0.005: a finished body, and the corner is past the boxes of its faces, which are
+/// grown by 0.005 alone. From (10, 2, 2) the corner is 9.9925 away and those boxes 9.995; the
+/// near side of a second cube, on the other side of the point, is 9.99497 away.
+fn a_loose_corner_and_a_wall(corner_first: bool) -> Brep {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let cube = |x: f64, y: f64, z: f64| {
+        let frame = Frame::new(pt(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        block(&frame, [mm(2.0); 3], &doc()).unwrap().body
+    };
+    let first = cube(-2.0, 0.0, 0.0);
+    let record = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(mm(0.005)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let at = pt(0.0, 2.0, 2.0);
+    let corner = first.vertices().find(|v| v.point() == at).unwrap().id();
+    let mut draft = first.edit();
+    for e in first.edges().filter(|e| e.ends().contains(&corner)) {
+        let edge = draft.edge_mut(e.id()).unwrap();
+        if let EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(line),
+            ..
+        } = &mut edge.shape
+        {
+            let o = line.origin();
+            *line = scx_curve::Line::new(pt(o.x + 9e-6, o.y, o.z), line.direction()).unwrap();
+        }
+        edge.accuracy.clone_from(&record);
+    }
+    let vertex = draft.vertex_mut(corner).unwrap();
+    vertex.point = pt(0.0075, 2.0, 2.0);
+    vertex.accuracy = record;
+    let (first, _) = draft.finish(&doc()).unwrap();
+    let second = cube(20.0 - 0.00503, 1.0, 1.0);
+    let both = if corner_first {
+        [&first, &second]
+    } else {
+        [&second, &first]
+    };
+    scx_brep::compound(&both, &doc()).unwrap().0
+}
+
+/// The nearest of all the faces is no farther than the nearest of any one of them, whichever body
+/// the corner is on, and with every face a NURBS surface.
+#[test]
+fn a_corner_outside_its_faces_boxes_is_not_left_out() {
+    for corner_first in [true, false] {
+        let body = a_loose_corner_and_a_wall(corner_first);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap();
+        assert_eq!(twin.rewritten.len(), 12, "{:?}", twin.kept);
+        for (body, plain) in [(&body, true), (&twin.body, false)] {
+            let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+            let (p, stop) = (pt(10.0, 2.0, 2.0), Stop::new());
+            let all = closest_to_point(body, &faces, &[], p, &mut b(), &stop);
+            let all = all.unwrap().unwrap();
+            for &f in &faces {
+                let one = closest_to_point(body, &[f], &[], p, &mut b(), &stop);
+                let one = one.unwrap().unwrap();
+                assert!(one.distance >= all.distance, "{f:?}: {one:?}, all: {all:?}");
+            }
+            assert!(near(all.distance.mm(), 10.0 - 0.0075), "{all:?}");
+            assert!(all.exact || !plain, "{all:?}");
+            let many = closest_to_points(body, &faces, &[p], &mut b(), &stop).unwrap();
+            assert_eq!(many, [Ok(Some(all))]);
+        }
+    }
+}
+
+/// The search in the tree is charged and stops: one unit short of its work it is exhausted,
+/// also where the last of the work is the tree's own, and with that work it answers.
+#[test]
+fn a_nearest_query_ends_where_its_budget_does() {
+    let body = holed(32);
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    for p in [pt(-1.0, 5.0, 1.0), pt(64.0, 5.0, 40.0)] {
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let got = closest_to_point(&body, &faces, &[], p, &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let (want, used) = ask(u64::MAX);
+        assert_eq!(ask(used).0, want);
+        assert!(want.is_ok());
+        for limit in 0..used {
+            let got = ask(limit).0;
+            assert!(
+                matches!(got, Err(BodyqError::Exhausted { .. })),
+                "{limit}: {got:?}"
+            );
+        }
+    }
+}

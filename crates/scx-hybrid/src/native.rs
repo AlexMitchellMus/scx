@@ -173,7 +173,9 @@ impl BrepSolid {
         let bounds = Aabb::from_points(bx.min(), bx.max()).map_err(|_| Error::Unknown)?;
         let faces = body.faces().map(Face::id).collect();
         let boxes = if report_domains {
-            body.faces().map(index::cover).collect::<Option<Vec<_>>>()
+            body.faces()
+                .map(Face::box_with_rim)
+                .collect::<Option<Vec<_>>>()
         } else {
             None
         };
