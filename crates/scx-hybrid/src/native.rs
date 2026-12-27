@@ -11,8 +11,7 @@ use primitive::Primitive;
 use report::Estimate;
 pub use report::{DistanceLimit, DistanceReport};
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, PointClass, classify_point, closest_to_point, cylinder_face, face_uv,
-    outward_plane,
+    BodyqError, PointClass, classify_point, closest_to_point, cylinder_face, face_uv, outward_plane,
 };
 use scx_brep::{Brep, Document, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_field::{Aabb, Error, Interval, Vec3};
@@ -57,6 +56,8 @@ pub struct BrepSolid {
     index: Option<index::FaceIndex>,
     // Indexed in full snapshot order, even when the initial search prunes faces.
     round_domains: Vec<bool>,
+    // Stored only for reflected spherical strips that we could enclose.
+    pole_bands: std::collections::BTreeMap<FaceId, (Extent3d, f64)>,
     legacy_limit: Option<u64>,
     // Point queries rely on the domain used to enclose each trimmed face.
     report_domains: bool,
@@ -159,9 +160,10 @@ fn within_latitudes(face: Face<'_>) -> bool {
         scx_surface::Surface::Cone(c) => face
             .uses()
             .all(|u| u.geom().stays(V, c.pole().v, c.slope() > 0.)),
-        scx_surface::Surface::Sphere(_) => face
-            .uses()
-            .all(|u| u.geom().stays(V, 0., true) && u.geom().stays(V, 1., false)),
+        scx_surface::Surface::Sphere(_) => face.uses().all(|u| {
+            u.geom().overrun(V, 0., true, 0.).is_some()
+                && u.geom().overrun(V, 1., false, 0.).is_some()
+        }),
         _ => true,
     }
 }
@@ -272,11 +274,24 @@ impl BrepSolid {
         } else {
             None
         };
-        let round_domains = body.faces().map(within_latitudes).collect();
+        let round_domains: Vec<_> = body.faces().map(within_latitudes).collect();
+        let pole_bands = body
+            .faces()
+            .zip(&round_domains)
+            .filter(|(face, within)| {
+                !**within && matches!(face.surface(), scx_surface::Surface::Sphere(_))
+            })
+            .filter_map(|(face, _)| {
+                let band = support::pole_band(face)?;
+                let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
+                Some((face.id(), (band, rim)))
+            })
+            .collect();
         Ok(Self {
             index: boxes.as_deref().and_then(index::FaceIndex::new),
             boxes,
             round_domains,
+            pole_bands,
             primitive: if report_domains {
                 Primitive::recognize(&body)
             } else {
@@ -430,6 +445,7 @@ impl BrepSolid {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<FaceId>, Error> {
+        use scx_surface::Surface;
         let hit = &search.hit;
         let zone = self.body.resolution().zone().mm();
         let limit = support::upper(p, hit, zone, 0.);
@@ -467,7 +483,7 @@ impl BrepSolid {
             {
                 continue;
             }
-            if let scx_surface::Surface::Sphere(s) = face.surface() {
+            if let Surface::Sphere(s) = face.surface() {
                 let gap = support::sphere(s, p);
                 // The trim edges have already been searched. If even
                 // the complete sphere has no closer point, no omitted
@@ -477,18 +493,26 @@ impl BrepSolid {
                 {
                     continue;
                 }
+                // The rim search has visited and charged every use.
+                // The ordinary meridian argument applies on the nominal
+                // patch up to the pole. Its cut and the reflected part
+                // must both be strictly farther than the witness.
+                if exterior
+                    && (0.0..=1.).contains(&foot.uv.y)
+                    && let Some((strip, rim)) = self.pole_bands.get(&id)
+                    && support::farther(Ivl::from(strip.separation_lower(p)), p, hit, zone, *rim)
+                {
+                    continue;
+                }
             }
-            if matches!(
-                face.surface(),
-                scx_surface::Surface::Sphere(_) | scx_surface::Surface::Nurbs(_)
-            ) {
+            if matches!(face.surface(), Surface::Sphere(_) | Surface::Nurbs(_)) {
                 for _ in face.uses() {
                     scx_field::charge(budget, stop, 1)?;
                 }
                 // All rim edges have already been compared. The spline
                 // control hull can exclude a closer interior point even
                 // when inversion lands inside the trim coincidence band.
-                if let scx_surface::Surface::Nurbs(n) = face.surface()
+                if let Surface::Nurbs(n) = face.surface()
                     && face
                         .net_reach()
                         .is_some_and(|uv| uv.is_contained_by(&n.domain(), 0.))
@@ -502,8 +526,8 @@ impl BrepSolid {
                 // Near also took the rim search. A foot in the trim band
                 // might itself be an interior minimum, so require the
                 // same proof over the entire retained spline domain.
-                let near_spline = foot.side == Some(UvSide::Near)
-                    && matches!(face.surface(), scx_surface::Surface::Nurbs(_));
+                let near_spline =
+                    foot.side == Some(UvSide::Near) && matches!(face.surface(), Surface::Nurbs(_));
                 if (exterior || near_spline)
                     && let Some(upper) = support::upper(p, hit, zone, rim)
                     && scx_bodyq::excludes_interior_minimum(
@@ -519,36 +543,42 @@ impl BrepSolid {
                 }
                 return Ok(Some(id));
             }
-            let gap = match outward_plane(&self.body, id) {
-                Ok(_) if exterior => continue,
-                Ok(_)
-                    if foot.side == Some(UvSide::Near)
-                        && let scx_surface::Surface::Plane(plane) = face.surface()
-                        && support::plane_beyond(plane.frame(), p, hit.point) =>
-                {
-                    continue;
-                }
-                Ok(plane) => support::plane(plane, p),
-                Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
-                    match cylinder_face(&self.body, id) {
-                        Ok(cylinder) => support::cylinder(cylinder, p),
-                        Err(BodyqError::Refused(BodyqRefusal::WrongSurface { .. })) => {
-                            return Ok(Some(id));
-                        }
-                        Err(e) => return Err(query_error(e)),
-                    }
-                }
-                Err(e) => return Err(query_error(e)),
-            };
+            if let Surface::Plane(plane) = face.surface()
+                && (exterior
+                    || (foot.side == Some(UvSide::Near)
+                        && support::plane_beyond(plane.frame(), p, hit.point)))
+            {
+                continue;
+            }
             // Never use a face's own upper estimate to dismiss that face.
-            if hit.member != Entity::Face(id) {
-                for _ in face.uses() {
-                    scx_field::charge(budget, stop, 1)?;
+            if hit.member == Entity::Face(id) {
+                return Ok(Some(id));
+            }
+            let gap = match face.surface() {
+                Surface::Plane(_) => {
+                    support::plane(outward_plane(&self.body, id).map_err(query_error)?, p)
                 }
-                let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
-                if support::farther(gap, p, hit, zone, rim) {
-                    continue;
+                Surface::Cylinder(_) => {
+                    support::cylinder(cylinder_face(&self.body, id).map_err(query_error)?, p)
                 }
+                Surface::Torus(t) if exterior || foot.side == Some(UvSide::Near) => {
+                    support::torus(t, p, budget, stop)?
+                }
+                _ => return Ok(Some(id)),
+            };
+            for _ in face.uses() {
+                scx_field::charge(budget, stop, 1)?;
+            }
+            let rim = face.rim_accuracy();
+            if support::farther(gap, p, hit, zone, rim.map_or(0., |a| a.length().mm())) {
+                continue;
+            }
+            if foot.side == Some(UvSide::Near)
+                && rim.is_none()
+                && let Surface::Cylinder(c) = face.surface()
+                && support::cylinder_tie(c, p, hit.point, hit.distance.mm())
+            {
+                continue;
             }
             return Ok(Some(id));
         }

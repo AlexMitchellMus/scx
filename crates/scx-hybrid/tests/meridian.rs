@@ -146,3 +146,138 @@ fn an_enclosed_void_is_not_an_exterior_anchor() -> Result<(), Error> {
     );
     Ok(())
 }
+
+fn imported_ball(text: &str) -> Result<BrepSolid, Error> {
+    let exchange = scx_p21::parse(text).map_err(|_| Error::Defect)?.exchange;
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(20_000_000);
+    let mut cx = plain.cx(&doc);
+    let mut import = scx_step::import(&exchange, &scx_step::ReadOptions::default(), &mut cx)
+        .map_err(|_| Error::Defect)?;
+    assert!(import.unbuilt.is_empty() && import.built.len() == 1);
+    let part = import.built.pop().ok_or(Error::Defect)?;
+    assert!(part.findings.is_clean());
+    BrepSolid::metered_only(part.body)
+}
+
+// The spherical seam starts at asin(3/5) and ends at a stored zero
+// latitude parameter. Its exact angular sum crosses the pole by less
+// than one ulp. The same full circle, at z = 3, bounds the flat lid.
+fn truncated_ball() -> Result<BrepSolid, Error> {
+    let text = include_str!(
+        "../../scx-difftest/tests/data/sc-calls/step/fa50e5e56ab5d9ec95f8a4aae90624d2e45828e27dff79d25edbd653930c1bea.step"
+    );
+    imported_ball(text)
+}
+
+#[test]
+fn a_subdivided_spherical_trim_leaves_the_flat_as_the_nearest_face() -> Result<(), Error> {
+    let solid = imported_ball(include_str!(
+        "../../scx-step/tests/data/ball_two_flats_seam_runs_on_to_a_pole.step"
+    ))?;
+    // The retained unit ball lies between parallel cuts. The cap of radius
+    // r is at height sqrt(1 - r*r) along n. The projected point lies inside
+    // that disk, so its plane distance is attained.
+    let p = [-1., 0., 1.];
+    let h = 0.7435226802606485 + 0.5798944957419776;
+    let r = 0.8279239644406157;
+    assert!(2. - h * h < r * r);
+    let want = h - (1_f64 - r * r).sqrt();
+    let got = solid.query(p, &mut Budget::unlimited(), &Stop::new())?;
+    assert!((got - want).abs() < 1e-12);
+    Ok(())
+}
+
+#[test]
+fn an_unpaired_seam_cannot_use_the_reflected_strip() -> Result<(), Error> {
+    // The STEP import leaves the collapsed edge exactly on the pole.
+    // The seam crossing alone does not establish a covered point domain.
+    let solid = truncated_ball()?;
+    let p = [-0.007962861886828449, -4.001179683242493, 3.006370289509462];
+    assert_eq!(
+        solid.query(p, &mut Budget::unlimited(), &Stop::new()),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}
+
+// Give the imported seam a collapsed edge on the same side of the
+// pole as the overrun. Recheck the edited body before sampling it.
+fn paired_pole() -> Result<BrepSolid, Error> {
+    use scx_brep::{EdgeShape, UseGeom};
+    use scx_curve::{Curve2, Line2};
+    let body = truncated_ball()?.body().clone();
+    let doc = Document::with_resolution(body.resolution());
+    let (face, edge) = body
+        .faces()
+        .find_map(|f| {
+            f.uses()
+                .find(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+                .map(|u| (f.id(), u.edge().id()))
+        })
+        .ok_or(Error::Defect)?;
+    let mut draft = body.into_draft();
+    draft
+        .edit_face(face, |record| {
+            let u = record
+                .loops
+                .iter_mut()
+                .flat_map(|l| &mut l.uses)
+                .find(|u| u.edge == edge)
+                .ok_or(Error::Defect)?;
+            let UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                ..
+            } = &mut u.geom
+            else {
+                return Err(Error::Defect);
+            };
+            let mut origin = line.origin();
+            assert_eq!(origin.y, 0.);
+            origin.y = -f64::EPSILON;
+            *line = Line2::new(origin, line.direction()).map_err(|_| Error::Defect)?;
+            Ok(())
+        })
+        .ok_or(Error::Defect)??;
+    let body = draft.finish(&doc).map_err(|_| Error::Defect)?.0;
+    let mut plain = PlainCx::with_budget(20_000_000);
+    scx_check::contract(&body, &mut plain.cx(&doc), scx_check::Contacts::Manifold)
+        .map_err(|_| Error::Defect)?;
+    BrepSolid::metered_only(body)
+}
+
+#[test]
+fn a_decisive_whole_sphere_gap_keeps_its_original_work_limit() -> Result<(), Error> {
+    let solid = paired_pole()?;
+    let p = [
+        -3.9946914254087815,
+        -0.008257782697450474,
+        3.0021234298364874,
+    ];
+    // A direct projection on the lid already wins at this point. The
+    // pole check must not add another walk over the rim.
+    let d = solid.query(p, &mut Budget::new(11), &Stop::new())?;
+    let [_, _, z] = p;
+    assert_eq!(d, z - 3.);
+    Ok(())
+}
+
+#[test]
+fn the_reflected_pole_strip_cannot_beat_a_distant_lid_rim() -> Result<(), Error> {
+    let solid = paired_pole()?;
+    // Outside the lid disk and above it. The radial foot lies on the
+    // removed cap, so the closest point belongs to the radius-four rim.
+    let p = [-0.007962861886828449, -4.001179683242493, 3.006370289509462];
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let d = solid.query(p, &mut work, &stop)?;
+    let [x, y, z] = p;
+    let want = scx_num::fmath::hypot(scx_num::fmath::hypot(x, y) - 4., z - 3.);
+    assert!((d - want).abs() < 1e-12);
+    let query = |limit| solid.query(p, &mut Budget::new(limit), &stop);
+    assert_eq!(query(work.used()), Ok(d));
+    assert_eq!(query(work.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(query(0), Err(Error::Cancelled));
+    Ok(())
+}
