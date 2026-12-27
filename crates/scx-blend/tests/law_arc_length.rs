@@ -1070,8 +1070,8 @@ fn a_fold_beside_the_tip_is_refused_not_built() {
 /// end (row PF10340), as a split beside a knot leaves it. The trace took the edge's planes to fold
 /// there and ran along the ball's centres, whose parameter is their own length: the law's radius
 /// was that of another place of the edge, up to 0.068 mm off, and the volume 0.08 to 0.22 off with
-/// nothing said. The trace may refuse such an edge; what it builds has the law's volume, from
-/// either end.
+/// nothing said. Under full proofs the trace may refuse such an edge; what it builds has the law's
+/// volume, from either end. Under sampled ones it builds both.
 #[test]
 fn a_law_on_an_edge_cut_just_past_a_knot_is_never_read_elsewhere() {
     let p = |x: f64, y: f64| Point2::new(x, y);
@@ -1136,7 +1136,12 @@ fn a_law_on_an_edge_cut_just_past_a_knot_is_never_read_elsewhere() {
             let settings = Settings::new().with_proofs(proofs);
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            if let Ok(out) = blend_with(&body, &[ask], &BlendOptions::default(), &mut cx) {
+            let got = blend_with(&body, &[ask], &BlendOptions::default(), &mut cx);
+            assert!(
+                got.is_ok() || proofs != Proofs::Sample,
+                "{from:?}: refused"
+            );
+            if let Ok(out) = got {
                 let v = vol(&out.done.body);
                 assert!(
                     rel(v, truth) < 1e-6,
