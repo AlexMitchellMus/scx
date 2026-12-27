@@ -122,6 +122,9 @@
 //! **Range along a direction.** [`face_range_along`] is a certified interval of `d . p` over a
 //! face (its surface's interval range met with its box), for proofs that a face, a lump or a
 //! body lies on one side of a plane.
+//!
+//! **Either side of a plane.** [`meet_at_rims_on_a_plane`] proves that two curved faces lie on
+//! either side of a plane both have a rim on, so that they meet nowhere but along those rims.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -146,6 +149,7 @@ mod edge_contacts;
 mod edge_end;
 mod edge_projection;
 mod edge_samples;
+mod either_side;
 mod error;
 mod face_chain;
 mod face_chart;
@@ -259,6 +263,7 @@ pub use edge_projection::{
     end_tangent_circle_projection, project_edges, projected_edge,
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
+pub use either_side::meet_at_rims_on_a_plane;
 pub use error::{
     BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,
 };
