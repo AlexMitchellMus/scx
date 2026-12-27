@@ -40,7 +40,7 @@
 //! ([`Loft::with_folds`](super::Loft::with_folds)) is not read.
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
@@ -107,6 +107,7 @@ pub(super) fn crossing(
     caps: [Option<Vec3>; 2],
     level: Option<Vec3>,
     zone: f64,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Necks, LoftError> {
     let &Walls { skin, us, .. } = walls;
@@ -141,7 +142,7 @@ pub(super) fn crossing(
             apart: None,
         }));
     }
-    passes(skin, zone, stop)?;
+    passes(skin, zone, budget, stop)?;
     Ok(Necks::of(copies, neck))
 }
 
@@ -182,6 +183,7 @@ pub(super) fn crossing_alone(
     walls: &Walls<'_>,
     round: bool,
     zone: f64,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Necks, LoftError> {
     let &Walls { skin, us, .. } = walls;
@@ -199,7 +201,7 @@ pub(super) fn crossing_alone(
             apart: None,
         }));
     }
-    passes(skin, zone, stop).map_err(|e| {
+    passes(skin, zone, budget, stop).map_err(|e| {
         // A flat wall that turns round would be refused by its width when its face is made: that
         // says what crosses.
         let through = matches!(e, LoftError::Refused(LoftRefusal::PassesThrough { .. }));

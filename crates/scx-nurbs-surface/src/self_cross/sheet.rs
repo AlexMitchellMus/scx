@@ -4,8 +4,8 @@
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 
-use super::{Cell, Range};
-use crate::{About, NurbsSurface, ParamAxis};
+use super::{Cell, Halt, Range, Work};
+use crate::{About, NurbsSurface, ParamAxis, Result};
 
 /// A box in space or of vectors.
 pub(super) type Box3 = [Ivl; 3];
@@ -39,6 +39,8 @@ pub(super) fn dual(a: Vec3, b: Vec3) -> Option<[Vec3; 2]> {
 pub(super) struct Sheet<'a> {
     pub(super) net: &'a NurbsSurface<3>,
     pub(super) zone: f64,
+    /// The units a point or a piece is charged.
+    pub(super) units: usize,
     pub(super) domain: Cell,
     /// The knot lines each way.
     pub(super) breaks: [Vec<f64>; 2],
@@ -52,18 +54,26 @@ pub(super) struct Sheet<'a> {
 
 impl<'a> Sheet<'a> {
     /// `None` where a weight is not positive.
-    pub(super) fn new(net: &'a NurbsSurface<3>, zone: f64) -> Option<Self> {
+    pub(super) fn new(
+        net: &'a NurbsSurface<3>,
+        zone: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Self>> {
+        // The weights and the end rows are walked.
+        work.step(net.points().points().len())?;
         if net
             .weights()
             .is_some_and(|w| w.points().iter().any(|&w| w.is_nan() || w <= 0.0))
         {
-            return None;
+            return Ok(None);
         }
         let dom = net.domain();
         let axes = [ParamAxis::U, ParamAxis::V];
-        Some(Self {
+        let [p, q] = axes.map(|axis| net.degree(axis) + 1);
+        Ok(Some(Self {
             net,
             zone,
+            units: (p * q).div_ceil(16),
             domain: [[dom.x_min(), dom.x_max()], [dom.y_min(), dom.y_max()]],
             breaks: axes.map(|axis| {
                 net.knot_vector(axis)
@@ -81,7 +91,7 @@ impl<'a> Sheet<'a> {
                     .collect()
             }),
             closed: axes.map(|axis| net.closes(axis)),
-        })
+        }))
     }
 
     /// Where the knot lines cut `range` of the parameter `axis`.
@@ -99,9 +109,13 @@ impl<'a> Sheet<'a> {
             .collect()
     }
 
-    /// `Su` and `Sv` over `cell`, part by part between its knot lines; `None` where they cannot be
-    /// enclosed.
-    pub(super) fn partials(&self, cell: Cell) -> Option<Vec<[Box3; 2]>> {
+    /// `Su` and `Sv` over `cell`, part by part between its knot lines; unproved where they cannot
+    /// be enclosed.
+    pub(super) fn partials(
+        &self,
+        cell: Cell,
+        work: &mut Work<'_>,
+    ) -> core::result::Result<Vec<[Box3; 2]>, Halt> {
         let [us, vs] = [self.cuts(0, cell[0]), self.cuts(1, cell[1])];
         let over = |[lo, hi]: Range| Ivl::new(lo, hi);
         let one = |u: Range, v: Range| -> Option<[Box3; 2]> {
@@ -113,9 +127,14 @@ impl<'a> Sheet<'a> {
             let finite = along.iter().flatten().all(|x| x.is_finite());
             finite.then_some(along)
         };
-        us.iter()
-            .flat_map(|&u| vs.iter().map(move |&v| one(u, v)))
-            .collect()
+        let mut out = Vec::new();
+        for &u in &us {
+            for &v in &vs {
+                work.piece(self.units)?;
+                out.push(one(u, v).ok_or(Halt::Unproved)?);
+            }
+        }
+        Ok(out)
     }
 
     /// How far apart `a` and `b` are along the parameter `axis`, round a closed side the short way.

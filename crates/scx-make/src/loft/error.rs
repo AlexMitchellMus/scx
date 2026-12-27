@@ -1264,7 +1264,7 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::PassesThrough { place, by }) => write!(
                 f,
                 "the loft passes through itself between sections, by {} mm at least, near ({}, {}, {})",
-                two_figures(*by),
+                super::apart::rounded_in(*by),
                 place.x,
                 place.y,
                 place.z
@@ -1593,6 +1593,7 @@ impl From<NurbsSurfaceError> for LoftError {
     fn from(e: NurbsSurfaceError) -> Self {
         match e {
             NurbsSurfaceError::Stopped(s) => Self::Stopped(s),
+            NurbsSurfaceError::Exhausted(x) => Self::Exhausted(x),
             other => Self::Defect(LoftDefect::Surface(other)),
         }
     }

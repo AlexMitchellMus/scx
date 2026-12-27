@@ -12,7 +12,7 @@
 //! zone on both sides. A crossing smaller than that is no reason to refuse. The search for it is by
 //! samples: a loft where it finds nothing is built as before, and no claim.
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
@@ -20,11 +20,13 @@ use scx_nurbs_surface::NurbsSurface;
 use super::error::{LoftError, LoftRefusal};
 
 /// Refuses `skin` where it is proved to pass through itself.
-pub(super) fn passes(skin: &NurbsSurface<3>, zone: f64, stop: &Stop) -> Result<(), LoftError> {
-    let found = skin
-        .crosses_itself(zone, stop)
-        .map_err(LoftError::Stopped)?;
-    let Some(found) = found else {
+pub(super) fn passes(
+    skin: &NurbsSurface<3>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LoftError> {
+    let Some(found) = skin.crosses_itself(zone, budget, stop)? else {
         return Ok(());
     };
     let [at, _] = found.at;

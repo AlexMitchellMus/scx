@@ -10,10 +10,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::self_cross::Crossing;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 
 const ZONE: f64 = 1.0e-5;
 
@@ -35,7 +35,104 @@ fn sheet(a: f64, off: [f64; 3]) -> NurbsSurface<3> {
 }
 
 fn asked(s: &NurbsSurface<3>) -> Option<Crossing> {
-    s.crosses_itself(ZONE, &Stop::new()).unwrap()
+    s.crosses_itself(ZONE, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+}
+
+/// A flat strip with `count` spans of degree 1 along one parameter and one along the other.
+fn strip(count: u32, turned: bool) -> NurbsSurface<3> {
+    let long: Vec<f64> = (0..=count).map(f64::from).collect();
+    let mut knots = vec![0.0];
+    knots.extend(&long);
+    knots.push(f64::from(count));
+    let long_knots = KnotVector::new(1, knots).unwrap();
+    let short = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = long.len();
+    if turned {
+        let points = [0.0, 1.0]
+            .into_iter()
+            .flat_map(|y| long.iter().map(move |&x| [x, y, 0.0]))
+            .collect();
+        NurbsSurface::new(short, long_knots, Net::new(2, rows, points).unwrap(), None).unwrap()
+    } else {
+        let points = long
+            .iter()
+            .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+            .collect();
+        NurbsSurface::new(long_knots, short, Net::new(rows, 2, points).unwrap(), None).unwrap()
+    }
+}
+
+/// More spans than the search has lines for: it ends before it reads or lists anything, whichever
+/// way they run and with no work allowed.
+#[test]
+fn a_surface_of_too_many_spans_costs_nothing() {
+    for turned in [false, true] {
+        for (count, read) in [(65_536, false), (256, false), (127, true)] {
+            let s = strip(count, turned);
+            let mut budget = Budget::unlimited();
+            assert_eq!(s.crosses_itself(ZONE, &mut budget, &Stop::new()), Ok(None));
+            // 127 spans of 4 are 509 lines; along v, 255 of 2 would do.
+            assert_eq!(budget.used() > 0, read, "{count} {turned}");
+        }
+        let s = strip(65_536, turned);
+        assert_eq!(
+            s.crosses_itself(ZONE, &mut Budget::new(0), &Stop::new()),
+            Ok(None)
+        );
+    }
+}
+
+/// The work is charged as it is done: with as much as it takes the answer is the same, and with
+/// less, down to none, it is said that the budget ran out, not that nothing was found.
+#[test]
+fn a_short_budget_is_said_to_have_run_out() {
+    for a in [1.0, -1.0] {
+        let s = sheet(a, [0.0; 3]);
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let found = s.crosses_itself(ZONE, &mut all, &stop);
+        assert_eq!(found.map(|f| f.is_some()), Ok(a > 0.0));
+        let used = all.used();
+        assert!(used > 10, "{used}");
+        let mut enough = Budget::new(used);
+        assert_eq!(s.crosses_itself(ZONE, &mut enough, &stop), found);
+        for limit in 0..used {
+            assert_eq!(
+                s.crosses_itself(ZONE, &mut Budget::new(limit), &stop),
+                Err(NurbsSurfaceError::Exhausted(Exhausted { limit })),
+                "a = {a}, {limit} of {used}"
+            );
+        }
+        // What the caller spent before counts.
+        let mut partly = Budget::new(used);
+        partly.charge(1).unwrap();
+        assert!(s.crosses_itself(ZONE, &mut partly, &stop).is_err());
+    }
+}
+
+#[test]
+fn a_set_stop_ends_the_search_even_where_there_is_none() {
+    let stop = Stop::new();
+    stop.set();
+    for s in [sheet(1.0, [0.0; 3]), strip(65_536, false)] {
+        assert_eq!(
+            s.crosses_itself(ZONE, &mut Budget::unlimited(), &stop),
+            Err(NurbsSurfaceError::Stopped(Stopped))
+        );
+    }
+}
+
+/// Under a negative zone two heights on one side would pass for one on either.
+#[test]
+fn a_zone_below_zero_is_refused() {
+    let s = sheet(-1.0, [0.0; 3]);
+    for zone in [-1.0e-5, -1.0, f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+        let e = s
+            .crosses_itself(zone, &mut Budget::unlimited(), &Stop::new())
+            .unwrap_err();
+        assert!(matches!(e, NurbsSurfaceError::Tolerance { .. }), "{e:?}");
+    }
 }
 
 #[test]

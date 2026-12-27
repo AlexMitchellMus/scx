@@ -542,7 +542,7 @@ fn uncapped_within(
     }
     let zone = cx.doc.resolution().zone().mm();
     let us = plan.cuts(&plan.plain.surface).us;
-    let found = crossing_alone(&plan.asked(&us), true, zone, cx.stop)?;
+    let found = crossing_alone(&plan.asked(&us), true, zone, budget, cx.stop)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
     made(&plan, cx).map_err(|e| named(e, skin, &us, zone))
@@ -587,22 +587,22 @@ fn loft_within(
     lies_back(&plan, &how.folds, zone, budget, stop)?;
     // A loft asked for with its folds may cross itself where they are.
     let marked = how.folds.iter().any(|f| !f.is_empty());
-    let crossed = |plan: &Plan| {
+    let crossed = |plan: &Plan, budget: &mut Budget| {
         if marked {
             Ok(Necks::default())
         } else {
-            plan.crossing(zone, stop)
+            plan.crossing(zone, budget, stop)
         }
     };
     // A refusal of crossing walls suggests an angle. The free skin is planned
     // again for it, so only a refused loft pays.
     let named = |e: LoftError, way: Way, budget: &mut Budget| -> MakeError {
-        apart::named(e, how, zone, stop, || {
+        apart::named(e, how, zone, budget, stop, |budget| {
             Plan::build(sections, how.ends, holds(way), *doc, budget, stop)
         })
         .into()
     };
-    let mut first = crossed(&plan);
+    let mut first = crossed(&plan, budget);
     if let Ok(found) = &mut first {
         plan.neck(core::mem::take(found), cx);
     }
@@ -624,7 +624,7 @@ fn loft_within(
             let mut plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
-            let found = crossed(&plan).map_err(|e| named(e, Way::Back, budget))?;
+            let found = crossed(&plan, budget).map_err(|e| named(e, Way::Back, budget))?;
             plan.neck(found, cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
@@ -694,7 +694,7 @@ fn loft_to_point_within(
     // PF1047).
     let mut plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
-    let found = plan.crossing(cx.doc.resolution().zone().mm(), cx.stop)?;
+    let found = plan.crossing(cx.doc.resolution().zone().mm(), budget, cx.stop)?;
     plan.neck(found, cx);
     made(&plan, cx)
 }
@@ -711,12 +711,18 @@ impl Plan {
     }
 
     /// [`crossing`](super::crossing::crossing) of its skin.
-    pub(super) fn crossing(&self, zone: f64, stop: &Stop) -> Result<Necks, LoftError> {
+    pub(super) fn crossing(
+        &self,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Necks, LoftError> {
         let us = self.cuts(&self.plain.surface).us;
         let level = self.placed.first().map(|on| on.n);
         let last = self.placed.last().filter(|_| self.apex.is_none());
         let caps = [level, last.map(|on| on.n)];
-        super::crossing::crossing(&self.asked(&us), &self.curves, caps, level, zone, stop)
+        let walls = self.asked(&us);
+        super::crossing::crossing(&walls, &self.curves, caps, level, zone, budget, stop)
     }
 
     /// Takes what [`crossing`](Self::crossing) read of the necks: the places to end a lobe at, and

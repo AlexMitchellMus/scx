@@ -2,12 +2,12 @@
 //! Where a surface may pass through itself, by samples: the pairs of cells of a mesh of it that
 //! cross (the [parent](super)'s rules).
 
-use scx_num::budget::{Stop, Stopped};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use super::Cell;
 use super::sheet::Sheet;
+use super::{Cell, Work};
+use crate::{NurbsSurface, ParamAxis, Result};
 
 /// How many parts each span along `u` and `v` begins with where the surface is straight that way.
 const PARTS: [u32; 2] = [4, 2];
@@ -83,13 +83,33 @@ struct Mesh<'a> {
     blocks: Vec<Block>,
 }
 
+/// The parts each span along the parameter `axis` begins with.
+fn parts(straight: bool, axis: usize) -> u32 {
+    match PARTS.get(axis) {
+        Some(&few) if straight => few,
+        _ => CURVED,
+    }
+}
+
+/// Whether the first lines of a mesh of `net` are no more than [`LINES`] each way. Reads no more
+/// knots than that takes.
+pub(super) fn fits(net: &NurbsSurface<3>) -> bool {
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .enumerate()
+        .all(|(k, axis)| {
+            let spans = (LINES - 1) / parts(net.degree(axis) == 1, k) as usize;
+            net.knot_vector(axis).breakpoints().nth(spans + 1).is_none()
+        })
+}
+
 /// The pairs of cells of a mesh of `sheet` that cross, the most squarely first.
-pub(super) fn pairs(sheet: &Sheet<'_>, stop: &Stop) -> Result<Vec<Pair>, Stopped> {
-    let Some(mut mesh) = Mesh::new(sheet, stop)? else {
+pub(super) fn pairs(sheet: &Sheet<'_>, work: &mut Work<'_>) -> Result<Vec<Pair>> {
+    let Some(mut mesh) = Mesh::new(sheet, work)? else {
         return Ok(Vec::new());
     };
     let whole = [0, 1].map(|k: usize| [0, mesh.lines.get(k).map_or(0, |l| l.len() - 1)]);
-    let Some(root) = mesh.block(whole) else {
+    let Some(root) = mesh.block(whole, work)? else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
@@ -100,9 +120,7 @@ pub(super) fn pairs(sheet: &Sheet<'_>, stop: &Stop) -> Result<Vec<Pair>, Stopped
             break;
         }
         read += 1;
-        if read.is_multiple_of(1024) {
-            stop.check()?;
-        }
+        work.step(1)?;
         let (Some(&a), Some(&b)) = (mesh.blocks.get(i), mesh.blocks.get(j)) else {
             continue;
         };
@@ -158,7 +176,7 @@ fn one_way(a: Block, b: Block) -> bool {
 }
 
 impl<'a> Mesh<'a> {
-    fn new(sheet: &'a Sheet<'a>, stop: &Stop) -> Result<Option<Self>, Stopped> {
+    fn new(sheet: &'a Sheet<'a>, work: &mut Work<'_>) -> Result<Option<Self>> {
         let point = |u: f64, v: f64| {
             sheet
                 .net
@@ -186,22 +204,17 @@ impl<'a> Mesh<'a> {
                 across.iter().map(one).collect()
             };
             // Over all the spans at once: a turn may lie on both sides of a knot line.
-            let parts = match (sheet.straight.get(k), PARTS.get(k)) {
-                (Some(true), Some(&few)) => few,
-                _ => CURVED,
-            };
+            let parts = parts(sheet.straight.get(k) == Some(&true), k);
             let mut all: Vec<(f64, Vec<Vec3>)> = Vec::new();
             for t in split(breaks, parts) {
-                stop.check()?;
+                work.step(across.len() * sheet.units)?;
                 all.push((t, at(t)));
-            }
-            if all.len() > LINES {
-                return Ok(None);
             }
             // A corner turns as much however finely it is cut.
             let corners = sheet.corners.get(k).map_or(&[][..], Vec::as_slice);
             for _ in 0..HALVED {
-                stop.check()?;
+                // The turns are read off the points there are.
+                work.step(all.len())?;
                 let mut cut = vec![false; all.len()];
                 for (i, w) in all.windows(3).enumerate() {
                     if let [a, b, c] = w
@@ -224,6 +237,7 @@ impl<'a> Mesh<'a> {
                     finer.push(s);
                     if let (true, Some(&next)) = (cut, ends.get(i + 1)) {
                         let mid = f64::midpoint(t, next);
+                        work.step(across.len() * sheet.units)?;
                         finer.push((mid, at(mid)));
                     }
                 }
@@ -237,7 +251,7 @@ impl<'a> Mesh<'a> {
         }
         let mut points = Vec::with_capacity(us.len() * vs.len());
         for &u in us {
-            stop.check()?;
+            work.step(vs.len() * sheet.units)?;
             points.extend(vs.iter().map(|&v| point(u, v)));
         }
         Ok(Some(Self {
@@ -264,9 +278,10 @@ impl<'a> Mesh<'a> {
     }
 
     /// Lists the block over `range` and those it is halved into; its place in the list.
-    fn block(&mut self, range: [[usize; 2]; 2]) -> Option<usize> {
+    fn block(&mut self, range: [[usize; 2]; 2], work: &mut Work<'_>) -> Result<Option<usize>> {
+        work.step(1)?;
         let [[a, b], [c, d]] = range;
-        let (wide, high) = (b.checked_sub(a)?, d.checked_sub(c)?);
+        let (wide, high) = (b.saturating_sub(a), d.saturating_sub(c));
         let made = if wide <= 1 && high <= 1 {
             let [p, q, r, s] = self.corners(range);
             let bounds = Bounds::of([p, q, r, s]);
@@ -286,8 +301,13 @@ impl<'a> Mesh<'a> {
                 let m = usize::midpoint(c, d);
                 [[[a, b], [c, m]], [[a, b], [m, d]]]
             };
-            let [i, j] = [self.block(halves[0])?, self.block(halves[1])?];
-            let (x, y) = (*self.blocks.get(i)?, *self.blocks.get(j)?);
+            let (Some(i), Some(j)) = (self.block(halves[0], work)?, self.block(halves[1], work)?)
+            else {
+                return Ok(None);
+            };
+            let (Some(&x), Some(&y)) = (self.blocks.get(i), self.blocks.get(j)) else {
+                return Ok(None);
+            };
             let faces = (x.faces + y.faces)
                 .normalized()
                 .map_or(Vec3::ZERO, Vec3::from);
@@ -314,7 +334,7 @@ impl<'a> Mesh<'a> {
             }
         };
         self.blocks.push(made);
-        Some(self.blocks.len() - 1)
+        Ok(Some(self.blocks.len() - 1))
     }
 
     /// Whether two blocks share a point of the mesh, a closed side's two ends being one.
