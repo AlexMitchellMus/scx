@@ -255,8 +255,14 @@ pub fn face_area_moment(
 /// The body's own middle, the default, is the accurate point. A volume is a flux, and about a
 /// point given ([`MassSpec::with_about`]) `h` away it moves by what the faces fail to meet by,
 /// times the edges' length, times `h`; the moments by further powers of `h`. That is meant to
-/// show: it is in the stated errors as far as the edges' records and the coordinates' rounding
-/// tell of it, and a volume that moves by more has an unrecorded gap (row PF6670).
+/// show: what `h` adds is in the stated errors as far as the edges' records and the
+/// coordinates' rounding tell of it, and a volume that moves by more has an unrecorded gap (row
+/// PF6670).
+///
+/// About the body's own middle the stated error covers the integration, the evaluation's
+/// rounding, each face's stored place and the recorded gaps. What the stored faces fail to meet
+/// by from rounding alone is not in it there: that it stays below the rest is measured, not
+/// proved (88 `PF10174`).
 ///
 /// # Errors
 ///
