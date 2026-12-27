@@ -182,6 +182,7 @@
 32020-chamfer-ball-pocket-ends-meet-beside-seam#4 built truth pin=built - differs=1e-3
 324-fillet-over-hole-cut-by-overlong-cylinder#3 built sampled pin=built owed=TraceMargin
 324-fillet-over-hole-overlap#3 built sampled pin=built owed=TraceMargin
+32426-round-rib-near-block-rim#0 unsupported - pin=built BL16: blend_unrolled Concave
 3276-chamfer-edge-of-1mm-protrusion-on-joined-l#3 built truth pin=built -
 3314-round-running-on-into-an-earlier-round#5 built - pin=built -
 3314-round-running-on-into-an-earlier-round#8 unsupported - pin=built BL12: blend_corner Join(Cliff)
