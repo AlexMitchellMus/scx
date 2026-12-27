@@ -1149,6 +1149,8 @@ impl Stored<'_> {
         };
         let frame = self.torus.frame();
         let (major, tube) = (self.torus.major().mm(), self.torus.minor().mm());
+        // The torus's own axis: the frame's z or, on a mirrored ring, its opposite.
+        let up = tube * self.torus.sense().sign();
         let o = frame.origin();
         // A corner's angles are the doubles the bound reads, so only this arithmetic is left:
         // at most 10 roundings a term, 15 epsilon of the outer radius over the three
@@ -1158,7 +1160,7 @@ impl Stored<'_> {
         for (uv, p) in corners {
             let (phi, psi) = (self.rules.u.angle(uv.x), v.angle(uv.y));
             let d = major + tube * cos(psi);
-            let q = frame.dir_to_world(Vec3::new(d * cos(phi), d * sin(phi), tube * sin(psi)));
+            let q = frame.dir_to_world(Vec3::new(d * cos(phi), d * sin(phi), up * sin(psi)));
             // The origin is taken off without rounding, so the size of the coordinates does not
             // come in again.
             let part = |p: f64, o: f64, q: f64| {
@@ -7115,9 +7117,71 @@ mod tests {
 
     use crate::cdt::triangulate;
     use scx_num::frame::{Frame, Sense};
+    use scx_num::math::Affine;
     use scx_surface::Cylinder;
 
     use super::*;
+
+    /// The ring of radius 0.1 and tube 0.0035 about z at `o`, or its mirror image in the plane
+    /// through `o` square to z, whose torus has the other sense on the same frame.
+    fn small_ring(o: Point3, mirrored: bool) -> scx_brep::Brep {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let ring = scx_testkit::bodies::made::torus(&f, mm(0.1), mm(0.0035), &doc)
+            .unwrap()
+            .body;
+        let ring = if mirrored {
+            let mut d = ring.into_draft();
+            d.transform(&Affine::reflection(o, Vec3::Z).unwrap(), &doc)
+                .unwrap();
+            d.finish(&doc).unwrap().0
+        } else {
+            ring
+        };
+        let Surface::Torus(t) = ring.faces().next().unwrap().surface() else {
+            panic!("a torus");
+        };
+        assert_eq!(t.frame().z().z, 1.0);
+        let sense = if mirrored {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        assert_eq!(t.sense(), sense);
+        ring
+    }
+
+    /// The triangles of the proved mesh of the [`small_ring`] `b` at `o`, whose bound told is
+    /// within `chord` and holds the corners as stored.
+    fn held_ring(b: &scx_brep::Brep, o: Point3, chord: f64, units: u64) -> usize {
+        let spec = TessSpec::new(Length::from_mm(chord), b.resolution()).unwrap();
+        let m = crate::tessellate(b, &spec, &mut Budget::new(units), &Stop::new()).unwrap();
+        let [(_, bound)] = m.chord_bound.as_slice() else {
+            panic!("one face");
+        };
+        let bound = bound.mm();
+        assert!(bound <= chord, "{o:?}: {bound} told for {chord}");
+        let mut worst = 0.0_f64;
+        for t in &m.triangles {
+            // The corners from the origin, before any mean: the difference of two such near
+            // doubles is exact.
+            let [a, b, c] = t.map(|i| m.positions[i as usize] - o);
+            for i in 0..=8 {
+                for j in 0..=8 - i {
+                    let p = a + (b - a) * (f64::from(i) / 8.0) + (c - a) * (f64::from(j) / 8.0);
+                    let rho = sqrt(p.x * p.x + p.y * p.y) - 0.1;
+                    worst = worst.max((sqrt(rho * rho + p.z * p.z) - 0.0035).abs());
+                }
+            }
+        }
+        assert!(worst <= bound, "{o:?}: {worst} off, {bound} told");
+        m.triangles.len()
+    }
+
+    /// 2^27 and 2^30.
+    const NEAR: f64 = 134_217_728.0;
+    const FAR: f64 = 1_073_741_824.0;
 
     /// PR #957's review: far from the origin a corner is stored up to half a unit in the last
     /// place of the origin off in every coordinate, 1.5e-8 at 2^27, and a triangle that takes the
@@ -7125,44 +7189,27 @@ mod tests {
     /// not. The bound told holds the corners as stored, and is itself within the chord.
     #[test]
     fn a_thin_ring_far_from_the_origin_is_within_its_chord_as_stored() {
-        let doc = scx_brep::Document::default();
-        let mm = Length::from_mm;
-        let (major, tube) = (0.1, 0.0035);
-        // 2^27 and 2^30.
-        let (near, far) = (134_217_728.0, 1_073_741_824.0);
         for (o, chord) in [
             (Point3::ORIGIN, 1.202e-5),
-            (Point3::new(near, 0.0, 0.0), 1.201e-5),
-            (Point3::new(far, far, 0.0), 1.202e-5),
+            (Point3::new(NEAR, 0.0, 0.0), 1.201e-5),
+            (Point3::new(FAR, FAR, 0.0), 1.202e-5),
         ] {
-            let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
-            let b = scx_testkit::bodies::made::torus(&f, mm(major), mm(tube), &doc)
-                .unwrap()
-                .body;
-            let spec = TessSpec::new(mm(chord), doc.resolution()).unwrap();
-            let m =
-                crate::tessellate(&b, &spec, &mut Budget::new(6_000_000), &Stop::new()).unwrap();
-            let [(_, bound)] = m.chord_bound.as_slice() else {
-                panic!("one face");
-            };
-            let bound = bound.mm();
-            assert!(bound <= chord, "{o:?}: {bound} told for {chord}");
-            let mut worst = 0.0_f64;
-            for t in &m.triangles {
-                // The corners from the origin, before any mean: the difference of two such near
-                // doubles is exact.
-                let [a, b, c] = t.map(|i| m.positions[i as usize] - o);
-                for i in 0..=8 {
-                    for j in 0..=8 - i {
-                        let p = a + (b - a) * (f64::from(i) / 8.0) + (c - a) * (f64::from(j) / 8.0);
-                        let rho = sqrt(p.x * p.x + p.y * p.y) - major;
-                        worst = worst.max((sqrt(rho * rho + p.z * p.z) - tube).abs());
-                    }
-                }
-            }
-            assert!(worst <= bound, "{o:?}: {worst} off, {bound} told");
+            let n = held_ring(&small_ring(o, false), o, chord, 6_000_000);
             // The lattice of equal triangles, which the seams' grid replaces, takes 201,000.
-            assert!(m.triangles.len() <= 70_000, "{o:?}: {}", m.triangles.len());
+            assert!(n <= 70_000, "{o:?}: {n}");
+            assert_eq!(held_ring(&small_ring(o, true), o, chord, 6_000_000), n);
+        }
+    }
+
+    /// A mirrored ring's torus runs its tube the other way on the same frame. Its corners read on
+    /// the wrong side were 0.007 off, a bound no triangle could hold, and the work ran out.
+    #[test]
+    fn a_mirrored_thin_ring_takes_the_same_triangles() {
+        for o in [Point3::ORIGIN, Point3::new(NEAR, 0.0, 0.0)] {
+            for mirrored in [false, true] {
+                let n = held_ring(&small_ring(o, mirrored), o, 5e-4, 100_000);
+                assert_eq!(n, 1024, "{o:?}, mirrored: {mirrored}");
+            }
         }
     }
 
