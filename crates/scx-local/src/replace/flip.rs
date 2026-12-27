@@ -1531,7 +1531,7 @@ mod tests {
     fn a_ring_not_proved_takes_its_edge_from_the_chord_rule() {
         let doc = scx_brep::Document::default();
         let mm = Length::from_mm;
-        let (x, now, a) = (8.999, 9.00001, 8.9995);
+        let [x, now, a] = [8.999_f64, 9.00001, 8.9995];
         // The cone meets the lid at x = a on the ring's top circle.
         let radius = |x: f64| (101.0 - a * a).sqrt() - 3.0 * (x - a);
         // The arc's end on the cone: the ring's `rho = 10 + s`, `z = cos t` there.
@@ -1544,18 +1544,15 @@ mod tests {
         let body = scx_make::block(&at, sides, &mut scx_brep::op::PlainCx::new().cx(&doc))
             .unwrap()
             .body;
+        // The face whose corners stand farthest along `n`.
         let face = |n: Vec3| {
-            let mut faces = body.faces();
-            faces
-                .find(|f| {
-                    let Surface::Plane(p) = f.surface() else {
-                        return false;
-                    };
-                    let out = p.frame().z().as_vec() * f.sense().sign();
-                    out.dot(n) > 0.9
-                })
-                .unwrap()
-                .id()
+            let far = |f: &scx_brep::Face<'_>| {
+                let along = f.uses().map(|u| u.edge().start().point().to_vec().dot(n));
+                along.fold(f64::INFINITY, f64::min)
+            };
+            let faces = body.faces();
+            let last = faces.max_by(|f, g| far(f).total_cmp(&far(g)));
+            last.unwrap().id()
         };
         let [wall, round, lid, bevel] = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::Z].map(face);
         let edge = body.edges().find(|e| {
