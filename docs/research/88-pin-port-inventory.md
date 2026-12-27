@@ -171655,17 +171655,17 @@ on its rim, which the kernel's search has already read.
 ## PF10131 as built (12-26): interior points of a trimmed periodic spline face (PR #750)
 
 - **Before:** `scx_bodyq::excludes_interior_minimum` gave no answer on any periodic spline face, so a signed distance whose foot lay outside the trim of one stayed unknown.
-- **Now:** the knot cells of the whole net are read, and a cell is taken as outside the trim only when each of its copies that the trim can reach (none, or one period either way) is proved outside. No slope is used across the cut. A second turn, a shifted domain and an open continuation still give no answer.
+- **Now:** the knot cells of the whole net are read, and a cell is taken as outside the trim only when each of its copies that the trim can reach (none, or one period either way) is proved outside. No slope is used across the cut. A trim whose cover reaches past the copies one period either way gives no answer, nor does a shifted domain on an axis that needs a translated copy (a trim wholly within the knots is still answered), nor an open continuation.
 - Checked on 360 trims over closed tubes and ring tori, smooth and creased, with and without a hole, most of them past the cut: 17,280 questions, 8,183 excluded, none of them with a nearer interior minimum among 72 x 72 samples of the trim.
 - `trimmed_spline_distance` keeps refusing a periodic face by name.
 - Tests: `stationary::tests`, a corner at the cut from both sides, the budget and the stop, a second turn. sampled: none. retries: none. slow-downs: a periodic face that gave up at once is searched now (author's run: 460 units of work at the median for each new answer, 13,036 at most).
 
 ## PF10130 as built (12-26): zero stays in a primitive's enclosure at its vertices (PR #749)
 
-- **Before:** the kernel reads a point as on a vertex when it is within the zone along each axis, up to 1.7 zones away (docs/12 `vertex-box-band`). The short cut of `scx-hybrid` for blocks, cylinders and spheres goes by the distance alone, so such a point got a signed distance, and its enclosure left out zero.
-- **Now:** where a cell meets the box of a vertex the enclosure holds zero, and a point there is classified as on any other body. The up to eight corners and the zone are kept when the body is recognised.
+- **Before:** the kernel reads a point as on a vertex when it is within the zone along each axis, up to √3 zones away (docs/12 `vertex-box-band`). The short cut of `scx-hybrid` for blocks, cylinders and spheres goes by the distance alone, so such a point got a signed distance, and its enclosure left out zero.
+- **Now:** where a cell meets the box of a vertex the enclosure holds zero, and a point there is classified as on any other body. The up to eight corners and the zone are kept when the body is recognised; a query is compared with up to eight vertex boxes.
 - Checked at 9 bodies (a block and a cylinder at the origin, 2.3 m off and turned, a 4 m block, a sphere at the origin and off), each at its corners, edges, seam, rims, poles and walls, up to 2.5 zones along each axis: 11,972 points on a vertex had a nonzero answer and an enclosure without zero, none has now. Every other count is the same, so no answer off a vertex was lost. 394 of them are at a sphere's poles, at an offset of one whole zone along the axis, which rounds to just over it.
-- Tests: `native::tests`, the band at a block's and a cylinder's corner, and at all eight corners of a block with a gap in its vertex numbers. sampled: none. retries: none. slow-downs: at most eight comparisons a query.
+- Tests: `native::tests`, the band at a block's and a cylinder's corner, and at all eight corners of a block with a gap in its vertex numbers. sampled: none. retries: none. slow-downs: up to eight vertex boxes a query, and the ordinary classification where the short cut used to answer.
 
 ## PF10069 as built (12-26): a station's feet lie in the box it proves
 
@@ -171709,7 +171709,7 @@ on its rim, which the kernel's search has already read.
 - **Now:** `groups::one_blend` asks what the two pieces are made from, up front: the same two faces, read as the same surfaces from the same sides, one
   section, and the same size as it was asked (a chamfer's distances, not the offsets that hold them). No number read at a station takes part. Such
   pieces are one form; the gap between their readings is still bounded and recorded on the rails (`moved`), and one that a joint may not
-  have (1e-3 of the zone, or the fit tolerance) keeps them two. Any other pair is held to rounding as before. No seam is moved.
+  have (1e-3 of the zone, or the fit tolerance) keeps them two. Any other pair is held to rounding as before. No seam is moved. The widest gap printed is 8e-13 mm, in 24 readings at the origin; far out none was printed.
 - **Table**, main against this, both modes, posts and holes in a cylinder, cone, sphere and torus, both orders of the faces, a round and five
   chamfers: the seam every 10 degrees and at the rim's ends (19980 rows, the cylinder, cone and sphere also 1.2e5 mm out), then the torus far out, the same
   bodies as nets, a straight edge split at a bare vertex, and a rim with a crease at the seam (1535 rows). 896 rows lose their false face at the same volume, all
@@ -171735,7 +171735,7 @@ on its rim, which the kernel's search has already read.
 - pin (0b976da3bc, planes): 15 refused ("walls meet"), 16 and 17 right, 20 and more refused with a slab on top.
 - Every use of an edge and every pair met on the way, passed over or not, takes a unit of the gate's budget and polls the stop; a pair's own search takes at most 1024 more, and one not told in those is left to the full check. A stop ends the move as
   `Stopped`, a spent budget as `Exhausted`. The edges are walked in order along x.
-- Tests: scx-offset `loops_on_nets.rs`, `join.rs`. sampled: none. retries: none. slow-downs: the search, on faces not read in their plane, for the edges whose boxes meet. Instructions of the move without and with it, release, nets with promotion off: this block and boss 77.9 M and 78.0 M, a plate with 30 pockets 4012 M and 4026 M.
+- Tests: scx-offset `loops_on_nets.rs`, `join.rs`. sampled: no accepted result rests on samples; which edge is a smooth joint is a screen of five places and a turn of 1e-3, and can miss a turn between them, which the full check still finds. retries: none. slow-downs: the search, on faces not read in their plane, for the edges whose boxes meet. Instructions of the move without and with it, release, nets with promotion off: this block and boss 77.9 M and 78.0 M, a plate with 30 pockets 4012 M and 4026 M.
 
 ## PF9491 as built (12-26): a junction on a crease slides along it, whatever the third face is
 
@@ -171759,7 +171759,7 @@ on its rim, which the kernel's search has already read.
 - A second closure is asked for only where that proof was put and failed. A defect of a search, or a refusal with no place to hold the edges to, is returned as it is.
 - A slide does not pass a run on its way (`Slid::passes_a_nearer`): the run the closure doesn't use is sought on the stretch given up alone, and one that is met there, or whose order is not decided, refuses the deletion, `Ambiguous`.
 - Nor does one pair of runs close the gap where the other pair would with the junction gone the other way (`Slid::could_go_back`): both its junctions meet, this one on the edge the slide has grow, as it stands. The two move the
-  junction opposite ways, which `met_first` leaves ambiguous too. A bevel of 0.04 across a round's end, deleted without the two triangles it left: the end and the round meet at the triangles' far corners, the triangles 15.7 along the
+  junction opposite ways, which `met_first` leaves ambiguous too. What is found is a candidate place at each junction, not that the places lie on one piece of the section or that such a body closes: a possible second closure makes the slide ambiguous. A bevel of 0.04 across a round's end, deleted without the two triangles it left: the end and the round meet at the triangles' far corners, the triangles 15.7 along the
   round the other way, in a sound body 0.64 short.
 - Old against new, both delete calls, both modes, full check and volume:
   | bodies | c1155d612a, 1fd30f20f3 | now |
