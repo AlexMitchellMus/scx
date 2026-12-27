@@ -631,7 +631,7 @@ fn two_datums_of_one_letter_are_both_named() {
         assert_eq!(letters, [left]);
         assert_eq!(m.skipped.iter().filter(|s| s.why == why).count(), 2);
         let refs = pmi.tolerances.iter().flat_map(|t| &t.datums);
-        assert!(refs.flat_map(|c| &c.0).all(|d| d.letters == left));
+        assert!(refs.flat_map(|c| &c.references).all(|d| d.letters == left));
     }
 }
 

@@ -5319,6 +5319,7 @@ mod tests {
             by: 0.0,
             held: 1e-4,
             chart: None,
+            sheets: None,
             crossed: 0,
             owes: false,
             bend: None,

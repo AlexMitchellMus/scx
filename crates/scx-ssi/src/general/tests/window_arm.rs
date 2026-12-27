@@ -106,6 +106,7 @@ fn node() -> TouchEnd {
         owes: false,
         crossed: 0,
         chart: None,
+        sheets: None,
         bend: None,
         along: None,
     }
@@ -122,6 +123,7 @@ fn answer(t: &Traced) -> Marched {
         by_each: Vec::new(),
         ways: Vec::new(),
         fruitless: Vec::new(),
+        swapped: false,
     }
 }
 

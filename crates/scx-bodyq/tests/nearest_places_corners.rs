@@ -16,13 +16,14 @@ use std::sync::Arc;
 use scx_bodyq::{ContactError, NearestPlaces, Place, SmallMotion, Spread, nearest_places};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeShape, Entity, Face, FaceId, FaceRecord, RegionId,
-    ShellRecord, VertexRecord,
+    ShellRecord, VertexRecord, compound,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -469,6 +470,143 @@ fn check_run(got: &NearestPlaces, f: &Frame, side: usize, gap: f64, ends: [f64; 
     let off = s.distance(t).max(e.distance(u));
     let back = s.distance(u).max(e.distance(t));
     assert!(off.min(back) < 1e-7, "{s:?} to {e:?} for {t:?} to {u:?}");
+}
+
+/// A ball far off the side of a cone near its apex: 100 from the apex, in a direction that leans by
+/// 0.0003 off the normal of one of the cone's lines towards that line. The line leads 4.5e-6 nearer,
+/// to 0.03 from the apex, so the apex is no place, wherever round the cone the line lies.
+#[test]
+fn the_apex_of_a_cone_is_no_place_where_one_line_leads_nearer() {
+    let doc = Document::default();
+    let lean: f64 = 3e-4;
+    let far = 100.0 * (1.0 - lean * lean).sqrt();
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    for f in frames(2) {
+        let foot = Frame::new(at(&f, [0.0, 0.0, 10.0]), -*f.z(), f.x().as_vec()).unwrap();
+        let b = cone(&foot, [mm(10.0), mm(0.0)], mm(10.0), &doc)
+            .unwrap()
+            .body;
+        for k in [0, 1, 2, 3, 77, 130] {
+            // a quarter of a 64th of a turn a step
+            let (sin, cos) = fmath::sin_cos(f64::from(k) * core::f64::consts::TAU / 256.0);
+            let on = |s: f64, d: f64| [cos * half * (s + d), sin * half * (s + d), half * (s - d)];
+            let o = on(100.0 * lean, far);
+            let ball = Frame::new(at(&f, o), f.z().as_vec(), f.x().as_vec()).unwrap();
+            let ball = sphere(&ball, mm(1.0), &doc).unwrap().body;
+            for (side, got) in both(&b, &ball, 0.01).iter().enumerate() {
+                assert_eq!(got.places().len(), 1, "{k}: {:?}", got.places());
+                let place = &got.places()[0];
+                check_gap(place, far - 1.0);
+                let w = &place.witness;
+                let foot = if side == 0 { &w.a } else { &w.b };
+                let p = at(&f, on(100.0 * lean, 0.0));
+                assert!(foot.point.distance(p) < 1e-6, "{k}: {foot:?}");
+            }
+        }
+    }
+}
+
+/// A cone half a micron high, with its apex far from the origin, and two balls: one below the apex
+/// and one 100 off the side, square to one of the cone's lines but for a lean of 1e-8 away from it or
+/// of 1e-4 towards it. The apex is a place for the first ball, 98.5 away. For the second it is one
+/// where every line leads away, and where that line leads nearer the point of the rim at its end is.
+/// So it is for the same bodies at the origin, whichever way the cone's axis runs, mirrored or not,
+/// and wherever round it the ball is.
+///
+/// Far out the place on the rim is left out of some of the lists (row PF10398): the slopes beside it
+/// are read at its rounded point, and on so small a rim that turns them by more than a slope that
+/// counts. The lists it is left out of are counted here; none at the origin.
+#[test]
+fn a_short_cone_far_out_has_the_places_of_one_at_the_origin() {
+    let doc = Document::default();
+    let h = fmath::powi(0.5, 11) + fmath::powi(0.5, 35);
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let apexes = [
+        Point3::ORIGIN,
+        Point3::new(131_073.0, 0.0, 0.0),
+        Point3::new(-70_000.7, 131_073.0, 40_000.3),
+    ];
+    let mut short_of = [0; 3];
+    let cases = [-1e-8_f64, 1e-4].map(|lean| [0, 1, 5, 32].map(|k| (lean, k)));
+    for (apex, short_of) in apexes.into_iter().zip(&mut short_of) {
+        let up = Frame::new(apex, Vec3::Z, Vec3::X).unwrap();
+        let down = Frame::new(at(&up, [0.0, 0.0, h]), -Vec3::Z, Vec3::X).unwrap();
+        let opening = cone(&up, [mm(0.0), mm(h)], mm(h), &doc).unwrap().body;
+        let closing = cone(&down, [mm(h), mm(0.0)], mm(h), &doc).unwrap().body;
+        let mirror = Affine::reflection(apex, Vec3::Z).unwrap();
+        for &(lean, k) in cases.iter().flatten() {
+            let (along, far) = (100.0 * lean, 100.0 * (1.0 - lean * lean).sqrt());
+            let (sin, cos) = fmath::sin_cos(f64::from(k) * core::f64::consts::TAU / 128.0);
+            let out = half * (along + far);
+            let balls = [
+                [0.0, 0.0, -99.5],
+                [cos * out, sin * out, half * (along - far)],
+            ]
+            .map(|o| {
+                let o = Frame::new(at(&up, o), Vec3::Z, Vec3::X).unwrap();
+                sphere(&o, mm(1.0), &doc).unwrap().body
+            });
+            let balls = compound(&[&balls[0], &balls[1]], &doc).unwrap().0;
+            // the point of the cone nearest the second ball, up that line from the apex
+            let up_line = if lean < 0.0 { 0.0 } else { h / half };
+            let gap = fmath::hypot(far, along - up_line) - 1.0;
+            for (what, b) in [("opening", &opening), ("closing", &closing)] {
+                let turned = |b: &Brep| {
+                    let mut draft = b.edit();
+                    draft.transform(&mirror, &doc).unwrap();
+                    draft.finish(&doc).unwrap().0
+                };
+                let pairs = [
+                    (b.clone(), balls.clone(), h),
+                    (turned(b), turned(&balls), -h),
+                ];
+                for (b, balls, top) in &pairs {
+                    let end = at(&up, [cos * h, sin * h, *top]);
+                    let foot = if lean < 0.0 { apex } else { end };
+                    for (side, got) in both(b, balls, 1.0).iter().enumerate() {
+                        let what = format!("{apex:?} {lean} {k} {what} {top} {side}");
+                        let has = |foot: Point3, want: f64| {
+                            let there = |p: &&Place| {
+                                let w = &p.witness;
+                                let w = if side == 0 { &w.a } else { &w.b };
+                                // (a place on the rim is read to a share of its radius)
+                                w.point.distance(foot) < 1e-6
+                                    && p.gap.lower() <= want + CLOSE
+                                    && want - CLOSE <= p.gap.upper()
+                                    && p.gap.width() < 1e-7
+                            };
+                            got.places().iter().filter(there).count() == 1
+                        };
+                        let all = got.places();
+                        assert!(has(apex, 98.5), "{what}: {all:?}");
+                        if lean < 0.0 {
+                            assert!(has(foot, gap), "{what}: {all:?}");
+                        } else if !has(foot, gap) {
+                            *short_of += 1;
+                        }
+                        // besides, that of the base over the first ball, and where no slope is told
+                        // out there one as near as the second's to rounding: the rim's end of a line
+                        // that leads away by 1e-8 of its length; never the apex where one leads nearer
+                        let known = [98.5, 98.5 + h, gap];
+                        let is_known = |p: &Place| {
+                            let near = |w: &f64| (p.gap.lower() - w).abs() < 1e-7;
+                            known.iter().any(near)
+                        };
+                        assert!(all.iter().all(is_known), "{what}: {all:?}");
+                        let at_apex = |p: &&Place| {
+                            let w = &p.witness;
+                            let w = if side == 0 { &w.a } else { &w.b };
+                            w.point.distance(apex) < 1e-9
+                        };
+                        let many = if lean < 0.0 { 2 } else { 1 };
+                        assert_eq!(all.iter().filter(at_apex).count(), many, "{what}: {all:?}");
+                    }
+                }
+            }
+        }
+    }
+    // of 32 lists each; the cure of PF10398 brings all to 0
+    assert_eq!(short_of, [0, 8, 8]);
 }
 
 /// A cone in a bore that one of its straight lines runs along: as near all along that line, 0.1

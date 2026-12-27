@@ -65,6 +65,7 @@ fn count([a, b]: &[Side; 2], uv: [Point2; 2], point: Point3) -> usize {
         by: 1e-5,
         held: 0.0,
         chart: None,
+        sheets: None,
         crossed: 0,
         owes: false,
         bend: None,

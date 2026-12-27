@@ -996,7 +996,8 @@ mod tests {
     }
 
     /// Holes that close one after another: the report holds the work of every stage and of every
-    /// search for where to split, those of a stage split again too. By hand, on one budget.
+    /// search for where to split, those of a stage split again too, and the checks. By hand, on one
+    /// budget.
     #[test]
     fn the_work_of_every_stage_is_reported() {
         let doc = Document::default();
@@ -1016,6 +1017,10 @@ mod tests {
         let all = |b: &Brep, d: f64| -> Vec<(FaceId, Length)> {
             b.faces().map(|f| (f.id(), Length::from_mm(d))).collect()
         };
+        // Each stage's body is checked on the same budget.
+        let gate = |b: &mut Brep, total: &mut Budget, cx: &mut scx_brep::op::Cx<'_>| {
+            cx.metered(total, |cx| crate::join::gate(b, cx)).unwrap();
+        };
         let total = &mut Budget::unlimited();
         let (mut body, mut left, mut splits) = (b.clone(), 5., 0);
         loop {
@@ -1027,8 +1032,12 @@ mod tests {
                         panic!("a stage is split again")
                     };
                     (body, left, splits) = (built.0, left * (1. - at), splits + 1);
+                    gate(&mut body, total, cx);
                 }
-                Some(Planar::Solid(_)) => break,
+                Some(Planar::Solid(mut built)) => {
+                    gate(&mut built.0, total, cx);
+                    break;
+                }
                 _ => panic!("refused"),
             }
         }

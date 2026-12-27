@@ -238,6 +238,10 @@ impl LocalError {
             )
             | Self::RailProjectionExhausted(_)
             | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
+            Self::Defect(LocalDefect::Pcurves(e)) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
             Self::Defect(
                 LocalDefect::Tangency(e) | LocalDefect::Query(e) | LocalDefect::Corner(e),
             ) => match e.kind() {
@@ -1133,6 +1137,10 @@ impl fmt::Display for GapCause {
             Self::NoCurve { edge } => write!(
                 f,
                 "the new surfaces of edge {edge}'s two faces have no one curve through its new ends"
+            ),
+            Self::OtherCrossing { edge } => write!(
+                f,
+                "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
             ),
             Self::NoPoint { vertex } => {
                 write!(

@@ -722,7 +722,7 @@ fn tops_on_a_cone_about_one_axis() {
 }
 
 /// `b` mirrored in the plane through both posts' axes, its cones reversed.
-fn front_to_back(b: &Brep) -> Brep {
+pub fn front_to_back(b: &Brep) -> Brep {
     let mirror = Affine::reflection(p3(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
     let b = moved(b, &mirror);
     let mut cones = 0;

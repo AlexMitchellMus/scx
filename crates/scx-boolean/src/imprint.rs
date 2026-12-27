@@ -291,15 +291,7 @@ impl Imprint {
                     how: Removal::Collapsed,
                 },
             }));
-            let area = core::f64::consts::PI * gap * gap;
-            self.draft.note_removed(Removed {
-                how: Removal::Collapsed,
-                area,
-                // It lies in the ball round the vertex, which holds more than its disc the
-                // resolution thick from a gap of 3/4 of that on (PF7598).
-                bound: area * zone.max(4.0 / 3.0 * gap),
-                owed: None,
-            });
+            self.draft.note_removed(ball_removed(gap, zone));
         }
         // PF4177: each corner sliver folded out of a face's loop, named on the faces with an
         // edge at the sliver's corner or at its other end (the edge its sides were folded
@@ -613,6 +605,18 @@ pub(crate) fn draft_defect<E>(_: E) -> BooleanError {
 /// The refusal of a bound that is no accuracy ([`BooleanUnsupported::Unbounded`]).
 pub(crate) const fn unbounded() -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Unbounded)
+}
+
+/// What a vertex that records `gap` stands for, removed: it lies in the ball round the vertex, which holds
+/// more than its disc the resolution (`zone`) thick from a gap of 3/4 of that on (PF7598).
+pub(crate) fn ball_removed(gap: f64, zone: f64) -> Removed {
+    let area = core::f64::consts::PI * gap * gap;
+    Removed {
+        how: Removal::Collapsed,
+        area,
+        bound: area * zone.max(4.0 / 3.0 * gap),
+        owed: None,
+    }
 }
 
 /// A `Measured` record of `mm`, or `None` where `mm` is no accuracy (NaN, infinite or

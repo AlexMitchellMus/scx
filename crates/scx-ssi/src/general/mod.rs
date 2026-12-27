@@ -111,6 +111,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
@@ -597,6 +598,16 @@ pub enum RimCrossing {
         /// The point.
         at: Point3,
     },
+    /// The surfaces are known to touch at a point, whether or not the caller's edges end there: the
+    /// offsets of two walls that run on into each other at a vertex (row PF9740). Nothing is asked
+    /// of it unless the pair is left undecided: where it is then proved, with all four of its
+    /// arms in the extents, and is by the undecided square, the one march is told of it as
+    /// of a [`Self::Node`]
+    /// ([`told_beside`]). A pair answered without it is answered as if it were not stated.
+    Touch {
+        /// The point.
+        at: Point3,
+    },
 }
 
 /// [`intersect_read`] (and so [`intersect`] or [`intersect_sampled`], with no gaps), told the
@@ -847,7 +858,7 @@ fn spindles_by(
             .map(|c| match *c {
                 RimCrossing::Through { side, uv } => RimCrossing::Through { side: 1 - side, uv },
                 // The form finds its own nodes.
-                c @ RimCrossing::Node { .. } => c,
+                c @ (RimCrossing::Node { .. } | RimCrossing::Touch { .. }) => c,
             })
             .collect();
         let [acc_a, acc_b] = acc;
@@ -991,6 +1002,13 @@ fn moved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
+    // two level tubes that touch by less than they are off being level, the touch within both extents
+    // (issue #636): the survey would halve the gap there down to its limit, a minute, and tell no more
+    let size = coincident(res, acc[0], acc[1]);
+    if let Some(at) = analytic::unresolved_touch([a, b], [ae, be], size) {
+        stop.check()?;
+        return Err(SsiError::Unresolved { at, size });
+    }
     let (mut t, owed) = moved_in(
         a,
         ae,
@@ -1010,11 +1028,12 @@ fn moved(
     )?;
     over_cuts(&mut t, [a, b], [ae, be]);
     let tangent = |b: &Branch| b.contact() == Contact::Tangent;
-    if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
-        let tol = coincident(res, acc[0], acc[1]);
-        if analytic::beside_tangents([a, b], [ae, be], tol, &t.branches).is_some() {
-            t.may_meet_beside();
-        }
+    if !t.branches.is_empty()
+        && t.coincident.is_empty()
+        && t.branches.iter().all(tangent)
+        && analytic::beside_tangents([a, b], [ae, be], size, &t.branches).is_some()
+    {
+        t.may_meet_beside();
     }
     Ok((t, owed))
 }
@@ -1132,6 +1151,7 @@ fn moved_in(
     let crossings: Vec<RimCrossing> = (crossings.iter())
         .map(|&c| match (c, &local) {
             (RimCrossing::Node { at }, Some((l, ..))) => RimCrossing::Node { at: l.point_in(at) },
+            (RimCrossing::Touch { at }, Some((l, ..))) => RimCrossing::Touch { at: l.point_in(at) },
             _ => c,
         })
         .collect();
@@ -1336,6 +1356,65 @@ fn moved_in(
     }
 }
 
+/// The march's touch ends for a pair left undecided at the square of middle `at` and size `size`, where
+/// the caller tells of touches of the pair ([`RimCrossing::Touch`]): those of them proved at the
+/// resolution `res` with all four arms in the extents and a disc wider than that resolution
+/// ([`touch_end::stated_node`]), all of them, since
+/// the march meets them all. `None` where none of them is near the square: the pair is then read
+/// as if none were stated. Decided before any walk, which is the only one.
+///
+/// This selects candidate ends and proves nothing of the square: that it lies by one of them, or is
+/// solved to the same crossing, does not account for it. What does is the survey's own test of a
+/// square against an end ([`TouchEnd::takes`]), by both charts and both boxes in space, with the arms
+/// the march is then held to; a square no end takes is halved or refused as any other.
+// perf: one proof per point told, and a touch looked for where the square is off their discs, only
+// for a pair left undecided.
+fn told_beside(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    crossings: &[RimCrossing],
+    (at, size): (Point3, Length),
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<TouchEnd>>, SsiError> {
+    // a crossing met twice is one end
+    let at_one = |t: &TouchEnd, p: Point3| (t.point - p).length() <= t.held.max(t.err);
+    // One with fewer arms in the extents is not told: the curves pass it on one side or end there,
+    // and the pair is read as if it were not stated.
+    // Nor is one whose proved disc is no wider than the resolution: a point of a walk is known to
+    // that alone and no step is shorter, so none can be put inside the rim or on an arm across it
+    // (4.4e-6 about the corners of a round 0.8 wide on a notch's mouth, at a resolution of 1e-5).
+    let whole = |at: Point3, budget: &mut Budget| -> Result<Option<TouchEnd>, SsiError> {
+        let Some(t) = touch_end::stated_node(s, e, at, res, budget, stop)? else {
+            return Ok(None);
+        };
+        let through = t.held > res && march::crossed_through(s, e, &t, res, budget, stop)?;
+        Ok(through.then_some(t))
+    };
+    let mut told: Vec<TouchEnd> = Vec::new();
+    for c in crossings {
+        if let &RimCrossing::Touch { at } = c {
+            budget.charge(1)?;
+            stop.check()?;
+            if !told.iter().any(|t| at_one(t, at)) {
+                told.extend(whole(at, budget)?);
+            }
+        }
+    }
+    let beside = |t: &TouchEnd| (t.point - at).length() <= size.mm() + t.by.max(t.held);
+    if told.is_empty() {
+        return Ok(None);
+    }
+    if told.iter().any(beside) {
+        return Ok(Some(told));
+    }
+    // The square may stand off the disc of the very crossing it belongs to.
+    let own = touch_end(s, e, at, size.mm(), res, budget, stop)?;
+    let theirs = own.is_some_and(|(own, _)| told.iter().any(|t| at_one(t, own.point)));
+    Ok(theirs.then_some(told))
+}
+
 /// Whether `t`, read after the pair was refused with the arms of the stated node at `at` still owed, may
 /// be answered, that node and every other stated one with a disc being held to it:
 /// only where its curves cross the rim of the node's proved disc once by each arm that leads into
@@ -1362,7 +1441,7 @@ fn by_arms(
     let zone = res.zone().mm();
     let mut met = false;
     for c in crossings {
-        let &RimCrossing::Node { at: stated } = c else {
+        let (RimCrossing::Node { at: stated } | RimCrossing::Touch { at: stated }) = *c else {
             continue;
         };
         let Some(end) = touch_end::stated_node(s, e, stated, zone, budget, stop)? else {
@@ -1373,9 +1452,9 @@ fn by_arms(
             continue;
         }
         let rims: Option<Vec<Vec<AtRim>>> = (t.branches.iter())
-            .map(|b| b.crosses(end.point, end.held))
+            .map(|b| b.crosses_rim(s, &end, false))
             .collect();
-        let whole = match rims.filter(|rims| all_ends(t, &end, rims, zone)) {
+        let whole = match rims.filter(|rims| all_ends(t, s, &end, rims, zone)) {
             Some(rims) => march::by_each_arm(s, e, &end, &rims.concat(), zone, budget, stop)?,
             None => false,
         };
@@ -1397,8 +1476,9 @@ fn by_arms(
 /// at the node only where the surfaces' curves have no end on a side there: at the node nothing says
 /// which of those ends it stands for, nor that it stands for one at all, and a piece between two sides
 /// would go missing behind two such. The march, which cuts its curves at the sides before it carries
-/// them on ([`march`]), counts them there. No reading that comes here is told of the node.
-fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool {
+/// them on ([`march`]), counts them there. An end on another sheet that comes back there is none of
+/// these. No reading that comes here is told of the node.
+fn all_ends(t: &Traced, s: [&Surface; 2], end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool {
     if end.chart.is_none() {
         return false;
     }
@@ -1412,9 +1492,13 @@ fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool 
         let (Some(&[x, y, z]), Some(&[p, q, r])) = (ps.first(), ps.last()) else {
             return false;
         };
-        for (to, p) in [(start, Point3::new(x, y, z)), (last, Point3::new(p, q, r))] {
+        let (lo, hi) = b.curve.knot_vector().ends();
+        for (to, p, at) in [
+            (start, Point3::new(x, y, z), lo),
+            (last, Point3::new(p, q, r), hi),
+        ] {
             let far = (p - end.point).length();
-            if far > end.held {
+            if far > end.held || !end.is_over(s, b.uv_at(at, false)) {
                 continue;
             }
             match to {
@@ -1727,9 +1811,20 @@ fn traced_over(
         // contact, or none, keeps the refusal.
         Err(e @ SsiError::Unresolved { at, size }) => {
             let tacnode = Tacnode::of(a, b, tol).filter(|t| t.holds(at, size.mm()));
-            let mut parting = false;
+            let (mut parting, mut many) = (false, 0);
             let ends: Vec<TouchEnd> = if !given.is_empty() {
                 given
+            } else if let Some(told) = told_beside(
+                [a, b],
+                [ae, be],
+                &crossings,
+                (at, size),
+                found.floor(),
+                budget,
+                stop,
+            )? {
+                many = told.len();
+                told
             } else if crosses_at(a, ae, b, be, at, budget, stop) {
                 Vec::new()
             } else if let Some(end) = match tacnode {
@@ -1835,6 +1930,9 @@ fn traced_over(
                     stop,
                 )
             };
+            // Told of a proved touch, the march is the pair's only one: where it gives nothing, an
+            // answer read in its place is held to the arms of the ends told ([`by_arms`]).
+            let e = touch_end::owing(e, ends.iter().take(many).filter(|t| t.held > 0.0));
             // Both curves of a parting end at the one node there, or the pair is refused.
             let marched = match (marched, ends.first()) {
                 (Ok(mut t), Some(end)) if parting => {
@@ -1911,7 +2009,7 @@ fn leaves_marched(
     if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }
-    let seeds = survey.leaf_seeds(budget, stop)?;
+    let seeds = survey.leaf_seeds(touch, budget, stop)?;
     if seeds.is_empty() {
         return Ok(Traced {
             owed: sampled_seeds(None, rule, false, false, found),
@@ -2290,7 +2388,11 @@ fn settled_to(
         let Some(n) = c.sampled_node().filter(|_| search) else {
             return false;
         };
-        if !into.iter().any(|o| (o.point - n.point).length() <= tol) {
+        let is_it = |o: &Critical| {
+            let (p, q) = ((o.point, o.uv), (n.point, n.uv));
+            (o.point - n.point).length() <= tol && touch_end::on_one_sheet([a, b], touch, p, q)
+        };
+        if !into.iter().any(is_it) {
             into.push(n);
         }
         true
@@ -2369,8 +2471,19 @@ fn settled_to(
         // The judge answers what stands there; the budget or the stop running out in it ends
         // the survey with that error (the answer never depends on the budget).
         let mut ended: Option<SsiError> = None;
+        let stated: Vec<TouchEnd> = (ends.iter().filter(|t| t.sheets.is_some()))
+            .copied()
+            .collect();
         let planned = {
             let mut node = |pair: &PiecePair, at: Point3, size: f64, budget: &mut Budget| {
+                // A refusal at a stated end's place on another sheet is none of that end's, and the
+                // tests below, which know the place alone, cannot say whose it is.
+                let off = |t: &TouchEnd| {
+                    (t.point - at).length() <= t.reach() && t.is_off([a, b], [pair.a.uv, pair.b.uv])
+                };
+                if stated.iter().any(off) {
+                    return Judged::Refused;
+                }
                 // A refusal beside a proved corner end, where the nets are proved within the
                 // resolution of each other (row PF2542).
                 if ends
@@ -2413,7 +2526,15 @@ fn settled_to(
                     }
                 }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
-                    Ok(Some((t, touch_end::Contact::Crossing))) if is_end(&t) => {
+                    Ok(Some((mut t, touch_end::Contact::Crossing))) if is_end(&t) => {
+                        // Two crossings at one place on two sheets are not told apart from here on.
+                        if stated.iter().any(|o| o.is_beside([a, b], t.uv, t.point)) {
+                            return Judged::Refused;
+                        }
+                        // One met again at a stated end's place is that end, on its sheets.
+                        t.sheets = (stated.iter())
+                            .find(|o| (o.point - t.point).length() <= o.reach())
+                            .and_then(|o| o.sheets);
                         if !ends
                             .iter()
                             .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
@@ -2449,7 +2570,7 @@ fn settled_to(
                     }
                 }
             };
-            survey.plans_with(&mut node, loops::Seeding::of(rule), budget, stop)
+            survey.plans_with(&mut node, &stated, loops::Seeding::of(rule), budget, stop)
         };
         match ended {
             // The judge ran on the survey's own share of the budget: whose limit ended it, the
@@ -2498,6 +2619,21 @@ fn settled_to(
         // perf: a foot on each surface a start, and the node's proof where they are tangent.
         for s in &starts {
             let at = s.point;
+            // One at a stated end's place on another sheet is not that end's: read at its own
+            // parameters, it is walked where the surfaces cross there and refused where they touch.
+            if ends.iter().any(|t| t.is_beside([a, b], s.uv, at)) {
+                let [ua, ub] = s.uv;
+                let normals = a
+                    .normal(ua, [Approach::Above; 2])
+                    .zip(b.normal(ub, [Approach::Above; 2]));
+                if normals.is_some_and(|(na, nb)| !na.is_parallel_to(*nb, 5.0_f64.to_radians())) {
+                    continue;
+                }
+                return Err(SsiError::Unresolved {
+                    at,
+                    size: Length::from_mm(tol),
+                });
+            }
             if ends
                 .iter()
                 .any(|t| (t.point - at).length() <= march::NEAR * t.err)
@@ -2515,7 +2651,7 @@ fn settled_to(
     }
     let touch = ends.as_slice();
     let mut add = |s: &Seed| {
-        if !seeds.iter().any(|o| o.same_as(s, tol)) {
+        if !(seeds.iter()).any(|o| o.is_one_with(s, [a, b], touch, tol)) {
             seeds.push(*s);
         }
     };
@@ -2615,6 +2751,7 @@ fn settled_to(
         by_each: Vec::new(),
         ways: Vec::new(),
         fruitless: Vec::new(),
+        swapped: swap,
     };
     let marched = |seeds: &[Seed],
                    nodes: &[&Critical],
@@ -2758,7 +2895,15 @@ fn settled_to(
     for pair in aside.iter().chain(&inner_pairs) {
         budget.charge(1)?;
         stop.check()?;
-        if interior::passed(pair, &m.branches, tol, budget, stop)?
+        // One at a stated end's place on another sheet is not passed over for the end's own curves.
+        let off = |t: &TouchEnd| {
+            let near = |x: &Extent3d| {
+                (x.expanded(t.reach())).is_some_and(|x| x.contains_point(t.point, 0.0))
+            };
+            t.is_off([a, b], [pair.a.uv, pair.b.uv]) && near(&pair.a.bbox) && near(&pair.b.bbox)
+        };
+        let off = touch.iter().any(off);
+        if !off && interior::passed(pair, &m.branches, tol, budget, stop)?
             || interior::passed_rims(pair, rims, tol, budget, stop)?
         {
             continue;
@@ -2772,7 +2917,10 @@ fn settled_to(
         if own.iter().any(|b| b.holds(point, uv)) {
             continue;
         }
-        match rim_curves::on_branch(point, &m.branches, tol, budget, stop) {
+        // Nor is one beside a stated end on another sheet on the curves that end there.
+        let beside = touch.iter().any(|t| t.is_beside([a, b], uv, point));
+        let on = |budget: &mut Budget| rim_curves::on_branch(point, &m.branches, tol, budget, stop);
+        match if beside { Ok(false) } else { on(budget) } {
             Ok(false) => {}
             // The pin's point on a curve already found.
             Ok(true) => continue,
@@ -2808,7 +2956,10 @@ fn settled_to(
     // keeps it for a given node, never an answer without the branches.
     // perf: SD48, where this fires the pair is surveyed again on the sampled route, and the
     // survey's interval enclosures of nearly tangent faces cost up to 2.8x the pin's op.
-    if let Some(t) = touch.iter().find(|t| !m.reaches(t) && !rim_tacnode(t)) {
+    if let Some(t) = touch
+        .iter()
+        .find(|t| !m.reaches([a, b], t) && !rim_tacnode(t))
+    {
         return Err(SsiError::Unresolved {
             at: t.point,
             size: Length::from_mm(t.err),
@@ -2825,7 +2976,7 @@ fn settled_to(
     // counted. The reach is read at each side level with the node's uv.
     if let Some(t) = touch
         .iter()
-        .find(|t| inside(t) && touch_end::arms([a, b], t).is_empty() && m.arms_at(t) != 4)
+        .find(|t| inside(t) && touch_end::arms([a, b], t).is_empty() && m.arms_at([a, b], t) != 4)
     {
         return Err(SsiError::Unresolved {
             at: t.point,

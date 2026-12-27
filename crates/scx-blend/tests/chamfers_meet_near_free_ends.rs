@@ -262,17 +262,33 @@ fn chamfers_crossing_near_free_ends_not_past_them_build_in_turns() {
     }
 }
 
-/// The pin: a chamfer whose turns would cut into each other's edges (1.2) stays refused.
-/// The chain alone at 1.2 builds, as the pin's does (242.94623865939252, recorded by a pin
-/// probe): its bottom rail, run on past `P`, leaves across the V edge onto the V's wall
-/// before the end plane (`PF1886`).
+/// Past the size at which the chain's chamfer takes the whole wall `PQ` and some of the V's edge
+/// (over 0.5; 0.6 to 1.59 build), the one feature is still the chain then the V. The pin refuses
+/// it: its turns would cut into each other's edges. Refused here too until row `PF9482`: the arc's
+/// rail runs on past `P` and leaves across the V's edge, picked too, before it meets the end plane.
+///
+/// The volumes are the block's less an integral over its outline of the deeper of the two
+/// chamfers' depths, `d` less the distance to the chamfered wall, each chamfer cut at its far end
+/// by the end face's plane. The same integral gives the pin's volumes at 0.4 to 0.5 and the
+/// chain's own at 1.2 (242.94623865939252, recorded by a pin probe).
 #[test]
-fn a_chamfer_too_large_for_its_turns_is_refused() {
+fn chamfers_past_the_short_wall_build_as_two_features_do() {
     let part = notched_arc_block();
     let (chain, v) = picks(&part);
     let mut all = chain.clone();
     all.push(v);
-    assert!(chamfer(&part, all, 1.2).is_err());
+    for (d, want) in [
+        (0.6, 244.953_795_56),
+        (1.2, 240.436_945_84),
+        (1.5, 237.310_457_00),
+    ] {
+        let one = chamfer(&part, all.clone(), d)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&one), Class::Solid, "{d}");
+        assert!((vol(&one) - want).abs() < 1e-7, "{d}: {}", vol(&one));
+    }
     let alone = chamfer(&part, chain, 1.2).unwrap().done.body;
     assert_eq!(class(&alone), Class::Solid);
     assert!(
@@ -280,6 +296,37 @@ fn a_chamfer_too_large_for_its_turns_is_refused() {
         "{}",
         vol(&alone)
     );
+    let two = chamfer(&alone, vec![edge_at(&alone, V_AT)], 1.2)
+        .unwrap()
+        .done
+        .body;
+    assert!((vol(&two) - 240.436_945_84).abs() < 1e-7, "{}", vol(&two));
+}
+
+/// Rounds past the short wall, the one feature: as the chamfers, refused until row `PF9482`. The
+/// volumes are the same integral with each round's depth, `d - sqrt(d^2 - (d - w)^2)` at `w` from
+/// the wall, taken to 2e-6.
+#[test]
+fn rounds_past_the_short_wall_take_what_each_alone_takes() {
+    let part = notched_arc_block();
+    let (mut all, v) = picks(&part);
+    all.push(v);
+    for (d, want) in [(0.6, 245.873_169_10), (1.2, 243.849_664_60)] {
+        let ask = BlendAsk {
+            edges: all.clone(),
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        };
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let one = blend_with(&part, &[ask], &BlendOptions::default(), &mut cx)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&one), Class::Solid, "{d}");
+        assert!((vol(&one) - want).abs() < 5e-6, "{d}: {}", vol(&one));
+    }
 }
 
 /// Rounds 0.4 there: the pin refuses them (`TooLarge`, bands overlapping); scx builds them,

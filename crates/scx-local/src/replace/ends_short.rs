@@ -33,6 +33,12 @@ use super::{SQUARE, Work};
 /// How the crossings on an unchanged edge's run stand to those past it.
 #[derive(Clone, Copy)]
 pub(super) enum OnRun<'r> {
+    /// The end of the line enters or leaves the old cylinder.
+    /// Two crossings follow the line's parameter order.
+    Chord {
+        run: Option<&'r Extent1d>,
+        start: bool,
+    },
     /// They come first.
     First(&'r Extent1d),
     /// None of them is the edge's end.
@@ -40,6 +46,62 @@ pub(super) enum OnRun<'r> {
 }
 
 impl Work<'_, '_> {
+    /// On a line meeting a cylinder twice, the ends keep their order
+    /// until the chord collapses. If both ends are on this face their
+    /// order is known. A second cut can split the wall into separate
+    /// faces, one of which stays put. Then read the old crossing from
+    /// the sign of the derivative of squared distance to the axis:
+    /// the lesser root enters the cylinder and the greater leaves it.
+    /// Keep the usual preference at a grazing or uncertain crossing.
+    ///
+    /// The edge leaves its end to one side of the wall, and a moved wall keeps its material on the
+    /// side it had: the line goes in where it went in, however far the wall goes. So it is for an
+    /// edge between flat faces too, whose run has no precedence (rows `PF10341`, `PF10359`).
+    pub(super) fn chord_start(
+        &self,
+        e: EdgeId,
+        v: VertexId,
+        f: FaceId,
+        to: &Surface,
+    ) -> Option<bool> {
+        if self.inverts || !self.new.contains_key(&f) || !matches!(to, Surface::Cylinder(_)) {
+            return None;
+        }
+        let Surface::Cylinder(wall) = self.body.face(f)?.surface() else {
+            return None;
+        };
+        let edge = self.body.edge(e)?;
+        let [a, b] = edge.ends();
+        let other = match (a == v, b == v) {
+            (true, false) => b,
+            (false, true) => a,
+            _ => return None,
+        };
+        if self
+            .body
+            .vertex(other)?
+            .edges()
+            .any(|edge| edge.fins().any(|fin| fin.face == f))
+        {
+            return Some(a == v);
+        }
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            return None;
+        };
+        let line = curve.as_line()?;
+        let frame = wall.frame();
+        let z = frame.z().as_vec();
+        let vertex = self.body.vertex(v)?;
+        let d = vertex.point() - frame.origin();
+        let speed = line.direction().normalized()?.as_vec().cross(z);
+        let slope = d.cross(z).dot(speed);
+        let sure = self.tol
+            + vertex.accuracy().map_or(0.0, |r| r.acc.length().mm())
+            + edge.accuracy().map_or(0.0, |r| r.acc.length().mm())
+            + 8.0 * f64::EPSILON * d.length();
+        (slope.abs() > sure.max(SQUARE * wall.radius().mm())).then_some(slope < 0.0)
+    }
+
     /// Whether the unchanged edge `e` must run on past its end `v` to meet `to`, the plane that
     /// `f`'s moves to, parallel to itself: `v` is on the side of `to` that the edge is on, by more
     /// than the tolerance. The edge's side is the one it leaves the old plane to. `false` for any

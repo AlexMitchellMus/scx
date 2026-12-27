@@ -591,13 +591,113 @@ fn a_common_datums_modifiers_are_with_their_datum() {
 #61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.)));",
     );
     assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
-    let datums = &got.parts[0].pmi.tolerances[0].datums[0].0;
+    let datums = &got.parts[0].pmi.tolerances[0].datums[0].references;
     let modifiers: Vec<_> = datums.iter().map(|d| d.modifiers.as_slice()).collect();
     assert_eq!(modifiers, [&[][..], &[DatumModifier::FreeState]]);
 }
 
-/// A common datum's compartment has no record of a modifier of its own, so the tolerance is
-/// skipped and the modifier said with it, a material one too; a single datum's is still held.
+/// The compartment has its own material and distance, independent of B's material.
+/// A simple instance and a complex one give the same references and the same entity ids.
+#[test]
+fn the_common_datum_and_its_elements_keep_their_own_modifiers() {
+    let old = "DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)))";
+    let args = "COMMON_DATUM_LIST((#60,#61)),(SIMPLE_DATUM_REFERENCE_MODIFIER(.LEAST_MATERIAL_REQUIREMENT.),#63)";
+    let more = "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#62,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)));
+#62=DATUM('',$,#1,.F.,'B');
+#63=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.DISTANCE.,#7);";
+    let simple = format!("DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,{args})");
+    let complex = format!(
+        "(DATUM_REFERENCE_COMPARTMENT()GENERAL_DATUM_REFERENCE({args})SHAPE_ASPECT('',$,#1,.F.))"
+    );
+    let got = changed(old, &simple, more);
+    assert_eq!(got, changed(old, &complex, more));
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+    assert_eq!(got.parts[0].ids.tolerances[0].datums, [32, 62]);
+    let c = &got.parts[0].pmi.tolerances[0].datums[0];
+    assert_eq!(
+        c.references,
+        [one("A", None), one("B", Some(Material::Maximum))]
+    );
+    assert_eq!(
+        c.modifiers,
+        [
+            DatumModifier::LeastMaterial,
+            DatumModifier::Valued {
+                kind: scx_step::pmi::DatumValue::Distance,
+                value_mm: 12.0,
+            },
+        ]
+    );
+}
+
+/// The limit of 64 applies separately to the list and each of its elements. Beyond it
+/// the modifier is a loss of the common datum.
+#[test]
+fn the_common_datums_own_modifiers_have_the_same_bound_as_an_elements() {
+    let old = "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let more = "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.)));
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#62,$);
+#62=DATUM('',$,#1,.F.,'B');";
+    let full = "SIMPLE_DATUM_REFERENCE_MODIFIER(.BASIC.),".repeat(64);
+    let own = format!("({full}SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.))");
+    let got = changed(old, &format!("COMMON_DATUM_LIST((#60,#61)),{own}"), more);
+    assert_eq!(got.skipped, vec![]);
+    let c = &got.parts[0].pmi.tolerances[0].datums[0];
+    assert_eq!(c.modifiers, [DatumModifier::Basic]);
+    assert_eq!(c.references[0].modifiers, [DatumModifier::FreeState]);
+    assert_eq!(
+        got.partial,
+        [lost(
+            43,
+            Loss::DatumModifier {
+                letters: String::new(),
+                word: "FREE_STATE".into(),
+                value_mm: None,
+            }
+        )]
+    );
+}
+
+/// The schema asks for two elements. A list of one still says which datum is meant and reads as
+/// that datum with the element's modifiers. Where the list has modifiers of its own beside them,
+/// a single datum has no second place for those: the tolerance is skipped and they are said. An
+/// empty list names no datum.
+#[test]
+fn a_common_datum_list_of_one_is_its_datum() {
+    let old = "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let more = "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.)));";
+    let a = DatumRef {
+        modifiers: vec![DatumModifier::FreeState],
+        ..one("A", None)
+    };
+    for own in ["$", "()"] {
+        let got = changed(old, &format!("COMMON_DATUM_LIST((#60)),{own}"), more);
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{own}");
+        let datums = &got.parts[0].pmi.tolerances[0].datums;
+        assert_eq!(datums[..], [a.clone().into()], "{own}");
+    }
+    let said = |word: &str, letters: &str| Loss::DatumModifier {
+        letters: letters.into(),
+        word: word.into(),
+        value_mm: None,
+    };
+    let own = "(SIMPLE_DATUM_REFERENCE_MODIFIER(.BASIC.))";
+    for (list, lost) in [
+        ("(#60)", vec![said("BASIC", ""), said("FREE_STATE", "A")]),
+        ("()", vec![said("BASIC", "")]),
+    ] {
+        let got = changed(old, &format!("COMMON_DATUM_LIST({list}),{own}"), more);
+        let [skipped] = &got.skipped[..] else {
+            panic!("{list}: {:?}", got.skipped)
+        };
+        assert_eq!(skipped.why, Skip::DatumReference, "{list}");
+        assert_eq!(skipped.lost, lost, "{list}");
+    }
+}
+
+/// The first element names a feature instead of a datum. The skipped tolerance lists
+/// the compartment's modifiers, including a material modifier.
 #[test]
 fn a_common_datums_own_material_modifier_is_said_with_the_skipped_tolerance() {
     for (word, more) in [
@@ -611,7 +711,7 @@ fn a_common_datums_own_material_modifier_is_said_with_the_skipped_tolerance() {
         let got = changed(
             "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
             &format!("COMMON_DATUM_LIST((#60,#61)),({own})"),
-            "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);
+            "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#30,$);
 #61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)));",
         );
         let said = |word: &str| Loss::DatumModifier {
@@ -759,7 +859,7 @@ ENDSEC;{end}"
 fn a_written_file_has_no_entry_and_the_entries_come_along_onto_the_bodies() {
     let (bodies, mut pmi) = every_kind();
     pmi.tolerances[5].zone = Zone::Unknown;
-    pmi.tolerances[1].datums = vec![Compartment(vec![
+    pmi.tolerances[1].datums = vec![Compartment::new(vec![
         one("A", None),
         one("B", Some(Material::Maximum)),
     ])];
@@ -880,7 +980,7 @@ fn a_reference_never_goes_over_to_another_datum_of_its_letters() {
 #[test]
 fn the_datums_entities_stay_beside_their_records() {
     let (bodies, mut pmi) = every_kind();
-    pmi.tolerances[1].datums = vec![Compartment(vec![one("B", None), one("A", None)])];
+    pmi.tolerances[1].datums = vec![Compartment::new(vec![one("B", None), one("A", None)])];
     let mut lower = pmi.tolerances[2].clone();
     lower.value_mm = 0.1;
     pmi.tolerances[2].lower = vec![lower];
@@ -931,7 +1031,7 @@ fn the_datums_entities_stay_beside_their_records() {
         assert_eq!(pmi.tolerances.len(), ids.tolerances.len());
         for (t, f) in pmi.tolerances.iter().zip(&ids.tolerances) {
             let refs = |t: &Tolerance<I>| {
-                let refs = t.datums.iter().flat_map(|c| &c.0);
+                let refs = t.datums.iter().flat_map(|c| &c.references);
                 refs.map(|d| d.letters.clone()).collect::<Vec<_>>()
             };
             agree(t.frames().into_iter().map(refs).collect(), frames(f));
@@ -1446,7 +1546,7 @@ fn the_zone_of_a_simple_tolerance_without_a_record_is_said_with_it() {
 fn referred(read: &Read) -> (Vec<&str>, &[u64]) {
     let part = &read.parts[0];
     let datums = part.pmi.tolerances[0].datums.iter();
-    let letters = datums.flat_map(|c| c.0.iter().map(|d| d.letters.as_str()));
+    let letters = datums.flat_map(|c| c.references.iter().map(|d| d.letters.as_str()));
     (letters.collect(), &part.ids.tolerances[0].datums)
 }
 
@@ -1525,7 +1625,7 @@ fn a_datum_system_is_the_same_in_each_way_it_is_written() {
     // The modifiers of each reference of the tolerance's one compartment.
     let held_by = |got: &Read| -> Vec<Vec<DatumModifier>> {
         assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
-        let datums = &got.parts[0].pmi.tolerances[0].datums[0].0;
+        let datums = &got.parts[0].pmi.tolerances[0].datums[0].references;
         datums.iter().map(|d| d.modifiers.clone()).collect()
     };
     let got = changed(&compartment, &complex(kind, "#32", moved), "");
@@ -2126,9 +2226,15 @@ fn a_material_modifier_is_held_or_said() {
         let tolerance = &got.parts[0].pmi.tolerances[0];
         let held: Vec<_> = match &got.skipped[..] {
             [] => tolerance.datums[0]
-                .0
+                .references
                 .iter()
                 .filter_map(DatumRef::material)
+                .chain(
+                    tolerance.datums[0]
+                        .modifiers
+                        .iter()
+                        .filter_map(DatumModifier::material),
+                )
                 .collect(),
             [s] => {
                 assert_eq!((s.entity, &s.why), (43, &Skip::DatumReference));
@@ -2170,11 +2276,8 @@ fn a_material_modifier_is_held_or_said() {
             let want = (true, vec![material], rest.collect());
             assert_eq!(read(element, "#32", words), want, "{element} {words:?}");
         }
-        // A common datum, by its list or its entity, and a feature are no datum of a reference.
-        for (base, letters) in [(common, ""), ("#62", "A-A"), ("#30", "")] {
-            if element && base == common {
-                continue;
-            }
+        // A COMMON_DATUM entity and a feature are no datum of a reference.
+        for (base, letters) in [("#62", "A-A"), ("#30", "")] {
             for words in [&[M][..], &[L], &[T], &[M, L, T]] {
                 let said = words.iter().map(|w| (letters.to_owned(), (*w).to_owned()));
                 let want = (false, vec![], said.collect());
@@ -2186,8 +2289,16 @@ fn a_material_modifier_is_held_or_said() {
             }
         }
     }
-    // A common datum with an empty list has no modifier of its own.
-    assert_eq!(read(false, common, &[]), (true, vec![], vec![]));
+    // Only the first material modifier of the whole compartment is held.
+    for (words, held, rest) in [
+        (&[][..], vec![], vec![]),
+        (&[M], vec![max], vec![]),
+        (&[L], vec![least], vec![]),
+        (&[T], vec![], vec![]),
+        (&[M, L, T], vec![max], vec![(String::new(), L.to_owned())]),
+    ] {
+        assert_eq!(read(false, common, words), (true, held, rest));
+    }
     let frame = "GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.MAXIMUM_MATERIAL_REQUIREMENT.))";
     for (own, material, other) in [
         (

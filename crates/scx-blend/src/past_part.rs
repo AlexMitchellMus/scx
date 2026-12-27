@@ -536,7 +536,7 @@ fn outside(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<bool>, InsertError> {
-    let got = scx_bodyq::classify_point_under(body, p, cx.settings.proofs, budget, cx.stop);
+    let got = scx_bodyq::classify_witness_under(body, p, cx.settings.proofs, budget, cx.stop);
     let class = known(got, scx_bodyq::BodyqError::kind, cx)?;
     Ok(class.map(|c| matches!(c, PointClass::In(r) if r == RegionId::OUTSIDE)))
 }

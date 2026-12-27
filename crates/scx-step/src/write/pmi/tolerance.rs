@@ -18,11 +18,24 @@ use crate::pmi::{
     Zone,
 };
 
-/// A datum reference in a datum system's name: its letters and each modifier in parentheses,
-/// `A(M)`. A name says every modifier.
-pub(super) fn reference_name(d: &DatumRef) -> String {
-    let mut name = d.letters.clone();
-    for m in &d.modifiers {
+/// Keep the modifier of `(A-B)(M)` distinct from that of `A-B(M)`.
+pub(super) fn compartment_name(c: &Compartment) -> String {
+    let name = c
+        .references
+        .iter()
+        .map(|d| with_modifiers(d.letters.clone(), &d.modifiers))
+        .collect::<Vec<_>>()
+        .join("-");
+    if c.modifiers.is_empty() {
+        name
+    } else {
+        with_modifiers(format!("({name})"), &c.modifiers)
+    }
+}
+
+/// Append the modifiers of one reference in parentheses.
+fn with_modifiers(mut name: String, modifiers: &[DatumModifier]) -> String {
+    for m in modifiers {
         let word = match m {
             DatumModifier::MaximumMaterial => "M".to_owned(),
             DatumModifier::LeastMaterial => "L".to_owned(),
@@ -102,9 +115,13 @@ pub(super) fn unwritten(t: &Tolerance<On>) -> Vec<(Option<&str>, &str)> {
     for t in t.frames() {
         let own = t.modifiers.iter().filter(|m| !m.in_an_edition());
         out.extend(own.map(|m| (None, m.word())));
-        for d in t.datums.iter().flat_map(|c| &c.0) {
-            let of_datum = d.modifiers.iter().filter(|m| !m.in_an_edition());
-            out.extend(of_datum.map(|m| (Some(d.letters.as_str()), m.word())));
+        for c in &t.datums {
+            let common = c.modifiers.iter().filter(|m| !m.in_an_edition());
+            out.extend(common.map(|m| (Some(""), m.word())));
+            for d in &c.references {
+                let of_datum = d.modifiers.iter().filter(|m| !m.in_an_edition());
+                out.extend(of_datum.map(|m| (Some(d.letters.as_str()), m.word())));
+            }
         }
     }
     out
@@ -113,12 +130,17 @@ pub(super) fn unwritten(t: &Tolerance<On>) -> Vec<(Option<&str>, &str)> {
 /// The references `all` with the modifiers an edition has.
 pub(super) fn as_written(all: &[Compartment]) -> Cow<'_, [Compartment]> {
     let known = |d: &DatumRef| d.modifiers.iter().all(DatumModifier::in_an_edition);
-    if all.iter().flat_map(|c| &c.0).all(known) {
+    if all.iter().all(|c| {
+        c.modifiers.iter().all(DatumModifier::in_an_edition) && c.references.iter().all(known)
+    }) {
         return Cow::Borrowed(all);
     }
     let mut all = all.to_vec();
-    for d in all.iter_mut().flat_map(|c| &mut c.0) {
-        d.modifiers.retain(DatumModifier::in_an_edition);
+    for c in &mut all {
+        c.modifiers.retain(DatumModifier::in_an_edition);
+        for d in &mut c.references {
+            d.modifiers.retain(DatumModifier::in_an_edition);
+        }
     }
     Cow::Owned(all)
 }
