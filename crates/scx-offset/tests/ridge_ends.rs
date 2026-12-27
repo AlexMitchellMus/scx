@@ -618,7 +618,8 @@ fn a_top_that_meets_the_crease_past_its_far_end_is_not_in_the_way() {
 /// triangles' far corners, which takes the triangles away with nothing said of them. The triangles run on
 /// along the round meet too, 15.7 from the bevel of 0.04, and that body came back, 0.64 short. The
 /// triangles are the bevel's own ends (row `PF9234`): taken with it, the end and the round meet where
-/// they did before the bevel, and the rounded prism comes back. As nets no closure is found at all.
+/// they did before the bevel, and the rounded prism comes back. The delete that leaves the round in
+/// place meets a corner it does not make and is refused; as nets no closure is found at all.
 #[test]
 fn a_bevel_across_a_round_s_end_does_not_close_along_the_round() {
     let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
@@ -670,11 +671,12 @@ fn a_bevel_across_a_round_s_end_does_not_close_along_the_round() {
             let local = under(mode, |cx| {
                 delete_faces_past_later_round(b, &strips, cx).map_err(|e| format!("{e:?}"))
             });
-            for made in [direct, local] {
+            for (made, whole) in [(direct, true), (local, false)] {
+                let why = if net { "GapDoesNotClose" } else { "Junction" };
                 match made {
-                    Err(e) => assert!(net && e.contains("GapDoesNotClose"), "{mode:?}: {e}"),
+                    Err(e) => assert!((net || !whole) && e.contains(why), "{mode:?}: {e}"),
                     Ok(made) => {
-                        assert!(!net, "{mode:?}");
+                        assert!(whole && !net, "{mode:?}");
                         let has = mass(&made.body);
                         assert!((has - want).abs() < 1e-7, "{mode:?}: {has} for {want}");
                         assert_eq!(made.body.faces().count(), rounded.faces().count());
