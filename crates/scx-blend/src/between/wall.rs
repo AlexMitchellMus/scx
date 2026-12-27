@@ -282,7 +282,7 @@ impl Kind {
             (Self::Flat { at, out }, Self::Flat { at: to, out: n }) => {
                 let far = extent(body, &[face], *to);
                 out.dot(*n) > 0.0
-                    && out.cross(*n).length() * far + (*to - *at).dot(*out).abs() <= tol
+                    && out.cross(*n).length() * far + lid::along(*out, *at, *to).mag() <= tol
             }
             _ => false,
         }
@@ -696,9 +696,11 @@ fn strays(wall: &Cylinder, c: &Cylinder, length: f64) -> f64 {
     off + z.cross(c.frame().z().into()).length() * length
 }
 
-/// Why two walls, one of them flat, leave no ball to roll along an axis: both are flat, or the
-/// flat one does not stand along the other's axis.
-pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(), BetweenError> {
+/// The most a flat wall leaves the plane along the other's axis that it is read as ([`seat`]),
+/// over both walls: it may lean by a rounding. Nothing for two round walls. Or why two walls, one
+/// of them flat, leave no ball to roll along an axis: both are flat, or the flat one leans to the
+/// other's axis by more than [`STRAY`] of the resolution over the walls.
+pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<f64, BetweenError> {
     let tol = body.resolution().zone().mm() * STRAY;
     let [a, b] = walls;
     for (wall, other) in [(a, b), (b, a)] {
@@ -709,11 +711,27 @@ pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(), Be
             return Err(wall.refused());
         };
         let far = [wall, other].map(|w| extent(body, w.faces, c.frame().origin()));
-        if out.dot(c.frame().z().into()).abs() * (far[0] + far[1]) > tol {
+        let (zero, z) = (Point3::new(0.0, 0.0, 0.0), c.frame().z());
+        let lean = lid::along(out, zero, Point3::new(z.x, z.y, z.z)).mag();
+        let drift = lean * (far[0] + far[1]);
+        if drift > tol {
             return Err(wall.refused());
         }
+        return Ok(drift);
     }
-    Ok(())
+    Ok(0.0)
+}
+
+/// How far the point `from` stands in front of the plane through `at` with the normal `out`,
+/// square to the axis `z`, and the unit way out of the plane there: where the plane cuts the
+/// section at `from`. A plane that leans to the axis is met there whichever of its points `at`
+/// is. `None` for a plane square to the axis.
+fn in_section(from: Point3, z: Vec3, (at, out): (Point3, Vec3)) -> Option<(f64, Vec3)> {
+    let (_, way) = (out - z * out.dot(z)).length_and_unit()?;
+    let across = ivl_cross(&enclosed(z), &enclosed(out));
+    let share = ivl_length(&across) / ivl_length(&enclosed(z));
+    let off = lid::along(out, at, from) / share;
+    off.mid().is_finite().then(|| (off.mid(), way.into()))
 }
 
 /// The seat of two walls and how far apart they are ([`super::section::Pair::apart`]), or why
@@ -727,9 +745,8 @@ pub(super) fn seat(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(Seat, f64), Be
     // square to the axis, and how far `axis` stands in front of the flat wall
     let before = |(at, out): (Point3, Vec3), axis: &Cylinder| {
         let (origin, z) = (axis.frame().origin(), Vec3::from(axis.frame().z()));
-        let (_, out) = (out - z * out.dot(z)).length_and_unit()?;
-        let out = Vec3::from(out);
-        Some((origin, z, out, (origin - at).dot(out)))
+        let (d, out) = in_section(origin, z, (at, out))?;
+        Some((origin, z, out, d))
     };
     let (a, b) = match walls.map(|w| &w.kind) {
         [Kind::Round(a), Kind::Round(b)] => (a, b),
@@ -1549,6 +1566,57 @@ mod tests {
             };
             let of_cap = Kind::Flat { at: vertex, out };
             assert_eq!(wall.holds(&pin, face.id(), &of_cap), one, "{lean}");
+        }
+    }
+
+    /// The flat wall `x = d + z 2^-34` before an axis up through the origin, and one that runs
+    /// along it: the distance is the one at the axis's own origin, wherever on itself the plane is
+    /// stored. The product with the way across alone read `d + h 2^-34`.
+    #[test]
+    fn where_a_plane_is_stored_on_itself_does_not_move_it() {
+        let l = 1.0 / 17_179_869_184.0;
+        for lean in [0.0, l, -l] {
+            for d in [15.0 + 1.0 / 8192.0, 25.0] {
+                for h in [0.0, 30.0, 65_536.0, 2_097_152.0, 1_099_511_627_776.0] {
+                    for (h, up) in [(h, 1.0), (-h, 1.0), (h, -1.0), (-h, -1.0)] {
+                        let at = Point3::new(d + lean * h, 0.0, h);
+                        let out = Vec3::new(-1.0, 0.0, lean);
+                        let (from, z) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, up));
+                        let (off, way) = in_section(from, z, (at, out)).unwrap();
+                        assert!((off - d).abs() < 1e-12, "{off} for {d}, {lean}, {h}, {up}");
+                        assert_eq!(way, Vec3::new(-1.0, 0.0, 0.0));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two planes with one stored normal, `(-8, -15, 0) / 17` rounded, the second's origin
+    /// 17 2^38 along the first: as stored they lie 3.05e-5 apart, which the rounded product read as
+    /// nothing. Far along an exact direction they are one.
+    #[test]
+    fn two_planes_stored_far_apart_are_compared_exactly() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let one = Length::from_mm(1.0);
+        let pin = scx_make::cylinder(&Frame::WORLD, one, one, &mut cx).unwrap();
+        let face = pin.body.faces().next().unwrap().id();
+        let far = 274_877_906_944.0;
+        let zero = Point3::new(0.0, 0.0, 0.0);
+        for (out, to, same) in [
+            ((-8.0 / 17.0, -15.0 / 17.0), (-15.0, 8.0), false),
+            ((-1.0, 0.0), (0.0, 5.0), true),
+        ] {
+            let out = Vec3::new(out.0, out.1, 0.0);
+            let to = Point3::new(to.0 * far, to.1 * far, 0.0);
+            assert_eq!(
+                (to - zero).dot(out),
+                0.0,
+                "the rounded product tells them apart"
+            );
+            let [wall, other] = [zero, to].map(|at| Kind::Flat { at, out });
+            assert_eq!(wall.holds(&pin.body, face, &other), same, "{out:?}");
         }
     }
 

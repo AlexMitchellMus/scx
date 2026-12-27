@@ -572,7 +572,7 @@ enum Form {
 
 /// `v . (to - from)`, enclosed to the last bit: far from the origin the products are large and
 /// nearly cancel.
-fn along(v: Vec3, from: Point3, to: Point3) -> Ivl {
+pub(super) fn along(v: Vec3, from: Point3, to: Point3) -> Ivl {
     let by = |v: f64, from: f64, to: f64| Expansion::of(v).mul(&Expansion::difference(to, from));
     by(v.x, from.x, to.x)
         .add(&by(v.y, from.y, to.y))

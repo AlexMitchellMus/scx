@@ -553,7 +553,7 @@ fn fill_as_asked(
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
     let (wall_a, wall_b) = (Wall::read(body, a)?, Wall::read(body, b)?);
-    wall::faces_an_axis(body, [&wall_a, &wall_b])?;
+    let drift = wall::faces_an_axis(body, [&wall_a, &wall_b])?;
     let shapes = [&wall_a, &wall_b].map(Wall::shape);
     let seat = wall::seat(body, [&wall_a, &wall_b]);
     let touch = seat
@@ -575,7 +575,7 @@ fn fill_as_asked(
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
     let pair = Pair { shapes, apart };
-    let balls = balls(&pair, asked, asks, zone)?;
+    let balls = balls((&pair, drift), asked, asks, zone)?;
     let whole = strips(shapes, apart, &balls);
     let turned = asked.map(|ask| gap.iter().any(|g| g.ask == ask && g.turned));
     let place = Place {
@@ -826,9 +826,10 @@ fn shared_edges(body: &Brep, a: &[FaceId], b: &[FaceId]) -> Vec<EdgeId> {
 }
 
 /// The balls in front and behind, or why they close no filling: where one is too small, with
-/// the least radius in its place that leaves material between the two.
+/// the least radius in its place that leaves material between the two. Along the axes the walls
+/// may stand nearer than in the section by `drift`.
 fn balls(
-    pair: &Pair,
+    (pair, drift): (&Pair, f64),
     [front, behind]: [usize; 2],
     asks: &[BetweenAsk],
     zone: f64,
@@ -843,7 +844,7 @@ fn balls(
     } else {
         LEAST_ZONES
     };
-    if gap < least * zone {
+    if gap < least * zone + drift {
         return Err(BetweenError::WallsCross);
     }
     let apart = |f: &Ball, b: &Ball| waist(f, b) > LEAST_ZONES * zone;
