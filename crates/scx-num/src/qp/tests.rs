@@ -193,6 +193,45 @@ fn a_two_row_programme_meets_its_kkt_conditions() {
     );
 }
 
+/// The terms of `1e308 y >= 1.5e308` at `y = 0.5` are finite, but their rounding bound is not. An
+/// infinite bound does not show the row met: it needs `y >= 1.5`.
+#[test]
+fn a_row_whose_rounding_bound_overflows_is_not_shown_met() {
+    let y = [0.5];
+    assert_eq!(violation(&[1.0e308], 1.5e308, &y), f64::INFINITY);
+    let rows = SparseRows {
+        dense: vec![(vec![1.0e308], 1.5e308)],
+    };
+    assert_eq!(
+        rows.violated(&y, 1.0e-13, &[false; 2]).unwrap(),
+        vec![(f64::INFINITY, 0)]
+    );
+    assert_eq!(
+        compare(&[1.0], &[-0.5], &rows),
+        QpOutcome::Infeasible { proven: false }
+    );
+}
+
+/// `y = (1, 0)` meets each row exactly. In the check, `r_a b_a` are about `2e16` and `-2e16`: their
+/// sum rounds by more than the relative slack, so it proves nothing.
+#[test]
+fn rows_whose_terms_cancel_are_not_proven_infeasible() {
+    let rows = SparseRows {
+        dense: vec![
+            (vec![1.0, -1.0e8], 1.0),
+            (vec![-7.0e8, 0.0], -7.0e8),
+            (vec![1.0e8, 0.5], 1.0e8),
+        ],
+    };
+    for (c, b) in &rows.dense {
+        assert_eq!(c[0] * 1.0 + c[1] * 0.0, *b);
+    }
+    assert_ne!(
+        compare(&[1.0, 0.0, 0.0, 1.0], &[0.0, 0.5], &rows),
+        QpOutcome::Infeasible { proven: true }
+    );
+}
+
 /// Records the slots taken at each scan. The first family's rows all hold `x >= 1`; once they
 /// bind, the second family's hold `y - x >= 0`.
 struct BlockRows {
