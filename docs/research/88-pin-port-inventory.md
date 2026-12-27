@@ -174801,3 +174801,35 @@ Each repair is the author's commit, with ours after it where named.
 `scx_num::line::triangle_point_distance_2d` replaces the private copies of scx-mesh (`crossed.rs`) and scx-planar
 (`tidy.rs`). It is scx-mesh's bit for bit, and within two units in the last place of scx-planar's, except that a point in
 line with a flat triangle and past its end is at its distance, where both copies said 0.
+
+### PF10559 and PF10720 as built (12-27): what a `qp` answer says (PRs #894, #976)
+
+- **`Solved`.** A solution is finite, and each row's slack with the allowance for its rounding is finite and at least `-tol`.
+  A slack that overflows says nothing of its row and no longer passes: `1e308 y >= 1.5e308` was answered `y = 1`. The
+  same rule stands in the first scan, the working set's and that of the planar fill's sectors (`SectorRows::violated`,
+  the row held beside the patches too).
+- **`Infeasible`.** `proven` says whether it is shown or only not decided, and allows for the rounding of its own sums:
+  with coefficients of 1e8 and more it could refute rows that a `y` meets.
+- No refusal of input that is not finite: the callers in scx-blend take a `QpError` for a defect, and all three read
+  `Infeasible` as "not certified", never `proven`.
+- 20,000 random programmes: the same bits and steps, 1.6% more instructions.
+
+### PF10560 as built, second part (12-27): biarcs, and an edge's bend from above (PRs #893, #897)
+
+- **`biarc` (#893).** None where the joint is one of the two points. The joint is judged as stored: each leg is longer than
+  `1e-9` of the chord (the pin's measure) and than `1e5` times what the joint's coordinates can be off by, and the
+  stored pieces leave, meet and arrive within `1e-4` of the directions asked. The author's own limit, `1e-12` of the
+  chord on the joint's coordinates, was below their rounding far from the origin.
+- **`arc_leaving`, ours, found while trying #893.** An arc to a point `1e-9` to `1e-7` off straight ahead got a wrong radius,
+  even a negative one: the side held the chord's rounding, more than itself there. docs/12
+  `arc-almost-straight-bends-the-wrong-way`.
+- 216,000 random biarcs whose directions are 0 to `1e-3` off opposite along the chord, chords of 1e-3 to 1e4 at 0, 1 and
+  1e4 from the origin: before, nearly all those exactly opposite and about half of those `1e-8` off left or arrived
+  the wrong way; now each is right or there is none. Right ones closer to opposite than about `1e-9` are given up too.
+- `fit_arcs` on 6,000 curves: 1,305,145 pieces before and 142,168 now. 2,458 curves take fewer, 10 take one to eight
+  more. Of 1,500 curves checked, each lies within its tolerance of the pieces. Only `scx-paths` calls it.
+- **`edge_bend`, `spline_curvature` (#897).** The square under the line rounds down, so the bound is one. Now the pin's
+  `over_square`: three roundings, the author's four give the same bits. Where the square or the quotient is no normal
+  double the bound is infinite, and 0 only for a zero numerator. On main only an ellipse's bound was too low (a
+  spline's has `42 u` to spare). The change is one or two units in the last place of a number compared with a budget;
+  no body is expected to change.
