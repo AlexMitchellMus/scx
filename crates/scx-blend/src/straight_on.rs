@@ -130,7 +130,7 @@ fn counted<C, E>(
 
 /// Refuses an operation that began at `since` and whose steps together took more than its budget: each
 /// had what the ones before it left, and the last may have gone past that.
-fn within_budget(since: u64, cx: &Cx<'_>) -> Result<(), InsertError> {
+pub(crate) fn within_budget(since: u64, cx: &Cx<'_>) -> Result<(), InsertError> {
     let limit = cx.settings.budget;
     if cx.scratch.charged().saturating_sub(since) > limit {
         return Err(InsertError::Exhausted(Exhausted { limit }));

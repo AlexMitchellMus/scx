@@ -131,7 +131,7 @@ use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
 use crate::rollover::normal_at;
 use crate::setback::flat_on::normal_inside;
-use crate::straight_on::{noted, reading};
+use crate::straight_on::{noted, reading, within_budget};
 use crate::strip::{StripRail, Stripped, beside, carried_on, rail_of};
 use crate::strip_end::leaving;
 use crate::strip_inside::{AskedEdge, Room, Straight, Stretches, flat_inside};
@@ -3007,8 +3007,16 @@ fn step_read(
         Some(ends) => ends,
         None => of_ends(cx, &asked)?,
     };
+    // the checks of the finished blend have what is left too; some state work that they don't note
+    let stated = done.done.report.work;
+    let place = |cx: &mut Cx<'_>| {
+        let now = cx.scratch.charged();
+        placed_whole(body, asks, &own, done, now, cx)
+    };
+    let own_work = |m: &Blended| m.done.report.work.saturating_sub(stated);
+    let mut done = noted(since, cx, place, own_work)?;
+    within_budget(since, cx)?;
     done.done.report.work = cx.scratch.charged().saturating_sub(since);
-    let mut done = placed_whole(body, asks, &own, done, since, cx)?;
     if !as_before && let Some(idle) = crate::ends::unchanged(asks, opts, &ends) {
         done.done.report.warnings.push(idle);
         done.done.report.warnings.sort();
