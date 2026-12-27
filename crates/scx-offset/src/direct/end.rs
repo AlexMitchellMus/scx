@@ -10,7 +10,7 @@ use scx_brep::{
 use std::collections::BTreeSet;
 
 pub(super) mod corner;
-mod flat;
+pub(super) mod flat;
 mod reopen;
 mod resize;
 pub(super) use resize::resize;
