@@ -479,3 +479,179 @@ fn a_ring_as_wide_as_the_reach_goes_beside_a_round() {
         }
     }
 }
+
+fn upright(x: f64, y: f64, z: f64, seam: f64) -> Frame {
+    let (s, c) = match seam {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        _ => scx_num::fmath::sin_cos(seam.to_radians()),
+    };
+    Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap()
+}
+
+fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    boolean(a, b, op, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+fn drilled(outer: f64, inner: f64) -> Brep {
+    let cylinder_at = |r, z, h, angle| {
+        cylinder(
+            &upright(0.0, 0.0, z, angle),
+            mm(r),
+            mm(h),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    };
+    combine(
+        &cylinder_at(14.0, 0.0, 10.0, outer),
+        &cylinder_at(10.0, -1.0, 12.0, inner),
+        BooleanOp::Subtract,
+    )
+}
+
+fn both_rims(
+    body: &Brep,
+    z: f64,
+    radius: f64,
+    proofs: Proofs,
+) -> Result<Brep, scx_blend::InsertError> {
+    let edges: Vec<_> = body
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [interval.min(), interval.mid(), interval.max()]
+                .into_iter()
+                .all(|t| (curve.point(t).z - z).abs() < 1e-9)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(edges.len() >= 2);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(radius)),
+        section: Section::Circle,
+    };
+    let b = blend(body, &[ask], &mut cx)?.done.body;
+    let report = scx_check::check(&b, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{report:?}"
+    );
+    scx_check::contract(&b, &mut cx, Contacts::Refused).unwrap();
+    Ok(b)
+}
+
+/// #642. Each corner takes a square less a quadrant. Its first moments about
+/// the two walls cancel in the sum, so the two cuts cost 2π (14 + 10) A.
+#[test]
+fn the_two_rounds_meet_whatever_the_tube_seams() {
+    for (outer, inner) in [
+        (0., 0.),
+        (37., 37.),
+        (0., 1.),
+        (0., 37.),
+        (0., 90.),
+        (0., 180.),
+        (90., 0.),
+    ] {
+        let body = drilled(outer, inner);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let b = both_rims(&body, 10., 2., proofs)
+                .unwrap_or_else(|e| panic!("{outer}/{inner} {proofs:?}: {e:?}"));
+            close(vol(&b), 960. * PI - 48. * PI * 4. * (1. - PI / 4.));
+            assert_eq!(b.faces().len(), 5);
+            assert_eq!(rim(&b, 12., 10.).len(), if outer == inner { 1 } else { 2 });
+        }
+        for r in [2.0001, 2.5] {
+            let err = both_rims(&body, 10., r, Proofs::Prove).unwrap_err();
+            assert!(
+                matches!(err, scx_blend::InsertError::TooLarge { fits, .. } if (fits-2.).abs() < 1e-9),
+                "{outer}/{inner}, r={r}: {err:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn separate_seams_keep_the_flat_annulus_short_of_the_limit() {
+    let body = drilled(0., 37.);
+    for r in [1.9, 1.999, 1.9999] {
+        let b = both_rims(&body, 10., r, Proofs::Prove).unwrap();
+        close(vol(&b), 960. * PI - 48. * PI * r * r * (1. - PI / 4.));
+        assert_eq!(b.faces().len(), 6);
+    }
+}
+
+/// One rail meets an input rim with a different seam (#642). Both pieces of
+/// that rim have to stay on the inner cylinder and on the quarter torus.
+#[test]
+fn one_round_reaches_an_existing_rim_at_a_different_seam() {
+    let body = drilled(0., 37.);
+    let ask = BlendAsk {
+        edges: rim(&body, 14., 10.),
+        size: Size::Radius(mm(4.)),
+        section: Section::Circle,
+    };
+    let b = run(&body, &[ask]).done.body;
+    sound(&b);
+    assert_eq!(b.faces().len(), 4);
+    assert_eq!(rim(&b, 10., 10.).len(), 2);
+    close(
+        vol(&b),
+        960. * PI - 2. * PI * (10. * 16. * (1. - PI / 4.) + 64. / 6.),
+    );
+}
+
+fn stadium(r: f64, z: f64, h: f64) -> Brep {
+    let doc = Document::default();
+    let mut body = scx_make::block(
+        &upright(-10., -r, z, 0.),
+        [20., 2. * r, h].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    for (x, angle) in [(10., 0.), (-10., 180.)] {
+        let end = cylinder(
+            &upright(x, 0., z, angle),
+            mm(r),
+            mm(h),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        body = combine(&body, &end, BooleanOp::Union);
+    }
+    body
+}
+
+/// #642. The two straight runs each lose two corners over 20 mm. The
+/// semicircular ends together lose those of a tube with radii 10 and 6.
+#[test]
+fn both_outlines_of_the_slot_round_in_one_call() {
+    let body = combine(
+        &stadium(10., 0., 12.),
+        &stadium(6., -1., 14.),
+        BooleanOp::Subtract,
+    );
+    for r in [1.9, 1.9999, 2.] {
+        let b = both_rims(&body, 12., r, Proofs::Prove).unwrap_or_else(|e| panic!("r={r}: {e:?}"));
+        let a = r * r * (1. - PI / 4.);
+        close(vol(&b), (160. + 64. * PI) * 12. - (80. + 32. * PI) * a);
+    }
+}

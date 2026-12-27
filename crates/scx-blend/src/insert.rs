@@ -1427,9 +1427,8 @@ pub enum InsertError {
         /// Its loops.
         loops: usize,
     },
-    /// A support left as a ring of no width (row `BL57`): a whole-circle rail lands on the
-    /// support's other closed edge, but the two edges' vertices are farther apart than the
-    /// reach, so they are not merged into one edge. Never a body with a zero-width face.
+    /// A support left as a ring of no width (row `BL57`) whose two sides cannot be
+    /// matched piece for piece. Never a body with a zero-width face.
     Ring {
         /// The support.
         face: FaceId,
@@ -36631,9 +36630,8 @@ impl Insert<'_> {
     /// top is when its rim is rounded by the wall's width. The ring is removed and its two
     /// edges are one, as [`Insert::consume`] does for a strip: the two vertices merge (an
     /// input vertex outlives a new one) and the input edge outlives a rail (else the first
-    /// made), taking the other's uses in the faces beside. Where the two vertices are farther
-    /// apart than the reach, the ring is refused ([`InsertError::Ring`]). Nothing runs where
-    /// no rail is a whole circle.
+    /// made), taking the other's uses in the faces beside. At different seam angles both
+    /// vertices stay: [`Insert::arc_ring`] cuts each circle at the other's seam (#642).
     fn rings(
         &mut self,
         corners: &[VertexId],
@@ -36684,7 +36682,13 @@ impl Insert<'_> {
                     _ => 0.0,
                 };
                 if !((pa - pb).length() <= self.reach + more) {
-                    return Err(ring);
+                    self.arc_ring(face, corners, touched, new_edges, budget)?;
+                    // Already proved a ring of no width. If the pieces did not match,
+                    // leaving the face standing is not an option.
+                    if !self.gone.contains(&face) {
+                        return Err(ring);
+                    }
+                    continue;
                 }
                 let [keep, gone] = self.survivor([a, b], corners);
                 let ends = self.ends_at(gone, budget)?;
@@ -36780,8 +36784,26 @@ impl Insert<'_> {
             .collect();
         edges.sort_unstable();
         edges.dedup();
-        let (new, old): (Vec<EdgeId>, Vec<EdgeId>) =
+        let (mut new, mut old): (Vec<EdgeId>, Vec<EdgeId>) =
             edges.iter().partition(|e| new_edges.contains(e));
+        // When both rims are rounded in one ask, both loops are new rails. Keep
+        // the loop with the first-made edge, as outlives does for a closed pair.
+        // Each edge must belong to just one side, once. RingReader still proves
+        // the match and checks the receiving faces before any cut or merge.
+        if old.is_empty()
+            && let [a, b] = rec.loops.as_slice()
+            && a.uses.len() + b.uses.len() == edges.len()
+            && let Some(&first) = edges.first()
+        {
+            let keep = if a.uses.iter().any(|u| u.edge == first) {
+                a
+            } else {
+                b
+            };
+            (old, new) = edges
+                .iter()
+                .partition(|&&e| keep.uses.iter().any(|u| u.edge == e));
+        }
         let reader = ring::RingReader {
             draft: &*self.draft,
             face,
@@ -36812,7 +36834,7 @@ impl Insert<'_> {
                     .map_err(|_| InsertError::Ring { face })?;
                 self.merge_vertex(mid, v)?;
                 pieces.push((ring::Piece { edge, nth: nth + 1 }, piece));
-                if new.contains(&edge) {
+                if new_edges.contains(&edge) {
                     new_edges.push(piece);
                 } else {
                     self.pieces.push((edge, piece));
@@ -36829,7 +36851,9 @@ impl Insert<'_> {
             let beside = self.merge_edge(face, gone, keep, budget)?;
             touched.extend(beside);
             new_edges.retain(|&e| e != gone);
-            new_edges.push(keep);
+            if !new_edges.contains(&keep) {
+                new_edges.push(keep);
+            }
         }
         Ok(())
     }
