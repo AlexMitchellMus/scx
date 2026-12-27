@@ -9360,8 +9360,12 @@ impl Ctx<'_> {
             ..
         } = at;
         let other = rails.get(1 - k).ok_or(refused)?;
-        let re =
-            round_box(surface, rails).ok_or(GeomError::RibNeedsGeneral { edge: e, face: f })?;
+        let re = round_box(surface, rails)
+            .and_then(|re| match surface {
+                Surface::Nurbs(_) => crest_box(&re, rails, (end, k)),
+                _ => Some(re),
+            })
+            .ok_or(GeomError::RibNeedsGeneral { edge: e, face: f })?;
         let a = other.end_point(end);
         let p = if k == 0 { [d, a] } else { [a, d] };
         let cut = self.cut_between(
@@ -15122,6 +15126,33 @@ fn round_box(surface: &Surface, rails: &[FaceRail; 2]) -> Option<Extent2d> {
         }
     }
     bounds(&uv).and_then(|b| padded_in_period(surface, &b))
+}
+
+/// A net round's box `re` ([`round_box`]) at a crest of rail `k`, cut back to what the round's
+/// face keeps there, with a thousandth to spare: across, the rails; along, the farther of the
+/// two rails' ends. An end face leaning over the round crosses it in a loop that closes past
+/// both, and two arcs of that loop join `D` to the other rail's end. `D` lies on no rail, so
+/// [`Ctx::inner_arc`] tells them apart by this box alone.
+fn crest_box(re: &Extent2d, rails: &[FaceRail; 2], (end, k): (usize, usize)) -> Option<Extent2d> {
+    let ends = |r: &FaceRail| {
+        let o = r.over();
+        let (near, far) = if end == 0 {
+            (o.min(), o.max())
+        } else {
+            (o.max(), o.min())
+        };
+        [near, far].map(|t| r.on_blend().point(t))
+    };
+    let ([a, inner], [b, _]) = (ends(rails.get(k)?), ends(rails.get(1 - k)?));
+    let (x, y) = (re.x_interval(), re.y_interval());
+    let (du, dv) = (1e-3 * x.length(), 1e-3 * y.length());
+    let (u0, u1) = if inner.x < a.x {
+        (x.min(), x.max().min(a.x.max(b.x) + du))
+    } else {
+        (x.min().max(a.x.min(b.x) - du), x.max())
+    };
+    let (v0, v1) = (a.y.min(b.y) - dv, a.y.max(b.y) + dv);
+    Extent2d::from_bounds(u0, y.min().max(v0), u1, y.max().min(v1))
 }
 
 /// `b` [`padded`], a periodic direction of `surface` no further than one period, the pad

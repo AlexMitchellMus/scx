@@ -180,10 +180,10 @@ fn round(
     Ok(out)
 }
 
-/// The stop leans out over the round, so its cut bows out past both rails' ends before it comes
-/// back to the cap: the round's face has to reach as far as the cut.
+/// The stop leans out over the round and crosses the whole tube of the ball in a loop: the end
+/// is the short arc of it, from the cap to the wall's rail, not the way round the outside.
 #[test]
-fn the_stops_cut_may_bow_past_the_rails_ends() {
+fn a_stop_leaning_over_the_round_cuts_it_by_the_near_arc() {
     let (beta, r) = (0.01, 2.2);
     let (s, c) = scx_num::fmath::sin_cos(beta);
     let t = 11. / c - r * (1. / c - s / c);
