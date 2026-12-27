@@ -18,6 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 REPO = "tangency-labs/scx"
 SHA = "a" * 40
 NOW = datetime.datetime(2026, 12, 27, 12, 0, tzinfo=datetime.timezone.utc)
+PUSHED = "2026-12-27T11:58:58Z"
 SUITES = {"tests", "xplat", "difftest", "rig", "lab", "lab-pin", "lab-view"}
 
 
@@ -25,7 +26,7 @@ def run(**k):
     return {
         "id": 7, "event": "pull_request", "path": ".github/workflows/ci.yml", "head_sha": SHA, "head_branch": "fix",
         "head_repository": {"full_name": REPO}, "status": "in_progress", "conclusion": None,
-        "run_started_at": "2026-12-27T11:59:00Z", "pull_requests": [pull()], **k,
+        "created_at": "2026-12-27T11:59:00Z", "run_started_at": "2026-12-27T11:59:00Z", "pull_requests": [pull()], **k,
     }
 
 
@@ -49,26 +50,28 @@ def jobs():
     return out
 
 
-def holds(cond, github, needs):
+def holds(cond, github, needs, switch):
     """A job's `if`, for the few forms ci.yml uses: GitHub compares text without regard to case, and a missing value is ''."""
     text = re.sub(r"!(?!=)", " not ", cond).replace("&&", " and ").replace("||", " or ").replace("true", "True")
     text = re.sub(r"'[^']*'", lambda m: m[0].replace("True", "true").lower(), text)
     text = re.sub(r"needs\.([a-z-]+)\.(outputs\.)?([a-z]+)", lambda m: f"need('{m[1]}', '{m[3]}')", text)
     text = re.sub(r"github\.([a-z_]+)", lambda m: f"github['{m[1]}']", text)
+    text = text.replace("vars.RUN_ONCE", "switch")
     names = {
+        "switch": switch.lower(),
         "github": {k: v.lower() for k, v in github.items()}, "need": lambda j, k: needs[j].get(k, ""), "cancelled": lambda: False,
         "startsWith": lambda a, b: a.startswith(b), "contains": lambda a, b: b in a,
     }
     return bool(eval(text.strip(), {"__builtins__": {}}, names))  # the text is ci.yml's own
 
 
-def ran(event="push", ref="refs/heads/fix", repo=REPO, twin="", lint="success", once="success", **gate):
-    """The jobs that run. `twin`: what `once` would answer; `once`: how it ends, if it runs."""
-    github = {"event_name": event, "ref": ref, "repository": repo}
+def ran(event="push", ref="refs/heads/fix", repo=REPO, twin="", lint="success", once="success", switch="on", **gate):
+    """The jobs that run. `twin`: what `once` would answer; `once`: how it ends, if it runs; `switch`: RUN_ONCE."""
+    github = {"event_name": event, "ref": ref, "ref_name": ref.split("/", 2)[2], "repository": repo}
     out, needs = set(), {}
     for name, (after, cond) in jobs().items():
         assert all(n in needs for n in after), name
-        go = holds(cond, github, needs)
+        go = holds(cond, github, needs, switch)
         needs[name] = {"result": "success" if go else "skipped"}
         if go:
             out.add(name)
@@ -78,16 +81,21 @@ def ran(event="push", ref="refs/heads/fix", repo=REPO, twin="", lint="success", 
 
 class Twin(unittest.TestCase):
     def twin(self, *runs, ref="refs/heads/fix", total=None):
-        return ci_once.twin({"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)}, REPO, ref, SHA, NOW)
+        return ci_once.twin({"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)}, REPO, ref, SHA, PUSHED, NOW)
 
-    def test_a_run_that_goes_on_or_passed_is_one(self):
-        done = {"status": "completed", "conclusion": "success", "run_started_at": "2026-12-20T00:00:00Z"}
-        for r in (run(), run(status="queued"), run(**done), run(path=".github/workflows/ci.yml@refs/pull/5/merge")):
+    def test_a_run_that_waits_or_goes_on_is_one(self):
+        first = run(created_at="2026-12-27T11:58:55Z")  # made 3 s before the push's
+        for r in (run(), run(status="queued"), first, run(path=".github/workflows/ci.yml@refs/pull/5/merge")):
             self.assertEqual(self.twin(r), 7, r)
 
     def test_any_other_run_is_none(self):
         table = {
             "no run yet, or no pull request": [],
+            "passed long ago: an earlier push of the same commit": [
+                run(status="completed", conclusion="success", created_at="2025-01-05T00:00:00Z", run_started_at="2025-01-05T00:00:00Z")],
+            "passed just now": [run(status="completed", conclusion="success")],
+            "goes on, but was made for an earlier push": [run(created_at="2026-12-27T11:50:00Z")],
+            "an earlier push's, run again now": [run(created_at="2026-12-26T11:59:00Z")],
             "failed": [run(status="completed", conclusion="failure")],
             "cancelled (closed by hand, or replaced)": [run(status="completed", conclusion="cancelled")],
             "skipped": [run(status="completed", conclusion="skipped")],
@@ -111,6 +119,7 @@ class Twin(unittest.TestCase):
         failed = run(id=8, status="completed", conclusion="failure")
         self.assertEqual(self.twin(run(), run(id=9)), 9)  # two pull requests from one branch, or one opened again
         self.assertIsNone(self.twin(run(), failed))
+        self.assertEqual(self.twin(run(), run(id=8, status="completed", conclusion="success")), 7)  # the live one counts
         self.assertEqual(self.twin(run(), run(id=8, event="push", status="completed", conclusion="failure")), 7)
         self.assertIsNone(self.twin(run(), total=2))  # one is not listed
 
@@ -122,16 +131,18 @@ class Twin(unittest.TestCase):
     def test_an_answer_that_does_not_read_is_no(self):
         good = {"total_count": 1, "workflow_runs": [run()]}
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        good["workflow_runs"][0]["run_started_at"] = now
+        good["workflow_runs"][0].update(run_started_at=now, created_at=now)
         cases = [("", False), ("[]", False), ("{}", False), ('{"message": "Not Found"}', False), (json.dumps(good), True)]
-        for key in ("head_sha", "pull_requests", "status", "head_repository"):
+        for key in ("head_sha", "pull_requests", "status", "head_repository", "created_at"):
             bad = copy.deepcopy(good)
             del bad["workflow_runs"][0][key]
             cases.append((json.dumps(bad), False))
         for text, yes in cases:
-            r = subprocess.run([sys.executable, ci_once.__file__, REPO, "refs/heads/fix", SHA], input=text, capture_output=True, text=True, timeout=60)
+            r = subprocess.run([sys.executable, ci_once.__file__, REPO, "refs/heads/fix", SHA, now], input=text, capture_output=True, text=True, timeout=60)
             want = f"twin=true\nrun=https://github.com/{REPO}/actions/runs/7\n" if yes else "twin=false\n"
             self.assertEqual((r.returncode, r.stdout), (0, want), text)
+        r = subprocess.run([sys.executable, ci_once.__file__, REPO, "refs/heads/fix", SHA, ""], input=json.dumps(good), capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout), (0, "twin=false\n"))  # when the push was made is not known
 
 
 class Jobs(unittest.TestCase):
@@ -141,6 +152,14 @@ class Jobs(unittest.TestCase):
         self.assertEqual(ran(twin="true", **self.FULL), {"gate", "lint", "once"})
         for answer in ({"twin": "false"}, {}, {"once": "failure"}, {"once": "cancelled"}):
             self.assertEqual(ran(**answer, **self.FULL), {"gate", "lint", "once"} | SUITES, answer)
+
+    def test_the_switch_is_off_by_default(self):
+        every = {"gate", "lint"} | SUITES
+        self.assertEqual(ran(twin="true", switch="", **self.FULL), every)
+        self.assertEqual(ran(twin="true", switch="off", **self.FULL), every)
+        self.assertEqual(ran(twin="true", switch="another", **self.FULL), every)
+        self.assertEqual(ran(twin="true", switch="fix", **self.FULL), {"gate", "lint", "once"})  # that branch alone
+        self.assertEqual(workflow().count("vars.RUN_ONCE"), 2)
 
     def test_every_other_run_is_as_before_and_asks_nothing(self):
         # `twin` here: were it asked, the answer would be yes

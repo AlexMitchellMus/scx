@@ -148,12 +148,14 @@ jobs:
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' # the lane rules
 
   # A push to a branch of this repository with an open pull request gets this run and the pull request's, for the same
-  # commit. When that one waits, goes on or has passed, the suites below are left to it (`twin`): .github/scripts/ci_once.py.
+  # commit. When that one waits or goes on, the suites below are left to it (`twin`): .github/scripts/ci_once.py.
+  # THE SWITCH is the repository variable RUN_ONCE. Not set (the default): off, every run is full. `on`: for every branch.
+  # A branch's name: for that branch alone, to try it.
   # Any doubt is no `twin`, and both run in full. It comes after lint because a pull request is as a rule opened some
   # seconds after its branch is pushed. Not asked on main, for the queue's requests (`ci/`) and probes, or in a fork.
   once:
     needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && github.event_name == 'push' && github.repository == 'tangency-labs/scx' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') }}
+    if: ${{ !cancelled() && needs.lint.result == 'success' && (vars.RUN_ONCE == 'on' || vars.RUN_ONCE == github.ref_name) && github.event_name == 'push' && github.repository == 'tangency-labs/scx' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     permissions:
@@ -173,7 +175,8 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           gh api "repos/$REPO/actions/runs?head_sha=$GITHUB_SHA&event=pull_request&per_page=100" > runs.json || { echo "no answer: the suites run here"; exit 0; }
-          python3 .github/scripts/ci_once.py "$REPO" "$REF" "$GITHUB_SHA" < runs.json > once.txt || exit 0
+          pushed=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at) || { echo "no answer: the suites run here"; exit 0; }
+          python3 .github/scripts/ci_once.py "$REPO" "$REF" "$GITHUB_SHA" "$pushed" < runs.json > once.txt || exit 0
           cat once.txt; cat once.txt >> "$GITHUB_OUTPUT"
           url=$(sed -n 's/^run=//p' once.txt)
           [ -z "$url" ] || echo "This commit is tested in its pull request's run, $url: the suites are not run here too." >> "$GITHUB_STEP_SUMMARY"

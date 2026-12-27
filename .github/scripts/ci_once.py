@@ -3,11 +3,14 @@
 """Does a pull request's run already test the commit of this push (docs/02-testing.md 8a, "Run once")?
 
 A branch of this repository with an open pull request gets two runs of ci.yml for each push, one for the push and one
-for the pull request. The push's run then leaves its suites to the other one. Only a sure answer does that. The names
-below, a run that is not certainly this commit's, one that failed, was cancelled or waits for something other than a
-runner, and any answer that does not read as expected all give `twin=false`, and both run in full.
+for the pull request. The push's run then leaves its suites to the other one, but only while that one waits for a runner
+or goes on, and only if it was made for this push: made no earlier than the push's own run. A finished run never counts,
+a passed one neither: it may be of an earlier push of the same commit, of a closed pull request or against an older main.
+The names below, a run that is not certainly this commit's, one that failed or was cancelled, and any answer that does
+not read as expected all give `twin=false`, and both run in full.
 
-  ci_once.py REPO REF SHA < the answer of repos/REPO/actions/runs?head_sha=SHA&event=pull_request
+  ci_once.py REPO REF SHA PUSHED < the answer of repos/REPO/actions/runs?head_sha=SHA&event=pull_request
+             PUSHED: when the push's own run was made (created_at)
 """
 import datetime
 import json
@@ -17,6 +20,7 @@ WORKFLOW = ".github/workflows/ci.yml"
 SPECIAL = ("form-twin", "fast-mode", "sample-census")  # jobs ci.yml runs by the pushed branch's name, never for a pull request
 LIVE = ("queued", "in_progress")
 OLD = 6 * 3600  # seconds: GitHub can list a run that will never end as going on
+EARLY = 30  # seconds the pull request's run may be made before the push's: GitHub makes the two in either order (3 s at most in 50 pairs)
 
 
 def pushed_for_itself(ref):
@@ -26,8 +30,12 @@ def pushed_for_itself(ref):
             or any(word in name.lower() for word in SPECIAL))
 
 
-def twin(answer, repo, ref, sha, now):
-    """The id of the pull request run that tests `sha` against main, or None."""
+def when(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def twin(answer, repo, ref, sha, pushed, now):
+    """The id of the live pull request run that tests `sha` against main for the push of the time `pushed`, or None."""
     if pushed_for_itself(ref):
         return None
     runs = answer["workflow_runs"]
@@ -40,18 +48,19 @@ def twin(answer, repo, ref, sha, now):
         and any(p["base"]["ref"] == "main" and p["head"]["sha"] == sha for p in r["pull_requests"])
     ]
 
-    def good(r):
-        if r["status"] == "completed":
-            return r["conclusion"] == "success"
-        started = datetime.datetime.fromisoformat(r["run_started_at"].replace("Z", "+00:00"))
-        return r["status"] in LIVE and (now - started).total_seconds() < OLD
+    if any(r["status"] == "completed" and r["conclusion"] != "success" for r in ours):
+        return None  # this commit failed there, or was stopped
 
-    return max(r["id"] for r in ours) if ours and all(good(r) for r in ours) else None
+    def live(r):
+        return (r["status"] in LIVE and (now - when(r["run_started_at"])).total_seconds() < OLD
+                and (when(r["created_at"]) - when(pushed)).total_seconds() >= -EARLY)
+
+    return max((r["id"] for r in ours if live(r)), default=None)
 
 
-def main(repo, ref, sha):
+def main(repo, ref, sha, pushed):
     try:
-        run = twin(json.load(sys.stdin), repo, ref, sha, datetime.datetime.now(datetime.timezone.utc))
+        run = twin(json.load(sys.stdin), repo, ref, sha, pushed, datetime.datetime.now(datetime.timezone.utc))
     except (AttributeError, KeyError, TypeError, ValueError) as e:
         print(f"the list of runs did not read ({e!r}): the suites run here", file=sys.stderr)
         run = None

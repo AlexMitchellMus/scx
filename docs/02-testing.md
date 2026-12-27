@@ -718,10 +718,10 @@ that an unmarked twin is gated against still runs. `scx-lab points check` builds
 not needed (skipped in a light lane, and on main when the same tree already passed). When it fails they are skipped, and the
 run ends as a failure that names lint. A good run, a merge gate too, takes longer by the time lint takes (about 6 minutes on 12-22).
 
-**Run once.** A push to a branch of this repository that has an open pull request starts two runs for one commit, the
+**Run once** (off unless the repository variable `RUN_ONCE` is set: `on` for every branch, a branch's name for that one alone). A push to a branch of this repository that has an open pull request starts two runs for one commit, the
 push's and the pull request's. After lint the push's run asks GitHub (`once`, `.github/scripts/ci_once.py`): if a pull request run
-of exactly this commit against main waits, goes on or has passed, `tests`, `difftest`, `rig`, `xplat` and the case lab's jobs are
-skipped here, and the run's summary links that run. No pull request, a failed or cancelled run, a pull request against another
+of exactly this commit against main, made for this push, waits or goes on, `tests`, `difftest`, `rig`, `xplat` and the case lab's jobs are
+skipped here, and the run's summary links that run. No pull request, a finished run (a passed one may be of an earlier push or an older main), a pull request against another
 branch, or any answer that does not read: both run in full. Main, the queue's requests (`ci/*`, the gates and probes among
 them), names ending in `-full` or holding `form-twin`, `fast-mode` or `sample-census`, and a fork's own runs are never skipped.
 The pull request's run tests the commit merged with main and the push's run the branch as it stands, so for such a commit the
