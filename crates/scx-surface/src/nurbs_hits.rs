@@ -2178,8 +2178,9 @@ struct Search<'a> {
     joined: [Option<f64>; 2],
     /// Where asked for, each run of the answer that is not shown to end within the extent: at one end
     /// it reaches neither the curve's end nor a side or a crease, and the curve is not proved to
-    /// leave the tolerance there. So it ends where a cut parts it from the next part's
-    /// ([`intersect_core`]), which is no end of the run.
+    /// leave the tolerance there; or its feet there are not proved short of the cut
+    /// ([`Self::this_side_of_cut`]). A cut parts it from the next part's ([`intersect_core`]), and
+    /// is no end of the run.
     open: Option<Vec<Ivl>>,
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
@@ -5245,7 +5246,8 @@ impl<'a> Search<'a> {
             if let Some(open) = &mut open {
                 let ends = |at_lo: bool| {
                     let bound = if at_lo { lo } else { hi };
-                    side(at_lo, false).is_some() || self.sign_past(bound, at_lo).is_some()
+                    (side(at_lo, false).is_some() || self.sign_past(bound, at_lo).is_some())
+                        && self.this_side_of_cut(run, bound, at_lo)
                 };
                 if !whole && !(ends(true) && ends(false)) {
                     open.push(Ivl::new(lo, hi));
@@ -6061,6 +6063,28 @@ impl<'a> Search<'a> {
             })
         };
         meets_end(bound) || (self.closed && meets_end(bound - TAU))
+    }
+
+    /// Whether the feet of a run's low (`at_lo`) or high end `bound` are proved short of every cut
+    /// of the extent ([`Self::joined`]). Past one, the search reads the patch as it goes on by its
+    /// own polynomial, where the face is the next part's and may bend away: how the curve leaves
+    /// the one says nothing of how it leaves the other (row `PF10413`).
+    fn this_side_of_cut(&self, run: &[Stretch], bound: f64, at_lo: bool) -> bool {
+        let d = self.n.domain();
+        let ends = [d.x_interval(), d.y_interval()];
+        let short = |k: &[Ivl; 2]| {
+            let axes = k.iter().zip(&self.clip).zip(&self.joined).zip(&ends);
+            axes.into_iter().all(|(((x, c), joined), e)| {
+                joined.is_none()
+                    || (c.lo > e.min() || x.lo > c.lo) && (c.hi < e.max() || x.hi < c.hi)
+            })
+        };
+        run.iter()
+            .filter(|s| if at_lo { s.lo <= bound } else { s.hi >= bound })
+            .all(|s| {
+                let own = s.ends.as_ref().map(|[lo, hi]| if at_lo { lo } else { hi });
+                s.feet == Feet::Inside || own.or(s.foot.as_ref().map(|(_, k)| k)).is_some_and(short)
+            })
     }
 
     /// The proved sign of `delta` (whether it is positive) just past a run's low (`at_lo`) or
