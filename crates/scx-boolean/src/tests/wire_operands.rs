@@ -94,7 +94,7 @@ fn wire_body(x0: f64, x1: f64, doc: Document) -> Brep {
     wire(&curve, interval, &doc).unwrap()
 }
 
-fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Brep {
+pub(super) fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Brep {
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
@@ -105,7 +105,7 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Brep {
 }
 
 /// The wire edges of `body`, as (length, whether in a solid region), by length.
-fn wires(body: &Brep) -> Vec<(f64, bool)> {
+pub(super) fn wires(body: &Brep) -> Vec<(f64, bool)> {
     let mut out: Vec<(f64, bool)> = Vec::new();
     for s in body.shells() {
         for &e in &s.record().wires {
@@ -644,7 +644,7 @@ fn clean(name: &str, body: &Brep, at: &[([f64; 3], usize)], doc: Document) {
     assert_eq!(got, want, "{name}");
 }
 
-fn segment(a: [f64; 3], b: [f64; 3], doc: Document) -> Brep {
+pub(super) fn segment(a: [f64; 3], b: [f64; 3], doc: Document) -> Brep {
     let (a, d) = (pt(a), pt(b) - pt(a));
     // a unit direction, so that the parameter is the length
     let l = Line::new(a, d * (1.0 / d.length())).unwrap();

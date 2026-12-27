@@ -40,8 +40,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_bodyq::{
-    PointClass, classify_point_under, face_contains, face_straying, face_uv, outward_normal,
-    tight_box,
+    PointClass, classify_point_under, classify_witness_under, face_contains, face_straying,
+    face_uv, outward_normal, tight_box,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
@@ -984,7 +984,7 @@ impl RunOut {
                     let mut budget = cx.budget();
                     cx.rest_on_nets(piece);
                     let proofs = cx.settings.proofs;
-                    match classify_point_under(piece, probe, proofs, &mut budget, cx.stop) {
+                    match classify_witness_under(piece, probe, proofs, &mut budget, cx.stop) {
                         Ok(PointClass::In(r))
                             if !piece.region(r).is_some_and(scx_brep::Region::is_solid) => {}
                         Ok(_) if side == 0 => {
@@ -1887,19 +1887,19 @@ fn cutter<'a>(prism: Option<&'a Brep>, within: &Brep, piece: &'a Brep) -> &'a Br
 fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
     let mut budget = cx.budget();
     cx.rest_on_nets(out);
-    let filled = match classify_point_under(out, p.inside, cx.settings.proofs, &mut budget, cx.stop)
-    {
-        Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
-        Ok(_) => return Ok(false),
-        Err(e) => {
-            failed(e, p.edge, cx)?;
-            return Ok(false);
-        }
-    };
+    let filled =
+        match classify_witness_under(out, p.inside, cx.settings.proofs, &mut budget, cx.stop) {
+            Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
+            Ok(_) => return Ok(false),
+            Err(e) => {
+                failed(e, p.edge, cx)?;
+                return Ok(false);
+            }
+        };
     if filled != p.concave {
         return Ok(false);
     }
-    match classify_point_under(out, p.face_point, cx.settings.proofs, &mut budget, cx.stop) {
+    match classify_witness_under(out, p.face_point, cx.settings.proofs, &mut budget, cx.stop) {
         Ok(at) => Ok(matches!(at, PointClass::On(_))),
         Err(e) => {
             failed(e, p.edge, cx)?;

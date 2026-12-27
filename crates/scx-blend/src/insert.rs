@@ -44054,6 +44054,107 @@ mod wall_band_tests {
 }
 
 #[cfg(test)]
+mod past_to_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{PastTo, past_to};
+    use crate::crease::PastSide;
+    use crate::plan::Overflow;
+    use scx_bodyq::{PointClass, classify_witness_under};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document, EdgeId, FaceId, RegionId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Proofs, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+
+    const SIDE: f64 = 10.0;
+
+    /// `body` with the corner at `at` of accuracy 1 mm.
+    fn loosened(body: &Brep, at: Point3) -> Brep {
+        let v = body.vertices().find(|v| v.point() == at).unwrap().id();
+        let mut draft = body.edit();
+        draft.vertex_mut(v).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1.0)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        draft.finish(&Document::default()).unwrap().0
+    }
+
+    /// The rail's end is a point, so a corner of wide accuracy that reaches it answers for it (row
+    /// `PF10178`): one on the wall past the side edge makes it that corner, one off the wall the
+    /// skin at the far side. Out of the corner's reach it is in the air, as beside the block as made.
+    #[test]
+    fn a_loose_corner_answers_for_the_end_of_a_rail() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let plain = scx_testkit::bodies::made::block(&frame, [SIDE; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        // the rail leaves the top across its edge at x = SIDE: the wall past it is the face there
+        let face_at = |of: fn(Point3) -> f64| -> FaceId {
+            let on = |f: &scx_brep::Face<'_>| {
+                f.uses().all(|u| {
+                    let e = u.edge();
+                    [e.start(), e.end()].iter().all(|v| of(v.point()) == SIDE)
+                })
+            };
+            plain.faces().find(on).unwrap().id()
+        };
+        let (top, wall) = (face_at(|p| p.z), face_at(|p| p.x));
+        let across: EdgeId = plain
+            .edges()
+            .find(|e| [top, wall].iter().all(|f| e.fins().any(|x| x.face == *f)))
+            .unwrap()
+            .id();
+        let (far, vertex) = {
+            let e = plain.edge(across).unwrap();
+            (e.start().point(), e.end().id())
+        };
+        let read = |body: &Brep, at: Point3| {
+            let past = PastSide {
+                overflow: Overflow::End {
+                    chain: 0,
+                    vertex,
+                    face: wall,
+                    met: Some(across),
+                },
+                edge: across,
+                vertex,
+                ask: 0,
+                face: top,
+                across,
+                far,
+                at,
+                reaches: None,
+                stop: None,
+            };
+            let mut plain = PlainCx::new();
+            past_to(body, &past, &mut Budget::unlimited(), &plain.cx(&doc)).unwrap()
+        };
+        let on_wall = Point3::new(SIDE, 0.0, 0.0);
+        let off_wall = Point3::ORIGIN;
+        for (corner, out, want) in [
+            (on_wall, Vec3::new(1.0, -1.0, -1.0), PastTo::Corner),
+            (off_wall, Vec3::new(-1.0, -1.0, -1.0), PastTo::Material),
+        ] {
+            let loose = loosened(&plain, corner);
+            for (times, loose_want) in [(0.95, want), (1.1, PastTo::Air)] {
+                let at = corner + out * times;
+                assert_eq!(read(&plain, at), PastTo::Air, "{at:?}");
+                assert_eq!(read(&loose, at), loose_want, "{at:?}");
+                // a query for a stretch would not see the corner
+                let mut budget = Budget::unlimited();
+                let stop = Stop::new();
+                let of = classify_witness_under(&loose, at, Proofs::Prove, &mut budget, &stop);
+                assert_eq!(of.unwrap(), PointClass::In(RegionId::OUTSIDE), "{at:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod input_entities_tests {
     use super::{InsertError, SwallowedWhy};
     use scx_boolean::{BooleanError, BooleanRefusal};

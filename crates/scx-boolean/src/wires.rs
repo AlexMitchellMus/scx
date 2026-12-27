@@ -49,7 +49,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_bodyq::{BodyqError, PointClass, classify_point_under};
+use scx_bodyq::{BodyqError, PointClass, classify_point_under, classify_witness_under};
 use scx_brep::op::{Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, FaceSide,
@@ -190,7 +190,7 @@ impl Wires {
                 let first = kept.len();
                 let mut run: Option<Kept<'_>> = None;
                 for (&t0, &t1) in ts.iter().zip(ts.iter().skip(1)) {
-                    let mid = w.curve.point(0.5 * (t0 + t1));
+                    let mid = (Of::Stretch, w.curve.point(0.5 * (t0 + t1)));
                     let keep =
                         self.keeps(rule, i, own, mid, cx.settings.proofs, &mut budget, cx.stop)?;
                     let region = if keep {
@@ -231,13 +231,13 @@ impl Wires {
                     rule,
                     i,
                     own,
-                    rec.point,
+                    (Of::Vertex, rec.point),
                     cx.settings.proofs,
                     &mut budget,
                     cx.stop,
                 )? && let Some(r) = result_region(
                     &done.body,
-                    rec.point,
+                    (Of::Vertex, rec.point),
                     cx.settings.proofs,
                     &mut budget,
                     cx.stop,
@@ -262,7 +262,7 @@ impl Wires {
         rule: &Rule<'_>,
         i: usize,
         own: Membership,
-        p: Point3,
+        p: (Of, Point3),
         proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
@@ -384,6 +384,31 @@ fn strip(body: &Brep, doc: Document) -> Result<(Brep, Parts), BooleanError> {
     Ok((stripped, parts))
 }
 
+/// What a point asked about is: a lone vertex itself, or a witness for an open stretch of a wire.
+///
+/// A vertex of the other body can hold a lone vertex, never a stretch: only an edge, a face or a
+/// region says where the whole stretch lies (row `PF10178`: a wire in the void past a corner of
+/// wide accuracy, its middle in the corner's reach, was dropped as already in the result).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    Vertex,
+    Stretch,
+}
+
+/// Where `p`, of what `of` says, lies against `body`.
+fn class_at(
+    body: &Brep,
+    (of, p): (Of, Point3),
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PointClass, BodyqError> {
+    match of {
+        Of::Vertex => classify_point_under(body, p, proofs, budget, stop),
+        Of::Stretch => classify_witness_under(body, p, proofs, budget, stop),
+    }
+}
+
 /// Where a stretch of a wire, or a lone vertex, lies against another operand.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lies {
@@ -399,12 +424,12 @@ enum Lies {
 
 fn lies(
     other: &Brep,
-    p: Point3,
+    p: (Of, Point3),
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Lies, BooleanError> {
-    match classify_point_under(other, p, proofs, budget, stop) {
+    match class_at(other, p, proofs, budget, stop) {
         Ok(PointClass::In(r)) => Ok(if other.region(r).is_some_and(Region::is_solid) {
             Lies::Material
         } else {
@@ -500,7 +525,7 @@ fn cut_again(
     let places = breaks(&w.curve, turn, read, reach);
     let mut stretches = Vec::with_capacity(places.len());
     for (&t0, &t1) in places.iter().zip(places.iter().skip(1)) {
-        let mid = w.curve.point(0.5 * (t0 + t1));
+        let mid = (Of::Stretch, w.curve.point(0.5 * (t0 + t1)));
         let here = (
             lies(other, mid, cx.settings.proofs, budget, cx.stop)?,
             result_region(other, mid, cx.settings.proofs, budget, cx.stop)?,
@@ -642,16 +667,16 @@ fn breaks(curve: &Curve, interval: Extent1d, ts: Vec<f64>, reach: f64) -> Vec<f6
     out
 }
 
-/// The region of `body` a point of a kept stretch lies in; `None` where it lies on the
+/// The region of `body` a kept stretch, or a lone vertex, lies in, by its point `p`; `None` where it lies on the
 /// result's own boundary, which the result already has.
 fn result_region(
     body: &Brep,
-    p: Point3,
+    p: (Of, Point3),
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RegionId>, BooleanError> {
-    match classify_point_under(body, p, proofs, budget, stop) {
+    match class_at(body, p, proofs, budget, stop) {
         Ok(PointClass::In(r)) => Ok(Some(r)),
         Ok(PointClass::On(Entity::Face(f))) => Ok(body
             .face(f)

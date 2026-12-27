@@ -6401,14 +6401,6 @@ fn on_stretch(
                 .extend(piece.edge(e).into_iter().flat_map(beside));
             None
         }
-        Some(PointClass::On(Entity::Vertex(v))) => {
-            let at = piece.vertex(v).into_iter();
-            got.unsure.extend(
-                at.flat_map(|v| v.edges().collect::<Vec<_>>())
-                    .flat_map(beside),
-            );
-            None
-        }
         Some(PointClass::In(r)) if piece.region(r).is_some_and(scx_brep::Region::is_solid) => {
             got.joined.insert(r);
             Some(BTreeSet::from([r]))
@@ -6529,7 +6521,9 @@ fn solids(face: scx_brep::Face<'_>) -> impl Iterator<Item = scx_brep::RegionId> 
         .map(scx_brep::Region::id)
 }
 
-/// Where `p` lies against `body`, `None` where that is not told.
+/// Where the stretch of the rim that `p` was taken from lies against `body`, or the face it meets there:
+/// an edge, a face or a region, never a vertex, whose reach says nothing of a stretch (row `PF10178`).
+/// `None` where that is not told.
 ///
 /// # Errors
 ///
@@ -6541,7 +6535,9 @@ fn placed(
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<PointClass>, InsertError> {
-    match scx_bodyq::classify_point(body, p, budget, cx.stop) {
+    let read =
+        scx_bodyq::classify_witness_under(body, p, scx_num::cert::Proofs::Prove, budget, cx.stop);
+    match read {
         Ok(at) => Ok(Some(at)),
         Err(e) => match e.kind() {
             kind @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => {
@@ -7348,6 +7344,59 @@ mod tests {
                 assert_eq!(apart, joins.then(Vec::new), "{x} {at:?} {got:?}");
             }
         }
+    }
+
+    /// `body`, its vertex nearest `at` recording `d`.
+    fn loosened(body: &Brep, at: Point3, d: f64) -> Brep {
+        let v = body
+            .vertices()
+            .min_by(|a, b| a.point().distance(at).total_cmp(&b.point().distance(at)))
+            .unwrap()
+            .id();
+        let mut draft = body.edit();
+        draft.vertex_mut(v).unwrap().accuracy =
+            Some(std::sync::Arc::new(scx_num::cert::Recorded {
+                acc: Accuracy::new(Length::from_mm(d)).unwrap(),
+                basis: scx_num::cert::Basis::Measured,
+            }));
+        let doc = scx_brep::Document::default();
+        draft.finish(&doc).unwrap().0
+    }
+
+    /// A corner of wide accuracy says nothing of the rim that passes in its box (row `PF10178`): a box
+    /// whose floor the rim runs under is joined, and a bar the rim touches is not told, as with the corner
+    /// as built.
+    #[test]
+    fn a_loose_corner_beside_the_rim_hides_no_solid() {
+        let first = || split_box([1.0, 3.0], [2.0, 4.0], [0.0, 1.0], &[]);
+        let bar = {
+            let doc = scx_brep::Document::default();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let to = Frame::new(Point3::new(5.0, -1.0, 1.0), Vec3::Y, Vec3::X).unwrap();
+            let mm = Length::from_mm;
+            scx_make::cylinder(&to, mm(1.0), mm(2.0), &mut plain.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let floor = split_box([8.75, 9.25], [-0.2, 1.0], [0.0, 1.0], &[]);
+        let mut told = Vec::new();
+        for (other, x, at, d) in [
+            (floor, 9.0, Point3::new(8.75, -0.2, 0.0), 0.3),
+            (bar, 5.0, Point3::new(6.0, -1.0, 1.0), 1.1),
+        ] {
+            let (below, rim, top, piece) = over_a_mouth(&[], &[first(), other]);
+            for piece in [loosened(&piece, at, d), piece] {
+                let doc = scx_brep::Document::default();
+                let mut plain = scx_brep::op::PlainCx::new();
+                let cx = plain.cx(&doc);
+                let got = at_rim(&below, &rim, &piece, top, &mut cx.budget(), &cx).unwrap();
+                let joined = got.joined.contains(&solid_at(&piece, x));
+                told.push((joined, got.apart(&piece)));
+            }
+        }
+        // the floor is joined and nothing apart; of the bar neither is told
+        let (floor, bar) = ((true, Some(vec![])), (false, None));
+        assert_eq!(told, [floor.clone(), floor, bar.clone(), bar]);
     }
 
     /// A foot is held where one solid holds all of it, wherever it is split (row `PF9565`, review 1325G): an
