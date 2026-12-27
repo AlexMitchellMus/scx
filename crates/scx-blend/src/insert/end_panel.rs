@@ -36,11 +36,12 @@ use scx_brep::{
     Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId, FaceRecord, LoopRecord, Origin, UseGeom,
     VertexId,
 };
-use scx_curve::{Curve, CurveError, HeightReach, Inversion, Meeting};
+use scx_curve::{Curve, Curve2, CurveError, HeightReach, Inversion, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -246,9 +247,10 @@ struct Kept {
 /// face, through its boundary, no lower than `-a.low`: after `(h + a.low) / a.rise` at most. Down
 /// along `b`, whose heights are the other way, after `(b.low - h) / b.rise`. Whatever `h` is, the
 /// lesser of the two is no more than their numerators' sum over their denominators'. The edges lie
-/// within `gap` of the boundary.
+/// within `gap` of the boundary. Worked out in intervals, the upper end given.
 fn deepest(a: &Kept, b: &Kept) -> f64 {
-    scx_num::interval::round_up((a.low + b.low) / (a.rise + b.rise) + a.gap.max(b.gap))
+    let sum = |x: f64, y: f64| Ivl::from(x) + Ivl::from(y);
+    (sum(a.low, b.low) / sum(a.rise, b.rise) + Ivl::from(a.gap.max(b.gap))).hi
 }
 
 /// Whether the face on `net` within `uv` keeps to the side `p` of the plane, to what its own
@@ -281,7 +283,7 @@ fn keeps_side<'a>(
         let Some(h) = p.heights(curve, over, budget, stop)? else {
             return Ok(None);
         };
-        low = low.max(scx_num::interval::round_up(off - h.least.lo));
+        low = low.max((Ivl::from(off) - Ivl::from(h.least.lo)).hi);
         gap = gap.max(off);
     }
     if low > p.most {
@@ -418,6 +420,47 @@ type Rim<'a> = (&'a Curve, Extent1d, f64);
 /// How closely a boundary's place is asked for, in resolutions.
 const FINE: f64 = 1.0 / 64.0;
 
+/// The parts the way from one pcurve's end to the next one's start is boxed in.
+const PARTS: u8 = 8;
+
+/// How far from the point of `edge` at `t` the image on `surface` of the way from one pcurve's end
+/// to the next one's start may lie, at most: both ends, the way between them and the edge's point
+/// enclosed as they are stored, not as they round. `None` where one has no finite enclosure.
+fn join(surface: &Surface, ends: [(&Curve2, f64); 2], (edge, t): (&Curve, f64)) -> Option<f64> {
+    let [p, q] = ends.map(|(c, t)| c.point_over(Ivl::from(t)));
+    let (x, y) = (p.x.hull(q.x), p.y.hull(q.y));
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    // an end that may be past the surface's net is enclosed by the surface's definition, whose
+    // box is wider than its image by a multiple of its sides: in short parts, by less
+    let cut = |s: Ivl, k: u8| match k {
+        0 => s.lo,
+        PARTS => s.hi,
+        _ => (s.lo + (s.hi - s.lo) * f64::from(k) / f64::from(PARTS)).min(s.hi),
+    };
+    let part = |s: Ivl, k: u8| (cut(s, k), cut(s, k + 1));
+    let along_u = x.hi - x.lo >= y.hi - y.lo;
+    let mut held: Option<Extent3d> = None;
+    for k in 0..PARTS {
+        let ((x0, x1), (y0, y1)) = if along_u {
+            (part(x, k), (y.lo, y.hi))
+        } else {
+            ((x.lo, x.hi), part(y, k))
+        };
+        let b = surface.box_over(Extent2d::from_bounds(x0, y0, x1, y1)?)?;
+        held = Some(held.map_or(b, |h| h.union(b)));
+    }
+    let held = held?;
+    let (lo, hi, at) = (held.min(), held.max(), edge.point_over(Ivl::from(t)));
+    let far = scx_num::interval::norm3_upper([
+        (Ivl::new(lo.x, hi.x) - at.x).mag(),
+        (Ivl::new(lo.y, hi.y) - at.y).mag(),
+        (Ivl::new(lo.z, hi.z) - at.z).mag(),
+    ]);
+    far.is_finite().then_some(far)
+}
+
 /// The edges of a strip's face, each with how far the face's boundary on its surface may lie from
 /// it, proved: along its pcurve, and between the end of that and the start of the next, where a
 /// way across the face may leave it too. `None` for a collapsed edge, and where no bound is had.
@@ -456,28 +499,16 @@ fn boundary<'a>(
                 Sense::Forward => (interval.min(), interval.max()),
                 Sense::Reversed => (interval.max(), interval.min()),
             };
-            walk.push((
-                curve,
-                *interval,
-                gap.upper(),
-                [pc.point(t0), pc.point(t1)],
-                t1,
-            ));
+            walk.push((curve, *interval, gap.upper(), pc, [t0, t1]));
         }
-        for (k, (curve, over, gap, [_, out], t)) in walk.iter().enumerate() {
-            let Some((_, _, _, [into, _], _)) = walk.get((k + 1) % walk.len()) else {
+        for (k, (curve, over, gap, pc, [_, t])) in walk.iter().enumerate() {
+            let Some((_, _, _, next, [start, _])) = walk.get((k + 1) % walk.len()) else {
                 return Ok(None);
             };
-            let between = Extent2d::from_bounds(
-                out.x.min(into.x),
-                out.y.min(into.y),
-                out.x.max(into.x),
-                out.y.max(into.y),
-            );
-            let Some(held) = between.and_then(|uv| face.surface().box_over(uv)) else {
+            let ends = [(*pc, *t), (*next, *start)];
+            let Some(join) = join(face.surface(), ends, (curve, *t)) else {
                 return Ok(None);
             };
-            let join = scx_num::interval::round_up(held.max_distance_to_point(curve.point(*t)));
             all.push((*curve, *over, gap.max(join)));
         }
     }
@@ -700,7 +731,9 @@ mod tests {
     use super::*;
     use crate::{BlendAsk, Chamfer, Size};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_curve::{Line, Line2};
     use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::sqrt;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::Net;
@@ -1029,6 +1062,36 @@ mod tests {
         let two = |a: Kept, b: Kept| deepest(&a, &b);
         assert!((two(kept(0.5, 0.0, 1.0), kept(0.25, 0.125, 1.0)) - 0.5).abs() < 1e-12);
         assert!((two(kept(0.5, 0.0, 0.5), kept(0.25, 0.0, 0.25)) - 1.0).abs() < 1e-12);
+        // 3.9e-22 past the resolution as fractions, where doubles rounded up once at the end give
+        // the resolution itself (review 1338P)
+        let gap = 6.485_155_925_237_198e-7;
+        let over = two(
+            kept(5.747_869_473_004_717e-6, gap, 0.806_039_816_168_901_7),
+            kept(3.639_043_298_548_822_7e-6, gap, 0.197_748_712_211_569_53),
+        );
+        assert!(over > ZONE && over < ZONE * (1.0 + 1e-12), "{over:e}");
+    }
+
+    /// A pcurve whose end rounds to the edge's, and is not there: `-3 H + 0.6 t` at `t = 5 H`,
+    /// `H = 2^36`, is `-2^-17` by the stored numbers and zero in doubles (review 1338P).
+    #[test]
+    fn a_join_is_measured_from_where_its_ends_are_stored() {
+        let h = f64::from(1 << 18) * f64::from(1 << 18);
+        let (from, way) = (Point2::new(-3.0 * h, -4.0 * h), Vec2::new(0.6, 0.8));
+        let pc = Curve2::Line(Line2::new(from, way).unwrap());
+        let edge = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap());
+        let on = Surface::Plane(Plane::new(
+            Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        ));
+        assert_eq!(pc.point(5.0 * h).x, 0.0);
+        let off = join(&on, [(&pc, 5.0 * h); 2], (&edge, 0.0)).unwrap();
+        assert!(off >= 1.0 / f64::from(1 << 17), "{off:e}");
+        // ends that are where they are said to be
+        let near = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let off = join(&on, [(&near, 0.0), (&near, ZONE)], (&edge, 0.0)).unwrap();
+        assert!((ZONE..1.001 * ZONE).contains(&off), "{off:e}");
+        // none without a finite place
+        assert!(join(&on, [(&near, f64::INFINITY); 2], (&edge, 0.0)).is_none());
     }
 
     /// The groove of `chamfer_on_arc.rs`, half its outer lip rounded by 0.4 and the next arc
