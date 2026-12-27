@@ -363,8 +363,8 @@ pub(crate) fn taken_whole(
     // each alone only where those round every other are
     let mut tops: BTreeMap<FaceId, (arched_top::Top, f64, Fit, bool)> = BTreeMap::new();
     let mut arched: BTreeSet<EdgeId> = BTreeSet::new();
-    // those faces by the walls they stand on
-    let mut stood: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    // those faces by the walls they stand on, each with its edges there
+    let mut stood: Stood = BTreeMap::new();
     // (each face is charged once, where it is judged; the read of one with arcs charges its own)
     for &f in &faces {
         let Some(face) = body.face(f) else { continue };
@@ -399,10 +399,11 @@ pub(crate) fn taken_whole(
         if !(fit == Fit::Past && rounds && top.strip) {
             arched.extend(uses.iter().map(|u| u.edge().id()));
         }
-        for wall in uses.iter().flat_map(|u| u.edge().fins()).map(|x| x.face) {
-            let on = stood.entry(wall).or_default();
-            if wall != f && on.last() != Some(&f) {
-                on.push(f);
+        for u in &uses {
+            let e = u.edge();
+            for wall in e.fins().map(|x| x.face).filter(|g| *g != f) {
+                let on = stood.entry(wall).or_default();
+                on.entry(f).or_default().push(e.id());
             }
         }
         tops.insert(f, (top, size, fit, rounds));
@@ -698,6 +699,9 @@ pub(crate) fn taken_whole(
         }))
 }
 
+/// Faces of arcs by the walls they stand on, each with its edges on the wall.
+type Stood = BTreeMap<FaceId, BTreeMap<FaceId, Vec<EdgeId>>>;
+
 /// Half the way from each of the faces `stood` to the nearest it looks away from on a wall square
 /// to both, one of its edges over one of the other's: blended by more all round, the blends of the
 /// two pass one another on the wall. Two that stand beside one another on it do not.
@@ -705,7 +709,7 @@ pub(crate) fn taken_whole(
 // two of their edges there
 fn rooms(
     body: &Brep,
-    stood: &BTreeMap<FaceId, Vec<FaceId>>,
+    stood: &Stood,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeMap<FaceId, f64>, InsertError> {
@@ -714,18 +718,19 @@ fn rooms(
         let at = body.face(f)?.loops().next()?.uses().next()?.start().point();
         Some((at, crate::runout::outward(body, f)?))
     };
-    for (&wall, on) in stood.iter().filter(|(_, on)| on.len() > 1) {
-        for (i, &f) in on.iter().enumerate() {
+    for on in stood.values().filter(|on| on.len() > 1) {
+        for (i, (&f, own)) in on.iter().enumerate() {
             stop.check()?;
             let Some((p, n)) = read(f) else { continue };
-            for &g in on.iter().skip(i + 1) {
+            for (&g, other) in on.iter().skip(i + 1) {
+                stop.check()?;
                 budget.charge(1)?;
                 let Some((q, m)) = read(g) else { continue };
                 let way = (p - q).dot(n);
                 if n.dot(m) < 0.0
                     && n.cross(m).length() <= gamma(1024)
                     && way > 0.0
-                    && over(body, wall, [f, g], n, budget)?
+                    && over(body, [own, other], n, budget, stop)?
                 {
                     for k in [f, g] {
                         let room = rooms.entry(k).or_insert(f64::INFINITY);
@@ -738,59 +743,61 @@ fn rooms(
     Ok(rooms)
 }
 
-/// Whether an edge of the one face on `wall` stands over an edge of the other along `n`, by more
-/// than the two edges' accuracies: lines along one another, or arcs about one axis.
+/// Whether one of the first edges stands over one of the second along `n` ([`shared`]), all of them
+/// on one wall along `n`, by more than the two edges' accuracies.
 fn over(
     body: &Brep,
-    wall: FaceId,
-    faces: [FaceId; 2],
+    [own, other]: [&[EdgeId]; 2],
     n: Vec3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let on = |f: FaceId| {
-        let uses = body.face(f).into_iter().flat_map(scx_brep::Face::loops);
-        uses.flat_map(scx_brep::Loop::uses)
-            .map(scx_brep::Use::edge)
-            .filter(|e| e.fins().any(|x| x.face == wall))
+    let read = |e: EdgeId| {
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        Some((curve, *interval, crate::chain::accuracy(body, edge)))
     };
-    let flat = |v: Vec3| v - n * v.dot(n);
-    for e in on(faces[0]) {
-        for g in on(faces[1]) {
+    for &e in own {
+        for &g in other {
+            stop.check()?;
             budget.charge(1)?;
-            let (
-                EdgeShape::Curve { curve, interval },
-                EdgeShape::Curve {
-                    curve: other,
-                    interval: along,
-                },
-            ) = (e.shape(), g.shape())
-            else {
+            let (Some((c, s, a)), Some((d, t, b))) = (read(e), read(g)) else {
                 continue;
             };
-            let near = crate::chain::accuracy(body, e) + crate::chain::accuracy(body, g);
-            let (p, q) = (curve.point(interval.mid()), other.point(along.mid()));
-            let (way, room) = if let (Curve::Circle(c), Curve::Circle(d)) = (curve, other) {
-                let r = c.radius().mm();
-                let (x, y) = (flat(p - c.frame().origin()), flat(q - d.frame().origin()));
-                let turn = fmath::atan2(x.cross(y).length(), x.dot(y));
-                let half = |t: &Extent1d| 0.5 * (t.max() - t.min()).abs();
-                let turns = half(interval) + half(along);
-                (r * turn, r * turns)
-            } else {
-                let half = |c: &Curve, t: &Extent1d| {
-                    0.5 * flat(c.point(t.max()) - c.point(t.min())).length()
-                };
-                (
-                    flat(q - p).length(),
-                    half(curve, interval) + half(other, along),
-                )
-            };
-            if way < room - near {
+            if shared([(c, s), (d, t)], n) > a + b {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+/// The length two edges on one wall along `n` have over one another, seen along `n`; negative the
+/// gap between them. Arcs about one axis are read in their turns, straight stretches between their
+/// ends: a rational one's middle parameter may stand anywhere on it.
+fn shared([(c, s), (d, t)]: [(&Curve, Extent1d); 2], n: Vec3) -> f64 {
+    let flat = |v: Vec3| v - n * v.dot(n);
+    if let (Curve::Circle(a), Curve::Circle(b)) = (c, d) {
+        let (p, q) = (c.point(s.mid()), d.point(t.mid()));
+        let (x, y) = (flat(p - a.frame().origin()), flat(q - b.frame().origin()));
+        let turn = fmath::atan2(x.cross(y).length(), x.dot(y));
+        let half = |t: Extent1d| 0.5 * (t.max() - t.min()).abs();
+        return a.radius().mm() * (half(s) + half(t) - turn);
+    }
+    let o = c.point(s.min());
+    let Some(along) = flat(c.point(s.max()) - o).normalized() else {
+        return f64::NEG_INFINITY;
+    };
+    let along = Vec3::from(along);
+    let place = |c: &Curve, t: f64| (c.point(t) - o).dot(along);
+    let ends = |c: &Curve, t: Extent1d| {
+        let (a, b) = (place(c, t.min()), place(c, t.max()));
+        [a.min(b), a.max(b)]
+    };
+    let ([a0, a1], [b0, b1]) = (ends(c, s), ends(d, t));
+    a1.min(b1) - a0.max(b0)
 }
 
 /// Whether `asks` are equal chamfers between planes whose rails, somewhere two of them meet, end
@@ -3164,5 +3171,90 @@ mod tests {
             };
             assert!((size.mm() - 10.0).abs() < 1e-9, "{what}: {size:?}");
         }
+    }
+    /// Straight stretches on one wall are over one another by what their ends say, however their
+    /// parameters run: `1` and `9` for weights put the middle parameter at nine tenths. In both orders,
+    /// each run either way, and on a leaned wall.
+    #[test]
+    fn stretches_over_one_another_are_read_by_their_ends() {
+        use scx_num::frame::Frame;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let places = [
+            Frame::WORLD,
+            Frame::new(
+                Point3::new(30.0, -20.0, 10.0),
+                Vec3::new(1.0, 2.0, 2.0) / 3.0,
+                Vec3::X,
+            )
+            .unwrap(),
+        ];
+        for place in places {
+            let n = Vec3::from(place.z());
+            let line = |[a, b]: [f64; 2], high: f64, w: [f64; 2]| {
+                let at = |x: f64| place.origin() + *place.x() * x + n * high;
+                let points = [a, b].map(|x| at(x).to_array()).to_vec();
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                Curve::Nurbs(Arc::new(
+                    NurbsCurve::new(knots, points, Some(w.to_vec())).unwrap(),
+                ))
+            };
+            let (up, down, even) = ([1.0, 9.0], [9.0, 1.0], [1.0, 1.0]);
+            for (own, w, other, v, want) in [
+                ([0.0, 2.0], up, [2.5, 4.5], down, -0.5),
+                ([0.0, 2.0], even, [2.5, 4.5], even, -0.5),
+                ([0.0, 2.0], down, [1.0, 3.0], up, 1.0),
+                ([0.0, 2.0], even, [1.0, 3.0], even, 1.0),
+                ([0.0, 2.0], up, [0.5, 1.0], down, 0.5),
+            ] {
+                let turned = |[a, b]: [f64; 2]| [b, a];
+                for (p, w) in [(own, w), (turned(own), turned(w))] {
+                    for (q, v) in [(other, v), (turned(other), turned(v))] {
+                        let (a, b) = (line(p, 5.0, w), line(q, 2.0, v));
+                        for two in [[&a, &b], [&b, &a]] {
+                            let got = shared(two.map(|c| (c, whole)), n);
+                            assert!((got - want).abs() < 1e-12, "{p:?} {w:?} {q:?} {v:?}: {got}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The walk over two faces' edges on a wall is paid for by the pair and looks at the stop itself.
+    #[test]
+    fn the_walk_over_a_walls_edges_stops_when_asked() {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::frame::Frame;
+
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let size = [3.0, 4.0, 5.0].map(Length::from_mm);
+        let block = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap();
+        let at = |high: f64| -> Vec<EdgeId> {
+            let on = |e: &scx_brep::Edge| {
+                let ends = [e.start().point(), e.end().point()];
+                ends.iter()
+                    .all(|p| (p.z - high).abs() < 1e-9 && p.y.abs() < 1e-9)
+            };
+            let edges = block.body.edges().filter(|e| on(e));
+            edges.map(scx_brep::Edge::id).collect()
+        };
+        let (low, high) = (at(0.0), at(5.0));
+        assert_eq!((low.len(), high.len()), (1, 1));
+        let mut budget = Budget::new(100);
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            over(&block.body, [&low, &high], Vec3::Z, budget, stop)
+        };
+        assert!(ask(&mut budget, &Stop::new()).unwrap());
+        assert_eq!(budget.used(), 1);
+        let halt = Stop::new();
+        halt.set();
+        let told = ask(&mut budget, &halt);
+        assert!(matches!(told, Err(InsertError::Stopped)), "{told:?}");
+        assert_eq!(budget.used(), 1);
     }
 }
