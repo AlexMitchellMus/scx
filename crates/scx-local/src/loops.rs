@@ -2357,6 +2357,30 @@ impl Arm<'_> {
 /// The proven arms of each two neighbouring uses, by their edges in the loop's order.
 type Partings<'a> = BTreeMap<(EdgeId, EdgeId), [Arm<'a>; 2]>;
 
+/// A circular rim is the constant-height case of a cylinder section.
+/// Keep the original angular parameter so a certified prefix still names
+/// the same part of the edge. A helix or a single-arc chart is not one.
+fn section_wave(curve: &Curve2) -> Option<scx_curve::AngleWave2> {
+    match curve {
+        Curve2::AngleWave(w) => Some(*w),
+        Curve2::AngleLine(l) if l.axis() == scx_curve::AngleAxis::U && l.rate() == 0.0 => {
+            scx_curve::AngleWave2::new(l.arcs(), l.start(), l.sense(), l.other(), 0.0, 0.0).ok()
+        }
+        _ => None,
+    }
+}
+
+/// At least one section must have varying height to prove strict separation.
+fn section_pair(p: &Curve2, q: &Curve2) -> bool {
+    matches!(
+        (p, q),
+        (
+            Curve2::AngleWave(_),
+            Curve2::AngleWave(_) | Curve2::AngleLine(_)
+        ) | (Curve2::AngleLine(_), Curve2::AngleWave(_))
+    )
+}
+
 /// Computed at most once per face. Never join across a chart shift
 /// or apply a proof to a different use of the same edge.
 ///
@@ -2393,7 +2417,10 @@ fn partings<'a>(
             else {
                 continue;
             };
-            let (Curve2::AngleWave(a), Curve2::AngleWave(b)) = (p, q) else {
+            if !section_pair(p, q) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (section_wave(p), section_wave(q)) else {
                 continue;
             };
             let ends = |i: &Extent1d, rev: bool| {
@@ -2427,7 +2454,7 @@ fn partings<'a>(
                 {
                     break;
                 }
-                if parting(a, first, b, second, scale, zone) {
+                if parting(&a, first, &b, second, scale, zone) {
                     out.insert(
                         (from, to),
                         [
@@ -2721,8 +2748,7 @@ pub(crate) fn uv_boxes_apart(
                                     if still
                                         && p.off == q.off
                                         && p.edge != q.edge
-                                        && matches!(p.curve, Curve2::AngleWave(_))
-                                        && matches!(q.curve, Curve2::AngleWave(_))
+                                        && section_pair(p.curve, q.curve)
                                     {
                                         let map = parted()?;
                                         let holds = |x: &Piece<'_>, y: &Piece<'_>| {
@@ -3125,6 +3151,29 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn level_and_oblique_sections_must_part_on_the_certified_span() {
+        use scx_curve::{AngleAxis, AngleLine2, AngleWave2, arcs::Arcs};
+        let arcs = Arcs::turn(TAU);
+        let rim = |rate| {
+            Curve2::AngleLine(
+                AngleLine2::new(arcs, AngleAxis::U, 0., Sense::Reversed, 2., rate).unwrap(),
+            )
+        };
+        assert!(section_wave(&rim(0.01)).is_none());
+        let level = section_wave(&rim(0.)).unwrap();
+        let wave = |s| AngleWave2::new(arcs, 0., Sense::Forward, 3., -1., s).unwrap();
+        let zone = Resolution::DEFAULT.zone().mm();
+        // 1 - cos(t) leaves zero tangentially. Subtracting 0.1 sin(t)
+        // makes it cross again at 2 atan(0.1), away from the joint.
+        for (s, expected) in [(0., true), (-0.1, false)] {
+            assert_eq!(
+                parting(&level, [0., -0.4], &wave(s), [0., 0.4], 1., zone),
+                expected
+            );
         }
     }
 
