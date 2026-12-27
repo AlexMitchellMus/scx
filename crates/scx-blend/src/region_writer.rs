@@ -1087,9 +1087,9 @@ mod tests {
     }
 
     /// Review 1329J: a rational side is read from its numerators, so those have to be stored moved
-    /// too. They are moved as they are stored: with a middle weight of three times the smallest
-    /// number the numerator stands for 2/3, not 1/2, and goes a whole turn from there, as at any
-    /// weight, both ways round. Far out it takes a period with too many roundings, and is refused.
+    /// too, both ways round. Far out one takes a period with too many roundings, and is refused; so
+    /// is one with a weight of three times the smallest number, where one step is a third of a turn
+    /// and no enclosure is finer.
     #[test]
     fn a_weighted_side_has_to_have_its_numerators_moved_whole() {
         let one = [0.0, 1.0];
@@ -1115,7 +1115,6 @@ mod tests {
         for (x, w) in [
             (0.5, None),
             (0.5, Some(3.0)),
-            (0.5, Some(f64::from_bits(3))),
             (0.3, Some(1.3)),
             (-0.7, Some(0.1)),
             (49.4375, None),
@@ -1133,8 +1132,10 @@ mod tests {
             }
         }
         let refused = Some(RegionError::Turns { face: 4, edge: 1 });
-        for got in round(1000.0, Some(1.3), one) {
-            assert_eq!(got.err(), refused);
+        for (x, w) in [(0.5, f64::from_bits(3)), (1000.0, 1.3)] {
+            for got in round(x, Some(w), one) {
+                assert_eq!(got.err(), refused, "{x} {w:e}");
+            }
         }
         // past its knots a side is no mean of its control points
         for got in round(0.5, None, [0.0, 1.0 + f64::EPSILON]) {
