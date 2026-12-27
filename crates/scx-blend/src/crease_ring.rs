@@ -2266,7 +2266,13 @@ fn along(axis: ParamAxis, uv: Point2) -> f64 {
 
 /// The stretches of `curve` over `over` that come within `reach` of `p`, in order: every one, each
 /// widened by at most `reach` where its pieces' balls do not decide. Two passes by `p` with the
-/// curve proved away from it between them are two. `None` where a piece has no enclosure.
+/// curve proved away from it between them are two.
+///
+/// `None` where the stretches are not told apart at `reach`: a piece has no enclosure, or one that is
+/// not proved away from `p` cannot be cut to a ball within `reach`. The ball of a single point is the
+/// rounding of its coordinates, which no cut takes away: where it is over half of `reach` the search
+/// ends at once (from about `1e10` mm from the origin at `1e-5` mm). So it does after [`PIECES`]
+/// pieces, and at one with no parameter between its ends.
 ///
 /// # Errors
 ///
@@ -2281,9 +2287,14 @@ fn stretches_near(
 ) -> Result<Option<Vec<Extent1d>>, InsertError> {
     let mut out: Vec<[f64; 2]> = Vec::new();
     let mut left = vec![[over.min(), over.max()]];
+    let mut pieces = 0;
     while let Some([a, b]) = left.pop() {
         budget.charge(1)?;
         stop.check()?;
+        pieces += 1;
+        if pieces > PIECES {
+            return Ok(None);
+        }
         let Some((centre, radius)) = curve.piece_ball(a, b) else {
             return Ok(None);
         };
@@ -2291,7 +2302,14 @@ fn stretches_near(
             continue;
         }
         let mid = 0.5 * (a + b);
-        if radius > reach && a < mid && mid < b {
+        // a NaN is no ball within reach
+        let within = radius <= reach;
+        if !within {
+            let floor = curve.piece_ball(mid, mid).map(|(_, r)| r);
+            let can = a < mid && mid < b && floor.is_some_and(|r| r <= 0.5 * reach);
+            if !can {
+                return Ok(None);
+            }
             left.extend([[mid, b], [a, mid]]);
             continue;
         }
@@ -2302,6 +2320,11 @@ fn stretches_near(
     }
     Ok(out.into_iter().map(|[a, b]| Extent1d::new(a, b)).collect())
 }
+
+/// The most pieces [`stretches_near`] reads of one curve: a limit on its work, not a tolerance. A
+/// curve that passes the point once is halved down to `reach`, two pieces a halving and a few at the
+/// end: under 100 for a metre at `1e-5` mm.
+const PIECES: usize = 4096;
 
 /// A branch of a wall's section: its curve, its curve in the wall's parameters and the bound its
 /// certificate states.
@@ -3816,6 +3839,62 @@ mod tests {
                 scx_nurbs::NurbsCurve::new(knots, uv, None).unwrap(),
             )),
         )
+    }
+
+    /// The straight line `(x, t, 0)` past the point at its middle, `x` from the origin. At home the one
+    /// stretch is found, about the middle. At `2^35` the rounding of the coordinates is wider than the
+    /// reach, so no cut tells the stretch: that is said within a few pieces, not by cutting down to the
+    /// last double. The same on a NURBS line. A spent budget and a stop stay what they are.
+    #[test]
+    fn a_stretch_that_rounding_hides_is_said_so_at_once() {
+        let reach = 1e-5;
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let near = |x: f64, net: bool, budget: &mut Budget, stop: &Stop| {
+            let ends = [Point3::new(x, 0.0, 0.0), Point3::new(x, 1.0, 0.0)];
+            let line = if net {
+                let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let points = ends.map(Point3::to_array).to_vec();
+                Curve::Nurbs(Arc::new(
+                    scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+                ))
+            } else {
+                Curve::Line(scx_curve::Line::new(ends[0], Vec3::new(0.0, 1.0, 0.0)).unwrap())
+            };
+            stretches_near(&line, over, Point3::new(x, 0.5, 0.0), reach, budget, stop)
+        };
+        let far = 34_359_738_368.0; // 2^35
+        for net in [false, true] {
+            let mut budget = Budget::new(200);
+            let home = near(0.0, net, &mut budget, &Stop::new()).unwrap().unwrap();
+            let [one] = home.as_slice() else {
+                panic!("{home:?}");
+            };
+            assert!(
+                one.min() <= 0.5 - reach && 0.5 + reach <= one.max(),
+                "{one:?}"
+            );
+            // its own reach, and at most a piece's length more each way
+            assert!(one.length() <= 6.0 * reach, "{one:?}");
+            // out of reach of home, still told
+            let mut budget = Budget::new(200);
+            let off = near(1e6, net, &mut budget, &Stop::new()).unwrap().unwrap();
+            assert_eq!(off.len(), 1);
+            let mut budget = Budget::new(10);
+            let got = near(far, net, &mut budget, &Stop::new());
+            assert!(matches!(got, Ok(None)), "{got:?}");
+            for x in [0.0, far] {
+                assert!(matches!(
+                    near(x, net, &mut Budget::new(0), &Stop::new()),
+                    Err(InsertError::Exhausted(_))
+                ));
+                let stopped = Stop::new();
+                stopped.set();
+                assert!(matches!(
+                    near(x, net, &mut Budget::unlimited(), &stopped),
+                    Err(InsertError::Stopped)
+                ));
+            }
+        }
     }
 
     /// The section of a wall folded on itself, at a rail's end on one of its two sheets: taken where
