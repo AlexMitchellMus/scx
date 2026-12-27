@@ -7,7 +7,8 @@
 //! its volume counting the crossing twice. This module finds such a pair and names its two
 //! pieces and the place ([`Refusal::PiecesMeet`]). The sweep is then cut at every corner and its
 //! runs united (`cornered::parted`), what two of them share one volume of the body; the refusal
-//! stands where that cannot be done.
+//! stands where that cannot be done. The finding is a result of its own ([`Met`]), never an
+//! error: an error of either way of building is given back as it is.
 //!
 //! - **Which pieces are asked** ([`Back::near`]). Each piece is held in a convex hull: the
 //!   profile placed at its two ends (on the mitre planes, or square to the path), and for an
@@ -20,10 +21,18 @@
 //! - **What decides** ([`Back::crossed`]). The walls of the pieces left are asked by the body
 //!   check's own test ([`scx_check::faces_cross_pairs`]) whether they cross. This picks the
 //!   sweep's route, from its geometry: the walls in one piece, or the runs between corners
-//!   united. Only a proved crossing takes the second, so a sweep the full check finds sound
-//!   keeps its body. A pair of walls the test leaves undecided, or runs out of [`PAIR_WORK`]
-//!   on, is not taken as clear: the body is built in one piece and its walls owe the proof
-//!   ([`Owed::CrossPairs`], as a blend's room check owes it).
+//!   united. A proved crossing takes the second. So does a pair of walls the test leaves
+//!   undecided, or runs out of [`PAIR_WORK`] on, where the two pieces may share more than a
+//!   sliver as thin as the resolution: the union is right whether they cross or not, and where
+//!   it cannot be made the two are refused as undecided ([`Refusal::PiecesUndecided`]), with no
+//!   place. Where the hulls show that they share no more than such a sliver ([`Back::slight`])
+//!   the walls in one piece are the body either way, and owe the proof ([`Owed::CrossPairs`]).
+//! - **What it may spend.** One budget of the caller's covers every question of one sweep, over
+//!   all its runs and both ways of building it: a unit for each stretch looked up, pair of
+//!   stretches, hull test and pair of walls, and the crossing test's own work. Spent, the sweep
+//!   ends with [`Unsupported::CrossingWork`]; the caller's stop is polled as often. No list
+//!   grows with the pairs: a stretch's neighbours are looked up one stretch at a time, and the
+//!   walls are asked [`ASKED_AT_ONCE`] pairs at a time.
 //!
 //! It reads the finished walls, so it holds for each way a run's walls are made: a corner's
 //! mitre, a vertex turned in place on an axis, a run cut back to its mitre planes (`cornered`).
@@ -43,16 +52,82 @@ use scx_algo::geom::line::{line_line_closest_point, segment_point_distance};
 use scx_brep::op::{Cx, record_owed};
 use scx_brep::{Brep, Entity};
 use scx_check::{CheckError, Finding, Undecided};
-use scx_num::budget::{Budget, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 
 use super::super::SweepFaces;
 use super::{
     Defect, FaceId, Frame, G1_TANGENTS, Made, MakeError, PI, Path, Piece, Place, Point2, Point3,
-    Refusal, Region, Rotation, Segment, Station, UnitVec3, Vec2, Vec3, Wall, bisector,
+    Refusal, Region, Rotation, Segment, Station, UnitVec3, Unsupported, Vec2, Vec3, Wall, bisector,
     extent_along, farthest, fmath, joint_stations,
 };
+
+/// Two pieces of a path, not next to each other, that the walls in one piece do not hold apart:
+/// their runs are to be united, or the two refused ([`Met::refusal`]).
+#[derive(Debug, Clone, Copy)]
+pub(in crate::sweep) struct Met {
+    /// The two pieces.
+    pieces: (usize, usize),
+    /// A point where their walls are proved to cross; none where that is not decided.
+    at: Option<Point3>,
+}
+
+impl Met {
+    /// Whether the two are proved to cross.
+    pub(in crate::sweep) const fn proved(&self) -> bool {
+        self.at.is_some()
+    }
+
+    /// The same with its pieces renumbered by `given`.
+    pub(in crate::sweep) fn renamed(self, given: impl Fn(usize) -> usize) -> Self {
+        Self {
+            pieces: (given(self.pieces.0), given(self.pieces.1)),
+            ..self
+        }
+    }
+
+    /// The refusal that names the two, and the place where they cross.
+    pub(in crate::sweep) fn refusal(self) -> MakeError {
+        MakeError::Refused(match self.at {
+            Some(at) => meet(self.pieces, at),
+            None => undecided(self.pieces),
+        })
+    }
+}
+
+/// A sweep built, or two of its pieces that meet, found on the way.
+#[allow(clippy::large_enum_variant)] // moved a few times a sweep, never kept
+pub(in crate::sweep) enum Swept {
+    /// The body.
+    Made(Made<SweepFaces>),
+    /// Two pieces that meet.
+    Meet(Met),
+}
+
+/// What [`Back::crossed`] finds.
+pub(in crate::sweep) enum Asked {
+    /// No two pieces share more than a sliver as thin as the resolution; the faces whose
+    /// crossing another is not decided, for [`owing`].
+    Clear(BTreeSet<FaceId>),
+    /// Two that do, or may.
+    Meet(Met),
+}
+
+/// Charges `asks` for `work` and polls `stop`.
+fn charge(asks: &mut Budget, work: u64, stop: &Stop) -> Result<(), MakeError> {
+    stop.check()?;
+    asks.charge(work)
+        .map_err(|e| MakeError::Unsupported(Unsupported::CrossingWork(e)))
+}
+
+/// [`Refusal::PiecesUndecided`] for two pieces in either order.
+pub(in crate::sweep) fn undecided((a, b): (usize, usize)) -> Refusal {
+    Refusal::PiecesUndecided {
+        first: a.min(b),
+        second: a.max(b),
+    }
+}
 
 /// [`Refusal::PiecesMeet`] for two pieces in either order.
 pub(in crate::sweep) fn meet((a, b): (usize, usize), at: Point3) -> Refusal {
@@ -63,19 +138,21 @@ pub(in crate::sweep) fn meet((a, b): (usize, usize), at: Point3) -> Refusal {
     }
 }
 
-/// `made`, the walls' plain sweep of `profile` from `plane` along the whole of `path`, where no
-/// two of its pieces are proved to cross; its walls owe the proof where that is not decided.
+/// `made`, the walls' plain sweep of `profile` from `plane` along the whole of `path`, or the two
+/// of its pieces that meet ([`Back::crossed`]).
 ///
 /// # Errors
 ///
-/// [`Refusal::PiecesMeet`] ([`Back::crossed`]); a [`Defect`] when a station does not place.
+/// [`Unsupported::CrossingWork`] when `asks` is spent; [`MakeError::Stopped`]; a [`Defect`] when
+/// a station does not place.
 pub(in crate::sweep) fn clear(
     mut made: Made<SweepFaces>,
     profile: &Region,
     plane: &Frame,
     path: &Path,
+    asks: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Made<SweepFaces>, MakeError> {
+) -> Result<Swept, MakeError> {
     let res = cx.doc.resolution();
     let back = Back::of(
         profile.outer().segments(),
@@ -95,9 +172,12 @@ pub(in crate::sweep) fn clear(
         }
         of
     };
-    let open = back.crossed(&made.body, of, cx)?;
+    let open = match back.crossed(&made.body, of, |_| true, asks, cx.stop)? {
+        Asked::Clear(open) => open,
+        Asked::Meet(met) => return Ok(Swept::Meet(met)),
+    };
     made.body = owing(made.body, open, cx);
-    Ok(made)
+    Ok(Swept::Made(made))
 }
 
 /// `body` with the proof that its walls `open` cross no other noted as owed on each
@@ -139,6 +219,9 @@ const HALVINGS: usize = 4096;
 /// A pair it runs out on is undecided, and owed. Two cylinders crossing at an angle, one through the other
 /// by 2e-5 to 0.5 mm, take up to a tenth of it, the most of any crossing measured.
 const PAIR_WORK: u64 = 1 << 18;
+
+/// The most pairs of walls listed at once for the crossing test.
+const ASKED_AT_ONCE: usize = 4096;
 
 /// A path piece, or a part of an arc piece, with the section at its two ends.
 #[derive(Debug, Clone, Copy)]
@@ -280,10 +363,19 @@ impl Stretch {
             .flatten()
     }
 
-    /// The stretch's least and most by `extent`, a section's.
+    /// The stretch's least and most by `extent`, a section's; everything, where a section's is
+    /// not finite, so that it shows nothing apart.
     fn span(&self, extent: impl Fn(&Place) -> (f64, f64)) -> (f64, f64) {
+        const ALL: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
         self.sections()
             .map(|p| extent(&p))
+            .map(|(a, b)| {
+                if a.is_finite() && b.is_finite() {
+                    (a, b)
+                } else {
+                    ALL
+                }
+            })
             .fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| {
                 (a.0.min(b.0), a.1.max(b.1))
             })
@@ -340,17 +432,24 @@ impl Stretch {
 }
 
 /// Whether `a` and `b` are apart by at least `gap`, by their hulls or, where one is an arc, by
-/// the hulls of its halves in turn, up to [`HALVINGS`].
-fn parted(a: &Stretch, b: &Stretch, drawn: &Drawn<'_>, gap: f64) -> bool {
+/// the hulls of its halves in turn, up to [`HALVINGS`]. `tick` is asked before each reading.
+fn parted(
+    a: &Stretch,
+    b: &Stretch,
+    drawn: &Drawn<'_>,
+    gap: f64,
+    mut tick: impl FnMut() -> Result<(), MakeError>,
+) -> Result<bool, MakeError> {
     let mut left = vec![(*a, *b)];
     let mut read = 0;
     while let Some((a, b)) = left.pop() {
+        tick()?;
         read += 1;
         if a.apart(&b, drawn, gap) {
             continue;
         }
         if read + left.len() >= HALVINGS {
-            return false;
+            return Ok(false);
         }
         // the arc that turns more, its hull the rounder
         let angle = |s: &Stretch| s.turn.map_or(0.0, |(_, _, angle)| angle);
@@ -361,10 +460,10 @@ fn parted(a: &Stretch, b: &Stretch, drawn: &Drawn<'_>, gap: f64) -> bool {
         };
         match halved {
             Some(h) => left.extend(h),
-            None => return false,
+            None => return Ok(false),
         }
     }
-    true
+    Ok(true)
 }
 
 /// The mitre planes a run is cut at past its two ends, each a point and the unit normal: the
@@ -462,13 +561,63 @@ fn stretches(
     Ok(out)
 }
 
-/// Where a path comes back near itself: its pieces as stretches, and the pairs of them, neither
-/// one piece's nor next to each other along the path, whose boxes meet.
+/// Where a path comes back near itself: its pieces as stretches, looked up by their boxes.
 pub(in crate::sweep) struct Back<'s> {
     drawn: Drawn<'s>,
     stretches: Vec<Stretch>,
-    pairs: Vec<(usize, usize)>,
+    near: Near,
+    closed: bool,
     zone: f64,
+}
+
+/// The stretches whose boxes meet a given one's.
+struct Near {
+    tree: BoxTree<Extent3d>,
+    /// Each stretch's box.
+    boxes: Vec<Option<Extent3d>>,
+    /// The stretch of each box in the tree.
+    placed: Vec<usize>,
+    /// The stretches with no box (a number not finite): near every other.
+    unplaced: Vec<usize>,
+}
+
+impl Near {
+    fn new(boxes: Vec<Option<Extent3d>>) -> Self {
+        let mut placed = Vec::with_capacity(boxes.len());
+        let mut unplaced = Vec::new();
+        let mut held = Vec::with_capacity(boxes.len());
+        for (i, b) in boxes.iter().enumerate() {
+            match b {
+                Some(b) => {
+                    placed.push(i);
+                    held.push(*b);
+                }
+                None => unplaced.push(i),
+            }
+        }
+        Self {
+            tree: BoxTree::new(&held),
+            boxes,
+            placed,
+            unplaced,
+        }
+    }
+
+    /// The stretches after `i` whose boxes are not apart from its by more than `zone`, in order.
+    fn after(&self, i: usize, zone: f64) -> Vec<usize> {
+        let Some(Some(b)) = self.boxes.get(i) else {
+            return (i + 1..self.boxes.len()).collect();
+        };
+        let met = self.tree.overlapping(b, zone);
+        let mut after: Vec<usize> = met
+            .iter()
+            .filter_map(|&k| self.placed.get(k).copied())
+            .chain(self.unplaced.iter().copied())
+            .filter(|&j| j > i)
+            .collect();
+        after.sort_unstable();
+        after
+    }
 }
 
 impl<'s> Back<'s> {
@@ -492,118 +641,164 @@ impl<'s> Back<'s> {
         } else {
             Vec::new()
         };
-        let n = stretches.len();
-        // a stretch with no box (a number not finite) is left to the walls' own tests
-        let (of, boxes): (Vec<usize>, Vec<Extent3d>) = stretches
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| Some((i, s.bounds(&drawn)?)))
-            .unzip();
-        let piece = |i: usize| stretches.get(i).map(|s| s.piece);
-        let mut pairs: Vec<(usize, usize)> = BoxTree::new(&boxes)
-            .self_pairs(zone)
-            .into_iter()
-            .filter_map(|(i, j)| Some((*of.get(i)?, *of.get(j)?)))
-            .filter(|&(i, j)| j - i > 1 && !(closed && i == 0 && j + 1 == n))
-            .filter(|&(i, j)| piece(i) != piece(j))
-            .collect();
-        pairs.sort_unstable();
+        let near = Near::new(stretches.iter().map(|s| s.bounds(&drawn)).collect());
         Ok(Self {
             drawn,
             stretches,
-            pairs,
+            near,
+            closed,
             zone,
         })
     }
 
-    /// The pairs whose boxes meet, in path order.
-    fn pairs(&self) -> impl Iterator<Item = (&Stretch, &Stretch)> {
-        self.pairs
-            .iter()
-            .filter_map(|&(i, j)| Some((self.stretches.get(i)?, self.stretches.get(j)?)))
+    /// `ask` of each two stretches, neither one piece's nor next to each other along the path,
+    /// whose boxes meet, in path order, until it gives an answer.
+    fn find<T>(
+        &self,
+        asks: &mut Budget,
+        stop: &Stop,
+        mut ask: impl FnMut(&Stretch, &Stretch, &mut Budget) -> Result<Option<T>, MakeError>,
+    ) -> Result<Option<T>, MakeError> {
+        let n = self.stretches.len();
+        for (i, a) in self.stretches.iter().enumerate() {
+            // the last two have none after them but each other
+            if i + 2 >= n {
+                break;
+            }
+            charge(asks, 1, stop)?;
+            for j in self.near.after(i, self.zone) {
+                let Some(b) = self.stretches.get(j) else {
+                    continue;
+                };
+                let next = j == i + 1 || (self.closed && i == 0 && j + 1 == n);
+                if next || a.piece == b.piece {
+                    continue;
+                }
+                charge(asks, 1, stop)?;
+                if let Some(found) = ask(a, b, asks)? {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Whether an arc piece comes near a piece that is not next to it.
-    pub(in crate::sweep) fn arc_near(&self) -> bool {
-        self.pairs()
-            .any(|(a, b)| (a.turn.is_some() || b.turn.is_some()) && self.near(a, b))
-    }
-
-    /// Whether the hulls of `a` and `b` are not shown apart by more than the resolution.
-    fn near(&self, a: &Stretch, b: &Stretch) -> bool {
-        !parted(a, b, &self.drawn, self.zone)
-    }
-
-    /// [`Refusal::PiecesMeet`] where the faces of two pieces are proved to cross in `body`: the
-    /// first such two along the path, at the point of their crossing deepest inside the faces.
-    /// `faces` gives a piece's walls, and at the path's end its end face too. A pair of walls the
-    /// test does not decide is given back by a wall of it, for [`owing`].
     ///
     /// # Errors
     ///
-    /// [`Refusal::PiecesMeet`]; [`MakeError::Stopped`] when the caller stopped.
+    /// As [`Self::crossed`].
+    pub(in crate::sweep) fn arc_near(
+        &self,
+        asks: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, MakeError> {
+        let found = self.find(asks, stop, |a, b, asks| {
+            let arc = a.turn.is_some() || b.turn.is_some();
+            Ok((arc && self.near(a, b, asks, stop)?).then_some(()))
+        })?;
+        Ok(found.is_some())
+    }
+
+    /// Whether the hulls of `a` and `b` are not shown apart by more than the resolution.
+    fn near(
+        &self,
+        a: &Stretch,
+        b: &Stretch,
+        asks: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, MakeError> {
+        let apart = parted(a, b, &self.drawn, self.zone, || charge(asks, 1, stop))?;
+        Ok(!apart)
+    }
+
+    /// Whether the hulls of the pieces `(p, q)` overlap by no more than the resolution, each two
+    /// parts of them along some direction: what the two may share is a sliver as thin as that,
+    /// whether their walls cross or not.
+    fn slight(
+        &self,
+        (p, q): (usize, usize),
+        asks: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, MakeError> {
+        let of = |piece: usize| self.stretches.iter().filter(move |s| s.piece == piece);
+        for a in of(p) {
+            for b in of(q) {
+                if !parted(a, b, &self.drawn, -self.zone, || charge(asks, 1, stop))? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The first two pieces along the path whose faces are proved to cross in `body` at a point
+    /// `keeps` holds, with the point of their crossing deepest inside the faces; where there are
+    /// none, the first two that may share more than a sliver as thin as the resolution, their
+    /// crossing not decided or proved at a point `keeps` does not hold. `faces` gives a piece's
+    /// walls, and at the path's end its end face too.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsupported::CrossingWork`] when `asks` runs out before the answer;
+    /// [`MakeError::Stopped`] when the caller stopped.
     pub(in crate::sweep) fn crossed(
         &self,
         body: &Brep,
         faces: impl Fn(usize) -> Vec<FaceId>,
-        cx: &mut Cx<'_>,
-    ) -> Result<BTreeSet<FaceId>, MakeError> {
-        let mut budget = cx.budget();
+        keeps: impl Fn(Point3) -> bool,
+        asks: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Asked, MakeError> {
         let mut last = None;
+        let mut doubt = None;
         let mut open: BTreeSet<FaceId> = BTreeSet::new();
-        for (a, b) in self.pairs() {
+        let met = self.find(asks, stop, |a, b, asks| {
             let pieces = (a.piece, b.piece);
             // two arcs come near with several of their parts
-            if last == Some(pieces) {
-                continue;
-            }
-            cx.stop.check()?;
-            if !self.near(a, b) {
-                continue;
+            if last == Some(pieces) || !self.near(a, b, asks, stop)? {
+                return Ok(None);
             }
             last = Some(pieces);
             let (of_a, of_b) = (faces(a.piece), faces(b.piece));
             // collinear pieces swept as one line name the same walls
-            let asked: Vec<(FaceId, FaceId)> = of_a
+            let mut left = of_a
                 .iter()
                 .flat_map(|&f| of_b.iter().map(move |&g| (f.min(g), f.max(g))))
-                .filter(|(f, g)| f != g)
-                .collect();
-            let work = PAIR_WORK.saturating_mul(asked.len() as u64);
-            let mut share = Budget::new(work.min(budget.remaining()));
-            let found = scx_check::faces_cross_pairs(body, &asked, &mut share, cx.stop);
-            let spent = share.used().min(share.limit());
-            budget.record(spent);
-            cx.scratch.note_charged(spent);
-            let found = match found {
-                Ok((found, undecided)) => {
-                    open.extend(undecided.iter().filter_map(|u| match u {
-                        Undecided::FacesCross { a, .. }
-                        | Undecided::SsiRefused { a, .. }
-                        | Undecided::FacesTangent { a, .. } => Some(*a),
-                        _ => None,
-                    }));
-                    found
+                .filter(|(f, g)| f != g);
+            let mut deepest: Option<(f64, Point3)> = None;
+            let mut unsure: BTreeSet<FaceId> = BTreeSet::new();
+            loop {
+                let asked: Vec<(FaceId, FaceId)> = left.by_ref().take(ASKED_AT_ONCE).collect();
+                if asked.is_empty() {
+                    break;
                 }
-                Err(CheckError::Cancelled) => return Err(MakeError::Stopped(Stopped)),
-                // the work ran out: which of the walls it had come to is not told
-                Err(_) => {
-                    open.extend(asked.iter().map(|&(f, _)| f));
-                    continue;
+                let found = asked_of(body, &asked, &mut unsure, asks, stop)?;
+                for f in found {
+                    if let Finding::FacesCross { witness, depth, .. } = f
+                        && deepest
+                            .is_none_or(|(d, at)| (keeps(witness), depth.lower()) > (keeps(at), d))
+                    {
+                        deepest = Some((depth.lower(), witness));
+                    }
                 }
-            };
-            let deepest = found
-                .iter()
-                .filter_map(|f| match *f {
-                    Finding::FacesCross { witness, depth, .. } => Some((depth.lower(), witness)),
-                    _ => None,
-                })
-                .reduce(|p, q| if q.0 > p.0 { q } else { p });
-            if let Some((_, at)) = deepest {
-                return Err(MakeError::Refused(meet(pieces, at)));
             }
-        }
-        Ok(open)
+            match deepest {
+                Some((_, at)) if keeps(at) => {
+                    return Ok(Some(Met {
+                        pieces,
+                        at: Some(at),
+                    }));
+                }
+                None if unsure.is_empty() => {}
+                None if self.slight(pieces, asks, stop)? => open.append(&mut unsure),
+                _ => {
+                    doubt.get_or_insert(Met { pieces, at: None });
+                }
+            }
+            Ok(None)
+        })?;
+        Ok(met.or(doubt).map_or(Asked::Clear(open), Asked::Meet))
     }
 
     /// [`Refusal::PiecesMeet`] for the first two parallel lines `between` takes whose walls touch
@@ -613,27 +808,33 @@ impl<'s> Back<'s> {
     ///
     /// # Errors
     ///
-    /// [`Refusal::PiecesMeet`].
+    /// [`Refusal::PiecesMeet`]; as [`Self::crossed`].
     pub(in crate::sweep) fn touching(
         &self,
         between: impl Fn(usize, usize) -> bool,
+        asks: &mut Budget,
+        stop: &Stop,
     ) -> Result<(), MakeError> {
         if !matches!(self.drawn.segments, [Segment::Circle { .. }]) {
             return Ok(());
         }
-        for (a, b) in self.pairs() {
+        let touch = self.find(asks, stop, |a, b, asks| {
             let [va, vb] = [a, b].map(|s| s.end.at - s.start.at);
             let parallel = va.cross(vb).length() <= G1_TANGENTS * va.length() * vb.length();
             let straight = a.turn.is_none() && b.turn.is_none();
-            if !(straight && parallel && between(a.piece, b.piece) && self.near(a, b)) {
-                continue;
+            if !(straight
+                && parallel
+                && between(a.piece, b.piece)
+                && self.near(a, b, asks, stop)?)
+            {
+                return Ok(None);
             }
             let Some((gap, d)) = a
                 .directions(b)
                 .map(|d| (a.gap(b, |p| self.drawn.along(p, d)), d))
                 .max_by(|p, q| p.0.total_cmp(&q.0))
             else {
-                continue;
+                return Ok(None);
             };
             // from `a` to `b`
             let along = |s: &Stretch, d: Vec3| s.span(|p| self.drawn.along(p, d));
@@ -643,14 +844,82 @@ impl<'s> Back<'s> {
                 -d
             };
             if gap.abs() > self.zone {
-                continue;
+                return Ok(None);
             }
             let [p, q] = nearest(a.chord(), b.chord());
             let middle = p + (q - p) * 0.5;
             let level = 0.5 * (along(a, d).1 + along(b, d).0);
             let at = middle + d * (level - (middle - Point3::ORIGIN).dot(d));
-            return Err(MakeError::Refused(meet((a.piece, b.piece), at)));
+            Ok(Some(meet((a.piece, b.piece), at)))
+        })?;
+        touch.map_or(Ok(()), |r| Err(MakeError::Refused(r)))
+    }
+}
+
+/// What the crossing test finds of the pairs of walls `asked` in `body`, a wall of each pair it
+/// does not decide put into `unsure`: each pair may take [`PAIR_WORK`] on average, all of them
+/// together what `asks` has left.
+///
+/// # Errors
+///
+/// [`Unsupported::CrossingWork`] where `asks`, not [`PAIR_WORK`], left one undecided;
+/// [`MakeError::Stopped`].
+fn asked_of(
+    body: &Brep,
+    asked: &[(FaceId, FaceId)],
+    unsure: &mut BTreeSet<FaceId>,
+    asks: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Finding>, MakeError> {
+    charge(asks, asked.len() as u64, stop)?;
+    let work = PAIR_WORK.saturating_mul(asked.len() as u64);
+    let short = asks.remaining() < work;
+    let mut share = Budget::new(work.min(asks.remaining()));
+    let found = scx_check::faces_cross_pairs(body, asked, &mut share, stop);
+    asks.record(share.used().min(share.limit()));
+    let spent = || {
+        let limit = asks.limit();
+        MakeError::Unsupported(Unsupported::CrossingWork(Exhausted { limit }))
+    };
+    match found {
+        Ok((found, undecided)) => {
+            if short && undecided.iter().any(Undecided::ran_short) {
+                return Err(spent());
+            }
+            for u in &undecided {
+                match u {
+                    Undecided::FacesCross { a, .. }
+                    | Undecided::SsiRefused { a, .. }
+                    | Undecided::FacesTangent { a, .. } => {
+                        unsure.insert(*a);
+                    }
+                    _ => unsure.extend(asked.iter().map(|&(f, _)| f)),
+                }
+            }
+            Ok(found)
         }
-        Ok(())
+        Err(CheckError::Cancelled) => Err(MakeError::Stopped(Stopped)),
+        Err(_) if short => Err(spent()),
+        // the work ran out: which of the walls it had come to is not told
+        Err(_) => {
+            unsure.extend(asked.iter().map(|&(f, _)| f));
+            Ok(Vec::new())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stretch with no box is near every other: it is never dropped from what is asked.
+    #[test]
+    fn a_stretch_with_no_box_is_near_every_other() {
+        let at = |x: f64| {
+            Extent3d::from_corners(Point3::new(x, 0.0, 0.0), Point3::new(x + 1.0, 1.0, 1.0))
+        };
+        let near = Near::new(vec![at(0.0), at(10.0), None, at(0.5), at(20.0)]);
+        let after: Vec<Vec<usize>> = (0..5).map(|i| near.after(i, 1e-5)).collect();
+        assert_eq!(after, [vec![2, 3], vec![2], vec![3, 4], vec![], vec![]]);
     }
 }

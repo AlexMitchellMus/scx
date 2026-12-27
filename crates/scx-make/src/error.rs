@@ -7,7 +7,7 @@ use core::fmt;
 use scx_boolean::BooleanError;
 use scx_brep::{Absent, FinishCause, PcurveWriteError, TableFull};
 use scx_curve::CurveError;
-use scx_num::budget::Stopped;
+use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
@@ -286,6 +286,14 @@ pub enum Refusal {
         /// A point where they meet.
         at: Point3,
     },
+    /// Two pieces of a sweep's path that are not next to each other come so near that whether
+    /// the profile's walls along them cross is not decided, and their runs cannot be united.
+    PiecesUndecided {
+        /// The earlier path piece.
+        first: usize,
+        /// The later path piece.
+        second: usize,
+    },
     /// A sweep's closed path carries the profile back turned: the transported profile is
     /// `off` mm from where it started (more than the resolution), so its ends do not meet
     /// without a twist law.
@@ -458,6 +466,9 @@ pub enum Unsupported {
     /// `sweep::cornered`); a cut or the union was not made: the Boolean's cause, whose kind it
     /// keeps.
     CornerJoin(BooleanError),
+    /// The caller's budget ran out before it was decided whether a sweep whose path comes back
+    /// near itself runs into itself.
+    CrossingWork(Exhausted),
     /// The cut of a sweep's profile along the axis of a bend it reaches past (module
     /// `sweep::bent`, KC-1) was not decided: the planar Boolean's cause, other than its
     /// stop.
@@ -572,7 +583,8 @@ impl MakeError {
             // a spent budget or a set stop met in a surface or curve is a limit, not a fault
             Self::Unsupported(
                 Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))
-                | Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_)),
+                | Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_))
+                | Unsupported::CrossingWork(_),
             )
             | Self::Defect(
                 Defect::Surface(SurfaceError::Exhausted(_))
@@ -650,6 +662,7 @@ impl MakeError {
             Self::Refused(Refusal::ClosedTurned { .. }) => "closed_turned",
             Self::Refused(Refusal::MeetsItself { .. }) => "meets_itself",
             Self::Refused(Refusal::PiecesMeet { .. }) => "pieces_meet",
+            Self::Refused(Refusal::PiecesUndecided { .. }) => "pieces_undecided",
             Self::Refused(Refusal::WedgeTop { .. }) => "wedge_top",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
@@ -658,6 +671,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::EndsOverlap(_)) => "ends_overlap",
             Self::Unsupported(Unsupported::EndsWallLost { .. }) => "ends_wall_lost",
             Self::Unsupported(Unsupported::CornerJoin(_)) => "corner_join",
+            Self::Unsupported(Unsupported::CrossingWork(e)) => e.name(),
             Self::Unsupported(Unsupported::BendCut(_)) => "bend_cut",
             Self::Unsupported(Unsupported::CornerWallLost { .. }) => "corner_wall_lost",
             Self::Unsupported(Unsupported::CornerSew { .. }) => "corner_sew",
@@ -885,6 +899,11 @@ impl fmt::Display for MakeError {
                 "the sweep of path piece {second} runs into that of path piece {first} at ({}, {}, {})",
                 at.x, at.y, at.z
             ),
+            Self::Refused(Refusal::PiecesUndecided { first, second }) => write!(
+                f,
+                "whether the sweep of path piece {second} runs into that of path piece {first} is \
+                 not decided, and the two cannot be united"
+            ),
             Self::Refused(Refusal::ClosedTurned { off }) => write!(
                 f,
                 "the closed path brings the profile back {off} mm from itself: its ends need a twist to meet"
@@ -922,6 +941,10 @@ impl fmt::Display for MakeError {
             Self::Unsupported(Unsupported::EndsWallLost { piece }) => write!(
                 f,
                 "the wall along path piece {piece} is lost in the union of a sweep whose ends lie back to back"
+            ),
+            Self::Unsupported(Unsupported::CrossingWork(e)) => write!(
+                f,
+                "whether the sweep's path runs into itself is not decided: {e}"
             ),
             Self::Unsupported(Unsupported::CornerJoin(e)) => write!(
                 f,
@@ -976,6 +999,7 @@ impl core::error::Error for MakeError {
             Self::Refused(Refusal::Path(e)) | Self::Defect(Defect::Station(e)) => Some(e),
             Self::Full(e) => Some(e),
             Self::Stopped(e) => Some(e),
+            Self::Unsupported(Unsupported::CrossingWork(e)) => Some(e),
             Self::Loft(e) => Some(e),
             Self::SplineBody(e) => Some(e),
             Self::Sew(e) => Some(e),
@@ -1113,6 +1137,7 @@ impl scx_brep::Located for Unsupported {
             | Self::RegionsMeet { .. }
             | Self::RegionsTouch { .. }
             | Self::RegionUnion(..)
+            | Self::CrossingWork(..)
             | Self::NurbsFace
             | Self::FittedSurface
             | Self::NeedsKind { .. }

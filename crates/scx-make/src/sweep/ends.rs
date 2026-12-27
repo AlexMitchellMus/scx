@@ -36,6 +36,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionBooleanError, Segment};
 
+use super::walls::crossing::{Swept, clear};
 use super::walls::{self, SweepFaces};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
@@ -89,20 +90,26 @@ fn halves(
     }
     let cut = super::cornered::takes_region(profile, plane, path, res)?;
     if cut || closed || path.corners().next().is_some() {
-        let made = if cut {
-            super::cornered::plain(profile, joins, plane, path, cx)
+        // one allowance for all that is asked of the pieces that come back to each other, over
+        // every run and both ways of building the sweep
+        let mut asks = cx.budget();
+        let swept = if cut {
+            super::cornered::plain(profile, joins, plane, path, &mut asks, cx)
         } else {
             walls::build(profile, joins, plane, path, doc)
-                .and_then(|made| walls::crossing::clear(made, profile, plane, path, cx))
+                .and_then(|made| clear(made, profile, plane, path, &mut asks, cx))
         };
-        // two pieces proved to cross are one volume of the union of the runs between their
-        // corners (issue 638); most paths have none and are done here
-        return match made {
-            Err(e @ MakeError::Refused(Refusal::PiecesMeet { .. })) => {
-                super::cornered::parted(profile, joins, plane, path, e, cx)
+        // two pieces found to meet are one volume of the union of the runs between their
+        // corners (issue 638); most paths have none and are done here. An error is no such
+        // finding and ends the sweep.
+        let made = swept.and_then(|swept| match swept {
+            Swept::Made(made) => Ok(made),
+            Swept::Meet(met) => {
+                super::cornered::parted(profile, joins, plane, path, met, &mut asks, cx)
             }
-            made => made,
-        };
+        });
+        cx.scratch.note_charged(asks.used().min(asks.limit()));
+        return made;
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
     if pieces.len() < 2 {

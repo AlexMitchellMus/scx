@@ -136,7 +136,7 @@ use scx_boolean::{BooleanError, BooleanOp, boolean_all, boolean_with, trim};
 use scx_brep::op::MergeFaces;
 use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
-use scx_num::budget::Stopped;
+use scx_num::budget::{Budget, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -152,6 +152,7 @@ use super::ends::{kept, taken};
 use super::gap;
 use super::started;
 use super::touch::Route;
+use super::walls::crossing::{Asked, Met, Swept};
 use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach, renamed};
 use crate::Made;
 use crate::block::block;
@@ -2276,12 +2277,13 @@ fn whole_path(
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
+    asks: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Made<SweepFaces>, MakeError> {
+) -> Result<Swept, MakeError> {
     let made = walls::built(profile, joins, plane, path, *cx.doc)?;
     match profile {
-        Profile::Region(r) => crossing::clear(made, r, plane, path, cx),
-        Profile::Chain(_) => Ok(made),
+        Profile::Region(r) => crossing::clear(made, r, plane, path, asks, cx),
+        Profile::Chain(_) => Ok(Swept::Made(made)),
     }
 }
 
@@ -2293,39 +2295,50 @@ fn joined(e: BooleanError) -> MakeError {
 }
 
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes
-/// (module docs).
+/// (module docs), or two of its pieces found to meet ([`crossing`]), which `asks` pays for.
 pub(super) fn plain(
     profile: &Region,
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
+    asks: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Made<SweepFaces>, MakeError> {
-    swept(Profile::Region(profile), joins, plane, path, false, cx)
+) -> Result<Swept, MakeError> {
+    swept(
+        Profile::Region(profile),
+        joins,
+        plane,
+        path,
+        false,
+        asks,
+        cx,
+    )
 }
 
-/// The plain sweep of `profile`, placed in `plane`, along `path`, two pieces of which cross
-/// (`refused`, [`Refusal::PiecesMeet`]): cut at every corner and the runs united, as round a
+/// The plain sweep of `profile`, placed in `plane`, along `path`, two pieces of which cross or
+/// are not shown to keep clear (`met`): cut at every corner and the runs united, as round a
 /// closed path of lines that crosses itself ([`lines_cross`], PF4042), so what two runs share is
 /// one volume of the body (issue 638).
 ///
 /// # Errors
 ///
-/// `refused` where the runs are not united: a run crosses itself (a loop of lines and arcs with
+/// `met`'s refusal where the runs are not united: a run crosses itself (a loop of lines and arcs with
 /// no corner in it), the section has a hole and an arc of the path meets another piece, a corner
 /// is not cut by its mitre on a path with an arc
-/// ([`Taken::IfMitred`]), or a run or the union is refused or not supported. A [`Defect`], a
-/// spent budget and [`MakeError::Stopped`] come back as they are.
+/// ([`Taken::IfMitred`]), or a run or the union is refused or not supported. Two legs refused
+/// where they touch ([`crossing::Back::touching`]), a [`Defect`], a spent budget and
+/// [`MakeError::Stopped`] come back as they are.
 pub(super) fn parted(
     profile: &Region,
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
-    refused: MakeError,
+    met: Met,
+    asks: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     if path.corners().next().is_none() {
-        return Err(refused);
+        return Err(met.refusal());
     }
     // the Boolean leaves curves whose end poles coincide where a tube's arc runs through another
     // leg and its bore (the right volume, `CurveShape` in the full check)
@@ -2334,14 +2347,22 @@ pub(super) fn parted(
         let axes = (plane.x().as_vec(), plane.y().as_vec());
         let path = (path, path.is_closed(res));
         let outer = profile.outer().segments();
-        if crossing::Back::of(outer, axes, path, [None; 2], res.zone().mm())?.arc_near() {
-            return Err(refused);
+        if crossing::Back::of(outer, axes, path, [None; 2], res.zone().mm())?
+            .arc_near(asks, cx.stop)?
+        {
+            return Err(met.refusal());
         }
     }
-    match swept(Profile::Region(profile), joins, plane, path, true, cx) {
-        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Err(refused),
+    match swept(Profile::Region(profile), joins, plane, path, true, asks, cx) {
+        Ok(Swept::Made(made)) => Ok(made),
+        // a run crosses itself: the pieces first proved to cross
+        Ok(Swept::Meet(run)) => Err(if met.proved() { met } else { run }.refusal()),
+        Err(e @ MakeError::Refused(Refusal::PiecesMeet { .. })) => Err(e),
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => {
+            Err(met.refusal())
+        }
         // a defect, a spent budget and a stop come back as they are
-        made => made,
+        Err(e) => Err(e),
     }
 }
 
@@ -2357,7 +2378,20 @@ pub(super) fn open(
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    swept(Profile::Chain(profile), joins, plane, path, false, cx)
+    // a sheet's pieces are not asked
+    let mut asks = Budget::new(0);
+    match swept(
+        Profile::Chain(profile),
+        joins,
+        plane,
+        path,
+        false,
+        &mut asks,
+        cx,
+    )? {
+        Swept::Made(made) => Ok(made),
+        Swept::Meet(met) => Err(met.refusal()),
+    }
 }
 
 /// One run as it is swept: its given pieces, the route with its leads, the frame it starts
@@ -2484,18 +2518,22 @@ fn swept(
     plane: &Frame,
     path: &Path,
     part: bool,
+    asks: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Made<SweepFaces>, MakeError> {
+) -> Result<Swept, MakeError> {
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
     // a closed path started inside a piece is swept as from its first corner, the piece
     // whole, so the result does not depend on where the path starts (PF4039, module `started`)
     if let Some(r) = started::restarted(path, plane, res)? {
-        let made = swept(profile, joins, &r.plane, &r.path, part, cx).map_err(|e| r.error(e))?;
-        return Ok(Made {
-            body: made.body,
-            faces: r.named(made.faces),
+        let made = swept(profile, joins, &r.plane, &r.path, part, asks, cx);
+        return Ok(match made.map_err(|e| r.error(e))? {
+            Swept::Made(made) => Swept::Made(Made {
+                body: made.body,
+                faces: r.named(made.faces),
+            }),
+            Swept::Meet(met) => Swept::Meet(met.renamed(|k| r.piece(k))),
         });
     }
     // the section mirrored about the path ([`bent::mirror_symmetric`]), decided once: only then a
@@ -2536,7 +2574,7 @@ fn swept(
         meet.clear();
     }
     let Some(mut c) = cuts(path, res, &meet, every) else {
-        return whole_path(profile, joins, plane, path, cx);
+        return whole_path(profile, joins, plane, path, asks, cx);
     };
     let pieces: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = pieces.len();
@@ -2565,7 +2603,7 @@ fn swept(
     {
         // a route taken only where every run is mitred (PF4361) is the walls' as before
         if if_mitred {
-            return whole_path(profile, joins, plane, path, cx);
+            return whole_path(profile, joins, plane, path, asks, cx);
         }
         return Err(e);
     }
@@ -3376,7 +3414,7 @@ fn swept(
                 .all(|m| at.contains(&m.corner))
         })
     {
-        return whole_path(profile, joins, plane, path, cx);
+        return whole_path(profile, joins, plane, path, asks, cx);
     }
     // by piece of a run cut by its mitres, by loop and segment: whether the mitre-trimmed body
     // keeps none of its wall (PF3469), decided from the geometry before any sweep
@@ -3596,17 +3634,37 @@ fn swept(
             }
             Profile::Chain(_) => None,
         };
-        let clear = |body: &Brep, walls: &[PieceWalls], cx: &mut Cx<'_>| {
+        let mut clear = |body: &Brep,
+                         walls: &[PieceWalls],
+                         keeps: &dyn Fn(Point3) -> bool,
+                         cx: &mut Cx<'_>|
+         -> Result<Asked, MakeError> {
             let Some(back) = &back else {
-                return Ok(BTreeSet::new());
+                return Ok(Asked::Clear(BTreeSet::new()));
             };
             let of = |k: usize| {
                 let piece = run.pieces.get(k);
                 crossing::wall_faces(walls.iter().find(|(i, _)| Some(i) == piece).map(|(_, w)| w))
             };
-            back.crossed(body, of, cx)
-                .map_err(|e| renamed(e, |k| run.pieces.get(k).copied().unwrap_or(s)))
+            Ok(match back.crossed(body, of, keeps, asks, cx.stop)? {
+                Asked::Meet(met) => {
+                    Asked::Meet(met.renamed(|k| run.pieces.get(k).copied().unwrap_or(s)))
+                }
+                Asked::Clear(open) => Asked::Clear(open),
+            })
         };
+        // whether a point stands on the kept side of the run's mitre planes
+        let survives = |p: Point3| {
+            let behind = |m: Option<Mitre>, way: f64| {
+                m.is_none_or(|m| {
+                    m.frame()
+                        .is_ok_and(|(n, ..)| (p - m.at).dot(n) * way < -zone)
+                })
+            };
+            behind(exit, 1.0) && behind(entry, -1.0)
+        };
+        // the walls of the run uncut were asked and are clear: so are their parts the cut leaves
+        let mut uncut_clear = false;
         let cut_corners: Vec<Mitre> = entry.into_iter().chain(exit).collect();
         let mut mitres = Vec::new();
         // the cuts' own warnings (what a cut left out as thinner than the resolution, recorded
@@ -3768,14 +3826,16 @@ fn swept(
                     // both leads swept alone: the run is uncut
                     (made.body, Vec::new(), Vec::new())
                 } else {
-                    let done = match boolean_all(&made.body, &rest, BooleanOp::Subtract, cx) {
-                        Ok(done) => done,
-                        // a run that crosses itself is no operand: said as what it is
-                        Err(e) => {
-                            clear(&made.body, &walls, cx)?;
-                            return Err(joined(e));
-                        }
-                    };
+                    // a run that crosses itself in what the cut leaves is no operand: found
+                    // before the cut. A crossing in what the cut takes away, or one not
+                    // decided, is asked of the cut run.
+                    match clear(&made.body, &walls, &survives, cx)? {
+                        Asked::Meet(met) if met.proved() => return Ok(Swept::Meet(met)),
+                        Asked::Meet(_) => {}
+                        Asked::Clear(open) => uncut_clear = open.is_empty(),
+                    }
+                    let done =
+                        boolean_all(&made.body, &rest, BooleanOp::Subtract, cx).map_err(joined)?;
                     // what the boxes leave on the run: its faces on the mitre planes
                     for (face, os) in &done.changes.faces.created {
                         if os.iter().any(|o| matches!(o, Origin::Operand(..))) {
@@ -3882,7 +3942,14 @@ fn swept(
             meet.get(piece).copied().unwrap_or(false) || behind_at(piece, l, g)
         })?;
         walls.sort_by_key(|(piece, _)| *piece);
-        let open = clear(&body, &walls, cx)?;
+        let open = if uncut_clear {
+            BTreeSet::new()
+        } else {
+            match clear(&body, &walls, &|_| true, cx)? {
+                Asked::Clear(open) => open,
+                Asked::Meet(met) => return Ok(Swept::Meet(met)),
+            }
+        };
         parts.push(Part {
             loose: Vec::new(),
             at_corners,
@@ -3934,8 +4001,11 @@ fn swept(
                     let holds = |part: &Part| part.walls.iter().any(|(piece, _)| *piece == i);
                     parts.iter().position(holds)
                 };
-                crossing::Back::of(outer, (x, y), (path, closed), [None; 2], zone)?
-                    .touching(|i, j| run_of(i) != run_of(j))?;
+                crossing::Back::of(outer, (x, y), (path, closed), [None; 2], zone)?.touching(
+                    |i, j| run_of(i) != run_of(j),
+                    asks,
+                    cx.stop,
+                )?;
             }
             // neighbours first, in a balanced tree
             while parts.len() > 1 {
@@ -4046,7 +4116,7 @@ fn swept(
         &leaving_piece,
     )?;
     let body_solid = whole.body.regions().nth(1).map(scx_brep::Region::id);
-    Ok(Made {
+    Ok(Swept::Made(Made {
         body: whole.body,
         faces: SweepFaces {
             start: whole.start,
@@ -4070,7 +4140,7 @@ fn swept(
                 w
             },
         },
-    })
+    }))
 }
 
 /// The corner of `cuts` on whose mitre plane the face `face` of `body`, made of a cutter box,

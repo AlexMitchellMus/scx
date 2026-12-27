@@ -600,6 +600,9 @@ pub(super) fn renamed(e: MakeError, given: impl Fn(usize) -> usize) -> MakeError
             Refusal::PiecesMeet { first, second, at } => {
                 crossing::meet((given(first), given(second)), at)
             }
+            Refusal::PiecesUndecided { first, second } => {
+                crossing::undecided((given(first), given(second)))
+            }
             other => other,
         }),
         MakeError::Unsupported(Unsupported::HelixPiece { piece }) => {

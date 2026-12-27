@@ -15,12 +15,14 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, deferred};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Located, Locus};
-use scx_make::{Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sweep};
+use scx_make::{
+    Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall, sweep,
+};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -474,25 +476,107 @@ fn flat_legs_that_touch_are_one_block() {
     }
 }
 
-/// Whether two legs cross is never passed over: where the work given does not decide it, the body
-/// is built in one piece and its walls owe the proof, in either mode.
+/// A sweep on a budget of `limit` units, and what it charged.
+fn on_budget(
+    (section, pieces, placed): (&Region, &[Piece], &Placed),
+    (proofs, limit): (Proofs, u64),
+    stop: &Stop,
+) -> (Result<Brep, MakeError>, u64) {
+    let settings = Settings::new().with_proofs(proofs).with_budget(limit);
+    let (doc, mut scratch) = (doc(), Scratch::new());
+    let path = Path::new(pieces, doc.resolution()).unwrap();
+    let plane = Frame::new(placed.at, placed.axes[0], placed.axes[2]).unwrap();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+    let made = sweep(section, &plane, &path, &PLAIN, &mut cx).map(|made| made.body);
+    (made, scratch.charged())
+}
+
+/// Whether two legs cross is never settled by a spent budget: the sweep of a path that crosses
+/// itself, and of one whose legs pass 0.001 apart, turned so that their boxes do not part them,
+/// ends as out of work with none or one unit, and with more is out of work or right, never a
+/// body that counts the crossing twice. A stop
+/// set before it starts ends it as stopped. A path that does not come back needs no work.
 #[test]
-fn a_crossing_not_decided_is_owed() {
+fn a_short_budget_never_settles_whether_legs_cross() {
+    let [(_, disc, area), _] = sections();
+    let placed = &placements()[1];
+    let crosses = (legs(&CROSSES, placed), 60.0 * area - 16.0 / 3.0);
+    let beside = [
+        [0.0; 3],
+        [20.0, 0.0, 0.0],
+        [20.0, 2.001, 0.0],
+        [0.0, 2.001, 0.0],
+    ];
+    let misses = (legs(&beside, placed), 42.001 * area);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (name, (pieces, want)) in [("crosses", &crosses), ("misses", &misses)] {
+            let run = |limit: u64, stop: &Stop| {
+                on_budget((&disc, pieces, placed), (proofs, limit), stop).0
+            };
+            for limit in [0, 1] {
+                let e = run(limit, &Stop::new()).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{name}, {limit}: {e:?}");
+            }
+            let mut built = 0;
+            for limit in (2..64).step_by(6).map(|k| 1_u64 << k) {
+                if let Ok(body) = run(limit, &Stop::new()) {
+                    let v = measured(&body);
+                    assert!((v - want).abs() <= 1e-8 * want, "{name}, {limit}: {v}");
+                    built += 1;
+                }
+            }
+            assert!(built > 0, "{name}");
+            let stop = Stop::new();
+            stop.set();
+            let e = run(u64::MAX, &stop).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Cancelled, "{name}: {e:?}");
+        }
+        let (body, _) = on_budget(
+            (&disc, &legs(&CROSSES[..3], placed), placed),
+            (proofs, 0),
+            &Stop::new(),
+        );
+        let v = measured(&body.unwrap());
+        assert!((v - 30.0 * area).abs() <= 1e-8 * v, "{v}");
+    }
+}
+
+/// An error of the first way of building ends the sweep: no second one is tried after it. Bars
+/// that touch along a line are refused before anything is united, so no Boolean's work is
+/// charged; a run whose cut at its mitre runs out of work comes back as that.
+#[test]
+fn an_error_is_not_taken_for_a_crossing() {
     let [(_, disc, _), _] = sections();
     let placed = &placements()[0];
-    let path = Path::new(&legs(&CROSSES, placed), doc().resolution()).unwrap();
-    let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let (doc, settings) = (doc(), Settings::new().with_proofs(proofs).with_budget(1));
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let made = sweep(&disc, &plane, &path, &PLAIN, &mut cx).unwrap();
-        let owed = deferred(&made.body);
-        assert!(
-            owed.iter().any(|(_, owed)| *owed == Owed::CrossPairs),
-            "{proofs:?}: {owed:?}"
-        );
-    }
+    let back = |d: f64| {
+        legs(
+            &[[0.0; 3], [20.0, 0.0, 0.0], [20.0, d, 0.0], [0.0, d, 0.0]],
+            placed,
+        )
+    };
+    let run = |pieces: &[Piece], limit: u64| {
+        on_budget(
+            (&disc, pieces, placed),
+            (Proofs::Prove, limit),
+            &Stop::new(),
+        )
+    };
+    let (made, all) = run(&back(1.9), u64::MAX);
+    assert!(made.is_ok());
+    let (made, touch) = run(&back(2.0), u64::MAX);
+    assert!(
+        matches!(made, Err(MakeError::Refused(Refusal::PiecesMeet { .. }))),
+        "{made:?}"
+    );
+    // the bars 0.1 into each other are built the first way; a second would ask all over again
+    assert!(touch <= all, "{touch} of {all}");
+    // enough for every question asked of the pieces, too little for a cut
+    let (made, _) = run(&back(1.9), 64);
+    assert!(
+        matches!(&made, Err(MakeError::Unsupported(Unsupported::CornerJoin(e)))
+            if e.kind() == ErrorKind::Exhausted),
+        "{made:?}"
+    );
 }
 
 /// Out, across and back: with the legs' walls 0.001 apart the sweep builds, `area * length`.
