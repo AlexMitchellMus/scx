@@ -208,6 +208,43 @@ to reproduce the [drilled plate check](src/native/tests/cells.rs). It
 checks 27 locations per cube against the dimensions of a plate with
 64 through bores and counts widths no greater than the cube diagonal.
 
+## Comparing a distance with a radius
+
+`BrepSolid::distance_threshold_at(p, radius, budget, stop)` asks whether the
+signed distance to the registered solid is greater than a nonnegative
+radius in local millimetres. `Threshold::Farther` means strict separation.
+`Within` includes a centre in material and equality. `Undecided` means the
+comparison was inconclusive. Numerical nearest points never set a bound.
+
+The initial unit includes a check against the outer box. A general
+body compares its face boxes to r in one walk. Skip a subtree as soon
+as its gap exceeds r. A box wholly within the ball proves `Within` and
+ends the walk. Otherwise, if the centre is inside the outer box, ask
+the classifier once. A centre in material gives `Within`. An outside
+centre and a strict gap to every face box give `Farther`. A missing
+proof leaves `Undecided`. A primitive uses its own point bounds.
+
+Charge one unit per visited box or node, one to request classification
+when needed, and the classifier's own work. A missing box or an
+unverified sphere trim leaves the comparison undecided. The caller
+accounts for import and placement error separately.
+
+Run `cargo test --locked -p scx-hybrid --lib threshold -- --nocapture`
+to check a primitive, corner ties, early termination and drilled plates.
+On the 64 mm plate the query settled 368 of 512 comparisons against
+the known geometry. In a separate series at four radii the tree agreed
+with direct bounds on all 2,048 points.
+
+| Plate side (mm) | Point bounds work | Comparison work |
+| ---: | ---: | ---: |
+| 32 | 12,006 | 2,802 |
+| 64 | 30,640 | 5,257 |
+| 128 | 50,373 | 7,896 |
+| 256 | 82,307 | 10,648 |
+
+The result can cost more than a direct bounds comparison, especially
+where the bounds use a short linear scan. Work counts are not timings.
+
 ## Undecided distances
 
 The snapshot checks all spherical trims once for point queries.

@@ -8,6 +8,7 @@ mod projection;
 mod report;
 pub use projection::{Projection, ProjectionGradient};
 mod support;
+mod threshold;
 use crate::kernel_error;
 use crate::{NativeSolid, finite, point};
 pub use cell::CellReport;
@@ -27,6 +28,7 @@ use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
+pub use threshold::Threshold;
 
 /// Boundary witness in the source's local frame. Ties select one member in
 /// kernel order and do not imply a unique closest point or normal.
