@@ -7,7 +7,13 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath::powi;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
-use super::{Budget, Curve, Drawn, Extent1d, Point3, Vec3, boxed, by_spans, width_across};
+use super::{
+    Budget, Curve, Drawn, Edge, EdgeShape, Extent1d, Point3, Vec3, added, boxed, boxes_of,
+    by_spans, width_across,
+};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_testkit::bodies::made::sphere;
 
 const UP: Vec3<f64> = Vec3 {
     x: 0.0,
@@ -131,4 +137,47 @@ fn a_dense_curve_is_charged_by_its_spans() {
         }
         assert_eq!(b.used(), 256);
     }
+}
+
+/// The poles of a ball are edges with no curve: passed over a thousand times they give no box and
+/// are charged a unit each, none is passed on an empty grant, and a stop ends the walk at the first.
+#[test]
+fn an_edge_with_no_curve_is_charged_and_can_be_stopped() {
+    let body = sphere(
+        &Frame::WORLD,
+        Length::from_mm(1.0),
+        &scx_brep::Document::default(),
+    )
+    .unwrap()
+    .body;
+    let poles: Vec<Edge<'_>> = body
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .collect();
+    assert_eq!(poles.len(), 2);
+    let walk = |budget: &mut Budget, stop: &Stop| {
+        boxes_of(poles.iter().copied().cycle().take(1000), budget, stop).map(|b| b.len())
+    };
+    let (go, stop) = (Stop::new(), Stop::new());
+    let mut b = Budget::unlimited();
+    assert_eq!(walk(&mut b, &go).unwrap(), 0);
+    assert_eq!(b.used(), 1000);
+    for n in [0, 999] {
+        let e = walk(&mut Budget::new(n), &go).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted);
+    }
+    stop.set();
+    let mut b = Budget::unlimited();
+    let e = walk(&mut b, &stop).unwrap_err();
+    assert_eq!((e.kind(), b.used()), (ErrorKind::Cancelled, 0));
+}
+
+/// 2^16 terms of 2^-53 on top of 1 are lost to rounding one by one; the sum is no less than theirs.
+#[test]
+fn a_long_sum_is_no_less_than_its_terms() {
+    let (small, n) = (powi(2.0, -53), 65_536_u32);
+    let plain = (0..n).fold(1.0, |a, _| a + small);
+    let up = (0..n).fold(1.0, |a, _| added(a, small));
+    assert_eq!(plain, 1.0);
+    assert!(up >= 1.0 + f64::from(n) * small);
 }

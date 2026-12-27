@@ -862,7 +862,7 @@ fn none_inside(
                 body: i,
                 edge,
                 ends,
-                width: width + 2.0 * off,
+                width: added(width, 2.0 * off),
                 off,
             });
         }
@@ -944,6 +944,11 @@ impl Drawn<'_> {
         let at = |t: f64| self.curve.point_about(Ivl::from(t), self.ends[0]);
         self.way() - (at(self.interval.max()) - at(self.interval.min()))
     }
+}
+
+/// `a + b`, no less than the exact sum: a run may have any number of terms.
+fn added(a: f64, b: f64) -> f64 {
+    (a + b).next_up()
 }
 
 /// The most of an enclosed vector's length.
@@ -1071,7 +1076,7 @@ fn wide<'a>(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Slit<'a>>, Error> {
-    if slits.iter().map(|s| s.width).sum::<f64>() <= zone {
+    if slits.iter().map(|s| s.width).fold(0.0, added) <= zone {
         return Ok(Vec::new());
     }
     let axis = widest(slits.iter().flat_map(|s| s.ends));
@@ -1105,7 +1110,8 @@ fn wide<'a>(
     let mut widths: BTreeMap<usize, f64> = BTreeMap::new();
     let runs: Vec<usize> = (0..slits.len()).map(|i| root(&mut of, i)).collect();
     for (&r, s) in runs.iter().zip(&slits) {
-        *widths.entry(r).or_default() += s.width;
+        let w = widths.entry(r).or_default();
+        *w = added(*w, s.width);
     }
     Ok(slits
         .into_iter()
@@ -1136,14 +1142,28 @@ struct Traces {
     edges: Vec<(f64, Box3, EdgeId)>,
 }
 
+/// Each edge that has a curve, in a box around it. One unit is charged and the stop flag read for an
+/// edge that has none, and for one that has, as its spans are read ([`boxed`]).
+fn boxes_of<'a>(
+    edges: impl Iterator<Item = Edge<'a>>,
+    budget: &mut Budget,
+    stop: &budget::Stop,
+) -> Result<Vec<(Box3, EdgeId)>, Error> {
+    let mut all = Vec::new();
+    for e in edges {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            all.push((boxed(curve, interval, budget, stop)?, e.id()));
+        } else {
+            stop.check().map_err(halted(Phase::Select))?;
+            budget.charge(1).map_err(spent(Phase::Select))?;
+        }
+    }
+    Ok(all)
+}
+
 impl Traces {
     fn new(body: Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<Self, Error> {
-        let mut all = Vec::with_capacity(body.edges().len());
-        for e in body.edges() {
-            if let EdgeShape::Curve { curve, interval } = e.shape() {
-                all.push((boxed(curve, interval, budget, cx.stop)?, e.id()));
-            }
-        }
+        let all = boxes_of(body.edges(), budget, cx.stop)?;
         let axis = widest(all.iter().flat_map(|(b, _)| *b));
         let mut edges: Vec<_> = all.into_iter().map(|(b, e)| (axis(b[0]), b, e)).collect();
         edges.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1272,7 +1292,7 @@ fn width_across(
         };
         by_spans(edge.curve, (from, to), budget, stop, |from, to| {
             let t = edge.curve.enclose_jet_over(from, to).d[0];
-            sum += run_across(t, a, len, to - from);
+            sum = added(sum, run_across(t, a, len, to - from));
         })?;
         from = to;
     }
