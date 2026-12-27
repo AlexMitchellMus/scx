@@ -260,17 +260,44 @@ pub fn arc_between(arc: ArcOf, a: Point2, b: Point2) -> Option<ArcOf> {
     if arc.sweep < 0.0 {
         sweep -= TAU;
     }
-    // A cut that turned the arc round has its middle opposite the arc's. A long arc cut much
-    // shorter keeps its middle on the arc's side, so the change in sweep alone is no test (an arc
-    // of a turn less 0.4 cut to 1.25 is right).
-    let middle_turn = (start + sweep / 2.0) - (arc.start + arc.sweep / 2.0);
-    (sweep.abs() > LEAST_SWEEP && sweep.abs() < TAU && fmath::cos(middle_turn) > 0.0).then_some(
-        ArcOf {
-            start,
-            sweep,
-            ..arc
-        },
-    )
+    // How far along the arc from its start each point lies: within the arc as it is, else past
+    // the arc's end nearest it (the start's own way round for `a`, the end's for `b`). The start's
+    // whole turns go first, for a large one not to round the angles away.
+    let whole = arc.sweep.abs();
+    let from = arc.start.rem_euclid(TAU);
+    // what an angle on the circle is off by: a few roundings, and the start's own for its turns
+    let rounding = 1e-14 + f64::EPSILON * arc.start.abs();
+    let ahead = |angle: f64| ((angle - from) * arc.sweep.signum()).rem_euclid(TAU);
+    let past = |off: f64, end: f64| {
+        if off <= whole + rounding {
+            off
+        } else {
+            let beyond = off - end;
+            end + beyond - TAU * (beyond / TAU).round()
+        }
+    };
+    // Where the arc closes but for the rounding, a place by its start is by its end too: `a` may
+    // lie a turn earlier, and `b` a turn later.
+    let (first, last) = (ahead(start), ahead(end));
+    let firsts = [
+        Some(past(first, 0.0)),
+        (first >= TAU - rounding).then_some(first - TAU),
+    ];
+    let lasts = [
+        Some(past(last, whole)),
+        (last + TAU <= whole + rounding).then_some(last + TAU),
+    ];
+    // Points that passed each other run the other way: their sweep is the rest of the circle. The
+    // two places are taken together, since only some pairs of them are the cut's sweep apart.
+    let kept = firsts.iter().flatten().any(|from| {
+        let mut to = lasts.iter().flatten();
+        to.any(|to| (to - from - sweep.abs()).abs() <= LEAST_SWEEP)
+    });
+    (sweep.abs() > LEAST_SWEEP && sweep.abs() < TAU && kept).then_some(ArcOf {
+        start,
+        sweep,
+        ..arc
+    })
 }
 
 /// A segment's end at a corner: where it is and the way the loop runs there.
