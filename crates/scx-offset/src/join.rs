@@ -1457,7 +1457,9 @@ fn replaced_on_nets(
                 with.push((face, round.net));
                 rails.extend(round.rails);
                 round_exacts.insert(face, (round.exact, round.over));
-                rounds.push(face);
+                if !round.proved {
+                    rounds.push(face);
+                }
             }
             Meet::No(why) => {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
@@ -2195,9 +2197,12 @@ pub(crate) fn gate_keeping_contacts(
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     all_loops_hold(body, cx)?;
-    let mut met = prior_pairs(body, || Ok(()))?;
+    let mut budget = cx.budget();
+    let mut met = prior_pairs_of(body, &mut budget, cx)?;
     met.extend(clear);
-    check_pairs(body, Asked::All, met, Some(input), cx)
+    cx.metered(&mut budget, |cx| {
+        check_pairs(body, Asked::All, met, Some(input), cx)
+    })
 }
 
 /// [`gate_keeping_contacts`] on what an edit of `input` could have changed (row PF6377, a
@@ -2232,7 +2237,8 @@ pub(crate) fn gate_since(
         }
         Ok(())
     })?;
-    let met = prior_pairs(body, || Ok(()))?;
+    let mut budget = cx.budget();
+    let met = prior_pairs_of(body, &mut budget, cx)?;
     let reach = crate::polygons::reach(body);
     let pairs: BTreeSet<(FaceId, FaceId)> = since
         .iter()
@@ -2240,7 +2246,9 @@ pub(crate) fn gate_since(
         .filter(|p| !met.contains(p) && !clear.contains(p))
         .filter(|&(a, b)| !crate::polygons::beside(body, a, b, reach))
         .collect();
-    let (crossing, open) = crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)?;
+    let (crossing, open) = cx.metered(&mut budget, |cx| {
+        crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)
+    })?;
     faces_verdict(&crossing, &[])?;
     cavities_hold(body, cx)?;
     owe_open(&open, body, cx);
@@ -2260,10 +2268,13 @@ pub(crate) fn pairs_cross(
     mut pairs: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<Read, OffsetError> {
-    for met in prior_pairs(body, || Ok(()))? {
+    let mut budget = cx.budget();
+    for met in prior_pairs_of(body, &mut budget, cx)? {
         pairs.remove(&met);
     }
-    let (crossing, open) = crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)?;
+    let (crossing, open) = cx.metered(&mut budget, |cx| {
+        crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)
+    })?;
     if let Some(through) = crossing.iter().find_map(|f| match f {
         Finding::FacesCross { a, b, .. } => Some(vec![*a, *b]),
         _ => None,
@@ -2384,7 +2395,11 @@ pub(crate) fn gate_in(
         }
         face_loops_hold(body, face.id(), budget, stop)
     })
-    .and_then(|()| prior_pairs(body, || charge(budget, 1)));
+    .and_then(|()| prior_pairs(body, || charge(budget, 1)))
+    .and_then(|mut met| {
+        crate::abuts::past_ends(body, &mut met, &mut |n| charge(budget, n as u64))?;
+        Ok(met)
+    });
     cx.scratch.note_charged(budget.used() - before);
     let met = met?;
     cx.metered(budget, |cx| check_pairs(body, Asked::All, met, None, cx))
@@ -2415,8 +2430,18 @@ fn charged<T>(
     f: impl FnOnce(&mut Budget, &Stop) -> Result<T, OffsetError>,
 ) -> Result<T, OffsetError> {
     let mut budget = cx.budget();
-    let made = f(&mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    charged_on(&mut budget, cx, f)
+}
+
+/// [`charged`] on a budget the caller goes on with.
+fn charged_on<T>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &Stop) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let before = budget.used();
+    let made = f(budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - before);
     made
 }
 
@@ -2453,8 +2478,9 @@ fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
 /// ([`sampled::beside_moved`]); the pin has no such gate (it checks the moved body at level 2, which
 /// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
 fn pairs_asked(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    let met = prior_pairs(body, || Ok(()))?;
-    check_pairs(body, asked, met, None, cx)
+    let mut budget = cx.budget();
+    let met = prior_pairs_of(body, &mut budget, cx)?;
+    cx.metered(&mut budget, |cx| check_pairs(body, asked, met, None, cx))
 }
 
 /// [`pairs_asked`] on the pairs `met` leaves to ask, a crossing found between two faces read
@@ -2975,7 +3001,26 @@ fn met_in_closed_form(basis: Basis) -> bool {
     )
 }
 
-/// A single pass finds both kinds of pairs the gate can omit.
+/// [`prior_pairs`], and the pairs proved from the faces themselves, a net wholly past the end of a
+/// wall ([`crate::abuts`]). The proof is charged to `budget`, the one the pairs left to ask are then
+/// searched on: the two are one step of the operation, and together stay within its limit.
+fn prior_pairs_of(
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeSet<(FaceId, FaceId)>, OffsetError> {
+    charged_on(budget, cx, |budget, stop| {
+        let ended = || stop.check().map_err(|_| OffsetError::Stopped);
+        let mut met = prior_pairs(body, ended)?;
+        crate::abuts::past_ends(body, &mut met, &mut |n| {
+            ended()?;
+            budget.charge(n as u64).map_err(|_| OffsetError::Exhausted)
+        })?;
+        Ok(met)
+    })
+}
+
+/// A single pass finds both kinds of pairs the gate can omit by their record.
 /// Visit even the edges without accuracy records. A seam or an
 /// edge without exactly two incident faces decides no pair.
 fn prior_pairs(
