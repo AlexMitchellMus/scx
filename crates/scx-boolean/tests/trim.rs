@@ -519,6 +519,53 @@ fn a_picks_work_does_not_grow_with_the_sheet() {
     assert_eq!(each(8), each(32));
 }
 
+/// A pick far off in y, below sheets cut at x = 0. Two whose pieces are as near at the shared
+/// end of the cut, (0, a), whatever the distance: ambiguous. The first's right piece bends
+/// away from the cut slowly enough that nothing else comes as near; the second is a square. In
+/// a third the lower side slopes, so the left piece is nearer by 1: it is kept.
+#[test]
+fn a_tie_seen_from_far_off_is_ambiguous() {
+    let a = 0.000_08;
+    let bent = [
+        [-100.0, a, 0.0],
+        [0.0, a, 0.0],
+        [1.0, 0.1, 0.0],
+        [20_000.0, 0.0, 0.0],
+        [20_000.0, 1.0, 0.0],
+        [-100.0, 1.0, 0.0],
+    ];
+    let level = [
+        [-1.0, a, 0.0],
+        [1.0, a, 0.0],
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+    ];
+    let slope = [
+        [-1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 3.0, 0.0],
+        [-1.0, 3.0, 0.0],
+    ];
+    let up = [0.0, 0.0, 1.0];
+    let wall = [
+        [0.0, -1.0, -1.0],
+        [0.0, 4.0, -1.0],
+        [0.0, 4.0, 1.0],
+        [0.0, -1.0, 1.0],
+    ];
+    let tool = polygons(&[(&wall, [1.0, 0.0, 0.0])]);
+    for power in [1_u64, 10, 25, 27, 35, 39, 40, 41] {
+        let pick = [[0.0, -f64::from_bits((1023 + power) << 52), 0.0]];
+        for sheet in [&bent[..], &level[..]] {
+            let got = trimmed(&polygons(&[(sheet, up)]), &tool, &pick);
+            assert_eq!(refusal(got), TrimRefusal::AmbiguousPick(0), "2^{power}");
+        }
+        let left = trimmed(&polygons(&[(&slope, up)]), &tool, &pick).unwrap();
+        // from x = -1 to 0 between y = x and 3
+        close(area(&left.body), 3.5, "the nearer piece");
+    }
+}
+
 /// A sheet standing on the target, its edge lying across it, cuts it there, as the pin's
 /// imprint lists that edge among its common edges (PF5167; pin 0c0da31e54 `trim_sheet` keeps
 /// 30 and 100 - pi here). A wall at y = 3 standing across the square [0, 10]^2: the pick at
