@@ -155,7 +155,9 @@ as below and a positive `Length` for the probe offset. At each proposed
 edge contraction, check the field on both sides of each changed triangle
 at its center and two incident edge midpoints. If the signs do not bracket
 the surface in the outward direction, keep the vertex. Smaller offsets
-tend to keep more triangles on curved regions. Coarsening can be slower
+tend to keep more triangles on curved regions. Keep the offset well below
+the thinnest wall and gap: a longer one can step over a neighboring sheet,
+and a changed face may then turn or touch. Coarsening can be slower
 than fine extraction alone. It reduces display and storage costs.
 
 The preview keeps the original unresolved boxes and checks indexed closure
