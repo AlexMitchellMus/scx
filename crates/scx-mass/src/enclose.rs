@@ -675,7 +675,8 @@ const SPLIT_BUDGET: u32 = 63;
 
 /// A box holding `surface` over the uv image of `curve` on `[lo, hi]`: the whole span's
 /// enclosure, or the hull of its halves' where that is not finite (a pcurve seen through a
-/// chart's inverse, near the chart's pole, encloses only in pieces), to `depth` halvings.
+/// chart's inverse, near the chart's pole, encloses only in pieces), to `depth` halvings. A
+/// thread's edge takes the [`whole_turn`] at its heights and is not halved.
 fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) -> Option<Extent3d> {
     let mut left = SPLIT_BUDGET;
     strip_box_within(surface, curve, lo, hi, depth, &mut left)
@@ -692,18 +693,7 @@ fn strip_box_within(
 ) -> Option<Extent3d> {
     let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
-        .or_else(|| {
-            // A long helix can have too many lifts for the chart to enclose u. On a
-            // cylinder or cone v is still the enclosed axial height. One full turn at
-            // those heights covers every lift, however many turns the edge makes (#739).
-            if matches!(curve, Curve2::OnChart(_))
-                && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
-            {
-                Extent2d::from_bounds(0.0, trim.y.lo, surface.domain().u.period()?, trim.y.hi)
-            } else {
-                None
-            }
-        })
+        .or_else(|| whole_turn(surface, curve, (lo, hi), trim.y))
         .map(|uv| within_domain(surface, uv))
         .and_then(|uv| surface.box_over(uv));
     if whole.is_some() {
@@ -717,6 +707,32 @@ fn strip_box_within(
     let a = strip_box_within(surface, curve, lo, mid, depth - 1, left)?;
     let b = strip_box_within(surface, curve, mid, hi, depth - 1, left)?;
     Some(a.union(b))
+}
+
+/// One turn of a cylinder or cone at the heights `v`, for a pcurve on its chart that winds round it
+/// more than once over `[lo, hi]` and whose angle has no range (#739). It holds the surface over the
+/// pcurve: `S(u, v)` has the period in `u` at every `v`, past a cone's tip too, so whichever copy the
+/// angle is lifted to, and wherever the seam lies, its point is on this turn. Nothing is asked of the
+/// angle. The heights are enclosed apart from it, as the chart reads them along its axis alone.
+///
+/// Up to a turn and a half the span is halved instead ([`strip_box`]): the pieces' box is narrower
+/// where they leave part of the turn out (half a side at half a turn), and at most six pieces do.
+/// Past a turn both go all the way round, and the pieces only grow in number, four a turn. The
+/// limit lies clear of one turn, so that a closed edge's rounding doesn't choose.
+///
+/// On other surfaces the angle may bear on the height (a ball's near its pole), and a plane has no
+/// turn.
+fn whole_turn(surface: &Surface, curve: &Curve2, (lo, hi): (f64, f64), v: Ivl) -> Option<Extent2d> {
+    if !matches!(curve, Curve2::OnChart(_))
+        || !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
+    {
+        return None;
+    }
+    let period = surface.domain().u.period()?;
+    let round = (curve.point(hi).x - curve.point(lo).x).abs();
+    (round > 1.5 * period)
+        .then(|| Extent2d::from_bounds(0.0, v.lo, period, v.hi))
+        .flatten()
 }
 
 /// `uv` cut to the ends of each bounded direction of `surface`'s domain: a trim lies on the
@@ -4105,6 +4121,100 @@ mod tests {
             // An unbounded u on a plane cannot be replaced by a turn.
             let plane = Surface::Plane(Plane::new(frame));
             assert!(strip_box(&plane, &curve, 0.0, end, 0).is_none());
+        }
+    }
+
+    /// Where a pcurve's angle has no range, the whole turn at its heights holds the surface at
+    /// every parameter: 200 turns, wobbling in height, on a cylinder and on cones that open
+    /// either way, on both senses, turned, at the origin and 1e5 from it. The heights of the
+    /// cones' curves go through the tip.
+    #[test]
+    fn a_whole_turn_holds_a_winding_curve_through_the_tip() {
+        use core::f64::consts::TAU;
+        use scx_curve::{Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::fmath::tan;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::{Cone, Cylinder};
+
+        let mm = Length::from_mm;
+        let end = 200.0 * TAU;
+        let over = Extent1d::new(0.0, end).unwrap();
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        for origin in [Point3::ORIGIN, Point3::new(1e5, -7e4, 3e4)] {
+            let frame = Frame::new(origin, axis, Vec3::new(3.0, 0.0, -1.0)).unwrap();
+            for sense in [Sense::Forward, Sense::Reversed] {
+                // The radius and the height of the tip, where there is one.
+                for (s, tip) in [
+                    (
+                        Surface::from(Cylinder::new(frame, mm(2.0), sense).unwrap()),
+                        0.0,
+                    ),
+                    (
+                        Cone::new(frame, mm(2.0), 0.4, sense).unwrap().into(),
+                        -2.0 / tan(0.4),
+                    ),
+                    (
+                        Cone::new(frame, mm(2.0), -0.4, sense).unwrap().into(),
+                        2.0 / tan(0.4),
+                    ),
+                ] {
+                    let along = frame.z().as_vec() * (tip * sense.sign());
+                    let tilted = axis + Vec3::new(0.9, -0.3, 0.2);
+                    let at = Frame::new(origin + along, tilted, Vec3::X).unwrap();
+                    let circle = Circle::new(at, mm(1.5), Sense::Forward).unwrap();
+                    let u = 200.0 * s.domain().u.period().unwrap();
+                    let ends = [Point2::new(0.0, tip), Point2::new(u, tip)];
+                    let pc = OnChart::new(circle.into(), s.chart().unwrap(), over, ends).unwrap();
+                    let trim = pc.enclose_over(0.0, end);
+                    assert!(!trim.x.is_finite());
+                    assert!(trim.y.lo < tip && tip < trim.y.hi, "{trim:?} {tip}");
+                    let curve = Curve2::from(pc);
+                    let b = strip_box(&s, &curve, 0.0, end, 0).unwrap();
+                    for i in 0..5000 {
+                        let p = s.point(curve.point(end * f64::from(i) / 5000.0));
+                        assert!(b.contains_point(p, 1e-10), "{s:?} {i}: {p:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// An edge of up to a turn and a half is boxed by its pieces, as it was before there was a
+    /// [`whole_turn`], and half a turn has half the cylinder's box; past that the turn is taken.
+    #[test]
+    fn part_of_a_turn_keeps_its_own_box() {
+        use core::f64::consts::PI;
+        use scx_curve::{Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_surface::Cylinder;
+
+        let r = Length::from_mm(2.0);
+        let s = Surface::from(Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap());
+        let u = s.domain().u.period().unwrap();
+        let circle = Circle::new(Frame::WORLD, r, Sense::Forward).unwrap();
+        for (turns, low, whole) in [
+            (0.5, 0.0, false),
+            (1.0, -2.0, false),
+            (1.49, -2.0, false),
+            (1.51, -2.0, true),
+            (3.0, -2.0, true),
+        ] {
+            let over = Extent1d::new(0.0, 2.0 * PI * turns).unwrap();
+            let ends = [Point2::new(0.0, 0.0), Point2::new(turns * u, 0.0)];
+            let pc = OnChart::new(circle.into(), s.chart().unwrap(), over, ends).unwrap();
+            let curve = Curve2::from(pc);
+            assert_eq!(
+                whole_turn(&s, &curve, (0.0, over.max()), Ivl::from(0.0)).is_some(),
+                whole,
+                "{turns}"
+            );
+            let b = strip_box(&s, &curve, 0.0, over.max(), SPLITS).unwrap();
+            assert!((b.min().y - low).abs() < 0.3, "{turns}: {b:?}");
         }
     }
 
