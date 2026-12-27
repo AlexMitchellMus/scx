@@ -309,7 +309,8 @@ impl<'p> Seen<'_, 'p> {
         if !t.affected_planes.is_empty() && !self.bodies.iter().any(shown) {
             return Err(PmiCause::NoItems);
         }
-        if t.datums.len() > 3 {
+        let zone = t.zone_with_datum.as_ref();
+        if t.datums.len() > 3 || zone.is_some_and(|z| z.datums.len() > 3) {
             return Err(PmiCause::TooManyDatums);
         }
         if t.kind.needs_datums() && t.datums.is_empty() {
@@ -341,7 +342,11 @@ impl<'p> Seen<'_, 'p> {
                 self.feature(f)
             }
         })?;
-        for c in &t.datums {
+        for d in t.runout.iter().filter_map(|r| r.reference.as_ref()) {
+            self.feature(&d.relating)?;
+            self.feature(&d.related)?;
+        }
+        for c in t.compartments() {
             let mut letters = BTreeSet::new();
             if c.references.is_empty()
                 || (c.references.len() == 1 && !c.modifiers.is_empty())
@@ -350,7 +355,7 @@ impl<'p> Seen<'_, 'p> {
                 return Err(PmiCause::Compartment);
             }
         }
-        let mut datums = t.datums.iter().flat_map(|c| &c.references);
+        let mut datums = t.compartments().flat_map(|c| &c.references);
         datums.try_for_each(|d| self.known(&d.letters))
     }
 }

@@ -9,8 +9,8 @@ use super::losses::{changed, changed_twice};
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::pmi::{
-    AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection,
-    ToleranceModifier,
+    AffectedPlane, Contradiction, DatumModifier, DatumValue, Loss, PerUnit, Projection, Runout,
+    RunoutReference, ToleranceModifier, ZoneDirection, ZoneWithDatum,
 };
 
 /// The block of these tests with its top face.
@@ -1124,13 +1124,269 @@ fn every_zone_form_writes_and_reads_back() {
     }
 }
 
+/// A system on the zone can name the same datum as the frame with a different modifier.
+fn directed(direction: ZoneDirection) -> Tolerance<On> {
+    Tolerance {
+        datums: vec![to("A", None)],
+        zone_with_datum: Some(ZoneWithDatum {
+            direction,
+            datums: vec![to("A", Some(Material::Maximum))],
+        }),
+        ..position()
+    }
+}
+
+#[test]
+fn direction_and_orientation_take_their_own_system_and_edition() {
+    use Ap242Edition::{Fourth, Second};
+    use ZoneDirection as D;
+    for (direction, first) in [
+        (D::DirectedParallel, Second),
+        (D::DirectedPerpendicular, Second),
+        (D::Including, Second),
+        (D::SymmetricalTo, Fourth),
+        (D::DirectedAngular, Fourth),
+        (D::OrientedParallel, Second),
+        (D::OrientedPerpendicular, Second),
+        (D::OrientedAngular(0.625), Second),
+    ] {
+        let ex = back(vec![directed(direction)]);
+        assert_eq!(edition(&ex), first);
+        assert_eq!(named(&ex, "DATUM_SYSTEM").len(), 2);
+        let read = read_pmi(&ex);
+        let part = &read.parts[0];
+        let datum = part.ids.datums[0];
+        assert_eq!(part.ids.tolerances[0].datums, [datum, datum]);
+    }
+}
+
+/// The zone keeps the modifier of the pair separate from the modifier of B.
+#[test]
+fn a_directed_zone_can_reference_a_common_datum() {
+    let (b, _) = plain();
+    let datum = |letters: &str, k| Datum {
+        letters: letters.into(),
+        items: vec![on(0, Item::Face(plane(&b, k, 0.0)))],
+    };
+    let mut t = directed(ZoneDirection::Including);
+    let common = Compartment {
+        references: vec![DatumRef::new("A"), one("B", Some(Material::Least))],
+        modifiers: vec![DatumModifier::MaximumMaterial],
+    };
+    t.zone_with_datum.as_mut().unwrap().datums = vec![common];
+    let pmi = Pmi {
+        datums: vec![datum("A", 0), datum("B", 1)],
+        ..pmi_of(vec![t])
+    };
+    let ex = returned(&b, &pmi);
+    let got = read_pmi(&ex);
+    let ids = &got.parts[0].ids;
+    let (a, b) = (ids.datums[0], ids.datums[1]);
+    assert_eq!(ids.tolerances[0].datums, [a, a, b]);
+}
+
+/// A zone's datum is a real dependency even when the frame has no datum of its own.
+#[test]
+fn a_missing_zone_datum_or_an_earlier_edition_excludes_the_whole_frame() {
+    let (b, top) = plain();
+    let mut t = directed(ZoneDirection::SymmetricalTo);
+    t.datums.clear();
+    assert_eq!(
+        refused(t.clone()),
+        PmiCause::UnknownDatum {
+            letters: "A".into()
+        }
+    );
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: vec![top],
+        }],
+        ..pmi_of(vec![t])
+    };
+    let opts = WriteOptions::default().in_edition(Ap242Edition::Third);
+    let w = export_by(&[b], pmi, opts).unwrap();
+    let first = Ap242Edition::Fourth;
+    let left = Omitted::Pmi {
+        record: Record::Tolerance(0),
+        cause: PmiCause::Edition { first },
+    };
+    assert_eq!(w.omitted, [(0, left)]);
+    assert!(named(&w.into_parts().0.exchange, "POSITION_TOLERANCE").is_empty());
+}
+
+const PLAIN_ZONE: &str = "TOLERANCE_ZONE('',$,#1,.F.,(#43),#44)";
+const ANGLE: &str = "#60=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.RADIAN.));
+#61=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(125.),#60);";
+
+/// The four inherited shape attributes, two zone attributes and one datum system precede
+/// the orientation in a simple instance. A complex one carries each in its own record.
+#[test]
+fn an_oriented_zone_uses_the_stated_angle_unit_and_requires_the_right_attributes() {
+    let simple = "ORIENTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,#42,.ANGULAR.,#61)";
+    let complex = "(ORIENTED_TOLERANCE_ZONE(.ANGULAR.,#61)SHAPE_ASPECT('',$,#1,.F.)\
+        TOLERANCE_ZONE((#43),#44)TOLERANCE_ZONE_WITH_DATUM(#42))";
+    for zone in [simple, complex] {
+        let got = changed(PLAIN_ZONE, zone, ANGLE);
+        assert!(got.partial.is_empty(), "{:?}", got.partial);
+        let t = &got.parts[0].pmi.tolerances[0];
+        let z = t.zone_with_datum.as_ref().unwrap();
+        assert_eq!(z.direction, ZoneDirection::OrientedAngular(0.125));
+        assert_eq!(z.datums, t.datums);
+    }
+    let wrong = ANGLE.replace("PLANE_ANGLE_MEASURE_WITH_UNIT", "LENGTH_MEASURE_WITH_UNIT");
+    let got = changed(PLAIN_ZONE, simple, &wrong);
+    assert!(got.parts[0].pmi.tolerances[0].zone_with_datum.is_none());
+    assert_eq!(got.partial.len(), 1);
+    for (old, new) in [
+        ("#61", "$"),
+        ("#61", "#6"),
+        ("#42", "#32"),
+        ("#42", "$"),
+        (".ANGULAR.", ".PARALLEL."),
+        (".ANGULAR.", ".OTHER."),
+    ] {
+        let got = changed(PLAIN_ZONE, &simple.replace(old, new), ANGLE);
+        assert!(got.parts[0].pmi.tolerances[0].zone_with_datum.is_none());
+        assert_eq!(got.partial.len(), 1);
+        let loss = Loss::Entity("ORIENTED_TOLERANCE_ZONE".into());
+        assert_eq!(got.partial[0].lost, loss);
+    }
+}
+
+#[test]
+fn runout_keeps_both_reference_features_in_order_and_an_absolute_angle() {
+    let (b, top) = plain();
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
+    let t = Tolerance {
+        kind: ToleranceKind::CircularRunout,
+        datums: vec![to("A", None)],
+        zone: Zone::BetweenConcentricCircles,
+        runout: vec![
+            Runout {
+                angle_rad: 0.25,
+                reference: Some(RunoutReference {
+                    name: "direction".into(),
+                    description: Some("top to bottom".into()),
+                    relating: vec![top],
+                    related: vec![bottom],
+                }),
+            },
+            Runout {
+                angle_rad: 0.0,
+                reference: None,
+            },
+        ],
+        ..position()
+    };
+    let ex = back(vec![t.clone()]);
+    assert_eq!(edition(&ex), Ap242Edition::First);
+    assert_eq!(named(&ex, "RUNOUT_ZONE_DEFINITION").len(), 2);
+    assert_eq!(named(&ex, "RUNOUT_ZONE_ORIENTATION").len(), 1);
+    let kind = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    assert_eq!(named(&ex, kind).len(), 1);
+    let mut invalid = t;
+    invalid.runout[0].angle_rad = f64::INFINITY;
+    assert_eq!(invalid.contradiction(), Some(Contradiction::ZoneAngle));
+    invalid.runout[0].angle_rad = 0.25;
+    invalid.runout[0]
+        .reference
+        .as_mut()
+        .unwrap()
+        .related
+        .clear();
+    assert_eq!(refused(invalid), PmiCause::NoItems);
+}
+
+#[test]
+fn runout_never_loses_its_reference_or_takes_a_length_as_an_angle() {
+    let relative = "RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION";
+    let simple = format!("{relative}(#61,#64)");
+    let complex = format!("(RUNOUT_ZONE_ORIENTATION(#61){relative}(#64))");
+    let read = |orientation: &str, related: u64| {
+        let more = format!(
+            "{ANGLE}
+#62=(RUNOUT_ZONE_DEFINITION(#63)TOLERANCE_ZONE_DEFINITION(#45,()));
+#63={orientation};
+#64=SHAPE_ASPECT_RELATIONSHIP('from',$,#20,#{related});"
+        );
+        changed("", "", &more)
+    };
+    for orientation in [&simple, &complex] {
+        let got = read(orientation, 22);
+        assert!(got.partial.is_empty(), "{:?}", got.partial);
+        let frame = &got.parts[0].pmi.tolerances[0];
+        let [r] = frame.runout.as_slice() else {
+            panic!("{orientation}");
+        };
+        assert_eq!(r.angle_rad, 0.125);
+        let reference = r.reference.as_ref().unwrap();
+        assert_eq!(reference.relating, [FileItem::Face(11)]);
+        assert_eq!(reference.related, [FileItem::Face(12)]);
+        assert_eq!(reference.description, None);
+    }
+    for got in [
+        read(&simple, 24),
+        read(&complex, 999),
+        read("RUNOUT_ZONE_ORIENTATION(#6)", 22),
+        read("RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,$)", 22),
+    ] {
+        assert!(got.parts[0].pmi.tolerances[0].runout.is_empty());
+        assert_eq!(got.partial.len(), 1);
+        assert_eq!(got.partial[0].entity, 43);
+        let loss = Loss::Entity("RUNOUT_ZONE_DEFINITION".into());
+        assert_eq!(got.partial[0].lost, loss);
+    }
+}
+
+/// A stated offset of zero, a signed offset, and no offset remain distinct on one zone.
+#[test]
+fn each_projection_keeps_its_own_offset() {
+    let projections = [Some(0.0), Some(-2.5), None].map(|offset_mm| Projection {
+        length_mm: 25.0,
+        offset_mm,
+        from: vec![plain().1],
+    });
+    let ex = back(vec![Tolerance {
+        projected: projections.to_vec(),
+        ..position()
+    }]);
+    assert_eq!(edition(&ex), Ap242Edition::First);
+    assert_eq!(named(&ex, "PROJECTED_ZONE_DEFINITION").len(), 1);
+    let offset = "PROJECTED_ZONE_DEFINITION_WITH_OFFSET";
+    assert_eq!(named(&ex, offset).len(), 2);
+
+    let more = "#60=PROJECTED_ZONE_DEFINITION_WITH_OFFSET(#45,(),#22,#6,#61);
+#61=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.0025),#62);
+#62=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    let got = changed("", "", more);
+    assert!(got.partial.is_empty());
+    let p = &got.parts[0].pmi.tolerances[0].projected[0];
+    assert_eq!((p.length_mm, p.offset_mm), (25.0, Some(-2.5)));
+
+    for invalid in [
+        more.replace("#6,#61", "#6,#99"),
+        more.replace("LENGTH_MEASURE_WITH_UNIT", "PLANE_ANGLE_MEASURE_WITH_UNIT"),
+    ] {
+        let got = changed("", "", &invalid);
+        let p = &got.parts[0].pmi.tolerances[0].projected[0];
+        assert_eq!((p.length_mm, p.offset_mm), (25.0, None));
+        assert_eq!(got.partial.len(), 1);
+        assert_eq!(got.partial[0].lost, Loss::Entity(offset.into()));
+    }
+}
+
 /// Zones that project, from a face or from a feature without items, once or for two holes; one
 /// that is not uniform; and ones by a plane and by a line square to it.
 #[test]
 fn a_zones_projections_and_planes_write_and_read_back() {
     let (b, _) = plain();
     let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
-    let projection = |length_mm, from| Projection { length_mm, from };
+    let projection = |length_mm, from| Projection {
+        length_mm,
+        offset_mm: None,
+        from,
+    };
     let tilt = frame([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]);
     let ex = back(vec![
         Tolerance {
@@ -1222,6 +1478,7 @@ fn units_shifts_and_limits_write_and_read_back() {
         zone: Zone::NonUniform,
         projected: vec![Projection {
             length_mm: 3.0,
+            offset_mm: None,
             from: vec![plain().1],
         }],
         datums: vec![to("A", Some(Material::Maximum))],
@@ -1359,10 +1616,13 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         zone,
         projected: vec![Projection {
             length_mm,
+            offset_mm: None,
             from: vec![],
         }],
         ..position()
     };
+    let mut bad_offset = zoned(Zone::Diameter, 1.0);
+    bad_offset.projected[0].offset_mm = Some(f64::NAN);
     let valued = |value_mm| DatumModifier::Valued {
         kind: DatumValue::Distance,
         value_mm,
@@ -1377,6 +1637,11 @@ fn a_tolerance_that_contradicts_itself_is_not_written() {
         (
             words(&[M::MaximumMaterial, M::LeastMaterial]),
             C::MaximumAndLeast,
+        ),
+        (bad_offset, C::ProjectionOffset),
+        (
+            directed(ZoneDirection::OrientedAngular(f64::NAN)),
+            C::ZoneAngle,
         ),
         (words(&[M::FreeState, M::FreeState]), C::RepeatedModifier),
         (words(&[M::Other("no word".into())]), C::NotAWord),
@@ -1474,6 +1739,7 @@ fn what_a_file_says_of_a_tolerance_is_in_its_record() {
     let projected = |from| Tolerance {
         projected: vec![Projection {
             length_mm: 25.0,
+            offset_mm: None,
             from,
         }],
         ..base()

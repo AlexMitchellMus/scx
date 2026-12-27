@@ -34,8 +34,9 @@
 //!   (`A-B`) is a compartment whose base is a `COMMON_DATUM_LIST` of datum reference elements
 //!   (RP 4.1 §6.9.8). Each element and the compartment can have their own modifiers.
 //! - a zone that is no plain width is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; its
-//!   projections and that it is not uniform are zone definitions, the planes it lies by shape
-//!   aspects related to it (RP 4.1 §6.9.2);
+//!   directed and oriented subtypes have a datum system of their own. Projections, runout
+//!   orientations and non-uniformity are zone definitions. The planes it lies by are shape
+//!   aspects related to it (RP 4.1 §6.9.2).
 //! - Ⓜ, Ⓛ and the other modifiers are `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` and simple datum
 //!   reference modifiers (§6.9.3, §6.9.7), a value per unit, an unequal disposition and an upper
 //!   limit records of the tolerance beside them (§6.9.4-6);
@@ -127,7 +128,9 @@ pub use standard::Standard;
 pub use symbol::{Symbol, SymbolError};
 pub use target::{Target, TargetKind, TargetShape};
 pub use tolerance::{Tolerance, ToleranceKind};
-pub use zone::{AffectedPlane, Projection, Zone};
+pub use zone::{
+    AffectedPlane, Projection, Runout, RunoutReference, Zone, ZoneDirection, ZoneWithDatum,
+};
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -322,7 +325,8 @@ pub struct RecordIds {
 pub struct FrameIds {
     /// The frame's own.
     pub entity: u64,
-    /// The `DATUM` of each [`DatumRef`], compartment by compartment.
+    /// The `DATUM` of each [`DatumRef`], compartment by compartment, the frame's first,
+    /// then those of its directed or oriented zone.
     pub datums: Vec<u64>,
     /// Those of the frames below it, as in [`Tolerance::lower`].
     pub lower: Vec<Self>,
@@ -1589,11 +1593,47 @@ impl<'a> Reader<'a> {
             let shape = self.shape(aspect).ok_or(Skip::Broken)?;
             (shape, self.by_element(e, aspect, room)?)
         };
-        let (mut datums, mut ids) = (Vec::new(), FrameIds::default());
+        let systems = losses::members(Self::systems(e));
+        let (datums, mut ids) = self.read_systems(systems, shape, room)?;
         ids.entity = id;
+        let zone = self.held_zone(id);
+        let zone_with_datum = zone.and_then(|z| self.zone_with_datum(z, shape, room, &mut ids));
+        let mut tolerance = Tolerance {
+            kind,
+            name,
+            value_mm,
+            zone: self.zone(id),
+            zone_with_datum,
+            non_uniform: zone.is_some_and(|z| self.non_uniform(z)),
+            projected: Vec::new(),
+            runout: Vec::new(),
+            affected_planes: Vec::new(),
+            modifiers: held::held_modifiers(e),
+            per_unit: self.per_unit(e),
+            unequal_mm: self.unequal(e),
+            upper_limit_mm: self.upper_limit(e),
+            datums,
+            items,
+            element_sizes,
+            lower: Vec::new(),
+        };
+        if let Some(z) = zone {
+            self.fill_zone(id, z, room, &mut tolerance);
+        }
+        debug_assert_eq!(tolerance.contradiction(), None);
+        Ok((shape, (tolerance, ids)))
+    }
+
+    /// The datum systems of a frame or of its zone, keeping the referenced entities in order.
+    fn read_systems(
+        &self,
+        systems: &[Param],
+        shape: u64,
+        room: &mut losses::Room,
+    ) -> Why<(Vec<Compartment>, FrameIds)> {
+        let (mut datums, mut ids) = (Vec::new(), FrameIds::default());
         // Any number of tolerances may name one system, and a list one reference many times:
         // each list is counted before it is gone through.
-        let systems = losses::members(Self::systems(e));
         room.take(systems.len())?;
         for system in systems.iter().filter_map(Param::as_ref_id) {
             let s = self.get(system)?;
@@ -1637,29 +1677,7 @@ impl<'a> Reader<'a> {
         if ids.datums.iter().any(|&d| self.names_another(d, shape)) {
             return Err(Skip::DatumReference);
         }
-        let zone = self.held_zone(id);
-        let (projected, affected_planes) = zone.map_or_else(Default::default, |z| {
-            self.of_zone(id, z, &mut room.zones, &mut room.visits)
-        });
-        let tolerance = Tolerance {
-            kind,
-            name,
-            value_mm,
-            zone: self.zone(id),
-            non_uniform: zone.is_some_and(|z| self.non_uniform(z)),
-            projected,
-            affected_planes,
-            modifiers: held::held_modifiers(e),
-            per_unit: self.per_unit(e),
-            unequal_mm: self.unequal(e),
-            upper_limit_mm: self.upper_limit(e),
-            datums,
-            items,
-            element_sizes,
-            lower: Vec::new(),
-        };
-        debug_assert_eq!(tolerance.contradiction(), None);
-        Ok((shape, (tolerance, ids)))
+        Ok((datums, ids))
     }
 
     /// The datum systems of the tolerance `e`: a simple instance of a kind with datums, or of
