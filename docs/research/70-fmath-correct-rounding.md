@@ -253,17 +253,9 @@ the three functions as they were. They take over where the rounding test of the 
   every row.
 - **Next to 1** the test fails more frequently: `1 + d` with a small `d` has a logarithm near a tie, because `d`
   has few bits.
-- **The other functions do not change.** `powf`, `ln_gamma` and the inverse
-  hyperbolic functions still use `split`, through `ln_dd` and its relatives. So do the slow paths of `ln_1p` and
-  of `log` to any base, whose fast paths use `fast_ln` (§4.2a).
-
-- **The other functions.** `ln_1p`, `log` to any base, `powf`, `ln_gamma` and the rare paths of the inverse
-  hyperbolic functions still use `split`, through `ln_dd` and its relatives. The fast paths of the inverse
-  hyperbolic functions use `fast_ln` (§4.2a).
-
-- **The other functions do not change.** `ln_1p`, `log` to any base, `ln_gamma` and the inverse
-  hyperbolic functions still use `split`, through `ln_dd` and its relatives. So does the slow path of `powf`,
-  whose fast path uses `fast_ln` (§4.6).
+- **The other functions.** `ln_gamma` and the slow paths of `ln_1p`, `log` to any base, `powf` and the inverse
+  hyperbolic functions still use `split`, through `ln_dd` and its relatives. The fast paths of these functions,
+  but not `ln_gamma`, use `fast_ln` (§4.2a, §4.6).
 - **The last phase does not change.** `accurate::ln`, `accurate::log2` and `accurate::log10` take what the
   double-double phase leaves: 128 bits, and then 512. It is the same code as before.
 - **What decides at the end of the ladder.** For `ln` and `log2`, V. Lefèvre and J.-M. Muller (the paper of §4.1,
@@ -840,6 +832,10 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
     product and `y l`. So its error is at most `|z| (2^-66 + 2^-90)`. `fast_exp` takes both parts.
   - **The test grows with `|z|`.** The error of the result is below `3 2^-69 + 129 2^-73 |z|` relative. So the
     factor of the low part in the test is `1 + 2^-12 + 1.25 2^-12 |z|`, and not a constant as for `ln`.
+  - **The bound, by hand,** is `|z| 2^-67.5 + 2^-70.2`. It is at most a third of what the test allows, for every
+    `|z|`: at 700 it is `2^-58.1`, and the test allows `2^-56.5`. It takes only that `two_prod_err` is exact, and
+    for these factors it is, on wasm32 too. The largest error seen is `2^-60.8`, in 2,000 million inputs, near the
+    largest `|z|`. An exact midpoint always fails the test.
   - **The limits.** `x` is a normal number above 0, and `|z|` is from `2^-60` to 700. There the result is a
     normal number, so the product with `2^e` is exact. The fast path reads no sign: each negative `x` goes to
     `powf_rare`.

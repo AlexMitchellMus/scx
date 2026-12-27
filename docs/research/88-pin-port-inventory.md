@@ -173704,3 +173704,11 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
 - slow-downs: an argument below the range of the fast path pays 2 to 6 cycles; one that the test leaves (1 in 2,000) pays for both paths.
 - pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `powf`
+
+**`fmath`'s `powf` has a fast path** (outside PR #761 by Mattias Grönlund, from his Fushimi): `e^(y ln x)` from the fast paths of `ln` and `exp`, with a test that widens with `|y ln x|`. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.6, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: a negative `x` pays up to 14 cycles, an overflow or an underflow 44; one that the test leaves (1 in 390 for usual arguments) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
