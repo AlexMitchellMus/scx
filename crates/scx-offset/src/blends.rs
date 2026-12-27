@@ -2296,6 +2296,8 @@ pub(crate) fn with_blends(
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(Some(done))
         }
+        // a second offset that was stopped or ran out has not said that the first stands
+        Err(e) if e.spent() => Err(e),
         Ok(_) | Err(_) => first,
     }
 }
@@ -2632,7 +2634,7 @@ fn follow<K>(
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let gone = flat_end::with(body, carried, cx)?;
-    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
+    let removed = scx_local::delete_picks_alone(body, &gone, cx).map_err(OffsetError::Local)?;
     let laid = (&[][..], offsetting, MixedPatch::Current);
     let mut done = rebuild(body, own, carried, removed.kind(), laid, cx, step)?;
     done.settle(cx.scratch, mark);
@@ -2646,7 +2648,7 @@ mod link;
 mod mitred;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
-pub(crate) use turn::{Turn, a_round_stops, heal, prepare_turn};
+pub(crate) use turn::{Turn, a_round_stops, heal, heal_picked, prepare_turn};
 
 // When two old round faces share an edge they meet directly. A swept
 // turn would put a new face between them. Recover that choice only at
