@@ -174658,3 +174658,13 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+## PF10611 to PF10615 as built (12-27): private helpers replaced by the shared ones (PRs #925, #926, #927, #928, #930, donmahallem)
+
+- **No answer changes,** and no body. Each old copy was put beside the shared function: 750,000 roots of random forests, 4,000,000 distances and 500,000 corner sets of boxes (subnormal, huge and infinite coordinates among them), 256 pairs of degrees, 523,968 pairs of faces on 320 bodies. Distances and coefficients agree to the bit.
+- **Union-find** (PF10611): every copy kept the lower of two roots, as `union_find::join` does, so roots and the order of the groups stay. They differed only in how they shorten the paths. scx-stitch and scx-cadir still write their joins themselves, as those also count or refuse.
+- **Boxes** (PF10612): `Extent3d::corners` gives the eight in another order than the copies did. Every caller folds them by least and greatest, asks for all or any, or sorts what it reads. A point that is not a number is nought from a box by the old copies and not a number by `min_distance_to_point`; none reaches one, `closest_to_point` refuses it before.
+- **`Surface::net`** (PF10613) is the four matches it replaces: a NURBS surface or a procedural one's net, none for the five analytic kinds. It asks how a surface is held and recognises no shape.
+- **`Brep::shared_edges`, `share_an_edge`** (PF10614): ascending, each edge once, nothing for a face and itself. The copies in scx-blend and scx-offset counted a face's seam as shared with itself; no caller asks that. `corner::shared_edge_at` keeps its own walk: its refusal names the first of several edges round the face, which is not always the lowest.
+- **`Bounded::transpose_uv`** (PF10615): the copies answered `None` for a degree over 128 only. scx-ssi and scx-hlr make no such polynomial, as each constructor and product they use refuses one.
+- Tests: scx-surface `surface_net_returns_nurbs_and_procedural_nets_only`; scx-brep `shared_edges_and_share_an_edge_agree_across_block_and_cylinder`; scx-blend `the_first_of_two_shared_edges_is_the_first_round_the_face`. sampled: none. retries: none. slow-downs: none (a shared edge of two faces 224 ns against 223, a turned bicubic 254 against 255).
