@@ -1000,9 +1000,10 @@ mod tests {
         const PARTS: usize = 100;
         let list = vec!["#900020"; PARTS * skeleton::REFS_AT_ONCE].join(",");
         let area = "#900012=PLANE('',#900013);\n#900015=DIRECTION('',(0.,0.,1.));\n";
-        for (what, records) in [
+        for (what, id, records) in [
             (
                 "bounds",
+                900_003,
                 format!(
                     "#900001=MANIFOLD_SOLID_BREP('',#900002);\n#900002=CLOSED_SHELL('',(#900003));
 #900003=ADVANCED_FACE('',({list},$),#900012,.T.);\n"
@@ -1010,6 +1011,7 @@ mod tests {
             ),
             (
                 "edges",
+                900_004,
                 format!(
                     "#900001=EXTRUDED_FACE_SOLID('',#900002,#900015,1.);
 #900002=FACE_SURFACE('',(#900003),#900012,.T.);\n#900003=FACE_OUTER_BOUND('',#900004,.T.);
@@ -1018,6 +1020,7 @@ mod tests {
             ),
             (
                 "segments",
+                900_003,
                 format!(
                     "#900001=EXTRUDED_AREA_SOLID('',#900002,#900015,1.);
 #900002=CURVE_BOUNDED_SURFACE('',#900012,(#900003),.F.);
@@ -1027,12 +1030,17 @@ mod tests {
         ] {
             let read = read_until(&(records + area), 900_001);
             let (whole, asked, _) = read(usize::MAX, u64::MAX);
-            let why = whole.unwrap_err();
-            assert!(matches!(why, BuildError::Malformed(_)), "{what}: {why:?}");
-            assert!(
-                why.to_string().contains("a list of entity references"),
-                "{what}: {why}"
-            );
+            let BuildError::Malformed(mut why) = whole.unwrap_err() else {
+                panic!("{what}");
+            };
+            while let P21Error::Within { source, .. } = *why {
+                why = source;
+            }
+            let last = EntityCause::BadParam {
+                index: 1,
+                expected: "a list of entity references",
+            };
+            assert_eq!(*why, P21Error::entity(id, last), "{what}");
             // Once for each part, the last with the entry that is wrong, and a few times before.
             assert!((PARTS + 1..PARTS + 30).contains(&asked), "{what}: {asked}");
             for at in [asked - PARTS, asked - PARTS / 2, asked - 1] {
