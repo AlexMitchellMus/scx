@@ -1308,8 +1308,14 @@ fn a_shallow_loop_through_the_touch_on_another_sheet_is_walked() {
     for k in 0_u8..8 {
         let (s, c) = scx_num::fmath::sin_cos(f64::from(k) * core::f64::consts::FRAC_PI_4);
         let centre = [3.0 + 0.1 * c, 2.0 + 0.1 * s];
-        let b = bowl_over_saddle(centre, 0.0);
-        assert!((b.point(Point2::new(2.5, 0.5)) - at).length() < 1e-12);
+        // A nanometre under the saddle there, the touch's foot on the net is the saddle's, and the loop
+        // still passes the end far inside its reach.
+        let b = bowl_over_saddle(centre, 1e-9);
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let end = stated_node([&a, &b], [&ae, &be], at, 2.0 * RES, budget, &stop);
+        let end = end.unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(end.is_some_and(|t| t.reach() > 5e-6), "{k}: no end stated");
+        assert!((b.point(Point2::new(2.5, 0.5)) - at).length() < 2e-9);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let got = met_pair([&a, &b], [&ae, &be], at, 2.0 * RES, proofs);
             let t = got.unwrap_or_else(|e| panic!("{k} {proofs:?}: {e:?}"));
