@@ -292,7 +292,7 @@ fn taken_net(
     } else {
         o.proof().is_certified()
     };
-    // A net whose fit at `aim` ran past its knot budget was fitted again at the coarsest aim
+    // A net whose fit at `aim` was given up was fitted again at the coarsest aim
     // (the pin's retry, #33805, [`crate::surface::refit_coarse`]): it is held to that aim, as
     // the pin raises the face's tolerance to the net's bound, and owes `Owed::PinRetry`.
     let refit = crate::surface::refit_coarse(&made.surface, aim);

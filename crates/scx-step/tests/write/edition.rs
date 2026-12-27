@@ -103,7 +103,7 @@ pub(crate) fn plate() -> (Brep, Pmi<On>) {
                 0.1,
                 Zone::Width,
                 None,
-                vec![Compartment(vec![one("A", None), one("C", None)])],
+                vec![Compartment::new(vec![one("A", None), one("C", None)])],
                 vec![face(1, 40.0)],
             ),
         ],

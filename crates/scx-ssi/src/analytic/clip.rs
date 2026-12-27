@@ -768,6 +768,25 @@ impl<'a> Part<'a> {
         })
     }
 
+    /// The part with a ring torus's extent `by` wider in space all round, narrower where `by` is
+    /// below zero; any other as it is.
+    pub(super) fn widened(mut self, by: f64) -> Self {
+        if let Region::Revolved {
+            kind: Revolved::Torus { big, small },
+            u,
+            v,
+            ..
+        } = &mut self.region
+        {
+            for ([lo, hi], r) in [(u, *big), (v, *small)] {
+                if *hi - *lo < FULL_TURN {
+                    (*lo, *hi) = (*lo - by / r, *hi + by / r);
+                }
+            }
+        }
+        self
+    }
+
     /// The surface's normal at its point `p`, `None` where it has none (a cone's apex).
     fn normal(&self, p: Point3) -> Option<Vec3> {
         let surface = match self.normal {

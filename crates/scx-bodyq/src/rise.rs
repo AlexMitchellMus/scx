@@ -56,7 +56,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{SurfaceJets, TurnedHit, Turns, intersect_curve, read_as};
 
-use crate::classify::{PointClass, classify_point};
+use crate::classify::{PointClass, classify_witness_under};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{ABOVE, coincidence, uv_rank};
 use crate::pick::pick;
@@ -211,8 +211,13 @@ pub fn material_reentry(
             if zb - za <= sep {
                 continue;
             }
-            let PointClass::In(region) =
-                classify_point(body, p + n * (0.5 * (za + zb)), budget, stop)?
+            let PointClass::In(region) = classify_witness_under(
+                body,
+                p + n * (0.5 * (za + zb)),
+                Proofs::Prove,
+                budget,
+                stop,
+            )?
             else {
                 continue;
             };

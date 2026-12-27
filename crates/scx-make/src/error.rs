@@ -1114,12 +1114,12 @@ impl scx_brep::Located for MakeError {
             Self::Unsupported(c0) => c0.loci(),
             Self::Defect(c0) => c0.loci(),
             Self::SplineBody(c0) => c0.loci(),
+            Self::Loft(c0) => c0.loci(),
             Self::Refused(Refusal::CircleHull(c0)) => c0.loci(),
             Self::Refused(Refusal::PiecesMeet { at, .. }) => vec![scx_brep::Locus::Point(*at)],
             Self::Refused(..)
             | Self::Full(..)
             | Self::Stopped(..)
-            | Self::Loft(..)
             | Self::Sew(..)
             | Self::SewUnsupported(..) => Vec::new(),
         }

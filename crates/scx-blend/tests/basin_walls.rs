@@ -277,8 +277,10 @@ fn sound_owing(b: &Brep, allowed: &[Owed]) {
 }
 
 /// The operation that made a moved basin's chamfer warns of no proof but that its distances are
-/// read between the stations: not that its wedge is unproved, as its walls are flat to a rounding.
-fn owes_only_its_reading(got: &Blended) {
+/// read between the stations: not that its wedge is unproved, as its walls are flat to a rounding. It
+/// may say that its trims left features out under the resolution (PF10170): each way once for an edge of
+/// `picks`, and each as the body records it, thinner than the resolution over its whole area.
+fn owes_only_its_reading(got: &Blended, picks: &[EdgeId]) {
     let warned = &got.done.report.warnings;
     let read = |w: &scx_brep::op::Warning| {
         matches!(
@@ -288,7 +290,20 @@ fn owes_only_its_reading(got: &Blended) {
             }
         )
     };
-    assert!(warned.iter().all(read), "{warned:?}");
+    let gone = |w: &scx_brep::op::Warning| match w.kind {
+        scx_brep::op::WarningKind::FeatureRemoved { how } => {
+            let zone = got.done.body.resolution().zone().mm();
+            let mut left = (got.done.body.removed().iter())
+                .filter(|r| r.how == how)
+                .peekable();
+            matches!(w.entity, scx_brep::Entity::Edge(e) if picks.contains(&e))
+                && left.peek().is_some()
+                && left.all(|r| r.area > 0.0 && r.bound > 0.0 && r.bound <= 3.0 * zone * r.area)
+                && warned.iter().filter(|x| *x == w).count() == 1
+        }
+        _ => false,
+    };
+    assert!(warned.iter().all(|w| read(w) || gone(w)), "{warned:?}");
 }
 
 /// A case of the pin's corpus: front rim at `y0`, the rim edges blended, the size, the
@@ -407,11 +422,31 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
                 _ => &[],
             };
             sound_owing(&got.done.body, owed);
-            owes_only_its_reading(&got);
-            assert_eq!(counts(&got.done.body), counts(&straight));
-            let (v, a) = measures(&got.done.body);
-            assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
-            assert!((a - case.5).abs() <= 1e-7 * case.5, "{a} != {}", case.5);
+            owes_only_its_reading(&got, &edges);
+            // picked the other way round: the same body, said on the same pick, and each as that body records
+            // it. What the Booleans leave out on the way may differ, as they are then done in another order
+            let back = edges.iter().rev().copied().collect();
+            let back = run(&body, back, case.2, case.3).unwrap();
+            owes_only_its_reading(&back, &edges);
+            let named = |b: &Blended| -> std::collections::BTreeSet<EdgeId> {
+                let said = b.done.report.warnings.iter();
+                said.filter_map(|w| match (w.entity, w.kind) {
+                    (
+                        scx_brep::Entity::Edge(e),
+                        scx_brep::op::WarningKind::FeatureRemoved { .. },
+                    ) => Some(e),
+                    _ => None,
+                })
+                .collect()
+            };
+            assert_eq!(named(&got), named(&back));
+            sound_owing(&back.done.body, owed);
+            for body in [&got.done.body, &back.done.body] {
+                assert_eq!(counts(body), counts(&straight));
+                let (v, a) = measures(body);
+                assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
+                assert!((a - case.5).abs() <= 1e-7 * case.5, "{a} != {}", case.5);
+            }
         }
     }
 }
@@ -584,7 +619,7 @@ fn a_rail_resting_on_another_edge_ends_there() {
             let warned = &mut got.done.report.warnings;
             assert_eq!(warned.iter().any(passed), zones > 1.0, "{s} {zones}");
             warned.retain(|w| !passed(w));
-            owes_only_its_reading(&got);
+            owes_only_its_reading(&got, &[e]);
             let out = got.done.body;
             // moved, the walls' stored points are a rounding off one plane: nets, whose distances
             // are read between the stations and not proved (row PF1992, PF8080)

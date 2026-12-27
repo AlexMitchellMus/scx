@@ -233,6 +233,7 @@ fn only_ends_at_the_parting_node_are_counted() {
         by: 40.0 * TOL,
         held: 0.0,
         chart: None,
+        sheets: None,
         crossed: 0,
         owes: false,
         bend: None,

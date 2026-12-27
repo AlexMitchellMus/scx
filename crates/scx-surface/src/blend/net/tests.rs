@@ -1933,6 +1933,8 @@ fn a_blend_face_answers_as_its_net() {
     let uv = Extent2d::from_bounds(lo.x, lo.y, lo.x + 0.3 * (hi.x - lo.x), hi.y).unwrap();
     let nurbs = Surface::Nurbs(Arc::new(n.net().clone()));
     let face = Surface::Procedural(Arc::new(Procedural::new(BlendSurface::from(n)).unwrap()));
+    assert!(!face.is_analytic());
+    assert_eq!(face.exact_net(), nurbs.exact_net());
     let want = nurbs.normal_over(uv).unwrap();
     assert_eq!(face.normal_over(uv), Some(want));
     // The face's box is the net's, rounded outward (no bound added).

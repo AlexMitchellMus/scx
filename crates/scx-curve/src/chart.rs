@@ -32,8 +32,8 @@
 //! the principal value plus the whole periods that bring it nearest the line at `t`. A
 //! recorded turn count alone cannot do this: a closed curve's two ends are the same point
 //! with different lifts. The maker (scx-surface `pcurve_of`) centres the line on the
-//! curve's lifted values and checks that they stay within a quarter period of it, so the
-//! nearest lift is the curve's own with a quarter period to spare.
+//! curve's lifted values and proves that they stay strictly inside half a period of it, so the
+//! nearest lift is the curve's own.
 //!
 //! The pcurve's parameter can be the 3-D curve's moved by a [`ParamShift`]
 //! ([`OnChart::reparametrized`]): the uv at `s` is the chart's at `t = shift.unapply(s)`,
@@ -245,8 +245,8 @@ pub struct OnChart {
 impl OnChart {
     /// The pcurve of `curve` on `chart`, each periodic coordinate lifted to the copy
     /// nearest the straight line that is `reference` at `over`'s ends. The caller has
-    /// checked that the curve lies on the surface and that its lifted values stay within a
-    /// quarter period of that line (scx-surface `pcurve_of` does).
+    /// checked that the curve lies on the surface and that its lifted values stay strictly
+    /// inside half a period of that line (scx-surface `pcurve_of` proves it).
     ///
     /// # Errors
     ///
@@ -513,6 +513,20 @@ impl OnChart {
             return Ivl::new(a, b);
         }
         Ivl::new(a, b) * Ivl::from(self.shift.stretch()) - Ivl::from(self.shift.by())
+    }
+
+    /// How many spans of a NURBS 3-D curve [`OnChart::enclose_over`] reads at most over `[a, b]`,
+    /// repeated knots counted each; 1 for any other curve. Counted on the curve's own knots over the
+    /// range the parameter's shift is taken back to, which is rounded outward: many of them can be one
+    /// number on this pcurve's parameter.
+    #[must_use]
+    pub fn spans_over(&self, a: f64, b: f64) -> usize {
+        let Curve::Nurbs(n) = &self.curve else {
+            return 1;
+        };
+        let (ts, knots) = (self.curve_span(a, b), n.knots());
+        let past = knots.partition_point(|&k| k <= ts.lo);
+        1 + knots.partition_point(|&k| k < ts.hi).saturating_sub(past)
     }
 
     /// An enclosure of the uv over `[a, b]`, `a < b`: the chart's inverse of the 3-D curve's

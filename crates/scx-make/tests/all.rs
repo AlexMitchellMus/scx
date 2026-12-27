@@ -103,6 +103,7 @@ mod loft_to_point;
 mod loft_walls;
 mod loft_walls_fold;
 mod loft_walls_reverse;
+mod loft_walls_through;
 mod loft_widening_base;
 mod lofts_share_section;
 mod long_coil;

@@ -42,6 +42,9 @@
 //!   cylinder's and tangent to it (Viviani's curve), and two cylinders of unequal radii at
 //!   right angles, internally tangent (the tangent tee): the nodal pairs, two exact rational
 //!   quartic lobes through the node by projection from it (research 74 §82);
+//! - a sphere and a cylinder a rounding off touching inside it at one point, for a caller that
+//!   asks [`near_node`]: the lobes of the pair that touches, outside a ball about the touch
+//!   (`nodal.rs`, row PF10173);
 //! - a ring torus and a plane touching its inner equator: the third nodal pair, from
 //!   [`section_by_plane`];
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
@@ -61,6 +64,9 @@
 //!   tangent of its centre circle, or two ring tori on parallel axes whose level centre
 //!   circles touch), where the extents keep out the crossing curve: the shared meridian,
 //!   tangent (`bend.rs`, row PF1571);
+//! - two ring tori of one tube radius on parallel axes, centres level, their extents on the outside
+//!   of the centre circles, crossing, touching or apart: the branch of a hyperbola lifted onto the
+//!   tubes, as proved cubics (`level.rs`, issue #636);
 //! - two ring tori linked and touching along two circles (each centre on the other's centre
 //!   circle, the axes square to each other and to the line of centres, the tube radii adding
 //!   up to the common major radius): the two contact circles, tangent, cut where they cross
@@ -146,6 +152,7 @@
 //!
 //! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it | every crossing (a quartic) |
 //! | a ring torus and a cylinder, axes parallel, extents on opposite sides of the plane through the axes | the rulings' crossings and touches of the meridians on that plane, or empty | a tilt moving a point past the tolerance, a miss between the tolerance and its slack, extents on one side (a quartic) |
+//! | two ring tori of one tube radius, axes parallel, centres level, extents outside the centre circles | the hyperbola's branch lifted onto the tubes, as cubics stating their distance from both | tubes unlike or not level by more than a rounding, an overlap within two tolerances, an extent inside a centre circle |
 //! | two ring tori linked, each centre on the other's centre circle, axes square, tube radii adding up to the major radius | the two contact circles, tangent, cut at their crossing (a branch point) | a departure from any of those past the tolerance |
 //!
 //! A curve that runs through a branch point is cut there: the surfaces are tangent at it,
@@ -165,6 +172,7 @@ mod crossing;
 mod extruded;
 mod flat;
 mod generator;
+mod level;
 mod linked;
 mod meridian_apart;
 mod meridian_plane;
@@ -172,6 +180,7 @@ mod mirrored;
 mod nodal;
 mod oblique;
 mod overlap;
+mod polygon;
 mod quadric;
 mod sampled;
 mod screw;
@@ -181,7 +190,7 @@ mod screw_meridian;
 mod screw_plane;
 mod screw_touch;
 mod section;
-pub(crate) use section::{beside_tangents, may_meet};
+pub(crate) use section::{beside_tangents, may_meet, unresolved_touch};
 mod spindle;
 mod swept;
 mod tangent_cones;
@@ -1029,6 +1038,49 @@ pub fn one_sweep(
     swept::pair(x, ae, y, be, tol.mm(), res.zone().mm())
 }
 
+/// What [`near_node`] answers.
+#[derive(Clone, Debug)]
+pub struct NearNode {
+    /// The two lobes of the pair that touches, outside the ball, each stating how far the section
+    /// may stand from it, and the touch.
+    pub answer: Intersection,
+    /// The touch, the ball's centre.
+    pub touch: Point3,
+    /// The ball's radius. In it the walls are within the tolerance of each other, and the section
+    /// runs there with no curve given.
+    pub within: Length,
+}
+
+/// Where a sphere and a cylinder nearly touching inside it at one point meet (row PF10173), but
+/// for a ball about the touch in which the walls are proved within the tolerance of each other.
+/// **The section left out there is real:** a caller takes the answer only where it proves that
+/// none of it matters. `None` for any other pair, one that touches exactly among them
+/// ([`intersect`]'s own), or one that is not settled so.
+#[must_use]
+pub fn near_node(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Option<NearNode> {
+    if !matches!(
+        (a, b),
+        (Surface::Sphere(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Sphere(_))
+    ) {
+        return None;
+    }
+    let [acc_a, acc_b] = acc;
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let on = [
+        coaxial::Revolution::of(a, ae)?,
+        coaxial::Revolution::of(b, be)?,
+    ];
+    let clip = clip::Clip::new(clip::Part::of(a, ae)?, clip::Part::of(b, be)?, tol);
+    nodal::near_sphere_cylinder(on.each_ref(), &clip, tol)
+}
+
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.
 type Certify<'c> = dyn FnMut(&NurbsSurface<3>, &Extent2d, &NurbsSurface<3>, &Extent2d) -> Option<Vec<Overlap>>
     + 'c;
@@ -1197,10 +1249,12 @@ fn lens_by(
         }
         // Two tubes of one radius whose centre lines touch: a straight leg on a bend, or two
         // bends in a row (PF1571); two ring tori linked and touching along two circles
-        // (PF5216, #32155). perf: a few dot products per pair of these kinds.
+        // (PF5216, #32155); two posts' rounded top edges where the posts meet (issue #636). perf:
+        // a few dot products per pair of these kinds.
         (Surface::Torus(_), Surface::Cylinder(_) | Surface::Torus(_))
         | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
             .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
+            .or_else(|| level::section(a, ae, b, be, tol.mm()))
             .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
         // A cone and the extrusion of one of its circles (PF2021: a cone's wall slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.

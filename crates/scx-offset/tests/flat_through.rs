@@ -402,3 +402,61 @@ fn a_lone_blocks_top_edited_past_its_bottom_is_no_solid() {
         }
     }
 }
+
+/// The search for a notch's end, the sweep or the replacement after it and the
+/// check at the end are on one budget: no limit under the work reported builds
+/// (review 1340O). The first two floors are swept past the bore, the others
+/// replaced.
+#[test]
+fn no_offset_reports_more_work_than_its_limit() {
+    let whole = block([0.0; 3], [60.0, 50.0, 20.0]);
+    let slot = less(&whole, &block([20.0, -1.0, 5.0], [30.0, 51.0, 30.0]));
+    let mut costs = Vec::new();
+    for (name, b, by) in [
+        ("slot past a bore", &bored(&slot), -4.5),
+        ("pocket past a bore", &bored(&pocketed(&[20.0])), -4.5),
+        ("slot over a bore", &bored(&slot), -0.5),
+        ("slot", &slot, -0.5),
+    ] {
+        let asks: Vec<_> = floors(b).into_iter().map(|f| (f, mm(by))).collect();
+        assert_eq!(asks.len(), 1, "{name}");
+        for entry in ["offset", "move"] {
+            let run = |limit: u64| {
+                let mut plain = PlainCx::with_budget(limit);
+                let d = Document::default();
+                let cx = &mut plain.cx(&d);
+                let made = if entry == "offset" {
+                    offset_faces(b, &asks, Join::Extend, cx).map(|m| m.report.work)
+                } else {
+                    let faces = [asks[0].0];
+                    direct::move_faces(b, &faces, Motion::Offset(mm(by)), cx).map(|m| m.report.work)
+                };
+                made.map_err(|e| e.kind())
+            };
+            let work = run(u64::MAX).unwrap();
+            for limit in 0..work {
+                let short = run(limit);
+                assert!(short.is_err(), "{name}, {entry}: {limit}, {short:?}");
+            }
+            let short = run(work - 1);
+            let out = scx_num::error::ErrorKind::Exhausted;
+            assert_eq!(short, Err(out), "{name}, {entry}: {work}");
+            let least = (work..work + 256).find(|&l| run(l).is_ok()).unwrap();
+            assert_eq!(run(least), Ok(work), "{name}, {entry}");
+            costs.push((name, entry, work, least - work));
+        }
+    }
+    // The work, and how much more than that the least limit is: the check at the
+    // end shares what is left between pairs of faces.
+    let pinned = [
+        ("slot past a bore", "offset", 765, 14),
+        ("slot past a bore", "move", 1066, 6),
+        ("pocket past a bore", "offset", 474, 20),
+        ("pocket past a bore", "move", 715, 0),
+        ("slot over a bore", "offset", 580, 0),
+        ("slot over a bore", "move", 681, 0),
+        ("slot", "offset", 662, 0),
+        ("slot", "move", 378, 0),
+    ];
+    assert_eq!(costs, pinned);
+}

@@ -362,8 +362,21 @@ pub fn edge_too_short(
     interval: Extent1d,
     res: Resolution,
 ) -> Option<Length> {
+    shorter(curve, interval, reach(None, res))
+}
+
+/// The sampled length of `curve` over `interval` where it is no more than `allowed`, or not a number.
+fn shorter(curve: &scx_curve::Curve, interval: Extent1d, allowed: f64) -> Option<Length> {
     let length = polygon_length(&params(interval).map(|s| curve.point(s)));
-    (length.is_nan() || length <= reach(None, res)).then(|| Length::from_mm(length))
+    (length.is_nan() || length <= allowed).then(|| Length::from_mm(length))
+}
+
+/// [`edge_too_short`] for an edge as it stands, its recorded accuracy counted, as [`edge_check`] refuses it.
+pub(crate) fn edge_short(edge: &EdgeGeom, res: Resolution) -> Option<Length> {
+    let EdgeShape::Curve { curve, interval } = &edge.shape else {
+        return None;
+    };
+    shorter(curve, *interval, reach(edge.accuracy.as_ref(), res))
 }
 
 fn edge_check(

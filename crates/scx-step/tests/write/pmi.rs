@@ -589,7 +589,7 @@ fn an_applications_own_items_come_back_from_a_file_as_they_were() {
             vec![at(0, 40.0)],
         )
     };
-    let common = Compartment(vec![one("A", None), one("B", None)]);
+    let common = Compartment::new(vec![one("A", None), one("B", None)]);
     let bottom = position("bottom", 0.1, vec![], vec![]);
     let middle = position("middle", 0.2, vec![to("A", None)], vec![bottom]);
     let whole = position("top", 0.4, vec![common], vec![middle]);
@@ -1607,13 +1607,14 @@ fn refusals() -> Vec<Case> {
             "step_pmi_centre_not_alone",
         ),
         (
-            Box::new(|p| p.tolerances[1].datums = vec![Compartment(vec![])]),
+            Box::new(|p| p.tolerances[1].datums = vec![Compartment::new(vec![])]),
             Record::Tolerance(1),
             "step_pmi_compartment",
         ),
         (
             Box::new(|p| {
-                p.tolerances[1].datums = vec![Compartment(vec![one("A", None), one("A", None)])];
+                p.tolerances[1].datums =
+                    vec![Compartment::new(vec![one("A", None), one("A", None)])];
             }),
             Record::Tolerance(1),
             "step_pmi_compartment",
@@ -2015,7 +2016,7 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
         letters: letters.into(),
         items: vec![item],
     };
-    let common = Compartment(vec![one("A", Some(Material::Maximum)), one("B", None)]);
+    let common = Compartment::new(vec![one("A", Some(Material::Maximum)), one("B", None)]);
     let pmi = Pmi {
         datums: vec![
             datum("A", face(0, 0.0)),

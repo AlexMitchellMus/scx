@@ -25,14 +25,28 @@ pub struct Datum<I> {
 /// One compartment of a datum system: one datum, or several of equal weight (a common datum
 /// `A-B`, RP 4.1 §6.9.8), in order.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Compartment(
+pub struct Compartment {
     /// Its datums, at least one, each once.
-    pub Vec<DatumRef>,
-);
+    pub references: Vec<DatumRef>,
+    /// Modifiers of the common datum as a whole. For a single datum this is empty
+    /// and the modifiers are on its [`DatumRef`].
+    pub modifiers: Vec<DatumModifier>,
+}
+
+impl Compartment {
+    /// A compartment with no modifiers of its own.
+    #[must_use]
+    pub fn new(references: Vec<DatumRef>) -> Self {
+        Self {
+            references,
+            modifiers: Vec::new(),
+        }
+    }
+}
 
 impl From<DatumRef> for Compartment {
     fn from(d: DatumRef) -> Self {
-        Self(vec![d])
+        Self::new(vec![d])
     }
 }
 

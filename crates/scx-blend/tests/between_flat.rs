@@ -28,7 +28,8 @@ use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
 use crate::between_lids::{
-    ball, beyond, common, moved, nodes, on_ball, plate, post, refused, run, tangent_to_both, walls,
+    ball, beyond, common, front_to_back, moved, nodes, on_ball, plate, post, refused, run,
+    tangent_to_both, walls,
 };
 use crate::sc::b3::{
     blend, block, chain, chamfer, close, cut, cylinder, extrude_on, faces, fillet, full_clean, mm,
@@ -592,6 +593,19 @@ fn rims_beside_a_flat_wall() {
     let foot = fillet(&b, &[p3(25.0, 0.0, 0.0)], 2.0).unwrap();
     let e = refused(&foot, &asks(&foot, STD), "a rounded foot");
     assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
+    // the boss's cone spreads to the plate, whichever way its sense runs
+    let foot = chamfer(&b, &[p3(0.0, 15.0, 0.0)], 2.0).unwrap();
+    for (what, b) in [
+        ("a chamfered foot, mirrored", front_to_back(&foot)),
+        ("a chamfered foot", foot),
+    ] {
+        full_clean(&b, what);
+        let e = refused(&b, &asks(&b, STD), what);
+        assert!(
+            matches!(e, BetweenError::EndNotSquare { .. }),
+            "{what}: {e:?}"
+        );
+    }
 }
 
 /// A boss with flat sides and round ends beside a round one: an ordinary round goes on along
