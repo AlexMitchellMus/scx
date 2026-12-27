@@ -1315,7 +1315,7 @@ fn contact_of(f: &Frame, [a, b]: [&Patch; 2], off: f64) -> TouchEnd {
 /// What the Sample arm answers of a pair whose contact `t` is told to it; `search` as in [`settled`].
 fn sampled_with(
     [a, b]: [&Patch; 2],
-    t: TouchEnd,
+    t: &TouchEnd,
     search: bool,
 ) -> Result<(usize, usize, Vec<Owed>), SsiError> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -1329,7 +1329,7 @@ fn sampled_with(
         &survey,
         false,
         search,
-        &[t],
+        std::slice::from_ref(t),
         None,
         None,
         rule,
@@ -1365,7 +1365,7 @@ fn a_contact_is_a_corner_or_gone_by_either_side_of_the_least_bend() {
             let t = contact_of(&f, [&a, &b], off);
             let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
             assert_eq!(t.is_passed_by(s, e, TOL), by, "{off:e} {high}");
-            let (curves, nodes, _) = sampled_with([&a, &b], t, false).unwrap();
+            let (curves, nodes, _) = sampled_with([&a, &b], &t, false).unwrap();
             let want = if by { (1, 0) } else { (2, 1) };
             assert_eq!((curves, nodes), want, "{off:e} {high}");
         }
@@ -1390,7 +1390,7 @@ fn a_contact_gone_by_is_owed_beside_the_sampled_starts() {
     let [f, _] = frames();
     let [a, b] = twisted(&f, 5e-7);
     let t = contact_of(&f, [&a, &b], 5e-7);
-    let (curves, nodes, owed) = sampled_with([&a, &b], t, false).unwrap();
+    let (curves, nodes, owed) = sampled_with([&a, &b], &t, false).unwrap();
     assert_eq!((curves, nodes), (1, 0));
     assert_eq!(owed, [Owed::InteriorStart, Owed::NodeNotCrossing]);
 }
@@ -1412,7 +1412,7 @@ fn a_contact_gone_by_with_no_curve_found_is_refused() {
         let t = contact_of(&f, [&a, &b], 5e-7);
         assert!(t.is_passed_by([&a.0, &b.0], [&a.1, &b.1], TOL), "{h}");
         for search in [false, true] {
-            let got = sampled_with([&a, &b], t, search);
+            let got = sampled_with([&a, &b], &t, search);
             assert!(
                 matches!(got, Err(SsiError::Unresolved { at, .. }) if at == t.point),
                 "{h} {search}: {got:?}"

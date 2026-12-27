@@ -97,6 +97,12 @@ pub(crate) fn may_meet(
     }
 }
 
+/// The touch of two level tubes a hair off being alike, where no method tells at `tol` whether they
+/// meet ([`super::level::undecided`]); `None` for any other pair.
+pub(crate) fn unresolved_touch(s: [&Surface; 2], e: [&Extent2d; 2], tol: Length) -> Option<Point3> {
+    super::level::undecided(s, e, tol.mm())
+}
+
 /// A place where a net of degree one along one parameter may meet a plane farther than `tol` from each
 /// of the tangent `curves` it was found to touch it along; `None` where there is none, and for any
 /// other pair ([`beside::beside`]).

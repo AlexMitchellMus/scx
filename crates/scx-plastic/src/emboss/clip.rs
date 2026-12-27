@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqDefect, BodyqError, ContactError, PointClass, classify_point, faces_contact};
+use scx_bodyq::{
+    BodyqDefect, BodyqError, ContactError, PointClass, classify_witness_under, faces_contact,
+};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Carry, Changes, EdgeId, Face, FaceId, FaceSide, PartError, RegionId, carry};
 use scx_num::budget::Budget;
@@ -215,7 +217,7 @@ pub(super) fn holds(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, BodyqError> {
-    let of = classify_point(piece, at, budget, cx.stop)?;
+    let of = classify_witness_under(piece, at, scx_num::cert::Proofs::Prove, budget, cx.stop)?;
     Ok(of != PointClass::In(piece.outside().id()))
 }
 

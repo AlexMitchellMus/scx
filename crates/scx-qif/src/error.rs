@@ -98,7 +98,8 @@ pub enum Omission {
 pub enum Unsaid {
     /// A modifier of a tolerance other than one of Ⓜ and Ⓛ.
     ToleranceModifier,
-    /// A modifier of a datum reference other than one of Ⓜ and Ⓛ.
+    /// A modifier of a datum reference other than one of Ⓜ and Ⓛ, or any of a common datum as a
+    /// whole.
     DatumModifier,
     /// A zone that is not uniform.
     NonUniformZone,

@@ -844,6 +844,7 @@ mod fan;
 mod fitted;
 mod narrow;
 mod necked;
+mod node;
 mod opposite;
 mod parted;
 mod rims;
@@ -887,28 +888,88 @@ fn asked_box(
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
         Surface::Cone(_) => true,
-        Surface::Cylinder(_) if against_plane => f.uses().any(|u| {
-            matches!(
-                u.geom(),
-                UseGeom::Pcurve {
-                    curve: Curve2::OnChart(_),
-                    ..
-                }
-            )
-        }),
+        Surface::Cylinder(_) if against_plane => charted(f),
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
     if loose {
-        return match f.uv_enclosure_within(budget, stop) {
-            Ok(tight) => Ok(tight.or(Some(bx))),
-            Err(CurveError::Stopped) => Err(CheckError::Cancelled),
-            // Do not retry a spent search with the loose box. The pair
-            // driver names the caller or pair limit from the failed charge.
-            Err(_) => Ok(None),
-        };
+        return enclosed_box(f, bx, budget, stop);
     }
     Ok(Some(bx))
+}
+
+/// The region enclosure of `f` ([`Face::uv_enclosure`]), else its box `bx`.
+fn enclosed_box(
+    f: Face<'_>,
+    bx: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    match f.uv_enclosure_within(budget, stop) {
+        Ok(tight) => Ok(tight.or(Some(bx))),
+        Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+        // Do not retry a spent search with the loose box. The pair
+        // driver names the caller or pair limit from the failed charge.
+        Err(_) => Ok(None),
+    }
+}
+
+/// [`asked_box`] of `f` against `other`. Two tubes alike and level ([`level_tubes`]) ask their
+/// charted faces' enclosures: a round that ends on the tube's top has its rims charted there, whose
+/// boxes pass the top (by a fifth of a turn, issue #636), and past it the tubes have a second
+/// section, through the corners of the faces.
+// perf: a few products for a pair of tori; the pcurve extents are cached per face.
+fn pair_box(
+    f: Face<'_>,
+    other: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    if level_tubes(f.surface(), other.surface())
+        && charted(f)
+        && let Some(bx) = f.uv_box()
+    {
+        return enclosed_box(f, bx, budget, stop);
+    }
+    asked_box(
+        f,
+        matches!(other.surface(), Surface::Plane(_)),
+        budget,
+        stop,
+    )
+}
+
+/// Whether a use of `f` has its pcurve read through the chart.
+fn charted(f: Face<'_>) -> bool {
+    f.uses().any(|u| {
+        matches!(
+            u.geom(),
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(_),
+                ..
+            }
+        )
+    })
+}
+
+/// Whether `a` and `b` are tori of one tube radius on parallel axes, their centres level, each to
+/// the roundings of its place: the pair `scx_ssi::analytic` answers on the outside of both.
+fn level_tubes(a: &Surface, b: &Surface) -> bool {
+    let (Surface::Torus(a), Surface::Torus(b)) = (a, b) else {
+        return false;
+    };
+    let (z, between) = (
+        Vec3::from(a.frame().z()),
+        b.frame().origin() - a.frame().origin(),
+    );
+    let size = a.frame().origin().to_vec().length()
+        + b.frame().origin().to_vec().length()
+        + a.major().mm()
+        + b.major().mm();
+    let near = 1e-12 * size;
+    (a.minor().mm() - b.minor().mm()).abs() <= near
+        && between.dot(z).abs() <= near
+        && z.cross(Vec3::from(b.frame().z())).length() <= 1e-12
 }
 
 /// The most work units one pair of faces may spend, whatever the check's budget (whose default
@@ -2833,8 +2894,8 @@ fn pair<'n, 'b: 'n>(
         why,
     };
     let (Some(ea), Some(eb), Some(ba), Some(bb)) = (
-        asked_box(a, matches!(b.surface(), Surface::Plane(_)), budget, stop)?,
-        asked_box(b, matches!(a.surface(), Surface::Plane(_)), budget, stop)?,
+        pair_box(a, b, budget, stop)?,
+        pair_box(b, a, budget, stop)?,
         bounds_a,
         bounds_b,
     ) else {
@@ -3157,7 +3218,26 @@ fn pair<'n, 'b: 'n>(
             Some((s, bx)) => (Cow::Owned(s), bx),
             None => (Cow::Borrowed(b.surface()), eb),
         };
-        match over_faces(a.surface(), &ea, &sb, &eb_on, reach, res) {
+        // A ball and a cylinder a rounding off touching inside it (`node` module doc, row
+        // PF10173): the reading that leaves out what the walls share about the touch, taken only
+        // where the faces there are proved to lie side by side. That says nothing of how near two
+        // faces come that share a corner alone: a pair scored for that is asked as any other.
+        let mut near = None;
+        if !check_contact || by_distance {
+            near = analytic::near_node(a.surface(), &ea, b.surface(), &eb, reach, res);
+        }
+        if let Some(n) = &near {
+            match node::side_by_side(body, [a, b], n, (allowed, zone), budget, stop) {
+                Ok(true) => {}
+                Ok(false) => near = None,
+                Err(h) => return halt(h, open, out),
+            }
+        }
+        let met = match near {
+            Some(n) => Closed::Solved(n.answer),
+            None => over_faces(a.surface(), &ea, &sb, &eb_on, reach, res),
+        };
+        match met {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
             Closed::Solved(Intersection::Mixed { .. }) => None,
@@ -4003,9 +4083,9 @@ fn pair<'n, 'b: 'n>(
             // perf: charge the cell proof to the pair's existing share for
             // boundary proofs. Anything left open takes the usual ask.
             // perf: PF10001: a pair it does not settle pays for up to `Joint`'s cap of cell pairs
-            // and is asked as before: a full check of the rounded segment at radius 0.4 takes 9
-            // times as long in all, 17 at worst, and all but one pair stays undecided (at 0.15 and
-            // under they are settled, in about the same time as before).
+            // and is asked as before. PF10203: of 6,396 pairs of rounded segments whose cells run past
+            // the 1,024th pair (radius 0.3 to 0.6), 19 are left so, none of them a torus's; the rest are settled
+            // in about a third of the units and half of the time they took with the cells alone.
             if let Some(joint) = &mut tip
                 && on_share(budget, &mut out.asked, |own| {
                     joint.clear([a, b], [ea, eb], &mut sides, allowed, own, stop)

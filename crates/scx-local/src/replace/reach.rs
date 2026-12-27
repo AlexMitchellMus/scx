@@ -23,6 +23,10 @@
 //! none. A replaced face whose new surface is a net of four points in a plane ([`super::chart`]) is sized the same
 //! way on that surface (row `PF8857`). A face with no neighbour (every edge a seam or lamina edge) has no margin.
 //!
+//! **A carried net** (row PF9549). A net moved whole by a rigid map is the old one, and the pin
+//! extends it as any other face. It is sized as a kept face is, with the map undone on the
+//! others ([`Work::moved_beside`]): what counts is how the faces moved past each other.
+//!
 //! **Certified shift.** Where the new surface beside an edge is a plane, cylinder, cone or
 //! sphere, its move is bounded over the whole edge in interval arithmetic (`bound`, the
 //! pin's `edge_interval_maximum` with `plane_distance` and `quadric_distance_piece`), and at
@@ -57,6 +61,7 @@ use scx_nurbs::Approach;
 use scx_ssi::general::axial::quadric_pair;
 use scx_surface::{MARGIN_ANGLE, MARGIN_STATIONS, Surface};
 
+use super::chart::Chart;
 use super::{SIDES, Work, absent};
 
 mod bound;
@@ -278,15 +283,111 @@ impl Work<'_, '_> {
         })
     }
 
-    /// The reach and shift of the face `f` among the replaced faces (module docs), on its new
-    /// surface where it is replaced itself (row `PF8857`: each neighbour is then met, moved or not, a
-    /// kept one on its own continuation where it has one);
-    /// `None` for a face with no neighbour.
+    /// Whether `f` is a net the rigid map carries that is continued as the old one (row PF9549). A
+    /// flat chart is continued where it now lies ([`super::chart`]).
+    pub(super) fn rides(&self, f: FaceId) -> bool {
+        self.carries_face(f)
+            && matches!(self.new.get(&f), Some(Surface::Nurbs(n)) if Chart::of(n).is_none())
+    }
+
+    /// The surface face `g` takes as seen from face `f`, `None` where it stays as it stood to
+    /// it. A net the rigid map carries sees the others moved by the map undone, and those
+    /// carried with it still (row PF9549, [`Work::rides`]). Another replaced face meets each
+    /// neighbour, moved or not, a kept one on its own continuation where it has one (row `PF8857`).
+    fn moved_beside(&self, f: FaceId, g: FaceId) -> Result<Option<Surface>, LocalError> {
+        let Some(carry) = self.carry.as_ref().filter(|_| self.rides(f)) else {
+            return Ok(match self.new.get(&g) {
+                None if self.new.contains_key(&f) => {
+                    Some(self.surface(g).ok_or_else(|| absent(g.into()))?.clone())
+                }
+                s => s.cloned(),
+            });
+        };
+        if self.carries_face(g) {
+            return Ok(None);
+        }
+        let Some(back) = carry.map.inverse() else {
+            return Ok(None);
+        };
+        let own = self.own(g).ok_or_else(|| absent(g.into()))?;
+        Ok(Some(own.transformed(&back)?.0))
+    }
+
+    /// Whether the faces beside `f`, a net the rigid map carries, now cut it past the net's own
+    /// ends (row PF9549), read at the stations its reach is read at. A net they still cut within
+    /// its ends is met as it is.
+    ///
+    /// Nor is a wall continued that ran smoothly into a face that stays (a round no one reads as
+    /// a round): the two part when it moves, and where they cross instead depends on how each is
+    /// continued. The wall gone on past its end met the round's continuation up its side.
+    ///
+    /// perf: up to [`MARGIN_STATIONS`] and one meetings for each edge of a carried net with a
+    /// face that stays, and a foot for each.
+    pub(super) fn runs_off_its_net(&mut self, f: FaceId) -> Result<bool, LocalError> {
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        let own = face.surface().clone();
+        if !matches!(own, Surface::Nurbs(_)) {
+            return Ok(false);
+        }
+        let mut off = false;
+        for u in face.uses() {
+            let edge = u.edge();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            let Some(g) = edge.fins().map(|x| x.face).find(|g| *g != f) else {
+                continue;
+            };
+            let Some(new) = self.moved_beside(f, g)? else {
+                continue;
+            };
+            let other = self.body.face(g).ok_or_else(|| absent(g.into()))?;
+            let other = other.surface().clone();
+            let on = |surface| On {
+                surface,
+                near: None,
+            };
+            let p = curve.point(interval.mid());
+            if let (Some((_, a)), Some((_, b))) = (
+                self.foot_normal(&mut on(&own), p)?,
+                self.foot_normal(&mut on(&other), p)?,
+            ) && a.cross(b).length() <= super::SQUARE
+            {
+                return Ok(false);
+            }
+            let mut two = [on(&own), on(&new)];
+            for i in 0..=MARGIN_STATIONS {
+                if off {
+                    break;
+                }
+                let t =
+                    interval.min() + interval.length() * f64::from(i) / f64::from(MARGIN_STATIONS);
+                let Some(across) = curve.jet::<1>(t, Approach::Above).d[0].normalized() else {
+                    continue;
+                };
+                let met = self.meeting(&mut two, curve.point(t), Some(across.as_vec()))?;
+                // not found: it may well be past the end
+                off = match met {
+                    Some(x) => self.foot(&own, x)?.1 > self.tol,
+                    None => true,
+                };
+            }
+        }
+        Ok(off)
+    }
+
+    /// The reach and shift of the face `f` among the faces that move beside it (module docs), each
+    /// as `f` sees it ([`Work::moved_beside`]): on its new surface where it is replaced itself (row
+    /// `PF8857`), on its old one where the rigid map carries it (row PF9549); `None` for a face with
+    /// no neighbour.
     pub(super) fn local_reach(&mut self, f: FaceId) -> Result<Option<LocalReach>, LocalError> {
         let body = self.body;
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-        let moves = self.new.contains_key(&f);
-        let own = self.own(f).ok_or_else(|| absent(f.into()))?.clone();
+        let own = if self.rides(f) {
+            face.surface().clone()
+        } else {
+            self.own(f).ok_or_else(|| absent(f.into()))?.clone()
+        };
         let mut found = LocalReach::default();
         let mut met = false;
         let mut vertices = Vec::new();
@@ -298,10 +399,8 @@ impl Work<'_, '_> {
                     continue;
                 };
                 met = true;
-                let new = match self.new.get(&g) {
-                    Some(s) => s.clone(),
-                    None if moves => self.surface(g).ok_or_else(|| absent(g.into()))?.clone(),
-                    None => continue,
+                let Some(new) = self.moved_beside(f, g)? else {
+                    continue;
                 };
                 let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     continue;
@@ -376,21 +475,19 @@ impl Work<'_, '_> {
             around.sort_unstable();
             around.dedup();
             // a corner whose faces all stay stays
-            if !moves && !around.iter().any(|g| self.new.contains_key(g)) {
-                continue;
-            }
             let mut surfaces = Vec::with_capacity(around.len());
             for &g in &around {
-                let s = match self.new.get(&g).cloned() {
-                    Some(s) => s,
-                    None if moves => self.surface(g).ok_or_else(|| absent(g.into()))?.clone(),
-                    None => body
-                        .face(g)
-                        .ok_or_else(|| absent(g.into()))?
-                        .surface()
-                        .clone(),
+                let (moved, s) = if let Some(s) = self.moved_beside(f, g)? {
+                    // beside a face that is replaced itself, a kept one counts as still
+                    (self.rides(f) || self.new.contains_key(&g), s)
+                } else {
+                    let own = body.face(g).ok_or_else(|| absent(g.into()))?;
+                    (false, own.surface().clone())
                 };
-                surfaces.push((self.new.contains_key(&g), s));
+                surfaces.push((moved, s));
+            }
+            if !surfaces.iter().any(|(moved, _)| *moved) {
+                continue;
             }
             let mut ons: Vec<On<'_>> = surfaces
                 .iter()

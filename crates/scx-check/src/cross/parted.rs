@@ -10,7 +10,7 @@ use scx_num::{
     extent3d::Extent3d,
     interval::Ivl,
     vector2d::Point2,
-    vector3d::Point3,
+    vector3d::{Point3, Vec3},
 };
 use scx_surface::Surface;
 
@@ -168,15 +168,80 @@ pub(super) fn parted(
     Ok(true)
 }
 
+/// A box on the torus against a box of the fitted corner. Reuse the
+/// corner's clipped control hulls when the torus alone is cut.
+#[derive(Default)]
+struct Projected {
+    hulls: std::collections::BTreeMap<super::BoxKey, Option<Vec<scx_nurbs_surface::hull::Hull>>>,
+}
+
+impl Projected {
+    /// Both images projected onto each of two directions. A normal at a
+    /// midpoint only chooses a direction. The torus encloses the whole cell
+    /// and each convex hull encloses a full piece of the clipped net.
+    fn ranges(
+        &mut self,
+        tor: &Surface,
+        uv: Extent2d,
+        net: &Surface,
+        patch: Extent2d,
+    ) -> Option<[(Vec3, Ivl); 2]> {
+        use scx_nurbs::Approach;
+        use scx_nurbs_surface::{ParamAxis, bezier::patches_within, hull::Hull};
+        let Surface::Nurbs(surface) = net else {
+            return None;
+        };
+        let parts = self
+            .hulls
+            .entry(super::box_key(patch))
+            .or_insert_with(|| {
+                // Bound the extra work per cell. Skip broad boxes, repeats
+                // and high degrees. Ordinary subdivision still applies.
+                for axis in [ParamAxis::U, ParamAxis::V] {
+                    if surface.period(axis).is_some() || surface.degree(axis) > 7 {
+                        return None;
+                    }
+                }
+                if scx_surface::patch::pieces_met(
+                    net,
+                    Ivl::new(patch.x_min(), patch.x_max()),
+                    Ivl::new(patch.y_min(), patch.y_max()),
+                )? > 4
+                {
+                    return None;
+                }
+                patches_within(surface, &patch)?
+                    .iter()
+                    .map(|p| Hull::of(p, 0.))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .as_ref()?;
+        let form = tor.along_form(uv)?;
+        let range = |s: &Surface, cell: Extent2d| {
+            let axis = s.normal(cell.mid(), [Approach::Above; 2])?.as_vec();
+            let a = form.range_along(axis)?;
+            let b = parts
+                .iter()
+                .map(|h| h.range_along(axis))
+                .reduce(Ivl::hull)?;
+            if !a.is_finite() || !b.is_finite() {
+                return None;
+            }
+            Some((axis, Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi))))
+        };
+        Some([range(tor, uv)?, range(net, patch)?])
+    }
+}
+
 /// A shared boundary whose band leaves an end run at a collapsed side. A fitted
 /// corner can have no proved tangent plane there. The untrimmed surfaces may
 /// touch beyond the edge even where the faces themselves are disjoint.
 ///
 /// Along shared edges the check asks for crossings. Every common
 /// point in a pair of cells lies in the intersection of their image boxes.
-/// Discard a pair only if a cell is outside its trim, the boxes miss, or the
-/// entire overlap is proved within the allowance of one point of the shared
-/// curve. Otherwise split one cell and account for both children. A search
+/// Discard a pair only if a cell is outside its trim, the boxes or projections miss, or
+/// all possible common points are proved within the allowance of the
+/// shared curve. Otherwise split one cell and account for both children. A search
 /// that leaves even one pair open proves nothing about the ask.
 pub(super) struct Joint<'a> {
     curve: &'a scx_curve::Curve,
@@ -204,7 +269,7 @@ impl<'a> Joint<'a> {
 
     /// Two projections from the end only choose a parameter. Acceptance uses
     /// the enclosure of the curve at it, even for a poor or nonunique foot.
-    fn covers(&self, common: Extent3d, allowed: f64) -> bool {
+    fn foot(&self, common: Extent3d) -> f64 {
         use scx_nurbs::Approach;
         let (lo, hi) = self.span;
         let mut t = self.start;
@@ -222,10 +287,81 @@ impl<'a> Joint<'a> {
             }
             t = (t + step).clamp(lo, hi);
         }
+        t
+    }
+
+    fn covers(&self, common: Extent3d, allowed: f64) -> bool {
+        let t = self.foot(common);
         let (l, h) = (common.min(), common.max());
         let overlap = [Ivl::new(l.x, h.x), Ivl::new(l.y, h.y), Ivl::new(l.z, h.z)];
         let point = super::boxed(self.curve.enclose_over(t, t));
         point.iter().all(|x| x.is_finite()) && super::boxes_far(&overlap, &point) <= allowed
+    }
+
+    /// Enclose the distance to the edge along the overlap, rather than
+    /// measuring all of it from a single point. For any common point X,
+    /// choose a parameter t+h by projecting X-C(t) on a guide w:
+    ///
+    /// `h = w . (X-C(t)) / (w . w)`.
+    ///
+    /// Over one smooth span let v bound C' from t to t+h. Then for
+    /// D = X-C(t+h) we have w.D in h w.(w-v), retaining the cancellation
+    /// along the edge. Bound n.D and m.D by the two projections of X.
+    /// Solve these three scalar bounds by reciprocal vectors. Only a
+    /// verified upper bound on |D| can discharge the pair.
+    fn along_edge(
+        &self,
+        common: Extent3d,
+        [(n, l), (m, r)]: [(Vec3, Ivl); 2],
+        allowed: f64,
+    ) -> bool {
+        if l.lo > l.hi || r.lo > r.hi {
+            return true;
+        }
+        let scx_curve::Curve::Nurbs(curve) = self.curve else {
+            return false;
+        };
+        let t = self.foot(common);
+        let side = if t < self.span.1 {
+            scx_nurbs::Approach::Above
+        } else {
+            scx_nurbs::Approach::Below
+        };
+        let w = self.curve.jet::<1>(t, side).d[0].map(Ivl::from);
+        let (n, m) = (n.map(Ivl::from), m.map(Ivl::from));
+        let det = n.cross(m).dot(w);
+        if !det.is_finite() || det.mig() <= 0. {
+            return false;
+        }
+        let centre = self.curve.enclose_over(t, t).to_vec();
+        let lo = common.min();
+        let hi = common.max();
+        let offset = Vec3::new(
+            Ivl::new(lo.x, hi.x),
+            Ivl::new(lo.y, hi.y),
+            Ivl::new(lo.z, hi.z),
+        ) - centre;
+        let h = offset.dot(w) / w.dot(w);
+        let span = Ivl::from(t) + h.hull(Ivl::from(0.));
+        if !span.is_finite()
+            || span.lo < self.span.0
+            || span.hi > self.span.1
+            || span.lo <= curve.domain().min()
+            || span.hi >= curve.domain().max()
+            || curve
+                .knots()
+                .get(curve.knots().partition_point(|&v| v < span.lo))
+                .is_some_and(|&v| v <= span.hi)
+        {
+            return false;
+        }
+        let v = self.curve.enclose_derivs_centred::<2>(span).d[0];
+        let dn = l - n.dot(centre) - h * n.dot(v);
+        let dm = r - m.dot(centre) - h * m.dot(v);
+        let dw = h * w.dot(w - v);
+        let delta = (m.cross(w) * dn + w.cross(n) * dm + n.cross(m) * dw).map(|p| p / det);
+        let dist = delta.norm();
+        dist.is_finite() && dist.hi <= allowed
     }
 
     /// One unit per cell pair. Keep the halves of a cell when several cells
@@ -248,6 +384,8 @@ impl<'a> Joint<'a> {
             Cell::of(b.surface(), sb, eb).ok()??,
         )];
         let (mut ca, mut cb) = (BTreeMap::new(), BTreeMap::new());
+        let mut projected = Projected::default();
+        let start = self.left;
         while let Some((x, y)) = todo.pop() {
             self.left = self.left.checked_sub(1)?;
             spend(budget, stop).ok()?;
@@ -256,6 +394,28 @@ impl<'a> Joint<'a> {
             };
             if common.size().length() <= 2. * allowed && self.covers(common, allowed) {
                 continue;
+            }
+            // perf: only pay for the tighter proof on a sustained search.
+            // A miss still visits exactly the original two children.
+            // A pair past the 1,024th costs up to four hulls and one stretch of the edge more than the
+            // one unit it is charged. On the twelve bodies a first version lost (row PF10203)
+            // any start from the first pair to the 4,096th settles the same in about the same time;
+            // the short searches, which need no help, end before it.
+            if start - self.left > 1024 {
+                let ranges = match (a.surface(), b.surface()) {
+                    (tor @ Surface::Torus(_), net @ Surface::Nurbs(_)) => {
+                        projected.ranges(tor, x.uv, net, y.uv)
+                    }
+                    (net @ Surface::Nurbs(_), tor @ Surface::Torus(_)) => {
+                        projected.ranges(tor, y.uv, net, x.uv)
+                    }
+                    _ => None,
+                };
+                if let Some(bounds) = ranges
+                    && self.along_edge(common, bounds, allowed)
+                {
+                    continue;
+                }
             }
             let first = x.size() >= y.size();
             let (cut, s, side, kept) = if first {
@@ -338,6 +498,95 @@ mod tests {
         let d = 0.5 * core::f64::consts::FRAC_1_SQRT_2;
         let bodies = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, d, d)].map(|v| cube(&turned(v)));
         (bodies, side(|b| b.max().y < 0.01))
+    }
+
+    #[test]
+    fn projections_must_cover_the_whole_strip_within_the_edge_ends() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let line = NurbsCurve::new(knots, vec![[0., 0., 0.], [1., 0., 0.]], None).unwrap();
+        let curve = scx_curve::Curve::Nurbs(line.into());
+        let joint = Joint {
+            curve: &curve,
+            span: (0.1, 0.9),
+            start: 0.1,
+            left: 1,
+        };
+        let common =
+            |x| Extent3d::from_corners(Point3::new(0.2, 0., 0.), Point3::new(x, 0.1, 0.1)).unwrap();
+        let narrow = Ivl::new(0., REACH / 2.);
+        let strips = [(Vec3::Y, narrow), (Vec3::Z, narrow)];
+        assert!(!joint.covers(common(0.8), REACH));
+        assert!(joint.along_edge(common(0.8), strips, REACH));
+        assert!(!joint.along_edge(common(0.95), strips, REACH));
+        assert!(!joint.along_edge(common(0.8), [strips[0]; 2], REACH));
+        let wide = Ivl::new(0., 0.8 * REACH);
+        assert!(!joint.along_edge(common(0.8), [(Vec3::Y, wide), (Vec3::Z, wide)], REACH));
+    }
+
+    /// On a rational curve of three spans, a kilometre out: whatever strip is taken for near the
+    /// edge has each of its points within the allowance of the edge's own part of the curve.
+    #[test]
+    fn a_strip_taken_for_near_the_edge_is_near_it() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let third = 1. / 3.;
+        let knots = vec![0., 0., 0., third, 2. * third, 1., 1., 1.];
+        let points = [[0., 0.], [0.3, 0.4], [0.8, 0.5], [1.3, 0.1], [1.5, -0.4]]
+            .map(|[x, y]| [1e6 + x, y - 3.7e5, 7e5 + 0.3 * x * x]);
+        let weights = vec![1., 0.4, 2., 0.7, 1.];
+        let curve = NurbsCurve::new(
+            KnotVector::new(2, knots).unwrap(),
+            points.to_vec(),
+            Some(weights),
+        );
+        let curve = scx_curve::Curve::Nurbs(curve.unwrap().into());
+        let span = (0.1, 0.9);
+        let to_edge = |x: Point3| {
+            let off = |t: f64| curve.point(t).distance(x);
+            let (mut lo, mut hi) = span;
+            for _ in 0..12 {
+                let step = (hi - lo) / 32.;
+                let near = (0..=32).map(|i| lo + step * f64::from(i));
+                let t = near.min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap();
+                (lo, hi) = ((t - step).max(span.0), (t + step).min(span.1));
+            }
+            off(f64::midpoint(lo, hi))
+        };
+        let (mut near, mut past) = (0, 0);
+        for from in 0..100 {
+            for long in [0.0, 1e-4, 1e-3, 1e-2] {
+                let from = f64::from(from) / 100.;
+                // Where it starts only chooses: a place as near as the check's corner is to its strips.
+                let joint = Joint {
+                    curve: &curve,
+                    span,
+                    start: from.clamp(span.0, span.1),
+                    left: 1,
+                };
+                let along = curve.jet::<1>(from, scx_nurbs::Approach::Above).d[0];
+                let side = along.cross(Vec3::Z);
+                let across = side * (1e-5 / side.length());
+                let xs = [(0., 1.), (0.5, -1.), (1., 0.3)]
+                    .map(|(t, d)| curve.point((from + t * long).min(1.)) + across * d);
+                let strip = [side, along.cross(side)].map(|n| {
+                    let n = n * (1. / n.length());
+                    let at = xs.map(|x| n.map(Ivl::from).dot(x.to_vec().map(Ivl::from)));
+                    (n, at[0].hull(at[1]).hull(at[2]))
+                });
+                let common = Extent3d::hull(xs).unwrap();
+                if joint.along_edge(common, strip, REACH) {
+                    near += 1;
+                    for x in xs {
+                        assert!(to_edge(x) <= REACH + 1e-9, "{from} {long}: {}", to_edge(x));
+                    }
+                } else if from < span.0 - 1e-9 || from > span.1 {
+                    past += 1;
+                }
+            }
+        }
+        // All that start before the edge or after it are left open, and the short ones between are not.
+        assert_eq!(past, 10 * 4 + 9 * 4);
+        assert!(near > 200, "{near}");
     }
 
     #[test]

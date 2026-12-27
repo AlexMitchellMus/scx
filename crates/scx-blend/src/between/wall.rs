@@ -26,7 +26,7 @@ use crate::asked_rail::{ivl_cross, ivl_dot, ivl_length};
 
 /// The share of the resolution two walls' axes may stray from parallel over their height, and
 /// the faces of one side from one cylinder: below it the walls are exact at the resolution.
-const STRAY: f64 = 1e-3;
+pub(super) const STRAY: f64 = 1e-3;
 
 /// The surface a wall's faces are on, as the first of them has it.
 #[derive(Debug, Clone, Copy)]
@@ -136,33 +136,33 @@ pub(super) enum End {
 pub(super) struct Rim {
     pub(super) edge: EdgeId,
     /// The face across it.
-    across: FaceId,
+    pub(super) across: FaceId,
     /// The height, a lid's at the ground's middle.
     pub(super) height: f64,
     /// The height of an arc square to the axes, enclosed.
     pub(super) level: Ivl,
     /// Points of it, within the strip where any was found, each with how near it is known.
-    on: Vec<(Point3, f64)>,
+    pub(super) on: Vec<(Point3, f64)>,
     /// The surface it lies on, where that is no plane square to the axes.
     pub(super) lid: Option<Lid>,
     /// Its span along the wall as a [`Strip`] is measured: where it starts and how far it goes,
     /// round a circle up to `2 pi`.
-    span: [f64; 2],
+    pub(super) span: [f64; 2],
 }
 
 /// Another edge of a wall that reaches into the strip's angle, over heights `span`.
 #[derive(Debug, Clone, Copy)]
-struct Cut {
-    edge: EdgeId,
+pub(super) struct Cut {
+    pub(super) edge: EdgeId,
     /// The face across it.
-    across: Option<FaceId>,
-    kind: CutKind,
-    span: [f64; 2],
+    pub(super) across: Option<FaceId>,
+    pub(super) kind: CutKind,
+    pub(super) span: [f64; 2],
 }
 
 /// What a [`Cut`] is to the wall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CutKind {
+pub(super) enum CutKind {
     /// The wall goes on past it, along its own cylinder.
     Join,
     /// It runs along the axis: something stands on the wall, or is cut into it.
@@ -176,11 +176,11 @@ enum CutKind {
 /// A wall over its strip: its rims there, lowest first, and what else reaches into it.
 #[derive(Debug, Clone)]
 pub(super) struct Read {
-    rims: Vec<Rim>,
+    pub(super) rims: Vec<Rim>,
     /// Rims on a lid that lie within a touch: of the end the other wall has there, or of
     /// something else ([`together`]).
-    beside: Vec<Rim>,
-    cuts: Vec<Cut>,
+    pub(super) beside: Vec<Rim>,
+    pub(super) cuts: Vec<Cut>,
 }
 
 /// One end of the filling along the axes.
@@ -332,7 +332,7 @@ impl<'a> Wall<'a> {
         stop: &Stop,
     ) -> Result<Stands, BetweenError> {
         if self.shape() != Shape::Flat {
-            return self.axes(body, budget, stop).map(Stands::Along);
+            return axes(body, self.faces, budget, stop).map(Stands::Along);
         }
         let mut seen = BTreeSet::new();
         let outs = self.faces.iter().filter_map(|&f| match kind(body, f) {
@@ -341,72 +341,6 @@ impl<'a> Wall<'a> {
         });
         let new = |v: &Vec3| seen.insert([v.x, v.y, v.z].map(f64::to_bits));
         Ok(Stands::Facing(outs.filter(new).collect()))
-    }
-
-    /// The axes its faces are stored with, each once, the first face's first, with the stretch
-    /// of each the wall stands over.
-    fn axes(
-        &self,
-        body: &Brep,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Vec<Axis>, BetweenError> {
-        let zone = Ivl::from(body.resolution().zone().mm());
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        for f in self.faces.iter().filter_map(|&f| body.face(f)) {
-            let Surface::Cylinder(c) = f.surface() else {
-                continue;
-            };
-            let (origin, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
-            if !seen.insert([origin.x, origin.y, origin.z, z.x, z.y, z.z].map(f64::to_bits)) {
-                continue;
-            }
-            let along = enclosed(z);
-            let mut stations = [f64::INFINITY, f64::NEG_INFINITY];
-            // a cylinder's height has no extreme inside a face, only on its edges
-            for p in self.ends_along(body, z, budget, stop)? {
-                let s = ivl_dot(&between(origin, p), &along) / ivl_dot(&along, &along);
-                stations = [
-                    stations[0].min((s - zone).lo),
-                    stations[1].max((s + zone).hi),
-                ];
-            }
-            out.push(Axis {
-                origin,
-                z,
-                stations,
-            });
-        }
-        Ok(out)
-    }
-
-    /// The points of the wall's edges farthest along `z`, both ways.
-    fn ends_along(
-        &self,
-        body: &Brep,
-        z: Vec3,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Vec<Point3>, BetweenError> {
-        let mut out = Vec::new();
-        for f in self.faces.iter().filter_map(|&f| body.face(f)) {
-            stop.check()?;
-            for edge in f.uses().map(scx_brep::Use::edge) {
-                budget.charge(1).map_err(BetweenError::Exhausted)?;
-                let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                    out.push(edge.start().point());
-                    continue;
-                };
-                out.extend(
-                    curve
-                        .ends_along_within(interval.min(), interval.max(), z, budget, stop)
-                        .map_err(BetweenError::curve)?
-                        .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?,
-                );
-            }
-        }
-        Ok(out)
     }
 
     /// The wall over `strip` ([`Read`]), without the edges it only shares with the
@@ -621,11 +555,79 @@ impl<'a> Wall<'a> {
     }
 }
 
+/// The axes the round `faces` of one wall are stored with, each once, the first face's first,
+/// with the stretch of each the wall stands over.
+pub(super) fn axes(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Axis>, BetweenError> {
+    let zone = Ivl::from(body.resolution().zone().mm());
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for f in faces.iter().filter_map(|&f| body.face(f)) {
+        let frame = match f.surface() {
+            Surface::Cylinder(c) => c.frame(),
+            Surface::Cone(c) => c.frame(),
+            _ => continue,
+        };
+        let (origin, z) = (frame.origin(), Vec3::from(frame.z()));
+        if !seen.insert([origin.x, origin.y, origin.z, z.x, z.y, z.z].map(f64::to_bits)) {
+            continue;
+        }
+        let along = enclosed(z);
+        let mut stations = [f64::INFINITY, f64::NEG_INFINITY];
+        // the height of a cylinder or a cone has no extreme inside a face, only on its edges
+        for p in ends_along(body, faces, z, budget, stop)? {
+            let s = ivl_dot(&between(origin, p), &along) / ivl_dot(&along, &along);
+            stations = [
+                stations[0].min((s - zone).lo),
+                stations[1].max((s + zone).hi),
+            ];
+        }
+        out.push(Axis {
+            origin,
+            z,
+            stations,
+        });
+    }
+    Ok(out)
+}
+
+/// The points of the edges of `faces` farthest along `z`, both ways.
+fn ends_along(
+    body: &Brep,
+    faces: &[FaceId],
+    z: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BetweenError> {
+    let mut out = Vec::new();
+    for f in faces.iter().filter_map(|&f| body.face(f)) {
+        stop.check()?;
+        for edge in f.uses().map(scx_brep::Use::edge) {
+            budget.charge(1).map_err(BetweenError::Exhausted)?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                out.push(edge.start().point());
+                continue;
+            };
+            out.extend(
+                curve
+                    .ends_along_within(interval.min(), interval.max(), z, budget, stop)
+                    .map_err(BetweenError::curve)?
+                    .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?,
+            );
+        }
+    }
+    Ok(out)
+}
+
 /// The face of `faces`, those of one wall, that a contact line starts on at `start` and runs on
 /// along: of the faces that reach the start to a zone, the one nearest to `above`, a point of
 /// the line farther up. So an edge at the start itself, which may lie a zone off it, is passed,
 /// and a face that starts above the start is not taken, however near it is.
-fn first_face(
+pub(super) fn first_face(
     body: &Brep,
     faces: &[FaceId],
     [start, above]: [Point3; 2],
@@ -872,7 +874,7 @@ pub(super) fn is_in_front(
     Ok(told)
 }
 
-/// One axis of a wall: a cylinder's of its faces, and the stretch of it the wall stands over.
+/// One axis of a wall: a cylinder's or a cone's of its faces, and the stretch of it the wall stands over.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Axis {
     origin: Point3,
@@ -1156,7 +1158,12 @@ fn tilted(body: &Brep, face: FaceId, seat: &Seat) -> bool {
 
 /// `edge` as an arc of the strip's circle, or a line of its flat wall, square to the axes within
 /// `tol`: its height, and where it starts along the wall and how far it goes.
-fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(Ivl, [f64; 2])> {
+pub(super) fn rim(
+    edge: &Edge<'_>,
+    seat: &Seat,
+    strip: &Strip,
+    tol: f64,
+) -> Option<(Ivl, [f64; 2])> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
@@ -1199,6 +1206,13 @@ fn rim(edge: &Edge<'_>, seat: &Seat, strip: &Strip, tol: f64) -> Option<(Ivl, [f
 }
 
 impl Rim {
+    /// Whether the arc passes the angle `at`.
+    pub(super) fn covers(&self, at: f64) -> bool {
+        let to = turn(self.span[0], at);
+        // an arc that ends at the angle may start a rounding past it
+        to <= self.span[1] + 1e-12 || to >= TAU - 1e-12
+    }
+
     /// How far the rim runs within `strip`.
     pub(super) fn within(&self, strip: &Strip) -> f64 {
         let ([from, over], [start, len]) = (strip.span(), self.span);
@@ -1237,7 +1251,7 @@ impl Read {
     }
 
     /// The first edge that reaches into the strip over `heights`, as the refusal it is.
-    fn cut_over(&self, heights: [f64; 2], zone: f64) -> Option<BetweenError> {
+    pub(super) fn cut_over(&self, heights: [f64; 2], zone: f64) -> Option<BetweenError> {
         self.cuts
             .iter()
             .filter(|c| c.span[1] >= heights[0] - zone && c.span[0] <= heights[1] + zone)
@@ -1251,7 +1265,7 @@ impl Read {
     }
 
     /// What the wall ends on at `height`, `None` where it goes on past it.
-    fn end(
+    pub(super) fn end(
         &self,
         body: &Brep,
         seat: &Seat,
@@ -1331,19 +1345,42 @@ fn draws_in(body: &Brep, r: &Rim, seat: &Seat, upper: bool) -> bool {
 }
 
 /// Whether `face`, a plane square to the axes, faces up along them (away from its material);
-/// `None` for any other face.
+/// `None` for any other face, and for one that leans by more than the zone over its reach from
+/// the axis: a bound over the boxes of its whole boundary, which a long round edge may be farthest
+/// out on between its ends.
 pub(super) fn level_face(body: &Brep, face: FaceId, seat: &Seat) -> Option<bool> {
     let f = body.face(face)?;
     let Surface::Plane(plane) = f.surface() else {
         return None;
     };
     let n = Vec3::from(plane.frame().z());
+    let z = enclosed(seat.z);
+    let out = |p: Point3<Ivl>| {
+        let o = seat.origin;
+        let from = [p.x - o.x.into(), p.y - o.y.into(), p.z - o.z.into()];
+        ivl_length(&ivl_cross(&from, &z)).hi
+    };
     let reach = f
         .uses()
-        .map(|u| (u.edge().start().point() - seat.origin).length())
-        .fold(1.0, f64::max);
-    // it lies along the rim's own circle, so what is left is its lean over its extent
-    if n.cross(seat.z).length() * reach > body.resolution().zone().mm() {
+        .map(|u| {
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+                out(curve.enclose_over(interval.min(), interval.max()))
+            } else {
+                let p = u.edge().start().point();
+                out(Point3::new(p.x.into(), p.y.into(), p.z.into()))
+            }
+        })
+        .fold(1.0, |far: f64, r| {
+            if r.is_nan() {
+                f64::INFINITY
+            } else {
+                far.max(r)
+            }
+        });
+    // it lies along the rim's own circle, so what is left is its lean over its extent about the
+    // axis, however far along that the seat's origin is
+    let lean = ivl_length(&ivl_cross(&enclosed(n), &z));
+    if (lean * Ivl::from(reach)).hi > body.resolution().zone().mm() {
         return None;
     }
     let up = n.dot(seat.z) > 0.0;
@@ -1386,6 +1423,23 @@ pub(super) fn together(
         read.sort();
     }
     [a, b]
+}
+
+/// The faces that draw in from the walls' rims at `height` ([`Level::drawn_in`]).
+pub(super) fn drawn_in<const N: usize>(
+    body: &Brep,
+    seat: &Seat,
+    reads: [&Read; N],
+    height: f64,
+) -> Vec<FaceId> {
+    let zone = body.resolution().zone().mm();
+    reads
+        .iter()
+        .flat_map(|r| &r.rims)
+        .filter(|r| r.lid.is_none() && (r.height - height).abs() <= zone)
+        .map(|r| r.across)
+        .filter(|&f| level_face(body, f, seat).is_none())
+        .collect()
 }
 
 /// The heights both walls stand over, and what closes each end.
@@ -1442,13 +1496,7 @@ pub(super) fn reach(
                 end = End::Floor;
             }
         }
-        let drawn_in = reads
-            .iter()
-            .flat_map(|r| &r.rims)
-            .filter(|r| r.lid.is_none() && (r.height - height).abs() <= zone)
-            .map(|r| r.across)
-            .filter(|&f| level_face(body, f, seat).is_none())
-            .collect();
+        let drawn_in = drawn_in(body, seat, reads, height);
         Ok(Level {
             height,
             upper,

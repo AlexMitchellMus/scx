@@ -11,9 +11,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
+use scx_surface::Surface;
 
 use super::net::up;
-use super::touch_end::AtRim;
+use super::touch_end::{AtRim, TouchEnd};
 use crate::analytic::{Contact, Overlap};
 
 /// Where two surfaces meet within their extents, traced by the general method: curves,
@@ -398,11 +399,33 @@ impl Branch {
                 }
             }
         }
+        let t = 0.5 * (pieces.first()?.0 + pieces.last()?.1);
         let mut points = Vec::new();
         for (lo, hi) in pieces {
             points.extend(self.about(sphere.at, lo, hi)?);
         }
-        AtRim::within(&points)
+        AtRim::within(&points).map(|rim| rim.at(t))
+    }
+
+    /// Where the curve crosses the rim of the stated end `end`'s proved disc on the sheets the end is
+    /// proved on ([`Self::crosses`]), and none of where it crosses that ball on another sheet that comes
+    /// back there: that is no arm's. `swapped` where the branch is written for the surfaces the other
+    /// way round.
+    pub(super) fn crosses_rim(
+        &self,
+        surfaces: [&Surface; 2],
+        end: &TouchEnd,
+        swapped: bool,
+    ) -> Option<Vec<AtRim>> {
+        let mut rims = self.crosses(end.point, end.held)?;
+        rims.retain(|rim| end.is_over(surfaces, self.uv_at(rim.t, swapped)));
+        Some(rims)
+    }
+
+    /// The parameters on the two surfaces at the curve's `t`; `swapped` as in [`Self::crosses_rim`].
+    pub(super) fn uv_at(&self, t: f64, swapped: bool) -> [Point2; 2] {
+        let [a, b] = [&self.pcurves[0], &self.pcurves[1]].map(|c| c.point(t));
+        if swapped { [b, a] } else { [a, b] }
     }
 }
 

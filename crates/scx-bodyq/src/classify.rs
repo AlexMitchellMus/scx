@@ -9,7 +9,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::near::nearest_region;
-use crate::on::{on_entity, on_kinds};
+use crate::on::{Asked, on_kinds};
 use crate::rays::{Cast, RAYS, Rays, cast, cast_sampled};
 
 /// Where a point lies against a body.
@@ -65,7 +65,15 @@ pub fn classify_point_under(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointClass, BodyqError> {
-    classify_by(body, p, &RAYS, Rays::Certified(proofs), budget, stop)
+    classify_by(
+        body,
+        p,
+        Asked::Point,
+        &RAYS,
+        Rays::Certified(proofs),
+        budget,
+        stop,
+    )
 }
 
 /// The Sample arm of [`Owed::PointClass`](scx_num::cert::Owed::PointClass) (row PF3769): where
@@ -88,7 +96,68 @@ pub fn classify_point_sampled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointClass, BodyqError> {
-    classify_by(body, p, &RAYS, Rays::Sampled(licence), budget, stop)
+    classify_by(
+        body,
+        p,
+        Asked::Point,
+        &RAYS,
+        Rays::Sampled(licence),
+        budget,
+        stop,
+    )
+}
+
+/// Where the open stretch of a curve, or the open piece of a face, that `p` was taken from lies
+/// against `body`: `p` is a witness for it, and the answer is [`classify_point_under`]'s with
+/// no vertex among the answers: the edge or the face `p` is on, else the region it is in.
+///
+/// A vertex can hold `p` and still say nothing of the stretch: one with a wide record reaches a
+/// point of a wire that passes it in the void (row `PF10178`). A caller that drops, joins or
+/// places the whole stretch by one point of it asks here; one that asks where the point itself
+/// is asks [`classify_point_under`]. The caller has cut the stretch where it meets `body`.
+///
+/// # Errors
+///
+/// As [`classify_point`].
+pub fn classify_witness_under(
+    body: &Brep,
+    p: Point3,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PointClass, BodyqError> {
+    classify_by(
+        body,
+        p,
+        Asked::Witness,
+        &RAYS,
+        Rays::Certified(proofs),
+        budget,
+        stop,
+    )
+}
+
+/// [`classify_witness_under`] with the rays of [`classify_point_sampled`], under its licence.
+///
+/// # Errors
+///
+/// As [`classify_point`].
+pub fn classify_witness_sampled(
+    licence: &Licence<'_>,
+    body: &Brep,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PointClass, BodyqError> {
+    classify_by(
+        body,
+        p,
+        Asked::Witness,
+        &RAYS,
+        Rays::Sampled(licence),
+        budget,
+        stop,
+    )
 }
 
 /// The region the first ray of [`classify_point_sampled`] reads from `p`, without its
@@ -156,7 +225,7 @@ pub fn edge_or_vertex_at(
     stop.check()?;
     match body.bounding_box() {
         Some(b) if !b.contains_point(p, 0.0) => Ok(None),
-        _ => on_kinds(body, None, p, false, budget, stop),
+        _ => on_kinds(body, None, p, Asked::Rim, budget, stop),
     }
 }
 
@@ -168,13 +237,22 @@ pub(crate) fn classify_with(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointClass, BodyqError> {
-    classify_by(body, p, rays, Rays::Certified(Proofs::Prove), budget, stop)
+    classify_by(
+        body,
+        p,
+        Asked::Point,
+        rays,
+        Rays::Certified(Proofs::Prove),
+        budget,
+        stop,
+    )
 }
 
 /// [`classify_with`], each ray's faces read as `read` says.
 fn classify_by(
     body: &Brep,
     p: Point3,
+    asked: Asked,
     rays: &[Vec3],
     read: Rays<'_, '_>,
     budget: &mut Budget,
@@ -198,7 +276,7 @@ fn classify_by(
     if !body_box.contains_point(p, 0.0) {
         return Ok(outside);
     }
-    if let Some(e) = on_entity(body, p, budget, stop)? {
+    if let Some(e) = on_kinds(body, None, p, asked, budget, stop)? {
         return Ok(PointClass::On(e));
     }
     // Each ray runs past the far side of the body's box.

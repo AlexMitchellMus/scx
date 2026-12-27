@@ -711,6 +711,18 @@ impl Draft {
         check::ends_on_vertices(&self.t, doc.resolution(), edge, geom).err()
     }
 
+    /// The length of `edge` where [`Draft::finish`] refuses it as too short under `doc`
+    /// ([`GeometryCause::EdgeTooShort`](crate::GeometryCause::EdgeTooShort), the same rule): for a caller that
+    /// takes such an edge out first. `None` where it is long enough, has no curve or a pending one, or the
+    /// draft does not hold it.
+    #[must_use]
+    pub fn edge_short(&self, edge: EdgeId, doc: &Document) -> Option<scx_num::units::Length> {
+        if self.pending.contains(&edge) {
+            return None;
+        }
+        check::edge_short(self.t.edges.get(edge)?, doc.resolution())
+    }
+
     // Removing.
 
     /// Removes the region. The outside region cannot be removed: `None`.

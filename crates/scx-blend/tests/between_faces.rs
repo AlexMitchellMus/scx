@@ -1467,6 +1467,25 @@ fn a_stop_and_a_budget_end_it() {
     assert!((1..24).contains(&spent), "{spent}");
 }
 
+/// A failure from below is this one's source, and each prints its own words alone.
+#[test]
+fn a_failure_below_is_the_source() {
+    use scx_boolean::BooleanError;
+    use scx_num::error::chain;
+    use std::error::Error;
+    let below = BooleanError::Cancelled;
+    let words = below.to_string();
+    let e = BetweenError::Union(Box::new(below));
+    assert!(e.source().is_some());
+    assert!(!e.to_string().contains(&words), "{e}");
+    assert_eq!(chain(&e).to_string(), format!("{e}: {words}"));
+    let e = BetweenError::Filling(Box::new(scx_blend::RegionError::Index));
+    let whole = chain(&e).to_string();
+    assert_eq!(whole, format!("{e}: {}", scx_blend::RegionError::Index));
+    // one with nothing below has no source
+    assert!(BetweenError::NoAsks.source().is_none());
+}
+
 /// The same ask gives the same body and the same names.
 #[test]
 fn it_is_deterministic() {

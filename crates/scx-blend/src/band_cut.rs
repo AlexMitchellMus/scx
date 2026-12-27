@@ -765,9 +765,15 @@ impl Judge<'_, '_, '_> {
                     }
                     Ok(_) | Err(_) => {}
                 }
-                scx_bodyq::classify_point_sampled(licence, self.body, middle, budget, self.stop)
+                scx_bodyq::classify_witness_sampled(licence, self.body, middle, budget, self.stop)
             }
-            None => scx_bodyq::classify_point(self.body, middle, budget, self.stop),
+            None => scx_bodyq::classify_witness_under(
+                self.body,
+                middle,
+                scx_num::cert::Proofs::Prove,
+                budget,
+                self.stop,
+            ),
         };
         match class {
             Ok(PointClass::In(r)) => {

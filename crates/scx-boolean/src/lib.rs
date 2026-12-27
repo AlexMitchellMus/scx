@@ -61,6 +61,7 @@ mod corner_crossing;
 mod covered;
 mod crescent;
 pub mod curve_sweep;
+mod enclosed;
 mod error;
 mod faceface;
 mod filled;

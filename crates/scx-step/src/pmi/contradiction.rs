@@ -112,33 +112,36 @@ impl DatumRef {
     /// What its modifiers may not say at once, if they do.
     #[must_use]
     pub fn contradiction(&self) -> Option<Contradiction> {
-        let m = &self.modifiers;
-        if m.contains(&DatumModifier::MaximumMaterial) && m.contains(&DatumModifier::LeastMaterial)
-        {
-            return Some(Contradiction::MaximumAndLeast);
-        }
-        let own = |m: &DatumModifier| match m {
-            DatumModifier::Other(w) => {
-                is_word(w) && matches!(DatumModifier::of(w), DatumModifier::Other(_))
-            }
-            DatumModifier::Valued {
-                kind: DatumValue::Other(w),
-                ..
-            } => is_word(w) && matches!(DatumValue::of(w), DatumValue::Other(_)),
-            _ => true,
-        };
-        if !m.iter().all(own) {
-            return Some(Contradiction::NotAWord);
-        }
-        let sized = |m: &DatumModifier| match m {
-            DatumModifier::Valued { value_mm, .. } => is_size(*value_mm),
-            _ => true,
-        };
-        if !m.iter().all(sized) {
-            return Some(Contradiction::DatumModifierValue);
-        }
-        repeats(m).then_some(Contradiction::RepeatedModifier)
+        datum_modifiers(&self.modifiers)
     }
+}
+
+/// A common datum and each of its elements have separate sets of modifiers.
+fn datum_modifiers(m: &[DatumModifier]) -> Option<Contradiction> {
+    if m.contains(&DatumModifier::MaximumMaterial) && m.contains(&DatumModifier::LeastMaterial) {
+        return Some(Contradiction::MaximumAndLeast);
+    }
+    let own = |m: &DatumModifier| match m {
+        DatumModifier::Other(w) => {
+            is_word(w) && matches!(DatumModifier::of(w), DatumModifier::Other(_))
+        }
+        DatumModifier::Valued {
+            kind: DatumValue::Other(w),
+            ..
+        } => is_word(w) && matches!(DatumValue::of(w), DatumValue::Other(_)),
+        _ => true,
+    };
+    if !m.iter().all(own) {
+        return Some(Contradiction::NotAWord);
+    }
+    let sized = |m: &DatumModifier| match m {
+        DatumModifier::Valued { value_mm, .. } => is_size(*value_mm),
+        _ => true,
+    };
+    if !m.iter().all(sized) {
+        return Some(Contradiction::DatumModifierValue);
+    }
+    repeats(m).then_some(Contradiction::RepeatedModifier)
 }
 
 impl<I> Tolerance<I> {
@@ -214,10 +217,10 @@ impl<I> Tolerance<I> {
             ),
         ];
         found.iter().find(|f| f.0).map(|f| f.1).or_else(|| {
-            self.datums
-                .iter()
-                .flat_map(|c| &c.0)
-                .find_map(DatumRef::contradiction)
+            self.datums.iter().find_map(|c| {
+                datum_modifiers(&c.modifiers)
+                    .or_else(|| c.references.iter().find_map(DatumRef::contradiction))
+            })
         })
     }
 }
