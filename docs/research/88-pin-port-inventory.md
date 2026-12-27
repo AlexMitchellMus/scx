@@ -174726,3 +174726,16 @@ Each repair is the author's commit, with ours after it where named.
   both ran along one side of its cut and the face's loop stood open by the whole turn, refused `AtSeam`. The image read is now moved to the copy the old one was on (`unroll::to_copy_of`), proved against the edge over its whole length there, on the same
   budget and stop, and records that bound. Not proved within the aim, it stays where it was with its own bound.
 - Tests: scx-blend `insert/run_on_image`, `sc_d3_ball_rims`. sampled: none. retries: none. slow-downs: the moved image is proved once more.
+
+## PF10544 as built (12-27): a map's inverse at any size, a turn about a unit axis, a zero singular value (PR #950, issue #878)
+
+- **`Affine::inverse`.** A map whose entries are 0 or of a size in `[2^-128, 2^128]` goes as before, with the same bits. Any other is inverted in numbers whose exponent has no limit (`Wide`): each operation rounds as a double's does, and only the result is put in the range. So no bit changes at the switch, and an entry of the inverse is never lost on the way. `None` where the result has no finite entries; the maps `is_regular` does not prove regular are refused as before (also two axes some 1e160 times shorter than the third, whose determinant leaves the range).
+  - #950 as sent scaled the rows and columns by powers of two. That costs every map 584 instructions, and where the entries of one row or column are more than some 1e300 apart it still loses an entry to underflow: 96 of 31,707 random maps with entries to `2^700` and `2^1020`, some of which main has right.
+- **Compared with main**, 2 million random maps a row: turns, turns at 1e-6 to 1e6, entries in [-1, 1], small integers, turns with rounding residues, entries to `2^60` and to `2^130`, and axes and rows at their own sizes to `2^300`: no bit differs. Entries to `2^300`: 65 differ, in an entry near or below 1e-308; 54 with an inverse not finite are now `None`. No map whose inverse was finite on main is refused in any row. Against exact arithmetic, 31,707 maps: main has 2,441 wrong or not finite, #950 as sent 96, now 0.
+- **Instructions a call**, main / as sent / now: 495 / 1079 / 610.
+- **Callers.** `None` is new only where main gave an entry that is infinite or not a number, so no caller loses a body. `own_direction` tells `NotFinite` from `FlatMap` and does not look at the translation.
+- **`Vec3::rotate_vec_about_axis`** takes a `UnitVec3`. `plane_at_angle` keeps its bits. The end deformation of a curve (`deform.rs`) makes its axis unit first, so a last bit can change there; nothing in the workspace calls it outside the tests.
+- **`Matrix::sv_decompose`** writes the rotated entry back and stops where it is below rounding. Only tests call it.
+- solidcore bugs: `svd-split-keeps-the-rotated-entry`; two more examples in `utilities-overflow-silently` (docs/12). sampled: none. retries: none. splits: the switch, a performance case with the same result.
+- slow-downs: `Affine::inverse` 115 instructions (23%).
+- Tests: scx-num `math`, `truth_svd_tv4`, `truth_vectors`; difftest `tr_inverse`, `mx_svd`, `v3_rotate_vec_about_axis`, `axis_along_own_axes`, `box_extent_along`.
