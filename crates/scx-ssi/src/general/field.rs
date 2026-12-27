@@ -225,6 +225,7 @@ use scx_surface::{Pole, Sector, Surface, SurfaceError};
 
 use super::coincide;
 use super::difference::SpindlePair;
+use super::feet::{Feet, as_net};
 use super::flat::FlatEdges;
 use super::form_runs::FormRun;
 use super::implicit::Implicit;
@@ -4508,7 +4509,7 @@ fn seam_cut(
 
 /// The first- and second-partial bounds of `n` over the uv box `b`: the lengths of `S_u` and
 /// `S_v` each, and of `S_uu`, `S_uv` and `S_vv` each.
-fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<([f64; 2], [f64; 3])> {
+pub(super) fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<([f64; 2], [f64; 3])> {
     let b = b?;
     let jet = n
         .partials_over::<2>(
@@ -6327,7 +6328,7 @@ fn face_clear(
 }
 
 /// `q` cut in quarters at its middle; `None` where a side is too short to halve.
-fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
+pub(super) fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
     let m = q.mid();
     let halves = |lo: f64, m: f64, hi: f64| lo < m && m < hi;
     if !(halves(q.x_min(), m.x, q.x_max()) && halves(q.y_min(), m.y, q.y_max())) {
@@ -7888,6 +7889,40 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
     }
 }
 
+/// Where a crossing run leaves a node that ends a touch line of a long floor
+/// ([`valley::Floor::long`]): `None` where none does.
+///
+/// Two crossings that leave a touch line so slowly keep the surfaces within the coincidence of
+/// each other well past the point they part at, and the node is where the field first passes it:
+/// `0.0175` from both crossings where they part by 1 in 200. No distance of such a run from the
+/// crossing is known, and a caller that brings it nearer the surfaces solves for the crossing, which
+/// does not reach the node. So the pair is refused here, before a run is built, and left to
+/// the march, as it was when a floor was proved in a small square only.
+fn long_node(chains: &[Chain], tangent: &[Chain], floors: &[valley::Floor]) -> Option<Point2> {
+    let long: Vec<Point2> = (floors.iter())
+        .filter(|f| f.long())
+        .filter_map(valley::Floor::first)
+        .collect();
+    if long.is_empty() {
+        return None;
+    }
+    let holds = |t: &Chain| (t.verts.iter()).any(|v| long.iter().any(|&p| same_bits(p, v.0)));
+    let nodes: Vec<usize> = (tangent.iter())
+        .filter(|t| t.ends.is_some() && holds(t))
+        .flat_map(|t| node_ends(t).map(|(n, _)| n))
+        .collect();
+    (chains.iter().flat_map(node_ends)).find_map(|(n, at)| nodes.contains(&n).then_some(at?))
+}
+
+/// The nodes a chain ends at, each with the chain's vertex there.
+fn node_ends(c: &Chain) -> impl Iterator<Item = (usize, Option<Point2>)> {
+    let tips = [c.verts.first(), c.verts.last()].map(|v| v.map(|v| v.0));
+    (c.ends.into_iter().flatten().zip(tips)).filter_map(|(e, at)| match e {
+        Open::Node(n) => Some((n, at)),
+        _ => None,
+    })
+}
+
 /// The crossing chains a valley floor may answer (row PF5311, ruled 12-17; narrowed by
 /// PF5444 and PF5471, 12-18): each a candidate only, decided by [`floor_kept`] once the
 /// floor's own branch is built. Rig 1207's corner fill: its floor runs along edge 21 into
@@ -8218,7 +8253,8 @@ pub(super) fn traced(
     };
     // The pieces of the net side the pairs name, in order of first appearance, each with
     // its partners' boxes.
-    let mut order: Vec<(Extent2d, Extent3d, Vec<Extent3d>)> = Vec::new();
+    // The field side's uv over them, one box.
+    let mut order: Vec<(Extent2d, Extent3d, Vec<Extent3d>, Extent2d)> = Vec::new();
     let mut at: BTreeMap<[u64; 4], usize> = BTreeMap::new();
     for pair in found.pairs() {
         let (np, fp) = if nside == 0 {
@@ -8233,11 +8269,12 @@ pub(super) fn traced(
             np.uv.y_max().to_bits(),
         ];
         let k = *at.entry(key).or_insert_with(|| {
-            order.push((np.uv, np.bbox, Vec::new()));
+            order.push((np.uv, np.bbox, Vec::new(), fp.uv));
             order.len() - 1
         });
         if let Some(c) = order.get_mut(k) {
             c.2.push(fp.bbox);
+            c.3 = c.3.union(fp.uv);
         }
     }
     let field_slack = slack(fs, fe, tol);
@@ -8249,7 +8286,7 @@ pub(super) fn traced(
         (Some(a), Some(b)) => valley::CONTACT_RES * diagonal(&a.union(b)),
         _ => 0.0,
     };
-    let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, _)| (*uv, *b)).collect();
+    let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, ..)| (*uv, *b)).collect();
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
     let mut overlaps = Vec::new();
@@ -8309,7 +8346,9 @@ pub(super) fn traced(
     // so no run through such a piece says of itself that they cross, wherever in it the run is.
     let mut grazed: Vec<Extent2d> = Vec::new();
     let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
-    for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
+    // The field side as its NURBS form, in its own uv, for the valleys' chords ([`Feet`]).
+    let feet_net = OnceCell::new();
+    for (id, (uv, bbox, partners, feet_uv)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
         let g = match flat.asked(id) {
@@ -8447,6 +8486,12 @@ pub(super) fn traced(
             bar,
             d2,
             bends: [bend([1.0, 0.0]), d2, bend([0.0, 1.0])],
+            feet: Feet::new(
+                (ns, uv),
+                feet_net.get_or_init(|| as_net(fs, fe)).as_ref(),
+                feet_uv,
+                tol,
+            ),
             net: OnceCell::new(),
             rim: *ne,
             j,
@@ -8767,6 +8812,9 @@ pub(super) fn traced(
         unresolved_at(ns.point(at), tol)
     })?;
     split_at_joins(&mut chains, &tangent, &abouts, base);
+    if let Some(at) = long_node(&chains, &tangent, &floors) {
+        return Err(unresolved_at(ns.point(at), tol));
+    }
     // Row PF2528: a node group on a cell's inner edge whose edges read no crossing has its
     // node where a floor's end was joined, inside a square proved a saddle about it (one
     // node at most there), and the crossing chain is split there, at a vertex within the

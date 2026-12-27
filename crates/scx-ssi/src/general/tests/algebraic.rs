@@ -334,11 +334,82 @@ fn a_straight_touch_of_two_long_tubes_takes_a_few_points() {
     }
 }
 
-/// A sheet that touches a tube along a line and crosses it along another, both from one point on its
-/// side and 1 in 200 apart, is answered where they are one contact and past it as two curves: a
-/// large square that holds both is split, not left whole to a trace of the crossing.
+/// The straight touch of two tubes, one of them held as a net whose parameter runs unevenly along
+/// its axis (a cubic from one end to the other, its controls at 0, 0.05, 0.4 and 1 of the way): the
+/// curve and its pcurve on each net are one point at each parameter, within 2e-5.
 #[test]
-fn a_touch_line_that_parts_into_two_crossings_is_followed() {
+fn a_straight_touch_of_a_tube_of_uneven_speed_stays_on_both_nets() {
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    // The arc `turn` about the line along z through `(x, 0)`, from z = -3 to 3 by the controls `along`.
+    let tube = |x: f64, r: f64, turn: [f64; 2], along: &[f64]| {
+        let half = 0.5 * (turn[1] - turn[0]);
+        let w = fmath::cos(half);
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (at, r, w) in [
+            (turn[0], r, 1.0),
+            (turn[0] + half, r / w, w),
+            (turn[1], r, 1.0),
+        ] {
+            for t in along {
+                let z = 6.0 * t - 3.0;
+                points.push([x + r * fmath::cos(at), r * fmath::sin(at), z]);
+                weights.push(w);
+            }
+        }
+        let knots = |d: usize| {
+            let k = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+            scx_nurbs::KnotVector::new(d, k).unwrap()
+        };
+        let n = along.len();
+        let points = scx_nurbs_surface::Net::new(3, n, points).unwrap();
+        let weights = scx_nurbs_surface::Net::new(3, n, weights).unwrap();
+        let s = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(n - 1), points, Some(weights))
+            .unwrap();
+        let e = s.domain();
+        (Surface::Nurbs(std::sync::Arc::new(s)), e)
+    };
+    let pi = core::f64::consts::PI;
+    let wall = tube(0.0, 2.0, [-0.9, 0.9], &[0.0, 0.05, 0.4, 1.0]);
+    let round = tube(2.7, 0.7, [pi - 0.6, pi + 0.6], &[0.0, 1.0]);
+    for [a, b] in [[&wall, &round], [&round, &wall]] {
+        let (t, _) = intersect_sampled(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
+        let [br] = &t.branches[..] else {
+            panic!("{} branches", t.branches.len());
+        };
+        let (lo, hi) = br.curve.knot_vector().ends();
+        let mut off = 0.0_f64;
+        for i in 0..=64 {
+            let s = lo + (hi - lo) * f64::from(i) / 64.0;
+            let p = Point3::from(br.curve.point(s, scx_nurbs::Approach::Above).unwrap());
+            for (side, q) in [a, b].into_iter().zip(&br.pcurves) {
+                off = off.max((side.0.point(q.point(s)) - p).length());
+            }
+        }
+        let stated = br.certificate.curve.to_surfaces().mm();
+        assert!(off <= 2e-5 && stated <= 2e-5, "off {off}, stated {stated}");
+    }
+}
+
+/// A sheet that touches a tube along a line and crosses it along another, both from one point on its
+/// side and 1 in 200 apart, is not answered by the fitted trace. The surfaces are first more than the
+/// tolerance apart at `y = 0.0175`, that far from both crossings (`y = 0` and `y = (z + 10) / 200`), and
+/// runs from there would lie up to 6.1e-6 off a surface. A Boolean takes 5e-6 (half its zone) and solves
+/// anything looser for the crossing, which does not reach that point. The march answers the
+/// pair (`scx-make`'s `parting_touch_line` cuts one with the other).
+#[test]
+fn a_touch_line_that_parts_into_two_crossings_is_left_to_the_march() {
     let res = scx_num::units::Resolution::new(mm(1e-5)).unwrap();
     let tube = tube_part(0.0, 10.0, -core::f64::consts::PI, [2.5, 3.8], 12.0);
     // `x = 10 - 0.03 y^2 - 1e-4 y (z + 10)`, `y` from -1 to 3 as a cubic, `z` from -10 to 10: on the
@@ -365,35 +436,7 @@ fn a_touch_line_that_parts_into_two_crossings_is_followed() {
             &mut scx_num::budget::Budget::unlimited(),
             &scx_num::budget::Stop::new(),
         );
-        let Ok(Some(Formed::Whole(t))) = got else {
-            panic!("no fitted answer");
-        };
-        let mut ends = Vec::new();
-        for br in &t.branches {
-            let bound = br.certificate.curve.to_surfaces().mm();
-            assert!(bound <= 2e-5, "{bound}");
-            let (lo, hi) = br.curve.knot_vector().ends();
-            let point = |s: f64| br.curve.point(s, scx_nurbs::Approach::Above).unwrap();
-            ends.extend([point(lo), point(hi)]);
-            for i in 0..=64 {
-                let [x, y, z] = point(lo + (hi - lo) * f64::from(i) / 64.0);
-                assert!(
-                    (fmath::hypot(x, y) - 10.0).abs() <= bound + 1e-12,
-                    "{x} {y} {z}"
-                );
-                assert!(
-                    (x - depth(y, y * y, z)).abs() <= bound + 1e-12,
-                    "{x} {y} {z}"
-                );
-            }
-        }
-        // From the common point on one side of the sheet to each line's end on the other.
-        for [y, z] in [[0.0, -10.0], [0.0, 10.0], [0.1, 10.0]] {
-            assert!(
-                ends.iter().any(|p| fmath::hypot(p[1] - y, p[2] - z) < 0.01),
-                "{y} {z}: {ends:?}"
-            );
-        }
+        assert!(matches!(got, Ok(None)));
     }
 }
 
