@@ -312,6 +312,27 @@ pub(crate) fn pole_turn(face: Face<'_>, lp: scx_brep::Loop<'_>) -> Option<(Point
     }
 }
 
+/// How far a neighbour's boundary may stand off `face`'s because each is stored to the rounding
+/// of its coordinates, times that boundary's length: the area that may be open between them.
+/// The coordinates' rounding only; a wider gap has a record, which the face's integral reads.
+pub(crate) fn rim(face: Face<'_>) -> Result<f64, MassError> {
+    let surface = face.surface();
+    let domain = surface.domain();
+    let boundary = pieces_over(face, (domain.u.period(), domain.v.period()), &[])?;
+    let (mut far, mut length) = (0.0_f64, 0.0);
+    for p in &boundary.pieces {
+        let mut last: Option<Point3> = None;
+        for i in 0..=SAMPLES {
+            let t = p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(SAMPLES);
+            let at = surface.point(p.point(t));
+            far = far.max((at - Point3::ORIGIN).length());
+            length += last.map_or(0.0, |l| (at - l).length());
+            last = Some(at);
+        }
+    }
+    Ok(far * gamma(ORIGIN_ROUNDINGS) * length)
+}
+
 /// The face's loops as pieces, joined; refuses the windings the integral cannot close. The
 /// trims are the face's own, or `trims`' where one is moved ([`local_trims`]).
 fn pieces_over<'a>(

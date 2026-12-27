@@ -9,7 +9,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{MassError, MassRefusal, MassUnsupported};
-use crate::face::{debt, reference};
+use crate::face::{debt, reference, rim};
 use crate::guard::Shells;
 use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
@@ -252,6 +252,12 @@ pub fn face_area_moment(
 
 /// The body's mass properties ([`Mass`]) as `spec` asks.
 ///
+/// The body's own middle, the default, is the accurate point. A volume is a flux, and about a
+/// point given ([`MassSpec::with_about`]) `h` away it moves by what the faces fail to meet by,
+/// times the edges' length, times `h`; the moments by further powers of `h`. That is meant to
+/// show: it is in the stated errors as far as the edges' records and the coordinates' rounding
+/// tell of it, and a volume that moves by more has an unrecorded gap (row PF6670).
+///
 /// # Errors
 ///
 /// [`MassRefusal::BadDensity`] and [`MassRefusal::BadReference`] for the spec; otherwise
@@ -270,6 +276,11 @@ pub fn mass(
         }));
     }
     let about = body_reference(body, spec.about)?;
+    // About a point asked for, what is open between the faces counts by its distance.
+    let lever = match (spec.about, body.bounding_box()) {
+        (Some(p), Some(b)) => Some(((b.mid() - p).length(), b.max_length())),
+        _ => None,
+    };
     let mut meter = Meter::new(budget, stop);
     let mut sums = [Sum::default(); MAX_COMPONENTS];
     let mut sum_err = [0.0; MAX_COMPONENTS];
@@ -288,6 +299,14 @@ pub fn mass(
         }
         let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
+        if let Some((away, size)) = lever.filter(|_| sign != 0.0) {
+            let open = rim(f)?;
+            let powers = Set::Full.powers();
+            for (e, &p) in r.error.iter_mut().zip(&powers).skip(FIRST_MONOMIAL) {
+                let to = |x: f64| (0..p).fold(open, |a, _| a * x);
+                *e += to(away + size) - to(size);
+            }
+        }
         owed = debt(owed, r.owed.or_else(|| f.surface().rests_on()));
         gaps_proved &= r.gaps_proved;
         if in_area {
