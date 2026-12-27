@@ -175580,3 +175580,19 @@ line with a flat triangle and past its end is at its distance, where both copies
 - The pin runs through such a sheet given as a body of its own: docs/12, `pin-walls-run-through-a-sheet-over-part-of-them`.
 - Tests: scx-prismatic `to_next.rs` (four), scx-surfacing `law.rs` (four), scx-boolean `stop/tests.rs` (four), scx-curve `proximity_tests.rs` (two). sampled: none new (`ExtensionSide` as before). retries: none. slow-downs: about twice the work of a stop where a section is dropped: one more imprint of the pieces kept for each body with a dropped section, and one of the original where that section has a width.
 - Not built: the stepped body.
+
+## PF9849 as built (12-27): a cap rounded by half its height is a ball
+
+- PR #952 (maxwxyz). A half ball of radius 10, its rim rounded 5: the rolling ball has one place to be, so there is no path to trace, and the round was refused `Station Undecided`. The inscribed ball is put in the solid's place by `ball_filled.rs`, decided up front from the sphere and the plane.
+- **Any cap, anywhere** (ours, `caps`): the PR asked that the plane go through the sphere's centre exactly and `2 r = R` to the bit, so the same half ball at (1000.1, -733.3, 0.3) stayed refused. The limit is half the cap's height, `(R - c) / 2` for a plane `c` over the centre.
+- **Just past the limit**, by no more than the resolution, the size is the limit, as for a cube (PF8765): no larger ball fits and nothing is lost, so there is no warning. The made face states the size it has (`MadeBlend::Filled`).
+- **Just below it** a flat `2 sqrt((R + c)(R - c - 2 r))` wide is left. It goes only where it is proved no wider than the resolution, with `FeatureRemoved` on the flat and a record whose bound is of the whole round, some `pi^2 a r^2` for a flat of radius `a` (Steiner's formula for the disc the ball's centre keeps to). 4.999999 keeps a flat 9e-3 wide; only sizes within some 1e-12 of 5 lose it.
+- **The height is read exactly** (`Cap::high`, an expansion of the stored numbers, rounded once). An allowance by the size of the coordinates dropped flats up to 2e-4 wide with no word on a half ball moved to x = 1048576, and at R 1000 at home.
+- **Past it** `TooLarge` names the limit, which builds.
+- Several caps in one body are taken together where each is at its limit. Where one is and another keeps its faces the request goes to the usual rounds, refused as before.
+- Reported: both faces as removed and the rim's edges as what the ball is made from. At the limit itself that is all.
+- **Work**: the picks are looked up once each and an unpicked cap is not read. Past 64 picks the look-up is charged, a turned away request's too, and the walk of the caps' edges is charged and stops.
+- **Table** (349 bodies: R 0.1 to 1e4, five heights of cut, at home and 1e3, 131072 and 1048576 off along and across the axis, upright, tilted, turned and turned back, three half balls in one body, nets; 7547 sizes from 1e-3 below to 1e-3 above; both modes alike): 2432 sizes `main` refuses are the ball, 829 more name the size that fits, and at 190 a body that failed the full check is now clean. No clean flat of `main`'s wider than the resolution is lost; three clean ones under it go, the widest 9.5e-6, two with the record and one at a size past the limit. Every new body is Full clean and off the meridian's integral by no more than its record says.
+- Not covered: caps on nets, a flat with a hole (refused naming a size, as before), a pick of part of the rim. From R 1000 up one unit in the last place of the size can leave a flat wider than the resolution: such a size, half the height as written among them where the stored plane is turned, goes to the usual rounds and may be refused, as before.
+- The pin builds 1 and 4.9999 and refuses 5 (status 1001) and 5.000001 (`TooLarge` with size 0).
+- Tests: scx-blend `ball_filled`. sampled: none. retries: none. slow-downs: none; one look at each pick until one is not such a rim.

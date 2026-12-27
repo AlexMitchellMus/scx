@@ -252,7 +252,8 @@ pub enum MadeBlend {
     Filled {
         /// The face's surface.
         round: scx_surface::blend::ExactRound,
-        /// The ball's size: the limit's own.
+        /// The ball's size: the limit's own, the largest that fits. A size asked past the limit by no
+        /// more than the resolution counts as the limit, and this is the size it was built at.
         size: scx_surface::blend::Size,
     },
 }
