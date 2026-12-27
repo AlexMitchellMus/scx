@@ -15,6 +15,7 @@ mod bent_rod_shell;
 mod between_faces_shelled;
 mod bevel_under_foot;
 mod blend_history;
+mod blunt_end;
 mod capsule_wall;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;

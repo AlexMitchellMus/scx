@@ -82,7 +82,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
 use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, PcurveWriteError, VertexId,
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, GeometryCause,
+    PcurveWriteError, VertexId,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
@@ -165,6 +166,7 @@ mod grown;
 mod held_line;
 mod joints;
 mod kept;
+mod moved_corner;
 mod nodes;
 mod one_visit;
 mod oval;
@@ -183,6 +185,7 @@ mod touch;
 mod turned;
 use ends_short::OnRun;
 use joints::{Joints, joined, turn, whole};
+pub(crate) use moved_corner::Moves;
 
 use crate::feet::Feet;
 use crate::loops::{
@@ -487,7 +490,12 @@ pub fn replace_faces(
         body,
         with,
         (BTreeMap::new(), BTreeMap::new()),
-        (BTreeMap::new(), BTreeMap::new(), Vec::new()),
+        (
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Vec::new(),
+            Moves::default(),
+        ),
         Finish::Oriented,
         (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
@@ -573,7 +581,12 @@ pub fn replace_faces_crossing(
         body,
         with,
         (given, images),
-        (BTreeMap::new(), BTreeMap::new(), Vec::new()),
+        (
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Vec::new(),
+            Moves::default(),
+        ),
         Finish::Crossing,
         (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
@@ -676,6 +689,10 @@ impl Fit {
 /// theirs (`mate_edges` on `get_create_extended_surface`, row `PF4379`). A face with none is
 /// sought over the work box.
 ///
+/// `alongs` are the distances the faces move by, each along its old surface's natural normal: of
+/// several crossings at a corner, the one the move takes the corner to is its new place
+/// ([`moved_corner`], row `PF10145`).
+///
 /// # Errors
 ///
 /// As [`replace_faces`].
@@ -683,7 +700,7 @@ pub fn replace_faces_opened(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
-    (fits, definitions, reaches): NewSurfaces,
+    (fits, definitions, reaches, alongs): NewSurfaces,
     images: BTreeMap<VertexId, Point3>,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
@@ -702,7 +719,7 @@ pub fn replace_faces_opened(
         body,
         with,
         (given, images),
-        (records, fits, definitions),
+        (records, fits, definitions, Moves::new(alongs)),
         Finish::Crossing,
         opening,
         cx,
@@ -736,7 +753,7 @@ fn replace_judged(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
-    (records, fits, definitions): Carried,
+    (records, fits, definitions, moves): Carried,
     finish: Finish,
     (open, inverts, pinches, reaches): Opening,
     cx: &mut Cx<'_>,
@@ -767,6 +784,7 @@ fn replace_judged(
         reaches,
         pinches,
         definitions,
+        moves,
     };
     replace_open(body, with, known, cx)
 }
@@ -921,6 +939,7 @@ pub fn replace_faces_given(
         records: BTreeMap::new(),
         fits: BTreeMap::new(),
         images: BTreeMap::new(),
+        moves: Moves::default(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
@@ -963,6 +982,8 @@ pub(crate) struct Known {
     pub(crate) pinches: Pinches,
     /// The definitions some new surfaces' nets follow ([`replace_faces_opened`]).
     pub(crate) definitions: Vec<Arc<Procedural>>,
+    /// How far each face moves ([`replace_faces_opened`]).
+    pub(crate) moves: Moves,
 }
 
 /// Whether a replacement parts a replaced face's touches before it moves anything
@@ -1018,6 +1039,7 @@ pub(crate) fn replace_carrying(
         records: BTreeMap::new(),
         fits: BTreeMap::new(),
         images: BTreeMap::new(),
+        moves: Moves::default(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
@@ -1524,6 +1546,7 @@ fn replace_once(
         given: std::mem::take(&mut known.given),
         images: std::mem::take(&mut known.images),
         touching: BTreeMap::new(),
+        moves: std::mem::take(&mut known.moves),
         // kept for another run (the seams' second try, `seams_turned_clear`)
         open: known.open.clone(),
         inverts: known.inverts,
@@ -1592,6 +1615,7 @@ fn replace_once(
     known.carry = work.carry.take();
     known.given = std::mem::take(&mut work.given);
     known.images = std::mem::take(&mut work.images);
+    known.moves = std::mem::take(&mut work.moves);
     known.fits = std::mem::take(&mut work.fits);
     known.definitions = std::mem::take(&mut work.definitions);
     let plan = planned?;
@@ -1837,6 +1861,7 @@ fn replace_once(
     // rebuilds after the finish (`replace_faces_opened`), as `replace_faces` does.
     // perf: a loop crossing itself at four or more crossings that `crossing::itself` does not
     // rebuild is refused after the finish, no longer here (ledger-offset-43 slice 1).
+    let mut crossed: BTreeSet<FaceId> = BTreeSet::new();
     if known.finish == Finish::Crossing {
         let local = known.pinches == Pinches::Part;
         for &f in faces.iter().chain(&capping) {
@@ -1847,7 +1872,11 @@ fn replace_once(
                 continue;
             }
             let crosses = if local {
-                crate::crossing::draft_loop_crossings(face, res, budget, cx.stop)? % 2 == 1
+                let n = crate::crossing::draft_loop_crossings(face, res, budget, cx.stop)?;
+                if n > 0 {
+                    crossed.insert(f);
+                }
+                n % 2 == 1
             } else {
                 crate::crossing::draft_loop_crosses_itself(face, res, budget, cx.stop)?
             };
@@ -1979,7 +2008,15 @@ fn replace_once(
     } else {
         draft.finish(cx.doc)
     };
-    let (made, changes) = finished.map_err(|u| LocalDefect::Finish(u.cause))?;
+    // A loop let through above that crosses itself and runs over its own strip (a groove's floor
+    // whose grown ends pass each other, row PF10145) covers part of the surface twice, which the
+    // finish finds first: it is the crossing already found, and is refused as one.
+    let (made, changes) = finished.map_err(|u| match u.cause {
+        FinishCause::Geometry(GeometryCause::FaceWraps { face, .. }) if crossed.contains(&face) => {
+            LocalError::from(ReplaceRefusal::LoopCrossesItself { face })
+        }
+        cause => LocalDefect::Finish(cause).into(),
+    })?;
     let warnings = plan
         .opened_across
         .iter()
@@ -2642,6 +2679,8 @@ pub(crate) struct Work<'a, 'b> {
     /// The images of the vertices on the common edges of two faces, by the faces in order, once read
     /// ([`Self::smooth_ends`]).
     pub(crate) touching: BTreeMap<[FaceId; 2], Vec<Point3>>,
+    /// How far each face moves, as the caller gives it, and the corners' places read from it.
+    pub(crate) moves: Moves,
     /// The NURBS surfaces of the faces round the change continued past their domains
     /// (LO1's [`extend`]): the same surface on the old domain, so the new edges and vertices
     /// can lie past it.
@@ -3135,17 +3174,23 @@ type Held = (Arc<NurbsCurve<3>>, Point3);
 /// What a caller carries into [`replace_judged`] from how it made the faces: the given edges'
 /// records, the fitted faces' accuracies, and the procedural definitions their nets follow.
 /// What an offset knows of its new surfaces ([`replace_faces_opened`]): the nets' fits, the
-/// definitions some nets follow, and the faces' margins.
+/// definitions some nets follow, the faces' margins, and how far each face moves along its
+/// surface's natural normal.
 type NewSurfaces = (
     BTreeMap<FaceId, Fit>,
     Vec<Arc<Procedural>>,
     BTreeMap<FaceId, f64>,
+    BTreeMap<FaceId, f64>,
 );
+
+/// A vertex and the three faces that cross at it.
+type Corner = (VertexId, [FaceId; 3]);
 
 type Carried = (
     BTreeMap<EdgeId, Arc<Recorded>>,
     BTreeMap<FaceId, Accuracy>,
     Vec<Arc<Procedural>>,
+    Moves,
 );
 
 /// A blend's surface as its placed net, which its points are exactly
@@ -5742,8 +5787,17 @@ impl Work<'_, '_> {
                     // Beside a round a tangent wall moves in from, the section on the round's
                     // side (row PF8594).
                     let way = into.iter().find(|i| i.edge == id).map(|i| &i.side);
+                    // The piece the move takes the corner to, where the vertex's third face says
+                    // which (row PF10145).
+                    let mut rest = faces.iter().copied().filter(|f| !fins.contains(f));
+                    let third = match (fins.as_slice(), rest.next(), rest.next()) {
+                        (&[a, b], Some(t), None) if a != b && way.is_none() => Some([a, b, t]),
+                        _ => None,
+                    };
                     let picked = c.picks().map(|ps| {
                         ps.try_pick(id, |ps| {
+                            let kept = self.pieces_at_corner(ps, (v, old), third)?;
+                            let ps = kept.as_deref().unwrap_or(ps);
                             let near = nearest_piece_toward(
                                 ps,
                                 old,
@@ -5854,7 +5908,12 @@ impl Work<'_, '_> {
                     Some((_, None)) | None => None,
                 };
                 let into = if across { &[] } else { ways.as_slice() };
-                match self.hit_contact(c, &s, (old, run), (&prefer, &touching, into), corners) {
+                let corner = match fins.as_slice() {
+                    &[a, b] if a != b => Some((v, [a, b, t])),
+                    _ => None,
+                };
+                let from = (old, run, corner);
+                match self.hit_contact(c, &s, from, (&prefer, &touching, into), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
                         // A seam bounds nothing: where three faces meet at the vertex, its
                         // crossing is the corner only while it lies on all of them
@@ -6102,6 +6161,37 @@ impl Work<'_, '_> {
         Ok((p, apex))
     }
 
+    /// Of two or more sections `ps` of an edge at the vertex `v`, those through the place its
+    /// faces' moves take it to ([`moved_corner`]); `None` where that is not told.
+    ///
+    /// # Errors
+    ///
+    /// Those of the feet on the sections.
+    fn pieces_at_corner(
+        &mut self,
+        ps: &[IntersectionCurve],
+        (v, old): (VertexId, Point3),
+        faces: Option<[FaceId; 3]>,
+    ) -> Result<Option<Vec<IntersectionCurve>>, LocalError> {
+        let (true, Some(faces)) = (ps.len() > 1, faces) else {
+            return Ok(None);
+        };
+        let Some(place) = self.moved_corner(v, old, faces)? else {
+            return Ok(None);
+        };
+        let mut far = Vec::with_capacity(ps.len());
+        for p in ps {
+            let inv = self
+                .feet
+                .invert(&p.curve, place.at, None, self.budget, self.stop)?;
+            far.push(inv.foot().distance);
+        }
+        Ok(place.tells(&far).map(|kept| {
+            let kept = ps.iter().zip(kept).filter(|(_, kept)| *kept);
+            kept.map(|(p, _)| p.clone()).collect()
+        }))
+    }
+
     /// Of two or more sections `ps` joined through a crossing node, which pass about as near the
     /// old vertex `v`, the one that runs along the old edge `e` there.
     ///
@@ -6227,7 +6317,13 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
-            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[], &[]), corners)?
+            .hit_contact(
+                c,
+                s,
+                (old, None, None),
+                (prefer.as_slice(), &[], &[]),
+                corners,
+            )?
             .map(|(_, p, _)| p))
     }
 
@@ -6242,12 +6338,14 @@ impl Work<'_, '_> {
     /// whose lead in nearness is less than how much farther it lies past those faces' own
     /// domains gives way first (row PF2571). Beside the ruling of a round that stays, `into` the
     /// way into its face there ([`Self::round_sides`]), a hit on the other side of it gives way
-    /// to one on the face's.
+    /// to one on the face's. With `corner`, the vertex and the three faces that cross there, the
+    /// hits where the faces' moves take it are the only ones left, where that is told
+    /// ([`moved_corner`]).
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
-        (old, run): (Point3, Option<OnRun<'_>>),
+        (old, run, corner): (Point3, Option<OnRun<'_>>, Option<Corner>),
         (prefer, touching, into): (&[Point3], &[FaceId], &[&beside::Side]),
         corners: &[Point3; 8],
     ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
@@ -6334,6 +6432,17 @@ impl Work<'_, '_> {
                 .min_by(|a, b| a.1.distance(q).total_cmp(&b.1.distance(q)))
                 .copied()
         };
+        // perf: the corner's path is followed only where a choice is to be made.
+        if tied.len() > 1
+            && let Some((v, faces)) = corner
+            && let Some(place) = self.moved_corner(v, old, faces)?
+        {
+            let far: Vec<f64> = tied.iter().map(|(_, p, _)| p.distance(place.at)).collect();
+            if let Some(kept) = place.tells(&far) {
+                let mut kept = kept.into_iter();
+                tied.retain(|_| kept.next().unwrap_or(true));
+            }
+        }
         let mut best = nearest(&tied, old);
         let mut by = old;
         for &q in prefer {
@@ -8699,6 +8808,7 @@ pub(crate) mod reach_extent_tests {
             given: BTreeMap::new(),
             images: BTreeMap::new(),
             touching: BTreeMap::new(),
+            moves: Moves::default(),
             wide: BTreeMap::new(),
             no_wide: false,
             owed: Vec::new(),
@@ -9369,7 +9479,12 @@ pub(crate) mod reach_extent_tests {
                     &r.body,
                     std::slice::from_ref(&r.moved),
                     (BTreeMap::new(), BTreeMap::new()),
-                    (BTreeMap::new(), Vec::new(), BTreeMap::new()),
+                    (
+                        BTreeMap::new(),
+                        Vec::new(),
+                        BTreeMap::new(),
+                        BTreeMap::new(),
+                    ),
                     BTreeMap::new(),
                     Offsetting::Body {
                         open: &BTreeSet::from([r.open]),
@@ -9441,6 +9556,7 @@ pub(crate) mod reach_extent_tests {
             given: BTreeMap::new(),
             images: BTreeMap::new(),
             touching: BTreeMap::new(),
+            moves: Moves::default(),
             wide: BTreeMap::new(),
             no_wide: false,
             owed: Vec::new(),
