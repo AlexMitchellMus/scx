@@ -9247,6 +9247,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+mod chained;
 pub(crate) mod end_panel;
 mod net_floor;
 mod over_feet;
@@ -21507,9 +21508,6 @@ type FreePiece = (FaceId, Vec<EdgeUse>, [VertexId; 2], VertexId);
 /// A rail piece on one face: its uses and its end vertices.
 type FacePiece = (Vec<EdgeUse>, [VertexId; 2]);
 
-/// A use's place in a face's loops: the loop, and the use in it.
-type UsePlace = (usize, usize);
-
 type SpokeEnd = (VertexId, FaceId, crate::Spoke, EdgeId, Curve2);
 
 /// A bevel gap to split off its side face (row `PF4342`, [`FaceEnd::SideCut`]'s `gap`).
@@ -26769,7 +26767,7 @@ impl Insert<'_> {
                 .into_iter()
                 .map(|(_, news, ends, _)| (news, ends))
                 .collect();
-            self.reloop(b.off, b.edge, pieces)?;
+            self.reloop(b.off, b.edge, pieces, budget)?;
         }
         Ok(free)
     }
@@ -26866,7 +26864,7 @@ impl Insert<'_> {
                 self.splice_piece(face, news, *ends, v)?;
                 continue;
             }
-            self.reloop(face, edge, pieces)?;
+            self.reloop(face, edge, pieces, budget)?;
         }
         Ok(others)
     }
@@ -26904,7 +26902,7 @@ impl Insert<'_> {
                 .map(|p| p.3)
                 .ok_or(InsertError::Loop { face: n.onto })?;
             self.notch_at(n.far, &ends, v, budget)?;
-            self.reloop(n.off, n.edge, Vec::new())?;
+            self.reloop(n.off, n.edge, Vec::new(), budget)?;
         }
         Ok(())
     }
@@ -27049,13 +27047,14 @@ impl Insert<'_> {
 
     /// The face the round's rails cross off and back onto ([`Self::creased_ring`]): `edge`'s
     /// use leaves it (its loop with it), and its uses left and the rails' `pieces` are
-    /// chained end to end into loops. Every loop outer: the first stays `face`, each other a
-    /// new face on its surface, a piece of it.
+    /// chained end to end into loops ([`chained::chained`]). Every loop outer: the first stays
+    /// `face`, each other a new face on its surface, a piece of it.
     fn reloop(
         &mut self,
         face: FaceId,
         edge: EdgeId,
         pieces: Vec<FacePiece>,
+        budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self
@@ -27064,69 +27063,34 @@ impl Insert<'_> {
             .ok_or_else(|| bad.clone())?
             .record()
             .clone();
-        let ends_of = |u: &EdgeUse| {
-            let [a, b] = self.draft.edge(u.edge).map(scx_brep::Edge::ends)?;
-            Some(if u.sense == Sense::Forward {
-                [a, b]
-            } else {
-                [b, a]
-            })
-        };
-        // each use left, with its place in the stored loops and the place after it
-        let mut pool: Vec<(EdgeUse, [VertexId; 2], [UsePlace; 2])> = Vec::new();
-        for (i, l) in rec.loops.iter().enumerate() {
-            for (k, u) in l.uses.iter().enumerate() {
+        let mut stored: Vec<Vec<chained::Held>> = Vec::with_capacity(rec.loops.len());
+        for l in &rec.loops {
+            let mut uses: Vec<chained::Held> = Vec::with_capacity(l.uses.len());
+            for u in &l.uses {
                 if u.edge == edge {
+                    uses.push(None);
                     continue;
                 }
-                let places = [(i, k), (i, (k + 1) % l.uses.len())];
-                pool.push((u.clone(), ends_of(u).ok_or_else(|| bad.clone())?, places));
-            }
-        }
-        let mut free = pieces;
-        let mut loops: Vec<LoopRecord> = Vec::new();
-        while !pool.is_empty() {
-            let (first, [start, mut at], [head, after]) = pool.remove(0);
-            let mut lp = vec![first];
-            // the place the stored loop goes on at, where the walk is on one of its uses
-            let mut next = Some(after);
-            loop {
-                // two uses start at a seam's vertex, one on each side of the seam: the stored
-                // loop says which goes on, and whether the walk is back at its own start or
-                // only at that vertex
-                let goes_on =
-                    next.and_then(|n| pool.iter().position(|(_, e, p)| p[0] == n && e[0] == at));
-                if at == start && (next == Some(head) || goes_on.is_none()) {
-                    break;
-                }
-                if let Some(k) = goes_on.or_else(|| pool.iter().position(|(_, e, _)| e[0] == at)) {
-                    let (u, e, [_, after]) = pool.remove(k);
-                    lp.push(u);
-                    at = e[1];
-                    next = Some(after);
-                    continue;
-                }
-                next = None;
-                let k = free
-                    .iter()
-                    .position(|(_, e)| e.contains(&at))
+                let [a, b] = self
+                    .draft
+                    .edge(u.edge)
+                    .map(scx_brep::Edge::ends)
                     .ok_or_else(|| bad.clone())?;
-                let (mut uses, e) = free.remove(k);
-                at = if e[0] == at {
-                    e[1]
+                let ends = if u.sense == Sense::Forward {
+                    [a, b]
                 } else {
-                    turned_uses(&mut uses);
-                    e[0]
+                    [b, a]
                 };
-                lp.extend(uses);
+                uses.push(Some((u.clone(), ends)));
             }
-            loops.push(LoopRecord::new(
-                in_one_window(lp, &rec.surface).ok_or_else(|| bad.clone())?,
-            ));
+            stored.push(uses);
         }
-        if !free.is_empty() {
-            return Err(bad);
-        }
+        let loops = chained::chained(stored, pieces, budget, self.stop)?
+            .ok_or_else(|| bad.clone())?
+            .into_iter()
+            .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| bad.clone())?;
         if loops.iter().any(|l| l.is_outer(&rec.surface) != Some(true)) {
             return Err(bad);
         }
