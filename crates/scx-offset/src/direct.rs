@@ -704,9 +704,8 @@ fn replace_chain(
         {
             continue;
         }
-        let scx_local::blend::Recognised::Found(chain) = cx
-            .metered(&mut budget, |cx| scx_local::blend::identify(body, *id, cx))
-            .map_err(OffsetError::Local)?
+        let scx_local::blend::Recognised::Found(chain) =
+            cx.metered(&mut budget, |cx| crate::blends::identified(body, *id, cx))?
         else {
             continue;
         };

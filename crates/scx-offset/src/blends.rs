@@ -71,7 +71,7 @@ use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
-use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
+use scx_local::blend::{FilletChain, Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
@@ -1745,7 +1745,7 @@ fn analytic(
     if linked.contains(&f) {
         across.retain(|g| !linked.contains(g));
     } else {
-        let chain = match scx_local::blend::identify(body, f, cx) {
+        let chain = match identified(body, f, cx) {
             // A NURBS round read from samples is not offset as a round (yet): offset it as
             // the face it is, as before NURBS rounds were read.
             Ok(Recognised::Found(chain)) if !matches!(chain.how(), Identified::Sampled) => chain,
@@ -1769,7 +1769,7 @@ fn analytic(
                     .map(|on| (on, AskSize::Radius(radius), Section::Circle)));
             }
             Ok(_) => return Ok(None),
-            Err(e) => return Err(OffsetError::Local(e)),
+            Err(e) => return Err(e),
         };
         debug_assert!(matches!(
             chain.how(),
@@ -2008,6 +2008,32 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
     cos > -limit && cos < limit
 }
 
+/// [`scx_local::blend::identify`], where a tangency left undecided because the work ran out is no
+/// answer about the body (row `PF10409`). The crate's one call of it: every reader of a round here
+/// goes through this.
+///
+/// # Errors
+///
+/// `identify`'s; [`OffsetError::Exhausted`] where its proof ran out of work before it was decided.
+pub(crate) fn identified(
+    body: &Brep,
+    f: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Recognised<FilletChain>, OffsetError> {
+    let before = cx.scratch.overruns();
+    let read = scx_local::blend::identify(body, f, cx).map_err(OffsetError::Local)?;
+    let undecided = matches!(
+        read,
+        Recognised::NotRecognised {
+            why: NotAFillet::TangencyUndecided { .. }
+        }
+    );
+    if undecided && cx.scratch.overruns() > before {
+        return Err(OffsetError::Exhausted);
+    }
+    Ok(read)
+}
+
 /// A NURBS face beside an asked face read as a round at samples, the pin's way (its
 /// `OffsetFacesExecutive::collect`, through `identify_fillet`; row `PF1448`): a round alone
 /// (no other round across its ends), its ribs rational arcs of one radius, between two faces
@@ -2043,10 +2069,10 @@ fn sampled(
     if !beside {
         return Ok(None);
     }
-    let chain = match scx_local::blend::identify(body, f, cx) {
+    let chain = match identified(body, f, cx) {
         Ok(Recognised::Found(chain)) => chain,
         Ok(_) => return Ok(None),
-        Err(e) => return Err(OffsetError::Local(e)),
+        Err(e) => return Err(e),
     };
     let ([g], [Some(radius)], [on]) = (chain.faces(), chain.circles(), chain.supports()) else {
         return Ok(None);

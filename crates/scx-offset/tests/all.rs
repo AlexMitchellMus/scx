@@ -289,6 +289,7 @@ mod slant_cut_round;
 mod slot_loft_top;
 mod smooth_point_shell;
 mod socket_through_rounded_foot;
+mod spent_chain;
 mod spline_round_shell;
 mod split_pocket;
 mod square_ends;
