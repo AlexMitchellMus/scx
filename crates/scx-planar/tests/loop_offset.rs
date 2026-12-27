@@ -294,3 +294,116 @@ fn an_all_arc_loop_that_inverts_its_area_closes() {
     assert_eq!(run(&dumbbell, -2.9), Err(LoopOffsetError::Closes));
     assert_eq!(run(&[], 1.0), Err(LoopOffsetError::Closes));
 }
+
+/// `lp` moved by `d` is refused because two of its segments, `pair` of the loop given, cross.
+fn crosses(lp: &[Segment], d: f64, pair: [usize; 2]) {
+    let got = run(lp, d);
+    assert!(
+        matches!(got, Err(LoopOffsetError::Crosses { segments, .. }) if segments == pair),
+        "{d}: {got:?}"
+    );
+}
+
+/// Four arcs, smooth throughout: discs of radius 3 about `(-5, 0)` and `(5, 0)`, their sides
+/// arcs of radius `5 sqrt(2) - 3` about `(0, -5)` and `(0, 5)`. The waist is `8 - 5 sqrt(2)`
+/// (0.92893) each side of the axis. Moved inward past that, its two sides cross, and until far
+/// beyond the discs outweigh the part turned over, so the area keeps its sign.
+#[test]
+fn a_waist_of_arcs_that_has_crossed_is_refused_while_the_area_keeps_its_sign() {
+    let s = 3.0 / 2.0_f64.sqrt();
+    let (tl, bl) = (p(-5.0 + s, s), p(-5.0 + s, -s));
+    let (br, tr) = (p(5.0 - s, -s), p(5.0 - s, s));
+    let dumbbell = [
+        Segment::arc(p(-5.0, 0.0), tl, bl, Sense::Forward),
+        Segment::arc(p(0.0, -5.0), bl, br, Sense::Reversed),
+        Segment::arc(p(5.0, 0.0), br, tr, Sense::Forward),
+        Segment::arc(p(0.0, 5.0), tr, tl, Sense::Reversed),
+    ];
+    let waist = 8.0 - 50.0_f64.sqrt();
+    closed(&run(&dumbbell, -0.999 * waist).unwrap());
+    for d in [-1.001 * waist, -1.0, -1.5] {
+        crosses(&dumbbell, d, [1, 3]);
+    }
+}
+
+/// A ring of mean radius 10 and half width 1 with round ends, open by a gap: four arcs. Moved
+/// outward the ends grow into each other when the distance and the half width come to half the
+/// distance of their centres, `10 sin(0.2)`; the area only grows.
+#[test]
+fn a_ring_s_ends_that_have_grown_into_each_other_are_refused() {
+    let t = 0.2_f64;
+    let q = |r: f64, a: f64| p(r * fmath::cos(a), r * fmath::sin(a));
+    let ring = [
+        Segment::arc(p(0.0, 0.0), q(11.0, t), q(11.0, -t), Sense::Forward),
+        Segment::arc(q(10.0, -t), q(11.0, -t), q(9.0, -t), Sense::Forward),
+        Segment::arc(p(0.0, 0.0), q(9.0, -t), q(9.0, t), Sense::Reversed),
+        Segment::arc(q(10.0, t), q(9.0, t), q(11.0, t), Sense::Forward),
+    ];
+    let gap = 10.0 * fmath::sin(t) - 1.0;
+    closed(&run(&ring, 0.999 * gap).unwrap());
+    for d in [1.001 * gap, 1.2 * gap] {
+        crosses(&ring, d, [1, 3]);
+    }
+}
+
+/// Lines: two blocks joined by a neck of half width 0.5, moved inward, and a slot of half
+/// width 0.5 at its mouth and 3 behind it, moved outward. Each crosses past 0.5, its lines all
+/// still running their own way.
+#[test]
+fn a_neck_and_a_slot_s_mouth_of_lines_that_have_crossed_are_refused() {
+    let neck = polygon(&[
+        p(-6.0, -3.0),
+        p(-2.0, -3.0),
+        p(-2.0, -0.5),
+        p(2.0, -0.5),
+        p(2.0, -3.0),
+        p(6.0, -3.0),
+        p(6.0, 3.0),
+        p(2.0, 3.0),
+        p(2.0, 0.5),
+        p(-2.0, 0.5),
+        p(-2.0, 3.0),
+        p(-6.0, 3.0),
+    ]);
+    let slot = polygon(&[
+        p(-6.0, -6.0),
+        p(6.0, -6.0),
+        p(6.0, 3.0),
+        p(0.5, 3.0),
+        p(0.5, 2.0),
+        p(3.0, 2.0),
+        p(3.0, -3.0),
+        p(-3.0, -3.0),
+        p(-3.0, 2.0),
+        p(-0.5, 2.0),
+        p(-0.5, 3.0),
+        p(-6.0, 3.0),
+    ]);
+    for (lp, out) in [(&neck, -1.0), (&slot, 1.0)] {
+        closed(&run(lp, 0.499 * out).unwrap());
+        for d in [0.501, 0.6, 1.0] {
+            let got = run(lp, d * out);
+            assert!(
+                matches!(got, Err(LoopOffsetError::Crosses { .. })),
+                "{d}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The crossing test is charged and polled: a budget too small and a stop end it.
+#[test]
+fn the_crossing_test_is_charged_and_stops() {
+    let sq = polygon(&[p(0.0, 0.0), p(4.0, 0.0), p(4.0, 4.0), p(0.0, 4.0)]);
+    let grow = |b: &mut Budget, s: &Stop| offset_loop(&sq, 1.0, Resolution::DEFAULT, b, s);
+    assert!(matches!(
+        grow(&mut Budget::new(1), &Stop::new()),
+        Err(LoopOffsetError::Exhausted(_))
+    ));
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        grow(&mut Budget::unlimited(), &stop),
+        Err(LoopOffsetError::Stopped)
+    );
+}
