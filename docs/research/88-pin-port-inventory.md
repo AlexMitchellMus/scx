@@ -174932,3 +174932,9 @@ line with a flat triangle and past its end is at its distance, where both copies
   `a_foot_that_rounds_onto_a_boxs_end_is_refused`, with the same box at home, one clear of the curve and a whole turn beside it; `a_curve_is_found_a_hundredth_of_the_tolerance_inside_a_side`); `general/spindle_arc.rs` (`the_knots_of_many_copies_are_paid_for`: a limit and a stop met among the knots of 1000 copies).
 - Left: other callers of `Surface::invert` that give a net a box on another copy get such a foot too. They are not looked at here.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF10564 as built (2026-12-27): one piece of an edge a slot parts ends on every face of it the blend meets
+
+`past_opening/lone_piece.rs`. The lines through the corners of the blend's section are followed over the faces that carry the opening's wall on, over a smooth joint or past a fold, before any blend is made. Where they show that the ordinary blend ends on both faces, it is taken; past any other fold, and for a chamfer that comes to a third face, the piece is refused by name (`BesideWhy::Folds`). A line that touches, runs along a face, or meets a place its trim does not tell of (`face_line_meets`, scx-bodyq) is unread: the ordinary result then stands with a warning (`BlendEndUnread`), unless a known exit settles it. A flat end is never made inside another (`Cx::once`, scx-brep). The net checks charge and poll in blocks of 1,024 control points at most.
+
+One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
