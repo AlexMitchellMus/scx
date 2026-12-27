@@ -10841,8 +10841,9 @@ impl Clear {
 /// ends of the surface's domain, and at a net's period by a few roundings of its parameters, however
 /// wide those are (rows `PF7782`, `PF9314`). `None` where the stored box holds the face.
 ///
-/// An analytic surface has no end but a sphere's poles. A face past one goes no farther from it than
-/// its records and the zone, which the stored box is grown by, and the pole is in the box.
+/// Of the analytic surfaces only the sphere has a bounded direction that is cut there, at its poles. A
+/// face past a pole goes no farther from it than its records and the zone, which the stored box is
+/// grown by, and the pole is in the box.
 ///
 /// perf: the loops' stored numbers read once for each side that was cut, and charged.
 fn past_its_box(

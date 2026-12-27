@@ -515,6 +515,20 @@ impl OnChart {
         Ivl::new(a, b) * Ivl::from(self.shift.stretch()) - Ivl::from(self.shift.by())
     }
 
+    /// How many spans of a NURBS 3-D curve [`OnChart::enclose_over`] reads at most over `[a, b]`,
+    /// repeated knots counted each; 1 for any other curve. Counted on the curve's own knots over the
+    /// range the parameter's shift is taken back to, which is rounded outward: many of them can be one
+    /// number on this pcurve's parameter.
+    #[must_use]
+    pub fn spans_over(&self, a: f64, b: f64) -> usize {
+        let Curve::Nurbs(n) = &self.curve else {
+            return 1;
+        };
+        let (ts, knots) = (self.curve_span(a, b), n.knots());
+        let past = knots.partition_point(|&k| k <= ts.lo);
+        1 + knots.partition_point(|&k| k < ts.hi).saturating_sub(past)
+    }
+
     /// An enclosure of the uv over `[a, b]`, `a < b`: the chart's inverse of the 3-D curve's
     /// [`Curve::enclose_over`] (a NURBS curve's control hull), lifted by the reference over
     /// the range. The inverse holds every arc the box meets, so it holds the uv of every

@@ -185,7 +185,9 @@ impl UseGeom {
     }
 
     /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next,
-    /// at most [`READ_AT_ONCE`]; its error ends the read.
+    /// at most [`READ_AT_ONCE`] and one more; its error ends the read. A chart's spline whose knots
+    /// crowd on the pcurve's parameter, so that a part of it takes in more, is not read and not said to
+    /// stay.
     fn stays_by<E>(
         &self,
         axis: ParamAxis,
@@ -250,14 +252,16 @@ impl UseGeom {
             _ => {}
         }
         // by its enclosure, so many spans of a spline at once
-        let (knots, shift) = match curve {
-            Curve2::Nurbs(c) => (c.knots(), ParamShift::NONE),
+        let (knots, shift, chart) = match curve {
+            Curve2::Nurbs(c) => (c.knots(), ParamShift::NONE, None),
             Curve2::OnChart(c) => match c.curve() {
-                Curve::Nurbs(n) => (n.knots(), c.shift()),
-                _ => (&[][..], ParamShift::NONE),
+                Curve::Nurbs(n) => (n.knots(), c.shift(), Some(c)),
+                _ => (&[][..], ParamShift::NONE, None),
             },
-            _ => (&[][..], ParamShift::NONE),
+            _ => (&[][..], ParamShift::NONE, None),
         };
+        // a chart's part reads a span or so more at its ends, where its shift is taken back
+        let batch = chart.map_or(READ_AT_ONCE, |_| READ_AT_ONCE / 2);
         let mut inner = knots
             .get(
                 knots.partition_point(|&k| shift.apply(k) <= over.min())
@@ -266,13 +270,17 @@ impl UseGeom {
             .unwrap_or_default();
         let mut from = over.min();
         loop {
-            let (some, more) = inner.split_at(inner.len().min(READ_AT_ONCE));
+            let (some, more) = inner.split_at(inner.len().min(batch));
             let to = match some.last() {
                 Some(&k) if !more.is_empty() => shift.apply(k),
                 _ => over.max(),
             };
-            charge(some.len() as u64 + 1)?;
             if to > from || from == over.min() {
+                let spans = chart.map_or(some.len() + 1, |c| c.spans_over(from, to));
+                if spans > READ_AT_ONCE + 1 {
+                    return Ok(false);
+                }
+                charge(spans as u64)?;
                 let p = curve.enclose_over(from, to);
                 let x = match axis {
                     ParamAxis::U => p.x,
@@ -339,8 +347,8 @@ impl UseGeom {
     }
 }
 
-/// How many of a pcurve's stored numbers or spans are read between two charges
-/// ([`Face::uv_reach_by`]).
+/// How many of a pcurve's stored numbers, or knots inside a part of its spline (so one span more), are
+/// read between two charges ([`Face::uv_reach_by`]).
 const READ_AT_ONCE: usize = 256;
 
 /// Whether `holds` holds of every one of `all`, each batch of them charged before it is read.
@@ -970,6 +978,75 @@ mod tests {
         }
     }
 
+    /// A chart's pcurve at a shifted parameter is read by the spans its 3-D spline has there. Where they
+    /// are told apart on the shifted parameter each batch is charged; where 65,535 of them are one
+    /// number on it (t2 1340E) no part is read, whatever may be spent, and it is not said to stay.
+    #[test]
+    fn a_shifted_chart_s_spline_is_charged_by_its_own_spans() {
+        const SPANS: u32 = 65_536;
+        let pcurve = |step: f64, shift: Option<f64>| {
+            let inner = (0..SPANS).map(|k| f64::from(k) * step);
+            let ts: Vec<f64> = inner.chain([1.0]).collect();
+            let points = ts.iter().map(|&t| [t, 0.0, 0.0]).collect();
+            let knots = [vec![0.0], ts, vec![1.0]].concat();
+            let knots = KnotVector::new(1, knots).unwrap();
+            let curve = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let chart = scx_curve::Chart::new(
+                scx_num::frame::Frame::WORLD,
+                Sense::Forward,
+                scx_curve::ChartKind::Plane,
+            )
+            .unwrap();
+            let on = scx_curve::OnChart::new(
+                Curve::Nurbs(std::sync::Arc::new(curve)),
+                chart,
+                Extent1d::new(0.0, 1.0).unwrap(),
+                [Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)],
+            )
+            .unwrap();
+            let by = shift.unwrap_or(0.0);
+            let on = match shift {
+                Some(by) => on
+                    .reparametrized(ParamShift::try_affine(by, 1.0).unwrap())
+                    .unwrap(),
+                None => on,
+            };
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(std::sync::Arc::new(on)),
+                interval: Extent1d::new(by, by + 1.0).unwrap(),
+            }
+        };
+        // what it says and was charged, with `budget` and stopped at the call `stop`
+        let read = |geom: &UseGeom, budget: u64, stop: Option<usize>| {
+            let (mut spent, mut calls) = (0, 0);
+            let stays = geom.stays_by(ParamAxis::V, -0.5, true, &mut |n| {
+                assert!(n <= READ_AT_ONCE as u64 + 1);
+                (calls, spent) = (calls + 1, spent + n);
+                if stop == Some(calls) {
+                    Err("stopped")
+                } else if spent > budget {
+                    Err("exhausted")
+                } else {
+                    Ok(())
+                }
+            });
+            (stays, spent, calls)
+        };
+        let (even, crowded) = (1.0 / f64::from(SPANS), f64::EPSILON / 524_288.0);
+        for (step, shift) in [(even, None), (even, Some(1.0)), (crowded, None)] {
+            let geom = pcurve(step, shift);
+            let (stays, spent, calls) = read(&geom, u64::MAX, None);
+            assert_eq!(stays, Ok(true), "{step} {shift:?}");
+            assert!(spent >= u64::from(SPANS) && calls >= 256, "{spent} {calls}");
+            assert_eq!(read(&geom, 1000, None).0, Err("exhausted"));
+            assert_eq!(read(&geom, u64::MAX, Some(2)).0, Err("stopped"));
+        }
+        let geom = pcurve(crowded, Some(1.0));
+        for (budget, stop) in [(u64::MAX, None), (1000, None), (u64::MAX, Some(2))] {
+            assert_eq!(read(&geom, budget, stop), (Ok(false), 0, 0));
+        }
+    }
+
     /// A pcurve run on past its spline is read by its enclosure, some hundreds of spans at once,
     /// each charged before it: one span past the knot is seen, wherever it is.
     #[test]
@@ -981,7 +1058,7 @@ mod tests {
             let points = (0..=spans)
                 .map(|k| [at(k), if low == Some(k) { -1.0 } else { 0.0 }])
                 .collect();
-            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let knots = KnotVector::new(1, knots).unwrap();
             let curve = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
             let geom = UseGeom::Pcurve {
                 curve: Curve2::Nurbs(std::sync::Arc::new(curve)),

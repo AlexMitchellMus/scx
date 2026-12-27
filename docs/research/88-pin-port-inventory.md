@@ -173008,6 +173008,8 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
   from 2^34, hung a point 0.037 into what the region passes over and was cleared by the root's box. Since PF9314 its strip of 1 / 128 is in the box; one three roundings wide is not. A wide and a narrow one are pinned at 0 and +-2^34, each beside a flat one.
 - **What tells so is charged too** (review 1337D): a side of the uv box that was not cut reads nothing. For each one that was, every use's weights, points or spans are read some hundreds at a time, each batch charged and the
   stop polled before it. A face far clear of the chamfer whose trim is a spline of 65,536 spans costs 524,280 units more than with one span (weights and points, for four sides), on a net and on a surface kept as its definition.
+- A pcurve on a chart at a shifted parameter is counted on its 3-D spline's own knots, over the range the enclosure takes back outward (`OnChart::spans_over`, review 1340E): 65,535 of them can be one number on the
+  shifted parameter. A part that would take in more than 257 spans is not read; the side is then not proved and stays as wide as the loops' own enclosure.
 - One edge can hold any number of spline spans: they are found by halving among the knots, and each is charged, the stop polled and its hull taken before the next, so no list of them is made.
 - The first build read `NurbsSurface::points()`. They need not be the surface: with a middle weight of 5 and the rest 2, scaled from the smallest numbers there are, nine points at 0.5 give a middle at 5 / 11. A block on
   such a net over the rail lost 0.16697 mm3 to a complete chamfer, the Full check clean; never on main. Pinned beside a flat net.
