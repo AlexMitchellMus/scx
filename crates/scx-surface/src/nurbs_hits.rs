@@ -501,7 +501,7 @@ fn intersect_core(
         }
     }
     found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
-    let out = across_parts(c, ce, (s, n), &parts, found, tol, budget, stop)?;
+    let out = across_parts(c, ce, (s, n), (&parts, cut), found, tol, budget, stop)?;
     // perf: the runs joined, only where a part's were told by a search the check refused before.
     if let Some(open) = to_prove {
         let runs: Vec<Extent1d> = (out.iter())
@@ -527,20 +527,48 @@ fn intersect_core(
     Ok((out, any_ranged))
 }
 
+/// A point told of one of [`seam_parts`]' parts, with its parameter there ([`across_parts`]).
+#[derive(Clone)]
+struct Kept {
+    part: usize,
+    place: Place,
+    uv: Point2,
+    /// Whether the part shows the contact by itself. Not a touch whose foot lies on the cut: the
+    /// curve is nearest the part there because the part ends, and may go on toward the face, or
+    /// through it, in the next one.
+    shown: bool,
+    hit: CurveSurfaceHit,
+}
+
 /// The hits `found` in `parts`, in the curve's order, each with its part and, a point, its
-/// parameter there: those told of two parts once ([`intersect_core`]).
+/// parameter there: those told of two parts once ([`intersect_core`]). `cut` is the directions
+/// the parts are cut in.
+///
+/// A touch on the cut that its part does not show ([`Kept::shown`]) is the contact the next part
+/// tells there, or a touch where both are nearest the curve at the cut; alone it says only that the
+/// part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
+/// tolerances past the seam, was a touch at the seam and a crossing).
+///
+/// # Errors
+///
+/// [`SurfaceError::Undecided`] as above, and the errors of [`one_contact`].
 #[allow(clippy::too_many_arguments)]
 fn across_parts(
     c: &Curve,
     ce: &Extent1d,
     (s, n): (&Surface, &NurbsSurface<3>),
-    parts: &[Extent2d],
+    (parts, cut): (&[Extent2d], [bool; 2]),
     found: Vec<(usize, CurveSurfaceHit, Option<Point2>)>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
     let gate = Gate { c, tol, stop };
+    let domain = n.domain();
+    let on_cut = |uv: Point2| {
+        let (lo, hi) = (domain.min(), domain.max());
+        cut[0] && (uv.x <= lo.x || uv.x >= hi.x) || cut[1] && (uv.y <= lo.y || uv.y >= hi.y)
+    };
     // Whether two places of the curve, of two parts, are one contact: not [`Gate::apart`], and the curve
     // stays by one part or the other between them (as [`Search::dedup`] asks in one part).
     let mut near = |at: [&Place; 2], ks: [usize; 2], known: &[Point2]| {
@@ -579,33 +607,50 @@ fn across_parts(
             _ => runs.push((k, t)),
         }
     }
-    let mut out: Vec<CurveSurfaceHit> = Vec::new();
-    let mut kept: Vec<(usize, Place, Point2)> = Vec::new();
+    let mut kept: Vec<Kept> = Vec::new();
     for (k, h, there) in found {
-        let (CurveSurfaceHit::Point { t, .. }, Some(uv)) = (&h, there) else {
+        let (&CurveSurfaceHit::Point { t, contact, .. }, Some(uv)) = (&h, there) else {
             continue;
         };
-        let t = *t;
         let in_run = runs
             .iter()
             .any(|&(j, r)| j != k && r.min() <= t && t <= r.max());
         if in_run {
             continue;
         }
-        let here = gate.place(t);
+        let end = t <= ce.min() || t >= ce.max();
+        let new = Kept {
+            part: k,
+            place: gate.place(t),
+            uv,
+            shown: contact == Contact::Crossing || end || !on_cut(uv),
+            hit: h,
+        };
         let mut seen = false;
-        for (j, at, on) in &kept {
+        for old in &mut kept {
             // `found` is in the curve's order
-            if near([at, &here], [*j, k], &[*on, uv])? {
+            if near(
+                [&old.place, &new.place],
+                [old.part, new.part],
+                &[old.uv, new.uv],
+            )? {
+                if !old.shown && new.shown {
+                    *old = new.clone();
+                }
+                // least at the cut on both sides of it: the turn is there
+                old.shown = true;
                 seen = true;
                 break;
             }
         }
         if !seen {
-            kept.push((k, here, uv));
-            out.push(h);
+            kept.push(new);
         }
     }
+    if let Some(k) = kept.iter().find(|k| !k.shown) {
+        return Err(SurfaceError::Undecided { t: k.place.t });
+    }
+    let mut out: Vec<CurveSurfaceHit> = kept.into_iter().map(|k| k.hit).collect();
     out.extend(
         runs.into_iter()
             .map(|(_, t)| CurveSurfaceHit::Overlap { t }),
@@ -1806,6 +1851,7 @@ pub fn end_reach(tol: f64) -> f64 {
 }
 
 /// A place of a curve kept for comparing with others ([`Gate`]).
+#[derive(Clone)]
 struct Place {
     t: f64,
     point: Point3,
