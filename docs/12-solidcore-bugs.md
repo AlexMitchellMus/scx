@@ -8228,7 +8228,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a prism 20 high, an upright of 1.5 at a wedge of 45, 70, 90 or 110 degrees, all four top edges 3 and all four bottom edges 1.5, one blend.
 - Truth: the upright takes 51.0504, 19.3978, 8.9063 and 3.7125 mm3 off the prism with its rims rounded (a quadrature of the ball rolled along the larger rims' mitre).
 - solidcore (pin d3f0f86edc, run): `NoRoom` at 45, `CornerEdgesNotComputed` at 70 (so with the bottom rim larger, or a top rim of 1); 9.9331 at 90 and 5.0269 at 110, 22 faces, its check finds nothing. Four such uprights at 90 degrees take 39.7325 for 35.6250.
-- scx (PF10347): the upright goes first with the rim it closes on, 17 faces, the truth to 1e-5 mm3.
+- scx (PF10347): the upright goes first with the rim it closes on, 17 faces, the truth to 1e-5 mm3. Where the odd edge ends at a corner of both bends scx still fills the unlike corner, as solidcore does (row PF10414).
 - Evidence: crates/scx-blend/tests/upright_between_rims.rs. Row: none (scx right). Seen: pin d3f0f86edc.
 
 ### `unequal-corner-on-nets-filled`
