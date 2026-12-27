@@ -8,9 +8,13 @@
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::{Document, op::PlainCx};
+use scx_brep::{
+    Document,
+    op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings},
+};
 use scx_local::Motion;
 use scx_num::{
+    budget::Stop,
     frame::Frame,
     units::Length,
     vector3d::{Point3, Vec3},
@@ -209,6 +213,68 @@ fn a_rail_a_hair_short_names_the_radius_that_reaches_the_stop() {
     };
     assert!((fits - 0.99 * r).abs() < 1e-6, "{fits}");
     round(&b, e, fits).unwrap();
+}
+
+/// The cap stands where the ball does, wherever the wall's seam lies: with the cylinder leaning
+/// along the stop, its corners and the ball's foot are 2.2 tan 0.04 along the rim. A rail traced
+/// within tolerance has its own nearest point 5e-5 mm from there at the second seam.
+#[test]
+fn the_crest_stands_at_the_balls_place_at_any_seam() {
+    let mm = Length::from_mm;
+    let (s, c) = scx_num::fmath::sin_cos(0.04);
+    let (axis, y) = (Vec3::new(0., s, c), 2.2 * s / c);
+    let across = axis.cross(Vec3::X);
+    let want = [
+        Point3::new(8.8, y, 0.),
+        Point3::new(10.34, y, 0.),
+        Point3::new(10.34, y, 2.2 - (2.2_f64 * 2.2 - 1.54 * 1.54).sqrt()),
+    ];
+    for (seam, proofs) in [core::f64::consts::PI, 0.75]
+        .into_iter()
+        .flat_map(|a| [Proofs::Sample, Proofs::Prove].map(|p| (a, p)))
+    {
+        let d = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let (sa, ca) = scx_num::fmath::sin_cos(seam);
+        let at = Frame::new(
+            Point3::ORIGIN - axis * 44.,
+            axis,
+            Vec3::X * ca + across * sa,
+        )
+        .unwrap();
+        let drum = scx_make::cylinder(&at, mm(11.), mm(88.), cx).unwrap().body;
+        let low = Frame::new(Point3::new(-5.5, -9.35, 0.), Vec3::Z, Vec3::X).unwrap();
+        let slab = scx_make::block(&low, [mm(15.84), mm(18.7), mm(8.8)], cx)
+            .unwrap()
+            .body;
+        let b = boolean(&slab, &drum, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let e = b
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().z.abs() < 1e-6 && v.point().y > 1.)
+                    && e.fins()
+                        .any(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Cylinder(_)))
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(2.2)),
+            section: Section::Circle,
+        };
+        let out = blend(&b, &[ask], cx).unwrap().done.body;
+        for p in want {
+            let off = (out.vertices().map(|v| v.point().distance(p))).fold(f64::MAX, f64::min);
+            println!("OFF {seam} {proofs:?} {off:e}");
+            assert!(off < 1e-6, "seam {seam}, {proofs:?}: {off:e} from {p:?}");
+        }
+    }
 }
 
 /// The rim runs round to its own start: both ends crest on one section, a hair short of the

@@ -4152,7 +4152,10 @@ fn ready(
                         && let Some(Surface::Plane(stop)) =
                             body.face(f).map(scx_brep::Face::surface)
                     {
-                        rim_crest(s, stop, t, [inner, *reached], tol)
+                        // where the rail stays off the crest, `Ctx::net_crest` refuses it
+                        rim_crest(blend, k, stop, t)
+                            .and_then(|at| station_at(s, at.tp, t, [inner, *reached], tol))
+                            .unwrap_or(t)
                     } else {
                         t
                     };
@@ -4230,8 +4233,16 @@ fn ready(
                 else {
                     return Err(refused);
                 };
-                // Only two rail points enter the crest construction. Use
-                // the traced foot itself on a non-circular rim.
+                // Only two rail points enter the crest construction. A
+                // non-circular rim's are the ball's own feet at the crest,
+                // and a traced one that only tells the round's side.
+                let rim = if oblique
+                    && let Some(Surface::Plane(stop)) = body.face(f).map(scx_brep::Face::surface)
+                {
+                    Some(rim_crest(blend, k, stop, if end == 0 { a } else { b }).ok_or(refused)?)
+                } else {
+                    None
+                };
                 let curve = if oblique {
                     None
                 } else {
@@ -4248,6 +4259,7 @@ fn ready(
                     tol,
                     res,
                     stop,
+                    rim,
                 };
                 // a cap that fails is refused as the pin refuses a failed end, naming the
                 // radius that fits where one does
@@ -9266,10 +9278,13 @@ impl Ctx<'_> {
         let o = rail.over();
         let t = if end == 0 { o.min() } else { o.max() };
         let whole = section(t, budget)?;
-        // A fitted section can drift off the ball's plane. Bound the
-        // whole section by its positive-weight control hull before
-        // using it to close a planar cap.
-        if self.blend.section() == Section::Circle {
+        // A fitted section can drift off the ball's plane, or stand
+        // off it along the rim. `at` is the ball's own section at the
+        // crest: bound the whole section by its positive-weight control
+        // hull before using it to close a planar cap, and hold its two
+        // ends, T and D below, to that ball.
+        let ball = self.blend.section() == Section::Circle;
+        if ball {
             let (Curve::Nurbs(row), Surface::Plane(plane)) = (whole.curve(), &at.plane) else {
                 return Err(refused);
             };
@@ -9324,6 +9339,12 @@ impl Ctx<'_> {
                 gap: (at.q - at.tp).length(),
                 fits: at.fits,
             });
+        }
+        if ball
+            && !((tp - at.tp).length() <= self.tol
+                && ((d - at.c).length() - at.r).abs() <= self.tol)
+        {
+            return Err(refused);
         }
         at.d = d;
         at.tp = tp;
@@ -13961,32 +13982,90 @@ fn within<'a>(
     Err(Off::Gap(lower))
 }
 
-/// At a plane-side crest the signed distance to the stop is stationary.
-/// Comparing distances loses the last digits of the parameter near that
-/// extremum. One Newton step on the slope resolves the same crest from
-/// either tracing direction. Keep the traced station unless the correction
-/// stays inside the trace and within tolerance and improves the slope.
-fn rim_crest(s: &Support, stop: &Plane, t: f64, [a, b]: [f64; 2], tol: f64) -> f64 {
-    let Surface::Plane(base) = s.surface() else {
-        return t;
+/// The ball's section at the crest of a plane-side rail ([`rim_crest`]).
+#[derive(Clone, Copy)]
+struct RimCrest {
+    c: Point3,
+    r: f64,
+    /// Its foot on the plane, the rail's crest.
+    tp: Point3,
+    /// Its foot on the cylinder.
+    far: Point3,
+}
+
+/// The crest of plane-side rail `k` towards `stop`, near the run's station `t`, from the
+/// supports alone. The ball's centre runs on the ellipse where the cylinder offset by the radius
+/// meets the plane offset by it, and the rail is that ellipse moved on to the plane: it crests
+/// where the centre is farthest along the stop's normal. The traced rail can't give the place:
+/// its distance to the stop is stationary there, so an error of the rail's direction, within its
+/// tolerance, moves its own crest along the rim by far more than the rail is off.
+fn rim_crest(blend: &Blend, k: usize, stop: &Plane, t: f64) -> Option<RimCrest> {
+    let sides = blend.supports();
+    let (Surface::Plane(base), Surface::Cylinder(wall)) =
+        (sides.get(k)?.surface(), sides.get(1 - k)?.surface())
+    else {
+        return None;
     };
-    let normal = base.frame().dir_to_local(stop.frame().z().as_vec());
-    let slope = |d: Vec2| normal.x * d.x + normal.y * d.y;
-    let [first, second] = s.rail().jet::<2>(t, Approach::Above).d;
-    let curvature = slope(second);
-    if curvature == 0. {
-        return t;
-    }
-    let next = t - slope(first) / curvature;
-    if next >= a.min(b)
-        && next <= a.max(b)
-        && (s.rail().point(next) - s.rail().point(t)).length() <= tol
-        && slope(s.rail().jet::<1>(next, Approach::Above).d[0]).abs() < slope(first).abs()
-    {
-        next
+    // the traced ball tells which side of each support the round lies on
+    let near = blend
+        .station_from(t, sides.each_ref().map(|s| s.rail().point(t)))
+        .ok()?;
+    let (near, r) = (near.centre(), near.radius());
+    let (n, o) = (base.frame().z().as_vec(), base.frame().origin());
+    let (a, q) = (wall.frame().z().as_vec(), wall.frame().origin());
+    let radial = |p: Point3| (p - q) - a * a.dot(p - q);
+    let full = wall.radius().mm();
+    let lift = r.copysign(n.dot(near - o));
+    let rho = if radial(near).length() < full {
+        full - r
     } else {
-        t
+        full + r
+    };
+    let an = a.dot(n);
+    if an == 0. || !(rho > 0.) {
+        return None;
     }
+    // in the offset plane, about its point `x0` on the axis, the ellipse is
+    // `|y|^2 - (a.y)^2 = rho^2`; `g` is its matrix's inverse on the stop's normal `m`
+    let x0 = q + a * ((lift - n.dot(q - o)) / an);
+    let m = stop.frame().z().as_vec();
+    let m = m - n * n.dot(m);
+    let flat = a - n * an;
+    let g = m + flat * (flat.dot(m) / (an * an));
+    let w = m.dot(g).sqrt();
+    if !(w > 0.) {
+        return None;
+    }
+    let c = x0 + g * (rho.copysign(m.dot(near - x0)) / w);
+    let out = radial(c);
+    Some(RimCrest {
+        c,
+        r,
+        tp: c - n * lift,
+        far: c + out * ((full - rho) / rho),
+    })
+}
+
+/// The station of `s`'s traced rail nearest `at`, a point of its plane within `tol` of the rail,
+/// from the station `t` nearby and inside the trace.
+fn station_at(s: &Support, at: Point3, t: f64, [a, b]: [f64; 2], tol: f64) -> Option<f64> {
+    let Surface::Plane(base) = s.surface() else {
+        return None;
+    };
+    let (frame, d) = (base.frame(), at - base.frame().origin());
+    let p = Point2::new(frame.x().dot(d), frame.y().dot(d));
+    let mut x = t;
+    // Newton on the foot: from a trace within tolerance, three steps settle it
+    for _ in 0..3 {
+        let [first, second] = s.rail().jet::<2>(x, Approach::Above).d;
+        let off = s.rail().point(x) - p;
+        let slope = first.dot(first) + off.dot(second);
+        if !(slope > 0.) {
+            return None;
+        }
+        x = (x - off.dot(first) / slope).clamp(a.min(b), a.max(b));
+    }
+    ((s.rail().point(x) - p).length() <= tol).then_some(x)
 }
 
 /// A constant ball on an oblique rim still has a planar section at
@@ -15515,6 +15594,9 @@ struct CrestOn<'a> {
     tol: f64,
     res: Resolution,
     stop: &'a Stop,
+    /// The ball's own section at the crest of an oblique rim's rail, whose trace and whose
+    /// stations stand off it along the rim ([`rim_crest`]).
+    rim: Option<RimCrest>,
 }
 
 /// A crest end's cap measured from rail `k` evaluated by `point` over `over` on support `sk`
@@ -15540,6 +15622,7 @@ fn crest_at(
         tol,
         res,
         stop,
+        rim,
     } = on;
     let e = run.at_vertex(body, vertex);
     let refused = GeomError::RunOut { edge: e, face: f };
@@ -15578,14 +15661,21 @@ fn crest_at(
     // the section at the rail's end, from it to the other rail's foot there
     let o = over;
     let t = if end == 0 { o.min() } else { o.max() };
-    let [s0, s1] = run.blend().supports();
-    let st = run
-        .blend()
-        .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
-        .map_err(|cause| GeomError::Station { edge: e, cause })?;
-    let (c, r) = (st.centre(), st.radius());
-    let tp = point(t);
-    let far = *st.feet().get(1 - k).ok_or(refused)?;
+    let RimCrest { c, r, tp, far } = if let Some(rim) = rim {
+        rim
+    } else {
+        let [s0, s1] = run.blend().supports();
+        let st = run
+            .blend()
+            .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
+            .map_err(|cause| GeomError::Station { edge: e, cause })?;
+        RimCrest {
+            c: st.centre(),
+            r: st.radius(),
+            tp: point(t),
+            far: *st.feet().get(1 - k).ok_or(refused)?,
+        }
+    };
     // in space alone: only the section from D, below, is the round's rib
     let (arc, arc_over) = arc_between(run.blend(), e, [tp, far], c, r)?;
     // the plane's normal, toward the round's inside along the rail, then its empty side
