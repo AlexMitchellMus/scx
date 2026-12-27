@@ -9312,7 +9312,7 @@ impl Ctx<'_> {
                 edge: e,
                 face: f,
                 gap: (at.q - at.tp).length(),
-                fits: at.r - (at.q - at.tp).length(),
+                fits: at.fits,
             });
         }
         at.d = d;
@@ -15554,11 +15554,19 @@ fn crest_at(
     }
     let q = nearest(hits, tp).ok_or(refused)?;
     let width = (q - tp).length();
+    // a radius less by `x` brings `T` nearer `Q` by `x tan(w / 2)`, `w` the angle between the
+    // section's two feet seen from its centre: `x` itself only where the supports are square
+    let (a, b) = ((tp - c) / r, (far - c) / r);
+    let per = match run.blend().section() {
+        Section::Circle => a.cross(b).length() / (1.0 + a.dot(b)),
+        _ => 1.0,
+    };
+    let fits = r - width / per;
     let grazes = GeomError::Grazes {
         edge: e,
         face: f,
         gap: width,
-        fits: r - width,
+        fits,
     };
     // a cap with no width refuses before `D` is sought
     if !(width > reach) {
@@ -15604,6 +15612,7 @@ fn crest_at(
         far: far_vertex,
         c,
         r,
+        fits,
         tp,
         q,
         d,
@@ -15688,6 +15697,8 @@ struct CrestAt {
     far: VertexId,
     c: Point3,
     r: f64,
+    /// The radius whose rail reaches the side edge ([`GeomError::Grazes`]).
+    fits: f64,
     tp: Point3,
     q: Point3,
     d: Point3,

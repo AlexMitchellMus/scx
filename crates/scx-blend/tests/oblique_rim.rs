@@ -106,3 +106,106 @@ fn the_crest_on_an_oblique_rim_has_the_rolling_balls_section() {
         }
     }
 }
+
+/// A cylinder of radius 11 leaning by `beta` towards the stop, on the base `z = 0`, cut off at
+/// `y = +-9.35` and by the stop, the plane through `(x0, 0, 0)` leaning by `lean` in `x` per `z`;
+/// and the rim's arc from the stop to `y = 9.35`.
+fn leaning(beta: f64, x0: f64, lean: f64) -> (scx_brep::Brep, scx_brep::EdgeId) {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let mm = Length::from_mm;
+    let (s, c) = scx_num::fmath::sin_cos(beta);
+    let axis = Vec3::new(s, 0., c);
+    let foot = Point3::ORIGIN - axis * 44.;
+    let drum = Frame::new(foot, axis, Vec3::new(-c, 0., s)).unwrap();
+    let drum = scx_make::cylinder(&drum, mm(11.), mm(88.), cx)
+        .unwrap()
+        .body;
+    let low = Frame::new(Point3::new(-5.5, -9.35, 0.), Vec3::Z, Vec3::X).unwrap();
+    let slab = scx_make::block(&low, [mm(66.), mm(18.7), mm(8.8)], cx)
+        .unwrap()
+        .body;
+    let l = (1. + lean * lean).sqrt();
+    let (up, out) = (
+        Vec3::new(lean / l, 0., 1. / l),
+        Vec3::new(1. / l, 0., -lean / l),
+    );
+    let at = Point3::new(x0, -110., 0.) - out * 110. - up * 110.;
+    let at = Frame::new(at, up, out).unwrap();
+    let stop = scx_make::block(&at, [mm(110.), mm(220.), mm(220.)], cx)
+        .unwrap()
+        .body;
+    let b = boolean(&slab, &stop, BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let b = boolean(&b, &drum, BooleanOp::Intersect, cx).unwrap().body;
+    // the point of the rim at y = 6: (x cos b)^2 + y^2 = 11^2
+    let p = Point3::new((121.0_f64 - 36.).sqrt() / c, 6., 0.);
+    let e = b
+        .edges()
+        .find(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                matches!(
+                    curve.invert_within(p, Some(interval), &mut scx_num::budget::Budget::unlimited(), &scx_num::budget::Stop::new()),
+                    Ok(scx_curve::Inversion::Inside(f)) if f.distance < 1e-6
+                )
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    (b, e)
+}
+
+fn round(
+    b: &scx_brep::Brep,
+    e: scx_brep::EdgeId,
+    r: f64,
+) -> Result<scx_brep::Brep, scx_blend::InsertError> {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let out = blend(b, &[ask], cx)?.done.body;
+    let check = scx_check::check(&out, cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        check.is_clean() && check.class == scx_check::Class::Solid,
+        "{check:?}"
+    );
+    Ok(out)
+}
+
+/// The stop leans out over the round, so its cut bows out past both rails' ends before it comes
+/// back to the cap: the round's face has to reach as far as the cut.
+#[test]
+fn the_stops_cut_may_bow_past_the_rails_ends() {
+    let (beta, r) = (0.01, 2.2);
+    let (s, c) = scx_num::fmath::sin_cos(beta);
+    let t = 11. / c - r * (1. / c - s / c);
+    let x0 = t + 0.7 * r * (1. / c - s / c);
+    let (b, e) = leaning(beta, x0, 0.2);
+    let out = round(&b, e, r).unwrap();
+    // the ball's sections swept along its centre's ellipse, integrated by themselves
+    let gone = crate::sc::b3::vol(&b) - crate::sc::b3::vol(&out);
+    assert!((gone - 10.22614).abs() < 1e-3, "{gone}");
+}
+
+/// The rail ends a hair short of the stop: refused, naming the radius whose rail reaches it,
+/// which builds.
+#[test]
+fn a_rail_a_hair_short_names_the_radius_that_reaches_the_stop() {
+    let (beta, r) = (0.04, 0.2 * 2.2);
+    let (s, c) = scx_num::fmath::sin_cos(beta);
+    let per = 1. / c - s / c;
+    let (b, e) = leaning(beta, 11. / c - 0.999 * r * per, 0.);
+    let Err(scx_blend::InsertError::TooLarge { fits, .. }) = round(&b, e, r) else {
+        panic!("a cap 0.0004 mm wide")
+    };
+    assert!((fits - 0.999 * r).abs() < 1e-6, "{fits}");
+    round(&b, e, fits).unwrap();
+}
