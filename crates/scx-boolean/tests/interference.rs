@@ -875,6 +875,33 @@ fn a_tilted_screw_s_crevice_past_its_edges_reaches_is_kept() {
     }
 }
 
+/// The plate with a screw leaning a hair the other way, so the crevice narrows to its bottom:
+/// the band about each crossing of the walls (PF670) is where they are within the zone at every
+/// shared height, so no rim meets a wall inside its bounds (PF9413). Read off the section at
+/// the shank's own foot, the bounds stood past the rims' meetings and the shank or the hole was
+/// refused (`Defect(Trace)`). Both orders, the shank's seam in two places.
+#[test]
+fn a_screw_leaning_so_its_crevice_narrows_is_joined_in_both_orders() {
+    let doc = Document::default();
+    let (plate, _) = seated(0.0);
+    for (d, s) in [(1.2e-5, -1e-8_f64), (1.9e-5, -1e-6)] {
+        for x in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, -s)] {
+            let o = Point3::new(0.0, -d - 5.0 * s, -5.0);
+            let f = Frame::new(o, Vec3::new(0.0, s, 1.0), x).unwrap();
+            let shank = cylinder(&f, mm(SHANK), mm(6.0), &doc).unwrap().body;
+            let head = cylinder(&at(0.0, 0.0, 0.0), mm(HEAD), mm(2.0), &doc)
+                .unwrap()
+                .body;
+            let screw = built(&head, &shank, BooleanOp::Union);
+            for (a, b) in [(&plate, &screw), (&screw, &plate)] {
+                let done = built(a, b, BooleanOp::Union);
+                let want = volume(&plate) + volume(&screw);
+                assert!((volume(&done) - want).abs() < 1e-3, "{d} {s}");
+            }
+        }
+    }
+}
+
 /// The screw of [`seated`] with its shank's seam turned to `seam` radians about its axis from
 /// +x (the made cylinder's seam runs along its frame's x).
 fn seated_screw(d: f64, seam: f64) -> Brep {

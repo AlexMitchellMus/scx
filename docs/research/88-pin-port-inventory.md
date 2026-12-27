@@ -171398,6 +171398,10 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
   and 9.9, five zones deep) carries both crossings 2e-4 the same way (review 1338J). Both were given lines before. A bore a hair out of a larger disc, the disc the longer and given first, was 0.025 mm2 short in silence; it is the truth's now. A band of a leaning pair is where the walls are within the tolerance at both ends of the shared heights,
   so all along: each bound is the nearer of the two ends'.
   The reach is what the lean moves the second wall off the section over the shared heights, so a length neither wall shares adds nothing to it.
+  Read off the section at the second's own origin, the bounds stood past a rim's meeting with the wall wherever the crevice narrowed toward the other end: a screw 1.2 to 2 zones off its hole and leaning -1e-8 to -1.5e-6 was refused
+  (`Trace`, `UndecidedSpan`) in one order or both.
+- **Left: a seam beside a crossing.** Past two zones the crossings are lines. Where the hole's own seam is a zone or two beside one, one rim joins the crossing to the seam's end and the other does not, and the walk is lost there between two
+  edges of one direction (`Trace`, `Seeds`). Main refuses most of these places too; where it read a band off a farther section it built some that are refused now.
 - **One limit for two cylinders**, parallel or leaning: `Depth::walls`, the document's zone less the rounding of copies (PF7777). The rim's reading (`arc_inside`) holds the same limit. A plane or a line against a circle keeps PF6252's.
 - **`leaning_touch`** holds the lens to that limit, no longer to the reach.
 - **The rim at the zone.** Where the lens meets the short rod's cap, the rim's arc in the other wall is as deep as the lens (1.6e-12 more). Stage 2 gave the dip as one touch in a copy far off, and stage 4 laid the arc on the wall
@@ -171416,7 +171420,8 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
   about the contact every operation is the truth's to 2e-10 mm3, the lens 4.6e-6.
 - pin 0b976da3bc: refuses one order and gives the other the parallel reading's lens (docs/12 `leaning-cylinders-lens-past-the-resolution-by-order`), so no guide.
 - Tests: scx-ssi `quadrics.rs` `a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read`, `a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands`,
-  `a_leaning_pairs_lines_are_the_crossing_all_along_the_wall`, `a_thin_band_keeps_its_bounds_under_a_lean`; scx-boolean `zone_depth.rs`
+  `a_leaning_pairs_lines_are_the_crossing_all_along_the_wall`, `a_thin_band_keeps_its_bounds_under_a_lean`; scx-boolean `interference.rs`
+  `a_screw_leaning_so_its_crevice_narrows_is_joined_in_both_orders`; `zone_depth.rs`
   `two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on`, `a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall`, `a_short_rod_far_up_a_leaning_one_shares_the_lens_where_it_stands`,
   `a_rod_beside_a_ring_joins_it_wherever_the_ring_is_cut`, and `a_bar_driven_into_a_ring...` with the ring's cut in three places; scx-make `bend_drill.rs` at the zone and just under it.
 - sampled: none. retries: none. Cost: a dozen products a pair of cylinders, one closed-form read more for a circle with one touch on a cylinder.
