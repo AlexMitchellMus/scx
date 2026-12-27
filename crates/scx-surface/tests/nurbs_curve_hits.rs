@@ -1275,8 +1275,8 @@ fn no_crossing_near_a_cones_narrow_end_is_lost() {
 /// an arc of radius 0.0106, from the wall's axis to the leg's end, to a quarter of radius 5 on the
 /// floor. The bead's leg runs from the axis at the floor to the arc's far end. At 0.01, near the
 /// arc's own radius, the wide end's turning asked for boxes far below the tolerance and 300,000
-/// units, and a million, ran out. Whether it is decided is not this test's: an answer, or undecided
-/// by name, within 200,000.
+/// units, and a million, ran out. It is undecided by name, within 200,000 (the
+/// weld itself stays refused; row PF10217 is open for it).
 #[test]
 fn a_leg_ending_on_a_wraps_narrow_end_ends_its_search() {
     let far = [-0.014999932500455655, 0.0, 4.999977500151874];
@@ -1306,6 +1306,9 @@ fn a_leg_ending_on_a_wraps_narrow_end_ends_its_search() {
     let tol = Resolution::new(Length::from_mm(0.01)).unwrap();
     let mut budget = Budget::new(300_000);
     let got = intersect_curve(&c, &domain(&c), &wrap, &se, tol, &mut budget, &Stop::new());
-    assert!(!matches!(got, Err(SurfaceError::Exhausted(_))), "{got:?}");
+    assert!(
+        matches!(got, Err(SurfaceError::Undecided { .. })),
+        "{got:?}"
+    );
     assert!(budget.used() < 200_000, "{}", budget.used());
 }

@@ -170218,6 +170218,7 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **W past V** (6.1803425 to 6.180347). The tool's edge leaves the bottom `8.6e-6` from V, and stage 3 holds that crossing at V; V and W are then one point, which names the edge by its end vertex W alone, `1.29e-5` along: past the coincidence, so the span had no end (`LooseSpan`). `faceface.rs` `to_own_end` carries the span on to the edge's own end where the stored curve between the two, enclosed, stays within the gap that point records already (`2.0e-5`). Nothing is widened. No face or edge goes there, so nothing is warned; the corner's record says how far off it is, at most `1.1e-5`.
 - A blend now says what its trims left out: the crease trim's Booleans recorded a removal on the body and their warnings were dropped. The warning names the picked edge.
 - Tests: scx-boolean `crumb_corner.rs` and the unit tests in `build/crumb.rs`; scx-blend `a_chamfer_that_just_passes_the_corner_is_built`.
+- The hull of the crumb's edges is charged and stopped piece by piece once its cuts are listed; the listing, and the second read of a crumb's points for its middle, each run as one block. The bands of sizes above were measured before the rounding was taken piece by piece and were not run again.
 
 ## PF9482 as built (2026-12-26): the rim of a bore that touches a side of the box
 
@@ -171928,7 +171929,7 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - **Where it is asked.** Before anything is built, by the direct move and by the face offset. `tip::road_of` reads from the body given whether the end closes, turns over, meets a face behind a corner or only
   loses a side, and whether the faces it draws back along reach over all of the space, their holes and outlines read edge by edge. A space chosen is the answer: a refused Boolean, a spent budget or a stop is the move's error, and no other route is tried. An end used up or
   stopped that no space is made for is not wound round either. Two shapes are left to the plain routes from the start: a dip in the roof beyond a corner of four faces, where the body goes on higher than the roof's plane, and a corner where the body touches itself along an edge. The face offset leaves two more to its other routes, also from the start: an end that only leaves a corner of four faces, which the replacement takes apart (`Way::corner`), and a body of planes all of whose faces move, which the winding route closes in turn (`planar::grows`, PF8509).
-- **Moved with other faces**, those go first and the end alone after them; the direct move does that only with the floor and walls of the same notch, since the bevels of a rim are such ends too and its own routes follow them. A face that the others close without its own move, the floor of a slot whose walls meet, stays with the winding route, and so does one that closes together with a moved face beside it (two short walls of a slot's corner, `tip::closes_with_another`).
+- **Moved with other faces**, those go first and the end alone after them; the direct move does that only with the floor and walls of the same notch, since the bevels of a rim are such ends too and its own routes follow them. A face that the others close without its own move, the floor of a slot whose walls meet, stays with the winding route, and so does one beside a moved face that also closes during the call, at whatever distance (two short walls of a slot's corner, `tip::closes_with_another`; that the two close together is not asked).
 - **The winding route** takes a refusal of the replacement, and of its defects only a loop or a shell found turned over or a loop left open (`join::moved_past`): plane faces that passed each other. A stop, a spent budget and any other defect are the offset's error.
 - **The work** reported is what was spent, the search for the space and a route that was left included, and every step of the join runs in what the steps before it left: the sweep, the replacement, the rebuilt loops, the breakthrough, the winding's stages and the checks. No offset or direct edit succeeds with more work than its limit. A last check shares what is left between pairs of faces, so the least budget can be a few units above the work: 6 on 782, 10 on 1,256.
 - **What is said.** `EndedShort`, or the face closed in the report, as for a boss. An end used up on the block's side rather than in a corner of three faces says nothing.
@@ -173809,8 +173810,9 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
   | one wall | 4,651 | 2,880 | 4,101 | 0 |
   | wall cut in two, one part moved | 2,944 | 1,865 | 2,360 | 0 |
 
-  The other bodies are the same on both: moves of 1e-6, under the resolution, that leave the body as it was, and 32 where a flat only touches the moved wall, right on both. All the rest are refused by name. Of the 2,360, each goes back to its first volume when the move is undone; on main 630 of 1,865 do not.
-- solidcore (d3f0f86edc) refuses every rounded one, docs/12 `cylinder-wall-with-a-flat-not-moved-beside-its-round`. It builds three that are refused here, before and now: a flat 9 past the axis whose wall turns so far (0.4 rad, 1 rad) that the flat is gone, `NoPoint`.
+  The other bodies are unchanged: moves of 1e-6, under the resolution, that leave the body as it was, and 32 where a flat only touches the moved wall, right on both. All the rest are refused by name. Of the 2,360, each goes back to its first volume when the move is undone; on main 630 of 1,865 do not.
+- solidcore (d3f0f86edc) refuses every rounded one, docs/12 `cylinder-wall-with-a-flat-not-moved-beside-its-round`. It builds three that are refused here, before and now: a flat 9 past the axis whose wall turns so far (0.4 rad, 1 rad) that the flat is gone, `NoPoint` (PF10411).
+- A ball's wall keeps the old rule (PF10412): moved along its chord it was right for the 16 moves tried up to 0.45 of the chord and refused by name for the 16 from 0.6.
 - Tests: scx-blend `turned_chord` (two of the author's; `a_wall_moved_along_its_chord_by_more_than_half_of_it_keeps_both_ends` is ours). sampled: none. retries: none. slow-downs: none; no further intersection is asked.
 
 ### PF10254 as built (12-27)
@@ -173876,14 +173878,15 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
     of parallel directions). Only the edges at that vertex are read, each charged. A closed edge, or one with no direction there,
     counts as running on. Where the merge does not hold the end on the rim itself, the rim is read at the end it comes to
     going the piece's way (`end_beside`), which must stand within the coincidence of the piece's end along the
-    rim, on a circle about its axis: a small offset along the tangent is had across the circle too (review 1330B).
+    rim, on a circle along its tangent on the near side, read about the axis: a small offset along the tangent is had across the
+    circle too (review 1330B). That bounds the projection on the tangent, not the arc between the two, which is a little longer.
 - The second condition is there because of a slot cut through the rim of a leaning hole in one part only. The other's
   closed rim runs on past the cut one's end, and the two leave a lens under the resolution, in no face. Without the condition
   such a union, refused before, came out with both rims kept as slits (`EdgesWithinCoincidence`, `Slit`). A vertex alone is no end:
   a first form asked only that no closed edge ends there, and the whole rim stored as two arcs passed it (review 1323R).
 - The uv test is not evidence there: the same piece read Near, Inside or Outside by a rounding far from the origin. Where it read
   Inside or Outside main built the union, and builds the same one now.
-- Table: laps 1e-6 to 2e-5 and gaps of 5e-6 and 9e-6, 14 sizes, 2 frames, both orders, 56 unions a row; now the same under Sample and Prove:
+- Table, on a4b41cd47e before `end_beside` was added: laps 1e-6 to 2e-5 and gaps of 5e-6 and 9e-6, 14 sizes, 2 frames, both orders, 56 unions a row; now the same under Sample and Prove:
 
   | place, cut | refused, before (Sample) | now |
   |---|---|---|
@@ -173897,7 +173900,9 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
   Every one built passes a Full check. At cut 9.85, not run before, none is refused.
 - Random parts, the rule on against off in one program: a bore cut by a partition, layers with a leaning hole slotted in both or
   in one, a partition beside a bore's edge; random lap, shift, frame, place to 1.2e6 mm, nets on one side or both; union, subtraction
-  and intersection, both orders. "Split": one to three edges of each part, circles first, cut in two at a random place.
+  and intersection, both orders. "Split": one to three edges of each part, circles first, cut in two at a random place. The first table's counts are
+  a4b41cd47e's, before `end_beside`; the last form on 0e95f3a919 gave 338 newly built of 32,680 in Sample, 258 of 32,672 split,
+  49 and 43 of 7,200 each in Prove, all clean, none lost or changed.
 
   | mode, parts | operations | refused before, built now | clean in a Full check | lost or changed |
   |---|---|---|---|---|

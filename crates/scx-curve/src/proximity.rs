@@ -1709,7 +1709,8 @@ impl Curve {
     /// charged before: one unit for each cut there may be before any is listed, and
     /// [`enclosure_units`](crate::enclosure_units) for each piece, whether it has a hull or not. The stop is
     /// asked for before each piece. So a trim over many knots never holds more than one piece's points, and
-    /// ends within one piece of its budget or a stop. `piece` answers whether to go on; `Some(false)` says it
+    /// once the cuts are listed, which is one block, it ends within one piece of its budget or a stop. `piece`
+    /// answers whether to go on; `Some(false)` says it
     /// ended the walk. `None` where the interval is not finite or ordered, or a piece has no hull: pieces
     /// before that one were given.
     ///

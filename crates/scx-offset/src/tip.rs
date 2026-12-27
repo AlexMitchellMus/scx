@@ -526,8 +526,8 @@ pub(crate) fn end_among(
     .1
 }
 
-/// Whether a moved face beside `face` is used up by the same move: the two close with each other, and
-/// neither can stay while the other goes.
+/// Whether a moved face beside `face` closes during the same move too, at whatever distance: the end is then
+/// not taken alone. It does not say that the two close together, nor that either closes the other.
 fn closes_with_another(
     body: &Brep,
     face: Face<'_>,

@@ -20,14 +20,16 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 /// beside the `EPSILON` a degree that the relative rounding counts.
 const LEAST_READ: f64 = f64::MIN_POSITIVE / f64::EPSILON;
 
-/// The most a weight, a homogeneous coordinate and the length of the knots may be for a point to be
-/// read at all ([`reads`]).
+/// The most a weight, a coordinate, a homogeneous coordinate and the length of the knots may be for a
+/// point to be read at all ([`reads`]).
 ///
 /// The shares are not negative and sum to 1 but for their rounding, a few `EPSILON` a degree, so
 /// every sum on the way is at most the largest number in it and that much more; and a share is a
 /// quotient by the sum of two knot differences, together no longer than the knots but for a
 /// rounding. Half the range holds both. A sum past the range is infinite, and a finite number over
-/// it is 0: a finite point, anywhere off the curve.
+/// it is 0: a finite point, anywhere off the curve. The last quotient, of the two sums, is a mean of the
+/// points' own coordinates, so those are held to the same: under small weights the homogeneous ones
+/// fit where a point near the end of the range does not.
 const MOST_READ: f64 = f64::MAX / 2.0;
 
 /// A line of a net that a pcurve runs on ([`on`]).
@@ -253,18 +255,19 @@ fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
 
 /// Whether a curve is read to a rounding relative to its largest coordinate: nothing its
 /// evaluation loses below the floating range counts beside that ([`LEAST_READ`]), and no sum in it
-/// passes the range ([`MOST_READ`]).
+/// passes the range, nor the quotient it ends with ([`MOST_READ`]).
 fn reads(c: &NurbsCurve<2>) -> bool {
     let weights = c.weights().unwrap_or(&[1.0]);
     let least = weights.iter().copied().fold(f64::INFINITY, f64::min);
     let most = weights.iter().copied().fold(0.0, f64::max);
     let stored = largest(c.weighted_points().unwrap_or_else(|| c.points()));
+    let own = largest(c.points());
     let knots = c.knots();
     let long = (knots.last().zip(knots.first())).map_or(f64::INFINITY, |(b, a)| b - a);
-    [least, least * largest(c.points()), least / most]
+    [least, least * own, least / most]
         .iter()
         .all(|&x| x >= LEAST_READ)
-        && [most, stored, long].iter().all(|&x| x <= MOST_READ)
+        && [most, stored, own, long].iter().all(|&x| x <= MOST_READ)
 }
 
 /// The largest coordinate, without its sign.
@@ -788,6 +791,23 @@ mod tests {
                 assert_eq!(taken(&flat(1.0), &c, [0.0, 1.0]), good, "{weight}");
             }
         }
+    }
+
+    /// Weights of a quarter leave the numbers stored for a point at the end of the range within half of
+    /// it, and every sum with them. The last quotient, by the weights' sum, passes the range (PF10389).
+    #[test]
+    fn a_point_whose_last_quotient_passes_the_range_is_not_read() {
+        let unit = [0.0, 1.0];
+        for (far, good) in [(MOST_READ, true), (f64::MAX, false)] {
+            let points = [[far, 0.0], [far, 0.5], [far, 1.0]];
+            assert_eq!(is_read(&points, Some(&[0.25; 3]), unit), good, "{far}");
+        }
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[f64::MAX, 0.0], [f64::MAX, 0.5], [f64::MAX, 1.0]];
+        let c = NurbsCurve::new(knots, points, Some(vec![0.25; 3])).unwrap();
+        let c = Curve2::Nurbs(Arc::new(c));
+        assert!(!c.point(0.003).x.is_finite());
+        assert!(!taken(&flat(1.0), &c, unit));
     }
 
     /// Knots as long as the range: every share is 0, and so is the point.

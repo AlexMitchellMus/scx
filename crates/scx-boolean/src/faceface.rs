@@ -4214,11 +4214,13 @@ fn edges_end_there(
 }
 
 /// The end (0 the start, 1 the finish) that `curve` over `t` comes to, going from beside `q` the way `out`,
-/// if it stands beside `q`: within `reach` of it along the curve. How far off the curve `q` stands is
-/// not asked. For a line and a circle, else `None`.
+/// if it stands beside `q`: within `reach` of it along the line, or along the circle's tangent. How far off
+/// the curve `q` stands is not asked. For a line and a circle, else `None`.
 ///
 /// On a circle a small offset along the tangent is had on the far side too. So the way and the offset
-/// are read about the axis, and an offset of an eighth of a turn or more is refused.
+/// are read about the axis, and an offset of an eighth of a turn or more is refused. What `reach` bounds
+/// is the offset along the tangent on the near side, the radius times the sine of the turn between the two;
+/// the arc between them is a little longer.
 fn end_beside(curve: &Curve, t: Extent1d, q: Point3, out: Vec3, reach: f64) -> Option<usize> {
     let at = |on: bool| if on { (1, t.max()) } else { (0, t.min()) };
     match curve {

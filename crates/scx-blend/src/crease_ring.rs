@@ -3897,6 +3897,46 @@ mod tests {
         }
     }
 
+    /// Where a piece cannot be cut the answer is `None`: a NURBS line whose ends are two doubles with none
+    /// between them, after one piece, and the unit circle run round 128 times past the point, after
+    /// [`PIECES`]. A budget of just those pieces is spent before the limit is seen.
+    #[test]
+    fn a_stretch_that_no_cut_tells_ends_at_the_last_double_or_the_limit() {
+        let reach = 1e-5;
+        let (a, b) = (1.0, 1.0 + f64::EPSILON);
+        let knots = scx_nurbs::KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let line = Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ));
+        let mut budget = Budget::new(10);
+        let over = Extent1d::new(a, b).unwrap();
+        let got = stretches_near(
+            &line,
+            over,
+            Point3::ORIGIN,
+            reach,
+            &mut budget,
+            &Stop::new(),
+        );
+        assert!(matches!(got, Ok(None)), "{got:?}");
+        assert_eq!(budget.used(), 1);
+
+        let round = Curve::Circle(
+            scx_curve::Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let over = Extent1d::new(0.0, 128.0 * core::f64::consts::TAU).unwrap();
+        let at = Point3::new(1.0, 0.0, 0.0);
+        let limit = PIECES as u64;
+        let mut budget = Budget::new(limit);
+        let got = stretches_near(&round, over, at, reach, &mut budget, &Stop::new());
+        assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+        let mut budget = Budget::new(limit + 1);
+        let got = stretches_near(&round, over, at, reach, &mut budget, &Stop::new());
+        assert!(matches!(got, Ok(None)), "{got:?}");
+        assert_eq!(budget.used(), limit + 1);
+    }
+
     /// The section of a wall folded on itself, at a rail's end on one of its two sheets: taken where
     /// the other sheet's is out of reach, refused where either could be the one, in both orders and on
     /// one arc that comes by twice, and where the only one near is on the other sheet.
