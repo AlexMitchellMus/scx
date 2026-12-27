@@ -838,3 +838,136 @@ pub fn clip_end(
         Report::empty(budget.used() - start),
     )))
 }
+
+/// A right prism with a strictly convex polygon for its section. A
+/// clipping line can then remove just one connected chain of walls.
+/// The end clipper checks the rulings and all adjacencies before editing.
+fn polygon_base<'a>(
+    body: &'a Brep,
+    cap: FaceId,
+    axis: Vec3,
+    cx: &Cx<'_>,
+) -> Result<Option<scx_brep::Face<'a>>, LocalError> {
+    let mut fixed = None;
+    for face in body.faces().filter(|f| f.id() != cap) {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        let Surface::Plane(r) = face.surface() else {
+            return Ok(None);
+        };
+        let normal = r.frame().z().as_vec();
+        if axis.dot(normal).abs() < 1e-12 {
+            continue;
+        }
+        if axis.cross(normal).length() >= 1e-12 || fixed.replace(face).is_some() {
+            return Ok(None);
+        }
+    }
+    let Some(base) = fixed else {
+        return Ok(None);
+    };
+    if base.loops().len() != 1 {
+        return Ok(None);
+    }
+    let mut turn = None;
+    for u in base.uses() {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        if !matches!(
+            u.edge().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ) {
+            return Ok(None);
+        }
+        let (a, b) = (u.start().point(), u.end().point());
+        let cross = (b - a).cross(u.next().end().point() - b).dot(axis);
+        if cross == 0. || turn.replace(cross > 0.).is_some_and(|s| s != (cross > 0.)) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(base))
+}
+
+/// A single end turned or drafted far enough to lose a whole wall.
+/// The height over each base edge is affine, so both endpoints must
+/// be at or beyond the new plane. Leave ordinary edits and uncertain
+/// contacts to their usual routes.
+pub(crate) fn closing_end(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    use scx_brep::op::{Closure, Mm, UsedUp};
+
+    let [(cap, target @ Surface::Plane(q))] = with else {
+        return Ok(None);
+    };
+    let Some(top) = body.face(*cap) else {
+        return Ok(None);
+    };
+    let Surface::Plane(p) = top.surface() else {
+        return Ok(None);
+    };
+    let axis = p.frame().z().as_vec();
+    let n = q.frame().z().as_vec();
+    // As for parallel ends, leave a nearly square turn to replacement:
+    // projecting along the rulings cannot settle the face's orientation.
+    if axis.dot(n) <= crate::replace::SQUARE
+        || axis.cross(n).length() <= 1e-12
+        || body.shells().len() != 2
+        || top.loops().len() != 1
+        || top.uses().count() + 2 != body.faces().len()
+    {
+        return Ok(None);
+    }
+    let Some(sign) = out_side(body, *cap)? else {
+        return Ok(None);
+    };
+    let Some(base) = polygon_base(body, *cap, axis, cx)? else {
+        return Ok(None);
+    };
+    let off = |x: Point3| (x - q.frame().origin()).dot(n) * sign;
+    let zone = body.resolution().zone().mm();
+    if !base
+        .uses()
+        .any(|u| off(u.start().point()) >= -zone && off(u.end().point()) >= -zone)
+    {
+        return Ok(None);
+    }
+    if body.vertices().all(|v| off(v.point()) > zone) {
+        return Err(super::MoveRefusal::NoSolid { faces: vec![*cap] }.into());
+    }
+    let mut budget = cx.budget();
+    let clipped = clip_end(body, *cap, target, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    let Ok(Some(mut done)) = clipped else {
+        cx.scratch.note_unreported(budget.used());
+        return clipped;
+    };
+    // Read the common edge on the finished body and the consumed
+    // walls from its history. A turn has no travel distance in mm.
+    let at = done
+        .body
+        .face(*cap)
+        .and_then(|f| {
+            f.uses()
+                .find(|u| u.edge().fins().any(|fin| fin.face == base.id()))
+        })
+        .and_then(|u| u.edge().middle())
+        .ok_or(MoveUnsupported::ClipSection { face: *cap })?;
+    let faces = done
+        .changes
+        .faces
+        .removed
+        .iter()
+        .map(|&face| UsedUp {
+            face,
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met: vec![*cap, base.id()],
+            asked: None,
+        })
+        .collect();
+    done.report.closed.push(Closure { faces, after: None });
+    Ok(Some(done))
+}
