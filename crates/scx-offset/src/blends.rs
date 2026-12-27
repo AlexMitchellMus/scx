@@ -94,6 +94,7 @@ use crate::error::{
 use crate::faces::{offset_surfaces, offsets_by};
 use crate::join::{Gated, Offset, extend_resolved, gate_as};
 use crate::law_wall::{self, Piece, Stretch};
+use crate::margin::outward_sign;
 use crate::read_nets::OwnSurfaces;
 use crate::round_left::Left;
 
@@ -2285,6 +2286,8 @@ pub(crate) fn with_blends(
     // hole of the part with it, is cut by the side instead; that failing too, the first stands.
     // Only that round: one the refusal names, or one that would pass the opening. Every other
     // follows as it does on its own.
+    // Never a plate's corner that cannot come off ([`is_tip`], the pin's #41009, row `PF10346`):
+    // left where it was, it is a wrong part with nothing said, so the refusal stands.
     // Only the deletion, run on the body, knows whether the gap a round leaves closes.
     // perf: a second offset, only where the first is refused or loses a hole
     let first = carried_offset(body, own, asks, carried.clone(), offsetting, None, cx);
@@ -2304,10 +2307,15 @@ pub(crate) fn with_blends(
         }
         Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
             DeleteRefusal::GapDoesNotClose { faces, .. },
-        )))) => (
-            able.into_iter().filter(|f| faces.contains(f)).collect(),
-            None,
-        ),
+        )))) => {
+            let mut staying = BTreeSet::new();
+            for c in carried.iter().filter(|c| faces.contains(&c.face)) {
+                if able.contains(&c.face) && is_tip(body, c, cx)? {
+                    staying.insert(c.face);
+                }
+            }
+            (staying, None)
+        }
         Ok(None) | Err(_) => return first,
     };
     if staying.is_empty() {
@@ -2355,6 +2363,79 @@ fn cut_rounds(
         .map(|c| c.face)
         .filter(|&f| body.face(f).is_some_and(crate::features::full_round))
         .collect()
+}
+
+/// Whether the followed round `c`, which could not be taken off, is a lug's tip, that a side moved
+/// in may cut, and not the round of a plate's corner (the pin's `met_corner` and `foot_at_end`,
+/// #41009, row `PF10346`). A corner's faces meet at a right angle or a wider one, to the pin's 2
+/// degrees; so is one, however narrow, that ends on the foot blend of a boss run over it.
+///
+/// **Cost.** Two rail normals, and one `identify` for each curved face the round ends on.
+fn is_tip(body: &Brep, c: &Carried, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
+    // (what cannot be read is no tip shown to be one: the first refusal stands)
+    let (n1, n2) = match c.supports.map(|s| rail_normal(body, c.face, s, cx)) {
+        [Ok(n1), Ok(n2)] => (n1, n2),
+        [Err(e), _] | [_, Err(e)] if e.spent() => return Err(e),
+        _ => return Ok(false),
+    };
+    if n1.dot(n2) >= -fmath::sin(PIN_TANGENCY_DEG.to_radians()) {
+        return Ok(false);
+    }
+    let ends: BTreeSet<FaceId> = neighbours(body, c.face)
+        .filter(|g| !c.supports.contains(g))
+        .collect();
+    for g in ends {
+        if is_foot(body, g, c, cx)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The faces across the edges of `f`.
+fn neighbours(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> {
+    body.face(f)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .filter(move |g| *g != f)
+}
+
+/// Whether the face `g`, which the round `c` ends on, is a blend round a boss's foot: a round with
+/// the material outside its ball, or a cone from a plane to the wall of a cylinder that stands out
+/// (a chamfer). A bore's rim, rounded or countersunk, is none.
+fn is_foot(body: &Brep, g: FaceId, c: &Carried, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(g) else {
+        return Ok(false);
+    };
+    let out = outward_sign(face);
+    let hollow = match face.surface() {
+        Surface::Cylinder(s) => s.sense().sign() * out < 0.0,
+        Surface::Torus(s) => s.sense().sign() * out < 0.0,
+        Surface::Cone(_) => {
+            let beside = |of: &dyn Fn(scx_brep::Face<'_>) -> bool| {
+                neighbours(body, g)
+                    .filter(|&n| n != c.face && !c.supports.contains(&n))
+                    .any(|n| body.face(n).is_some_and(of))
+            };
+            let post = |n: scx_brep::Face<'_>| match n.surface() {
+                Surface::Cylinder(s) => s.sense().sign() * outward_sign(n) > 0.0,
+                _ => false,
+            };
+            return Ok(beside(&post) && beside(&|n| matches!(n.surface(), Surface::Plane(_))));
+        }
+        // (which side of a fitted or stored round is hollow is not read)
+        Surface::Nurbs(_) | Surface::Procedural(_) => true,
+        _ => false,
+    };
+    if !hollow {
+        return Ok(false);
+    }
+    match scx_local::blend::identify(body, g, cx) {
+        Err(e) if e.spent() => Err(OffsetError::Local(e)),
+        Err(_) => Ok(true),
+        Ok(read) => Ok(matches!(read, Recognised::Found(_))),
+    }
 }
 
 /// The loops of the plane face `f` that open into the part: what stands along them goes down from

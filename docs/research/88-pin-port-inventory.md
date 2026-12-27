@@ -174089,3 +174089,13 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - **Left as it was** (row PF10414): where the rounds that hang together with the odd one bend both ways, the corner keeps the setback fill, on main and here, without a word. An L-step's inner corner of 0.5, 0.5 and 0.3 whose odd edge ends at a corner of both bends (`t_blend_replay::a_three_two_corner_split_across_the_mixed_passes_builds`) is one; solidcore's volume there is scx's to 7e-4 mm3. On a step of its own, inner corner of 2, 2 and 0.8, the rounds add 8.7230 mm3; rolled they would add 8.3304 (a sum of two builds, the inner corner without the round at the far end plus that end alone, so no independent truth). At 0.5, 0.5 and 0.3: 0.6674 for 0.6622. It needs the mixed blend's own passes.
 - solidcore (d3f0f86edc), same rows: refuses 70 degrees with 3 and 1.5 (`CornerEdgesNotComputed`) and 45 (`NoRoom`); at 90 and 110 it builds a fill, 9.9331 mm3 for 8.9063 and 5.0269 for 3.7125.
 - Tests: scx-blend `upright_between_rims.rs`. sampled: none new. retries: none. slow-downs: none seen; two passes take the place of one pass and a fill, not timed apart.
+
+## PF10346 as built (12-27): a plate's corner under a boss's foot is not left behind
+
+A plate's side moved in beside a boss whose foot round runs over the rounded corner next to it: the corner could not be taken off, stayed where it was and was cut by the moved side, with nothing said.
+
+- **Cause.** `with_blends`' second try (`PF8061`, the pin's #37343) leaves a round that cannot come off for the side to cut. It is meant for a lug's tip and took any lone convex round.
+- **Rule** (`blends::is_tip`, the pin's #41009, `met_corner` and `foot_at_end`), read from the body as it was: a round between faces that meet at a right angle or a wider one, to 2 degrees, is a corner's, and so is a narrower one that ends on the foot round or foot chamfer of a boss. Such a round never stays; the first refusal stands, `GapDoesNotClose`, naming it. A bore's rim over a tip is no foot.
+- **Narrower than the pin:** the pin has the rule at every refusal of its first try, here only `GapDoesNotClose` leads to a second.
+- **Open:** the right body. The foot has to come off first and go back last (the pin's #39443, where the foot runs over the corner alone; it refuses one over the side too). `scx_local::delete_faces` does not take such a foot off yet (`MixedLoops`, or a `LoopOrientation` defect). PF10364: where the corner does come off under a foot that stays, the foot can be left hanging over the corner's new place.
+- Tests: `corner_under_foot`. sampled: none. retries: none new (fewer reach `PinRetry`). slow-downs: two rail normals after a refusal, an `identify` for each curved face the round ends on.
