@@ -15,6 +15,11 @@
 //! patch is halved and both halves are asked, [`PAIRS`] pairs at most.
 //!
 //! What is not told apart is asked of the intersector as before.
+//!
+//! **What it costs.** The patches of a piece are counted before any is made, and pieces with more
+//! than [`PAIRS`] pairs between them are left to the intersector for nothing. Each patch made,
+//! each read of a net's cut and each pair looked at is paid for first, the stop looked at with it;
+//! only a piece's patches made to the last are kept.
 
 use core::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -25,9 +30,9 @@ use scx_num::{
     interval::Ivl,
     vector3d::Vec3,
 };
-use scx_surface::{BezierPatch, Hull, Surface};
+use scx_surface::{BezierPatch, CutGaps, Hull, Parts, Surface};
 
-use super::{BoxKey, Halt, box_key, spend};
+use super::{BoxKey, Halt, box_key};
 
 /// The most pairs of patches looked at for one pair of pieces: a bound on the work, not a
 /// tolerance.
@@ -142,21 +147,49 @@ fn gap(a: &Hull, b: &Hull, d: Vec3) -> f64 {
 /// The patches of one pair of faces' pieces, each made once however many asks it is in.
 #[derive(Default)]
 pub(super) struct Pieces {
-    sides: [BTreeMap<BoxKey, Option<Vec<Patch>>>; 2],
+    sides: [Side; 2],
 }
 
-/// The patches of `s` over `uv`, from `kept` where they are there; `None` where they have no
-/// certified hulls.
-fn patches<'k>(
-    kept: &'k mut BTreeMap<BoxKey, Option<Vec<Patch>>>,
-    s: &Surface,
-    uv: Extent2d,
-) -> Option<&'k [Patch]> {
-    let made = kept.entry(box_key(uv)).or_insert_with(|| {
-        let parts = s.bezier_parts_over(&uv)?;
-        parts.into_iter().map(Patch::of).collect()
-    });
-    made.as_deref()
+/// The patches of one face's pieces.
+#[derive(Default)]
+struct Side {
+    /// `None` for a piece with no certified hulls.
+    kept: BTreeMap<BoxKey, Option<Vec<Patch>>>,
+    gaps: CutGaps,
+}
+
+/// `units` of `budget` charged and `stop` looked at.
+fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    stop.check().map_err(|_| Halt::Cancelled)?;
+    budget.charge(units).map_err(|_| Halt::Exhausted)
+}
+
+impl Side {
+    /// How many patches `s` has over `uv`, and their parts where they are not made yet; `None`
+    /// where they are more than [`PAIRS`] or have no certified hulls.
+    fn counted<'s>(&self, s: &'s Surface, uv: Extent2d) -> Option<(usize, Option<Parts<'s>>)> {
+        if let Some(made) = self.kept.get(&box_key(uv)) {
+            return Some((made.as_ref()?.len(), None));
+        }
+        let parts = s.bezier_parts_over(&uv, PAIRS)?;
+        Some((parts.len(), Some(parts)))
+    }
+
+    /// The patches over `uv`, made of `parts` where they are not kept.
+    fn made(
+        &mut self,
+        uv: Extent2d,
+        parts: Option<Parts<'_>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<&[Patch]>, Halt> {
+        let key = box_key(uv);
+        if let Some(parts) = parts {
+            let made = parts.made(&mut self.gaps, |units| pay(units, budget, stop), Patch::of)?;
+            self.kept.insert(key, made);
+        }
+        Ok(self.kept.get(&key).and_then(Option::as_deref))
+    }
 }
 
 impl Pieces {
@@ -175,13 +208,20 @@ impl Pieces {
         if !surfaces.into_iter().all(net) {
             return Ok(false);
         }
+        stop.check().map_err(|_| Halt::Cancelled)?;
         let ([sa, sb], [ea, eb], [first, second]) = (surfaces, boxes, &mut self.sides);
-        let (Some(a), Some(b)) = (patches(first, sa, ea), patches(second, sb, eb)) else {
+        let (Some((na, a)), Some((nb, b))) = (first.counted(sa, ea), second.counted(sb, eb)) else {
             return Ok(false);
         };
-        if a.is_empty() || b.is_empty() || a.len() * b.len() > PAIRS {
+        if na.saturating_mul(nb) > PAIRS {
             return Ok(false);
         }
+        let Some(a) = first.made(ea, a, budget, stop)? else {
+            return Ok(false);
+        };
+        let Some(b) = second.made(eb, b, budget, stop)? else {
+            return Ok(false);
+        };
         let mut todo: Vec<(&Patch, &Patch)> = Vec::new();
         for x in a {
             todo.extend(b.iter().map(|y| (x, y)));
@@ -191,7 +231,7 @@ impl Pieces {
             if left == 0 {
                 return Ok(false);
             }
-            spend(budget, stop)?;
+            pay(1, budget, stop)?;
             left -= 1;
             if x.apart(y, reach) {
                 continue;
@@ -379,12 +419,122 @@ mod tests {
         let got = ask(&a, &across, &mut budget);
         assert!(matches!(got, Ok(false)), "{got:?}");
         assert!((2..=PAIRS as u64).contains(&budget.used()));
-        let got = ask(&a, &across, &mut Budget::new(1));
+        // two patches made, one pair looked at
+        let got = ask(&a, &across, &mut Budget::new(3));
         assert!(matches!(got, Err(Halt::Exhausted)), "{got:?}");
         let stop = Stop::new();
         stop.set();
         let mut budget = Budget::unlimited();
         let got = Pieces::default().apart([&a, &across], [whole(); 2], REACH, &mut budget, &stop);
         assert!(matches!(got, Err(Halt::Cancelled)), "{got:?}");
+    }
+
+    /// A net of `spans` flat spans along `u`, the points `row` as `(x, z)`, drawn along `y` from
+    /// 10000 to 10001.
+    fn drawn(row: &[[f64; 2]]) -> NurbsSurface<3> {
+        let n = row.len();
+        #[allow(clippy::cast_precision_loss)]
+        let inner = (1..n - 1).map(|i| i as f64 / (n - 1) as f64);
+        let u: Vec<f64> = [0.0, 0.0]
+            .into_iter()
+            .chain(inner)
+            .chain([1.0, 1.0])
+            .collect();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = row
+            .iter()
+            .flat_map(|&[x, z]| [[x, 1e4, z], [x, 10001.0, z]]);
+        let points = Net::new(n, 2, points.collect()).unwrap();
+        NurbsSurface::new(KnotVector::new(1, u).unwrap(), v, points, None).unwrap()
+    }
+
+    fn wall(x: f64) -> Surface {
+        Surface::Nurbs(Arc::new(drawn(&[[x, -1.0], [x, 1.0]])))
+    }
+
+    /// A closed net whose two sides are 5e-6 apart at the cut, and a wall 6e-6 from the side the
+    /// point on the cut is read from: within the reach on the net's own copy as on the next, from
+    /// both ends of it, and told apart further off.
+    #[test]
+    fn a_wall_within_the_reach_of_a_cuts_other_side_is_not_told_apart() {
+        let far = 5e-6;
+        let ring = |rows: [[f64; 2]; 5], axis| {
+            let n = drawn(&rows);
+            let n = if axis == ParamAxis::U { n } else { n.swapped() };
+            Surface::Nurbs(Arc::new(n.with_stated_period(axis).unwrap()))
+        };
+        let rows = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [far, 0.0]];
+        let mut back = rows;
+        back.reverse();
+        let stop = Stop::new();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            // the quarter whose own row is the one 5e-6 off: the last, or the first reversed
+            for (rows, from) in [(rows, 0.75), (back, 0.0)] {
+                let a = ring(rows, axis);
+                for turn in [0.0, 1.0, -1.0] {
+                    let (lo, hi) = (from + turn, from + turn + 0.25);
+                    let uv = match axis {
+                        ParamAxis::U => Extent2d::from_bounds(lo, 0.0, hi, 1.0),
+                        ParamAxis::V => Extent2d::from_bounds(0.0, lo, 1.0, hi),
+                    }
+                    .unwrap();
+                    for (x, parted) in [(-6e-6, false), (-1.6e-5, true)] {
+                        let b = wall(x);
+                        for ([s, t], [e, f]) in
+                            [([&a, &b], [uv, whole()]), ([&b, &a], [whole(), uv])]
+                        {
+                            let mut budget = Budget::unlimited();
+                            let got =
+                                Pieces::default().apart([s, t], [e, f], REACH, &mut budget, &stop);
+                            assert!(
+                                matches!(got, Ok(p) if p == parted),
+                                "{axis:?} {lo} {x}: {got:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Patches are counted before one is made and paid for one by one: past the limit nothing is
+    /// made or paid, and an ask that ends early keeps no part of a list.
+    #[test]
+    fn patches_are_counted_first_and_only_whole_lists_are_kept() {
+        let long = |spans: u32| {
+            let row: Vec<[f64; 2]> = (0..=spans).map(|i| [f64::from(i), 0.0]).collect();
+            Surface::Nurbs(Arc::new(drawn(&row)))
+        };
+        let (one, stop) = (wall(-1.0), Stop::new());
+        for spans in [65, 512, 2048] {
+            let (mut pieces, mut budget) = (Pieces::default(), Budget::new(0));
+            let s = long(spans);
+            let got = pieces.apart([&s, &one], [whole(); 2], REACH, &mut budget, &stop);
+            assert!(matches!(got, Ok(false)), "{spans}: {got:?}");
+            assert_eq!(budget.used(), 0);
+            assert!(pieces.sides.iter().all(|s| s.kept.is_empty()));
+        }
+        let eight = long(8);
+        for (units, whole_lists) in [(0, [0, 0]), (7, [0, 0]), (8, [1, 0]), (9, [1, 1])] {
+            let (mut pieces, mut budget) = (Pieces::default(), Budget::new(units));
+            let got = pieces.apart([&eight, &one], [whole(); 2], REACH, &mut budget, &stop);
+            assert!(matches!(got, Err(Halt::Exhausted)), "{units}: {got:?}");
+            assert_eq!([0, 1].map(|i| pieces.sides[i].kept.len()), whole_lists);
+            // what was kept is not paid for again
+            let mut more = Budget::unlimited();
+            let got = pieces.apart([&eight, &one], [whole(); 2], REACH, &mut more, &stop);
+            assert!(matches!(got, Ok(true)), "{got:?}");
+            let kept = [8, 1].iter().zip(whole_lists).map(|(n, k)| n * k as u64);
+            assert_eq!(more.used() + kept.sum::<u64>(), 17);
+        }
+        stop.set();
+        for spans in [8, 65, 2048] {
+            let mut pieces = Pieces::default();
+            let mut budget = Budget::unlimited();
+            let s = long(spans);
+            let got = pieces.apart([&s, &one], [whole(); 2], REACH, &mut budget, &stop);
+            assert!(matches!(got, Err(Halt::Cancelled)), "{spans}: {got:?}");
+            assert!(pieces.sides.iter().all(|s| s.kept.is_empty()) && budget.used() == 0);
+        }
     }
 }

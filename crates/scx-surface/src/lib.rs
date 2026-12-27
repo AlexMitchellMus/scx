@@ -236,7 +236,7 @@ pub use health::{
     flat_corners, internal_pole_of, net_turns_back, nurbs_health, partials_flat, procedural_health,
     step_has_direction, step_rounding, step_turns_back,
 };
-pub use hull::{BezierPatch, Hull, Hulls};
+pub use hull::{BezierPatch, CutGaps, Hull, Hulls, Parts};
 pub use intersect::{
     ClosedCrossing, Contact, CurveSurfaceHit, MeetBy, OnSurface, PathPlaneError, PathPlaneMeet,
     PathPoint, closed_crossing, curve_on_surface, curve_within_nurbs, intersect_curve,
