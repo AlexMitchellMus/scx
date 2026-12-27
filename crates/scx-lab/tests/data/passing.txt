@@ -552,6 +552,7 @@ scx two_bosses_on_plate a_design
 scx two_bosses_on_plate b_design
 scx two_cylinders end_on_both_ways
 scx two_cylinders end_on_both_ways_nurbs
+scx two_cylinders end_on_both_ways_prove
 scx two_cylinders lean60_chamfer
 scx two_cylinders lean60_chamfer_nurbs
 scx two_cylinders round_17_pin_refuses

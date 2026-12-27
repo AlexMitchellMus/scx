@@ -65,7 +65,8 @@
 //! so the regularity proof cannot clear it. The span may keep more rows that are not points
 //! where they all run the same way across (PF8076): a chamfer between two faces that turn
 //! tangent narrows to its end as the square of the way left, so of a cubic span's four rows
-//! two are the end's point and two are not.
+//! two are the end's point and two are not. A rational row's points are its stored numerators
+//! divided by its weights, so an inner one may stand a rounding off the row's ends (PF9975).
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -75,7 +76,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_DEG};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::closure::{Tol, closes};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, PlanarFold, Regularity, TrimSide};
 
@@ -524,20 +525,25 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 
 /// How many rows of the net along `axis` at its low and its high end make a pole of that side (0
 /// for a side that is no such pole), `points` saying which rows are point sized: in the end's whole
-/// Bezier span the rows from the side on that are points, two at least, where each of them is one
-/// control point throughout, the span ends in a knot of full multiplicity (or is the only one) and
-/// the rows left, one at least, are not points. On the span `S(t, .) = (point sum + sum B_k(t) w_k
-/// Q_k(.)) / W(t, .)`, its numerator the stored homogeneous points, with `B_k` the basis functions
-/// of the rows `Q_k` left, which are 0 on the side only. The point sum has no width where the point
-/// rows' stored homogeneous points are equal (their quotients are rounded, and two that round alike
-/// may differ), so that is asked of them: throughout in the first case below, of each row's first
-/// and last in the second. Where one row is left and each row has one weight, every other iso line
-/// is a copy of it. Where the rows left all run one way across ([`one_way`]) and each row's first
-/// and last weights are one, the iso line's two ends share `W`, and each `Q_k` takes them apart by
-/// a positive way along one direction, so their positive sum does too (the knots across clamped, so
-/// the rows' ends are the iso lines'). Either way no other iso line is a point. A row whose points
-/// differ at all, however little, is no such row: near the side it outweighs the rows left, and can
-/// cancel them there. A way whose sign its enclosure does not decide is none.
+/// Bezier span the rows from the side on are points, two at least, where each of them is one
+/// control point throughout, its inner ones to the rounding of their division
+/// ([`step_within_rounding`]), the span ends in a knot of full multiplicity (or is the only one)
+/// and the rows left, one at least, are not points. On the span `S(t, .) = (point sum + sum B_k(t)
+/// w_k Q_k(.)) / W(t, .)`, its numerator the stored homogeneous points, with `B_k` the basis
+/// functions of the rows `Q_k` left, which are 0 on the side only. The point sum has no width where
+/// the point rows' stored homogeneous points are equal (their quotients are rounded, and two that
+/// round alike may differ), so that is asked of them: throughout in the first case below, of each
+/// row's first and last on every span across in the second. Where one row is left, each row has one
+/// weight and the point rows' quotients are equal too, every other iso line is a copy of it, still
+/// where it stands still (not looked for). Rows whose quotients differ by their rounding are not
+/// let by so, but asked as the second case. In that case every knot across is full, so the
+/// net falls into Bezier spans across ([`bezier_ends`]), each proved by itself: where the rows left all
+/// run one way over it ([`one_way`]) and each row's weights at its two ends are one, the iso line's
+/// points there share `W`, and each `Q_k` takes them apart by a positive way along one direction, so
+/// their positive sum does too. No span of another iso line is a point then, whatever its inner
+/// control points are; the line's outer ends alone say nothing of a span between them. A row whose first and last differ at all, however little, is no such row:
+/// near the side it outweighs the rows left, and can cancel them there. A way whose sign its
+/// enclosure does not decide is none.
 fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2] {
     /// Row `i` along `axis` of `net`, no entries past its end.
     fn along<T: Copy>(net: &Net<T>, axis: ParamAxis, i: usize) -> Vec<T> {
@@ -547,12 +553,10 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         }
     }
     let p = s.degree(axis);
-    let clamped = s
-        .knot_vector(match axis {
-            ParamAxis::U => ParamAxis::V,
-            ParamAxis::V => ParamAxis::U,
-        })
-        .is_clamped();
+    let ends = bezier_ends(s.knot_vector(match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    }));
     let runs: Vec<usize> = s
         .knot_vector(axis)
         .knots()
@@ -563,12 +567,6 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
     let one_weight = |i: usize| {
         s.weights()
             .is_none_or(|w| along(w, axis, i).windows(2).all(|w| w.first() == w.last()))
-    };
-    let ends_weigh_alike = |i: usize| {
-        s.weights().is_none_or(|w| {
-            let w = along(w, axis, i);
-            w.first() == w.last()
-        })
     };
     // the homogeneous points, a surface without weights its own points at weight 1
     let homogeneous = |i: usize| -> Vec<([f64; 3], f64)> {
@@ -584,14 +582,20 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         }
     };
     let alike = |i: usize| homogeneous(i).windows(2).all(|w| w.first() == w.last());
-    let ends_alike = |i: usize| {
-        let row = homogeneous(i);
-        row.first() == row.last()
-    };
-    let one_point = |i: usize| {
+    let same = |i: usize| {
         along(s.points(), axis, i)
             .windows(2)
             .all(|w| w.first() == w.last())
+    };
+    let one_point = |i: usize| {
+        let row = along(s.points(), axis, i);
+        row.first().is_some_and(|&a| {
+            let a = Point3::from_array(a);
+            row.iter().all(|&b| {
+                let b = Point3::from_array(b);
+                (b - a).length() <= step_within_rounding(a, b)
+            })
+        })
     };
     let last = runs.len().saturating_sub(1);
     [false, true].map(|high| {
@@ -610,36 +614,63 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         let m = (0..=p)
             .take_while(|&k| row(k).and_then(|i| points.get(i)) == Some(&true))
             .count();
-        let left = || (m..=p).map(|k| row(k).map_or_default(homogeneous));
+        let every_span_runs = || {
+            let rows: Vec<_> = (0..=p)
+                .map(|k| row(k).map_or_default(homogeneous))
+                .collect();
+            ends.as_ref().is_some_and(|ends| {
+                ends.windows(2).all(|e| match *e {
+                    [a, b] => one_way(rows.iter().map(|r| Some([*r.get(a)?, *r.get(b)?])), m),
+                    _ => false,
+                })
+            })
+        };
         let pole = span
             && (2..=p).contains(&m)
             && (m..=p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&false))
             && (0..m).all(|k| row(k).is_some_and(one_point))
             && (m == p
-                && (0..m).all(|k| row(k).is_some_and(alike))
+                && (0..m).all(|k| row(k).is_some_and(|i| same(i) && alike(i)))
                 && (0..=p).all(|k| row(k).is_some_and(one_weight))
-                || clamped
-                    && (0..m).all(|k| row(k).is_some_and(ends_alike))
-                    && (0..=p).all(|k| row(k).is_some_and(ends_weigh_alike))
-                    && one_way(left()));
+                || every_span_runs());
         if pole { m } else { 0 }
     })
 }
 
-/// Whether every one of `rows`, homogeneous control points whose first and last have one weight,
-/// goes from its first to its last by more than [`NET_TOL`] along one direction, the last row's
-/// own way: proved, each way enclosed from the stored numerators.
-fn one_way(rows: impl DoubleEndedIterator<Item = Vec<([f64; 3], f64)>>) -> bool {
-    let rows: Vec<_> = rows.collect();
-    let Some([(a, _), .., (b, _)]) = rows.last().map(Vec::as_slice) else {
+/// The control points at the ends of the Bezier spans of a net's rows with the knots `k` along them,
+/// in order; `None` where an end or a knot between is not full, so a span's end is no control point.
+fn bezier_ends(k: &KnotVector) -> Option<Vec<usize>> {
+    let p = k.degree();
+    let runs: Vec<usize> = k
+        .knots()
+        .chunk_by(|a, b| a == b)
+        .map(<[f64]>::len)
+        .collect();
+    let [first, inner @ .., last] = runs.as_slice() else {
+        return None;
+    };
+    (*first == p + 1 && *last == p + 1 && inner.iter().all(|&m| m == p))
+        .then(|| (0..=inner.len() + 1).map(|i| i * p).collect())
+}
+
+/// Whether on one Bezier span across, `rows` its rows' two end control points, homogeneous, each of the
+/// first `m` ends in the very point it begins with, and every other one, its two ends of one weight,
+/// goes from the first to the last by more than [`NET_TOL`] along one direction, the last row's own
+/// way: proved, each way enclosed from the stored numerators.
+fn one_way(
+    rows: impl DoubleEndedIterator<Item = Option<[([f64; 3], f64); 2]>> + Clone,
+    m: usize,
+) -> bool {
+    let Some(Some([(a, _), (b, _)])) = rows.clone().next_back() else {
         return false;
     };
-    let d: [f64; 3] = core::array::from_fn(|i| part(b, i) - part(a, i));
+    let d: [f64; 3] = core::array::from_fn(|i| part(&b, i) - part(&a, i));
     let length = Vec3::new(d[0], d[1], d[2]).length();
-    rows.iter().all(|row| match row.as_slice() {
-        [(a, w), .., (b, _)] => {
+    rows.enumerate().all(|(i, row)| match row {
+        Some([a, b]) if i < m => a == b,
+        Some([(a, w), (b, v)]) if w == v => {
             let way = (0..3).fold(Ivl::from(0.0), |s, i| {
-                s + (Ivl::from(part(b, i)) - Ivl::from(part(a, i))) * Ivl::from(part(&d, i))
+                s + (Ivl::from(part(&b, i)) - Ivl::from(part(&a, i))) * Ivl::from(part(&d, i))
             });
             way.lo > NET_TOL * w * length
         }

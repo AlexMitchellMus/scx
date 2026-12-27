@@ -173219,3 +173219,25 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - Measured, release build, instructions: 18 steps and models (rounds, Booleans, full checks, STEP files, lab cases) within 0.1% of before, one 0.6% dearer (4 million instructions); two rounds of a tapered bore the same, in release and in the dev profile without incremental compilation. So it is no gain for a user or for CI.
 - The same bits: 313 million pairs of intervals through ten operations on x86-64 and x86-64-v3, 23 million on wasm32 and aarch64.
 - pin: not compared; no operation or route changes. sampled: none. retries: none. slow-downs: none.
+
+## PF9975 as built (2026-12-26, #707, for #700)
+
+- A round whose radius runs to zero with a flat slope has two or three rows of control points at its tip that are one point. The Full check
+  took the inner ones for a collapse inside the face (`DegenerateRow`).
+- **The check** (`scx-surface/src/health.rs`): the rows from a side on that are points say nothing of the other iso lines if, on every span across, every row left has its
+  last control point apart from its first, all along one direction, with equal weights at the two. Then no span of another iso line is a point, whatever the inner control points
+  are. It is asked span by span, and only where every knot across is full: a line whose outer ends part can still have a span between them that is one point
+  (t2's net, a test at heights 0 and 2^30). The point rows' span ends have to be equal as stored; an inner point may be a rounding off, as it is a quotient. A width at a point row's
+  span end, however small, keeps the flag. Folds are judged by their own test, as before.
+- **The round** (`blend/net.rs`, `flat_tip`): on a body off the axes the rows at the tip had a width of rounding, which can point back across.
+  Rows that are one point to 1024 eps are stored as one. The span's certificate is taken of those very rows, so its bound holds with the move in it; no claim is made of point rows in any other net.
+- **Table**, 1,914 rounds (eleven laws, r 0.01 to 30, 30 to 171 degrees, turned, 1e3 and further out), against the check alone:
+  629 lose their false flag in Prove and 614 in Sample, no other row changes. Volumes are those of the integral to 1e-6 in all but 197 rows, the same before; the largest is 1.4e-4 off.
+  About 370,000 nets of one span across made to deceive the check: none with a collapsed inner iso line passes. Of 5,770 nets of two to four spans across, main's rule and this one asked of each,
+  3,303 have a span planted as a point. This rule passes 112 of them, each of which main passes too; main passes 58 more. Those that still pass have one row left and point rows that are exact, the first case below.
+- One row left, one weight a row and the point rows' stored points and quotients all equal: main's own case, let by as before without the question for each span. Rows whose quotients are only near each other are asked
+  (t2's second net: `1.5 + 2 eps` and `1.5 + 3 eps` at weight 1.5 have one numerator).
+- The lab's `two_cylinders` point `end_on_both_ways_prove` (a round that narrows to nothing at two smooth points) is the same body as before, at its derived volume; the check left three places of it undecided and leaves none now.
+- Tests: scx-blend `law.rs` (two), scx-surface `health/tests.rs`. sampled: none new. retries: none.
+- Left, all as before: a net whose one row left has a span that stands still, as above; the mesh of such a round can end in `Refinement` (the issue's cube at radius 20 and 30, not at 1, 2 and 10); 626 of the 1,914 rounds are refused, mostly on turned blocks, of which the pin builds
+  radius 20; a cubic zero leaves its rails' crossing undecided; far out the surface is flagged `NearlySingular`, as with linear laws.
