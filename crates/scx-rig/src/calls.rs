@@ -14,7 +14,7 @@
 //! - `op`, `options` (the arguments as values) and `options_debug` (their `Debug` when
 //!   captured: each rebuilt argument must print the same, so an argument read wrongly is an
 //!   [`InputError`], never a silently different call), `settings` and `resolution`;
-//! - `operands`: each a `role` and a `file` relative to the root;
+//! - `operands`: each a unique `role` and a `file` relative to the root. Roles may share a file;
 //! - `expect`: `outcome` `ok` or `refused`; `result_passes_full_check` (the body passes
 //!   [`crate::check::verdict`]: clean or warned; a finding kind an operand already fails with
 //!   is reported `operand-dirty`, not failed); `verdict_passes` (a check's own findings read
@@ -27,6 +27,7 @@
 //! changes for the better (or equally well) passes too.
 
 use core::fmt;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use scx_boolean::{BooleanOp, Membership};
@@ -1261,7 +1262,7 @@ fn inside(file: &str) -> Read<&str> {
 ///
 /// # Errors
 ///
-/// [`InputError`] where the case or an operand cannot be read.
+/// [`InputError`] where the case or an operand cannot be read, or an operand role repeats.
 pub fn load(root: &Path, rel: &str) -> Read<Loaded> {
     let text =
         std::fs::read_to_string(root.join(inside(rel)?)).map_err(|e| format!("{rel}: {e}"))?;
@@ -1286,13 +1287,18 @@ pub fn load(root: &Path, rel: &str) -> Read<Loaded> {
             Resolution::new(Length::from_mm(r)).ok_or("resolution: not a resolution")?,
         ),
     };
+    let mut roles = BTreeSet::new();
     let mut bodies = Vec::new();
     let mut texts = Vec::new();
     for o in get(&case, "operands")
         .as_array()
         .ok_or("operands: not a list")?
     {
-        let role = word(get(o, "role"), "role")?.to_owned();
+        let role = word(get(o, "role"), "role")?;
+        if !roles.insert(role) {
+            return Err(format!("duplicate operand role {role}").into());
+        }
+        let role = role.to_owned();
         let file = inside(word(get(o, "file"), "file")?)?;
         let bytes = std::fs::read(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
         if has_ext(file, "scxb") {
