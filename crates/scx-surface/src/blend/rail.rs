@@ -2064,7 +2064,7 @@ impl Blend {
     /// on its face's side of the edge (row `PF5703`, `station::held_seed`).
     #[must_use]
     pub fn seed_toward(&self, cur: &RailKnot, t: f64) -> [Point2; 2] {
-        if matches!(self.size(), Size::Chords(_)) {
+        if self.size().from_edge() {
             station::held_seed(self, &cur.near(), t)
         } else {
             cur.ahead(t - cur.t())
@@ -2661,9 +2661,10 @@ impl Blend {
         }
     }
 
-    /// Whether it is a chamfer held by its feet's distances from the edge ([`Size::Chords`]).
+    /// Whether it is a chamfer held from the edge ([`Size::from_edge`]), by its feet's distances or by
+    /// one and an angle: neither has a closed rate along `t` ([`station::drift`]).
     pub(super) const fn held_by_distance(&self) -> bool {
-        matches!(self.size(), Size::Chords(_))
+        self.size().from_edge()
     }
 
     /// The feet's rate along `t` at `t` (feet `x` there, not proved), in `f64` with no proof:
@@ -3086,7 +3087,9 @@ impl Blend {
     /// ([`Blend::feet_from`]), with no proof: the knot of the pin's sampled trace as its
     /// `blend::fillet_solver` solves it, for the trace the caller samples (row PF3872). The
     /// feet are the same values as [`Blend::station_from`]'s from the same seed, wherever that
-    /// one answers; [`Blend::knot_station`] proves them where a station is needed.
+    /// one answers and Newton's first stop lies in the box proved there (where it does not, the
+    /// station's Newton runs on to the root); [`Blend::knot_station`] proves them where a
+    /// station is needed.
     ///
     /// # Errors
     ///
@@ -3160,14 +3163,16 @@ impl Blend {
     /// The farthest the ball's centre stands off a support anywhere over `[a, b]` of the spine,
     /// on whichever side of a line of it: the size's greatest length by magnitude (a chord's or a
     /// conic's offsets may be signed), or a radius law's largest there. Infinite for a size whose offsets follow the angle between the supports (a chord
-    /// width, setbacks): no station's offsets bound the next one's (t2 1222zP).
+    /// width, setbacks, a distance and angle): no station's offsets bound the next one's (t2 1222zP).
     pub(super) fn reach(&self, [a, b]: [f64; 2]) -> f64 {
         match self.size() {
             Size::Constant(_) | Size::Offsets(_) | Size::Chords(_) => self.size().farthest().mm(),
             Size::Law(law) if law.measure() == Measure::Radius => {
                 law.range(a, b).map_or(f64::INFINITY, Ivl::mag)
             }
-            Size::ChordWidth(_) | Size::Setbacks(_) | Size::Law(_) => f64::INFINITY,
+            Size::ChordWidth(_) | Size::Setbacks(_) | Size::Angled { .. } | Size::Law(_) => {
+                f64::INFINITY
+            }
         }
     }
 
@@ -3286,8 +3291,9 @@ impl Blend {
     }
 
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
-    /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed, so the
-    /// same values, bit for bit, the proof added.
+    /// ([`Blend::rail_knot_sampled_from`]) [`Blend::station_from`] from the same seed: the
+    /// same values, bit for bit, the proof added, except where Newton stopped outside the box
+    /// proved there and the station ran on to the same root.
     ///
     /// # Errors
     ///

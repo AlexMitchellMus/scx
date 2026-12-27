@@ -200,7 +200,7 @@ mod tip;
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
-use crate::flat::{Flats, line_of};
+use crate::flat::{Flats, Halt, line_of};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
@@ -298,23 +298,40 @@ impl core::fmt::Display for CreaseError {
 
 /// The plan's first [`Overflow::Leaves`] the crease trim is for: every overflow a rail
 /// leaving and one of them not past a cap. `None` leaves the plan to [`crate::plan_overflow`].
-pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn leaves(
+    body: &Brep,
+    plan: &Plan,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Overflow>, Halt> {
     let all = plan.overflows();
     if !all
         .iter()
         .all(|o| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. }))
     {
-        return None;
+        return Ok(None);
     }
-    all.iter().copied().find(|o| match o {
-        Overflow::Leaves { chain, run, leave } => !past_cap(body, plan, *chain, *run, leave),
-        Overflow::Off { .. } => true,
-        Overflow::Unsettled { .. }
-        | Overflow::End { .. }
-        | Overflow::Crosses { .. }
-        | Overflow::UsesUp { .. }
-        | Overflow::Touches { .. } => false,
-    })
+    for o in all {
+        let takes = match o {
+            Overflow::Leaves { chain, run, leave } => {
+                !past_cap(body, plan, (*chain, *run, leave), budget, stop)?
+            }
+            Overflow::Off { .. } => true,
+            Overflow::Unsettled { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => false,
+        };
+        if takes {
+            return Ok(Some(*o));
+        }
+    }
+    Ok(None)
 }
 
 /// The section of one round at the edge's start, and the round's surface.
@@ -4809,6 +4826,9 @@ fn section(
                             at
                         }
                     }
+                    Err(e) if crate::carry_on::stops(e.kind()) => {
+                        return Err(crate::carry_on::stopped(e.kind(), cx));
+                    }
                     Err(_) => return Ok(Err(RollWhy::Section)),
                 }
             }
@@ -5792,8 +5812,8 @@ fn strip_stays(
         ) {
             Ok(Some(Asked::Past | Asked::Open(_))) => return Ok(true),
             Ok(Some(Asked::Within) | None) => {}
-            Err(crate::flat::Halt::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(crate::flat::Halt::Stopped) => return Err(InsertError::Stopped),
+            Err(Halt::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(Halt::Stopped) => return Err(InsertError::Stopped),
         }
     }
     Ok(false)
@@ -6639,17 +6659,20 @@ fn curved_tangents(
 /// (rows `PF899`, `PF978`, `PF984`; module docs): `g`'s plane ([`plane_cap`]), as the pin caps a
 /// rail that runs out, in its second pass on the body the overflowing rounds left
 /// (`overflow_first`). What `r`'s section has past the plane is left standing; another round
-/// may take it or not. Refused ([`RollWhy::Corner`]) for a turned round or an edge along the
-/// plane.
+/// may take it or not. On a curved end face whose solid the edge runs outside of (a plug's
+/// cylinder standing on the edge's end, row `PF9077`) the cap is that surface continued
+/// ([`end_wall`]), as at an end where every rail meets the end face ([`curved_cap`]). Refused
+/// ([`RollWhy::Corner`]) for a turned round, an edge along the plane, or another surface.
 fn ran_out(body: &Brep, r: &Round, (v, at): (VertexId, Point3), g: FaceId) -> Check<Cut> {
     let refused = RollWhy::Corner { vertex: v };
-    let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface) else {
-        return Err(refused);
-    };
     if r.turned.is_some() {
         return Err(refused);
     }
-    plane_cap(r, v, at, g, p.frame().z().into()).ok_or(refused)
+    let cut = match body.face(g).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => plane_cap(r, v, at, g, p.frame().z().into()),
+        _ => end_wall(body, r, v, at, g, None).filter(|c| c.end_wall.is_some_and(|w| !w.inside)),
+    };
+    cut.ok_or(refused)
 }
 
 /// The straight round `r` capped at its end vertex `v` (at `at`) on the plane of end face
