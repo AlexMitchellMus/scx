@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use scx_p21::part42::geom::Solid;
 use scx_step::pmi::{self, Item, on_bodies};
 use scx_step::validation::{Found, Measured, Outcome, PartBodies, PartItem, compare};
 use scx_step::write::{Body, WriteOptions, write_bodies};
@@ -93,10 +92,11 @@ fn the_turned_block_keeps_its_three_lengths_and_both_places() {
     let [block] = &got.built[..] else {
         panic!("expected one block")
     };
-    let Some(Solid::Block { position, size }) = block.source_solid.as_deref() else {
+    let Some(Solid::Block { position, size }) = block.source_solid.as_deref().map(|s| s.solid)
+    else {
         panic!("missing block source");
     };
-    assert_eq!(*size, [10., 20., 30.]);
+    assert_eq!(size, [10., 20., 30.]);
     assert_eq!(position.origin, TURNED.at);
     assert_eq!(position.axis, Some(TURNED.z));
     assert_eq!(position.ref_direction, Some(TURNED.x));
@@ -162,7 +162,7 @@ fn the_others_keep_their_numbers() {
     assert!(part.source_solid.is_none());
     assert_eq!(got.built[1].entity, 9040);
     assert!(matches!(
-        got.built[1].source_solid.as_deref(),
+        got.built[1].source_solid.as_deref().map(|s| s.solid),
         Some(Solid::Sphere { .. })
     ));
     let linked = on_bodies(&pmi::read(&exchange(&text)), &got.built);

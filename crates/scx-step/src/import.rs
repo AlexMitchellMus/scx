@@ -17,6 +17,7 @@ use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_p21::P21Error;
+use scx_p21::part42::geom::Solid;
 use scx_planar::CurveRegionsError;
 use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
@@ -1213,14 +1214,14 @@ pub struct Built {
     pub kind: SolidOrSheet,
     /// The body.
     pub body: Brep,
-    /// The primitive or sweep at [`Self::entity`], in part coordinates (mm, radians),
-    /// before build corrections. Absent for bodies given by their boundaries. A sweep
-    /// refers to its area or face in the original [`scx_p21::Exchange`].
+    /// The primitive or sweep the file gives the body by; `None` for one given by its faces,
+    /// and for one the import-time heal changed ([`Note::Healed`], [`Note::CuspsHealed`]).
     ///
-    /// For a product body, [`crate::ProductTree::placements_of`] takes the entity id
-    /// and gives each occurrence and its world transform. The source describes the
-    /// import only and does not track later edits.
-    pub source_solid: Option<Box<scx_p21::part42::geom::Solid>>,
+    /// The body is of these sizes, and in this place in its part, but for what
+    /// [`notes`](Self::notes) say was moved. Where the part is in the world, and at what scale,
+    /// [`ProductTree::placements_of`](crate::ProductTree::placements_of) says of
+    /// [`entity`](Self::entity). It is what was read: a later edit of the body does not change it.
+    pub source_solid: Option<Box<SourceSolid>>,
     /// The faces built on a quadric the file wrote as another kind, with the proved
     /// deviation, in the file's order.
     pub recognized: Vec<Recognition>,
@@ -1251,6 +1252,19 @@ pub struct Built {
     /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
     /// wrote it.
     pub surfaces: Option<AsSurfaces>,
+}
+
+/// The construction a file gives a body by ([`Built::source_solid`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SourceSolid {
+    /// The entity that gives it: the body's own, or the primitive that is the tree of the body's
+    /// `CSG_SOLID`. Several bodies may have one primitive.
+    pub entity: u64,
+    /// Its sizes and placement as the file has them, in millimetres and radians, in the frame of
+    /// the part. A sweep names its area or face by entity id, in the
+    /// [`Exchange`](scx_p21::Exchange) that was read.
+    pub solid: Solid,
 }
 
 /// Why a body is a sheet of its faces and not the body the file wrote: its build's refusal,

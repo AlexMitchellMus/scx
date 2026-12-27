@@ -20,6 +20,8 @@ mod files;
 mod numbers;
 #[path = "solids/primitives.rs"]
 mod primitives;
+#[path = "solids/source.rs"]
+mod source;
 #[path = "solids/swept.rs"]
 mod swept;
 #[path = "solids/trees.rs"]
@@ -33,6 +35,7 @@ use scx_check::{Scope, check};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
+use scx_p21::part42::geom::Solid;
 use scx_p21::{Exchange, parse};
 use scx_step::write::{Body, Colour, FaceName, WriteOptions, write_bodies};
 use scx_step::{
@@ -415,15 +418,16 @@ fn holds_in(kind: &str, row: &Row) {
                     panic!("{what}: {} bodies", got.built.len());
                 };
                 assert_eq!((b.entity, &b.name[..]), (40, NAME), "{what}");
-                // In particular, keep the original swept face or area id and axis,
-                // even when building the solid needed a different frame.
+                // What it was made from is what the file has, with the swept area or face and the
+                // axis as written, also where the build needed another frame.
                 let units = got.read.bodies[0].context.units;
                 let reader = scx_p21::part42::read::Reader::new(&ex, units);
-                let source = match reader.solid(40).unwrap() {
-                    scx_p21::part42::geom::Solid::Csg { root } => reader.solid(root).unwrap(),
-                    source => source,
+                let (entity, solid) = match reader.solid(40).unwrap() {
+                    Solid::Csg { root } => (root, reader.solid(root).unwrap()),
+                    solid => (40, solid),
                 };
-                assert_eq!(b.source_solid.as_deref(), Some(&source), "{what}");
+                let source = b.source_solid.as_deref().unwrap();
+                assert_eq!((source.entity, source.solid), (entity, solid), "{what}");
                 assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
                 assert_eq!((&b.notes[..], &b.raised[..]), (&[][..], &[][..]), "{what}");
                 let looks = scx_step::presentation::presentation(&ex);
@@ -437,6 +441,7 @@ fn holds_in(kind: &str, row: &Row) {
                 assert_eq!(b.body.faces().count(), row.faces, "{what}");
                 let (m, mm) = (measure(&b.body), unit.mm());
                 let (volume, area) = (row.volume * mm * mm * mm, row.area * mm * mm);
+                source::fits(&source.solid, &m, &what);
                 near(m.volume, volume, volume, &format!("{what}: volume"));
                 near(m.area, area, area, &format!("{what}: area"));
                 let centre = place.point(row.centroid).map(|c| c * mm);

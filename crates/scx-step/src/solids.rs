@@ -44,7 +44,7 @@ use scx_planar::CurveRegion;
 use crate::curves::near;
 use crate::geom::bounded::Drawn;
 use crate::geom::{default_ref, frame};
-use crate::import::{BuildError, Note};
+use crate::import::{BuildError, Note, SourceSolid};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
@@ -85,8 +85,8 @@ enum Primitive {
     Wedge(Frame, [f64; 3], f64),
 }
 
-/// The solid `#id` in millimetres, its placement made a frame; the entity that says so: `#id`, or
-/// the root of its tree; and what that entity gives, before a frame is made or a turn adjusted.
+/// The solid `#id` in millimetres, its placement made a frame, and what it is made from: what `#id`
+/// or the root of its tree says, before a frame is made or a turn adjusted.
 ///
 /// # Errors
 ///
@@ -94,15 +94,15 @@ enum Primitive {
 /// area ([`area::read`]), a placement whose directions make no frame, and an area that is moved
 /// along its plane or turned about an axis outside it. The root of a tree that is no primitive
 /// this crate builds is [`Unsupported`](P21Error::Unsupported).
-fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<(u64, Solid, Plan), P21Error> {
+fn read(ex: &Exchange, id: u64, context: &Resolved) -> Result<(SourceSolid, Plan), P21Error> {
     let mut reader = Reader::new(ex, context.units);
-    let (node, solid) = match reader.solid(id)? {
+    let (entity, solid) = match reader.solid(id)? {
         Solid::Csg { root } => (root, reader.solid(root).map_err(|e| e.within(id))?),
         solid => (id, solid),
     };
-    let plan = planned(ex, node, &solid, &mut reader, context);
+    let plan = planned(ex, entity, &solid, &mut reader, context);
     let plan = plan.map_err(|e| e.within(id))?;
-    Ok((node, solid, plan))
+    Ok((SourceSolid { entity, solid }, plan))
 }
 
 /// `solid`, the entity `#id`, as `scx-make` is asked for it.
@@ -207,8 +207,8 @@ pub(crate) fn plan(
     read(ex, id, context).map(|_| (SolidOrSheet::Solid, Vec::new()))
 }
 
-/// The body of `body`, a solid given by its construction, on what is left of `work`, and what of
-/// it is not as the file has it.
+/// The body of `body`, a solid given by its construction, on what is left of `work`, what of it is
+/// not as the file has it, and that construction.
 ///
 /// # Errors
 ///
@@ -222,8 +222,9 @@ pub(crate) fn build(
     body: &ImportedBody,
     cx: &mut Cx<'_>,
     work: &mut Budget,
-) -> Result<(Brep, Vec<Note>, Solid), BuildError> {
-    let (node, source, plan) = read(ex, body.entity, &body.context)?;
+) -> Result<(Brep, Vec<Note>, SourceSolid), BuildError> {
+    let (source, plan) = read(ex, body.entity, &body.context)?;
+    let node = source.entity;
     let (context, mut notes) = (&body.context, Vec::new());
     let made = match plan {
         Plan::Primitive(of) => {
