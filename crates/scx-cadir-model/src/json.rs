@@ -59,6 +59,7 @@ use std::sync::OnceLock;
 
 mod definition;
 
+use crate::definition::Source;
 use crate::geometry::{
     Curve, CurveCarrier, Frame, NurbsCurve, NurbsPcurve, NurbsSurface, Pcurve, Placement, Surface,
     SurfaceCarrier,
@@ -1341,14 +1342,12 @@ fn model_of(v: &Value) -> R<Model> {
         vertices: req(o, "vertices", at, |v, at| list_of(v, at, vertex_of))?,
         curves: req(o, "curves", at, |v, at| list_of(v, at, curve_of))?,
         surfaces: req(o, "surfaces", at, |v, at| list_of(v, at, surface_of))?,
-        sources: opt(o, "sources", at, |v, at| {
-            let all = list_of(v, at, definition::take)?;
-            if all.len() > MAX_SOURCES {
-                return fail(at, ReadCause::Sources(all.len()));
-            }
-            Ok(all)
-        })?
-        .unwrap_or_default(),
+        // Not a key of the first form: there it is ignored as any other.
+        sources: if second {
+            opt(o, "sources", at, sources_of)?.unwrap_or_default()
+        } else {
+            Vec::new()
+        },
     };
     if !second && second_form(&model) {
         return fail(at, ReadCause::Format(Some(FORMAT.to_owned())));
@@ -1374,6 +1373,13 @@ fn not_asked(v: &Value) -> Option<(String, String)> {
             .enumerate()
             .find_map(|(i, v)| not_asked(v).map(|(at, key)| (format!("[{i}]{at}"), key))),
         _ => None,
+    }
+}
+
+fn sources_of(v: &Value, at: &str) -> R<Vec<Source>> {
+    match v {
+        Value::Array(all) if all.len() > MAX_SOURCES => fail(at, ReadCause::Sources(all.len())),
+        _ => list_of(v, at, definition::take),
     }
 }
 

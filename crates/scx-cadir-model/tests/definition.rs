@@ -15,6 +15,8 @@
 
 use core::f64::consts::{FRAC_PI_4, FRAC_PI_8, PI, TAU};
 
+use std::sync::Arc;
+
 use scx_cadir_model::definition::*;
 use scx_cadir_model::json::{self, FORMAT_2, MAX_SOURCES, ReadCause, WriteError, read, write};
 use scx_cadir_model::{
@@ -522,6 +524,30 @@ fn a_key_not_known_in_an_old_record_refuses_the_second_form_alone() {
     }
 }
 
+/// `sources` came with the second form: to a reader of the first it is a key like any other it
+/// does not know, whatever it holds, as it was before.
+#[test]
+fn sources_in_the_first_form_are_ignored() {
+    let m = model(vec![]);
+    let first = write(&m).unwrap();
+    let source = r#"[{"id":"a","units":"inch","surfaces":[],"curves":[]}]"#;
+    for held in ["42", source] {
+        let with = format!(r#""sources":{held},"units""#);
+        let t = changed(&first, r#""units""#, &with);
+        assert_eq!(read(&t).unwrap(), m, "{held}");
+        let second = read(&changed(&t, json::FORMAT, FORMAT_2));
+        if held == source {
+            assert_eq!(second.unwrap().sources.len(), 1);
+        } else {
+            let e = second.unwrap_err();
+            assert_eq!(
+                (e.at.as_str(), e.cause),
+                ("sources", ReadCause::Expected("an array"))
+            );
+        }
+    }
+}
+
 #[test]
 fn a_net_or_a_claim_not_read_is_refused() {
     let t = text(blend(round()));
@@ -620,7 +646,7 @@ fn offset(base: &str) -> SurfaceDefinition {
 fn missing(surface: &str) -> Fault {
     Fault::Missing {
         kind: Kind::Surface,
-        id: id(surface),
+        id: surface.into(),
     }
 }
 
@@ -636,7 +662,7 @@ fn an_id_costs_the_definitions_made_from_it_and_no_other() {
     m.surfaces.extend(["p1", "p2", "twice", "twice"].map(plane));
     let twice = Fault::Ambiguous {
         kind: Kind::Surface,
-        id: id("twice"),
+        id: "twice".into(),
     };
     assert_eq!(found(&m), [(id("s3"), twice.clone())]);
     // the offset of the round is lost with the round, not left as an offset of its net
@@ -649,6 +675,28 @@ fn an_id_costs_the_definitions_made_from_it_and_no_other() {
             (id("s3"), twice),
         ]
     );
+}
+
+/// A thousand surfaces made from one that names a long id, and a chain on it, share that id:
+/// their faults hold it once, not once each.
+#[test]
+fn a_long_id_that_names_nothing_is_held_once_for_all_made_from_it() {
+    let long = "x".repeat(8192);
+    let mut all = vec![defined(offset(&long))];
+    all.extend((0..1024).map(|_| defined(offset("s0"))));
+    // s1025 on s1024, and so on
+    all.extend((1025..1035).map(|i| defined(offset(&format!("s{}", i - 1)))));
+    let faults = faults(&model(all));
+    assert_eq!(faults.len(), 1035);
+    let ids: Vec<&Arc<str>> = faults
+        .iter()
+        .map(|f| match &f.fault {
+            Fault::Missing { id, .. } => id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(**ids[0], *long);
+    assert!(ids.iter().all(|id| Arc::ptr_eq(id, ids[0])));
 }
 
 #[test]
@@ -687,8 +735,8 @@ fn a_definition_looks_in_its_source_and_one_inside_a_source_in_that() {
         found(&m),
         [
             (id("s1"), missing("p")),
-            (id("s2"), Fault::NoSource(id("c"))),
-            (id("s3"), Fault::AmbiguousSource(id("d"))),
+            (id("s2"), Fault::NoSource(Arc::from("c"))),
+            (id("s3"), Fault::AmbiguousSource(Arc::from("d"))),
             (id("s5"), missing("p")),
         ]
     );
@@ -1019,6 +1067,20 @@ fn a_form_is_of_a_line_a_circle_or_an_ellipse_placed_or_not() {
                 placement: along_x(5.0),
             },
         ),
+        curve(
+            "moved_again",
+            CurveCarrier::Placed {
+                basis: id("moved"),
+                placement: along_x(5.0),
+            },
+        ),
+        curve(
+            "moved_parabola",
+            CurveCarrier::Placed {
+                basis: id("parabola"),
+                placement: along_x(5.0),
+            },
+        ),
         line("line"),
         curve(
             "parabola",
@@ -1029,6 +1091,8 @@ fn a_form_is_of_a_line_a_circle_or_an_ellipse_placed_or_not() {
         ),
         form("good", "circle", net(), None),
         form("placed", "moved", net(), None),
+        form("placed_twice", "moved_again", net(), None),
+        form("placed_no_conic", "moved_parabola", net(), None),
         form("straight", "line", net(), None),
         form("of_a_parabola", "parabola", net(), None),
         form("of_a_form", "good", net(), None),
@@ -1036,13 +1100,17 @@ fn a_form_is_of_a_line_a_circle_or_an_ellipse_placed_or_not() {
     ];
     let gone = Fault::Missing {
         kind: Kind::Curve,
-        id: id("gone"),
+        id: "gone".into(),
     };
     assert_eq!(
         found(&m),
         [
-            (id("of_a_parabola"), Fault::NotExact(id("parabola"))),
-            (id("of_a_form"), Fault::NotExact(id("good"))),
+            (
+                id("placed_no_conic"),
+                Fault::NotExact(Arc::from("moved_parabola")),
+            ),
+            (id("of_a_parabola"), Fault::NotExact(Arc::from("parabola"))),
+            (id("of_a_form"), Fault::NotExact(Arc::from("good"))),
             (id("nothing"), gone),
         ]
     );
@@ -1170,6 +1238,7 @@ fn spans_of_the_widest_half_angle_may_be_wider_by_the_stations_rounding() {
     let (over, half) = run(0.0, PI * (1.0 + 1e-12), 4);
     assert!(!half_angles_follow(&over, &half));
     assert!(!wall_of(over).is_a_wall());
+    assert!(!half_angles_follow(&[1e15, 1e15 + 0.5], &[0.25]));
     // so far out that the rounding is as wide as the span, or lets a whole turn pass
     assert!(!wall_of(vec![1e16, 1e16 + 2.0]).is_a_wall());
     assert!(!wall_of(vec![4e15, 4e15 + 7.5]).is_a_wall());

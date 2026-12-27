@@ -7,6 +7,7 @@
 //! model costs its length and no more.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use core::f64::consts::{FRAC_PI_8, PI, TAU};
 
@@ -127,7 +128,7 @@ impl Blend {
                         .map(|s| s.side == Some(Sense::Reversed));
                     ([if s { -a } else { a }, if t { -b } else { b }], inputs)
                 }
-                // The inputs tell the side where none is stated.
+                // Magnitudes alone are compared where a side is absent.
                 Size::Constant(r) => {
                     let [s, t] = self.supports.each_ref().map(|s| s.side);
                     let [a, b] = inputs;
@@ -164,7 +165,7 @@ fn rising(x: &[f64]) -> bool {
 impl ScrewWall {
     /// Whether its numbers are those of a wall: finite, an axis, a pitch, a range that rises, at
     /// least two stations, each span of a half angle that may be an eighth of pi or less but for
-    /// the stations' rounding, wider than that rounding and less than a whole turn, and a taper with a distance for each of its rising turns.
+    /// the stations' rounding, half its width above that rounding and the width less than a whole turn, and a taper with a distance for each of its rising turns.
     #[must_use]
     pub fn is_a_wall(&self) -> bool {
         let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
@@ -195,6 +196,9 @@ impl ScrewWall {
 }
 
 /// Why a definition or a curve's form cannot be used: its net still stands.
+///
+/// What is made from one that cannot be used has the same fault, and shares the id in it: the
+/// faults of a model hold no more text than the model.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Fault {
@@ -203,25 +207,25 @@ pub enum Fault {
         /// Surface or curve.
         kind: Kind,
         /// The id as written.
-        id: String,
+        id: Arc<str>,
     },
     /// It names an id that two entities have.
     Ambiguous {
         /// Surface or curve.
         kind: Kind,
         /// The id as written.
-        id: String,
+        id: Arc<str>,
     },
     /// It names a source that is not there.
-    NoSource(String),
+    NoSource(Arc<str>),
     /// It names an id that two sources have.
-    AmbiguousSource(String),
+    AmbiguousSource(Arc<str>),
     /// It is made from itself.
     Cycle {
         /// Surface or curve.
         kind: Kind,
         /// The id where the circle closes.
-        id: String,
+        id: Arc<str>,
     },
     /// More than [`MAX_NESTED`] entities lie one under another.
     TooDeep,
@@ -240,7 +244,7 @@ pub enum Fault {
     /// Its sizes disagree.
     Contradicted(Contradiction),
     /// A curve's form names, by id, what is neither a line, a circle nor an ellipse.
-    NotExact(String),
+    NotExact(Arc<str>),
 }
 
 /// A surface or a curve of the model whose definition or form cannot be used.
@@ -292,12 +296,21 @@ impl<'m> Scope<'m> {
     }
 }
 
-/// What is known of an entity: how many lie one under another from it down, or its fault.
-/// Neither depends on how it was reached, so what is found on a long way holds on a short one.
+/// What lies under an entity that can be used.
+#[derive(Clone, Copy, Default)]
+struct Under {
+    /// How many entities lie one under another.
+    height: usize,
+    /// Whether it is a line, a circle or an ellipse, placed or not.
+    exact: bool,
+}
+
+/// What is known of an entity: what lies under it, or its fault. Neither depends on how it was
+/// reached, so what is found on a long way holds on a short one.
 #[derive(Clone)]
 enum Seen {
     Open,
-    Done(Result<usize, Fault>),
+    Done(Result<Under, Fault>),
 }
 
 struct Walk<'m> {
@@ -312,7 +325,8 @@ struct Walk<'m> {
 struct Visit {
     node: Node,
     next: Vec<Node>,
-    height: usize,
+    /// The most height, and whether the last of them is exact.
+    under: Under,
 }
 
 impl<'m> Walk<'m> {
@@ -333,11 +347,11 @@ impl<'m> Walk<'m> {
             }),
             Some(None) => Err(Fault::Ambiguous {
                 kind,
-                id: id.to_owned(),
+                id: id.into(),
             }),
             None => Err(Fault::Missing {
                 kind,
-                id: id.to_owned(),
+                id: id.into(),
             }),
         }
     }
@@ -350,12 +364,12 @@ impl<'m> Walk<'m> {
         self.scopes.get(n.scope)?.surfaces.get(n.index)
     }
 
-    fn id(&self, n: Node) -> (Kind, String) {
+    fn id(&self, n: Node) -> (Kind, Arc<str>) {
         if n.curve {
-            let id = self.curve(n).map(|c| c.id.clone());
+            let id = self.curve(n).map(|c| Arc::from(c.id.as_str()));
             (Kind::Curve, id.unwrap_or_default())
         } else {
-            let id = self.surface(n).map(|s| s.id.clone());
+            let id = self.surface(n).map(|s| Arc::from(s.id.as_str()));
             (Kind::Surface, id.unwrap_or_default())
         }
     }
@@ -395,8 +409,8 @@ impl<'m> Walk<'m> {
             None => Ok(scope),
             Some(id) => match self.sources.get(id.as_str()) {
                 Some(&Some(i)) => Ok(i + 1),
-                Some(None) => Err(Fault::AmbiguousSource(id.clone())),
-                None => Err(Fault::NoSource(id.clone())),
+                Some(None) => Err(Fault::AmbiguousSource(id.as_str().into())),
+                None => Err(Fault::NoSource(id.as_str().into())),
             },
         }
     }
@@ -438,41 +452,25 @@ impl<'m> Walk<'m> {
             .collect()
     }
 
-    /// Whether the curve `n`, looked at already, is a line, a circle or an ellipse, placed or not.
-    fn is_exact(&self, mut n: Node) -> bool {
-        for _ in 0..=MAX_NESTED {
-            match self.curve(n).map(|c| &c.carrier) {
-                Some(
-                    CurveCarrier::Line { .. }
-                    | CurveCarrier::Circle { .. }
-                    | CurveCarrier::Ellipse { .. },
-                ) => return true,
-                Some(CurveCarrier::Placed { basis, .. }) => {
-                    let Ok(next) = self.named(n.scope, Kind::Curve, basis) else {
-                        return false;
-                    };
-                    n = next;
-                }
-                _ => return false,
+    /// What `n` comes to when all it names have been looked at. A placed curve and a form name one
+    /// curve each, so `under` says what that one is.
+    fn close(&self, n: Node, under: Under) -> Result<Under, Fault> {
+        let exact = match self.curve(n).filter(|_| n.curve).map(|c| &c.carrier) {
+            Some(
+                CurveCarrier::Line { .. }
+                | CurveCarrier::Circle { .. }
+                | CurveCarrier::Ellipse { .. },
+            ) => true,
+            Some(CurveCarrier::Placed { .. }) => under.exact,
+            Some(CurveCarrier::Form(f)) if !under.exact => {
+                return Err(Fault::NotExact(f.exact.as_str().into()));
             }
-        }
-        false
-    }
-
-    /// What `n` comes to when all it names have been looked at, `height` under it.
-    fn close(&self, n: Node, height: usize) -> Result<usize, Fault> {
-        if n.curve
-            && let Some(CurveCarrier::Form(f)) = self.curve(n).map(|c| &c.carrier)
-            && !self
-                .named(n.scope, Kind::Curve, &f.exact)
-                .is_ok_and(|e| self.is_exact(e))
-        {
-            return Err(Fault::NotExact(f.exact.clone()));
-        }
-        if height > MAX_NESTED {
+            _ => false,
+        };
+        if under.height > MAX_NESTED {
             return Err(Fault::TooDeep);
         }
-        Ok(height)
+        Ok(Under { exact, ..under })
     }
 
     /// Counts `node` and what it names, then takes it up; `false` where that is past the last
@@ -490,7 +488,7 @@ impl<'m> Walk<'m> {
                 stack.push(Visit {
                     node,
                     next,
-                    height: 0,
+                    under: Under::default(),
                 });
                 Seen::Open
             }
@@ -501,7 +499,7 @@ impl<'m> Walk<'m> {
     }
 
     /// Looks at `root` and all under it, without recursion.
-    fn look(&mut self, root: Node) -> Result<usize, Fault> {
+    fn look(&mut self, root: Node) -> Result<Under, Fault> {
         let mut stack = Vec::new();
         if !self.seen.contains_key(&root) && !self.open(&mut stack, root) {
             return Err(Fault::TooMuch);
@@ -510,8 +508,8 @@ impl<'m> Walk<'m> {
             let node = top.node;
             let done = match top.next.last().copied() {
                 None => {
-                    let height = top.height;
-                    self.close(node, height)
+                    let under = top.under;
+                    self.close(node, under)
                 }
                 Some(n) => match self.seen.get(&n) {
                     None => {
@@ -524,8 +522,11 @@ impl<'m> Walk<'m> {
                         let (kind, id) = self.id(n);
                         Err(Fault::Cycle { kind, id })
                     }
-                    Some(Seen::Done(Ok(h))) => {
-                        top.height = top.height.max(h + 1);
+                    Some(Seen::Done(Ok(one))) => {
+                        top.under = Under {
+                            height: top.under.height.max(one.height + 1),
+                            exact: one.exact,
+                        };
                         top.next.pop();
                         continue;
                     }

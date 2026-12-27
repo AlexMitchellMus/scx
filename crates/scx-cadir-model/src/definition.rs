@@ -431,7 +431,7 @@ const STATION: f64 = 4.0 * f64::EPSILON;
 /// half angles are half the widths: each span's is, but for the rounding of the stations. The
 /// rounding follows the length of the run a station was made in, not the station's own size, so
 /// the largest station of the wall stands for it. A half angle is above 0 and at most an eighth of
-/// pi.
+/// pi, and half of each width is above that rounding, as in [`ScrewWall::is_a_wall`].
 ///
 /// Only the writer has the half angles: it asks before it leaves them out.
 #[must_use]
@@ -443,8 +443,8 @@ pub fn half_angles_follow(stations: &[f64], half_angles: &[f64]) -> bool {
             .zip(stations.iter().skip(1))
             .zip(half_angles)
             .all(|((a, b), h)| {
-                let near = (h - 0.5 * (b - a)).abs() <= STATION * most;
-                near && *h > 0.0 && *h <= FRAC_PI_8
+                let (half, rounding) = (0.5 * (b - a), STATION * most);
+                (h - half).abs() <= rounding && half > rounding && *h > 0.0 && *h <= FRAC_PI_8
             })
 }
 
