@@ -35,7 +35,10 @@ use super::{SQUARE, Work};
 pub(super) enum OnRun<'r> {
     /// The end of the line enters or leaves the old cylinder.
     /// Two crossings follow the line's parameter order.
-    Chord { run: &'r Extent1d, start: bool },
+    Chord {
+        run: Option<&'r Extent1d>,
+        start: bool,
+    },
     /// They come first.
     First(&'r Extent1d),
     /// None of them is the edge's end.
@@ -50,6 +53,10 @@ impl Work<'_, '_> {
     /// the sign of the derivative of squared distance to the axis:
     /// the lesser root enters the cylinder and the greater leaves it.
     /// Keep the usual preference at a grazing or uncertain crossing.
+    ///
+    /// The edge leaves its end to one side of the wall, and a moved wall keeps its material on the
+    /// side it had: the line goes in where it went in, however far the wall goes. So it is for an
+    /// edge between flat faces too, whose run has no precedence (rows `PF10341`, `PF10359`).
     pub(super) fn chord_start(
         &self,
         e: EdgeId,

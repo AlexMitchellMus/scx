@@ -172980,3 +172980,20 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+### PF10341 and PF10359 as built (12-27, outside PRs #827 and #829 by voki6)
+
+**The end of a straight edge on a cylinder wall that moves goes to the crossing where the line passed the wall before** (`replace/ends_short.rs`, `chord_start`; `OnRun::Chord`). A line meets a cylinder twice. The old rule took a crossing on the edge's old run first and else the one nearest the old end, so both ends of a chord could go to one crossing (`EdgeVanishes`, a missing section, a pcurve that winds), after a turn however slight beside a round, and after a move of more than half the chord between flat faces.
+
+- **The rule:** of two transverse crossings the lesser one goes in and the greater one comes out. Where both ends are on the wall, the edge's start goes in. Where one is (the wall is cut in two and one part moves), the slope of the squared distance from the old axis tells, past the tolerance, the records and a thousandth of the radius. The edge leaves its end to one side of the wall and a moved wall keeps its material on its side, so this holds however far the wall goes. Where the chord closes there are no two crossings, and the move is refused as before.
+- **Ours on top:** the same for an edge between flat faces, whose run had no precedence and so was not asked. The author's change covered edges of a curved face alone.
+- **As before** where the wall was or becomes anything but a cylinder (balls, cones, nets), at a grazing end, in an inward shell, and for edges that are no straight lines.
+- **Size table**, a drum of radius 11 cut by a flat, solid and as a hole, on either side, six depths of cut, unrounded and rounds of 0.15, 0.35 and 0.6; the wall turned by 1e-7 to 1 rad about four axes, moved by 1e-6 to 30 mm, and seven other radii. Volumes by integral of the section. Of the 5,940 moves of one wall the 4,651 were compared that ran within the time limit.
+
+  | | moves | built right, main | now | lost or changed |
+  |---|---|---|---|---|
+  | one wall | 4,651 | 2,880 | 4,101 | 0 |
+  | wall cut in two, one part moved | 2,944 | 1,865 | 2,360 | 0 |
+
+  The other bodies are the same on both: moves of 1e-6, under the resolution, that leave the body as it was, and 32 where a flat only touches the moved wall, right on both. All the rest are refused by name. Of the 2,360, each goes back to its first volume when the move is undone; on main 630 of 1,865 do not.
+- Tests: scx-blend `turned_chord` (two of the author's; `a_wall_moved_along_its_chord_by_more_than_half_of_it_keeps_both_ends` is ours). sampled: none. retries: none. slow-downs: none; no further intersection is asked.
