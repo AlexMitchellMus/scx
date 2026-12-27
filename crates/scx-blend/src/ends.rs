@@ -560,7 +560,8 @@ fn one_surface(body: &Brep, o: EdgeId, boxes: &mut Boxes) -> bool {
 }
 
 /// At least how far any point of the plane `q` inside the box `within` is from the plane `p`, in enclosed
-/// arithmetic. Told from the two planes as they are stored, by no vertex: those may stand off both.
+/// arithmetic. Told from the two planes as they are stored, no anchor chosen from a loop: a vertex may
+/// stand off both.
 ///
 /// `p`'s normal is some multiple of `q`'s and a rest, and a point of `q` has no height over `q`'s own origin
 /// along `q`'s normal: its height over `p` is that origin's, and its way from there along the rest.
