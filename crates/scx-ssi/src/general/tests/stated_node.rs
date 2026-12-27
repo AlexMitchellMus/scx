@@ -1267,6 +1267,74 @@ fn a_start_on_a_sheet_that_comes_back_through_the_touch_is_walked() {
     }
 }
 
+/// The saddle on the ground over `u` from 0 to 1, on from its far side, then back over `u` from 2 to 3
+/// as the bowl `0.01 (|p - c|^2 - 0.01)`: it meets the ground in the circle of radius 0.1 about `c`,
+/// 0.002 steep. Of second degree both ways, so exact.
+fn bowl_over_saddle([cx, cy]: [f64; 2]) -> Surface {
+    let square = |lo: f64, c: f64| {
+        let (p, q) = (lo - c, lo + 2.0 - c);
+        [p * p, p * q, q * q]
+    };
+    let (sx, sy) = (square(2.0, cx), square(1.0, cy));
+    let (xs, ys) = ([2.0, 3.0, 4.0], [1.0, 2.0, 3.0]);
+    let bowl = |i: usize| [0, 1, 2].map(|j| [xs[i], ys[j], 0.01 * (sx[i] + sy[j] - 0.01)]);
+    let rows = [
+        xs.map(|x| ys.map(|y| [x, y, (x - 3.0) * (y - 2.0)]))
+            .to_vec(),
+        vec![ys.map(|y| [6.0, y, 1.0])],
+        [2, 1, 0].map(bowl).to_vec(),
+    ];
+    let points = rows.concat().concat();
+    let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0]);
+    let vs = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let knots = |k: Result<KnotVector, _>| k.unwrap_or_else(|e| panic!("{e:?}"));
+    let net = Net::new(7, 3, points).unwrap_or_else(|e| panic!("{e:?}"));
+    let net = NurbsSurface::new(knots(us), knots(vs), net, None);
+    Surface::Nurbs(Arc::new(net.unwrap_or_else(|e| panic!("{e:?}"))))
+}
+
+/// A small closed curve through a stated touch, on another sheet than the touch is on and 0.002 steep
+/// there. It crosses no side, so only the starts of a loop about a common normal tell of it (row
+/// PF9787), and beside the touch it is none of the end's own curves (row PF9740).
+/// The answer has the whole curve beside the saddle's four arms, wherever about the touch it lies.
+#[test]
+fn a_shallow_loop_through_the_touch_on_another_sheet_is_walked() {
+    let a = ground().0;
+    let extent = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("extent"))
+    };
+    let (ae, be) = (extent(2.5, 1.5, 3.5, 2.5), extent(0.0, 0.0, 3.0, 1.0));
+    let at = Point3::new(3.0, 2.0, 0.0);
+    for k in 0_u8..8 {
+        let (s, c) = scx_num::fmath::sin_cos(f64::from(k) * core::f64::consts::FRAC_PI_4);
+        let centre = [3.0 + 0.1 * c, 2.0 + 0.1 * s];
+        let b = bowl_over_saddle(centre);
+        assert!((b.point(Point2::new(2.5, 0.5)) - at).length() < 1e-12);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = met_pair([&a, &b], [&ae, &be], at, 2.0 * RES, proofs);
+            let t = got.unwrap_or_else(|e| panic!("{k} {proofs:?}: {e:?}"));
+            let (closed, open): (Vec<_>, Vec<_>) =
+                (t.branches.iter()).partition(|b| matches!(b.ends, Ends::Closed));
+            assert_eq!((open.len(), t.nodes.len()), (4, 1), "{k} {proofs:?}");
+            for b in open {
+                let Ends::Open { start, end } = b.ends else {
+                    panic!("closed");
+                };
+                let at_node = [start, end].map(|e| matches!(e, End::Node(_)));
+                assert!(at_node[0] != at_node[1], "{k} {proofs:?}: {:?}", b.ends);
+            }
+            let [own] = closed[..] else {
+                panic!("{k} {proofs:?}: {} closed", closed.len());
+            };
+            for p in own.curve.points() {
+                let r = scx_num::fmath::hypot(p[0] - centre[0], p[1] - centre[1]);
+                // 1e-4 out is 2e-7 off the ground, a fifth of the resolution
+                assert!((r - 0.1).abs() < 1e-4, "{k} {proofs:?}: {p:?}");
+            }
+        }
+    }
+}
+
 /// Two saddles that touch the ground at one place, on two sheets of one net: the crossing on the other
 /// sheet than the end is stated on is not the end's. An answer with the end's four arms lacks it, the
 /// survey keeps it beside the first one, and a march given it leaves the pair open. On the sheet the
