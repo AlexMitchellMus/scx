@@ -787,4 +787,46 @@ mod tests {
             assert!(spent > 0 && done > 0, "{spent} {done}");
         }
     }
+
+    /// A stop before the first step or while the rest is worked on ends in [`OffsetError::Stopped`]:
+    /// never an answer that the part does not come off.
+    #[test]
+    fn a_stop_is_not_a_part_that_stays() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let plate = block([0.0, 0.0, 0.0], [10.0, 10.0, 2.0], cx);
+        let boss = block([4.0, 4.0, 2.0], [2.0, 2.0, 2.0], cx);
+        let body = solid_boolean(&plate, &boss, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let standing = Standing {
+            origin: Point3::new(0.0, 0.0, 2.0),
+            up: Vec3::Z,
+            faces: body
+                .faces()
+                .filter(|f| f.bounding_box().is_some_and(|b| b.max().z > 2.5))
+                .map(Face::id)
+                .collect(),
+        };
+        for before in [true, false] {
+            let stop = scx_num::budget::Stop::new();
+            if before {
+                stop.set();
+            }
+            let taken = without(
+                &body,
+                &standing,
+                Length::ZERO,
+                &mut PlainCx::new().cx_stopping(&doc, &stop),
+                |b, cx| {
+                    assert!(!before);
+                    stop.set();
+                    let (body, changes) = b.edit().finish(cx.doc).unwrap();
+                    Ok(Done::new(body, changes, Report::<Offset>::empty(0)))
+                },
+            );
+            assert!(matches!(taken, Err(OffsetError::Stopped)), "{before}");
+        }
+    }
 }
