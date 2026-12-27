@@ -767,9 +767,10 @@ The module docs there give their bounds.
 | fast (`atan_dd` etc.) | `2^-65.3` | `2^-64.3` | `2^-67.28`, `2^-66.98`, `2^-67.24` (`atan`, `asin`, `atan2`) |
 | precise (`finish_precise`) | `2^-79` | `2^-78` | `2^-81.62` to `2^-81.99` |
 
-The fast bound covers four terms: the series truncation (`d^11/11`, under `2^-73.5 |d|`), the
-ratio `d` (one corrected division of double-double sums), the table (within `2^-100`), and the
-`pi/2 -` and `pi -` steps (`2^-104`).
+The fast bound covers four terms: the series with its truncation (`d^11/11`, under `2^-73.5 |d|`), the
+ratio `d` (one corrected division of double-double sums, within `2^-91`), the table, and the
+`pi/2 -` and `pi -` steps. The series makes almost all of it. The proof has these two bounds: `2^-65.3` and
+`2^-79.2`.
 
 `atan2`'s branch for a tiny ratio returned `y/x`, and that misrounds when the quotient is
 subnormal: a midpoint is possible there, and a quotient just below `2^-1022` can round up to it.
@@ -787,9 +788,36 @@ branch in `inverse.rs` gives the proof. The worst-case counter-example was `y =
 least distance from a midpoint (`2^-107`) and `t^2/3` (`2^-123`). A test in `accurate.rs` has 12
 such ratios.
 
+**12-27: the slow paths of `atan`, `atan2`, `asin` and `acos` have a proof too.** The code in `inverse.rs` now has the
+text that is proved. The results have the same bits as before.
+
+- **The form.** Each slow path is in two parts. `atan_phases`, `atan2_phases`, `asin_phases` and `acos_phases` have
+  the special values and the double-double phases, and give a value or none. Where they give none, `*_rare` calls the
+  last phase.
+- **`atan2` far from the diagonal.** Where the size of `x/y` is below `2^-60`, the result is `pi/2` at once. Where the
+  size of `y/x` is below `2^-60` and `x` is negative, it is `pi` at once. The sign is that of `y`. Before, the
+  double-double phases decided these. So a change of scale is now exact, because the shorter side is at least `2^-62`
+  of the longer one.
+- **`acos` near 0.** Below `2^-60` in size, `acos_rare` gives `pi/2` at once.
+- **What is proved.** For each argument, each function ends without a panic. A value of a double-double phase is the
+  double nearest to the true value. A value of the last phase has the promise of §4.0. A NaN, an infinity and a zero
+  have their special results. The proof also covers the quotient `y/x` that `atan2` returns for a tiny ratio, and that no
+  midpoint is just below such a quotient in the last phase.
+- **Where the proof is.** <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`: `proofs/fmath_angle_rare` and
+  `proofs/fmath_angle_last`. `proofs/fmath_angle` has the fast paths. It joins them with the slow paths in one promise
+  for each function.
+- **What is not proved.** The product without an FMA, `two_prod_split`, which wasm32 uses in the fast paths and in the
+  double-double phases. Tests cover it.
+- **How to run it again.** As in §4.0.
+
+- **Time.** MEASURED 2026-12-27, before and after the changes of 12-27, with the new last phase (§4.0), on a Ryzen 9
+  3900X, one core pinned. On the vendored worst cases, a call takes 19 to 23% less time on x86-64 and 18 to 22% less
+  on wasm32. `acos` has the slowest set: 12.5 to 9.7 µs on x86-64, and 46 to 36 µs on wasm32. Where the double-double
+  phases decide, the times are the same within 1% on x86-64 and 4% on wasm32.
+
 **12-26: `atan` and `atan2` have a fast path of their own**, in `angle.rs`, within `127 2^-68` relative.
-The text above now holds for `atan_rare` and `atan2_rare` in `inverse.rs`. These are the functions as they were before. They take over where the rounding test fails,
-which is about 1 call in 130 for random arguments.
+The bounds in the table above are of the functions in `inverse.rs`. `atan_rare` and `atan2_rare` there take over
+where the rounding test fails, which is about 1 call in 130 for random arguments.
 
 - **One division.** With `t = n/d` and `c` the nearest multiple of 1/64, `u = (t - c)/(1 + t c)` needs a
   second division. The code takes `y = (t - c)/(1 + c^2)`, with `1/(1 + c^2)` from the table. For
@@ -803,9 +831,8 @@ which is about 1 call in 130 for random arguments.
   integers of 400 bits, with the same bits.
 - **The limits.** `atan` takes the fast path for `2^-27 <= |x| <= 2^60`. In `atan2` the shorter side is at
   least `2^-500`, the longer side is at most `2^500`, and their ratio is at least `2^-60`. All other
-  arguments go to the functions as they were.
-- **The last phase does not change.** `accurate::atan` and `accurate::atan2` evaluate at 128 bits, and
-  then at 512. It is the same code as before.
+  arguments go to the slow paths.
+- **The last phase.** `accurate::atan` and `accurate::atan2` evaluate at 128 bits, and then at 512.
 - **The end of the ladder.** No result of the fast path's domain is a midpoint (§5). How near one can be
   is not proved, and no complete search is known to us. Of the vendored worst cases, the nearest for
   `atan` is at `2^-106.4` of the value (`0x1.cfcfec31de1f1p-10`). The nearest for `atan2`, without the tiny
@@ -815,16 +842,15 @@ which is about 1 call in 130 for random arguments.
 - **The time has a limit.** After the fast path, a call makes at most two evaluations in double-double and
   two in `Big`, at 128 and at 512 bits. The function before had the same four. The slowest call
   seen, MEASURED 2026-12-26 on the vendored worst cases: 31 µs on x86-64 and 116 µs on wasm32 (before:
-  32 µs and 118 µs).
+  32 µs and 118 µs). This is of the slow paths before 12-27.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
   <https://github.com/mattiasgronlund/scx-profs>, tag `atan-1`. It covers `turned` to `atan2` in `angle.rs` and
   the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A value that the fast
   path returns is the double nearest to the angle. A script compares the two texts.
-- **What is not proved.** `atan_rare`, `atan2_rare` and their last phases as they are here (the repository
-  has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which wasm32 uses.
-  Tests cover these parts.
-- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part atan --scx SCX`
-  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
+- **What is not proved.** The product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover it. The
+  tag `slow-1` has the proof of `atan_rare`, `atan2_rare` and their last phases (see above).
+- **How to run it again.** In a checkout of the tag `atan-1`, `python3 proofs/compare.py --part atan --scx SCX`
+  compares the texts of the fast paths; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
   Rattle, and its `README.md` says how to build it.
 - **The source.** The code and the table were written for SCX. The points `i/64` and the values
   `atan(i/64)` are those of `ATAN_TAB`; a test compares the two tables and computes `1/(1 + c^2)` again.
@@ -837,8 +863,8 @@ which is about 1 call in 130 for random arguments.
 **12-26: `asin` and `acos` have a fast path in the same way**, also in `angle.rs` and within `127 2^-68`
 relative. It uses the arctangent, the table and the rounding test of `atan`. Where the test fails, about 1
 call in 130 for random arguments in `[-1, 1]`, `asin_rare` and `acos_rare` in `inverse.rs` take over.
-`asin_rare` is `asin` as it was. `acos_rare` is `acos` as it was, without its older fast path, `fast_acos`.
-That path had the same limit for its error (`2^-61.01`), so it would seldom decide what the new one leaves.
+The older fast path of `acos`, `fast_acos`, is not in `acos_rare`. That path had the same limit for its error
+(`2^-61.01`), so it would seldom decide what the new one leaves.
 
 - **The ratio.** For `a = |x|` and `c = sqrt(1 - a^2)`, both functions use the arctangent of `a/c` for `a` below
   `sqrt(1/2)`, and of `c/a` above it. The code takes the root as `s (1 + m)`, with `s` a double and `m`
@@ -853,8 +879,7 @@ That path had the same limit for its error (`2^-61.01`), so it would seldom deci
   only that `two_prod_err` is exact, and for these factors it is, on wasm32 too. The largest error seen is
   `2^-64.4`, in 2,000 million inputs of each function.
 - **The limits.** `asin` takes the fast path for `2^-27 <= |x| < 1`, and `acos` for `|x| < 1`.
-- **The last phase does not change.** `accurate::asin` and `accurate::acos` evaluate at 128 bits, and then
-  at 512. It is the same code as before.
+- **The last phase.** `accurate::asin` and `accurate::acos` evaluate at 128 bits, and then at 512.
 - **The end of the ladder.** Only `acos(1) = 0` and `asin(0) = 0` are rational (§5), and the fast path takes
   neither. So no result there is a midpoint. How near one can be is not proved, and this text relies on no
   complete search. Of the vendored worst cases, the nearest for `asin` is at `2^-105.1` of the value
@@ -863,11 +888,11 @@ That path had the same limit for its error (`2^-61.01`), so it would seldom deci
 - **The time has a limit.** After the fast path, a call makes at most two evaluations in double-double for
   `asin` and one for `acos`, and then two in `Big`, at 128 and at 512 bits. These are the evaluations of the
   functions before. The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 34 µs
-  on x86-64 and 127 µs on wasm32, before and now.
+  on x86-64 and 127 µs on wasm32, before and after. This is of the slow paths before 12-27.
 - **What is proved.** Tag `asin-1` of the same repository covers all functions of `angle.rs` and the table, on
   the same targets. A value that the fast path returns is the double nearest to the true value.
-- **What is not proved.** `asin_rare`, `acos_rare` and their last phases as they are here (the repository has
-  proofs of later texts of them), and `two_prod_split`. Tests cover these parts.
+- **What is not proved.** `two_prod_split`, which wasm32 uses. Tests cover it. The tag `slow-1` has the proof of
+  `asin_rare`, `acos_rare` and their last phases (see above).
 - **How to run it again.** As for `atan`, in a checkout of the tag `asin-1`, with `--part asin`.
 - **The source.** The code was written for SCX. The two ratios are those of `asin_rare` and `acos_rare`.
 - **Seen.** The functions before and these agree bit for bit on 100 million random inputs each on x86-64,
