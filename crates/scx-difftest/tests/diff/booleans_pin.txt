@@ -1,4 +1,4 @@
-# pin e1f9a0303dbd8dc69431691ba85ba8f04495ba64 driver 84cff25136556d5a
+# pin 58b1877ee343f0bfc8cd1b225eb0c6419f6c132b driver 584530ddc63a865f
 booleans%2f1107-join-hollow-hub-with-nine-blades%2330 3f2358f75e2656bf built 0 ok 40b1f3ace94c80b4 ok 40ba9f097334f28b
 booleans%2f114-extrude-join-on-curved-body-coincident-wall%236 c69c147a2e05e077 built 0 ok 40b268639437ef05 ok 40988b2f70498700
 booleans%2f1140-hollow-lofted-tube-cut-in-half-and-joined%236 c212d1d3f5df3f1c built 0 ok 415f1e5e94d778c5 ok 41358b1f37102c11
@@ -96,6 +96,8 @@ booleans%2f4008-symmetric-revolve-cut-ends-in-side-face%236 b39244ae23c1c85e bui
 booleans%2f4011-mirror-of-cut-under-wall%236 d676003678828adf built 0 ok 40f00edce2a099a6 ok 40d062c487ae1972
 booleans%2f4058-walls-joined-flush-round-a-floor%236 e4e64dcffe2387ed built 0 ok 40fab42d146f2b6c ok 40ddd650c74eea92
 booleans%2f4095-slab-cut-standing-off-a-bore-r10%236 e5fa0ef5de5c1164 built 0 ok 40e3fe9a11f6ad7f ok 40c31a28c59d5433
+booleans%2f41685-rings-crossing-beside-a-middle-plane-cut%230 e76d0d3baf66fcb4 built 0 ok 40aecf3e81b2be5d ok 40a15e46c735ec52
+booleans%2f41685-rings-crossing-beside-a-middle-plane-intersect%230 d71ef426d14fa620 built 0 ok 406b83c0b43b10aa ok 40732e2b5f983aaf
 booleans%2f423-through-all-cut-must-not-reach-behind-sketch-plane%236 749df2c9dc8f0d69 built 0 ok 40c683ec083126eb ok 40b9b9919ce075f6
 booleans%2f4286-split-body-and-join-pieces-back%236 d2e15fa499c155fd built 0 ok 40e6e2a0da460081 ok 40c2f463abeccab0
 booleans%2f4294-oblique-through-all-cut-of-slotted-ring%236 667546aa98fc3f71 built 0 ok 410ae4d5389c0368 ok 40e095bdbf2f8ffb

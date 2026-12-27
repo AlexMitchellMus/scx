@@ -6,7 +6,10 @@
 //! (`crates/kernel-solidcore/src/smlib_boolean.rs` at the pin) reads a doubtful contact again,
 //! holds the answer against the dips an intersection added a crossing at
 //! (`solidcore_ops::session::settling_contacts_held`), and with a ball face takes the latitudes
-//! the other way and refuses a union that lost one of its pieces. The bare call can therefore
+//! the other way and refuses a union that lost one of its pieces. Where two edges cross by a hair
+//! it tries again with the crossing (`settling_short_lines`), and where an edge that grazes a face
+//! crossed it twice close together it holds the answer against points of the two bodies' faces,
+//! and tries again with one vertex for both (`settling_grazes`). The bare call can therefore
 //! give a wrong body where the application refuses or builds the right one
 //! (`tests/booleans.rs` has such cases). [`boolean`] is that wrapper on `solidcore-ops`' bodies.
 //!
@@ -87,6 +90,49 @@ fn lost_a_piece(made: &Made, pieces: [&Body; 2]) -> bool {
     volume < largest * (1.0 - LOST)
 }
 
+/// How many points of each operand's faces [`held_against`] takes, at most, and the spacing asked,
+/// so small that it is coarsened to give that many (the application's).
+const HELD_AGAINST: usize = 512;
+const HELD_SPACING: f64 = 1e-3;
+
+/// How far one vertex for two crossings can move the result's walls, in mm, at most (the
+/// application's `MOVED`).
+const MOVED: f64 = 0.02;
+
+/// Which of `points` lie within `reach` of a face of `body`.
+fn within(body: &Body, points: &[[f64; 3]], reach: f64) -> ops::Result<Vec<bool>> {
+    let (_, order) = body.to_record()?;
+    let faces = body.face_distances_within(&order, points, reach)?;
+    let near = |i: usize| {
+        let mut at = faces.iter().filter_map(|f| f.get(i).copied().flatten());
+        at.any(|d| d <= reach)
+    };
+    Ok((0..points.len()).map(near).collect())
+}
+
+/// Whether a point spread over the faces of `a` and `b` proves `made`, `a` op `b`, wrong. A point
+/// near both bodies' faces says nothing, nor does one the result has a wall as near to: as near as
+/// [`MOVED`], or as the loosest edge of the two.
+fn held_against(a: &Body, b: &Body, op: BooleanOp, made: Option<&Body>) -> ops::Result<bool> {
+    let (mut points, mut moved) = (Vec::new(), MOVED);
+    for body in [a, b] {
+        let (record, order) = body.to_record()?;
+        let taken = body.area_samples(&order, HELD_SPACING, HELD_AGAINST)?;
+        points.extend(taken.points.into_iter().map(|p| p.point));
+        moved = record.edges.iter().fold(moved, |m, e| m.max(e.tolerance));
+    }
+    let (by_a, by_b) = (within(a, &points, moved)?, within(b, &points, moved)?);
+    let points: Vec<_> = points
+        .into_iter()
+        .zip(by_a.into_iter().zip(by_b))
+        .filter_map(|(p, (a, b))| (!(a && b)).then_some(p))
+        .collect();
+    // (a look can fill in what the body lacks: it looks at a copy)
+    let made = made.map(Body::copy).transpose()?;
+    let at = ops::boolean::refuting_point(a, b, op, made.as_ref(), &points, moved)?;
+    Ok(at.is_some())
+}
+
 /// `a` op `b` under SolidCraft's contact and latitude rules; `None` for an empty result.
 ///
 /// # Errors
@@ -101,24 +147,38 @@ pub fn boolean(a: &Body, b: &Body, op: BooleanOp) -> Made {
         );
         ops::boolean::boolean(a, b, op).map_err(Refusal::Pin)
     };
+    let read = || ops::session::settling_short_lines(once, stands);
     let refuted = |made: &Made, dips: &[[f64; 3]]| -> Option<Made> {
         let body = made.as_ref().ok()?.as_ref();
         // a point the kernel cannot place shows nothing
-        let at = ops::boolean::refuting_point(a, b, op, body, dips).ok()?;
+        let at = ops::boolean::refuting_point(a, b, op, body, dips, 0.0).ok()?;
         at.map(|_| Err(Refusal::Refuted))
     };
     let contacts =
-        || ops::session::settling_contacts_held(once, |m| stands(m) && !lost(m), refuted);
-    let made = if balls {
+        || ops::session::settling_contacts_held(read, |m| stands(m) && !lost(m), refuted);
+    let attempt = || {
+        if !balls {
+            return contacts();
+        }
         // perf: the full check once more on every boolean with a ball face, as the application
         let measured = |m: &Made| match m {
             Ok(Some(body)) => body.volume(VOLUME_ACCURACY).is_ok(),
             _ => true,
         };
         ops::session::settling_latitudes(contacts, |m| stands(m) && measured(m) && !lost(m))
-    } else {
-        contacts()
     };
+    let held = |m: &Made| {
+        let made = m.as_ref().map_err(stopped)?;
+        held_against(a, b, op, made.as_ref()).map_err(|e| stopped(&Refusal::Pin(e)))
+    };
+    // perf: where an edge grazes a face, up to 1024 points of the operands placed in the answer,
+    // and the operation once more, as the application
+    let made = ops::session::settling_grazes(
+        attempt,
+        |m| stands(m) && !lost(m),
+        |m| matches!(held(m), Ok(true)).then_some(Err(Refusal::Refuted)),
+        |m| held(m).map_or_else(|stop| stop, |wrong| !wrong),
+    );
     if lost(&made) {
         return Err(Refusal::LostMaterial);
     }
