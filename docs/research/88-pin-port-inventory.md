@@ -173274,6 +173274,7 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - Tests: scx-blend `law.rs` (two), scx-surface `health/tests.rs`. sampled: none new. retries: none.
 - Left, all as before: a net whose one row left has a span that stands still, as above; the mesh of such a round can end in `Refinement` (the issue's cube at radius 20 and 30, not at 1, 2 and 10); 626 of the 1,914 rounds are refused, mostly on turned blocks, of which the pin builds
   radius 20; a cubic zero leaves its rails' crossing undecided; far out the surface is flagged `NearlySingular`, as with linear laws.
+- **At the join (12-27, t2 1340N):** spans proved one by one, each along its own direction, let by a net that comes round again: five quarters about an axis, the fifth on the first, with nothing else in the Full check to name it. So a net whose point rows differ by a rounding also has to pass the turned proof (PF9678) or `advances`: every iso line goes on along one direction over the whole run, farther than the zone from the pole, proved from the stored points and weights. Rows equal as stored are let by as on main, where the lines' outer ends part or one row is left; that such a net may lie on itself is row PF9888.
 
 ## PF10177 as built (12-27): a fit with no end direction skips the solve for the reaches
 

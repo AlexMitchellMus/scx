@@ -1964,10 +1964,9 @@ fn a_round_about_an_upright_of_more_than_a_turn_is_flagged() {
 
 /// A surface turned about the line `x = y = h` from its pole `(h, h, h)`: the points of `section` a unit
 /// above the second row, clamped spans of degree `q` across. The second row's points are a
-/// rounding apart in height, each span's end from its start too, so no equal bits make the rows the
-/// pole (a rounding inside the spans alone would not keep them from it, PF9975).
+/// rounding apart in height, so no equal bits make the rows the pole.
 fn turned_through(section: &[[f64; 2]], q: usize) -> NurbsSurface<3> {
-    raised_through(section, q, |j| j.div_ceil(q) % 2)
+    raised_through(section, q, |j| j % 2)
 }
 
 /// [`turned_through`], the second row's point `j` raised by `up(j)` roundings.
@@ -2032,12 +2031,12 @@ fn a_section_that_repeats_a_quarter_through_net_points_on_the_axis_is_flagged() 
     }
 }
 
-/// The row's flag is of a pinch, not of a surface that lies on itself. Where the second row's points are
-/// the pole's by their own bits, or a rounding off inside the spans alone (PF9975), no iso line but
-/// the side is a point however far the section goes round, and five quarters are not flagged
-/// either, though the fifth lies on the first. That is not asked here.
+/// Batch 1340N (t2): the same quarters with no point on the axis, the second row a rounding apart
+/// inside the spans alone, their ends equal as stored, and at the ends too. Each span parts its
+/// ends (PF9975), but the fifth quarter lies on the first: one to four are clean, five are not.
+/// Five clear where the row's points are equal as stored, as on main before: row `PF9888`.
 #[test]
-fn a_row_that_is_the_pole_by_its_bits_is_no_pinch_however_far_round() {
+fn five_quarters_are_flagged_wherever_the_rounding_stands() {
     let quarter = [
         [1.0, 0.0],
         [1.0, 0.25],
@@ -2050,11 +2049,31 @@ fn a_row_that_is_the_pole_by_its_bits_is_no_pinch_however_far_round() {
         let points: Vec<_> = (0..=6 * quarters)
             .map(|j| quarter_turns(quarter[j % 6], j / 6))
             .collect();
-        for (how, up) in [("equal", 0), ("inside", 1)] {
-            let s = raised_through(&points, 6, |j| up * (j % 2));
-            assert!(!row_flagged(&s), "{how} {quarters}");
+        let inside = raised_through(&points, 6, |j| j % 2);
+        let at_ends = raised_through(&points, 6, |j| j.div_ceil(6) % 2);
+        for (how, s) in [("inside", inside), ("at the ends", at_ends)] {
+            assert_eq!(row_flagged(&s), quarters == 5, "{how} {quarters}");
         }
+        assert!(
+            !row_flagged(&raised_through(&points, 6, |_| 0)),
+            "{quarters}"
+        );
     }
+}
+
+/// Two exact point rows and two rows left, eight quarters round: every line across ends where it
+/// began, so no rule before span-by-span proofs let it by, and it stays flagged.
+#[test]
+fn a_section_twice_round_is_flagged_beside_exact_point_rows() {
+    let points: Vec<_> = (0..=16)
+        .map(|j| quarter_turns([[1.0, 0.0], [1.0, 1.0]][j % 2], j / 2))
+        .collect();
+    let inner: Vec<f64> = (1..8).flat_map(|k| [f64::from(k) / 8.0; 2]).collect();
+    let s = surface(clamped(3, &[]), clamped(2, &inner), |i, j| {
+        let g = [0.0, 0.0, 1.0, 2.0][i];
+        [g * points[j][0], g * points[j][1], i as f64]
+    });
+    assert!(row_flagged(&s));
 }
 
 /// A section of straight pieces from corner to corner of a regular polygon: a whole turn closes on its

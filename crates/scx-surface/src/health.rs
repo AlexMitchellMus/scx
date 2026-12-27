@@ -549,6 +549,12 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 /// near the side it outweighs the rows left, and can cancel them there. A way whose sign its
 /// enclosure does not decide is none.
 ///
+/// Spans proved one by one, each along its own direction, say nothing of a line that comes round again
+/// and lies on itself. So the second case also asks the whole run: that every iso line goes on along one
+/// direction all the way ([`advances`]). Only rows whose points are equal as stored, and whose lines'
+/// outer ends part, pass without it, as they did before rows apart by a rounding were let by; that
+/// such a net may lie on itself is row `PF9888`.
+///
 /// Where the rows' points do differ, the rows are a pole still if each is one point to a rounding and
 /// the whole net is proved to stand so near one turned about an axis through the pole that its normal
 /// keeps to that one's side, farther than the zone from the pole ([`turned_from_pole`]).
@@ -623,10 +629,18 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         let m = (0..=p)
             .take_while(|&k| row(k).and_then(|i| points.get(i)) == Some(&true))
             .count();
-        let every_span_runs = || {
-            let rows: Vec<_> = (0..=p)
+        let span_rows = || -> Vec<_> {
+            (0..=p)
                 .map(|k| row(k).map_or_default(homogeneous))
-                .collect();
+                .collect()
+        };
+        // from the first iso line across to the last, however often it goes round between them
+        let whole_run_parts = || {
+            let rows = span_rows();
+            one_way(rows.iter().map(|r| Some([*r.first()?, *r.last()?])), m)
+        };
+        let every_span_runs = || {
+            let rows = span_rows();
             ends.as_ref().is_some_and(|ends| {
                 ends.windows(2).all(|e| match *e {
                     [a, b] => one_way(rows.iter().map(|r| Some([*r.get(a)?, *r.get(b)?])), m),
@@ -642,7 +656,9 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
             && (m == p
                 && (0..m).all(|k| row(k).is_some_and(|i| same(i) && alike(i)))
                 && (0..=p).all(|k| row(k).is_some_and(one_weight))
-                || every_span_runs());
+                || every_span_runs()
+                    && ((0..m).all(|k| row(k).is_some_and(same)) && whole_run_parts()
+                        || advances(&span_rows(), m)));
         let pole = exact
             || shape && ends.is_some() && bezier_ends(s.knot_vector(axis)).is_some() && {
                 let mut rows: Vec<_> = (0..count).map(homogeneous).collect();
@@ -694,6 +710,82 @@ fn one_way(
         }
         _ => false,
     })
+}
+
+/// Whether every iso line of the span that `rows` make, homogeneous, the side's own row first and the
+/// first `m` of them a point each to a rounding, goes on along one direction from its first point to
+/// its last, farther than [`ZONE_DEFAULT`] from the pole: proved, from enclosures of the stored numbers.
+/// Such a line meets itself nowhere.
+///
+/// With `h` the way of a homogeneous point from the pole along the direction, the iso line at `t` has
+/// the control points `sum B_k h_kj / sum B_k w_kj`. The step from `j` to the next has the sign of
+/// `sum B_k B_l (h_k(j+1) w_lj - h_kj w_l(j+1))`. With `G` the sum of `B_k` over the rows left it is at
+/// least `step G - error`, `step` the least of those terms with `k` a row left (a pair of rows left
+/// taken together) and `error` the largest with `k` a point row. So the control points climb where
+/// `G > error / step`, and a curve with positive weights climbs with them (it crosses a level no
+/// more often than they do). Where `G` is no more, the surface stands within
+/// `(G far + near) / weight` of the pole, which has to be within the zone.
+fn advances(rows: &[Vec<([f64; 3], f64)>], m: usize) -> bool {
+    let ends = rows.last().and_then(|r| Some((r.first()?, r.last()?)));
+    let (Some((&(a, v), &(b, w))), Some(&(pole, unit))) =
+        (ends, rows.first().and_then(|r| r.first()))
+    else {
+        return false;
+    };
+    // any direction and any point serve, if they prove themselves
+    let along: [f64; 3] = core::array::from_fn(|i| part(&b, i) / w - part(&a, i) / v);
+    let pole = pole.map(|x| x / unit);
+    let from_pole = |(n, w): &([f64; 3], f64)| -> [Ivl; 3] {
+        core::array::from_fn(|i| Ivl::from(part(n, i)) - Ivl::from(*w) * Ivl::from(part(&pole, i)))
+    };
+    let (mut far, mut near, mut least) = (0.0_f64, 0.0_f64, f64::INFINITY);
+    let mut ways: Vec<Vec<(Ivl, Ivl)>> = Vec::with_capacity(rows.len());
+    for (k, row) in rows.iter().enumerate() {
+        let mut way = Vec::with_capacity(row.len());
+        for q in row {
+            let off = from_pole(q);
+            let size = off
+                .iter()
+                .fold(Ivl::from(0.0), |s, x| s + x.square())
+                .sqrt();
+            if !(size.is_finite() && q.1.is_finite() && q.1 > 0.0) {
+                return false;
+            }
+            let most = if k < m { &mut near } else { &mut far };
+            *most = most.max(size.hi);
+            least = least.min(q.1);
+            let h = off
+                .iter()
+                .zip(along)
+                .fold(Ivl::from(0.0), |s, (&x, d)| s + x * Ivl::from(d));
+            way.push((h, Ivl::from(q.1)));
+        }
+        ways.push(way);
+    }
+    let (mut step, mut error) = (f64::INFINITY, 0.0_f64);
+    for (k, one) in ways.iter().enumerate() {
+        for (l, other) in ways.iter().enumerate() {
+            for (x, y) in one.windows(2).zip(other.windows(2)) {
+                let ([(h0, w0), (h1, w1)], [(g0, v0), (g1, v1)]) = (x, y) else {
+                    return false;
+                };
+                let term = *h1 * *v0 - *h0 * *v1;
+                if k < m {
+                    error = error.max(term.mag());
+                } else if l < m {
+                    step = step.min(term.lo);
+                } else {
+                    let both = term + (*g1 * *w0 - *g0 * *w1);
+                    step = step.min(both.lo / 2.0);
+                }
+            }
+        }
+    }
+    if !(step > 0.0 && step.is_finite() && error.is_finite()) {
+        return false;
+    }
+    let reach = Ivl::from(error) / Ivl::from(step) * Ivl::from(far) + Ivl::from(near);
+    (reach / Ivl::from(least)).hi <= ZONE_DEFAULT
 }
 
 fn part(p: &[f64; 3], i: usize) -> f64 {
