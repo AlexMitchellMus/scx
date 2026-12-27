@@ -571,7 +571,7 @@ impl Form {
             Surface::Cylinder(c) => (one / ivl_dot(&axis, &axis), round(c.radius().mm())),
             Surface::Cone(c) => {
                 // the apex
-                let back = Ivl::from(c.radius().mm()) / Ivl::from(c.slope());
+                let back = Ivl::from(c.radius().mm()) / Ivl::from(c.slope_along_z());
                 for (o, a) in centre.iter_mut().zip(here(&axis)) {
                     *o = *o - a * back;
                 }
@@ -912,9 +912,9 @@ pub(super) fn leaves(
             ([radius, up], s.sense())
         }
         Surface::Cone(c) => {
-            let k = c.slope();
+            let k = c.slope_along_z();
             let along = Vec3::from(c.frame().z()).dot(seat.z);
-            // its radius grows along its own axis by `k`
+            // its radius grows by `k` along the frame's axis, whichever way its own runs
             ([1.0, -k * along], c.sense())
         }
         Surface::Torus(t) => {
