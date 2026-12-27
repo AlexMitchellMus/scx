@@ -174950,3 +174950,12 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - Not changed: two circles alike may still come out a rounding or two apart, as may a plane's uv.
 - pin: moves these surfaces as nets and keeps no radius.
 - Tests: scx-surface `one_similarity_keeps_equal_radii_in_different_frames` (the author's), `a_similarity_in_a_surfaces_own_axes_only_keeps_equal_radii`, `a_similarity_is_told_from_other_maps_at_any_size`; scx-num `square_and_even_is_told_at_any_size`; scx-curve `a_map_whose_squares_overflow_makes_no_circle`; scx-brep `a_maps_growth_is_read_at_any_size`; scx-mass `a_placements_scale_is_read_at_any_size`. sampled: none. retries: none. slow-downs: none measured; nine products and three roots a surface moved, no work in the loop.
+
+## PF10267 as built (12-27, PR #934): a mesh refinement that gives up names its worst triangle
+
+- **Before:** `TessDefect::Refinement` named the face only, so a face whose surface can't be evaluated read the same as one whose rounds ran out (#702).
+- **Now** it carries a `RefinementCell`: the triangle's corners in the face's own `uv`, the check that failed (`RefinementCheck`), and the bound with its limit where the check has a number. The text gives both and the excess. The name (`refinement`) and the kind are as before.
+- **Which triangle:** among those that failed in the last pass, first one the surface gives no bound for (its miss may be any size and no point added mends it), then by bound over limit, so that a length and an angle compare, then folds and the like, which have no number. Of equals the least sorted triple of point numbers. A numeric reading is the bound that failed, which may be above the true distance.
+- **Meshes:** the same bits. 36 bodies (cylinder, cones, ball, tori, a block rounded and chamfered on every edge, #702's joined cylinders at eight radii, and spline copies; 27 of them made), eight settings of chord, angle, edge length and size field, mesh and display: 403 meshes equal in every point, normal, triangle and stated bound, 13 refused as on main, three of them `Refinement`.
+- **pin:** its refinement (`mesher::sag::refine`) stops at its most points and keeps the face; no triangle is named. Nothing is ported.
+- Tests: `refinement_names_the_worst_remaining_cylinder_cell` (scx-tess), also with a patch that has no bound; the sampled grid's checks. sampled: none new. retries: none. slow-downs: about 0.2 % of the instructions of meshing a rounded body, as each round's failing triangles now return their reading.
