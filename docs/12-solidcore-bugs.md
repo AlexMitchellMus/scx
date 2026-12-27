@@ -483,6 +483,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`lone-sector-thickened-toward-its-axis-refused`](#lone-sector-thickened-toward-its-axis-refused): a lone cylinder sector thickened toward its axis by nearly its radius is refused, though its sector solid is well defined.
 - [`tangent-chain-open-shell-edge-vanishes`](#tangent-chain-open-shell-edge-vanishes): a torus-and-ball part with a rounded and a chamfered valley, shelled open at its bottom cap, round and torus (the cap's tangent chain), is refused.
 - [`open-tube-shell-keeps-cap-wall-wrong`](#open-tube-shell-keeps-cap-wall-wrong): a torus-and-ball part shelled open at its bottom cap and its torus builds a valid body far too big for the one wall left.
+- [`short-arc-between-rounds-rounded-unasked`](#short-arc-between-rounds-rounded-unasked): an unpicked short arc between two picked edges on leaning walls is rounded with them; scx keeps to the edges picked.
 - [`round-into-boss-ends-not-mirror-alike`](#round-into-boss-ends-not-mirror-alike): a round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.
 - [`slanted-cone-cut-pair-refused`](#slanted-cone-cut-pair-refused): the arc and the straight edge a slanted plane cuts on a cone and its base, rounded or chamfered together, are refused at sizes that fit.
 - [`area-misses-fold-beside-a-rim`](#area-misses-fold-beside-a-rim): the area of a flat spline face that folds over its own rim leaves out the fold.
@@ -7239,6 +7240,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Also a wedge, 15 high, its top closing from 20 to a point along the picked edge of 40, rounded 16: solidcore rolls past the front's foot too, 4195.578821 in both settings; scx keeps the foot, 4210.925507, and ends the round on the slanted wall, which closes the picked edge. The same wedge against a wall already kept its foot. Test: scx-blend `law::taper_follows_the_room_along_the_edge`, both settings.
 - Alike in both: a plate 3 by 4 whose ends lean in, rounded 5 or more, where no ball keeps the shorter edge. The ball is held on the wall's top edge, 249.895098 at 15; scx says `EdgeRolledPast`, solidcore nothing. A square plate of 3 by 4 rolls past both edges at 5 and 9, and is refused at 15, in both.
 - Row: `PF9311` (scx right).
+
+### `short-arc-between-rounds-rounded-unasked`
+
+**solidcore rounds a short arc nobody picked, along with the two picked edges it joins, where the walls lean and the two rounds nearly cover the arc. A deliberate difference: scx rounds the edges picked.**
+
+- Input: a block 60 x 60 x 5 with one upright edge rounded and its sides leaning in by 30 degrees; the two straight edges of the top beside the rounded corner picked, the arc between them not. solidcraft #35687 widens the test that takes the arc in, by the dihedral of the wall.
+- Truth: a round is of the edges asked (Brett, D166 and D167: it stops at the edge selected, and Tangent Chain is what goes on round the corner). What the two rounds reach of the arc goes with them; the rest is a sharp land the user may want, and a change of the radius or the lean must not pick a third edge.
+- solidcore (read in #35687; run on the pin e5dbdcde30, before it): corner 5, round 2 gives 17109.221774 with the arc rounded, the figure of all three picked. The new pin was not run.
+- scx: 17109.518903 there, the sum over levels of the two strips; the volumes of 12 cases (corners 3.2, 4 and 5, rounds 1 to 4) equal that sum to 1e-6. Test: scx-blend `short_arc_left_sharp::a_short_arc_between_two_rounded_edges_stays_sharp_unless_picked`, corner 6 and round 1, 19 degrees of the arc left, in both orders and beside the three picks.
+- Open: where the two rounds take the whole arc scx says nothing about it (row `PF10453`).
+- Row: none (scx differs on purpose).
 
 ### `round-into-boss-ends-not-mirror-alike`
 
