@@ -281,25 +281,26 @@ fn pinched_on_axis(
     if points.is_empty() {
         return Ok(Vec::new());
     }
-    let (frame, zone) = (&area.frame, cx.doc.resolution().zone().mm());
+    let (frame, res) = (&area.frame, cx.doc.resolution());
+    let zone = res.zone().mm();
     let scaled = context.units.len != 1.0;
     let near = Near::of(
         pieces,
         &Axis::new(area, region, scaled, zone),
+        frame,
+        res,
         (work, cx.stop),
     )?;
-    let note = |at: Point3| {
-        let height = (at - area.axis).dot(frame.y().as_vec());
-        match near.at(height, work)? {
-            Touch::Proved => Ok(Note::PinchedOnAxis { solid, at }),
-            Touch::Open(hole) => Err(BuildError::RingCloses {
-                entity: solid,
-                hole,
-                zone,
-            }),
-        }
+    let heights: Vec<f64> = points.iter().map(|p| frame.to_local(*p).y).collect();
+    let note = |(k, at): (usize, Point3)| match near.at(&heights, k, work)? {
+        Touch::Proved => Ok(Note::PinchedOnAxis { solid, at }),
+        Touch::Open(hole) => Err(BuildError::RingCloses {
+            entity: solid,
+            hole,
+            zone,
+        }),
     };
-    points.into_iter().map(note).collect()
+    points.into_iter().enumerate().map(note).collect()
 }
 
 /// The region of the plane of `frame` moved by `by`.

@@ -58,6 +58,8 @@ pub(crate) struct Area {
     off: [f64; 2],
     /// The axis's point as the file has it; the frame's origin is moved into the plane.
     pub axis: Point3,
+    /// The directions of the axis and of the plane's normal, as the file has them.
+    pub turns: [Vec3; 2],
 }
 
 /// How far an area reaches from the axis it is turned about.
@@ -111,6 +113,7 @@ pub(super) fn read(ex: &Exchange, swept: Swept, reader: &mut Reader) -> Result<A
         bounds,
         off: [0.0; 2],
         axis: frame.origin(),
+        turns: [Vec3::Z, position.axis.map_or(Vec3::Z, vec)],
     })
 }
 
@@ -211,9 +214,8 @@ impl Area {
     /// say.
     pub(super) fn about(self, axis: &Axis1, near: f64) -> Option<Self> {
         let n = self.frame.z().as_vec();
-        let along = axis
-            .direction
-            .map_or(Some(Vec3::Z), |d| Some(vec(d).normalized()?.as_vec()))?;
+        let written = axis.direction.map_or(Vec3::Z, vec);
+        let along = written.normalized()?.as_vec();
         let (at, lean) = (point(axis.origin), along.dot(n));
         let off = (at - self.frame.origin()).dot(n);
         // `NaN` is neither.
@@ -227,6 +229,7 @@ impl Area {
             frame,
             off,
             axis: at,
+            turns: [written, self.turns[1]],
             ..self
         })
     }

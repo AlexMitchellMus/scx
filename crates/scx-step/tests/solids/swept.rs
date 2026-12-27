@@ -889,7 +889,8 @@ fn one_answer_for_one_outline() {
 }
 
 /// Two sides whose ends are written apart by less than the zone are joined, as ever. Their corner is a
-/// touch where both ends are on the axis; with one beside it the file says both, and it is refused.
+/// touch where both ends are on the axis; with one beside it, to either side and however near, the file
+/// says both, and it is refused.
 #[test]
 fn ends_written_apart() {
     let corner = |first: [f64; 2], last: [f64; 2]| {
@@ -906,9 +907,78 @@ fn ends_written_apart() {
     assert_eq!(touch(&corner(on, [0.0, 1e-7])), Ok(()));
     assert_eq!(touch(&corner(on, [1e-7, 0.0])), Err(Some(1e-7)));
     assert_eq!(touch(&corner([1e-7, 0.0], on)), Err(Some(1e-7)));
+    assert_eq!(touch(&corner(on, [-1e-7, 0.0])), Err(None));
+    assert_eq!(touch(&corner([-1e-7, 0.0], on)), Err(None));
+    let least = powi(2.0, -60);
+    assert_eq!(touch(&corner(on, [least, 0.0])), Err(Some(least)));
+    assert_eq!(touch(&corner(on, [-least, 0.0])), Err(None));
     assert_eq!(touch(&corner([1e-7, 0.0], [1e-7, 1e-7])), Err(Some(1e-7)));
     let open = read(&corner(on, [0.0, 1e-4]));
     assert_eq!(open.unbuilt[0].why.name(), "curve_regions_open");
+}
+
+/// A side that is written to end on its axis, and whose line passes beside it, is no witness of a touch
+/// wherever the part stands: the two are known apart by as much as the numbers that tell of it are.
+#[test]
+fn an_end_beside_its_line() {
+    let beside = |place: Place, gap: f64| {
+        let mut d = Draft::new(place);
+        let (on, low, high) = ([0.0, 0.0], [5.0, -3.0], [5.0, 3.0]);
+        let mut side = |a: [f64; 2], b: [f64; 2]| {
+            let line = d.line([a[0] + gap, a[1]], [b[0] + gap, b[1]]);
+            let ends = [d.point(a), d.point(b)];
+            let [a, b] = ends;
+            d.add(&format!(
+                "TRIMMED_CURVE('',#{line},(#{a}),(#{b}),.T.,.CARTESIAN.)"
+            ))
+        };
+        let sides = [(on, low), (low, high), (high, on)];
+        let sides = sides.map(|(a, b)| (side(a, b), true));
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+        let of = d.area(&[outer]);
+        touch(&turned_whole(place, Unit::Mm, d, of))
+    };
+    const FAR: f64 = 16_777_216.0;
+    for at in [[0.0; 3], [0.0, 0.0, FAR], [0.0, FAR, 0.0]] {
+        let place = Place { at, ..PLAIN };
+        assert_eq!(beside(place, 0.0), Ok(()), "{at:?}");
+        for gap in [powi(2.0, -27), 1e-7] {
+            assert_eq!(beside(place, gap), Err(None), "{at:?}, {gap:e}");
+        }
+    }
+}
+
+/// An arc that ends where it is nearest its axis is not known to have that point: the side it is joined to
+/// says whether they touch, and does not where the arc's own numbers have a hole.
+#[test]
+fn an_arc_that_ends_at_its_axis() {
+    let area = |radius: f64, written: bool| {
+        let mut d = Draft::new(PLAIN);
+        let circle = d.circle([10.0, 7.0], radius);
+        let arc = d.arc(circle, 0.5 * PI, PI);
+        let (on, low, high) = ([0.0, 7.0], [10.0, -3.0], [10.0, 7.0 + radius]);
+        let down = if written {
+            d.side(on, low)
+        } else {
+            let line = d.line(on, low);
+            let long = 10.0 * 2.0f64.sqrt();
+            let trims = format!("(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({long:?}))");
+            d.add(&format!(
+                "TRIMMED_CURVE('',#{line},{trims},.T.,.PARAMETER.)"
+            ))
+        };
+        let up = d.side(low, high);
+        let sides = [(arc, true), (down, true), (up, true)];
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+        let of = d.area(&[outer]);
+        touch(&turned_whole(PLAIN, Unit::Mm, d, of))
+    };
+    assert_eq!(area(10.0, true), Ok(()));
+    assert_eq!(area(10.0, false), Err(None));
+    let Err(Some(hole)) = area(10.0 - 1e-7, true) else {
+        panic!("a touch");
+    };
+    assert!((hole - 1e-7).abs() < 1e-13, "{hole:e}");
 }
 
 /// What is computed proves nothing: the corner of sides trimmed by their parameters alone, and that of a
