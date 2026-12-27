@@ -111,16 +111,18 @@ fn wide_growth(total: usize, capacity: usize, most: usize) -> Option<usize> {
     (total <= most).then(|| capacity.saturating_mul(2).clamp(total, most))
 }
 
-/// Makes room in `v` for `count` more values of one [`ObjsInVoxels::add`]; `false`, with its
-/// values unchanged, when there is none. An item at a corner takes what it needs, so the arrays
-/// grow with the items; a tolerance of many voxels is a product with the grid's fineness, and
-/// then nothing past [`MAX_ALLOC_BYTES`] is asked for.
-fn make_room<V>(v: &mut Vec<V>, count: usize) -> bool {
-    if count <= CORNER_VOXELS {
-        return v.try_reserve(count).is_ok();
+/// Makes room in `v` for `growth` more values; `false`, with its values unchanged, when there is
+/// none. Nothing is asked for where nothing is added. With a `bound`, in bytes, no more than that
+/// is asked for; without one `v` grows as a `push` does.
+fn make_room<V>(v: &mut Vec<V>, growth: usize, bound: Option<usize>) -> bool {
+    if growth == 0 {
+        return true;
     }
-    let most = MAX_ALLOC_BYTES / size_of::<V>().max(1);
-    let total = v.len().saturating_add(count);
+    let Some(bound) = bound else {
+        return v.try_reserve(growth).is_ok();
+    };
+    let most = bound / size_of::<V>().max(1);
+    let total = v.len().saturating_add(growth);
     let Some(size) = wide_growth(total, v.capacity(), most) else {
         return false;
     };
@@ -795,13 +797,26 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
     /// [`NumError::InvalidInput`] when the model has a box but no voxels.
     /// [`NumError::Exhausted`] when there is no memory for the placements, or when the
     /// tolerance reaches more than 8 voxels and an array of the model, or `updated`, would
-    /// have to be larger than [`MAX_ALLOC_BYTES`].
+    /// have to grow past [`MAX_ALLOC_BYTES`]. Items that reach 8 voxels or fewer have no such
+    /// bound: the arrays grow with their number, and many of them can pass it.
     pub fn add(
         &mut self,
         item: T,
         point: Point3,
         zone_tol: f64,
+        updated: Option<&mut Vec<usize>>,
+    ) -> Result<Option<usize>> {
+        self.add_within(item, point, zone_tol, updated, MAX_ALLOC_BYTES)
+    }
+
+    /// [`ObjsInVoxels::add`], with `most` bytes in place of [`MAX_ALLOC_BYTES`].
+    fn add_within(
+        &mut self,
+        item: T,
+        point: Point3,
+        zone_tol: f64,
         mut updated: Option<&mut Vec<usize>>,
+        most: usize,
     ) -> Result<Option<usize>> {
         const OPERATION: &str = "geom::hash_table::ObjsInVoxels::add";
         let Some(bbox) = self.bbox else {
@@ -834,7 +849,11 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
             operation: OPERATION,
             limit: Limit::Allocation { count },
         };
-        if !self.reserve(count) {
+        // An item at a corner takes what it needs, so the arrays grow with the items. A tolerance
+        // of many voxels is a product with the grid's fineness: there every array is bounded, the
+        // caller's too, however few of the voxels it lacks.
+        let bound = (count > CORNER_VOXELS).then_some(most);
+        if !self.reserve(count, bound) {
             return Err(exhausted());
         }
         // a voxel's place in the block, by rising index
@@ -873,7 +892,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
                 }
             }
             let new = count - held.iter().filter(|h| **h).count();
-            if !make_room(u, new) {
+            if !make_room(u, new, bound) {
                 return Err(exhausted());
             }
         }
@@ -938,10 +957,10 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
     }
 
     /// Makes room for `count` placements of one item in every array ([`make_room`]).
-    fn reserve(&mut self, count: usize) -> bool {
-        make_room(&mut self.point_items, count)
-            && make_room(&mut self.first_of_add, count)
-            && make_room(&mut self.hash.bucket_items, count)
+    fn reserve(&mut self, count: usize, bound: Option<usize>) -> bool {
+        make_room(&mut self.point_items, count, bound)
+            && make_room(&mut self.first_of_add, count, bound)
+            && make_room(&mut self.hash.bucket_items, count, bound)
     }
 
     /// Enters one point item, of the `add` whose first is `first`, in `voxel`.
@@ -1452,8 +1471,55 @@ mod tests {
         assert_eq!(wide_growth(1600, 0, most), Some(1600));
         assert_eq!(wide_growth(usize::MAX, usize::MAX, most), None);
         let mut v = vec![0_u8; 9];
-        assert!(!make_room(&mut v, MAX_ALLOC_BYTES) && !make_room(&mut v, usize::MAX));
+        let bound = Some(MAX_ALLOC_BYTES);
+        assert!(!make_room(&mut v, MAX_ALLOC_BYTES, bound));
+        assert!(!make_room(&mut v, usize::MAX, bound) && !make_room(&mut v, usize::MAX, None));
         assert_eq!(v, [0; 9]);
+    }
+
+    /// The caller's list is bounded by the voxels an item reaches, not by those the list lacks:
+    /// nine voxels, of which it holds 0, 1, 8 or all, among many repeats, and a bound of 1 kB,
+    /// 128 indices. A refusal changes nothing, and a list that lacks none is not grown.
+    #[test]
+    fn a_wide_item_bounds_the_list_however_little_it_lacks() {
+        let middle = Point3::new(0.5, 0.5, 0.5);
+        for length in [9, 80, 119, 120, 127, 128, 200] {
+            for held in [0, 1, 8, 9] {
+                let mut v = ObjsInVoxels::new(9, 1, 1, Some(&unit_box()), 0).unwrap();
+                let mut start: Vec<usize> = (0..held).collect();
+                start.resize(length, if held == 0 { 99 } else { 0 });
+                let mut updated = start.clone();
+                updated.shrink_to_fit();
+                let room = updated.capacity();
+                let all = v.add_within(1_u32, middle, 1.0, Some(&mut updated), 1024);
+                let lacks = 9 - held;
+                if lacks == 0 || length + lacks <= 128 {
+                    assert_eq!(all.unwrap(), Some(4));
+                    assert_eq!(v.len(), 9);
+                    assert_eq!(updated[..length], start);
+                    assert_eq!(updated.len(), length + lacks);
+                    assert!(updated.capacity() <= if lacks == 0 { room } else { 128 });
+                } else {
+                    assert!(matches!(
+                        all,
+                        Err(NumError::Exhausted {
+                            limit: Limit::Allocation { count: 9 },
+                            ..
+                        })
+                    ));
+                    assert_eq!((&updated, updated.capacity()), (&start, room));
+                    assert!(v.is_empty() && v.hash.bucket_items.is_empty());
+                    assert_eq!((v.point_capacity(), v.hash.capacity()), (0, 0));
+                    assert_eq!(v.hash.used_bucket_count(), 0);
+                }
+            }
+        }
+        // an item of eight voxels has no bound
+        let mut v = ObjsInVoxels::new(8, 1, 1, Some(&unit_box()), 0).unwrap();
+        let mut updated = vec![99; 128];
+        v.add_within(1_u32, middle, 1.0, Some(&mut updated), 1024)
+            .unwrap();
+        assert_eq!((v.len(), updated.len()), (8, 136));
     }
 
     /// The caller's list keeps what it holds, repeats too; the item's own voxel follows, then
