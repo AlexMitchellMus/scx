@@ -171,3 +171,53 @@ fn a_web_on_either_or_both_posts_down_to_five_zones() {
         }
     });
 }
+
+/// `a` and `b` as one body of two shells, neither cut by the other.
+fn beside(a: &Brep, b: &Brep) -> Brep {
+    let mut d = a.clone().into_draft();
+    d.append(b).unwrap();
+    let done = d.finish(&Document::default());
+    done.map_err(|e| e.cause).unwrap().0
+}
+
+/// The web beside the first post alone, its arc there `cut` inside the post's wall.
+fn web_into_post(h: f64, cut: f64) -> Brep {
+    let r = 15. - cut;
+    let x = (r * r - 81.).sqrt();
+    let (a, b, c, d) = (p(x, -9.), p(28., -9.), p(28., 9.), p(x, 9.));
+    let arc = Segment::arc(p(0., 0.), d, a, Sense::Reversed);
+    let sides = [(a, b), (b, c), (c, d)].map(|(s, t)| Segment::line(s, t));
+    prism(
+        sides.into_iter().chain([arc]).collect(),
+        vec![],
+        &Frame::WORLD,
+        10. - h,
+        10.,
+    )
+}
+
+#[test]
+fn a_pin_or_a_web_that_reaches_the_other_wall_is_never_clean() {
+    modes(|mode, cx| {
+        let plate = plate(cx);
+        let post = rod([0.; 3], Z, 15., 10.);
+        for deep in [0., 1e-5, 1.5e-5, 2e-5, 5e-5, 1e-4, 1e-3] {
+            let pin = pin(10. + deep);
+            let webs = [1., 0.001, 0.00005].map(|h| web_into_post(h, deep));
+            let pairs = webs.iter().map(|w| (&post, w)).chain([(&plate, &pin)]);
+            for (a, b) in pairs {
+                for (a, b) in [(a, b), (b, a)] {
+                    let r = scx_check::check(&beside(a, b), cx, Scope::Full).unwrap();
+                    assert!(!r.is_clean(), "{mode:?} {deep}: {r:?}");
+                    assert!(
+                        r.list.iter().any(|f| matches!(
+                            f,
+                            Finding::ShellsTouch { .. } | Finding::FacesCross { .. }
+                        )),
+                        "{mode:?} {deep}: {r:?}"
+                    );
+                }
+            }
+        }
+    });
+}
