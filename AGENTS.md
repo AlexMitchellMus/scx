@@ -12,6 +12,13 @@ working on, or [open an issue](https://github.com/tangency-labs/scx/issues/new)
 if there is none. The maintainers will reply promptly. This goes for agents too:
 ask there rather than guess.
 
+**A decision that has been made can still be questioned.** If you have a very good
+reason to think that one is wrong, whether it is in the [decisions](docs/04-decisions.md),
+the design notes, an issue or a review, raise it as a question for the maintainers.
+Name the decision, and show what speaks against it: a shape that comes out wrong, a
+measurement, or a case it didn't consider. Until they answer, follow the decision as it
+stands, and don't build against it or work around it without saying so.
+
 A good question names the shape or the code it is about, the choices you see and
 the one you would take. Carry on with the parts that don't depend on the answer,
 and keep the pull request in draft while a question that could change its design
