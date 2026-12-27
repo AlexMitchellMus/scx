@@ -648,14 +648,28 @@ fn joints_of(
     Ok((found, (p / Ivl::from(shortest)).hi))
 }
 
-/// How many pieces of `n` the box `uv` meets; `None` over [`PIECES`], or where they are not told.
-fn pieces(n: &NurbsSurface<3>, uv: Extent2d) -> Option<usize> {
-    let met = |axis, over: Extent1d| {
-        let lines = n.knot_lines(axis, over.min(), over.max())?;
-        Some(1 + lines.take(PIECES).count())
-    };
-    let met = met(ParamAxis::U, uv.x_interval())? * met(ParamAxis::V, uv.y_interval())?;
-    (met <= PIECES).then_some(met)
+/// Whether `n` is known to have no crease along `axis` over `over`, read on another copy of a
+/// period than its own: no full knot in the ranges of its own knots it is read at, their ends
+/// among them. Written on that copy, a line may fall on an end of `over` by its rounding.
+fn smooth_at_home(n: &NurbsSurface<3>, axis: ParamAxis, over: Extent1d) -> bool {
+    if n.read_in_place(axis, over.min(), over.max()) {
+        return true;
+    }
+    let knots = n.knots(axis);
+    let own = n.parts_read(axis, Ivl::new(over.min(), over.max()));
+    own.is_some_and(|parts| {
+        parts.into_iter().all(|t| {
+            let mut from = knots.partition_point(|&k| k < t.lo);
+            while let Some(&at) = knots.get(from).filter(|&&k| k <= t.hi) {
+                let next = knots.partition_point(|&k| k <= at);
+                if next - from >= n.degree(axis) {
+                    return false;
+                }
+                from = next;
+            }
+            true
+        })
+    })
 }
 
 impl Side {
@@ -703,14 +717,13 @@ impl Side {
             return Err(Cut::Unproved);
         }
         let s = &self.surface;
-        let units = match s {
-            Surface::Nurbs(n) => {
-                let met = pieces(n, uv).ok_or(Cut::Unproved)?;
-                met * (n.degree(ParamAxis::U) + 1) * (n.degree(ParamAxis::V) + 1)
-            }
+        // counted on the knots the box is read at, as the enclosure cuts it
+        let met = s.jet_parts(uv, PIECES).ok_or(Cut::Unproved)?;
+        let each = match s {
+            Surface::Nurbs(n) => (n.degree(ParamAxis::U) + 1) * (n.degree(ParamAxis::V) + 1),
             _ => 1,
         };
-        charge(units, budget, stop)?;
+        charge(met * each, budget, stop)?;
         let over = match s {
             Surface::Procedural(p) => s.swept_jet_over(uv).or_else(|| p.defining_jet_over(uv)),
             _ => s.jet_over(uv),
@@ -736,6 +749,7 @@ impl Side {
                         .is_some_and(|mut lines| {
                             lines.all(|k| k.times < n.degree(axis) || end(range, k.at))
                         })
+                        && smooth_at_home(n, axis, over)
             }),
             Surface::Procedural(p) => {
                 let steps = p.smoothness(uv).below(1);
@@ -1565,6 +1579,68 @@ mod tests {
         stop.set();
         let out = read(0.48, &mut budget, &stop);
         assert!(matches!(out, Err(Cut::End(SurfaceError::Stopped))));
+    }
+
+    /// The crowded net of degree two on 0 to 1 each way, with a period each way: `inner` its inner
+    /// knots, its controls `[i mod n, j mod n, 0]` of `n + 1` each way.
+    fn crowded(inner: &[f64]) -> Side {
+        let knots = clamped(2, inner, [0.0, 1.0]);
+        let n = inner.len() + 3;
+        let points = (0..n * n).map(|i| [(i / n % (n - 1)) as f64, (i % n % (n - 1)) as f64, 0.0]);
+        let net = Net::new(n, n, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots.clone(), knots, net, None).unwrap();
+        let net = [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .fold(net, |s, axis| s.with_period(axis).unwrap());
+        side(Surface::Nurbs(Arc::new(net)), 0.0, [0.5; 2])
+    }
+
+    /// Knots that all fall on the end of a box as it lies on another copy, by the rounding of
+    /// their places there, are counted and paid for as they are read (t2 1347Q): across the seam
+    /// and on the next copy. A repeated one of them is a crease.
+    #[test]
+    fn knots_a_copy_rounds_together_are_counted_and_not_smooth() {
+        let go = Stop::new();
+        let read = |net: &Side, uv: Extent2d, parts: Option<usize>| {
+            let Surface::Nurbs(n) = &net.surface else {
+                panic!()
+            };
+            let lines = n.knot_lines(ParamAxis::U, uv.min().x, uv.max().x);
+            let mut budget = Budget::unlimited();
+            let out = net.jet_over(uv, &mut budget, &go);
+            match parts {
+                Some(parts) => {
+                    assert!(out.is_ok());
+                    let made = net.surface.jets_over(uv).unwrap().len();
+                    assert_eq!((made, budget.used()), (parts, 9 * parts as u64));
+                }
+                None => assert!(matches!(out, Err(Cut::Unproved)) && budget.used() == 0),
+            }
+            lines.unwrap().count()
+        };
+        let foot = 1.0 - two(-26);
+        let seam = about(Point2::new(foot, foot), [two(-25); 2]).unwrap();
+        let end = seam.max().x - 1.0;
+        for (n, parts) in [(3, Some(25)), (6, Some(64)), (7, None), (64, None)] {
+            let inner: Vec<f64> = (1..=n)
+                .rev()
+                .map(|i| end - f64::from(i) * two(-61))
+                .collect();
+            // the seam's line alone
+            assert_eq!(read(&crowded(&inner), seam, parts), 1, "{n}");
+        }
+        let a = two(-25);
+        let far = 1.0 + a + two(-51);
+        let copy = Extent2d::from_bounds(1.0 + a, 1.0 + a, far, far).unwrap();
+        let close = |n: i32| -> Vec<f64> { (1..=n).map(|i| a + f64::from(i) * two(-61)).collect() };
+        assert_eq!(read(&crowded(&close(7)), copy, Some(64)), 0);
+        assert_eq!(read(&crowded(&close(8)), copy, None), 0);
+        assert_eq!(read(&crowded(&close(128)), copy, None), 0);
+        assert!(crowded(&close(7)).runs_smooth(copy));
+        let twice = a + two(-61);
+        let creased = crowded(&[twice, twice]);
+        assert_eq!(read(&creased, copy, Some(4)), 0);
+        assert!(!creased.runs_smooth(copy) && !creased.runs_smooth(seam));
     }
 
     /// A stop set while a long row, or a long line of knots, is read ends the reading there.
