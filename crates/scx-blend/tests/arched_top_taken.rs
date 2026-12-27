@@ -706,3 +706,43 @@ fn both_rims_of_a_lens_used_up() {
         }
     }
 }
+
+/// A lens lower than twice its bound with both outlines blended: the sides are used up first, at
+/// half the height, so no size past that builds, the top's own bound neither. At twice the bound
+/// the two ridges stand on the last of the sides.
+#[test]
+fn both_rims_of_a_low_lens() {
+    let (sides, left) = lens(10.0, THICK);
+    for (high, proofs) in [(1.5, Proofs::Prove), (2.0, Proofs::Sample)] {
+        let b = part(&Frame::WORLD, &sides, high, 0.0);
+        let mut edges = rim(&b, Point3::ORIGIN, Vec3::Z);
+        edges.extend(rim(&b, Point3::new(0.0, 0.0, high), Vec3::Z));
+        assert_eq!(edges.len(), 4);
+        for round in [true, false] {
+            for size in [0.9, 1.0, 1.1] {
+                if size <= 0.5 * high {
+                    continue;
+                }
+                let ask = Blend { size, round };
+                let fit = fits("both rims", made_by(proofs, &b, &edges, ask));
+                assert!(fit <= 0.5 * high, "{high}: {ask:?}: {fit}");
+            }
+            let size = 0.5 * high - 0.05;
+            let ask = Blend { size, round };
+            let got = made_by(proofs, &b, &edges, ask).unwrap();
+            let want = 2.0 * volume_of(&left, high, ask) - high * left(0.0);
+            assert!(rel(vol(&got), want) < 1e-7, "{high}: {ask:?}");
+        }
+        if high < 2.0 {
+            continue;
+        }
+        let ask = Blend {
+            size: 1.0,
+            round: false,
+        };
+        let got = made_by(proofs, &b, &edges, ask).unwrap();
+        sound("two ridges", &got);
+        let want = 2.0 * volume_of(&left, high, ask) - high * left(0.0);
+        assert!(rel(vol(&got), want) < 1e-7);
+    }
+}

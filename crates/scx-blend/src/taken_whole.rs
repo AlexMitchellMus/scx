@@ -53,7 +53,9 @@
 //! bowed ends. Where every wall is square to it its bound is the radius of its largest circle
 //! ([`crate::arched_top`]), the same rule decides how near the size asked is, and at the bound the
 //! blends are built each alone and intersected. A size past it is refused naming the bound where
-//! that builds, else the bound less the margin. Two things are left to the blends as they are. The
+//! that builds, else the bound less the margin. Where both ends of a wall are such faces and it is
+//! shorter than twice their bound, half the wall is the limit named: the blends would pass one
+//! another on it. Two things are left to the blends as they are. The
 //! rounds of two lines that run along one another, past their half way: they meet under the top and
 //! build (a plate with bowed ends 4 wide, rounded by 2.1). And a top with a hole or a post in it:
 //! where its blends leave a part between two of their own rails on one line, the finished body is refused ([`used_up`]).
@@ -361,6 +363,8 @@ pub(crate) fn taken_whole(
     // each alone only where those round every other are
     let mut tops: BTreeMap<FaceId, (arched_top::Top, f64, Fit, bool)> = BTreeMap::new();
     let mut arched: BTreeSet<EdgeId> = BTreeSet::new();
+    // those faces by the walls they stand on
+    let mut stood: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for &f in &faces {
         budget.charge(1)?;
         let Some(face) = body.face(f) else { continue };
@@ -395,8 +399,15 @@ pub(crate) fn taken_whole(
         if !(fit == Fit::Past && rounds && top.strip) {
             arched.extend(uses.iter().map(|u| u.edge().id()));
         }
+        for wall in uses.iter().flat_map(|u| u.edge().fins()).map(|x| x.face) {
+            let on = stood.entry(wall).or_default();
+            if wall != f && on.last() != Some(&f) {
+                on.push(f);
+            }
+        }
         tops.insert(f, (top, size, fit, rounds));
     }
+    let rooms = rooms(body, &stood, &mut budget, cx.stop)?;
     // whether each of the blends is built alone, once it is asked
     let mut alone: Option<bool> = None;
     // the least size short of the bound of a face of arcs by the margin
@@ -423,6 +434,17 @@ pub(crate) fn taken_whole(
             let Some(&first) = edges.first() else {
                 continue;
             };
+            // the wall between two such faces is used up before they are: it is the limit
+            let room = rooms.get(&f).copied().unwrap_or(f64::INFINITY);
+            if fit != Fit::Short && room < top.best - top.accuracy {
+                (taken, past) = (true, true);
+                let named = (room - FIT_MARGIN * top.accuracy).max(0.0);
+                if least.is_none_or(|(l, _)| named < l) {
+                    least = Some((named, first));
+                    bound = room;
+                }
+                continue;
+            }
             let on = fit == Fit::Short || (fit == Fit::Past && rounds && top.strip);
             if !on {
                 let builds = mitres
@@ -674,6 +696,41 @@ pub(crate) fn taken_whole(
         .map_or(Taken::No, |(fits, edge)| {
             Taken::Refused(InsertError::too_large(edge, fits))
         }))
+}
+
+/// Half the way from each of the faces `stood` to the nearest it looks away from on a wall square
+/// to both: blended by more all round, the blends of the two pass one another on the wall. Two
+/// that stand beside one another on it, over no common part, are read as over one.
+// perf: a few products for each two faces of arcs on one wall, all their edges asked
+fn rooms(
+    body: &Brep,
+    stood: &BTreeMap<FaceId, Vec<FaceId>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<FaceId, f64>, InsertError> {
+    let mut rooms: BTreeMap<FaceId, f64> = BTreeMap::new();
+    let read = |f: FaceId| {
+        let at = body.face(f)?.loops().next()?.uses().next()?.start().point();
+        Some((at, crate::runout::outward(body, f)?))
+    };
+    for on in stood.values().filter(|on| on.len() > 1) {
+        for (i, &f) in on.iter().enumerate() {
+            stop.check()?;
+            let Some((p, n)) = read(f) else { continue };
+            for &g in on.iter().skip(i + 1) {
+                budget.charge(1)?;
+                let Some((q, m)) = read(g) else { continue };
+                let way = (p - q).dot(n);
+                if n.dot(m) < 0.0 && n.cross(m).length() <= gamma(1024) && way > 0.0 {
+                    for k in [f, g] {
+                        let room = rooms.entry(k).or_insert(f64::INFINITY);
+                        *room = room.min(0.5 * way);
+                    }
+                }
+            }
+        }
+    }
+    Ok(rooms)
 }
 
 /// Whether `asks` are equal chamfers between planes whose rails, somewhere two of them meet, end
