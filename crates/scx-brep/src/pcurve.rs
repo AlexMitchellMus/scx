@@ -50,6 +50,7 @@
 //!   nearest the first loop's.
 
 use core::fmt;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -4136,8 +4137,9 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 /// move here (one `pcurve_of` gives only on a plane, which has no period), and for an angle or a
 /// chart's curve whose own turn is not the period ([`one_turn`]). A direction with no period does
 /// not move. A NURBS pcurve (a fitted one) moves its stored points, exact up to their rounding, and
-/// not at all in a direction it is not moved along. A joint of its pieces that the rounding of its
-/// points alone would turn is kept straight, within that rounding ([`joints_laid`]).
+/// stays as stored along a direction it does not move ([`NurbsCurve::moved`]). A joint of its pieces
+/// that the rounding of its points alone would turn is kept straight, within that rounding
+/// ([`joints_laid`]).
 pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
     let m = turns_of(m, periods);
@@ -4225,32 +4227,16 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             one_turn(m[1], own[1], periods[1])?;
             o.shifted(m).ok().map(Curve2::from)
         }
-        // The curve is its weighted points over its weights: those are moved, since a product made
-        // again from a divided point need not be the one that was stored.
-        Curve2::Nurbs(n) if let Some((q, w)) = n.weighted_points().zip(n.weights()) => {
-            let on = |q: f64, w: f64, d: f64| if d == 0.0 { q } else { q + d * w };
-            let points = q.iter().zip(w);
-            let points = points.map(|(&[x, y], &w)| [on(x, w, d.x), on(y, w, d.y)]);
-            NurbsCurve::from_homogeneous(n.knot_vector().clone(), points.collect(), w.to_vec())
-                .ok()
-                .map(|c| Curve2::Nurbs(Arc::new(c)))
-        }
         Curve2::Nurbs(n) => {
-            let points = n.points().iter().map(|&[x, y]| [x + d.x, y + d.y]);
-            let points = joints_laid(n, points.collect(), [d.x, d.y]);
-            NurbsCurve::new(
-                n.knot_vector().clone(),
-                points,
-                n.weights().map(<[f64]>::to_vec),
-            )
-            .ok()
-            .map(|c| Curve2::Nurbs(Arc::new(c)))
+            let now = n.moved([d.x, d.y]).ok()?;
+            let laid = joints_laid(n, &now, [d.x, d.y]);
+            Some(Curve2::Nurbs(Arc::new(laid.unwrap_or(now))))
         }
         _ => None,
     }
 }
 
-/// `to`, the points of the polynomial `was` moved by `d`, with the legs at each joint of its pieces
+/// `now`, the polynomial `was` moved by `d` point by point, with the legs at each joint of its pieces
 /// (a knot inside the domain, of its degree's multiplicity) in one line again where the rounding of
 /// their stored points is all that turned them.
 ///
@@ -4260,12 +4246,14 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
 /// one moved axis the two points beside it are laid on a line through it, each by no more than half
 /// an ulp of its own coordinate as stored in `was` ([`leg_ends`]); where no line does that, the
 /// points are left as moved. Where both axes are moved the one is tried, then the other, each
-/// within its own rounding. Below degree 3 a point may be of two joints' legs, and nothing is laid.
-fn joints_laid(was: &NurbsCurve<2>, mut to: Vec<[f64; 2]>, d: [f64; 2]) -> Vec<[f64; 2]> {
+/// within its own rounding. `None` where no joint is laid. Below degree 3 a point may be of two
+/// joints' legs, and nothing is laid.
+fn joints_laid(was: &NurbsCurve<2>, now: &NurbsCurve<2>, d: [f64; 2]) -> Option<NurbsCurve<2>> {
     let p = was.degree();
     if p < 3 || was.is_rational() {
-        return to;
+        return None;
     }
+    let mut to = Cow::Borrowed(now.points());
     let (knots, over) = (was.knots(), was.domain());
     let mut first = 0;
     while let Some(&k) = knots.get(first) {
@@ -4306,21 +4294,22 @@ fn joints_laid(was: &NurbsCurve<2>, mut to: Vec<[f64; 2]>, d: [f64; 2]) -> Vec<[
             });
         let Some([a, b]) = laid else { continue };
         for (j, q) in [(i - 1, a), (i + 1, b)] {
-            if let Some(at) = to.get_mut(j) {
+            if let Some(at) = to.to_mut().get_mut(j) {
                 *at = q;
             }
         }
     }
-    to
+    let Cow::Owned(points) = to else { return None };
+    NurbsCurve::new(was.knot_vector().clone(), points, None).ok()
 }
 
 /// The coordinate along a moved axis of the two points beside a joint that puts them on one line
 /// through it: `old` and `new` the three points' own before the move and after, `other` their
 /// coordinates across, which stay. `None` where no line through the joint is proved to pass both
 /// within half an ulp of their `old` ([`one_line_fits`]; two points as rounded can both be that near
-/// where none does), or where the two as stored are farther from `new` than that; where a leg does not go across, or the two turn back
-/// (no move along the axis lines those up); where the joint is moved no nearer 0; and where the
-/// stored points would turn no less.
+/// where none does), or where the two as stored are farther from `new` than that; where a leg does
+/// not go across, or the two turn back (no move along the axis lines those up); where the joint is
+/// moved no nearer 0; and where the stored points would turn no less.
 fn leg_ends(old: [f64; 3], new: [f64; 3], other: [f64; 3]) -> Option<[f64; 2]> {
     let ([_, was, _], [a, m, b], [x, y, z]) = (old, new, other);
     let nearer = m.abs() < was.abs();
