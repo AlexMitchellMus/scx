@@ -1306,6 +1306,72 @@ fn a_band_holds_its_crossing_at_every_height_or_is_none() {
     }
 }
 
+/// A wall a hair short of a whole turn is read over all it covers (review 1347C): two rods three zones
+/// off part by three zones on both crescents, though the turn's two ends, seen from the other's axis, may
+/// both lie past half a turn from its middle; that is no band. A short clip about a crossing leaves only
+/// the walls beside it: a band where they part by less than two zones, none where by more. Told the same
+/// in either order, with the clipped rod's axis turned over, and wherever the other's seam stands.
+#[test]
+fn a_wall_a_hair_short_of_a_turn_is_read_over_all_of_it() {
+    let (tol, half, d, k) = (1e-5, 10.0, 3e-5_f64, 1e-7_f64);
+    let len = Length::from_mm(tol);
+    let n = (1.0 + k * k).sqrt();
+    let round = |u: f64| v(fmath::cos(u), fmath::sin(u), 0.0);
+    // The crossing with y above zero at the middle height, `up` round either rod.
+    let q = p(0.5 * d, (1.0 - 0.25 * d * d).sqrt(), 0.0);
+    let up = 0.5 * PI;
+    let mut cases = Vec::new();
+    for e in [0.0, 2e-4, 1.2e-4, 1e-4, 5e-5] {
+        for start in [-1.0, 1.2, 2.5, 3.7] {
+            cases.push(([start, start + TAU - e], false));
+        }
+    }
+    cases.push(([up - 0.2, up + 0.2], true));
+    cases.push(([up - 0.3, up + 0.1], true));
+    cases.push(([up - 1.0, up + 1.0], false));
+    for (turn, band) in cases {
+        // The first rod's seam: far from the crossing, and to either side of it.
+        for seam in [0.0, up - 0.05, up + 0.05, up + PI - 0.05, up + PI + 0.05] {
+            let a = cylinder(
+                frame(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), round(seam)),
+                1.0,
+                Sense::Forward,
+                TURN,
+                [-half, half],
+            );
+            for over in [false, true] {
+                let (z, turn_b) = if over {
+                    (v(0.0, -k / n, -1.0 / n), [-turn[1], -turn[0]])
+                } else {
+                    (v(0.0, k / n, 1.0 / n), turn)
+                };
+                let b = cylinder(
+                    frame(p(d, 0.0, 0.0), z, v(1.0, 0.0, 0.0)),
+                    1.0,
+                    Sense::Forward,
+                    turn_b,
+                    [-half, half],
+                );
+                for (order, s, t) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+                    let name = format!("{turn:?}, seam {seam}, turned over {over}, {order}");
+                    let on = analytic::in_band(
+                        (&s.surface, &s.extent),
+                        (&t.surface, &t.extent),
+                        q,
+                        len,
+                        len,
+                        Rims::default(),
+                    );
+                    assert_eq!(on, band, "{name}");
+                    let ans = solve_at(s, t, tol);
+                    let mixed = matches!(ans, Closed::Solved(Intersection::Mixed { .. }));
+                    assert_eq!(mixed, band, "{name}: {ans:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Two walls a hair off one another all along are one band (PF670), a lean in the offset's direction or
 /// across it: its bounds stand off neither wall by more than they record.
 #[test]

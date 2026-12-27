@@ -146,15 +146,22 @@ fn shared(
         let p = ra.axes.local(rb.axes.point([r2 * c, r2 * s, hb]));
         fmath::atan2(p[1], p[0])
     };
-    let [b0, b1] = rb.around;
-    // `b`'s extent is under a whole turn, so each end lies within half a turn of its middle
-    // seen from `a` (the axes `delta` apart, far less than the radii).
-    let mid = back(0.5 * (b0 + b1));
-    let (y0, y1) = (mid + wrap(back(b0) - mid), mid + wrap(back(b1) - mid));
     let near = r2 - c.to_vec().length();
     if near <= delta {
         return (!full(ra.around)).then(|| vec![ra.around]);
     }
+    // `a`'s axis is inside `b`'s circle, so a point of `b`'s wall is seen from it less than a quarter
+    // turn off the way it faces from `b`'s own axis, and that way turns evenly with `b`'s angle. So the
+    // angle seen is carried on from the facing one, whole turns and all, over any extent: the two ends
+    // of one a hair short of a turn may both lie past half a turn from its middle (review 1347C).
+    let x = ra.axes.local_vec(rb.axes.x);
+    let y = ra.axes.local_vec(rb.axes.y);
+    let way = (x[0] * y[1] - x[1] * y[0]).signum();
+    let faces = fmath::atan2(x[1], x[0]);
+    let [y0, y1] = rb.around.map(|xb| {
+        let facing = faces + way * xb;
+        facing + wrap(back(xb) - facing)
+    });
     let pad = gamma(8) * (1.0 + y0.abs().max(y1.abs())) + 2.0 * delta / near;
     in_turn(y0.min(y1) - pad, y0.max(y1) + pad, ra.around)
 }
