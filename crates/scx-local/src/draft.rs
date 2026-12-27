@@ -673,6 +673,7 @@ fn draft_made(
         reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
+        keep_pieces: false,
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         Err(e) => {

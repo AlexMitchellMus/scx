@@ -618,6 +618,12 @@ fn what_is_corrected_is_said() {
         (5e-4, 5e-7, Some(1e-3 + 2.0 * 5e-7 * reach)),
     ] {
         let b = beside_the_axis(off, lean, FRAC_PI_2);
+        // The axis kept is the file's, not the one in the plane.
+        let Some(Solid::Revolved { axis, .. }) = b.source_solid.as_deref().map(|s| s.solid) else {
+            panic!("{:?}", b.source_solid);
+        };
+        assert_eq!(axis.origin, [0.0, 0.0, off]);
+        assert_eq!(axis.direction, Some([0.0, 1.0, lean]));
         near(measure(&b.body).volume, 375.0 * PI, 375.0 * PI, "a quarter");
         match (by, &b.notes[..]) {
             (None, []) => {}
@@ -631,6 +637,13 @@ fn what_is_corrected_is_said() {
         let b = beside_the_axis(0.0, 0.0, TAU - short);
         near(measure(&b.body).volume, 1500.0 * PI, 1500.0 * PI, "whole");
         assert_eq!(b.body.faces().count(), 4);
+        // The turn kept is the one built, beside the file's.
+        let Some(Solid::Revolved { angle, written, .. }) =
+            b.source_solid.as_deref().map(|s| s.solid)
+        else {
+            panic!("{:?}", b.source_solid);
+        };
+        assert_eq!((angle, written), (TAU, TAU - short));
         match &b.notes[..] {
             [] => assert!(!said, "{short}"),
             [

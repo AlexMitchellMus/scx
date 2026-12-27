@@ -767,6 +767,7 @@ fn replace_judged(
         reaches,
         pinches,
         definitions,
+        keep_pieces: false,
     };
     replace_open(body, with, known, cx)
 }
@@ -904,7 +905,9 @@ fn lone_lift(face: Face<'_>, z: Vec3, at: Point3, zone: f64) -> Option<f64> {
 
 /// [`replace_faces`], with the new curve of each edge of `given` taken as it is instead of
 /// met again (module docs, row `PF81`). Each curve must run as its old edge did and lie on
-/// both its faces' new surfaces; an edge the replacement does not change ignores its entry.
+/// both its faces' new surfaces; an edge the replacement does not change ignores its entry. The
+/// vertices of `body` between two edges stay, also where both pieces come to lie on one curve: the
+/// faces are only read on other surfaces, and the caller's edges are still to be found.
 ///
 /// # Errors
 ///
@@ -928,6 +931,7 @@ pub fn replace_faces_given(
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
+        keep_pieces: true,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -936,6 +940,9 @@ pub fn replace_faces_given(
 /// edges ([`replace_faces_given`]).
 #[derive(Default)]
 pub(crate) struct Known {
+    /// Whether a vertex of the body between two edges stays where their curves come out as one
+    /// ([`replace_faces_given`]).
+    pub(crate) keep_pieces: bool,
     pub(crate) carry: Option<Carry>,
     pub(crate) given: BTreeMap<EdgeId, Curve>,
     /// The records of given edges whose curves the caller took by a sampled method
@@ -1025,6 +1032,7 @@ pub(crate) fn replace_carrying(
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
+        keep_pieces: false,
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
     // The pin's local operation resolves the crossing loops of the faces it met again
@@ -1956,8 +1964,17 @@ fn replace_once(
                 .filter(|e| draft.edge(*e).is_some()),
         )
         .collect();
+    // An edge stored in two pieces stays in two where no face goes anywhere (row `PF9234`)
+    let kept: BTreeSet<VertexId> = if known.keep_pieces {
+        body.vertices()
+            .filter(|v| v.edges().count() == 2)
+            .map(scx_brep::Vertex::id)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     draft
-        .heal(&protected, cx.doc)
+        .heal_but_at(&protected, &kept, cx.doc)
         .map_err(LocalDefect::Absent)?;
     // For an offset ([`replace_faces_crossing`]), a plane face whose loops cross (an inner
     // loop's wall moved past the outer loop's), or whose hole the outer loop has passed whole
