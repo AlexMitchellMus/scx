@@ -171107,3 +171107,12 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+### PF10068 as built (12-27)
+
+**The cutoffs of `Ivl::mul`'s direct product are a constant** (PR #724): the same two powers, the same half-open range and the same comparison, worked out when the code is compiled. No result changes.
+
+- What it is for: a `const fn` called in ordinary code may be called at run time. The PR's author found eight such calls to `pow2` a product in an incremental test build of another crate. A build without incremental compilation, release or test, folds them already; it has none on the main before this change.
+- Measured, release build, instructions: 18 steps and models (rounds, Booleans, full checks, STEP files, lab cases) within 0.1% of before, one 0.6% dearer (4 million instructions); two rounds of a tapered bore the same, in release and in the dev profile without incremental compilation. So it is no gain for a user or for CI.
+- The same bits: 313 million pairs of intervals through ten operations on x86-64 and x86-64-v3, 23 million on wasm32 and aarch64.
+- pin: not compared; no operation or route changes. sampled: none. retries: none. slow-downs: none.
