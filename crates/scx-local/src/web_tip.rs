@@ -37,8 +37,11 @@
 //!
 //! **Not told.** Where the corner itself is within the zone, the edges say whether a tip rises, in the
 //! body as it was and as it is. A height too near the zone to tell is read finer. Where one is
-//! still open, in either body, there is no tip as far as this goes, as with an open side: the edit
-//! stays as it is, without a word.
+//! still open there is no tip as far as this goes: the edit stays as it is. Where the other body's
+//! height leaves it to the open one whether there is a tip, the edit says so
+//! ([`WarningKind::WebTipUnread`]), for an open height may hide a tip of any size. That says nothing
+//! more than that it is not known, and never refuses the body: what is read for it alone ends with
+//! the budget.
 //!
 //! perf: every edit reads its corners that moved against the planes beside them, each face once for
 //! each plane, charged and stopped, the bodies before and after on one budget; one Boolean of the whole
@@ -47,7 +50,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, Face, FaceId, Origin, Vertex, VertexId};
 use scx_curve::{Curve, CurveError, HeightReach};
 use scx_make::Span;
@@ -205,6 +208,35 @@ fn rise(most: Ivl, zone: f64) -> Rise {
     } else {
         Rise::Open
     }
+}
+
+/// What the heights of a corner's edges, before and after, say of a tip there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Came {
+    /// It came out over the face.
+    Out,
+    /// There is none, or it stood there before.
+    Not,
+    /// Not told.
+    Open,
+}
+
+const fn came(was: Rise, now: Rise) -> Came {
+    match (was, now) {
+        (Rise::Within, Rise::Over) => Came::Out,
+        (Rise::Over, _) | (_, Rise::Within) => Came::Not,
+        (Rise::Open, _) | (_, Rise::Open) => Came::Open,
+    }
+}
+
+/// A corner of which it is not told whether it has a tip.
+struct Doubt {
+    at: VertexId,
+    past: FaceId,
+    /// The plane of `past` after the edit, the normal the way the tip would stand.
+    on: Flat,
+    /// The height after the edit; `None` where only the one before is read, and open.
+    now: Option<Rise>,
 }
 
 /// The faces and planes of one body, each read once, charged and stopped.
@@ -498,15 +530,16 @@ struct Reach {
     points: Vec<Point3>,
 }
 
-/// The corners of `now` that came out over a face beside them (module docs, "Which").
+/// The corners of `now` that came out over a face beside them (module docs, "Which"), and those of
+/// which that is not told ("Not told").
 fn tips(
     was: &mut Reads<'_>,
     now: &mut Reads<'_>,
     budget: &mut Budget,
     changes: &Changes,
-) -> Result<Vec<Tip>, CurveError> {
+) -> Result<(Vec<Tip>, Vec<Doubt>), CurveError> {
     let (body, zone) = (was.body, was.zone);
-    let mut out = Vec::new();
+    let (mut out, mut doubts) = (Vec::new(), Vec::new());
     // A corner that stays passes only a plane that moved.
     let moved = |f: &Face<'_>| {
         let to = now.body.face(f.id());
@@ -594,17 +627,33 @@ fn tips(
                     continue;
                 }
                 // The corner is in the plane: a tip where an edge or another corner is shown to rise,
-                // and none is shown to have risen or left open before.
+                // and none did before.
                 if up(h1, new.1) <= zone {
                     let from = if old.1.dot(way.as_vec()) > 0.0 {
                         old.1
                     } else {
                         -old.1
                     };
-                    if was.rises(budget, v.id(), (old.0, from))? != Rise::Within
-                        || now.rises(budget, v.id(), (new.0, way))? != Rise::Over
-                    {
-                        continue;
+                    let on = (new.0, way);
+                    let before = was.rises(budget, v.id(), (old.0, from))?;
+                    // What stands after an open height decides nothing but what is said.
+                    let after = match before {
+                        Rise::Over => continue,
+                        Rise::Open => None,
+                        Rise::Within => Some(now.rises(budget, v.id(), on)?),
+                    };
+                    match after.map_or(Came::Open, |after| came(before, after)) {
+                        Came::Out => {}
+                        Came::Not => continue,
+                        Came::Open => {
+                            doubts.push(Doubt {
+                                at: v.id(),
+                                past,
+                                on,
+                                now: after,
+                            });
+                            continue;
+                        }
                     }
                 }
                 walls.extend(run);
@@ -621,7 +670,55 @@ fn tips(
             }
         }
     }
-    Ok(out)
+    Ok((out, doubts))
+}
+
+/// What the edit says of `doubts`, once for a corner and a face. Not of a corner that `met` holds, or
+/// that has an edge with one that it does: the tip there is taken. Reads on no more than `budget`
+/// has left, and says it of what it did not come to.
+fn unread(
+    now: &mut Reads<'_>,
+    budget: &mut Budget,
+    doubts: Vec<Doubt>,
+    met: &BTreeSet<(VertexId, FaceId)>,
+) -> Result<Vec<Warning>, CurveError> {
+    let mut said: BTreeSet<(VertexId, FaceId)> = BTreeSet::new();
+    let mut spent = false;
+    for d in doubts {
+        let edges = now.body.vertex(d.at).into_iter().flat_map(Vertex::edges);
+        let mut near = edges.flat_map(|e| [e.start().id(), e.end().id()]);
+        if met.contains(&(d.at, d.past))
+            || said.contains(&(d.at, d.past))
+            || near.any(|v| met.contains(&(v, d.past)))
+        {
+            continue;
+        }
+        let after = match d.now {
+            Some(after) => after,
+            None if spent => Rise::Open,
+            None => {
+                let mut left = Budget::new(budget.remaining());
+                let read = now.rises(&mut left, d.at, d.on);
+                budget.record(left.used().min(left.limit()));
+                match read {
+                    Err(CurveError::Exhausted(_)) => {
+                        spent = true;
+                        Rise::Open
+                    }
+                    read => read?,
+                }
+            }
+        };
+        // An open height before the edit, or this one, is what is not told.
+        if came(Rise::Open, after) == Came::Open {
+            said.insert((d.at, d.past));
+        }
+    }
+    let warning = |(at, face)| Warning {
+        entity: Entity::Vertex(at),
+        kind: WarningKind::WebTipUnread { face },
+    };
+    Ok(said.into_iter().map(warning).collect())
 }
 
 /// Whether `points`, a tip's, all lie within two zones of the plane of one of `own`, the faces at its
@@ -713,7 +810,8 @@ fn block(cut: &Cut, rail: Vec3, cx: &mut Cx<'_>) -> Result<Option<(Brep, FaceId)
 }
 
 /// `done`, a local edit of `body`, with every web's tip that it brought out over the face its walls
-/// end on cut off there, and every groove so brought through one filled (module docs).
+/// end on cut off there, and every groove so brought through one filled (module docs). Where it is not
+/// told whether there is one, a [`WarningKind::WebTipUnread`].
 ///
 /// # Errors
 ///
@@ -733,7 +831,7 @@ pub fn without_web_tips<K>(
     let mut budget = cx.budget();
     let mut was = Reads::new(body, zone, cx.stop);
     let mut now = Reads::new(&done.body, zone, cx.stop);
-    let found = tips(&mut was, &mut now, &mut budget, &done.changes)?;
+    let (found, doubts) = tips(&mut was, &mut now, &mut budget, &done.changes)?;
     for tip in found {
         if met.contains(&(tip.at, tip.past)) {
             continue;
@@ -813,6 +911,7 @@ pub fn without_web_tips<K>(
         };
         tools.push((tool, op, cut));
     }
+    let said = unread(&mut now, &mut budget, doubts, &met)?;
     for ((tool, foot), op, cut) in tools {
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         let step = both(&done.body, &tool, op, cx)?;
@@ -831,6 +930,9 @@ pub fn without_web_tips<K>(
         done = done.then(Done::new(step.body, changes, step.report.kind()));
     }
     done.report.work = done.report.work.saturating_add(budget.used());
+    done.report.warnings.extend(said);
+    done.report.warnings.sort_unstable();
+    done.report.warnings.dedup();
     Ok(done)
 }
 
@@ -844,6 +946,7 @@ mod tests {
     use scx_brep::{Document, EdgeId};
     use scx_num::fmath;
     use scx_num::frame::Sense;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::Plane;
 
     use super::*;
@@ -1036,9 +1139,9 @@ mod tests {
         }
     }
 
-    /// A body and the edit of it that brings the ridge between two notches of a pocket up into the plane
-    /// of the top, and no farther: both bodies are read and nothing is cut.
-    fn ridge_in_the_plane(cx: &mut Cx<'_>) -> (Brep, Done<crate::Replaced>) {
+    /// A plate with a pocket, two notches of it with a ridge between them, under a bevel over all three;
+    /// the bevel; and the ridge's lower corner, on the bevel.
+    fn ridged(cx: &mut Cx<'_>) -> (Brep, FaceId, VertexId) {
         let ring = |p: &[(f64, f64)]| -> Vec<Segment> {
             let p: Vec<Point2> = p.iter().map(|&(x, y)| Point2::new(x, y)).collect();
             let next = p.iter().cycle().skip(1);
@@ -1074,15 +1177,47 @@ mod tests {
             _ => false,
         };
         let bevel = body.faces().find(slope).unwrap();
-        let Surface::Plane(p) = bevel.surface() else {
+        let bevel = bevel.id();
+        let on = |v: &Vertex<'_>| (v.point() - Point3::new(9.86, 5.0, 3.89)).length() < ZONE;
+        let at = body.vertices().find(on).unwrap().id();
+        (body, bevel, at)
+    }
+
+    /// `body` of [`ridged`] with the corner `at` of the bevel brought to the height `z`.
+    fn raised(
+        body: &Brep,
+        (bevel, at): (FaceId, VertexId),
+        z: f64,
+        cx: &mut Cx<'_>,
+    ) -> Done<crate::Replaced> {
+        let face = body.face(bevel).unwrap();
+        let Surface::Plane(p) = face.surface() else {
             unreachable!()
         };
+        let by = Vec3::new(0.0, 0.0, z - body.vertex(at).unwrap().point().z);
         let f = p.frame();
-        let at = f.origin() + Vec3::new(0.055, 0.0, 0.055);
-        let to = Frame::new(at, f.z().as_vec(), f.x().as_vec()).unwrap();
-        let to = Surface::Plane(Plane::new(to));
-        let done = crate::replace_faces(&body, &[(bevel.id(), to)], cx).unwrap();
-        (body, done)
+        let to = Frame::new(f.origin() + by, f.z().as_vec(), f.x().as_vec()).unwrap();
+        crate::replace_faces(body, &[(bevel, Surface::Plane(Plane::new(to)))], cx).unwrap()
+    }
+
+    /// Whether the edges at a corner of [`ridged`] rise over the plane of the top.
+    fn ridge(body: &Brep, at: VertexId) -> Rise {
+        let stop = Stop::new();
+        let on = (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z);
+        let mut reads = Reads::new(body, ZONE, &stop);
+        reads.rises(&mut Budget::unlimited(), at, on).unwrap()
+    }
+
+    /// A height of the ridge's corner of [`ridged`], a few last bits from a zone over the top, that leaves
+    /// it open whether its edges rise over the zone, the corner itself being no higher.
+    fn open_height(body: &Brep, ids: (FaceId, VertexId), cx: &mut Cx<'_>) -> f64 {
+        let mut heights = (-32..32).map(|i| 4.0 + ZONE + f64::from(i) * f64::EPSILON);
+        let open = heights.find(|&z| {
+            let made = raised(body, ids, z, cx).body;
+            let h = made.vertex(ids.1).unwrap().point().z - 4.0;
+            h <= ZONE && ridge(&made, ids.1) == Rise::Open
+        });
+        open.unwrap()
     }
 
     /// The readings of the two bodies are one step on one budget.
@@ -1091,18 +1226,19 @@ mod tests {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
-        let (body, done) = ridge_in_the_plane(cx);
+        // The corner is brought up into the plane of the top, and no farther: both bodies are read and
+        // nothing is cut.
+        let (body, bevel, at) = ridged(cx);
+        let done = raised(&body, (bevel, at), 4.0, cx);
         let (stop, mut all) = (Stop::new(), Budget::unlimited());
         let mut was = Reads::new(&body, ZONE, &stop);
         let mut now = Reads::new(&done.body, ZONE, &stop);
-        let found = tips(&mut was, &mut now, &mut all, &done.changes).unwrap();
-        assert!(found.is_empty());
+        let (found, doubts) = tips(&mut was, &mut now, &mut all, &done.changes).unwrap();
+        assert!(found.is_empty() && doubts.is_empty());
         let both = all.used();
 
         // Each body has a part in it.
         let on = (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z);
-        let ridge = |v: &Vertex<'_>| (v.point() - Point3::new(9.86, 5.0, 4.0)).length() < ZONE;
-        let at = done.body.vertices().find(ridge).unwrap().id();
         let mut one = Budget::unlimited();
         assert_eq!(now.rises(&mut one, at, on).unwrap(), Rise::Within);
         assert!((1..both).contains(&one.used()), "{} of {both}", one.used());
@@ -1123,5 +1259,138 @@ mod tests {
             ),
             "{short:?}"
         );
+    }
+
+    /// A tip is taken only where the old height is known low and the new one high. Known low after, or
+    /// high before, there is none to take, whatever the other is; else it is not told.
+    #[test]
+    fn a_tip_is_not_told_where_the_open_height_decides() {
+        use Rise::{Open, Over, Within};
+        for (was, now, want) in [
+            (Within, Over, Came::Out),
+            (Within, Within, Came::Not),
+            (Over, Within, Came::Not),
+            (Over, Over, Came::Not),
+            (Over, Open, Came::Not),
+            (Open, Within, Came::Not),
+            (Within, Open, Came::Open),
+            (Open, Over, Came::Open),
+            (Open, Open, Came::Open),
+        ] {
+            assert_eq!(came(was, now), want, "{was:?} {now:?}");
+        }
+    }
+
+    /// The quadratic with its top 10 zones up, over [0, 1] and over the least span above 1. That holds
+    /// no number between its ends, so nothing shows the top is reached: open, not low.
+    #[test]
+    fn a_span_with_nothing_between_its_ends_leaves_a_high_edge_open() {
+        for (hi, lo, want) in [(1.0, 0.0, Rise::Over), (1.0_f64.next_up(), 1.0, Rise::Open)] {
+            let knots = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap();
+            let points = [[0.0, 0.0, 0.0], [0.5, 0.0, 20.0 * ZONE], [1.0, 0.0, 0.0]];
+            let curve = Curve::Nurbs(
+                NurbsCurve::new(knots, points.to_vec(), None)
+                    .unwrap()
+                    .into(),
+            );
+            let (b, _) = prism(
+                vec![
+                    arc(0.0, 1.0, 0.0, PI),
+                    Segment::line(Point2::new(-1.0, 0.0), Point2::new(1.0, 0.0)),
+                ],
+                Vec3::X,
+                Vec3::Y,
+            );
+            let stop = Stop::new();
+            let on = (Point3::ORIGIN, UnitVec3::Z);
+            let over = Extent1d::new(lo, hi).unwrap();
+            let read = Reads::new(&b, ZONE, &stop)
+                .edge_rises(&mut Budget::unlimited(), (&curve, over), on)
+                .unwrap();
+            assert_eq!(read, want, "{lo} {hi}");
+        }
+    }
+
+    /// The top of [`ridged`].
+    fn top(body: &Brep) -> FaceId {
+        let on = |f: &Face<'_>| match f.surface() {
+            Surface::Plane(p) => {
+                p.frame().z().dot(Vec3::Z).abs() > 0.9 && p.frame().origin().z > 3.9
+            }
+            _ => false,
+        };
+        body.faces().find(on).unwrap().id()
+    }
+
+    fn said(at: VertexId, face: FaceId) -> Warning {
+        Warning {
+            entity: Entity::Vertex(at),
+            kind: WarningKind::WebTipUnread { face },
+        }
+    }
+
+    /// The ridge's corner as high as the zone to the last bits: the edit stands as it is, and says once
+    /// that the tip is not told. In the plane of the top, and known low, it says nothing.
+    #[test]
+    fn a_tip_that_is_not_told_is_said_and_the_edit_stands() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let (body, bevel, at) = ridged(cx);
+        let ids = (bevel, at);
+        let open = open_height(&body, ids, cx);
+        let one = [said(at, top(&body))];
+        for (z, want) in [(4.0, &[][..]), (open, &one[..])] {
+            let done = raised(&body, ids, z, cx);
+            let faces = done.body.faces().len();
+            let done = without_web_tips(&body, done, cx).unwrap();
+            assert_eq!(done.report.warnings, want, "{z}");
+            assert_eq!(done.body.faces().len(), faces);
+        }
+    }
+
+    /// Open before: said where the ridge is high or open after, and where the budget ends before that
+    /// is read, and not where it is low; once for a corner, and not beside a tip that is taken.
+    #[test]
+    fn an_open_height_before_is_said_unless_it_is_low_after() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let (body, bevel, at) = ridged(cx);
+        let ids = (bevel, at);
+        let past = top(&body);
+        let open = open_height(&body, ids, cx);
+        let far = body.vertex(at).unwrap().edges().next().unwrap();
+        let far = [far.start().id(), far.end().id()];
+        let far = far.into_iter().find(|&v| v != at).unwrap();
+        let (none, stop) = (BTreeSet::new(), Stop::new());
+        for (z, rise, want) in [
+            (4.0 + 3.0 * ZONE, Rise::Over, true),
+            (open, Rise::Open, true),
+            (4.0, Rise::Within, false),
+        ] {
+            let made = raised(&body, ids, z, cx).body;
+            assert_eq!(ridge(&made, at), rise);
+            let read = |budget: &mut Budget, met: &BTreeSet<_>| {
+                let doubt = || Doubt {
+                    at,
+                    past,
+                    on: (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z),
+                    now: None,
+                };
+                let mut now = Reads::new(&made, ZONE, &stop);
+                unread(&mut now, budget, vec![doubt(), doubt()], met).unwrap()
+            };
+            let one = [said(at, past)];
+            let want = if want { &one[..] } else { &[] };
+            assert_eq!(read(&mut Budget::unlimited(), &none), want, "{z}");
+            let mut spent = Budget::new(1);
+            assert_eq!(read(&mut spent, &none), one, "{z}");
+            assert_eq!(spent.used(), spent.limit());
+            for v in [at, far] {
+                let met = BTreeSet::from([(v, past)]);
+                assert_eq!(read(&mut Budget::unlimited(), &met), [], "{z}");
+            }
+        }
     }
 }

@@ -193,6 +193,48 @@ fn a_webs_tip_ends_on_the_top_where_a_bevel_moves_past_it() {
     }
 }
 
+/// The bevel moved out until the web stands as high as the zone, to the last bits: that it stands
+/// over the top is neither shown nor ruled out, and the move is made and says so once. It says
+/// nothing where the web is shown to be lower.
+#[test]
+fn a_web_as_high_as_the_zone_is_made_and_said() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let stock = Beside::Bore.cut(cx);
+    let (b, id) = beveled(&stock, 0.25, cx);
+    let clear = 10. - Beside::Bore.tip();
+    let low = direct::move_faces(&b, &[id], from_to(0.25, clear - 6e-6), cx).unwrap();
+    assert_eq!(low.report.warnings, []);
+    let mut said = 0;
+    for i in -40..40 {
+        // steps of about half a last bit of a height near 4
+        let w = clear - 1e-5 + f64::from(i) * 4e-16;
+        // A corner over the zone is a tip too narrow to cut.
+        let Ok(made) = direct::move_faces(&b, &[id], from_to(0.25, w), cx) else {
+            continue;
+        };
+        assert_eq!(made.body.faces().len(), b.faces().len());
+        let [one] = made.report.warnings[..] else {
+            assert_eq!(made.report.warnings, [], "{i}");
+            continue;
+        };
+        let WarningKind::WebTipUnread { face } = one.kind else {
+            panic!("{one:?}");
+        };
+        let Entity::Vertex(at) = one.entity else {
+            panic!("{one:?}");
+        };
+        let at = b.vertex(at).unwrap().point();
+        assert!((at.x - Beside::Bore.tip()).abs() < 1e-8, "{at:?}");
+        assert!(
+            matches!(b.face(face).unwrap().surface(), Surface::Plane(p) if p.frame().origin().z > 3.9)
+        );
+        said += 1;
+    }
+    assert!(said > 0);
+}
+
 /// The other way about: two bosses that run into one another stand in the corner of a floor and a
 /// wall, through the bevel there. Moved into the material it may not take the floor out from
 /// between them.
