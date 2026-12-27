@@ -208,6 +208,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -4408,6 +4409,33 @@ fn past_poles(
     Ok(result)
 }
 
+/// The extent `fe`, or where it is wider than a period of `fs`, a grown face's (row PF9743), and the
+/// run `vs` was cut at the seam inside it ([`seam_cut`]), the domain's own period: no net goes round
+/// more than once. `fe` as it is where a vertex lies past the period's ends, and for a run no seam
+/// cuts: its net is refused, and a caller with a march of its own for it takes that.
+fn one_turn(fs: &Surface, fe: &Extent2d, vs: &[Placed], ends: [End; 2]) -> Extent2d {
+    let domain = fs.domain();
+    let part = |axis: ParamDomain, [lo, hi]: [f64; 2], at: &dyn Fn(&Placed) -> f64| {
+        let ParamDomain::Periodic { period, base, .. } = axis else {
+            return [lo, hi];
+        };
+        let own = [base, base + period];
+        let cut = ends
+            .iter()
+            .zip([vs.first(), vs.last()])
+            .any(|(end, v)| matches!(end, End::Node(_)) && v.is_some_and(|v| own.contains(&at(v))));
+        let held = || vs.iter().map(at).all(|x| own[0] <= x && x <= own[1]);
+        if hi - lo > period && cut && held() {
+            own
+        } else {
+            [lo, hi]
+        }
+    };
+    let [u0, u1] = part(domain.u, [fe.x_min(), fe.x_max()], &|v| v.q.x);
+    let [v0, v1] = part(domain.v, [fe.y_min(), fe.y_max()], &|v| v.q.y);
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(*fe)
+}
+
 /// The two sides of the seam crossing between `a` and `b`: the end of the piece before (on
 /// `a`'s side of the seam) and the start of the piece after, at one point.
 fn seam_cut(
@@ -4458,6 +4486,26 @@ fn seam_cut(
         (a.q.x, bq.x, fe.x_min(), fe.x_max())
     } else {
         (a.q.y, bq.y, fe.y_min(), fe.y_max())
+    };
+    // An extent wider than the period, a grown face's, has the seam inside: where the feet jump is
+    // then the net's own cut, and the extent's edge is far from the chord (row PF9743).
+    let domain = out.fs.domain();
+    let own = if along_u { domain.u } else { domain.v };
+    let on_chord = |x: f64| x0.min(x1) <= x && x <= x0.max(x1);
+    let (lo, hi) = match own {
+        ParamDomain::Periodic { period, base, .. }
+            if hi - lo > period && {
+                let (edge, cut) = if x1 > x0 {
+                    (hi, base + period)
+                } else {
+                    (lo, base)
+                };
+                !on_chord(edge) && on_chord(cut)
+            } =>
+        {
+            (base, base + period)
+        }
+        _ => (lo, hi),
     };
     // The edge crossed, and the one the next piece starts from.
     let (bound, other) = if x1 > x0 { (hi, lo) } else { (lo, hi) };
@@ -5834,7 +5882,7 @@ fn branch(
     let nn = || nn.get_or_init(|| out.ns.to_nurbs(out.ne).ok()).as_ref();
     let nf = out
         .fs
-        .to_nurbs(out.fe)
+        .to_nurbs(&one_turn(out.fs, out.fe, &vs, ends))
         .map_err(|_| unresolved_at(at, 0.0))?;
     // The net side's chords' distances the arcs bound, span by span: along the chords they were
     // traced by, so not along the halves [`bent_through`] made.
