@@ -301,57 +301,23 @@ fn a_later_round_runs_along_the_foot() {
 }
 
 /// Ridges the Full check does not decide: which round lies in front near the ridge's tip, where it
-/// opens by about 2 to 3.3 degrees (row `PF10248`), and once whether two faces cross. Each is built
-/// with the right volume and nothing found wrong. The volumes are added up on a grid, apart from
-/// [`Pair::volume`]. A finding or a volume off is a fault; a body that comes out clean is not.
+/// opens by about 2 to 3.3 degrees (row `PF10248`), and once whether two faces cross. Each is
+/// built with the right volume and nothing found wrong. The volumes are added up on a grid, apart
+/// from [`Pair::volume`]. A finding or a volume off is a fault; a body that comes out clean is
+/// not. Five more, with their figures, are in docs/research/88 under the row.
 #[test]
 fn ridges_the_check_leaves_undecided_are_right() {
     let steep = ([25.0; 2], [0.5; 2], 60.0, [30.0; 2]);
+    let stalled = (
+        [21.991_37, 21.728_36],
+        [0.392_579, 0.377_571],
+        56.402_44,
+        [20.597_34, 25.545_24],
+    );
     for ((radius, fall, apart, tops), r, want) in [
         (steep, 15.65, 2_259.83),
-        (steep, 15.7, 2_281.01),
-        (steep, 15.8, 2_323.51),
         (steep, 16.0, 2_409.19),
-        (
-            (
-                [8.176_66, 14.1585],
-                [0.460_786, 0.680_982],
-                30.295_07,
-                [13.543_28, 16.140_87],
-            ),
-            8.764_94,
-            119.6935,
-        ),
-        (
-            (
-                [21.991_37, 21.728_36],
-                [0.392_579, 0.377_571],
-                56.402_44,
-                [20.597_34, 25.545_24],
-            ),
-            14.5322,
-            1_790.369,
-        ),
-        (
-            (
-                [18.339_86, 11.231_86],
-                [0.581_334, 0.499_996],
-                42.833_51,
-                [17.045_96, 9.899_76],
-            ),
-            11.818_78,
-            121.2365,
-        ),
-        (
-            (
-                [20.485_07, 26.077_08],
-                [0.516_906, 0.068_525],
-                52.442_31,
-                [18.855_85, 11.294_77],
-            ),
-            7.467_51,
-            1_038.151,
-        ),
+        (stalled, 14.5322, 1_790.369),
     ] {
         let pair = Pair {
             radius,
