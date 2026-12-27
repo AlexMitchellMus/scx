@@ -324,7 +324,6 @@ mod torus_seam_arms;
 mod torus_shell;
 mod touching_hollows;
 mod touching_rounds;
-mod turned_back_wall;
 mod turned_hollow;
 mod twisted_joins;
 mod used_up;

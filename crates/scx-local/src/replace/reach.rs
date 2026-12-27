@@ -166,8 +166,8 @@ impl Work<'_, '_> {
     /// The foot of `x` on `on` and its unit normal there: Gauss-Newton on the surface's
     /// first jet from the last foot, the parameter held inside a bounded domain (so past
     /// the patch the foot stays on its edge and the tangent plane there continues it to
-    /// first order); the caller's place starts it, else one certified inversion, and one again
-    /// where the local steps do not settle in [`FOOT_STEPS`].
+    /// first order); one certified inversion starts it, and again where the local steps
+    /// do not settle in [`FOOT_STEPS`].
     fn foot_normal(
         &mut self,
         on: &mut On<'_>,
@@ -388,8 +388,6 @@ impl Work<'_, '_> {
         } else {
             self.own(f).ok_or_else(|| absent(f.into()))?.clone()
         };
-        // its uv says nothing on a new surface
-        let kept = self.rides(f) || !self.new.contains_key(&f);
         let mut found = LocalReach::default();
         let mut met = false;
         let mut vertices = Vec::new();
@@ -417,7 +415,7 @@ impl Work<'_, '_> {
                 let mut on = [
                     On {
                         surface: &own,
-                        near: kept.then(|| u.uv_at(lo)),
+                        near: None,
                     },
                     On {
                         surface: &new,
@@ -428,9 +426,7 @@ impl Work<'_, '_> {
                 // the edge's normal sections, from the edge's start on the net
                 let certified = match (bound::Class::of(&new), net::Net::of(&own)) {
                     (Some(c), Some(n)) => {
-                        if on[0].near.is_none() {
-                            self.foot_normal(&mut on[0], curve.point(lo))?;
-                        }
+                        self.foot_normal(&mut on[0], curve.point(lo))?;
                         on[0].near.and_then(|uv| {
                             let mut guess = net::Guess::from([uv.x, uv.y]);
                             bound::edge_reach(&c, &n, curve, lo, hi, self.tol, &mut guess)
@@ -488,25 +484,19 @@ impl Work<'_, '_> {
                     let own = body.face(g).ok_or_else(|| absent(g.into()))?;
                     (false, own.surface().clone())
                 };
-                // a face that stays is read from its own corner there, on its continuation too
-                let near = if moved {
-                    None
-                } else {
-                    self.uv_at_corner(g, v)?
-                };
-                surfaces.push((moved, s, near));
+                surfaces.push((moved, s));
             }
-            if !surfaces.iter().any(|(moved, ..)| *moved) {
+            if !surfaces.iter().any(|(moved, _)| *moved) {
                 continue;
             }
             let mut ons: Vec<On<'_>> = surfaces
                 .iter()
-                .map(|(_, s, near)| On {
+                .map(|(_, s)| On {
                     surface: s,
-                    near: *near,
+                    near: None,
                 })
                 .collect();
-            for (o, (moved, s, _)) in ons.iter_mut().zip(&surfaces) {
+            for (o, (moved, s)) in ons.iter_mut().zip(&surfaces) {
                 if !*moved {
                     continue;
                 }
@@ -521,16 +511,19 @@ impl Work<'_, '_> {
             }
             let mut mine = On {
                 surface: &own,
-                near: if kept { self.uv_at_corner(f, v)? } else { None },
+                near: None,
             };
             // the vertex's parameters on the kept net, Newton's start for the corners
             let own_net = net::Net::of(&own);
-            if own_net.is_some() && mine.near.is_none() {
-                self.foot_normal(&mut mine, p)?;
-            }
-            let foot = own_net.and(mine.near).map(|uv| [uv.x, uv.y]);
-            for (i, ((mi, ..), oi)) in surfaces.iter().zip(&ons).enumerate() {
-                for ((mj, ..), oj) in surfaces.iter().zip(&ons).skip(i + 1) {
+            let foot = match own_net {
+                Some(_) => {
+                    self.foot_normal(&mut mine, p)?;
+                    mine.near.map(|uv| [uv.x, uv.y])
+                }
+                None => None,
+            };
+            for (i, ((mi, _), oi)) in surfaces.iter().zip(&ons).enumerate() {
+                for ((mj, _), oj) in surfaces.iter().zip(&ons).skip(i + 1) {
                     if !(*mi || *mj) {
                         continue;
                     }
