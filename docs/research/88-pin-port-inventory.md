@@ -175693,3 +175693,14 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF9854 as built (12-28), #655: a narrow gap at a round trim is proved at once
+
+- A rim that runs beside a coplanar face, or a round section just past the end of a cylinder's wall, stays outside the other face by a small, nearly constant gap. The crossing search cut it into pieces about as small as the gap, up to its limit. `Pair::outside_trim` now rules the whole piece out by the distance to every boundary edge, as it did for a crossing curve on a plane face.
+- A rim scored against the other face alone has no certificate of lying on it: its greatest height over the plane is enclosed over the whole piece (`conic_range`, by the stored normal's length) and counted against the gap. A section of a wall needs a certificate smaller than the radius, so that its feet move without a jump. Cones, spheres, ellipses and nets on a cylinder get no such bound.
+- The distance search (`disc_to_flat`) bounds a plane face whose edges are all circles by its disc against another plane face, `sqrt(d^2 + h^2) - r`, `d` from the other face's trims. Coplanar caps were bounded by their planes alone, 0 apart.
+- Each edge read costs a unit and asks the stop; the foot's rounding in the face's own frame counts against the bound.
+- A pin in a bore of 10 with 0.001 and 0.0001 of play, Prove: 14.0 and 15.5 million units and undecided before, under 4,000 and clean now. A web of 0.00005 on one or two posts is clean.
+- 2,128 rows with a touch or an overlap of 1e-5 to 1e-3 (a pin, a lower pin, a web, stacked and neighbouring posts; four frames out to 2^20; both orders, both modes, promotion on and off): none clean. At a gap of the resolution itself, 1e5 from the origin, Sample may read a pin as clear: the two are told apart by less than the coordinates hold there, as main does for two posts side by side.
+- 55 tests of scx-boolean, instructions: 0.10 % more in all, 0.66 % at most.
+- Tests: scx-boolean `thin_trims`, scx-check `a_circle_all_along_a_rim_is_outside_only_where_it_is`, scx-bodyq `a_cap_beside_a_cap_is_bounded_by_its_disc`. sampled: none new. retries: none. slow-downs: the figures above.
