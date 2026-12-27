@@ -139,22 +139,12 @@ impl Work<'_, '_> {
                         .at;
                     if b.curve.point(foot).distance(at) <= self.tol && self.ran(&b, foot) {
                         let edge = u.edge().id();
-                        // An arc removed by a confirmed flip stops right at this
-                        // crossing. No edge is kept through the lost interval.
-                        if matches!(
-                            u.edge().shape(),
-                            EdgeShape::Curve {
-                                curve: Curve::Circle(_) | Curve::Ellipse(_),
-                                ..
-                            }
-                        ) && matches!(self.surface_of(side)?, Surface::Cylinder(_))
-                            && flips.iter().any(|flip| {
-                                flip.edge == edge
-                                    && flip.curve.is_none()
-                                    && (flip.p.distance(at) <= self.tol
-                                        || flip.q.distance(at) <= self.tol)
-                            })
-                        {
+                        // An arc a flip takes away closes right here, where the
+                        // round's tangent line ends. No edge is kept past it.
+                        if flips.iter().any(|flip| {
+                            flip.edge == edge
+                                && flip.stop.is_some_and(|tip| tip.distance(at) <= self.tol)
+                        }) {
                             continue;
                         }
                         return Err(gap(vec![f, side], GapCause::EdgeVanishes { edge }).into());

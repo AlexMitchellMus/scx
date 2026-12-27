@@ -35,6 +35,7 @@ mod parted;
 mod parting;
 mod post;
 mod resize;
+mod ridge_arc;
 mod rim;
 mod ringed;
 mod round;

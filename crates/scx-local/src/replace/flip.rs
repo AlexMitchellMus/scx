@@ -77,6 +77,9 @@ pub(super) struct Flip {
     /// The new edge's curve from `p` to `q` where one of the four faces is curved, with its
     /// record where a sampled trace made it. `None`: the planes' line.
     pub(super) curve: Option<(Curve, Extent1d, Option<Taken>)>,
+    /// Where a tangent line of a round ends, the arc past it going with the edge
+    /// ([`Work::retract_arc`]); the corners of the arc meet there on the way.
+    pub(super) stop: Option<Point3>,
 }
 
 /// The faces and edges at the ends of an edge that may flip, the edge between `wall` and
@@ -545,7 +548,7 @@ impl Work<'_, '_> {
         } else {
             (w, a, [w0, w1])
         };
-        let Some((generator, z)) = self.cylinder_rails(round, sides, rails)? else {
+        let Some((generator, z)) = self.cylinder_rails(round, sides, rails, cap)? else {
             return Ok(None);
         };
         let Some(moved) = plane(self.surface_of(cap)?) else {
@@ -573,13 +576,12 @@ impl Work<'_, '_> {
         if (tip - line.0).cross(line.1).length() > self.tol {
             return Ok(None);
         }
-        if places[0].distance(places[1]) <= self.tol {
+        let zone = self.res.zone().mm();
+        if places[0].distance(places[1]) <= zone {
             if places.iter().any(|&p| p.distance(tip) > self.tol) || peak.distance(tip) > self.tol {
                 return Ok(None);
             }
-        } else if (tip - before).dot(z) * (tip - after).dot(z) >= 0.
-            || peak.distance(tip) <= self.tol
-        {
+        } else if (tip - before).dot(z) * (tip - after).dot(z) >= 0. || peak.distance(tip) <= zone {
             return Ok(None);
         }
         let (p, q) = if round == w { (tip, peak) } else { (peak, tip) };
@@ -592,31 +594,36 @@ impl Work<'_, '_> {
             p,
             q,
             curve: None,
+            stop: Some(tip),
         }))
     }
 
     // At the cylinder a tangent generator meets a cross cut shorter
     // than half a turn. Require both trims on the stationary cylinder
-    // and a single transverse moving plane. No seams or other branches.
+    // and, of the four faces, a transverse plane alone to move. What
+    // moves elsewhere on the body has no part in it. No seams or other
+    // branches.
     fn cylinder_rails(
         &self,
         round: FaceId,
         faces: [FaceId; 2],
         rails: [EdgeId; 2],
+        cap: FaceId,
     ) -> Result<Option<(usize, Vec3)>, LocalError> {
         let Some(Surface::Cylinder(c)) = self.surface(round) else {
             return Ok(None);
         };
         let z = c.frame().z().as_vec();
-        let Some((&moving, Surface::Plane(cap))) = self.new.iter().next() else {
+        let Some(Surface::Plane(to)) = self.new.get(&cap) else {
             return Ok(None);
         };
-        if self.new.len() != 1
-            || faces.contains(&moving)
-            || round == moving
-            || cap.frame().z().as_vec().dot(z).abs() <= crate::TANGENT_ANGLE
+        if faces
+            .iter()
+            .chain([&round])
+            .any(|f| self.new.contains_key(f))
+            || to.frame().z().as_vec().dot(z).abs() <= crate::TANGENT_ANGLE
             || !matches!(
-                self.body.face(moving).map(scx_brep::Face::surface),
+                self.body.face(cap).map(scx_brep::Face::surface),
                 Some(Surface::Plane(_))
             )
         {
@@ -812,12 +819,17 @@ impl Work<'_, '_> {
                     .fins()
                     .any(|u| matches!(self.surface(u.face), Some(Surface::Torus(_))));
             let least = if ring { zone } else { self.tol };
-            if length <= least {
+            if length <= zone {
                 continue;
             }
-            let closed = p0.distance(p1) <= least;
-            let crossed = (p1 - p0).dot(run) / length < -least;
-            if !closed && !crossed {
+            let apart = p0.distance(p1);
+            let on = (p1 - p0).dot(run) / length;
+            let closed = apart <= least;
+            let crossed = on < -least;
+            // Beside a round an edge longer than the zone stays an edge,
+            // as every edge does that comes no nearer to its end.
+            let ridge = (apart <= zone, on < -zone);
+            if !closed && !ridge.1 {
                 continue;
             }
             let mut fins = edge.fins();
@@ -828,11 +840,12 @@ impl Work<'_, '_> {
             if w == a {
                 continue;
             }
+            // An arc a hair long is held as a line.
             if far.is_none()
                 && changed.contains(&e)
-                && self.new.len() == 1
-                && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
-                && interval.length() < core::f64::consts::PI
+                && (matches!(curve, Curve::Line(_))
+                    || matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+                        && interval.length() < core::f64::consts::PI)
                 && [w, a]
                     .iter()
                     .any(|&f| matches!(self.surface(f), Some(Surface::Cylinder(_))))
@@ -841,24 +854,25 @@ impl Work<'_, '_> {
                 })
                 && let Some(flip) = self.retract_arc(e, [w, a], [p0, p1])?
             {
-                if closed {
-                    out.squeezed.push((e, v0, v1));
-                } else {
-                    flips.push(flip);
+                match ridge {
+                    (true, _) => out.squeezed.push((e, v0, v1)),
+                    (_, true) => flips.push(flip),
+                    _ => {}
                 }
                 continue;
             }
             if let Some(v) = far
                 && !changed.contains(&e)
                 && let Some((round, x, y)) = corner(body, e, v.id(), [w, a])?
-                && self.cylinder_rails(round, [w, a], [x, y])?.is_some()
                 && let Some((cap, _, _)) =
                     corner(body, e, if v.id() == v0 { v1 } else { v0 }, [w, a])?
-                && self.new.contains_key(&cap)
+                && self.cylinder_rails(round, [w, a], [x, y], cap)?.is_some()
             {
-                if closed {
+                if ridge.0 {
                     out.squeezed.push((e, v0, v1));
-                } else if let Some(bounds) = corners {
+                } else if ridge.1
+                    && let Some(bounds) = corners
+                {
                     let faces = [w, a];
                     let (Some((s0, w0, a0)), Some((s1, w1, a1))) =
                         (corner(body, e, v0, faces)?, corner(body, e, v1, faces)?)
@@ -876,7 +890,7 @@ impl Work<'_, '_> {
                     else {
                         continue;
                     };
-                    if p.distance(q) <= self.tol {
+                    if p.distance(q) <= zone {
                         continue;
                     }
                     let rails = [x, y];
@@ -890,9 +904,13 @@ impl Work<'_, '_> {
                             p,
                             q,
                             curve: Some((section.0, section.1, None)),
+                            stop: None,
                         });
                     }
                 }
+                continue;
+            }
+            if length <= least || (!closed && !crossed) {
                 continue;
             }
             // Otherwise the additional corner lies outside the original
@@ -1260,6 +1278,7 @@ impl Work<'_, '_> {
             p,
             q,
             curve: Some((link, span, section.taken)),
+            stop: None,
         }))
     }
 
@@ -1283,6 +1302,7 @@ impl Work<'_, '_> {
             p: meet(line, w, self.tol)?,
             q: meet(line, a, self.tol)?,
             curve: None,
+            stop: None,
         })
     }
 
@@ -1325,6 +1345,7 @@ impl Work<'_, '_> {
             p,
             q,
             curve: Some((curve, run, taken)),
+            stop: None,
         }))
     }
 
