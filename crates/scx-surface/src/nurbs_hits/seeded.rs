@@ -3116,6 +3116,17 @@ mod tests {
     /// [`Search::roots_between`] of the places `ts` of a line of poles `(x, z)` in tolerances over the flat
     /// sheet, one a knot, from the knot `t0` in steps of `step`; and [`Search::one_visit`] of them.
     fn way(poles: &[[f64; 2]], t0: f64, step: f64, ts: [f64; 2]) -> (Between, Option<bool>) {
+        way_seen(poles, t0, step, ts, &[])
+    }
+
+    /// [`way`] with the line's places at `seen` told as seen off the sheet.
+    fn way_seen(
+        poles: &[[f64; 2]],
+        t0: f64,
+        step: f64,
+        ts: [f64; 2],
+        seen: &[f64],
+    ) -> (Between, Option<bool>) {
         let tol = 1e-6;
         let at = |i: usize| t0 + step * i as f64;
         let last = poles.len() - 1;
@@ -3144,12 +3155,13 @@ mod tests {
         let mut budget = Budget::unlimited();
         let near = [l.uv, r.uv].map(|uv| (&search, uv.to_array()));
         let visit = search.one_visit(ts, &near, &mut budget).unwrap();
-        (
-            search
-                .roots_between(&l, &r, false, &[], &mut budget)
-                .unwrap(),
-            visit,
-        )
+        let off = |&t: &f64| {
+            let got = search.off(t, Approach::Above, l.uv, &mut Budget::unlimited());
+            got.unwrap().unwrap()
+        };
+        let seen: Vec<_> = seen.iter().map(off).collect();
+        let how = search.roots_between(&l, &r, false, &seen, &mut budget);
+        (how.unwrap(), visit)
     }
 
     /// t2's review 1326Z (PF9667): a way out of four tolerances in the first quarter between two
@@ -3183,6 +3195,66 @@ mod tests {
                 way(&by, t0, step, ts),
                 (Between::Same, Some(true))
             ));
+        }
+    }
+
+    /// Rows PF9667 and PF10311, one rule: a way out beside a middle on the face, five tolerances
+    /// from root to root. At a place the seeds saw they closed in on the crossings either side of it,
+    /// and the two are apart; one they did not see leaves the call to the certified search. Within
+    /// the tolerance the proof alone says it, seen or not.
+    #[test]
+    fn a_way_out_the_seeds_saw_parts_two_and_one_they_missed_is_left_open() {
+        let out = |x: f64| {
+            [
+                [0.0, 0.0],
+                [0.1 * x, 4.0],
+                [0.2 * x, 0.0],
+                [0.6 * x, 0.0],
+                [x, 0.0],
+            ]
+        };
+        let ask = |x: f64, seen: &[f64]| way_seen(&out(x), 0.0, 1.0, [0.0, 4.0], seen).0;
+        assert_eq!(ask(5.0, &[]), Between::Unsure);
+        assert_eq!(ask(5.0, &[1.0]), Between::Seen);
+        assert_eq!(ask(0.5, &[]), Between::Seen);
+        assert_eq!(ask(0.5, &[1.0]), Between::Seen);
+        // seen where the curve stays by the sheet: no way out within the tolerance, and farther
+        // apart maybe off another part of it
+        let by = |x: f64| [[0.0, 0.0], [0.2 * x, 0.5], [0.4 * x, 0.0], [x, 0.0]];
+        let ask = |x: f64| way_seen(&by(x), 0.0, 1.0, [0.0, 3.0], &[1.0]).0;
+        assert_eq!(ask(0.5), Between::Same);
+        assert_eq!(ask(5.0), Between::Unsure);
+    }
+
+    /// The same two rows, a whole search: a cubic that goes through the flat sheet three times within
+    /// half a tolerance along it, ten tolerances up and down between. All three are told, where each
+    /// was one with the next by its place alone.
+    #[test]
+    fn three_crossings_within_the_tolerance_are_three() {
+        let tol = 1e-5;
+        let roots = [0.25, 0.5, 0.8];
+        let (c, ce) = dip(roots, 10.0 * tol, false);
+        let Curve::Nurbs(n) = &c else { unreachable!() };
+        let k = KnotVector::new(3, n.knots().to_vec()).unwrap();
+        let points = n.points().iter().map(|p| {
+            // 6 along the sheet becomes half a tolerance
+            [4.0 + (p[0] - 4.0) / 12.0 * tol, p[1], p[2]]
+        });
+        let c = Curve::from(NurbsCurve::new(k, points.collect(), None).unwrap());
+        let se = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let res = Resolution::new(Length::from_mm(tol)).unwrap();
+        let hits = seeded(&(c, ce), &one_patch(0.0), &se, res);
+        let at: Vec<_> = (hits.iter())
+            .filter_map(|h| match h {
+                CurveSurfaceHit::Point { t, contact, .. } => {
+                    (*contact == Contact::Crossing).then_some(*t)
+                }
+                CurveSurfaceHit::Overlap { .. } => None,
+            })
+            .collect();
+        assert_eq!((hits.len(), at.len()), (3, 3), "{hits:?}");
+        for (t, root) in at.iter().zip(roots) {
+            assert!((t - root).abs() < 1e-6, "{hits:?}");
         }
     }
 

@@ -170836,7 +170836,7 @@ where the wall's directions are far from square the box never closed. The step s
 - **Two contacts within the tolerance of each other in space are one only where the curve stays by the face between them** (PF9667, `Search::dedup`, `one_visit`). They were one by their place alone, so a curve bent tighter than the
   tolerance lost the contact it came back to, and a caller that cuts by `t` never heard of it. Proved to stay (its pieces' boxes within the tolerance of a point of the face): one. A place between proved farther than the tolerance from the
   surface: two. Neither: undecided, in one run too, as a run only says where the curve may be near. Two parameters are one without that only when they are the same number. The same is asked wherever a contact was dropped
-  for its place (`one_contact`): beside the end of a stretch along a straight side, and across the parts of a box that runs past a seam. The sampled arm (`seeded`, `between`) carries a proved way out through its grouping, a closed curve's start
+  for its place (`one_contact`): beside the end of a stretch along a straight side, and across the parts of a box that runs past a seam. The sampled arm (`seeded`, `roots_between`) carries a proved way out through its grouping, a closed curve's start
   included, and leaves doubt to the certified search. Two of its roots proved farther apart than the tolerance (the enclosures of the two points, not their stored distance: a pair a hair inside can be stored a rounding outside) are one run by the pin's sample of the middle, as before, unless the middle of either half is proved off the face: then the certified search answers. A way out that misses the middle and both quarters is not seen.
   Each root is asked with the one before it, also where that one was left out for a nearer. Two parameters are one only when they are the same number: `t` a turn on is an interval, the turn's and the sum's rounding in it, and the curve is proved over all of it or
   the call is undecided.
@@ -170853,8 +170853,23 @@ where the wall's directions are far from square the box never closed. The step s
 - A face replacement settles its debts on its own result; before, `move_faces` lost them (the retries' one level up: PF9791).
 - pin: builds all six pairs of the author's lofts with the closed-form volumes; so does scx now.
 - Left: two lines of radius 1 a tenth of a tolerance past a rim are told as overlaps, as before; a touch 2e4 from the origin may be told as several overlaps; a piece beside a side is kept across a crease (PF9474), a seam that is itself a crease is read as smooth (PF9475), a Tangent hit is told without a proof that the curve is near (PF9476).
-- sampled: none. retries: none. slow-downs: a second image per foot box, 72 unchanged tests of nurbs_hits +0.7% instructions in all, before the narrowing. A contact told at two parameters a rounding apart takes a step or two to be one, and every two places compared are a unit, with one for each place's enclosure, made once: a raised ball's Full check 6,700 to 6,742 units.
+- sampled: none. retries: none. slow-downs: a second image per foot box, 72 unchanged tests of nurbs_hits +0.7% instructions in all, before the narrowing. A contact told at two parameters a rounding apart takes a step or two to be one, and every two places compared are a unit, with one for each place's enclosure, made once (in one search only two that lie near each other along one axis are compared, `Beside`): a raised ball's Full check 6,700 to @TWIN@ units.
 - Tests: scx-make `loft_on_flared_loft`, scx-surface `nurbs_hits`.
+
+**Joined with PF10311 (12-27): one rule for two neighbouring roots of the sampled search** (`Search::roots_between`). Both rows had one, against the same fault.
+
+| place | PF9162, PF9667 | PF10311 | now |
+|---|---|---|---|
+| two roots within the tolerance of each other | one or two by proof, else the certified search | one, whatever the curve does | the proof: it proves more |
+| two farther apart, the middle off the surface | two | two | two |
+| two farther apart, the middle on it, a place between seen off it | asked nothing | two; the certified search where the place may be off another part | as PF10311: the seeds closed in on the crossings on both its sides |
+| two farther apart, the middle on it, nothing seen | the certified search where the middle of either half is proved off the surface | one run | as PF9667: a place off it the seeds did not see |
+| across a closed curve's start | the same questions, no turn taken off before a proof | the same, a turn back | the first two columns' answers, in the order of the rows above |
+| sides after the one and before the next that do not agree | asked nothing | the certified search, where only a seen place parts them | the same, also where a proof parts them |
+| a touch moved to a side | the middle | the middle and the places seen | as PF10311 |
+| the hits at last | by proof, metered | by distance, not metered | by proof, metered, `Beside` |
+
+A pair gets its answer from one row of the table; nothing is asked again after an answer. Against main 262a8142d7, by the certified search: @TABLES@
 
 ## PF9753 as built (12-26): a bar's wall resized where a flat gains or loses an end chord (PR #631)
 
