@@ -61,7 +61,7 @@ impl Picks {
         for c in plan.chains() {
             for e in c.chain().links().iter().flat_map(|l| l.pieces().iter()) {
                 step(budget, stop)?;
-                bend.entry(e).or_insert(c.bend());
+                bend.entry(e).or_insert_with(|| c.bend());
             }
         }
         let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
@@ -71,7 +71,7 @@ impl Picks {
                     continue;
                 }
                 let mut here = Vec::new();
-                for o in body.vertex(v).into_iter().flat_map(|x| x.edges()) {
+                for o in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
                     step(budget, stop)?;
                     if bend.contains_key(&o.id()) {
                         here.push(o.id());
