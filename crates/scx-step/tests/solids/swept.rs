@@ -850,7 +850,7 @@ fn outlines(place: Place, unit: Unit, gap: f64) -> [String; 3] {
 #[test]
 fn one_answer_for_one_outline() {
     const FAR: f64 = 16_777_216.0;
-    let (all, points) = ([true; 3], [true, true, false]);
+    let all = [true; 3];
     let none = [false; 3];
     let straight = |at| Place { at, ..PLAIN };
     let turned = |at| Place { at, ..TURNED };
@@ -862,12 +862,13 @@ fn one_answer_for_one_outline() {
         (straight([FAR, 0.0, 0.0]), Unit::Mm, all),
         (TURNED, Unit::Mm, all),
         (turned([1e3, 700.0, 400.0]), Unit::Mm, all),
-        // The corner is the axis's own point there.
-        (turned([1e5, 7e4, 4e4]), Unit::Mm, points),
-        (turned([FAR, 0.0, 0.0]), Unit::Mm, points),
+        // The corner is the axis's own point there; farther out the sides trimmed at it are not known
+        // to be through it, their other numbers being rounded by more.
+        (turned([1e5, 7e4, 4e4]), Unit::Mm, [true, true, false]),
+        (turned([FAR, 0.0, 0.0]), Unit::Mm, [false, true, false]),
         (PLAIN, Unit::Inch, all),
         (straight([0.0, 0.0, FAR]), Unit::Inch, all),
-        (straight([0.0, FAR, 0.0]), Unit::Inch, all),
+        (straight([0.0, FAR, 0.0]), Unit::Inch, [false, true, true]),
         (straight([FAR, 0.0, 0.0]), Unit::Inch, none),
         (TURNED, Unit::Inch, all),
         (turned([4e3, 2.8e3, 1.6e3]), Unit::Inch, none),
@@ -917,33 +918,51 @@ fn ends_written_apart() {
     assert_eq!(open.unbuilt[0].why.name(), "curve_regions_open");
 }
 
-/// A side that is written to end on its axis, and whose line passes beside it, is no witness of a touch
-/// wherever the part stands: the two are known apart by as much as the numbers that tell of it are.
+/// Sides that are written to end on their axis, and whose lines pass beside it, are no witness of a
+/// touch wherever the part stands, by the points alone or with the parameters beside them. Those whose
+/// lines are where the points are touch it everywhere.
 #[test]
 fn an_end_beside_its_line() {
-    let beside = |place: Place, gap: f64| {
+    const FAR: f64 = 16_777_216.0;
+    let beside = |place: Place, gap: f64, numbered: bool| {
         let mut d = Draft::new(place);
-        let (on, low, high) = ([0.0, 0.0], [5.0, -3.0], [5.0, 3.0]);
-        let mut side = |a: [f64; 2], b: [f64; 2]| {
+        let (on, wide) = ([0.0, 0.0], if numbered { 4.0 } else { 5.0 });
+        let (low, high) = ([wide, -3.0], [wide, 3.0]);
+        let mut side = |a: [f64; 2], b: [f64; 2], long: f64| {
             let line = d.line([a[0] + gap, a[1]], [b[0] + gap, b[1]]);
-            let ends = [d.point(a), d.point(b)];
-            let [a, b] = ends;
-            d.add(&format!(
-                "TRIMMED_CURVE('',#{line},(#{a}),(#{b}),.T.,.CARTESIAN.)"
-            ))
+            let [a, b] = [d.point(a), d.point(b)];
+            let trims = if numbered {
+                format!(
+                    "(PARAMETER_VALUE(0.),#{a}),(PARAMETER_VALUE({long:?}),#{b}),.T.,.PARAMETER."
+                )
+            } else {
+                format!("(#{a}),(#{b}),.T.,.CARTESIAN.")
+            };
+            d.add(&format!("TRIMMED_CURVE('',#{line},{trims})"))
         };
-        let sides = [(on, low), (low, high), (high, on)];
-        let sides = sides.map(|(a, b)| (side(a, b), true));
+        let sides = [(on, low, 5.0), (low, high, 6.0), (high, on, 5.0)];
+        let sides = sides.map(|(a, b, long)| (side(a, b, long), true));
         let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
         let of = d.area(&[outer]);
         touch(&turned_whole(place, Unit::Mm, d, of))
     };
-    const FAR: f64 = 16_777_216.0;
-    for at in [[0.0; 3], [0.0, 0.0, FAR], [0.0, FAR, 0.0]] {
+    let (small, step) = (powi(2.0, -28), powi(2.0, -27));
+    for (at, gaps) in [
+        ([0.0; 3], &[small, step, 1e-7][..]),
+        ([0.0, 0.0, FAR], &[small, step, 1e-7]),
+        ([0.0, FAR, 0.0], &[small, step, 1e-7]),
+        ([0.0, 16.0 * FAR, 0.0], &[small, step, 1e-7]),
+        // The least that the numbers there are apart by, and twice that.
+        ([FAR, 0.0, 0.0], &[small, step, 1e-7]),
+        ([16.0 * FAR, 0.0, 0.0], &[powi(2.0, -24), 1e-7]),
+    ] {
         let place = Place { at, ..PLAIN };
-        assert_eq!(beside(place, 0.0), Ok(()), "{at:?}");
-        for gap in [powi(2.0, -27), 1e-7] {
-            assert_eq!(beside(place, gap), Err(None), "{at:?}, {gap:e}");
+        for numbered in [false, true] {
+            let what = format!("{at:?}, {numbered}");
+            assert_eq!(beside(place, 0.0, numbered), Ok(()), "{what}");
+            for gap in gaps {
+                assert_eq!(beside(place, *gap, numbered), Err(None), "{what}, {gap:e}");
+            }
         }
     }
 }

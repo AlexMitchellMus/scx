@@ -26,8 +26,14 @@ pub struct CurvePiece {
     pub curve: Curve,
     /// Its parameters.
     pub range: Extent1d,
-    /// What of it the file writes.
-    pub(crate) written: Written,
+}
+
+/// A piece as it is made, and what of it the file writes. A caller is given the piece alone: where
+/// its numbers are from is no part of it.
+#[derive(Clone, Debug)]
+pub(crate) struct Drawn {
+    pub piece: CurvePiece,
+    pub written: Written,
 }
 
 /// What of a piece is as the file writes it, and not computed.
@@ -47,13 +53,17 @@ impl CurvePiece {
     pub fn ends(&self) -> [Point3; 2] {
         [self.range.min(), self.range.max()].map(|t| self.curve.point(t))
     }
+}
 
+impl Drawn {
     /// The piece run the other way.
     pub(crate) fn turned(&self) -> Self {
         // `Curve::reversed` is `C(-t)` for every kind.
         Self {
-            curve: self.curve.reversed(),
-            range: self.range.negated(),
+            piece: CurvePiece {
+                curve: self.piece.curve.reversed(),
+                range: self.piece.range.negated(),
+            },
             written: Written {
                 ends: [self.written.ends[1], self.written.ends[0]],
                 ..self.written
@@ -62,7 +72,7 @@ impl CurvePiece {
     }
 }
 
-type Made = Result<Vec<CurvePiece>, NotMade>;
+type Made = Result<Vec<Drawn>, NotMade>;
 
 /// What finding a point's parameter on a curve takes.
 pub(crate) struct Feet<'a> {
@@ -197,9 +207,9 @@ fn at_own_parameter(c: &geom::Curve) -> Result<Curve, NotMade> {
 }
 
 /// `pieces` moved by the operator of a replica, each run as it was.
-fn moved(pieces: Vec<CurvePiece>, o: &Operator) -> Made {
+fn moved(pieces: Vec<Drawn>, o: &Operator) -> Made {
     let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
-    let image = |p: CurvePiece| {
+    let image = |Drawn { piece: p, .. }: Drawn| {
         let (curve, shift) = p.curve.transformed(&map).map_err(curve_err)?;
         let ends = [p.range.min(), p.range.max()].map(|t| shift.apply(t));
         // Every number of it is computed.
@@ -424,11 +434,10 @@ fn one_way(g: Curve, from: f64, to: f64, written: Written) -> Made {
     Ok(vec![run.turned()])
 }
 
-fn piece(curve: Curve, lo: f64, hi: f64, written: Written) -> Result<CurvePiece, NotMade> {
+fn piece(curve: Curve, lo: f64, hi: f64, written: Written) -> Result<Drawn, NotMade> {
     match Extent1d::new(lo, hi) {
-        Some(range) if lo < hi => Ok(CurvePiece {
-            curve,
-            range,
+        Some(range) if lo < hi => Ok(Drawn {
+            piece: CurvePiece { curve, range },
             written,
         }),
         _ => Err(NotMade::Bad(GeomCause::Unbounded)),

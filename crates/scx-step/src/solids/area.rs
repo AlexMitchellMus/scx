@@ -22,7 +22,8 @@ use scx_p21::{Exchange, P21Error, Param};
 use scx_planar::{CurveRegion, Segment, regions_in_frame};
 
 use crate::build::MAX_BOUNDS;
-use crate::curves::{self, Bound, CurvePiece, MAX_CURVES};
+use crate::curves::{self, Bound, MAX_CURVES};
+use crate::geom::bounded::Drawn;
 use crate::geom::{frame, point, vec};
 use crate::import::{AreaFault, BuildError};
 use crate::skeleton::{boolean, fail, get, reference, refs, wrong};
@@ -286,7 +287,7 @@ impl Area {
         context: &Resolved,
         cx: &mut Cx<'_>,
         work: &mut Budget,
-    ) -> Result<(CurveRegion, Vec<CurvePiece>), BuildError> {
+    ) -> Result<(CurveRegion, Vec<Drawn>), BuildError> {
         let pieces = curves::pieces(ex, context, &self.bounds, cx, work)?;
         let zone = cx.doc.resolution().zone().mm();
         // As the regions join them: in whatever order they stand. No more loops than pieces.
@@ -296,8 +297,10 @@ impl Area {
                 return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
             }
         }
-        let drawn: Vec<(Curve, Extent1d)> =
-            pieces.iter().map(|p| (p.curve.clone(), p.range)).collect();
+        let drawn: Vec<(Curve, Extent1d)> = pieces
+            .iter()
+            .map(|d| (d.piece.curve.clone(), d.piece.range))
+            .collect();
         let fault = |cause| BuildError::Area {
             entity: self.entity,
             cause,

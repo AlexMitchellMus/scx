@@ -34,14 +34,14 @@ use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Frame;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{CurveRegion, PieceEnd, Segment, join};
 
-use crate::curves::CurvePiece;
+use crate::geom::bounded::Drawn;
 use crate::import::BuildError;
 use crate::solids::area::Area;
 
@@ -97,7 +97,7 @@ impl Near {
     ///
     /// [`BuildError::Exhausted`] past the budget, and [`BuildError::Cancelled`] once `stop` is set.
     pub(super) fn of(
-        pieces: &[CurvePiece],
+        pieces: &[Drawn],
         axis: &Axis,
         frame: &Frame,
         res: Resolution,
@@ -222,12 +222,12 @@ impl Axis {
     /// Adds to `to` what `piece` tells of the places between its ends at which an area it bounds can meet the
     /// axis alone. At any other at which a curve comes near it and leaves again the constructor
     /// refuses the area, or the body has no point that it touches itself in.
-    fn within(&self, piece: &CurvePiece, frame: &Frame, to: &mut Vec<Place>) {
+    fn within(&self, piece: &Drawn, frame: &Frame, to: &mut Vec<Place>) {
         if !piece.written.curve {
             return;
         }
-        let range = piece.range;
-        match &piece.curve {
+        let range = piece.piece.range;
+        match &piece.piece.curve {
             Curve::Nurbs(n) => {
                 let (knots, degree) = (n.knot_vector().knots(), n.knot_vector().degree());
                 for (i, p) in n.points().iter().enumerate() {
@@ -264,7 +264,7 @@ impl Axis {
     /// Adds to `to` the corners at which two of `pieces` are joined near the axis, as
     /// [`regions_in_frame`](scx_planar::regions_in_frame) joins them, by what the file tells of those
     /// two ends. One it has no point for tells nothing.
-    fn corners(&self, pieces: &[CurvePiece], frame: &Frame, res: Resolution, to: &mut Vec<Place>) {
+    fn corners(&self, pieces: &[Drawn], frame: &Frame, res: Resolution, to: &mut Vec<Place>) {
         let flat = |p: Point3| {
             let p = frame.to_local(p);
             Point2::new(p.x, p.y)
@@ -272,7 +272,7 @@ impl Axis {
         // A piece that closes by itself is not joined to another.
         let (mut sides, mut of, mut met) = (Vec::new(), Vec::new(), Vec::new());
         for (k, piece) in pieces.iter().enumerate() {
-            let [start, end] = piece.ends().map(flat);
+            let [start, end] = piece.piece.ends().map(flat);
             let apart = end - start;
             if apart.x.abs().max(apart.y.abs()) <= self.zone {
                 met.push(([(k, 0), (k, 1)], start + apart * 0.5));
@@ -306,16 +306,9 @@ impl Axis {
     }
 
     /// What the file tells of the end `k` of `piece`; `None` where it has no point for it.
-    fn end(&self, piece: &CurvePiece, k: usize) -> Option<Touch> {
-        let ends = piece.ends();
-        let other = *ends.get(1 - k)?;
-        let t = if k == 0 {
-            piece.range.min()
-        } else {
-            piece.range.max()
-        };
+    fn end(&self, piece: &Drawn, k: usize) -> Option<Touch> {
         let p = (*piece.written.ends.get(k)?).or_else(|| knot(piece, k))?;
-        Some(if self.is_at(p, piece, t, (p - other).length()) {
+        Some(if self.is_at(p, piece, k) {
             self.touch(p, None)
         } else {
             Touch::Open(None)
@@ -331,30 +324,34 @@ impl Axis {
         }
     }
 
-    /// Whether the point `p` that `piece` is written to end at is the point it has at its parameter `t`,
-    /// the end `size` from its other: but for the rounding of the numbers that are put on one another, and
-    /// what putting them there adds.
+    /// Whether the end `k` of `of`, as the numbers of its curve have it, is known to be the point `p` the
+    /// file writes for it: as far from the axis, and `p` on the curve, both to within [`FINEST`] of the
+    /// zone. A witness is no farther from the axis than that either, so that the curve is within
+    /// twice that of it.
     ///
-    /// Three roundings are of the size of a coordinate: the point's, the curve's and that of the curve's
-    /// point as it is computed. The first two are passed on to another coordinate, as the curve leans
-    /// from the one to the other; what else is computed is as small as the piece.
-    fn is_at(&self, p: Point3, piece: &CurvePiece, t: f64, size: f64) -> bool {
-        let [first, bend] = piece.curve.jet::<2>(t, Approach::Above).d;
-        let unit = |v: Vec3| v.normalized().map_or(Vec3::ZERO, UnitVec3::as_vec);
-        let along = unit(first);
-        // Across it too where it bends.
-        let across = unit(bend - along * bend.dot(along));
-        let (p, on) = (p.to_array(), piece.curve.point(t).to_array());
-        let passed = |v: Vec3| {
-            let v = v.to_array().map(f64::abs);
-            let all: f64 = v.iter().zip(p).map(|(v, p)| v * p.abs()).sum();
-            v.map(|v| v * all)
-        };
-        let shares = passed(along).into_iter().zip(passed(across));
-        p.iter().zip(on).zip(shares).all(|((p, on), (a, b))| {
-            let of = UNIT * (3.0 * p.abs() + 2.0 * (a + b)) + gamma(16) * size;
-            (p - on).abs() <= of + FINEST * self.zone
-        })
+    /// The curve is taken from `p`, its numbers less those of `p` first. Where the part stands has no share in
+    /// it but for what its own numbers are rounded by, and where that is more the end is not known
+    /// to be the point.
+    fn is_at(&self, p: Point3, of: &Drawn, k: usize) -> bool {
+        // The very number, at a knot of its spline.
+        if knot(of, k) == Some(p) {
+            return true;
+        }
+        let (curve, range) = (&of.piece.curve, of.piece.range);
+        let t = if k == 0 { range.min() } else { range.max() };
+        let off = curve.point_about(Ivl::from(t), p);
+        let [first] = curve.jet::<1>(t, Approach::Above).d;
+        let along = first.normalized().map_or(Vec3::ZERO, UnitVec3::as_vec);
+        let share =
+            |v: Vec3| off.x * Ivl::from(v.x) + off.y * Ivl::from(v.y) + off.z * Ivl::from(v.z);
+        let (out, slid) = (share(self.out), share(along));
+        // What is left of it is square to the curve: a point beside one that leaves its axis nearly
+        // square is as far from it, and hardly nearer to it.
+        let beside = [(off.x, along.x), (off.y, along.y), (off.z, along.z)]
+            .map(|(off, along)| (off - slid * Ivl::from(along)).mag());
+        // The two directions are rounded.
+        let more = gamma(16) * norm3_upper([off.x, off.y, off.z].map(Ivl::mag));
+        out.mag().max(norm3_upper(beside)) + more <= FINEST * self.zone
     }
 
     /// Whether `p`, or the point of the circle `round` it that is nearest, may be near the axis.
@@ -478,17 +475,17 @@ fn dot(a: &[Expansion; 3], b: &[Expansion; 3]) -> Expansion {
 }
 
 /// The point the file gives a spline where the end `k` of `piece` is one of its knots.
-fn knot(piece: &CurvePiece, k: usize) -> Option<Point3> {
-    let Curve::Nurbs(n) = &piece.curve else {
+fn knot(piece: &Drawn, k: usize) -> Option<Point3> {
+    let Curve::Nurbs(n) = &piece.piece.curve else {
         return None;
     };
     if !piece.written.curve {
         return None;
     }
     let at = if k == 0 {
-        piece.range.min()
+        piece.piece.range.min()
     } else {
-        piece.range.max()
+        piece.piece.range.max()
     };
     let (knots, degree) = (n.knot_vector().knots(), n.knot_vector().degree());
     let is_on = |i: usize| knots.get(i + 1) == Some(&at) && knots.get(i + degree) == Some(&at);

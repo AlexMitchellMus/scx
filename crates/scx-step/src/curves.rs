@@ -30,7 +30,7 @@ use scx_p21::product::{ItemKind, ProductStructure};
 use scx_p21::{Exchange, P21Error, Param};
 
 pub use crate::geom::bounded::CurvePiece;
-use crate::geom::bounded::{self, Feet};
+use crate::geom::bounded::{self, Drawn, Feet, Written};
 use crate::presentation::{Style, curve_styles};
 use crate::products::World;
 use crate::skeleton::{boolean, get, reference, refs, wrong};
@@ -307,7 +307,33 @@ pub(crate) fn make(
 type Key = ([u64; 3], bool);
 
 /// The pieces of each curve and edge made in one context's units.
-type Pieces = BTreeMap<u64, Result<Arc<[CurvePiece]>, BuildError>>;
+type Pieces = BTreeMap<u64, Result<Shared, BuildError>>;
+
+/// The pieces of one curve, and what of each the file writes: made once, however often it is used.
+#[derive(Clone)]
+struct Shared {
+    pieces: Arc<[CurvePiece]>,
+    written: Arc<[Written]>,
+}
+
+impl From<Vec<Drawn>> for Shared {
+    fn from(of: Vec<Drawn>) -> Self {
+        let (pieces, written): (Vec<_>, Vec<_>) =
+            of.into_iter().map(|d| (d.piece, d.written)).unzip();
+        Self {
+            pieces: pieces.into(),
+            written: written.into(),
+        }
+    }
+}
+
+impl Shared {
+    fn each(&self) -> impl DoubleEndedIterator<Item = Drawn> {
+        let written = self.written.iter().copied();
+        let of = self.pieces.iter().cloned().zip(written);
+        of.map(|(piece, written)| Drawn { piece, written })
+    }
+}
 
 /// The reader of one context.
 struct Source<'a> {
@@ -438,12 +464,12 @@ impl<'a> Work<'a> {
                 }),
                 _ => self
                     .pieces(id, &mut reader, &mut pieces, near, 0, cx)
-                    .map(|pieces| {
+                    .map(|of| {
                         out.curves.push(FreeCurve {
                             entity: id,
                             name,
                             style,
-                            pieces,
+                            pieces: of.pieces,
                         });
                     }),
             };
@@ -548,16 +574,16 @@ impl<'a> Work<'a> {
         near: f64,
         depth: usize,
         cx: &mut Cx<'_>,
-    ) -> Made<Arc<[CurvePiece]>> {
+    ) -> Made<Shared> {
         if let Some(known) = made.get(&id) {
             return known.clone().map_err(Fault::Of);
         }
-        let new: Made<Arc<[CurvePiece]>> = self
+        let new = self
             .new_pieces(id, reader, made, near, depth, cx)
-            .map(Arc::from);
+            .map(Shared::from);
         match &new {
             Ok(pieces) => {
-                made.insert(id, Ok(Arc::clone(pieces)));
+                made.insert(id, Ok(pieces.clone()));
             }
             Err(Fault::Of(why)) => {
                 made.insert(id, Err(why.clone()));
@@ -575,7 +601,7 @@ impl<'a> Work<'a> {
         near: f64,
         depth: usize,
         cx: &mut Cx<'_>,
-    ) -> Made<Vec<CurvePiece>> {
+    ) -> Made<Vec<Drawn>> {
         if cx.stop.is_set() {
             return Err(BuildError::Cancelled.into());
         }
@@ -648,15 +674,16 @@ impl<'a> Work<'a> {
         })
     }
 
-    /// Adds `pieces` to `out`, run as they are or, not `up`, the other way, and counts them first.
-    fn run(&mut self, pieces: &[CurvePiece], up: bool, out: &mut Vec<CurvePiece>) -> Made<()> {
+    /// Adds the pieces `of` a curve to `out`, run as they are or, not `up`, the other way, and counts them first.
+    fn run(&mut self, of: &Shared, up: bool, out: &mut Vec<Drawn>) -> Made<()> {
+        let pieces = &of.pieces;
         self.follow(pieces.len())?;
         if up {
-            out.extend(pieces.iter().cloned());
+            out.extend(of.each());
         } else {
             // Turning a spline makes it anew.
             self.follow(pieces.iter().map(|p| weight(bounded::made_of(p))).sum())?;
-            out.extend(pieces.iter().rev().map(CurvePiece::turned));
+            out.extend(of.each().rev().map(|d| d.turned()));
         }
         Ok(())
     }
@@ -761,7 +788,7 @@ pub(crate) fn pieces(
     bounds: &[Bound],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Vec<CurvePiece>, BuildError> {
+) -> Result<Vec<Drawn>, BuildError> {
     let mut work = Work {
         ex,
         styles: BTreeMap::new(),
@@ -780,7 +807,7 @@ fn bounding(
     context: &Resolved,
     bounds: &[Bound],
     cx: &mut Cx<'_>,
-) -> Result<Vec<CurvePiece>, BuildError> {
+) -> Result<Vec<Drawn>, BuildError> {
     let mut source = Source {
         reader: Reader::new(work.ex, context.units),
         plane: false,
@@ -813,7 +840,7 @@ fn bounding(
 /// Loops that share no piece are no more than that, those through one point too.
 ///
 /// Ends a few zones apart may be told to meet, which gives no fewer loops.
-pub(crate) fn loops(pieces: &[CurvePiece], zone: f64) -> usize {
+pub(crate) fn loops(pieces: &[Drawn], zone: f64) -> usize {
     /// The first cell that is joined with `at`.
     fn first(joined: &mut [usize], mut at: usize) -> usize {
         while let Some(&next) = joined.get(at)
@@ -867,7 +894,7 @@ pub(crate) fn loops(pieces: &[CurvePiece], zone: f64) -> usize {
     };
     let ends: Vec<_> = pieces
         .iter()
-        .map(|p| p.ends().map(|end| place(end, &mut joined)))
+        .map(|d| d.piece.ends().map(|end| place(end, &mut joined)))
         .collect();
     let closes = ends.iter().filter(|[a, b]| !join(&mut joined, *a, *b));
     closes.count()

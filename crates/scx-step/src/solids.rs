@@ -36,7 +36,8 @@ use scx_p21::product::{BodyKind, body_kind};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::CurveRegion;
 
-use crate::curves::{CurvePiece, near};
+use crate::curves::near;
+use crate::geom::bounded::Drawn;
 use crate::geom::{default_ref, frame};
 use crate::import::{BuildError, Note};
 use crate::units::Resolved;
@@ -272,7 +273,7 @@ fn pinched_on_axis(
     made: &Brep,
     solid: u64,
     area: &Area,
-    (region, pieces): (&CurveRegion, &[CurvePiece]),
+    (region, pieces): (&CurveRegion, &[Drawn]),
     (work, cx): (&mut Budget, &Cx<'_>),
     context: &Resolved,
 ) -> Result<Vec<Note>, BuildError> {
