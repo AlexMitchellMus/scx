@@ -175555,3 +175555,12 @@ line with a flat triangle and past its end is at its distance, where both copies
   place is -0.348.
 - A value already inside comes back at once: 59 instructions a call where main took 80. One outside takes 135 for 116,
   one that the first count misses 322 for 117.
+
+## PF10783 and PF10785 as built (12-27): `Recorded::measured`, and one table of binomials in scx-num (PRs #1013 and #1015)
+- **`Recorded::measured(Length)`** replaces the private helpers of scx-boolean, scx-import-sc, scx-repair and scx-stitch, and the same lines in scx-mesh and scx-brep. A NaN, negative or infinite length gives `None` as before, and each caller keeps its own refusal; zero is a record. The four places of scx-boolean that join an older record's basis make one `Arc` in place of two, with the same basis.
+- **`scx_num::binomial`** holds the triangle that was scx-algo's (`scx_algo::bernstein::binomial` is still there, the same function) and serves six places that had their own. Their old formulas give the table's doubles bit for bit up to row 54 (the multiplicative ones round first at row 55, Pascal's sums at 57); the largest rows the places reach are 3 (mass), 9 (curve and torus), 17 (a flat outline's Bezier), 30 (Simpson lengths), 34 (deviation from a circle) and 52 (a span's certificate).
+- The exact integer copies and the enclosures of scx-nurbs, scx-make, scx-forms and scx-sheetmetal's `spline_flat` keep their own: past row 56 the table is rounded.
+- Fifteen rows of the function ledger name the new place.
+- Ours on top: rows up to 9 are read without the table, and the two loops that looked a coefficient up at every term or step (a circle against a torus, Newton's step on a Bernstein root) read a row once; as first written they were 3% dearer. Instructions of one call, before and after, with the same bits out: a span's certificate 668 k and 645 k (degrees 3 by 3), 3.951 M and 3.949 M (6 by 7), circle against torus 126.4 k and 121.6 k, deviation from a circle 13.5 k and 11.8 k, a length 7.67 M and 7.51 M, roots at degree 6 18.1 k and 17.6 k, a bicubic product 1.91 k and 1.76 k, a surface's jet 8.69 k and 8.70 k, a flat Bezier's area 9.36 k and 6.57 k.
+- The first row past 9 a process asks for builds the table, 190 k instructions once; three of the six places (a flat outline, a length, the deviation from a circle) built none before.
+- sampled: none. retries: none. slow-downs: that one build.
