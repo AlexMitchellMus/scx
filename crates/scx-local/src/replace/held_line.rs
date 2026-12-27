@@ -20,6 +20,16 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 /// beside the `EPSILON` a degree that the relative rounding counts.
 const LEAST_READ: f64 = f64::MIN_POSITIVE / f64::EPSILON;
 
+/// The most a weight, a homogeneous coordinate and the length of the knots may be for a point to be
+/// read at all ([`reads`]).
+///
+/// The shares are not negative and sum to 1 but for their rounding, a few `EPSILON` a degree, so
+/// every sum on the way is at most the largest number in it and that much more; and a share is a
+/// quotient by the sum of two knot differences, together no longer than the knots but for a
+/// rounding. Half the range holds both. A sum past the range is infinite, and a finite number over
+/// it is 0: a finite point, anywhere off the curve.
+const MOST_READ: f64 = f64::MAX / 2.0;
+
 /// A line of a net that a pcurve runs on ([`on`]).
 pub(super) struct Held {
     /// The axis whose parameter the line holds.
@@ -176,7 +186,7 @@ pub(super) fn on(n: &NurbsSurface<3>, c: &Curve2, run: &Extent1d, tol: f64) -> O
 /// - a net curve's control points from the homogeneous ones, whose quotients its own points are,
 ///   rounded, each by as much more as evaluating the curve may round. They hold the curve between
 ///   its first and last knot. `None` where `run` goes on past those, or where the numbers are so
-///   small that its evaluation loses more than a relative rounding ([`reads`]).
+///   small, or so large, that its evaluation loses more than a relative rounding ([`reads`]).
 fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
     let ends = [run.min(), run.max()];
     let read = |t: f64| {
@@ -218,7 +228,7 @@ fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
             if run.min() < knots.min() || knots.max() < run.max() {
                 return None;
             }
-            if !reads(c.points(), c.weights().unwrap_or(&[1.0])) {
+            if !reads(c) {
                 return None;
             }
             let largest = largest(c.points());
@@ -241,15 +251,20 @@ fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
     })
 }
 
-/// Whether a curve of these points and weights is read to a rounding relative to its
-/// largest coordinate: nothing its evaluation loses below the floating range counts beside that
-/// ([`LEAST_READ`]).
-fn reads<const D: usize>(points: &[[f64; D]], weights: &[f64]) -> bool {
+/// Whether a curve is read to a rounding relative to its largest coordinate: nothing its
+/// evaluation loses below the floating range counts beside that ([`LEAST_READ`]), and no sum in it
+/// passes the range ([`MOST_READ`]).
+fn reads(c: &NurbsCurve<2>) -> bool {
+    let weights = c.weights().unwrap_or(&[1.0]);
     let least = weights.iter().copied().fold(f64::INFINITY, f64::min);
     let most = weights.iter().copied().fold(0.0, f64::max);
-    [least, least * largest(points), least / most]
+    let stored = largest(c.weighted_points().unwrap_or_else(|| c.points()));
+    let knots = c.knots();
+    let long = (knots.last().zip(knots.first())).map_or(f64::INFINITY, |(b, a)| b - a);
+    [least, least * largest(c.points()), least / most]
         .iter()
         .all(|&x| x >= LEAST_READ)
+        && [most, stored, long].iter().all(|&x| x <= MOST_READ)
 }
 
 /// The largest coordinate, without its sign.
@@ -716,15 +731,75 @@ mod tests {
         }
     }
 
+    /// Whether the curve of the lowest degree on these points, over `[from, to]`, is read.
+    fn is_read(points: &[[f64; 2]], weights: Option<&[f64]>, [from, to]: [f64; 2]) -> bool {
+        let p = points.len() - 1;
+        let knots = [vec![from; p + 1], vec![to; p + 1]].concat();
+        let knots = KnotVector::new(p, knots).unwrap();
+        let weights = weights.map(<[f64]>::to_vec);
+        reads(&NurbsCurve::new(knots, points.to_vec(), weights).unwrap())
+    }
+
     /// The least weight, the numbers it multiplies and its share of the largest weight each count.
     #[test]
     fn numbers_read_to_a_rounding_are_far_above_the_least() {
-        let (points, least) = ([[0.5, 0.0], [0.5, 1.0]], LEAST_READ);
-        assert!(reads(&points, &[least; 2]));
-        assert!(!reads(&points, &[least / 2.0; 2]));
-        assert!(!reads(&[[0.25, 0.0], [0.5, 0.0]], &[least; 2]));
-        assert!(reads(&points, &[1.0, 1.0 / least]));
-        assert!(!reads(&points, &[1.0, 4.0 / least]));
+        let (points, least) = ([[1.0, 0.0], [1.0, 1.0]], LEAST_READ);
+        let read =
+            |points: &[[f64; 2]], weights: [f64; 2]| is_read(points, Some(&weights), [0.0, 1.0]);
+        assert!(read(&points, [least; 2]));
+        assert!(!read(&points, [least / 2.0; 2]));
+        assert!(!read(&[[0.25, 0.0], [0.5, 0.0]], [least; 2]));
+        assert!(read(&points, [1.0, 1.0 / least]));
+        assert!(!read(&points, [1.0, 4.0 / least]));
+    }
+
+    /// The weights, the numbers stored for the points, with weights and without, and the length of
+    /// the knots each count.
+    #[test]
+    fn numbers_read_at_all_leave_room_for_their_sum() {
+        let (points, unit) = ([[1.0, 0.0], [1.0, 1.0]], [0.0, 1.0]);
+        for (most, good) in [(MOST_READ, true), (MOST_READ * 1.5, false)] {
+            assert_eq!(is_read(&points, Some(&[most; 2]), unit), good);
+            let far = [[most, 0.0], [most, 1.0]];
+            assert_eq!(is_read(&far, None, unit), good);
+            assert_eq!(is_read(&far, Some(&[1.0; 2]), unit), good);
+            assert_eq!(is_read(&points, None, [0.0, most]), good);
+        }
+        assert!(!is_read(&points, None, [-f64::MAX, f64::MAX]));
+    }
+
+    /// The line u = 0.5 of degree two with one weight, or its coordinates exchanged: near the end
+    /// of the range the weights' sum is infinite, and the curve is read as (0, 0), half off its line.
+    #[test]
+    fn a_pcurve_whose_weights_sum_past_the_range_takes_no_line() {
+        for swapped in [false, true] {
+            for (weight, good) in [(1.0, true), (f64::MAX / 4.0, true), (f64::MAX, false)] {
+                let points = [[0.5, 0.0], [0.5, 0.5], [0.5, 1.0]]
+                    .map(|[u, v]| if swapped { [v, u] } else { [u, v] });
+                let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                let c = NurbsCurve::new(knots, points.to_vec(), Some(vec![weight; 3])).unwrap();
+                let c = Curve2::Nurbs(Arc::new(c));
+                let p = c.point(0.003);
+                let read = if swapped { p.y } else { p.x };
+                assert!(
+                    (read - if good { 0.5 } else { 0.0 }).abs() < 1.0e-15,
+                    "{read}"
+                );
+                assert_eq!(taken(&flat(1.0), &c, [0.0, 1.0]), good, "{weight}");
+            }
+        }
+    }
+
+    /// Knots as long as the range: every share is 0, and so is the point.
+    #[test]
+    fn a_pcurve_whose_knots_are_longer_than_the_range_takes_no_line() {
+        for (end, good) in [(f64::MAX / 4.0, true), (f64::MAX, false)] {
+            let knots = KnotVector::new(1, vec![-end, -end, end, end]).unwrap();
+            let c = NurbsCurve::new(knots, vec![[0.5, 0.0], [0.5, 1.0]], None).unwrap();
+            let c = Curve2::Nurbs(Arc::new(c));
+            assert!((c.point(0.0).x - if good { 0.5 } else { 0.0 }).abs() < 1.0e-15);
+            assert_eq!(taken(&flat(1.0), &c, [-end, end]), good, "{end}");
+        }
     }
 
     /// The rows of a net are not asked by [`reads`]: with weights as small no step between two is
@@ -747,6 +822,26 @@ mod tests {
             for u in [0.0, 0.125, 1.0] {
                 assert_eq!(taken(&n, &straight(u, u), [0.0, 1.0]), good, "{u}");
             }
+        }
+    }
+
+    /// Nor with numbers as large as the range: the net's speeds are then out of all bounds. Read, it
+    /// would be the origin.
+    #[test]
+    fn a_net_whose_sums_pass_the_range_gives_no_line() {
+        for (weight, end, good) in [
+            (1.0, 1.0, true),
+            (f64::MAX, 1.0, false),
+            (1.0, f64::MAX, false),
+        ] {
+            let points = [0.0, 1.0].map(|x| [0.0, 0.5, 1.0].map(|z| [x, 0.0, z]));
+            let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(2, vec![-end, -end, -end, end, end, end]).unwrap();
+            let net = Net::new(2, 3, points.concat()).unwrap();
+            let weights = Net::new(2, 3, vec![weight; 6]).unwrap();
+            let n = NurbsSurface::new(u, v, net, Some(weights)).unwrap();
+            let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap();
+            assert_eq!(taken(&n, &Curve2::Line(line), [-0.5, 0.5]), good);
         }
     }
 }
