@@ -1802,21 +1802,34 @@ fn replace_core(
     }
     // So too a plane face at a corner closed beside a tangent edge ([`cap`]) or on an arc of a
     // closed section ([`split`]), whoever asks.
-    // perf: the meetings of each pair of edges of each such face, only at those corners.
+    // A flipped edge's faces are asked of the loops its new edge's ends stand on.
+    // perf: the meetings of each pair of edges of each such loop, once, only at those corners.
     let beside = (plan.splits.iter().filter(|s| s.beside).map(|s| s.v))
         .chain(caps.iter().filter(|c| c.step).map(|c| c.v))
-        .chain(plan.reshape.curved_ends());
-    for v in beside {
+        .map(|v| (v, None));
+    let flipped = plan.reshape.curved_ends();
+    let flipped = flipped.flat_map(|ends| ends.map(|v| (v, Some(ends))));
+    let mut asked = BTreeSet::new();
+    for (v, flip) in beside.chain(flipped) {
         let at = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let fins = at.edges().flat_map(|e| e.fins().map(|u| u.face));
         for f in fins.collect::<BTreeSet<_>>() {
             let Some(face) = draft.face(f) else {
                 continue;
             };
-            if matches!(face.surface(), Surface::Plane(_))
-                && crate::crossing::draft_loop_crosses(face, res, &mut budget, cx.stop)?
-            {
-                return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+            if !matches!(face.surface(), Surface::Plane(_)) {
+                continue;
+            }
+            let loops = flip.map_or_else(
+                || vec![0],
+                |ends| crate::crossing::draft_loops_at(face, ends),
+            );
+            for i in loops {
+                if asked.insert((f, i))
+                    && crate::crossing::draft_loop_crosses(face, i, res, &mut budget, cx.stop)?
+                {
+                    return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+                }
             }
         }
     }

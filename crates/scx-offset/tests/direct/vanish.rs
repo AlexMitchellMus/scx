@@ -3612,3 +3612,32 @@ fn a_wall_given_from_far_off_passes_the_end_of_a_round() {
     }
     assert!(to(-1e9, Vec3::X).is_err());
 }
+
+/// The same move with the wall's new normal turned by 1e-12 about the top's: no longer the same
+/// wall moved along itself, by what the rule for a ring's end proves. The volume would be right
+/// to 1e-9, but the arc the edge flips on is not ordered by its chord, so no other rule may
+/// flip it: the gap is refused by name (review 1329Y).
+#[test]
+fn a_wall_not_proved_at_the_end_of_a_round_is_refused() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let cut = rounded_and_bevelled_notch(cx);
+    let wall = cut
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().x > 0.99))
+        .unwrap()
+        .id();
+    let mut to = |by: f64, lean: f64| {
+        let at = Point3::new(11. + by, 5., 9.);
+        let z = Vec3::new(1., lean, 0.);
+        let plane = scx_surface::Plane::new(Frame::new(at, z, Vec3::Z).unwrap());
+        direct::replace_faces(&cut, &[(wall, Surface::Plane(plane))], cx)
+    };
+    // Past the end of the round: proved, the edge flips; not proved, it stays and is named.
+    assert!(to(TOUCH + 0.03, 0.).is_ok());
+    let refused = to(TOUCH + 0.03, 1e-12).unwrap_err();
+    assert!(format!("{refused:?}").contains("Gap"), "{refused:?}");
+    // Short of it nothing is asked of the edge, and the lean is no matter.
+    assert!(to(TOUCH - 0.03, 1e-12).is_ok());
+}

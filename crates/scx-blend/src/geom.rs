@@ -9537,7 +9537,13 @@ impl Ctx<'_> {
         let [r0, r1] = rails;
         let q = [r0.end_point(end), r1.end_point(end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
-        let walked = self.past_cusp(surface, &re, rails, end, chain, budget)?;
+        // Over a seam's two feet (row PF9223) the chain stands as given: one read anew from the
+        // round would carry no feet.
+        let walked = if chain.feet.is_some() {
+            None
+        } else {
+            self.past_cusp(surface, &re, rails, end, chain, budget)?
+        };
         let chain = walked.as_ref().unwrap_or(chain);
         let faces = chain.faces();
         let mut along = chain

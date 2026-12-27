@@ -32,8 +32,9 @@
 //! At a wall cutting a ring fillet opposite a conical bevel the two ridges are
 //! curved. Only a run proved monotone on its own axis can close. Past the
 //! stop, the same two triple intersections as for a split give the other
-//! ridge, with its own section and an independent monotonicity check. An edge there flips by
-//! that rule or not at all: the chord of an arc on a ring does not order its ends.
+//! ridge, with its own section and an independent monotonicity check. Such a place is told by
+//! its faces ([`Work::at_ring`]) before anything is proved of them, and an edge there closes or
+//! flips by that rule or not at all: the chord of an arc on a ring does not order its ends.
 //!
 //! Each is decided from the vertices' new places, before any edge is built.
 
@@ -49,7 +50,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Plane, Surface, Torus};
+use scx_surface::{Cone, Plane, Surface, Torus};
 
 use super::split::Held;
 use super::{NewCurve, Taken, Work, absent};
@@ -103,12 +104,13 @@ impl Reshape {
             .chain(self.flips.iter().map(|f| f.edge))
     }
 
-    /// Both old ends of each flip whose new edge is no line of planes: the planes that meet it.
-    pub(super) fn curved_ends(&self) -> impl Iterator<Item = VertexId> + '_ {
+    /// Both old ends of each flip whose new edge is no line of planes, a flip's together: the
+    /// planes that meet it stand at one or the other.
+    pub(super) fn curved_ends(&self) -> impl Iterator<Item = [VertexId; 2]> + '_ {
         self.flips
             .iter()
             .filter(|f| f.curve.is_some())
-            .flat_map(|f| f.ends)
+            .map(|f| f.ends)
     }
 
     /// Whether face `f` takes a flip's new edge on a curve with no closed form.
@@ -373,7 +375,65 @@ impl Way {
     }
 }
 
+/// How far, by the sine, the axes of a place at a ring may lean and it is still one
+/// ([`Work::at_ring`]): about 6 degrees. No proof rests on it. What is proved there asks for
+/// far less, and a place that leans less than this and is not proved stays refused.
+const LEANS: f64 = 0.1;
+
+/// The faces round an edge where a moved wall passes a ring's end ([`Work::at_ring`]).
+struct AtRing<'a> {
+    ring: &'a Torus,
+    cone: &'a Cone,
+    lid: &'a Plane,
+    /// The edge is the wall's with the ring, not the lid's with the cone.
+    along_wall: bool,
+}
+
 impl Work<'_, '_> {
+    /// Whether the edge between `pair`, its ends at `ends`, stands where one moved plane wall
+    /// passes the end of a ring on a lid against a cone about the wall's normal: by the four
+    /// faces' kinds and places, and by their axes only so far as to tell it from another corner
+    /// ([`LEANS`]). It gives no leave to close or flip the edge ([`Self::round_stop`] and
+    /// [`Self::round_flip`] prove that), and takes the edge from every other rule.
+    fn at_ring(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<AtRing<'_>> {
+        let mut moved = self.new.iter();
+        let (Some((&wall, Surface::Plane(now))), None) = (moved.next(), moved.next()) else {
+            return None;
+        };
+        let Surface::Plane(old) = self.body.face(wall)?.surface() else {
+            return None;
+        };
+        let along_wall = pair.contains(&wall);
+        let (across, along) = if along_wall {
+            (pair, ends)
+        } else {
+            (ends, pair)
+        };
+        if !across.contains(&wall) {
+            return None;
+        }
+        let Surface::Torus(ring) = self.surface(across.into_iter().find(|&f| f != wall)?)? else {
+            return None;
+        };
+        let ((Surface::Cone(cone), Surface::Plane(lid))
+        | (Surface::Plane(lid), Surface::Cone(cone))) =
+            (self.surface(along[0])?, self.surface(along[1])?)
+        else {
+            return None;
+        };
+        let z = old.frame().z().as_vec();
+        let near = |a: Vec3, b: Vec3| a.cross(b).length() <= LEANS;
+        (near(z, now.frame().z().as_vec())
+            && near(z, cone.frame().z().as_vec())
+            && near(ring.frame().z().as_vec(), lid.frame().z().as_vec()))
+        .then_some(AtRing {
+            ring,
+            cone,
+            lid,
+            along_wall,
+        })
+    }
+
     /// The one moved wall, a plane moved along itself: its planes before and after, each with
     /// its own normal, the new one turned to the old one's side where its chart is reversed.
     fn moved_wall(&self) -> Option<(FaceId, [Sheet; 2])> {
@@ -402,26 +462,17 @@ impl Work<'_, '_> {
     // arc on one side of the tube can run monotonically along the
     // cap/wall line. The rest of the oval goes past a turning point.
     fn round_stop(&self, pair: [FaceId; 2], ends: [FaceId; 2]) -> Option<[Way; 2]> {
-        let (wall, walls) = self.moved_wall()?;
-        let (across, along, along_wall) = if pair.contains(&wall) {
-            (pair, ends, true)
-        } else {
-            (ends, pair, false)
-        };
-        let round = across.into_iter().find(|&f| f != wall)?;
-        let Surface::Torus(ring) = self.surface(round)? else {
-            return None;
-        };
-        let ((Surface::Cone(c), Surface::Plane(cap)) | (Surface::Plane(cap), Surface::Cone(c))) =
-            (self.surface(along[0])?, self.surface(along[1])?)
-        else {
-            return None;
-        };
+        let AtRing {
+            ring,
+            cone,
+            lid,
+            along_wall,
+        } = self.at_ring(pair, ends)?;
+        let (_, walls) = self.moved_wall()?;
         let z = ring.frame().z().as_vec();
-        let lid = Sheet::of(cap);
+        let lid = Sheet::of(lid);
         let eps = 128. * f64::EPSILON;
-        if !across.contains(&wall)
-            || walls[0].z.cross(c.frame().z().as_vec()).length() > eps
+        if walls[0].z.cross(cone.frame().z().as_vec()).length() > eps
             || z.cross(lid.z).length() > eps
             || !rests(ring, &lid, self.tol)
             || !walls.iter().all(|w| two_ovals(ring, w, self.tol))
@@ -586,25 +637,23 @@ impl Work<'_, '_> {
             if w == a {
                 continue;
             }
-            if crossed
-                && !closed
-                && changed.contains(&e)
-                && matches!(curve, Curve::Nurbs(_))
-                && far.is_none()
-                && let Some(f) = self.round_flip(e, [p0, p1], curves, corners)?
+            let around = around(body, e, [v0, v1], [w, a])?;
+            // A ring's place is its own rule's alone, proved or not.
+            if let Some(near) = &around
+                && self.at_ring([w, a], near.sides).is_some()
             {
-                flips.push(f);
-                continue;
-            }
-            if closed
-                && changed.contains(&e)
-                && far.is_none()
-                && let Some((end0, _, _)) = corner(body, e, v0, [w, a])?
-                && let Some((end1, _, _)) = corner(body, e, v1, [w, a])?
-                && let Some([dir, _]) = self.round_stop([w, a], [end0, end1])
-                && advances(curve, *interval, dir.dir, zone)
-            {
-                out.squeezed.push((e, v0, v1));
+                if !changed.contains(&e) || far.is_some() {
+                    continue;
+                }
+                if closed {
+                    if let Some([dir, _]) = self.round_stop([w, a], near.sides)
+                        && advances(curve, *interval, dir.dir, zone)
+                    {
+                        out.squeezed.push((e, v0, v1));
+                    }
+                } else if matches!(curve, Curve::Nurbs(_)) {
+                    flips.extend(self.round_flip(e, [p0, p1], curves, corners)?);
+                }
                 continue;
             }
             let flat = plane(self.surface_of(w)?).is_some() && plane(self.surface_of(a)?).is_some();
@@ -619,7 +668,7 @@ impl Work<'_, '_> {
                 }
                 continue;
             }
-            let Some(around) = around(body, e, [v0, v1], [w, a])? else {
+            let Some(around) = around else {
                 continue;
             };
             let planes =
@@ -631,13 +680,11 @@ impl Work<'_, '_> {
             }
             // The chord orders the ends only of an edge that runs along it at both.
             let along = |t, side| curve.jet::<1>(t, side).d[0].dot(run) > 0.0;
-            // A ring's own limits above are finer than what is asked of an end here, and at a
-            // ring's stop only the rule proved for it flips the edge (`round_flip`).
+            // Beside a ring the limits above are finer than what is asked of an end here.
             if let Some(corners) = corners
                 && changed.contains(&e)
                 && length > self.tol
                 && (p1 - p0).dot(run) / length < -self.tol
-                && self.round_stop([w, a], around.sides).is_none()
                 && along(interval.min(), Approach::Above)
                 && along(interval.max(), Approach::Below)
             {
@@ -1472,6 +1519,91 @@ mod tests {
                 (run.lo - lo).abs() < 1e-9 && (run.hi - hi).abs() < 1e-9,
                 "{run:?}"
             );
+        }
+    }
+
+    /// Review 1329Y's control of the dispatch: a ring of 10 and 1, a lid at its top and a cone
+    /// about X; the wall goes from 8.999 past the ring's inner circle, so it does not cut the ring
+    /// in two ovals. The edge between the wall and the ring, 5.07e-4 long, turns round by its
+    /// chord. The place is the ring's, nothing is proved, and no other rule is asked. With the
+    /// cone turned a right angle away it is another corner, and the chord rule is.
+    #[test]
+    fn a_ring_not_proved_takes_its_edge_from_the_chord_rule() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let (x, now, a) = (8.999, 9.00001, 8.9995);
+        // The cone meets the lid at x = a on the ring's top circle.
+        let radius = |x: f64| (101.0 - a * a).sqrt() - 3.0 * (x - a);
+        // The arc's end on the cone: the ring's `rho = 10 + s`, `z = cos t` there.
+        let s = (radius(x) * radius(x) + x * x - 101.0) / 20.0;
+        let (rho, low) = (10.0 + s, (1.0 - s * s).sqrt());
+        let y = (rho * rho - x * x).sqrt();
+        // A block with the edge's upright along the arc's chord and faces in the four places.
+        let at = Frame::new(Point3::new(0.0, 0.0, low), Vec3::Z, Vec3::X).unwrap();
+        let sides = [mm(x), mm(y), mm(1.0 - low)];
+        let body = scx_make::block(&at, sides, &mut scx_brep::op::PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let face = |n: Vec3| {
+            let mut faces = body.faces();
+            faces
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    let out = p.frame().z().as_vec() * f.sense().sign();
+                    out.dot(n) > 0.9
+                })
+                .unwrap()
+                .id()
+        };
+        let [wall, round, lid, bevel] = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::Z].map(face);
+        let edge = body.edges().find(|e| {
+            let on: BTreeSet<_> = e.fins().map(|u| u.face).collect();
+            on == BTreeSet::from([wall, round])
+        });
+        let edge = edge.unwrap();
+        let ring = Torus::new(Frame::WORLD, mm(10.0), mm(1.0), Sense::Forward).unwrap();
+        let cone = |axis: Vec3, up: Vec3| {
+            let f = Frame::new(Point3::new(a, 0.0, 0.0), axis, up).unwrap();
+            let half = scx_num::fmath::atan2(3.0, 1.0);
+            Surface::Cone(Cone::new(f, mm(radius(a)), half, Sense::Forward).unwrap())
+        };
+        for (axis, up, rings) in [(-Vec3::X, Vec3::Z, true), (Vec3::Y, Vec3::Z, false)] {
+            let moved = Frame::new(Point3::new(now, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+            let new = BTreeMap::from([(wall, Surface::Plane(Plane::new(moved)))]);
+            let (mut budget, stop) = (
+                scx_num::budget::Budget::unlimited(),
+                scx_num::budget::Stop::new(),
+            );
+            let mut work = super::super::reach_extent_tests::beside_open(
+                &body,
+                new,
+                bevel,
+                &mut budget,
+                &stop,
+            );
+            work.wide = BTreeMap::from([
+                (round, Surface::Torus(ring.clone())),
+                (bevel, cone(axis, up)),
+            ]);
+            let ends = around(&body, edge.id(), edge.ends(), [wall, round]).unwrap();
+            let sides = ends.unwrap().sides;
+            assert_eq!(BTreeSet::from(sides), BTreeSet::from([lid, bevel]));
+            assert_eq!(work.at_ring([wall, round], sides).is_some(), rings);
+            assert!(work.round_stop([wall, round], sides).is_none());
+            // The ends change places, and a little more.
+            let [p, q] = [edge.start().point(), edge.end().point()];
+            let on = (q - p) * 0.02;
+            let mut places =
+                BTreeMap::from([(edge.start().id(), q + on), (edge.end().id(), p - on)]);
+            let changed = BTreeSet::from([edge.id()]);
+            let corners = work.work_box(&BTreeSet::new()).unwrap();
+            let before = work.calls;
+            let found = (&BTreeMap::new(), Some(&corners));
+            let out = work.reshape(&changed, &changed, &mut places, &BTreeSet::new(), found);
+            let asked = work.calls > before;
+            assert_eq!(asked, !rings, "{:?}", out.map(|r| r.flips.len()));
         }
     }
 }

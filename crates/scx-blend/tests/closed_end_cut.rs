@@ -9,11 +9,12 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Undecided, Why};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
@@ -160,32 +161,48 @@ fn a_blend_over_both_feet_of_a_bores_seam_builds_on_nets() {
     let body = bored_foot(45.0, 0.2, 0.338_784);
     let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
     let done = asked(&net, &PICKS, |e| chamfer_ask(e, 0.3), Proofs::Sample).unwrap();
-    sound_but_bore_on_shelf(&done.done.body);
+    sound_but_bore_on_shelf(&body, &done.done.body);
     let gave = vol(&done.done.body) - vol(&net);
     assert!((gave - 2.613_802).abs() < 1e-5, "gave {gave}");
 }
 
 /// The body is one solid under the full check, with no finding. One pair of faces may be left
 /// undecided and no other: the bore's net and the flat shelf it opens in, along the edge they
-/// share, where the search meets its own limit (row `PF10169`).
-fn sound_but_bore_on_shelf(out: &Brep) {
+/// share, where the search meets its own limit (row `PF10169`). The bore is the one face whose
+/// edges all lie on the bore of `source`, the body before its nets.
+fn sound_but_bore_on_shelf(source: &Brep, out: &Brep) {
+    let budget = &mut Budget::unlimited();
+    let mut walls = source
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let wall = walls.next().unwrap().surface();
+    assert!(walls.next().is_none(), "one bore");
+    let mut one = |holds: &mut dyn FnMut(Point3) -> bool| {
+        let mut found = out.faces().filter(|f| {
+            matches!(f.surface(), Surface::Nurbs(_))
+                && f.uses().all(|u| {
+                    let e = u.edge();
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    (0..=4).all(|k| {
+                        let t = interval.min() + interval.length() * f64::from(k) / 4.0;
+                        holds(curve.point(t))
+                    })
+                })
+        });
+        let face = found.next().unwrap();
+        assert!(found.next().is_none(), "one such face");
+        face
+    };
+    let bore = one(&mut |p| {
+        let foot = wall.invert(p, None, None, budget, &Stop::new()).unwrap();
+        foot.foot().distance < 2e-5
+    });
+    let shelf = one(&mut |p| (p.z - 20.0).abs() < 2e-5);
+    let of_bore: Vec<_> = bore.uses().map(|u| u.edge().id()).collect();
+    assert!(shelf.uses().any(|u| of_bore.contains(&u.edge().id())));
     let report = with_cx(|cx| scx_check::check(out, cx, scx_check::Scope::Full).unwrap());
-    // a flat net is one piece each way
-    let flat = |f: FaceId| match out.face(f).unwrap().surface() {
-        Surface::Nurbs(n) => Some(n.points().nrows() == 2 && n.points().ncols() == 2),
-        _ => None,
-    };
-    // the shelf's net lies at the foot's height
-    let shelf = |f: FaceId| {
-        flat(f) == Some(true)
-            && out.face(f).unwrap().uses().all(|u| {
-                let e = u.edge();
-                [e.start(), e.end()]
-                    .iter()
-                    .all(|v| (v.point().z - 20.0).abs() < 1e-9)
-            })
-    };
-    let bore = |f: FaceId| flat(f) == Some(false);
     let known = match report.undecided.as_slice() {
         [] => true,
         [
@@ -195,7 +212,7 @@ fn sound_but_bore_on_shelf(out: &Brep) {
                 why: Why::Ceiling,
                 ..
             },
-        ] => (bore(*a) && shelf(*b)) || (bore(*b) && shelf(*a)),
+        ] => [*a, *b] == [bore.id(), shelf.id()] || [*b, *a] == [bore.id(), shelf.id()],
         _ => false,
     };
     assert!(
