@@ -174095,3 +174095,10 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - A tree with an operation is skipped by name, once; what it is made of isn't reported as unused, and the volume a file states of the part isn't checked.
 - These bodies are numbered after all others, so no number that was given before changes. The pin's reader knows none of these.
 - Tests: scx-step `solids/trees.rs`, `solids/primitives.rs` (each written and read again), `solids/numbers.rs`, `solids/files.rs`, `validation_incomplete.rs`. sampled: none. retries: none. slow-downs: a file with such a solid walks its assembly once more, not measured.
+
+## PF10509 as built (12-27): what an imported solid was made from (PR #841, first step of issue #705)
+- **What it adds.** `Built::source_solid`, a `SourceSolid`: the primitive or sweep a STEP file gives the body by, in millimetres and radians in the frame of its part, and the entity that gives it. For a `CSG_SOLID` that is the primitive that is its tree, so several bodies may name one entity. `None` for a body given by its faces.
+- **It fits the finished body.** The sizes are those the constructor was given. Where the build moves an axis into the plane or closes a turn, the file's own axis and angle are kept beside the turn that was built, and the note says how far the body is from them. A body the import-time heal changed has none.
+- Where a copy is, mirrored or scaled, is in `ProductTree::placements_of`. A sweep names its area or face by entity id: the caller keeps the `Exchange`.
+- The writer isn't touched: it writes the faces. The pin's reader knows none of these solids.
+- Tests: scx-step `solids/source.rs`, and in every row of `solids/primitives.rs` and `solids/swept.rs`; `solids/files.rs`; `heal.rs`. sampled: none. retries: none. slow-downs: none; one small record a body by construction.
