@@ -32,20 +32,27 @@
 //! then not told apart. That width is judged by points of the tip near a plane beside it. Few enough
 //! of them is no proof that a wider piece is wide everywhere.
 //!
-//! A tip that rises no more than the zone, every corner and edge of it, is left: the plane holds it at
-//! the resolution. A later move that brings it out farther cuts it.
+//! A tip shown to rise no more than the zone, every corner and edge of it, is left: the plane holds it
+//! at the resolution. A later move that brings it out farther cuts it.
+//!
+//! **Not told.** Where the corner itself is within the zone, the edges say whether a tip rises, in the
+//! body as it was and as it is. A height too near the zone to tell is read finer. Where one is
+//! still open, in either body, there is no tip as far as this goes, as with an open side: the edit
+//! stays as it is, without a word.
 //!
 //! perf: every edit reads its corners that moved against the planes beside them, each face once for
-//! each plane, charged and stopped; one Boolean of the whole body for each tip.
+//! each plane, charged and stopped, the bodies before and after on one budget; one Boolean of the whole
+//! body for each tip.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, Face, FaceId, Origin, Vertex, VertexId};
-use scx_curve::{CurveError, HeightReach};
+use scx_curve::{Curve, CurveError, HeightReach};
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -76,6 +83,10 @@ const GLANCES: usize = 1024;
 
 /// How finely the heights of an edge are read, in zones.
 const FINE: f64 = 1.0 / 64.0;
+
+/// Readings of an edge whose highest point is not told from the zone, each finer than the last by
+/// [`FINE`]. The fourth is to 6e-8 zones, where rounding takes over.
+const READINGS: u8 = 4;
 
 /// A plane: a point of it and its natural normal.
 type Flat = (Point3, UnitVec3);
@@ -174,11 +185,32 @@ fn told(h: HeightReach, zone: f64) -> (Side, bool) {
     (side, no_under && no_over)
 }
 
+/// Whether a tip rises by more than the zone over a plane.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rise {
+    /// Every point of its edges is shown to be within the zone.
+    Within,
+    /// Some point is shown to be over it.
+    Over,
+    /// Not told.
+    Open,
+}
+
+/// What the enclosure of the highest point of an edge says.
+fn rise(most: Ivl, zone: f64) -> Rise {
+    if most.lo > zone {
+        Rise::Over
+    } else if most.hi <= zone {
+        Rise::Within
+    } else {
+        Rise::Open
+    }
+}
+
 /// The faces and planes of one body, each read once, charged and stopped.
 struct Reads<'a> {
     body: &'a Brep,
     zone: f64,
-    budget: &'a mut Budget,
     stop: &'a Stop,
     /// Glances not charged yet.
     glances: usize,
@@ -191,11 +223,10 @@ struct Reads<'a> {
 }
 
 impl<'a> Reads<'a> {
-    const fn new(body: &'a Brep, zone: f64, budget: &'a mut Budget, stop: &'a Stop) -> Self {
+    const fn new(body: &'a Brep, zone: f64, stop: &'a Stop) -> Self {
         Self {
             body,
             zone,
-            budget,
             stop,
             glances: 0,
             flats: BTreeMap::new(),
@@ -207,64 +238,84 @@ impl<'a> Reads<'a> {
     }
 
     /// Counts `n` points or uses looked at, a unit for every [`GLANCES`] of them.
-    fn glance(&mut self, n: usize) -> Result<(), CurveError> {
+    fn glance(&mut self, budget: &mut Budget, n: usize) -> Result<(), CurveError> {
         self.glances += n;
         let units = self.glances / GLANCES;
         self.glances %= GLANCES;
-        self.spend(units)
+        self.spend(budget, units)
     }
 
-    fn spend(&mut self, n: usize) -> Result<(), CurveError> {
+    fn spend(&mut self, budget: &mut Budget, n: usize) -> Result<(), CurveError> {
         self.stop.check().map_err(|_| CurveError::Stopped)?;
-        Ok(self.budget.charge(n as u64)?)
+        Ok(budget.charge(n as u64)?)
+    }
+
+    /// The heights of an edge over the plane `on`, to `fine`.
+    fn edge(
+        &mut self,
+        budget: &mut Budget,
+        (curve, over): (&Curve, Extent1d),
+        on: Flat,
+        fine: f64,
+    ) -> Result<Option<HeightReach>, CurveError> {
+        self.spend(budget, 1)?;
+        curve.heights_over(over, on.0, on.1, fine, budget, self.stop)
     }
 
     /// The plane of `f` ([`flat`]).
-    fn flat(&mut self, f: FaceId) -> Result<Option<Flat>, CurveError> {
+    fn flat(&mut self, budget: &mut Budget, f: FaceId) -> Result<Option<Flat>, CurveError> {
         if let Some(on) = self.flats.get(&f) {
             return Ok(*on);
         }
         let face = self.body.face(f);
-        self.glance(match face.map(Face::surface) {
-            Some(Surface::Nurbs(net)) => net.points().points().len(),
-            _ => 1,
-        })?;
+        self.glance(
+            budget,
+            match face.map(Face::surface) {
+                Some(Surface::Nurbs(net)) => net.points().points().len(),
+                _ => 1,
+            },
+        )?;
         let on = face.and_then(|f| flat(f, self.zone));
         self.flats.insert(f, on);
         Ok(on)
     }
 
     /// The faces across the edges of `f` ([`beside`]).
-    fn beside(&mut self, f: FaceId) -> Result<&BTreeSet<FaceId>, CurveError> {
+    fn beside(&mut self, budget: &mut Budget, f: FaceId) -> Result<&BTreeSet<FaceId>, CurveError> {
         if !self.beside.contains_key(&f) {
-            self.glance(self.body.face(f).map_or(1, |f| f.uses().count()))?;
+            self.glance(budget, self.body.face(f).map_or(1, |f| f.uses().count()))?;
         }
         let body = self.body;
         Ok(self.beside.entry(f).or_insert_with(|| beside(body, f)))
     }
 
     /// Whether `g` ends on `past`, or a wall that an opening cuts in two does with its other piece.
-    fn ends(&mut self, g: FaceId, past: FaceId) -> Result<bool, CurveError> {
+    fn ends(&mut self, budget: &mut Budget, g: FaceId, past: FaceId) -> Result<bool, CurveError> {
         if let Some(&is) = self.ends.get(&(g, past)) {
             return Ok(is);
         }
         let body = self.body;
-        let across = self.beside(past)?;
+        let across = self.beside(budget, past)?;
         let n = across.len();
         let on = body.face(g).map(Face::surface);
         let is = across.contains(&g)
             || across
                 .iter()
                 .any(|h| body.face(*h).map(Face::surface) == on);
-        self.glance(n)?;
+        self.glance(budget, n)?;
         self.ends.insert((g, past), is);
         Ok(is)
     }
 
     /// [`between`].
-    fn between(&mut self, f: FaceId, past: FaceId) -> Result<&BTreeSet<FaceId>, CurveError> {
+    fn between(
+        &mut self,
+        budget: &mut Budget,
+        f: FaceId,
+        past: FaceId,
+    ) -> Result<&BTreeSet<FaceId>, CurveError> {
         if !self.between.contains_key(&(f, past)) {
-            self.glance(self.body.face(f).map_or(1, |f| f.uses().count()))?;
+            self.glance(budget, self.body.face(f).map_or(1, |f| f.uses().count()))?;
         }
         let face = self.body.face(f);
         Ok(self
@@ -275,17 +326,21 @@ impl<'a> Reads<'a> {
 
     /// The lowest and the highest height of `f` over the plane `on`, each enclosed (module docs,
     /// "Which"). `None` where the outline or the surface has no enclosure.
-    fn heights(&mut self, f: Face<'_>, on: Flat) -> Result<Option<HeightReach>, CurveError> {
+    fn heights(
+        &mut self,
+        budget: &mut Budget,
+        f: Face<'_>,
+        on: Flat,
+    ) -> Result<Option<HeightReach>, CurveError> {
         let mut outline: Option<HeightReach> = None;
         for u in f.uses() {
-            self.spend(1)?;
             let e = u.edge();
             let part = match e.shape() {
                 EdgeShape::Curve { curve, interval } => {
-                    let fine = FINE * self.zone;
-                    curve.heights_over(*interval, on.0, on.1, fine, self.budget, self.stop)?
+                    self.edge(budget, (curve, *interval), on, FINE * self.zone)?
                 }
                 EdgeShape::Collapsed => {
+                    self.spend(budget, 1)?;
                     let h = Ivl::from(height(u.start().point(), on));
                     Some(HeightReach { least: h, most: h })
                 }
@@ -297,7 +352,7 @@ impl<'a> Reads<'a> {
             return Ok(outline);
         }
         if let Surface::Nurbs(net) = f.surface() {
-            self.spend(net.points().points().len())?;
+            self.spend(budget, net.points().points().len())?;
         }
         let Some(all) = f
             .uv_box()
@@ -323,16 +378,21 @@ impl<'a> Reads<'a> {
 
     /// Where `f` lies about the plane of `past`, and whether it is a flat face that lies in it, the
     /// whole of it.
-    fn side(&mut self, f: FaceId, past: FaceId) -> Result<(Side, bool), CurveError> {
+    fn side(
+        &mut self,
+        budget: &mut Budget,
+        f: FaceId,
+        past: FaceId,
+    ) -> Result<(Side, bool), CurveError> {
         if let Some(&s) = self.sides.get(&(f, past)) {
             return Ok(s);
         }
         let mut read = (Side::Open, false);
-        if let (Some(face), Some(on)) = (self.body.face(f), self.flat(past)?)
-            && let Some(h) = self.heights(face, on)?
+        if let (Some(face), Some(on)) = (self.body.face(f), self.flat(budget, past)?)
+            && let Some(h) = self.heights(budget, face, on)?
         {
             let (side, level) = told(h, self.zone);
-            read = (side, level && self.flat(f)?.is_some());
+            read = (side, level && self.flat(budget, f)?.is_some());
         }
         self.sides.insert((f, past), read);
         Ok(read)
@@ -340,23 +400,18 @@ impl<'a> Reads<'a> {
 
     /// The tip that stands at the corner `at` over the plane `on`, whose normal is the way it stands:
     /// its corners over the plane by more than the zone, `at` with them.
-    fn reach(&mut self, at: VertexId, on: Flat) -> Result<Reach, CurveError> {
+    fn reach(&mut self, budget: &mut Budget, at: VertexId, on: Flat) -> Result<Reach, CurveError> {
         let mut out = Reach {
             corners: BTreeSet::from([at]),
             points: Vec::new(),
-            most: f64::NEG_INFINITY,
         };
         let mut next = vec![at];
         while let Some(v) = next.pop().and_then(|v| self.body.vertex(v)) {
             for e in v.edges() {
-                self.spend(1)?;
+                self.spend(budget, 1)?;
                 let EdgeShape::Curve { curve, interval } = e.shape() else {
                     continue;
                 };
-                let fine = FINE * self.zone;
-                let read =
-                    curve.heights_over(*interval, on.0, on.1, fine, self.budget, self.stop)?;
-                out.most = out.most.max(read.map_or(f64::NEG_INFINITY, |h| h.most.lo));
                 let first = e.start().id() == v.id();
                 let far = if first { e.end() } else { e.start() };
                 let (from, mut to) = if first {
@@ -389,9 +444,50 @@ impl<'a> Reads<'a> {
         Ok(out)
     }
 
-    /// Whether an edge of the tip at `at` is shown to rise by more than the zone over `on`.
-    fn rises(&mut self, at: VertexId, on: Flat) -> Result<bool, CurveError> {
-        Ok(self.reach(at, on)?.most > self.zone)
+    /// Whether an edge of the tip at `at` rises by more than the zone over `on`.
+    fn rises(&mut self, budget: &mut Budget, at: VertexId, on: Flat) -> Result<Rise, CurveError> {
+        let mut read = BTreeSet::new();
+        let mut out = Rise::Within;
+        for v in self.reach(budget, at, on)?.corners {
+            for e in self.body.vertex(v).into_iter().flat_map(Vertex::edges) {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                if !read.insert(e.id()) {
+                    continue;
+                }
+                match self.edge_rises(budget, (curve, *interval), on)? {
+                    Rise::Over => return Ok(Rise::Over),
+                    Rise::Open => out = Rise::Open,
+                    Rise::Within => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether an edge rises by more than the zone over `on`, read finer while that is open.
+    fn edge_rises(
+        &mut self,
+        budget: &mut Budget,
+        edge: (&Curve, Extent1d),
+        on: Flat,
+    ) -> Result<Rise, CurveError> {
+        let mut fine = self.zone;
+        let mut last = None;
+        for _ in 0..READINGS {
+            fine *= FINE;
+            let Some(h) = self.edge(budget, edge, on, fine)? else {
+                break;
+            };
+            let told = rise(h.most, self.zone);
+            // A closed form says the same at every fineness.
+            if told != Rise::Open || last == Some(h.most) {
+                return Ok(told);
+            }
+            last = Some(h.most);
+        }
+        Ok(Rise::Open)
     }
 }
 
@@ -400,14 +496,13 @@ struct Reach {
     corners: BTreeSet<VertexId>,
     /// Points of its edges down to the plane.
     points: Vec<Point3>,
-    /// Some point of its edges is shown to be as high.
-    most: f64,
 }
 
 /// The corners of `now` that came out over a face beside them (module docs, "Which").
 fn tips(
     was: &mut Reads<'_>,
     now: &mut Reads<'_>,
+    budget: &mut Budget,
     changes: &Changes,
 ) -> Result<Vec<Tip>, CurveError> {
     let (body, zone) = (was.body, was.zone);
@@ -437,13 +532,15 @@ fn tips(
         for f in &faces {
             if !near.contains_key(f) {
                 let mut flats = Vec::new();
-                for g in was.beside(*f)?.clone() {
-                    let Some(old) = was.flat(g)? else { continue };
+                for g in was.beside(budget, *f)?.clone() {
+                    let Some(old) = was.flat(budget, g)? else {
+                        continue;
+                    };
                     let Some(to) = carried(now.body, changes, g) else {
                         continue;
                     };
                     // One plane has one normal before and after, or the heights say nothing.
-                    if let Some(new) = now.flat(to)?
+                    if let Some(new) = now.flat(budget, to)?
                         && old.1.dot(new.1.as_vec()) > 0.0
                     {
                         flats.push((g, old, new));
@@ -457,7 +554,7 @@ fn tips(
         for f in &faces {
             next.remove(f);
         }
-        was.glance(next.len())?;
+        was.glance(budget, next.len())?;
         for (past, (old, new)) in next {
             let (h0, h1) = (height(v.point(), old), height(to.point(), new));
             // Not through the plane: it stays on its side of it.
@@ -467,7 +564,7 @@ fn tips(
             // A piece of the same flat, moved off the rest of it, leaves a step and no tip.
             let mut level = false;
             for f in &faces {
-                level = level || was.flat(*f)?.is_some() && was.side(*f, past)?.1;
+                level = level || was.flat(budget, *f)?.is_some() && was.side(budget, *f, past)?.1;
             }
             if level {
                 continue;
@@ -475,10 +572,10 @@ fn tips(
             let mut walls = BTreeSet::new();
             let mut found = None;
             for f in &faces {
-                if !was.ends(*f, past)? {
+                if !was.ends(budget, *f, past)? {
                     continue;
                 }
-                let (side, _) = was.side(*f, past)?;
+                let (side, _) = was.side(budget, *f, past)?;
                 let way = match side {
                     Side::Under => new.1,
                     Side::Over => -new.1,
@@ -488,23 +585,25 @@ fn tips(
                 if up(h1, new.1) < -zone {
                     continue;
                 }
-                let run = was.between(*f, past)?.clone();
+                let run = was.between(budget, *f, past)?.clone();
                 let mut all = true;
                 for g in &faces {
-                    all = all && (g == f || run.contains(g) || was.ends(*g, past)?);
+                    all = all && (g == f || run.contains(g) || was.ends(budget, *g, past)?);
                 }
                 if !all {
                     continue;
                 }
-                // The corner is in the plane: a tip where an edge or another corner rises, that did
-                // not before.
+                // The corner is in the plane: a tip where an edge or another corner is shown to rise,
+                // and none is shown to have risen or left open before.
                 if up(h1, new.1) <= zone {
                     let from = if old.1.dot(way.as_vec()) > 0.0 {
                         old.1
                     } else {
                         -old.1
                     };
-                    if was.rises(v.id(), (old.0, from))? || !now.rises(v.id(), (new.0, way))? {
+                    if was.rises(budget, v.id(), (old.0, from))? != Rise::Within
+                        || now.rises(budget, v.id(), (new.0, way))? != Rise::Over
+                    {
                         continue;
                     }
                 }
@@ -529,12 +628,13 @@ fn tips(
 /// corners: the piece of the face that it would leave is then not shown to be wider (module docs, "How").
 fn within(
     now: &mut Reads<'_>,
+    budget: &mut Budget,
     own: &BTreeSet<FaceId>,
     points: &[Point3],
 ) -> Result<bool, CurveError> {
     for &f in own {
-        now.glance(points.len())?;
-        if let Some(p) = now.flat(f)?
+        now.glance(budget, points.len())?;
+        if let Some(p) = now.flat(budget, f)?
             && points.iter().all(|&q| height(q, p).abs() <= 2.0 * now.zone)
         {
             return Ok(true);
@@ -630,10 +730,10 @@ pub fn without_web_tips<K>(
     let zone = cx.doc.resolution().zone().mm();
     let mut met: BTreeSet<(VertexId, FaceId)> = BTreeSet::new();
     let mut cuts: Vec<Cut> = Vec::new();
-    let (mut before, mut after) = (cx.budget(), cx.budget());
-    let mut was = Reads::new(body, zone, &mut before, cx.stop);
-    let mut now = Reads::new(&done.body, zone, &mut after, cx.stop);
-    let found = tips(&mut was, &mut now, &done.changes)?;
+    let mut budget = cx.budget();
+    let mut was = Reads::new(body, zone, cx.stop);
+    let mut now = Reads::new(&done.body, zone, cx.stop);
+    let found = tips(&mut was, &mut now, &mut budget, &done.changes)?;
     for tip in found {
         if met.contains(&(tip.at, tip.past)) {
             continue;
@@ -643,21 +743,20 @@ pub fn without_web_tips<K>(
             face: tip.past,
         };
         let onto = carried(&done.body, &done.changes, tip.past);
-        let Some((onto, (o, _))) =
-            onto.and_then(|f| Some((f, done.body.face(f).and_then(|f| flat(f, zone))?)))
-        else {
+        let Some(onto) = onto else {
+            return Err(refusal.into());
+        };
+        let Some((o, _)) = now.flat(&mut budget, onto)? else {
             return Err(refusal.into());
         };
         let on = (o, tip.way);
-        let Reach {
-            corners, points, ..
-        } = now.reach(tip.at, on)?;
+        let Reach { corners, points } = now.reach(&mut budget, tip.at, on)?;
         let kept = tip.walls.iter().flat_map(|&f| done.changes.faces.kept(f));
         let walls: BTreeSet<FaceId> = kept.collect();
         let vertices = corners.iter().filter_map(|&v| done.body.vertex(v));
         let own: BTreeSet<FaceId> = vertices.flat_map(round).collect();
         met.extend(corners.into_iter().map(|v| (v, tip.past)));
-        if within(&mut now, &own, &points)? || !own.is_subset(&walls) {
+        if within(&mut now, &mut budget, &own, &points)? || !own.is_subset(&walls) {
             return Err(refusal.into());
         }
         // An arc between two of the points bulges by less than half their distance.
@@ -689,14 +788,17 @@ pub fn without_web_tips<K>(
     }
     let mut tools = Vec::with_capacity(cuts.len());
     for cut in cuts {
-        let rail = cut
-            .own
-            .iter()
-            .filter_map(|&f| done.body.face(f).and_then(|f| flat(f, zone)))
-            .map(|(_, n)| cut.on.1.cross(n.as_vec()))
-            .find(|r| r.length() > 0.1)
-            .unwrap_or_else(|| cut.on.1.any_perp().as_vec());
-        let face = done.body.face(cut.onto).and_then(|f| flat(f, zone));
+        let mut rail = cut.on.1.any_perp().as_vec();
+        for &f in &cut.own {
+            let along = now
+                .flat(&mut budget, f)?
+                .map(|(_, n)| cut.on.1.cross(n.as_vec()));
+            if let Some(r) = along.filter(|r| r.length() > 0.1) {
+                rail = r;
+                break;
+            }
+        }
+        let face = now.flat(&mut budget, cut.onto)?;
         let (Some(out), Some((_, z)), Some(tool)) = (
             out_side(&done.body, cut.onto)?,
             face,
@@ -728,8 +830,7 @@ pub fn without_web_tips<K>(
         tool_faces_as(&mut changes, |g| (g == foot).then_some(cut.onto));
         done = done.then(Done::new(step.body, changes, step.report.kind()));
     }
-    let read = before.used().saturating_add(after.used());
-    done.report.work = done.report.work.saturating_add(read);
+    done.report.work = done.report.work.saturating_add(budget.used());
     Ok(done)
 }
 
@@ -743,8 +844,10 @@ mod tests {
     use scx_brep::{Document, EdgeId};
     use scx_num::fmath;
     use scx_num::frame::Sense;
+    use scx_surface::Plane;
 
     use super::*;
+    use crate::LocalDefect;
 
     const ZONE: f64 = 1e-5;
 
@@ -787,9 +890,12 @@ mod tests {
                 .collect();
             let b = stored(body, &turn);
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let mut reads = Reads::new(&b, ZONE, &mut budget, &stop);
+            let mut reads = Reads::new(&b, ZONE, &stop);
             let on = (Point3::ORIGIN, z);
-            let h = reads.heights(b.face(f).unwrap(), on).unwrap().unwrap();
+            let h = reads
+                .heights(&mut budget, b.face(f).unwrap(), on)
+                .unwrap()
+                .unwrap();
             let got = told(h, ZONE);
             all.insert(format!("{got:?}"));
             one = Some(got);
@@ -838,10 +944,14 @@ mod tests {
     }
 
     /// Corners in the plane do not make a tip one that is within the zone: its arc rises 0.5 zones
-    /// or 3 over them.
+    /// or 3 over them. An arc as high as the zone, to the last bits, is not told.
     #[test]
     fn a_tip_is_within_the_zone_by_its_edges_too() {
-        for (rise, want) in [(0.5 * ZONE, false), (3.0 * ZONE, true)] {
+        for (rise, want) in [
+            (0.5 * ZONE, Rise::Within),
+            (3.0 * ZONE, Rise::Over),
+            (ZONE, Rise::Open),
+        ] {
             // the circle through (-1, 0), (0, rise) and (1, 0)
             let below = Point2::new(0.0, 0.5 * (rise - 1.0 / rise));
             let ends = [Point2::new(1.0, 0.0), Point2::new(-1.0, 0.0)];
@@ -854,9 +964,13 @@ mod tests {
             let mut corners = b.face(f).unwrap().uses().map(scx_brep::Use::start);
             let corner = corners.find(|v| v.point().x > 0.5).unwrap().id();
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let mut reads = Reads::new(&b, ZONE, &mut budget, &stop);
+            let mut reads = Reads::new(&b, ZONE, &stop);
             let on = (Point3::ORIGIN, UnitVec3::Y);
-            assert_eq!(reads.rises(corner, on).unwrap(), want, "{rise}");
+            assert_eq!(
+                reads.rises(&mut budget, corner, on).unwrap(),
+                want,
+                "{rise}"
+            );
         }
     }
 
@@ -869,10 +983,145 @@ mod tests {
         let (mut none, mut all) = (Budget::new(1), Budget::unlimited());
         let (go, stop) = (Stop::new(), Stop::new());
         let face = b.face(f).unwrap();
-        let spent = Reads::new(&b, ZONE, &mut none, &go).heights(face, on);
+        let spent = Reads::new(&b, ZONE, &go).heights(&mut none, face, on);
         assert!(matches!(spent, Err(CurveError::Exhausted(_))), "{spent:?}");
         stop.set();
-        let stopped = Reads::new(&b, ZONE, &mut all, &stop).heights(face, on);
+        let stopped = Reads::new(&b, ZONE, &stop).heights(&mut all, face, on);
         assert!(matches!(stopped, Err(CurveError::Stopped)), "{stopped:?}");
+    }
+
+    /// The highest point of a quadratic, at a third of it, is told from the zone at a thousandth of a
+    /// zone to either side, which one reading to [`FINE`] leaves open: with the edge stored either way,
+    /// from both its ends, and cut in two there.
+    #[test]
+    fn a_curved_edge_a_hair_over_the_zone_rises_and_one_a_hair_under_does_not() {
+        for (peak, want) in [(1.001, Rise::Over), (0.999, Rise::Within)] {
+            // the height is peak - (x - 1/3)^2 zones
+            let (a, c) = (peak - 1.0 / 9.0, peak - 4.0 / 9.0);
+            let at = |x: f64, z: f64| Point2::new(x, z * ZONE);
+            let bent = |[a, b, c]: [Point2; 3]| Segment::parabola(a, b, c);
+            let third = 1.0 / 3.0;
+            let top = at(third, peak);
+            let whole = vec![bent([at(0.0, a), at(0.5, a + third), at(1.0, c)])];
+            let split = vec![
+                bent([at(0.0, a), at(0.5 * third, peak), top]),
+                bent([top, at(2.0 * third, peak), at(1.0, c)]),
+            ];
+            for mut outline in [whole, split] {
+                let low = Point2::new(0.5, -1.0);
+                outline.push(Segment::line(at(1.0, c), low));
+                outline.push(Segment::line(low, at(0.0, a)));
+                let (b, f) = prism(outline, Vec3::X, Vec3::Z);
+                let uses = b.face(f).unwrap().uses();
+                let ids: Vec<EdgeId> = uses.map(|u| u.edge().id()).collect();
+                let bent = ids.iter().filter(|&&e| {
+                    let shape = b.edge(e).unwrap().shape();
+                    matches!(shape, EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
+                });
+                assert_eq!(bent.count(), ids.len() - 2);
+                for b in [stored(&b, &[]), stored(&b, &ids)] {
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let mut reads = Reads::new(&b, ZONE, &stop);
+                    let on = (Point3::ORIGIN, UnitVec3::Z);
+                    let corners = b.face(f).unwrap().uses().map(scx_brep::Use::start);
+                    for v in corners.filter(|v| v.point().z > -0.5) {
+                        assert_eq!(
+                            reads.rises(&mut budget, v.id(), on).unwrap(),
+                            want,
+                            "{peak}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A body and the edit of it that brings the ridge between two notches of a pocket up into the plane
+    /// of the top, and no farther: both bodies are read and nothing is cut.
+    fn ridge_in_the_plane(cx: &mut Cx<'_>) -> (Brep, Done<crate::Replaced>) {
+        let ring = |p: &[(f64, f64)]| -> Vec<Segment> {
+            let p: Vec<Point2> = p.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+            let next = p.iter().cycle().skip(1);
+            p.iter()
+                .zip(next)
+                .map(|(&a, &b)| Segment::line(a, b))
+                .collect()
+        };
+        let plate = ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let pocket = ring(&[(8.0, 4.0), (8.0, 6.0), (9.9, 5.5), (9.86, 5.0), (9.9, 4.5)]);
+        let region = Region::new(plate, vec![pocket], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        let made = scx_make::extrude(&region, &frame, span, cx).unwrap().body;
+        // the bevel x + z = 13.75
+        let wedge = ring(&[
+            (9.75, 4.0),
+            (10.0, 3.75),
+            (11.0, 3.75),
+            (11.0, 5.0),
+            (9.75, 5.0),
+        ]);
+        let region = Region::new(wedge, Vec::new(), cx.doc.resolution()).unwrap();
+        let origin = Point3::new(0.0, 11.0, 0.0);
+        let frame = Frame::new(origin, -Vec3::Y, Vec3::X).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(12.0));
+        let tool = scx_make::extrude(&region, &frame, span, cx).unwrap().body;
+        let body = both(&made, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        let slope = |f: &Face<'_>| match f.surface() {
+            Surface::Plane(p) => {
+                p.frame().z().dot(Vec3::X).abs() > 0.1 && p.frame().z().dot(Vec3::Z).abs() > 0.1
+            }
+            _ => false,
+        };
+        let bevel = body.faces().find(slope).unwrap();
+        let Surface::Plane(p) = bevel.surface() else {
+            unreachable!()
+        };
+        let f = p.frame();
+        let at = f.origin() + Vec3::new(0.055, 0.0, 0.055);
+        let to = Frame::new(at, f.z().as_vec(), f.x().as_vec()).unwrap();
+        let to = Surface::Plane(Plane::new(to));
+        let done = crate::replace_faces(&body, &[(bevel.id(), to)], cx).unwrap();
+        (body, done)
+    }
+
+    /// The readings of the two bodies are one step on one budget.
+    #[test]
+    fn the_two_bodies_are_read_on_one_budget() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let (body, done) = ridge_in_the_plane(cx);
+        let (stop, mut all) = (Stop::new(), Budget::unlimited());
+        let mut was = Reads::new(&body, ZONE, &stop);
+        let mut now = Reads::new(&done.body, ZONE, &stop);
+        let found = tips(&mut was, &mut now, &mut all, &done.changes).unwrap();
+        assert!(found.is_empty());
+        let both = all.used();
+
+        // Each body has a part in it.
+        let on = (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z);
+        let ridge = |v: &Vertex<'_>| (v.point() - Point3::new(9.86, 5.0, 4.0)).length() < ZONE;
+        let at = done.body.vertices().find(ridge).unwrap().id();
+        let mut one = Budget::unlimited();
+        assert_eq!(now.rises(&mut one, at, on).unwrap(), Rise::Within);
+        assert!((1..both).contains(&one.used()), "{} of {both}", one.used());
+
+        let run = |limit: u64| {
+            let done = Done::new(done.body.clone(), done.changes.clone(), done.report.clone());
+            without_web_tips(&body, done, &mut PlainCx::with_budget(limit).cx(&doc))
+        };
+        let before = done.report.work;
+        assert_eq!(run(both).unwrap().report.work, before + both);
+        let short = run(both - 1);
+        assert!(
+            matches!(
+                &short,
+                Err(LocalError::Defect(LocalDefect::Curve(
+                    CurveError::Exhausted(_)
+                )))
+            ),
+            "{short:?}"
+        );
     }
 }
