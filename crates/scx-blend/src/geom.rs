@@ -9473,10 +9473,26 @@ impl Ctx<'_> {
                     })?;
             // and along the spine toward the end, as far as the end chain's edges reach past
             // the rails' ends (row `PF2359`)
-            if let Some(u) = Self::toward_chain(surface, rails, end, &along) {
+            if let Some(u) = self.toward_chain(surface, &re, rails, end, &along) {
                 let x = grown.x_interval();
                 let x = Extent1d::new(x.min().min(u), x.max().max(u)).ok_or(general)?;
                 grown = grown.with_x_interval(x);
+            }
+            // a blend round an arc turns about its tube, and a box more than once round it names
+            // each point twice: one turn at most, the same each side of the rails (row `PF9234`)
+            if self.run.stops()
+                && let Some(period) = surface.domain().v.period()
+                && grown.size().y > period
+            {
+                let from = re.mid().y - 0.5 * period;
+                let to = from + period;
+                let to = if to - from > period {
+                    to.next_down()
+                } else {
+                    to
+                };
+                let turn = Extent1d::new(from, to).ok_or(general)?;
+                grown = grown.with_y_interval(turn);
             }
             let ext = scx_surface::extend(surface, grown);
             continued = ext
@@ -9854,26 +9870,33 @@ impl Ctx<'_> {
     }
 
     /// The `u` to which [`Ctx::round_cuts`]'s grown search runs on along the spine past the
-    /// rails' end `end`, toward the end chain `along` (row `PF2359`), for a plane round (a
-    /// chamfer between planes; its chart is affine and its `u` runs along the spine, its
-    /// rails the lines `v = const`). The search box ends a pad past the rails' ends, so where
-    /// the chain's shared edges lie farther along the spine, their crossing with the plane is
+    /// rails' end `end`, toward the end chain `along` (row `PF2359`), for a round whose `u` runs
+    /// along the spine: a plane (a chamfer between planes, its rails the lines `v = const`), and
+    /// a cylinder, a cone or a torus turned about its axis (a blend round an arc, row `PF9234`).
+    /// The search box ends a pad past the rails' ends, a share of their own length, so where
+    /// the chain's shared edges lie farther along the spine, their crossing with the round is
     /// outside the box however wide it grows across: the octahedron's upper chamfer
     /// `x + z = 8` ends on the equator chamfers `x ± y = 8` and crosses their ridge at
-    /// `(8, 0, 0)`, `2 sqrt 2` past its rails' ends along the spine. The reach is the chain's
+    /// `(8, 0, 0)`, `2 sqrt 2` past its rails' ends along the spine; and a blend round a cove's
+    /// last 0.2 rad crosses a slope's edge 0.08 past them, which it reached only while its other
+    /// end ran on and made the rails longer. The reach is the chain's
     /// own: the `u` of the corners of the edges' boxes (each edge over its own interval), the
-    /// farthest toward the end. `None` where none lies past the rails' ends, and for a round
+    /// farthest toward the end, on a turned round within half a turn of the rails' end. `None`
+    /// where none lies past the rails' ends, and for a round
     /// of another kind: a net is run on past such an end before it is built ([`ready`]'s
     /// `ahead`, the pin's trace past the end), so its own domain holds the crossing.
     fn toward_chain(
+        &self,
         surface: &Surface,
+        re: &Extent2d,
         rails: &[FaceRail; 2],
         end: usize,
         along: &[Crossed],
     ) -> Option<f64> {
-        let Surface::Plane(pl) = surface else {
+        // by the rule before D166 a plane alone
+        if !(self.run.stops() || matches!(surface, Surface::Plane(_))) {
             return None;
-        };
+        }
         let at = |r: &FaceRail, k: usize| {
             let o = r.over();
             if k == 0 { o.min() } else { o.max() }
@@ -9886,20 +9909,40 @@ impl Ctx<'_> {
             return None;
         }
         let high = e0 + e1 > o0 + o1;
-        let (o, x) = (pl.frame().origin(), *pl.frame().x());
+        // a point's `u`: along a plane a length, round an arc its foot's, on the turn nearest the
+        // rails' end (the chart is no even share of the turn)
+        let round = |foot: scx_num::invert::Inversion<Point2>| {
+            let at = foot.into_foot().at;
+            nearest_turn(surface, at, Point2::new(0.5 * (e0 + e1), at.y)).x
+        };
+        let u_of = |p: Point3| match surface {
+            Surface::Plane(pl) => Some((p - pl.frame().origin()).dot(*pl.frame().x())),
+            Surface::Cylinder(c) => Some(round(c.invert(p, None))),
+            Surface::Cone(c) => Some(round(c.invert(p, None))),
+            Surface::Torus(t) => Some(round(t.invert(p, None))),
+            _ => None,
+        };
         let mut far: Option<f64> = None;
         for a in along {
             let b = a.curve.enclose_over(a.interval.min(), a.interval.max());
             for cx in [b.x.lo, b.x.hi] {
                 for cy in [b.y.lo, b.y.hi] {
                     for cz in [b.z.lo, b.z.hi] {
-                        let u = (Point3::new(cx, cy, cz) - o).dot(x);
+                        let u = u_of(Point3::new(cx, cy, cz))?;
                         far = Some(far.map_or(u, |m| if high { m.max(u) } else { m.min(u) }));
                     }
                 }
             }
         }
+        // on a turned round past it as the box goes past the rails' ends: a crossing may lie at that
+        // corner itself, and its `u` is read off an inverse, not a product
+        let past = match (surface, re.x_interval()) {
+            (Surface::Plane(_), _) => 0.0,
+            (_, x) if high => (x.max() - e0.max(e1)).max(0.0),
+            (_, x) => (e0.min(e1) - x.min()).max(0.0),
+        };
         far.filter(|&u| if high { u > e0.max(e1) } else { u < e0.min(e1) })
+            .map(|u| if high { u + past } else { u - past })
     }
 
     /// Crossing `p` of the end faces' shared edge `a` (between `faces`) with the round

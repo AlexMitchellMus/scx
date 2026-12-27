@@ -1099,6 +1099,29 @@ pub(crate) fn foot_beside(
     far_edge_beside(body, ask, e, false, budget, stop)
 }
 
+/// The far edge, a foot or an outer edge, the lone round `ask` of `e` reaches past; a round whose
+/// radius varies is read at its largest.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn passed_by_round(
+    body: &Brep,
+    ask: &BlendAsk,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FarEdge>, InsertError> {
+    let widest = match &ask.size {
+        crate::Size::Law(_) => Some(BlendAsk {
+            size: crate::Size::Radius(ask.size.scale()),
+            ..ask.clone()
+        }),
+        _ => None,
+    };
+    foot_beside(body, widest.as_ref().unwrap_or(ask), (e, &[]), budget, stop)
+}
+
 /// The far edge the blend `ask` of `e` reaches past, a foot or an outer edge, and
 /// one it comes to and does not pass where `resting`, where the edge is convex and straight between
 /// planes, or an arc or a circle between a plane square to its axis and a cylinder about it. The
@@ -3828,14 +3851,18 @@ fn setup(
                 .into_iter()
                 .filter(|f| f != fa && f != fb)
                 .collect();
-            let [g] = others.as_slice() else {
-                return Ok(None);
+            let square = !arc && crate::side_trim::runs_on(body, e, v);
+            let g = match others.as_slice() {
+                [g] => g,
+                // the picked edge stored in pieces, its own two faces going on past the vertex
+                [] if square && plan.stops() => fa,
+                _ => return Ok(None),
             };
             // the edge runs on smoothly past its end: the round ends there on its whole section, square to
             // the edge, whatever the side past it does (rows PF9250, PF9187; Brett D166). On that
             // side's plane it would run on over a side turned in, and pass the edge's other end beside one
             // turned out
-            if !arc && crate::side_trim::runs_on(body, e, v) {
+            if square {
                 *ledge = Some((vertex.point(), inward));
             } else if !arc
                 && !matches!(
@@ -4358,6 +4385,7 @@ fn touch(
                 // an end net cut by its plane: the round's crossing of it moves along the edge
                 // (row PF7157)
                 if let Some((at, n)) = ledge
+                    && ![kept, off].contains(g)
                     && nets.iter().any(|(f, _)| f == g)
                 {
                     ended = ended.max(stands_off(body, *g, at, n) / n.dot(du).abs());

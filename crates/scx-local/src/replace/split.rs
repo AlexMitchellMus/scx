@@ -55,6 +55,14 @@
 //! not proved, and the pair is not taken. At #21215's split corners only one pair passes,
 //! the pin's topology.
 //!
+//! **A corner of the air** (row PF9234). The two corners stand inside or outside the other two faces
+//! together: the same faces bound the body's complement, and part there alike. A step's fillet with a
+//! chamfer on its end, stopped square, and the step's floor raised: the fillet and the flat meet at
+//! the corner with the air between them, and both new corners stand on the air's side. Told from the
+//! plane faces there, as with four planes: one whose two edges off it both leave to its outer side
+//! (one may run in it, a tangent edge), and none with both to its inner side. Where no plane face
+//! tells, inside is read as the pin does.
+//!
 //! **At the mitre** (row PF4402, SolidCraft's shell of a plate whose front runs tangent into
 //! a round, with a lip ending on the tangent line). Where neither pair passes the cone test,
 //! the pin's vertex still has a place: its mitre (`construction::mitres::vertices::
@@ -319,8 +327,20 @@ impl Work<'_, '_> {
         }
         // With a curved face, inside is below every face's outward normal, as the pin's
         // `inside_surf` reads it: an edge off a round may leave on either side of its
-        // continued surface, so the edges tell nothing.
-        let side = [-1.0; 4];
+        // continued surface, so the edges tell nothing. Where the plane faces tell which side of
+        // them the corner is on, it is that side of every face, seen from the solid (module docs,
+        // "A corner of the air").
+        let mut side = [-1.0; 4];
+        if let Some(air) = self.of_air(old, &at, &edge, &round)? {
+            for (i, s) in side.iter_mut().enumerate() {
+                // a face may be stored with the solid on either side of its normal
+                *s = if (self.solid_behind(at(i)?) == Some(false)) == air {
+                    -1.0
+                } else {
+                    1.0
+                };
+            }
+        }
         let mut found: Option<(usize, Point3, Point3)> = None;
         let mut pairs: Vec<(usize, Point3, Point3)> = Vec::new();
         for k in 0..2 {
@@ -413,6 +433,47 @@ impl Work<'_, '_> {
             picks.is_some_and(|ps| ps.certified().iter().any(|p| p.contact == Contact::Tangent))
         });
         Ok(Some(split))
+    }
+
+    /// Whether the corner at `old` with a curved face is one of the air (module docs): on which side
+    /// of the solid each plane face there has the two edges off it. `None` where no plane face has
+    /// both on one side, or two disagree.
+    fn of_air(
+        &self,
+        old: Point3,
+        at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
+        edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
+        round: &[(EdgeId, [FaceId; 2], Point3)],
+    ) -> Result<Option<bool>, LocalError> {
+        let mut told = None;
+        for i in 0..4 {
+            let f = at(i)?;
+            let was = self.body.face(f).and_then(|f| Flat::of(f.surface()));
+            let (Some(was), Some(behind)) = (was, self.solid_behind(f)) else {
+                continue;
+            };
+            let out = if behind { was.n } else { -was.n };
+            // the edges off face `i`: `i + 1` and `i + 2`
+            let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+            for j in [i + 1, i + 2] {
+                let e = edge(j)?;
+                let Some(&(_, _, far)) = round.iter().find(|r| r.0 == e) else {
+                    return Ok(None);
+                };
+                let h = out.dot(far - old);
+                (lo, hi) = (lo.min(h), hi.max(h));
+            }
+            let air = match (lo < -self.tol, hi > self.tol) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => continue,
+            };
+            if told.is_some_and(|t| t != air) {
+                return Ok(None);
+            }
+            told = Some(air);
+        }
+        Ok(told)
     }
 
     /// A bevel ending at an axial wall. The cylinder and the cone share

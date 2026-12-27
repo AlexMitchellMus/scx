@@ -276,6 +276,7 @@ pub(crate) fn blend_past(
         done,
         mut made,
         mut corners,
+        ends: _,
     } = blend(&on, cx)?;
     let (mut at, mut changes, mut report) = (done.body, done.changes, done.report);
     // perf: PF7217: one Boolean per cavity in reach, whether the band meets it or not; the

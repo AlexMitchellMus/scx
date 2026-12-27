@@ -2106,11 +2106,12 @@ pub(crate) fn put_on(
         .map_err(|u| LocalDefect::Finish(u.cause).into())
 }
 
-/// The lines and circles of the edges between a face of `with` and a face left on another kind
+/// The lines, circles and ellipses of the edges between a face of `with` and a face left on another kind
 /// than a plane, where the curve is still on the new plane: taken as they are instead of traced
 /// again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
 /// beside its wall, row `PF7233`) traced again is not the curve it was, which [`edge_stays`]
-/// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). So is any
+/// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). So is an ellipse
+/// (a round of varying radius ended on a wall, row `PF9730`: traced again it moved 2e-8), and any
 /// other NURBS curve (the foot of a bowed wall, row `PF7037`), by its control points
 /// ([`hull_on`]). A trace of such a line has thousands of control points, and every later step
 /// reads them all. Where the line is the net's own side, the plane is off it by rounding:
@@ -2173,15 +2174,14 @@ pub(crate) fn kept_lines(
             }
             let straight = line_of(curve, *interval, 0.5 * tol);
             let read = match (curve, straight) {
-                (Curve::Circle(_) | Curve::Line(_), _) | (Curve::Nurbs(_), None) => {
-                    Some(curve.clone())
-                }
+                (Curve::Circle(_) | Curve::Ellipse(_) | Curve::Line(_), _)
+                | (Curve::Nurbs(_), None) => Some(curve.clone()),
                 (_, Some((a, dir))) => Line::new(a, dir).ok().map(Curve::Line),
                 _ => None,
             };
             // the old curve's own ends decide: it is within half the tolerance of its line
             let mut stays = |s: &Surface| match (curve, s) {
-                (Curve::Line(_) | Curve::Circle(_), _) => {
+                (Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_), _) => {
                     stays_on(curve, *interval, s, 0.5 * tol, budget, stop)
                 }
                 (Curve::Nurbs(c), Surface::Plane(p)) if straight.is_none() => {
@@ -2289,7 +2289,7 @@ fn stays_on(
 
 /// Whether `a` and `b` are one curve, each piece's end within `tol` of the other's: the curve
 /// between the two ends' parameters is boxed. A replacement inverts a kept curve's ends anew
-/// (row PF7037), so they differ by rounding, and on a circle by whole turns.
+/// (row PF7037), so they differ by rounding, and on a circle or an ellipse by whole turns.
 fn same_piece(a: &EdgeShape, b: &EdgeShape, tol: f64) -> bool {
     let (
         EdgeShape::Curve {
@@ -2305,7 +2305,7 @@ fn same_piece(a: &EdgeShape, b: &EdgeShape, tol: f64) -> bool {
         return false;
     };
     let turns = match c {
-        Curve::Circle(_) => {
+        Curve::Circle(_) | Curve::Ellipse(_) => {
             let turn = core::f64::consts::TAU;
             ((j.min() - i.min()) / turn).round() * turn
         }

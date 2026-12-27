@@ -143,12 +143,15 @@ fn take_off(
     if let Picks::Corner { patch, .. } = picks {
         return Err(unsupported(patch, BlendWhy::Chain));
     }
-    stop::collect_ends(body, faces, &mut carried);
+    stop::collect_ends(body, faces, &mut carried, cx)?;
+    cx.metered(&mut budget, |cx| {
+        stop::under_square_ends(body, faces, &mut carried, &asks, cx)
+    })?;
     let stop::Layers {
         outer,
         middle,
         inner,
-    } = stop::layers(body, &carried)?;
+    } = stop::layers(body, &carried, cx)?;
     // The end triangles of nested bevels stay until their own layer.
     // Refuse an explicitly picked triangle before any layer is removed.
     let between = with_ends(body, &middle, faces, cx)?;
@@ -506,7 +509,7 @@ fn apply_turn<K>(
         outer,
         middle,
         inner,
-    } = stop::layers(body, carried)?;
+    } = stop::layers(body, carried, cx)?;
     let laid = (bridges, Offsetting::Faces, mixed_patch);
     let mut out = rebuild(
         body,
@@ -536,7 +539,7 @@ fn apply_turn<K>(
         },
     )?;
     for c in carried {
-        stop::restore(body, c, &mut out)?;
+        stop::restore(body, c, &mut out, cx)?;
         let mut found = false;
         for id in out.changes.faces.kept(c.face) {
             let Some(face) = out.body.face(id) else {
@@ -688,14 +691,30 @@ fn upright(body: &Brep, faces: &[FaceId]) -> Option<(FaceId, [FaceId; 2])> {
     Some((wall, [*caps.first()?, *caps.last()?]))
 }
 
+/// `body` less `faces` and the ends of the blends among them, each of which is said.
+fn delete_with_ends(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    let gone = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
+    scx_local::delete_faces(body, &gone, cx)
+        .map(|done| scx_blend::say_ends_gone(done, body, faces, &gone))
+        .map_err(OffsetError::Local)
+}
+
 pub(crate) fn heal(
     body: &Brep,
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    if let Some(off) = super::Aside::off(body, faces, &[], cx)? {
+        return off.back(body, Offsetting::Faces, cx, |b, cx| {
+            heal(b, faces, cx).map(Some)
+        });
+    }
     let Some((wall, caps)) = upright(body, faces) else {
-        let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);
+        return delete_with_ends(body, faces, cx);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();
@@ -704,7 +723,7 @@ pub(crate) fn heal(
         .ok_or_else(lost)?;
     // The rims must be off already. Where a blend stands on one of them
     // only that blend is, and the heal below would meet the round itself.
-    if !stop::layers(body, &turn.carried)?.inner.is_empty() {
+    if !stop::layers(body, &turn.carried, cx)?.inner.is_empty() {
         return Err(unsupported(wall, BlendWhy::Chain));
     }
     let mut patches = Vec::new();
