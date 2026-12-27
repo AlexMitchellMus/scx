@@ -103,6 +103,12 @@ Rules that follow, until Brett says otherwise:
   `rattle/library/core/src/num/elementary/log.rt`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26).
   That file follows Arm's optimized routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The
   logarithm itself is `fast_ln`, from the entry of `ln`.
+- The function `fast_power` in `crates/scx-num/src/fmath/pow.rs`, the fast path of `powf`, has the form of
+  `pow_t` and `fast_pow_near` in Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,
+  `src/dyadic/pow.rs`), which is MIT. Mattias Grönlund wrote this code, with Claude, and offers it to SCX under
+  the Apache License, Version 2.0 (statement of 2026-12-26). None of it is from inari, from which Fushimi is a
+  fork. The upper limit and the rounding test were written here. Its logarithm is `fast_ln`, with the sources
+  of the entry of `ln`, and its exponential is `fast_exp`, from the entry of `exp`.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
