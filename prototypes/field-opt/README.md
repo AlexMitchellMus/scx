@@ -4,6 +4,10 @@ A fixed, deterministic topology optimization experiment. It runs on the CPU,
 uses only local SCX crates, and sits outside the kernel workspace. From here
 with the repository toolchain installed, use a new output directory.
 
+The contact for this prototype is bherbruck on GitHub, who wrote it. CI does not
+build anything under `prototypes/`, so a change in a kernel crate can break it
+unseen.
+
 ```sh
 cargo test --locked --release -- --include-ignored
 cargo run --locked --release -- out
