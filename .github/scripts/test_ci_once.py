@@ -19,7 +19,8 @@ REPO = "tangency-labs/scx"
 SHA = "a" * 40
 NOW = datetime.datetime(2026, 12, 27, 12, 0, tzinfo=datetime.timezone.utc)
 PUSHED = "2026-12-27T11:58:58Z"
-SUITES = {"tests", "xplat", "difftest", "rig", "lab", "lab-pin", "lab-view"}
+SUITES = {"tests-build", "xplat", "difftest", "rig", "lab", "lab-pin", "lab-view"}  # those that ask `once` themselves
+TESTS = {"tests-shard", "tests"}  # they follow tests-build
 
 
 def run(**k):
@@ -59,14 +60,14 @@ def holds(cond, github, needs, switch):
     text = text.replace("vars.RUN_ONCE", "switch")
     names = {
         "switch": switch.lower(),
-        "github": {k: v.lower() for k, v in github.items()}, "need": lambda j, k: needs[j].get(k, ""), "cancelled": lambda: False,
+        "github": {k: v.lower() for k, v in github.items()}, "need": lambda j, k: needs[j].get(k, ""), "cancelled": lambda: False, "always": lambda: True,
         "startsWith": lambda a, b: a.startswith(b), "contains": lambda a, b: b in a,
     }
     return bool(eval(text.strip(), {"__builtins__": {}}, names))  # the text is ci.yml's own
 
 
-def ran(event="push", ref="refs/heads/fix", repo=REPO, twin="", lint="success", once="success", switch="on", **gate):
-    """The jobs that run. `twin`: what `once` would answer; `once`: how it ends, if it runs; `switch`: RUN_ONCE."""
+def ran(event="push", ref="refs/heads/fix", repo=REPO, twin="", lint="success", once="success", build="success", packed="true", switch="on", **gate):
+    """The jobs that run. `twin`: what `once` would answer; `once` and `build`: how `once` and `tests-build` end, if they run; `switch`: RUN_ONCE."""
     github = {"event_name": event, "ref": ref, "ref_name": ref.split("/", 2)[2], "repository": repo}
     out, needs = set(), {}
     for name, (after, cond) in jobs().items():
@@ -75,7 +76,8 @@ def ran(event="push", ref="refs/heads/fix", repo=REPO, twin="", lint="success", 
         needs[name] = {"result": "success" if go else "skipped"}
         if go:
             out.add(name)
-            needs[name].update({"gate": gate, "lint": {"result": lint}, "once": {"result": once, "twin": twin}}.get(name, {}))
+            needs[name].update({"gate": gate, "lint": {"result": lint}, "once": {"result": once, "twin": twin},
+                                "tests-build": {"result": build, "packed": packed}}.get(name, {}))
     return out
 
 
@@ -151,10 +153,10 @@ class Jobs(unittest.TestCase):
     def test_the_suites_are_left_out_for_a_twin_alone(self):
         self.assertEqual(ran(twin="true", **self.FULL), {"gate", "lint", "once"})
         for answer in ({"twin": "false"}, {}, {"once": "failure"}, {"once": "cancelled"}):
-            self.assertEqual(ran(**answer, **self.FULL), {"gate", "lint", "once"} | SUITES, answer)
+            self.assertEqual(ran(**answer, **self.FULL), {"gate", "lint", "once"} | SUITES | TESTS, answer)
 
     def test_the_switch_is_off_by_default(self):
-        every = {"gate", "lint"} | SUITES
+        every = {"gate", "lint"} | SUITES | TESTS
         self.assertEqual(ran(twin="true", switch="", **self.FULL), every)
         self.assertEqual(ran(twin="true", switch="off", **self.FULL), every)
         self.assertEqual(ran(twin="true", switch="another", **self.FULL), every)
@@ -164,12 +166,21 @@ class Jobs(unittest.TestCase):
     def test_every_other_run_is_as_before_and_asks_nothing(self):
         # `twin` here: were it asked, the answer would be yes
         for k in ({"event": "pull_request", "ref": "refs/pull/5/merge"}, {"repo": "someone/scx"}, {"ref": "refs/heads/ci/area-x"}):
-            self.assertEqual(ran(twin="true", **k, **self.FULL), {"gate", "lint"} | SUITES, k)
+            self.assertEqual(ran(twin="true", **k, **self.FULL), {"gate", "lint"} | SUITES | TESTS, k)
         for ref in ("refs/heads/main", "refs/heads/ci/gate-1300"):
-            self.assertEqual(ran(ref=ref, twin="true", **self.FULL), {"gate", "lint", "fast", "bench-compile"} | SUITES)
+            self.assertEqual(ran(ref=ref, twin="true", **self.FULL), {"gate", "lint", "fast", "bench-compile"} | SUITES | TESTS)
         self.assertEqual(ran(lint="failure", twin="true", **self.FULL), {"gate", "lint"})
         light = {"light": "true", "lab": "false", "view": "true", "pin": "false"}
         self.assertEqual(ran(twin="true", **light), {"gate", "lint-static", "lab-view"})
+
+    def test_the_check_tests_reports_whatever_became_of_the_build(self):
+        # skipped only with the build (the light lane, a twin and a failed lint are above)
+        for build in ("failure", "cancelled"):
+            self.assertEqual(ran(build=build, packed="", **self.FULL) & (TESTS | {"tests-build"}), {"tests-build", "tests"}, build)
+        # a failed doctest: the four machines run all the same
+        self.assertLessEqual(TESTS, ran(build="failure", **self.FULL))
+        # main, the same tree passed, or a fork with one machine: nothing was packed
+        self.assertEqual(ran(ref="refs/heads/main", packed="", passed="true") & (TESTS | {"tests-build"}), {"tests-build", "tests"})
 
     def test_every_suite_waits_for_the_answer(self):
         for name, (after, cond) in jobs().items():
