@@ -6299,3 +6299,187 @@ fn an_axis_of_a_trim_moves_home_only_where_it_is_exact() {
             .is_none()
     );
 }
+
+/// What [`Rereads`] answers for a point read finer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Finer {
+    Narrow,
+    Rounding,
+    TooDear,
+}
+
+/// Every point straddles an allowance of 1, 0.3 wide, until it is read finer (0.02 wide, one
+/// unit); every piece is bounded by `bound` however it is cut, so nothing closes. A cut costs
+/// `cut` units, charged one by one as a search inside it does (row PF10652).
+struct Rereads<'a> {
+    bound: f64,
+    cut: u64,
+    finer: Finer,
+    /// The stop, set by the caller while a point is read finer, or in a cut.
+    stop: &'a Stop,
+    set_in: Option<&'static str>,
+}
+
+impl Rereads<'_> {
+    fn turn(&self, at: &'static str) {
+        if self.set_in == Some(at) {
+            self.stop.set();
+        }
+    }
+}
+
+const COARSE: Bracket = Bracket {
+    lower: 0.9,
+    upper: 1.2,
+};
+
+impl Field for Rereads<'_> {
+    type Mark = ();
+    fn at(&self, _: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+        budget.charge(1).map_err(Short::Exhausted)?;
+        Ok((COARSE, ()))
+    }
+    fn between(
+        &self,
+        _: f64,
+        _: (f64, ()),
+        _: (f64, ()),
+        budget: &mut Budget,
+        _: &Stop,
+    ) -> Result<(Bracket, ()), Short> {
+        self.turn("cut");
+        for _ in 0..self.cut {
+            budget.charge(1).map_err(Short::Exhausted)?;
+        }
+        Ok((COARSE, ()))
+    }
+    fn over(&self, _: (f64, ()), _: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.bound)
+    }
+    fn open(&self, b: Bracket) -> bool {
+        b.width() > 0.025 && b.exceeds(1.0).is_none()
+    }
+    fn refined(
+        &self,
+        _: f64,
+        (): (),
+        budget: &mut Budget,
+        _: &Stop,
+    ) -> Result<Option<Bracket>, Short> {
+        self.turn("reread");
+        budget.charge(1).map_err(Short::Exhausted)?;
+        match self.finer {
+            Finer::Narrow => Ok(Some(Bracket {
+                lower: 0.99,
+                upper: 1.01,
+            })),
+            Finer::Rounding => Ok(None),
+            Finer::TooDear => loop {
+                budget.charge(1).map_err(Short::Exhausted)?;
+            },
+        }
+    }
+}
+
+const REREAD_AIM: Aim = Aim::Decide {
+    allowance: 1.0,
+    width: 0.1,
+};
+
+/// A cut that does not fit what is left of the search's own limit ends it there, though the
+/// caller has more: 8,192 units, where the third cut would have ended at 9,000 and more.
+#[test]
+fn a_dear_cut_before_the_cutoff_does_not_pass_it() {
+    let stop = Stop::new();
+    let field = Rereads {
+        bound: 1.15,
+        cut: 3_000,
+        finer: Finer::Narrow,
+        stop: &stop,
+        set_in: None,
+    };
+    for (grant, used, private) in [
+        (1_000_000, 8_192, true),
+        (8_193, 8_192, true),
+        (8_191, 8_192, false),
+        (5_000, 5_001, false),
+    ] {
+        let mut budget = Budget::new(grant);
+        let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+        let Err(GapError::Undecided { reached, why }) = got else {
+            panic!("{grant}: {got:?}");
+        };
+        // the caller is told its own limit ran out only where it did
+        let ran_out = Short::Exhausted(Budget::new(grant).charge(grant + 1).unwrap_err());
+        assert_eq!(why, if private { Short::Precision } else { ran_out });
+        assert_eq!((reached.lower, reached.upper), (0.99, 1.15), "{grant}");
+        assert_eq!(budget.used(), used, "{grant}");
+    }
+}
+
+/// A bracket that meets the aim is the answer when the look for a better one runs out, and
+/// the unit that did not fit is not charged, at every grant from the least that reaches it.
+#[test]
+fn an_answer_kept_while_more_is_looked_for_uses_no_more_than_was_granted() {
+    let stop = Stop::new();
+    let field = Rereads {
+        bound: 1.05,
+        cut: 9_000,
+        finer: Finer::Narrow,
+        stop: &stop,
+        set_in: None,
+    };
+    // two points, and each read finer
+    for grant in [4, 5, 4_000, 8_191, 8_192, 8_193, 1_000_000] {
+        let mut budget = Budget::new(grant);
+        let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+        let b = got.unwrap_or_else(|e| panic!("{grant}: {e:?}")).0;
+        assert_eq!((b.lower, b.upper), (0.99, 1.05), "{grant}");
+        assert_eq!(budget.used(), grant.min(8_192));
+    }
+    let mut budget = Budget::new(3);
+    let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+    let Err(GapError::Undecided { why, .. }) = got else {
+        panic!("{got:?}");
+    };
+    assert!(
+        matches!(why, Short::Exhausted(e) if e.limit == 3),
+        "{why:?}"
+    );
+    assert_eq!(budget.used(), 4);
+}
+
+/// A stop set while a point is read finer, whatever that reading answers, or in the cut that
+/// then runs out with an answer kept, is a stop.
+#[test]
+fn a_stop_during_a_finer_reading_is_never_an_answer() {
+    for (finer, set_in) in [
+        (Finer::Narrow, "reread"),
+        (Finer::Rounding, "reread"),
+        (Finer::TooDear, "reread"),
+        (Finer::Narrow, "cut"),
+    ] {
+        for grant in [5, 100, 1_000_000] {
+            let stop = Stop::new();
+            let field = Rereads {
+                bound: 1.05,
+                cut: 9_000,
+                finer,
+                stop: &stop,
+                set_in: Some(set_in),
+            };
+            let mut budget = Budget::new(grant);
+            let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+            assert!(
+                matches!(
+                    got,
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    })
+                ),
+                "{finer:?} {set_in} {grant}: {got:?}"
+            );
+        }
+    }
+}

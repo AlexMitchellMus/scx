@@ -963,3 +963,41 @@ fn a_gap_rounding_cannot_decide_ends_undecided_soon() {
     let (got, _) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &stop);
     assert_eq!(why(got), Short::Stopped);
 }
+
+/// PF10652: the search keeps a bracket as narrow as asked while it looks for a lower end past
+/// the allowance, and that look ends at the caller's limit or at the search's own, 8,192 units
+/// here, whichever is less. An answer uses no more than was granted; one unit less than the
+/// least that reaches it, and the caller is told its limit ran out.
+#[test]
+fn an_answer_uses_no_more_work_than_granted() {
+    let f = leaning(1e4);
+    let (allowance, width) = (1e-5, 2.5e-9);
+    let aim = Aim::Decide { allowance, width };
+    let ask = |units| line_over_circle(&f, [0.5, 1e-5, 1e-5], aim, units, &Stop::new());
+    for grant in [572, 1_000, 8_191, 8_192, 8_194, 20_000] {
+        let (got, used) = ask(grant);
+        let b = got.unwrap_or_else(|e| panic!("{grant}: {e:?}"));
+        assert!(
+            b.exceeds(allowance).is_none() && b.width() <= width,
+            "{b:?}"
+        );
+        assert!(used <= grant.min(8_192), "{used} of {grant}");
+    }
+    // the least grant with an answer, by halving: more never loses it
+    let (mut no, mut yes) = (0, 572);
+    while yes - no > 1 {
+        let mid = no + (yes - no) / 2;
+        if ask(mid).0.is_ok() {
+            yes = mid;
+        } else {
+            no = mid;
+        }
+    }
+    assert!(ask(yes).1 <= yes);
+    let (got, used) = ask(no);
+    assert!(
+        matches!(got, Err(GapError::Undecided { why: Short::Exhausted(e), .. }) if e.limit == no),
+        "{got:?}"
+    );
+    assert!(used > no);
+}

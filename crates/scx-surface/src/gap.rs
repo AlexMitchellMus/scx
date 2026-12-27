@@ -817,12 +817,6 @@ struct Open<M> {
     first: f64,
     /// The units spent on reading points finer.
     spent: u64,
-    /// The search's work at which it ends, set when a point is first read finer: twice what it
-    /// had done, or twice [`WITNESS`], or [`REFINE`] where no piece is left bounded past the
-    /// allowance. As first read, that point would have ended it near there ([`Search::run`]); a
-    /// gap at its allowance to rounding ran on 190 times as long, to a bracket that straddles it
-    /// all the same.
-    most: Option<u64>,
 }
 
 /// The work [`Open`]'s points may take in a search that has done less itself, in budget units;
@@ -836,8 +830,17 @@ impl<M: Copy> Open<M> {
             kept: true,
             first: f64::NEG_INFINITY,
             spent: 0,
-            most: None,
         }
+    }
+
+    /// The work at which a search ends that had done `used` units when it first read a point
+    /// finer: twice that, or twice [`WITNESS`], or [`REFINE`] where no piece is left bounded
+    /// past the allowance. As first read, that point would have ended it near there
+    /// ([`Search::run`]); a gap at its allowance to rounding ran on 190 times as long, to a
+    /// bracket that straddles it all the same.
+    fn end(used: u64, past: bool) -> u64 {
+        let least = if past { WITNESS } else { REFINE };
+        used.max(least).saturating_mul(2)
     }
 
     /// Takes the point `t` of mark `m` with the upper end `upper`.
@@ -855,7 +858,9 @@ impl<M: Copy> Open<M> {
     }
 
     /// The bracket at `p` read finer by `field`, within the work these points may take in a
-    /// search that has used `used` units; `None` where it stays open.
+    /// search that has used `used` units; `None` where it stays open, for its rounding or
+    /// because that share ran out. [`Short::Exhausted`] where `budget` itself ran out. `stop`
+    /// is polled before and after, so whatever `field` answers, a stop set meanwhile is a stop.
     fn read<F: Field<Mark = M>>(
         &mut self,
         field: &F,
@@ -864,16 +869,25 @@ impl<M: Copy> Open<M> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Bracket>, Short> {
+        stop.check().map_err(|_| Short::Stopped)?;
         self.first = self.first.max(p.upper);
         let most = used.saturating_sub(self.spent).max(REFINE);
-        let left = most.saturating_sub(self.spent).min(budget.remaining());
-        let mut own = Budget::new(left);
+        let share = most.saturating_sub(self.spent);
+        let short = budget.remaining() < share;
+        let mut own = Budget::new(share.min(budget.remaining()));
         let got = field.refined(p.a.0, p.a.1, &mut own, stop);
-        let took = own.used().min(left);
+        // The unit that did not fit was not done: it is charged only where `budget` refused it.
+        let took = own.used().min(own.limit());
         self.spent = self.spent.saturating_add(took);
         budget.record(took);
+        stop.check().map_err(|_| Short::Stopped)?;
         match got {
             Ok(b) => Ok(b.filter(|&b| !field.open(b))),
+            Err(Short::Exhausted(_)) if short => {
+                let over = own.used().saturating_sub(took);
+                budget.charge(over).map_err(Short::Exhausted)?;
+                Ok(None)
+            }
             Err(Short::Exhausted(_)) => Ok(None),
             Err(why) => Err(why),
         }
@@ -1020,6 +1034,15 @@ impl<F: Field> Search<F> {
 
     /// The bracket once it meets `aim`, from the points and pieces as they are, and the
     /// `t` of the largest lower end at a point.
+    ///
+    /// From the first point read finer ([`Open`]) the search works under a limit of its own,
+    /// the caller's or [`Open::end`], whichever is less, and everything it asks (a reading, a
+    /// cut, the searches inside them) is charged against that. Where the limit ends it, a
+    /// bracket that already meets the aim is the answer, and the unit that did not fit is not
+    /// charged: an answer never uses more than it was granted. Without one it ends
+    /// [`Short::Exhausted`] where the caller's limit was the one, else [`Short::Precision`].
+    /// A stop is a stop, whatever was reached. Such a search may end inside a cut, the piece
+    /// taken, so it is not run again; only curve pairs have such points, each run once.
     fn run(
         &mut self,
         aim: Aim,
@@ -1027,15 +1050,34 @@ impl<F: Field> Search<F> {
         stop: &Stop,
     ) -> Result<(Bracket, f64), GapError> {
         let mut met = None;
-        match (self.run_on(aim, &mut met, budget, stop), met) {
-            (
-                Err(GapError::Undecided {
-                    why: Short::Precision | Short::Exhausted(_),
-                    ..
-                }),
-                Some(met),
-            ) => Ok(met),
-            (r, _) => r,
+        // On the caller's own count, so what is due at so many units is due when it was.
+        let mut own = *budget;
+        let got = self.run_on(aim, &mut met, &mut own, stop);
+        let spent = own.used().saturating_sub(budget.used());
+        let fits = spent.min(own.limit().saturating_sub(budget.used()));
+        let Err(GapError::Undecided { reached, why }) = got else {
+            budget.record(spent);
+            return got;
+        };
+        let private = own.limit() < budget.limit();
+        match (why, met) {
+            (Short::Precision | Short::Exhausted(_), Some(met)) => {
+                budget.record(fits);
+                if stop.is_set() {
+                    let why = Short::Stopped;
+                    return Err(GapError::Undecided { reached, why });
+                }
+                Ok(met)
+            }
+            (Short::Exhausted(_), None) if private => {
+                budget.record(fits);
+                let why = Short::Precision;
+                Err(GapError::Undecided { reached, why })
+            }
+            _ => {
+                budget.record(spent);
+                got
+            }
         }
     }
 
@@ -1133,22 +1175,20 @@ impl<F: Field> Search<F> {
                     return Err(undecided(Short::Precision));
                 }
             }
-            if let Some(most) = open.most
-                && budget.used().saturating_sub(*began) >= most
-            {
-                return Err(undecided(Short::Precision));
-            }
             // An open point holds the bracket's upper end ([`Open`]). Where one stays open, the
             // others are left as they are: the bracket straddles the allowance for good.
-            // perf: row PF10652, at most the work of the search so far, or `REFINE`.
+            // perf: row PF10652, at most the work of the search so far, or `REFINE`; and the
+            // search ends at `Open::end`.
             if open.upper() >= largest.max(*stuck).max(*firm)
                 && let Some(p) = open.points.pop()
             {
                 let used = budget.used().saturating_sub(*began);
-                if open.most.is_none() {
+                if open.first == f64::NEG_INFINITY {
                     let past = aim.unbounded_meets_past().is_some_and(|a| largest > a);
-                    let least = if past { WITNESS } else { REFINE };
-                    open.most = Some(used.max(least).saturating_mul(2));
+                    let end = began.saturating_add(Open::<F::Mark>::end(used, past));
+                    let mut own = Budget::new(end.min(budget.limit()));
+                    own.record(budget.used());
+                    *budget = own;
                 }
                 if let Some(b) = open
                     .read(field, &p, used, budget, stop)
