@@ -26,13 +26,15 @@
 //! linearly with its end slope.
 //!
 //! The table is sampled: its lengths hold to `1e-12` at the points [`refine`] checks and
-//! nowhere else. That it increases is proved on every piece ([`rises`]), of a table made
+//! nowhere else, and knots nearer each other than that in length are read as one place, which may
+//! move every length past them by as much again. That it increases is proved on every piece ([`rises`]), of a table made
 //! here and of one read back, so its inverse is unique; that says nothing of the true
 //! length between those points. A geometry read
 //! through it is the Sample arm of the law's site, `Owed::LawArcLength` (Prove pending: an
 //! enclosure of the prefix and total lengths, `Curve::length_bracket`, and of the map's
 //! derivatives).
 
+use core::cmp::Ordering;
 use core::convert::Infallible;
 
 use scx_curve::Curve;
@@ -137,13 +139,19 @@ pub struct ArcLengthMap {
     scale: f64,
 }
 
-/// The curve's first two derivatives for the table.
-struct Source<'a>(&'a Curve);
+/// The curve's first two derivatives for the table, and the places its pieces run between.
+struct Source<'a> {
+    curve: &'a Curve,
+    /// Ascending, none meeting another.
+    joints: Vec<Joint>,
+}
 
 impl Source<'_> {
-    /// `C'(t)` and `C''(t)` from `side`; `None` where not finite.
+    /// `C'(t)` and `C''(t)` from `side`, within a [`Joint`] those beside it; `None` where not
+    /// finite.
     fn derivatives(&self, t: f64, side: Approach) -> Option<([f64; 3], [f64; 3])> {
-        let j = self.0.jet::<2>(t, side);
+        let (t, side) = self.beside(t, side);
+        let j = self.curve.jet::<2>(t, side);
         let [d1, d2] = j.d;
         let d1 = [d1.x, d1.y, d1.z];
         let d2 = [d2.x, d2.y, d2.z];
@@ -176,14 +184,40 @@ impl Source<'_> {
         })
     }
 
-    /// The node at an end of the edge, its slopes those beside the knots it stands for.
-    fn node_over(&self, end: &EdgeEnd) -> Option<Node> {
-        Some(Node {
-            t: end.at,
-            s: 0.0,
-            below: self.slopes(end.from, Approach::Below)?,
-            above: self.slopes(end.to, Approach::Above)?,
-        })
+    /// The joint holding `t`, if any.
+    fn joint(&self, t: f64) -> Option<&Joint> {
+        let i = self.joints.partition_point(|j| j.to < t);
+        self.joints.get(i).filter(|j| j.from <= t)
+    }
+
+    /// Where the curve is read for `t` from `side`: `t` itself, or the side of the [`Joint`] it
+    /// lies in that the piece it is read for lies on.
+    fn beside(&self, t: f64, side: Approach) -> (f64, Approach) {
+        match self.joint(t) {
+            Some(j) if t < j.at => (j.from, Approach::Below),
+            Some(j) if t > j.at => (j.to, Approach::Above),
+            Some(j) => match side {
+                Approach::Below => (j.from, side),
+                Approach::Above => (j.to, side),
+            },
+            None => (t, side),
+        }
+    }
+
+    /// The curve's speed over the piece from `a` to `b`, enclosed: over what of it lies in no
+    /// [`Joint`], where the table reads the speed beside that.
+    fn speed_between(&self, a: f64, b: f64) -> Ivl {
+        let (from, side) = self.beside(a, Approach::Above);
+        let (to, _) = self.beside(b, Approach::Below);
+        let [d] = if from < to {
+            self.curve
+                .enclose_derivs_continued::<1>(Ivl::new(from, to))
+                .d
+        } else {
+            // (all of it in one joint, on one side of its place)
+            self.curve.jet::<1>(from, side).d.map(|d| d.map(Ivl::from))
+        };
+        d.dot(d).sqrt()
     }
 
     /// The arc length from `a` to `b` (Gauss-Legendre); `None` where an evaluation fails.
@@ -237,20 +271,20 @@ impl ArcLengthMap {
         run_on: f64,
         pay: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Result<Self, Unmapped>, E> {
-        let nodes = match Self::nodes(curve, interval, run_on, pay)? {
-            Ok(nodes) => nodes,
+        let (source, nodes) = match Self::nodes(curve, interval, run_on, pay)? {
+            Ok(made) => made,
             Err(why) => return Ok(Err(why)),
         };
-        Self::refined(&Source(curve), interval, &nodes, pay)
+        Self::refined(&source, interval, &nodes, pay)
     }
 
-    /// The table's nodes before refinement, their lengths left 0.
-    fn nodes<E>(
-        curve: &Curve,
+    /// The table's nodes before refinement, their lengths left 0, and what they are read from.
+    fn nodes<'a, E>(
+        curve: &'a Curve,
         interval: [f64; 2],
         run_on: f64,
         pay: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<Result<Vec<Node>, Unmapped>, E> {
+    ) -> Result<Result<(Source<'a>, Vec<Node>), Unmapped>, E> {
         let (t0, t1) = (interval[0].min(interval[1]), interval[0].max(interval[1]));
         if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
             return Ok(Err(Unmapped::Interval));
@@ -266,27 +300,22 @@ impl ArcLengthMap {
             _ => {}
         }
         let reach = (run_on.max(0.0) * (t1 - t0)).max(0.0);
-        let source = Source(curve);
         let (a, b) = (t0 - reach, t1 + reach);
-        // the breakpoints: the table's ends, the edge's ends and every knot between, however
-        // near another (the pin merges knots a rounding apart; a span that short may hold any
-        // share of the length), but for the knots that are an end of the edge ([`EdgeEnd`])
+        // the breakpoints: the table's ends, the edge's ends and every knot between, those less
+        // than a rounding of the length apart taken as one ([`Joint`]; the pin merges knots a
+        // rounding apart in the parameter, but a span that short may hold any share of the
+        // length)
         let knots = match curve {
             Curve::Nurbs(n) => n.knots(),
             _ => &[],
         };
-        let ends = EdgeEnd::both(&source, [t0, t1], knots);
-        let own = |t: f64| ends.iter().any(|e| e.from <= t && t <= e.to);
-        let mut cuts: Vec<f64> = [a, t0, t1, b]
-            .into_iter()
-            .chain(knots.iter().copied().filter(|&t| t > a && t < b && !own(t)))
-            .collect();
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup();
-        let node = |t: f64| match ends.iter().find(|e| e.at == t) {
-            Some(e) => source.node_over(e),
-            None => source.node(t),
+        let mut fixed = vec![a, t0, t1, b];
+        fixed.dedup();
+        let source = Source {
+            curve,
+            joints: Joint::all(curve, [t0, t1], &fixed, knots, pay)?,
         };
+        let cuts: Vec<f64> = source.joints.iter().map(|j| j.at).collect();
         // the nodes on the edge itself must all evaluate; past its ends the table starts after
         // the last node before it that does not, and stops at the first past it
         let mut nodes: Vec<Node> = Vec::new();
@@ -298,7 +327,7 @@ impl ArcLengthMap {
             let pieces = if narrow(lo, hi) { 1 } else { PIECES_PER_SPAN };
             for i in 0..pieces {
                 let t = lo + (hi - lo) * (i as f64) / (pieces as f64);
-                match node(t) {
+                match source.node(t) {
                     Some(n) => nodes.push(n),
                     None if t < t0 => nodes.clear(),
                     None if t <= t1 => return Ok(Err(Unmapped::NoSpeed)),
@@ -306,7 +335,7 @@ impl ArcLengthMap {
                 }
             }
             if hi == b {
-                match node(b) {
+                match source.node(b) {
                     Some(n) => nodes.push(n),
                     None if b <= t1 => return Ok(Err(Unmapped::NoSpeed)),
                     None => {}
@@ -323,10 +352,10 @@ impl ArcLengthMap {
             )
         });
         // flat at the nodes: no map only where the speed is proved the same between them too
-        if hi - lo <= CONSTANT_SPEED * hi && even(curve, &cuts, pay)? {
+        if hi - lo <= CONSTANT_SPEED * hi && even(&source, &cuts, pay)? {
             return Ok(Err(Unmapped::ConstantSpeed));
         }
-        Ok(Ok(nodes))
+        Ok(Ok((source, nodes)))
     }
 
     /// The map of the table `nodes` refined.
@@ -374,7 +403,7 @@ impl ArcLengthMap {
             map.arc(t0, Approach::Above)[0],
             map.arc(t1, Approach::Above)[0],
         );
-        if s_end.partial_cmp(&s_start) != Some(core::cmp::Ordering::Greater) {
+        if s_end.partial_cmp(&s_start) != Some(Ordering::Greater) {
             return Ok(Err(Unmapped::NoLength));
         }
         map.s0 = s_start;
@@ -501,7 +530,8 @@ impl ArcLengthMap {
         ]
     }
 
-    /// The parameters of the table's nodes, ascending (the curve's knots among them).
+    /// The parameters of the table's nodes, ascending (the curve's knots among them, those less
+    /// than a rounding of the length apart as one).
     pub fn node_parameters(&self) -> impl Iterator<Item = f64> + '_ {
         self.nodes.iter().map(|n| n.t)
     }
@@ -856,62 +886,115 @@ fn narrow(a: f64, b: f64) -> bool {
     b - a < LEAST_PIECE_ULPS * f64::EPSILON * a.abs().max(b.abs())
 }
 
-/// An end of the edge, and the curve's knots from `from` to `to` about it that are that end: the
-/// length from each to the end is proved within what the table is held to anyway, [`TABLE_FIT`] of
-/// the edge's length, and so is the length the table reads there instead, at the speed past the
-/// knot (a span that holds a share of the length in hardly any parameter may start at it). An edge
-/// cut off at a knot has the knot a rounding off its end, and a piece of the table from the one to
-/// the other would have derivatives past any bound: the rounding of its lengths is divided by its
-/// width once an order.
+/// A place the table's pieces run between, `at`, and the curve's knots from `from` to `to` that
+/// are that place: the length over all of them is proved within what the table is held to anyway,
+/// [`TABLE_FIT`] of the edge's length, and so is the length the table reads there instead, at the
+/// speeds beside them (a span that holds a share of the length in hardly any parameter may start
+/// at one). An edge cut off at a knot has the knot a rounding off its end, and a piece of the
+/// table from the one to the other would have derivatives past any bound: the rounding of its
+/// lengths is divided by its width once an order.
+///
+/// The curve is read nowhere inside ([`Source::beside`]): a piece that starts at `at` has the
+/// speed past `to` from its start on, so no piece holds the speeds of two spans.
 #[derive(Debug, Clone, Copy)]
-struct EdgeEnd {
+struct Joint {
     at: f64,
     from: f64,
     to: f64,
 }
 
-impl EdgeEnd {
-    /// The two ends of the edge over `[t0, t1]`, `knots` ascending.
-    fn both(source: &Source<'_>, [t0, t1]: [f64; 2], knots: &[f64]) -> [Self; 2] {
-        let curve = source.0;
+impl Joint {
+    /// The joints of the edge over `[t0, t1]`, ascending: one at each of `fixed` (ascending, each
+    /// once), with the knots about it that are that place, then one at each knot left between two
+    /// of them, with the knots after it that are the same. `pay` is called before each knot is
+    /// read.
+    fn all<E>(
+        curve: &Curve,
+        [t0, t1]: [f64; 2],
+        fixed: &[f64],
+        knots: &[f64],
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<Self>, E> {
         // no longer than the edge: two chords of it
         let [p, m, q] = [t0, f64::midpoint(t0, t1), t1].map(|t| curve.point(t));
         let fit = TABLE_FIT * (1.0 + (m - p).length() + (q - m).length());
-        [t0, t1].map(|at| {
-            let is_end = |&t: &f64| {
-                let (over, past) = if t < at {
-                    (Ivl::new(t, at), Approach::Below)
-                } else {
-                    (Ivl::new(at, t), Approach::Above)
-                };
-                let [d] = curve.enclose_derivs_continued::<1>(over).d;
-                let width = Ivl::from(over.hi) - Ivl::from(over.lo);
-                let within = |speed: Ivl| (speed * width).hi <= fit;
-                within(d.dot(d).sqrt())
-                    && source
-                        .slopes(t, past)
-                        .is_some_and(|s| within(Ivl::from(s.ds)))
-            };
-            let (below, above) = knots.split_at(knots.partition_point(|&t| t < at));
-            Self {
-                at,
-                from: *below
-                    .iter()
-                    .rev()
-                    .take_while(|t| is_end(t))
-                    .last()
-                    .unwrap_or(&at),
-                to: *above.iter().take_while(|t| is_end(t)).last().unwrap_or(&at),
+        let mut out: Vec<Self> = Vec::new();
+        for (i, &at) in fixed.iter().enumerate() {
+            // the knots since the joint before, nearest first
+            let last = out.last().map_or(f64::INFINITY, |j| j.to);
+            let before = knots.partition_point(|&t| t <= last);
+            let here = knots.partition_point(|&t| t < at);
+            let between = knots.get(before..here).unwrap_or(&[]);
+            let (n, from) = same_place(curve, at, between.iter().rev(), fit, pay)?;
+            // those further off, each with the ones after it
+            let mut left = between
+                .get(..between.len().saturating_sub(n))
+                .unwrap_or(&[]);
+            while let Some((&first, rest)) = left.split_first() {
+                let (n, to) = same_place(curve, first, rest.iter(), fit, pay)?;
+                out.push(Self {
+                    at: first,
+                    from: first,
+                    to,
+                });
+                left = rest.get(n..).unwrap_or(&[]);
             }
-        })
+            // the knots past it, short of the next
+            let next = fixed.get(i + 1).copied().unwrap_or(at);
+            let past = knots.iter().skip(here).take_while(|&&t| t < next);
+            let (_, to) = same_place(curve, at, past, fit, pay)?;
+            out.push(Self { at, from, to });
+        }
+        Ok(out)
     }
+}
+
+/// How many of `knots`, nearest first, all on one side of `at`, are the place `at` ([`Joint`]),
+/// and the furthest of them (`at` itself for none): the last whose length to `at` is at most
+/// `fit`, and is so too at the speed on its far side, which is above zero. `pay` is called before
+/// each knot is read.
+fn same_place<'k, E>(
+    curve: &Curve,
+    at: f64,
+    knots: impl Iterator<Item = &'k f64>,
+    fit: f64,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<(usize, f64), E> {
+    let mut furthest = (0, at);
+    let (mut length, mut read) = (Ivl::from(0.0), at);
+    for (i, &t) in knots.enumerate() {
+        if t != read {
+            pay()?;
+            let over = Ivl::new(t.min(read), t.max(read));
+            let [d] = curve.enclose_derivs_continued::<1>(over).d;
+            length = length + d.dot(d).sqrt() * (Ivl::from(over.hi) - Ivl::from(over.lo));
+            read = t;
+        }
+        // (a length not enclosed proves nothing)
+        if length.hi.partial_cmp(&fit) == Some(Ordering::Greater) || !length.hi.is_finite() {
+            break;
+        }
+        let side = if t < at {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let [d] = curve.jet::<1>(t, side).d;
+        let d = d.map(Ivl::from);
+        let speed = d.dot(d).sqrt();
+        let width = Ivl::from(t.max(at)) - Ivl::from(t.min(at));
+        if speed.lo > 0.0 && (speed * width).hi <= fit {
+            furthest = (i + 1, t);
+        }
+    }
+    Ok(furthest)
 }
 
 /// Whether the curve's speed is proved constant over every piece between the breaks `cuts`, to
 /// [`CONSTANT_SPEED`] of it: its enclosures over all of them lie that near together. `pay` is
 /// called before each.
 fn even<E>(
-    curve: &Curve,
+    source: &Source<'_>,
     cuts: &[f64],
     pay: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
@@ -921,8 +1004,7 @@ fn even<E>(
             continue;
         };
         pay()?;
-        let [d] = curve.enclose_derivs_continued::<1>(Ivl::new(a, b)).d;
-        let speed = d.dot(d).sqrt();
+        let speed = source.speed_between(a, b);
         lo = lo.min(speed.lo);
         hi = hi.max(speed.hi);
         // (a speed not enclosed proves nothing)
@@ -993,8 +1075,7 @@ fn held<E>(
 /// parameter, or the table, has no place to tell what the curve does there.
 fn bridged(source: &Source<'_>, a: Node, b: Node) -> Option<Node> {
     let h = b.t - a.t;
-    let [d] = source.0.enclose_derivs_continued::<1>(Ivl::new(a.t, b.t)).d;
-    let speed = d.dot(d).sqrt();
+    let speed = source.speed_between(a.t, b.t);
     let length = h * (0.5 * speed.lo + 0.5 * speed.hi);
     let tol = TABLE_FIT * (1.0 + a.s.abs() + length);
     if !(speed.lo > 0.0 && (speed.hi - speed.lo) * h <= tol) {
