@@ -173484,3 +173484,27 @@ PR #801 (donmahallem, issue #787): fifteen private binomials are `scx_algo::bern
 - The pin bounds such pairs by boxes and hulls alone, up to 2^18 pairs; it has nothing of the kind to port.
 - Tests: `contact_tube` (scx-bodyq), `contact::tube::tests`, `interference::a_gap_well_under_the_coincidence_is_touching`, `a_gap_at_the_coincidence_is_refused_within_the_budget`.
 - sampled: none. retries: none. slow-downs: the split, up to 1,024 units for each two faces or edges that are rings or circles.
+
+## PF10246 as built (12-27)
+
+PR #796 (donmahallem, issue #791): `closest_to_point` and `closest_to_points` look for the nearest face in a tree of the faces' boxes. The face with the nearest box is measured first, then those whose boxes are no farther than the best so far. Ties go as documented: edges, then faces, the lower id.
+
+- **What a box has to hold.** The search answers with a foot inside the face, or with a point of its edges or an end vertex. `Face::bounding_box` is grown by the largest record of the rim, and a finished body lets a vertex stand off a face by the face's, the edge's and its own record added up. So a corner recorded to 0.005 stood outside, and the nearest place, 9.9925 away, was left out for one at 9.99497 that was called exact. `Face::box_with_rim` (scx-brep) joins the boxes of the edges and their ends. scx-hybrid's index had the same box of its own (PF9572) and now reads this one.
+- **Malformed trims** (#685, PF10055): a foot is looked for in the face's uv box, the one its box is made over, so a face left out here is one main would have measured farther. By reading, not measured: that body's wrong answers are the same as before, and the row stays open.
+- **Far from the origin** a measured distance rounds by the size of the coordinates; a face is left out only past that too.
+- **A face the method cannot measure** (`Unsupported`) fails the query only where its box could hold the nearest place, judged after the walk against the final best: so it does not depend on the order of the faces. Where several do, the lowest id says why. Before, any such face failed it. A defect met while a face is measured is an error at once, of that point alone in `closest_to_points`.
+- **Work** (the author's): a unit and a look at the stop for each face's box, once for all the points, and for each box a point's two walks look at. One or two faces are measured without boxes.
+- **Compared with the scan it replaces:** 1,196 recorded bodies (up to over 80 faces) and 396 NURBS twins, 84,000 points in, on, round and as far as 1e7 body sizes away, each asked alone and among many, a quarter of them again with edges and half of the faces: the same member, point, distance and `exact` every time.
+- **Cost,** wall time a point, dev profile on a CI runner, main's scan and this in one process:
+
+| faces | one point | a point of many | the first point of a fresh body |
+|---|---|---|---|
+| to 6 | 25.2 -> 18.3 us | 17.2 us | 17.7 -> 27.6 us |
+| 7 to 12 | 39.0 -> 19.2 us | 17.0 us | 35.3 -> 50.8 us |
+| 13 to 30 | 141 -> 41 us | 37 us | 152 -> 111 us |
+| 31 to 80 | 1,320 -> 232 us | 220 us | 1,392 -> 712 us |
+| over 80 | 4,256 -> 356 us | 285 us | 4,899 -> 2,628 us |
+
+- slow-downs: the first point asked of a fresh body of up to 12 faces, by 10 to 16 us, for the boxes of its edges; they are kept, and the next point (7 to 12 faces) or the next two (to 6) gain it back; a query asked once of a small body pays it. One face alone: 6.0 -> 6.1 us. Where few faces are left out, one point spends more units than by the scan: at most one for each face and those of the walks.
+- Tests: scx-bodyq `the_nearest_of_all_faces_is_the_nearest_of_each_alone`, `a_points_work_does_not_grow_with_the_faces_far_from_it`, `a_face_farther_than_an_edge_is_not_measured`, `a_nearest_query_stopped_or_without_budget_charges_nothing` (the author's), `a_corner_outside_its_faces_boxes_is_not_left_out`, `a_nearest_query_ends_where_its_budget_does`, `a_face_not_measured_counts_only_where_it_could_be_nearest`, `a_defect_is_never_left_out`.
+- sampled, retries, forgone: none.

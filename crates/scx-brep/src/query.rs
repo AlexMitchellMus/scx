@@ -694,6 +694,24 @@ impl Face<'_, Finished> {
         face_box(self.at.t, self.rec, Finished::look(self.at.body).resolution)
     }
 
+    /// A box holding every place a search for the face's nearest point can answer with: its
+    /// surface over its uv box, its edges and their end vertices themselves. `None` where one
+    /// of them has no box.
+    ///
+    /// [`Face::bounding_box`] is grown by the largest record of the rim. A finished body lets a
+    /// vertex stand off a face by the face's, the edge's and its own record added up.
+    #[must_use]
+    pub fn box_with_rim(self) -> Option<Extent3d> {
+        let mut all = self.bounding_box()?;
+        for u in self.uses() {
+            let edge = u.edge();
+            all = all.union(edge.bounding_box()?);
+            all = all.union(edge.start().bounding_box()?);
+            all = all.union(edge.end().bounding_box()?);
+        }
+        Some(all)
+    }
+
     /// A box holding the face's surface over its uv region, not grown by any accuracy or
     /// the resolution (the box [`Face::bounding_box`] grows); `None` for a face that reaches
     /// infinity or cannot be enclosed. For a test of the face's own size, as a rebase's
