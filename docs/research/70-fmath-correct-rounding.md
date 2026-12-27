@@ -327,6 +327,10 @@ arguments that the fast paths leave.
   logarithm is within `2^-66` and the quotient within `2^-64.6`. The factor in the rounding test is `1 + 129 2^-17`, which
   allows `2^-64`. The fast path takes normal arguments above 0 that are not 1. An exact result, such as
   `log(8, 4)`, passes the test.
+- **The bound, by hand.** `ln_1p` has that of `fast_ln`, `2^-67.5`, and the test allows `2^-64.99`: the correction
+  `e/s` and what it leaves out add less than `2^-97`. `log` has twice that, `2^-66.5`, and the test allows
+  `2^-63.99`. It takes only that `two_prod_err` is exact, and for these factors it is, on wasm32 too. The largest
+  error seen is `2^-71.2`, in 2,000 million inputs of each function.
 - **What the fast paths leave.** The rounding test of `ln_1p` failed for 4,950 of 10 million random arguments from `2^-7`
   to `2^10`, 1 in 2,000. That of `log` failed for 9,843 of 10 million random pairs, 1 in 1,000. It fails more
   frequently when both arguments of `log` are near 1.
