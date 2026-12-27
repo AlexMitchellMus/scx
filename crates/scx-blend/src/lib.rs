@@ -77,7 +77,8 @@
 //!
 //! Between faces (issue 610): [`blend_between`] rounds between two faces that share no edge.
 //! It takes the faces of each side ([`BetweenAsk`]) instead of an edge, fills the gap between
-//! two boss walls and gives a [`MadeBetween`] for each round, as [`blend`] gives a [`MadeFace`].
+//! two boss walls, or a boss and a flat wall, and gives a [`MadeBetween`] for each round, as
+//! [`blend`] gives a [`MadeFace`].
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
