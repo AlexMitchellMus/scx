@@ -178,7 +178,7 @@ pub fn blend_full(
     if body.resolution() != cx.doc.resolution() {
         return Err(FullError::OtherDocument);
     }
-    let named = named(body, asks)?;
+    let named = named(body, asks, cx.stop)?;
     cx.own_budget(|budget, cx| rounded(body, &named, budget, cx))
 }
 
@@ -190,7 +190,7 @@ struct Named {
 }
 
 /// The faces each ask names: one to a side and one in the middle, all in `body`, none twice.
-fn named(body: &Brep, asks: &[FullAsk]) -> Result<Vec<Named>, FullError> {
+fn named(body: &Brep, asks: &[FullAsk], stop: &Stop) -> Result<Vec<Named>, FullError> {
     if asks.is_empty() {
         return Err(FullError::NoAsks);
     }
@@ -203,6 +203,8 @@ fn named(body: &Brep, asks: &[FullAsk]) -> Result<Vec<Named>, FullError> {
     };
     let mut out: Vec<Named> = Vec::with_capacity(asks.len());
     for (i, ask) in asks.iter().enumerate() {
+        // each ask is held against all before it
+        stop.check()?;
         let [a, b] = &ask.sides;
         let lists = [a, b, &ask.middle];
         let (first, second, middle) = (one(a)?, one(b)?, one(&ask.middle)?);
