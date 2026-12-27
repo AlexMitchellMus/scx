@@ -6,6 +6,7 @@
 //! (`blend_setback.rs`, `affine_solutions` and `least_squares`). The square solves are
 //! [`crate::matrix`]'s.
 
+use crate::limits::fits;
 use crate::matrix::Matrix;
 
 /// A pivot at most this, in rows scaled to a largest entry of 1, is none: the rows left are
@@ -24,13 +25,19 @@ pub struct AffineSolutions {
 
 /// Every solution of `A x = b`, by elimination with complete pivoting on the rows scaled to
 /// a largest entry of 1: `None` where the equations left without a pivot miss by more than
-/// `tolerance` (in those rows' scale), where `b` is not as long as `A` has rows, or where a
-/// value is not finite.
+/// `tolerance` (in those rows' scale), where `A` has no columns, where `b` is not as long as
+/// `A` has rows, where a value of `A`, `b` or the solutions is not finite, or where the
+/// directions are too large to store ([`crate::limits::MAX_ALLOC_BYTES`]).
 #[must_use]
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is refused
 pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineSolutions> {
     let n = a.num_columns();
     if n == 0 || b.len() != a.num_rows() || !finite(a.as_slice()) || !finite(b) {
+        return None;
+    }
+    // at least `n` less the rows are free; a lower rank adds no more than `A` itself holds
+    let free = n.saturating_sub(a.num_rows());
+    if !n.checked_mul(free.max(1)).is_some_and(fits::<f64>) {
         return None;
     }
     // each row with its right-hand side last
@@ -100,7 +107,8 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
         *z.get_mut(*unknowns.get(f)?)? = 1.0;
         directions.push(z);
     }
-    Some(AffineSolutions { origin, directions })
+    (finite(&origin) && directions.iter().all(|z| finite(z)))
+        .then_some(AffineSolutions { origin, directions })
 }
 
 /// The `x` at which `|A x - b|` is least, by Householder QR: `None` for fewer rows than
@@ -131,7 +139,7 @@ pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> 
             *b -= r * *value;
         }
     }
-    Some(x)
+    finite(&x).then_some(x)
 }
 
 /// The upper triangle `R` of `A`'s QR factors, square: `|R x| = |A x|` for every `x`, so a
@@ -151,6 +159,9 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
         for (x, column) in row.iter_mut().zip(&columns).skip(i + 1) {
             *x = *column.get(i)?;
         }
+    }
+    if !finite(&out) {
+        return None;
     }
     Matrix::from_row_major(n, n, out).ok()
 }
@@ -191,6 +202,14 @@ fn reflect(columns: &mut [Vec<f64>], count: usize) -> Option<Vec<f64>> {
         diagonal.push(to);
     }
     Some(diagonal)
+}
+
+/// A power of two that takes a finite `largest` above 0 into `[2^-51, 4)`, and into `[1, 2)`
+/// where it is normal and below `2^1023`: the squares of values up to `largest` then have a
+/// sum in the range. It is finite and above 0 for each `largest`.
+pub(crate) fn unit_scale(largest: f64) -> f64 {
+    let exponent = (largest.to_bits() >> 52) & 0x7ff;
+    f64::from_bits(2046_u64.saturating_sub(exponent).max(1) << 52)
 }
 
 fn finite(x: &[f64]) -> bool {
@@ -296,5 +315,28 @@ mod tests {
             }
         }
         assert_eq!(triangular_factor(&matrix(1, 2, &[1.0, 1.0])), None);
+    }
+
+    /// Solutions past the range are refused, and a solution in the range is given.
+    #[test]
+    fn affine_solutions_past_the_range_are_refused() {
+        for (a, b) in [(1e-10, 1e300), (5e-324, 1.0)] {
+            assert_eq!(affine_solutions(&matrix(1, 1, &[a]), &[b], 1e-9), None);
+        }
+        // the elimination of this one gives a NaN
+        let a = matrix(2, 2, &[1e-10, 1e-10, 1.0, -1.0]);
+        assert_eq!(affine_solutions(&a, &[1e300, 1.0], 1e-9), None);
+        let s = affine_solutions(&matrix(1, 1, &[5e-324]), &[5e-324], 1e-9).unwrap();
+        assert_eq!(s.origin, [1.0]);
+    }
+
+    /// No equations leave every unknown free, and a basis too large to store is refused.
+    #[test]
+    fn a_basis_too_large_to_store_is_refused() {
+        let s = affine_solutions(&matrix(0, 2, &[]), &[], 1e-9).unwrap();
+        assert_eq!(s.directions, [[1.0, 0.0], [0.0, 1.0]]);
+        for n in [1 << 20, usize::MAX] {
+            assert_eq!(affine_solutions(&matrix(0, n, &[]), &[], 1e-9), None);
+        }
     }
 }

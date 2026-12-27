@@ -331,11 +331,17 @@ impl Affine {
     }
 
     /// The lengths of the images of the axes (the linear part's columns), each within
-    /// `gamma_4` of exact, relatively.
+    /// `gamma_4` of exact, relatively. A length below [`f64::MIN_POSITIVE`] is also rounded to
+    /// a subnormal number, and a length past [`f64::MAX`] is infinite. An image with an entry
+    /// not finite has a length not finite.
     #[must_use]
     pub fn axis_lengths(&self) -> [f64; 3] {
-        self.axes
-            .map(|a| (a.x * a.x + a.y * a.y + a.z * a.z).sqrt())
+        self.axes.map(|a| {
+            // by a power of two, so that no square that counts leaves the range
+            let scale = crate::dense::unit_scale(a.x.abs().max(a.y.abs()).max(a.z.abs()));
+            let a = a * scale;
+            (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() / scale
+        })
     }
 
     /// Not upstream: whether the map is regular, proved: every entry finite and its linear
@@ -3272,6 +3278,27 @@ mod tests {
             assert!((r - 1.0).abs() <= 1e-14);
         }
         assert_eq!(turn.is_regular(1e-9), Verdict::Yes);
+    }
+
+    /// The lengths of axis images whose squares leave the range.
+    #[test]
+    fn axis_lengths_hold_at_any_scale() {
+        for s in [1e-300, 1e-170, 1e-160, 1.0, 1e155, 1e300] {
+            let map = Affine::from_axes(
+                Vec3::new(3.0 * s, 0.0, 4.0 * s),
+                Vec3::new(0.0, -s, 0.0),
+                Vec3::ZERO,
+                Point3::ORIGIN,
+            );
+            let [x, y, z] = map.axis_lengths();
+            assert!((x / s - 5.0).abs() <= 4e-15, "{s:e}: {x:e}");
+            assert_eq!((y, z), (s, 0.0));
+        }
+        let least = Affine::from_axes(Vec3::X * 5e-324, Vec3::Y, Vec3::Z, Point3::ORIGIN);
+        assert_eq!(least.axis_lengths(), [5e-324, 1.0, 1.0]);
+        let axes = [Vec3::X * f64::INFINITY, Vec3::Y * f64::NAN];
+        let bad = Affine::from_axes(axes[0], axes[1], Vec3::Z, Point3::ORIGIN).axis_lengths();
+        assert!(!bad[0].is_finite() && bad[1].is_nan() && bad[2] == 1.0);
     }
 
     #[test]
