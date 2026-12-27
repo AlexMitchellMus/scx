@@ -171983,3 +171983,11 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - **Left out**: letting the faces that go on share a vertex (row PF10186). Main turns a riser round that is used up beside a moving tread (row PF10121), and the wider rule reaches that; it waits for the cure.
 - solidcore (e5dbdcde30) refuses all of them past the ridge: docs/12, `flat-face-offset-past-its-ridge-refused`.
 - Tests: scx-offset `direct/vanish.rs`, two of the author's and one of ours. sampled: none. retries: none. slow-downs: each face of a mixed pick is read alone first.
+
+## PF9565 as built (12-27): walls carried to a round end where they first meet it
+
+- A boss's walls carried down to a round, and a cut's carried up through a fill, end where they first meet it (`carry_on.rs`, `keep_features.rs`). Which piece is kept is read from the stretches of the rim it shares, and a leaning boss stands on a piece that holds all of its foot. Where that is not told, the blend is refused by name.
+- A stretch not told is measured in one walk (`Curve::length_up_to`): each piece is paid for before it is made, and the stop is asked as it goes.
+- **An ellipse's quarters** are counted, not stepped to. The test against 2^48 is on the first prospective quarter index, `floor(lo / (pi/2)) + 1`, not a symmetric limit on both ends of the range. Past it, or where the counted quarters do not reach the range's end, the length is refused, `length_quarters`.
+- Measured at 1,196 points against main: no right body lost. Open: PF10053, an upright post 1e-9 to 1e-5 below its contact radius, refused with a Boolean defect; four loops of the same form as the old quarters loop, in scx-mass, scx-mesh and scx-ssi, not checked for whether such parameters reach them.
+- Tests: scx-blend `boss_out_twice.rs` and in `keep_features.rs`; scx-curve `conic_length.rs`; scx-nurbs `length.rs`. sampled: none new. retries: none. slow-downs: 1.4 to 4.7 times main's cost for these blends.
