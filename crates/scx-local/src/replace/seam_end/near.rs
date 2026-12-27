@@ -8,7 +8,7 @@
 //! allowance; the pieces left, joined, are the stretches. What the edge stands for lies within
 //! the allowance of it, so it meets the line in one of them or nowhere.
 
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Curve, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -89,8 +89,14 @@ fn square_to(along: Vec3) -> [Vec3; 2] {
 
 /// `p` from the line's start, along it and square to it both ways.
 fn seen(ahead: &Ahead, [x, y]: [Vec3; 2], p: Point3<Ivl>) -> [Ivl; 3] {
-    let w = p - ahead.start.map(Ivl::from);
+    let w = p - ahead.known;
     [ahead.along, x, y].map(|n| w.dot(n.map(Ivl::from)))
+}
+
+/// The vector `v`, along the line of `ahead` and square to it both ways.
+fn seen_way(ahead: &Ahead, [x, y]: [Vec3; 2], v: Vec3) -> [Ivl; 3] {
+    let v = v.map(Ivl::from);
+    [ahead.along, x, y].map(|n| v.dot(n.map(Ivl::from)))
 }
 
 /// The stretches of `curve` over `run` that may come within `allow` of the line of `ahead`, in
@@ -109,10 +115,10 @@ pub(super) fn stretches(
     stop: &Stop,
 ) -> Result<Option<Vec<Near>>, CurveError> {
     let axes = square_to(ahead.along);
-    if matches!(curve, Curve::Line(_)) {
+    if let Curve::Line(line) = curve {
         budget.charge(1)?;
         stop.check()?;
-        return Ok(Some(straight(ahead, axes, curve, run, allow)));
+        return Ok(straight(ahead, axes, line, run, allow));
     }
     let short = 0.25 * allow;
     // the pieces left: their parameters, and their places along the line
@@ -186,7 +192,6 @@ fn ways(
     // the way across the line the edge goes in the middle
     let goes = curve.jet::<1>(0.5 * (a + b), Approach::Above).d[0];
     let side = (x * goes.dot(x) + y * goes.dot(y)).map(Ivl::from);
-    let start = ahead.start.map(Ivl::from);
     let (mut across, mut on, mut back) = (true, true, true);
     let mut far = [first[1], last[1]];
     for &([a, b], d) in near {
@@ -198,7 +203,7 @@ fn ways(
         on &= up.lo > 0.0;
         back &= up.hi < 0.0;
         // the side of the line it is on, in the very direction it goes across in
-        let off = (curve.enclose_over(a, b) - start).dot(side);
+        let off = (curve.enclose_over(a, b) - ahead.known).dot(side);
         if off.lo <= 0.0 || off.lo.is_nan() {
             far[0] = far[0].max(d[1]);
         }
@@ -213,72 +218,79 @@ fn ways(
     })
 }
 
-/// [`stretches`] of a straight edge: one at most, read off its ends.
+/// [`stretches`] of a straight edge: one at most, worked out from its origin and direction. All
+/// of it is enclosed from the seam's start on, before anything is rounded to a point: a line
+/// whose origin is far off has points that say nothing of how it lies beside the seam, and there
+/// the enclosures are wide. `None` where they are not finite.
 fn straight(
     ahead: &Ahead,
     axes: [Vec3; 2],
-    curve: &Curve,
+    line: &Line,
     run: &Extent1d,
     allow: f64,
-) -> Vec<Near> {
-    let at = |t: f64| seen(ahead, axes, curve.point(t).map(Ivl::from)).map(Ivl::mid);
-    let (a, b) = (at(run.min()), at(run.max()));
-    let size = a
+) -> Option<Vec<Near>> {
+    // from the edge's first end, and its way from there to its last, along the seam and square to
+    // it both ways
+    let [od, ox, oy] = seen(ahead, axes, line.origin().map(Ivl::from));
+    let [wd, wx, wy] = seen_way(ahead, axes, line.direction());
+    let long = Ivl::difference(run.max(), run.min());
+    let first = Ivl::from(run.min());
+    let [d, x, y] = [(od, wd), (ox, wx), (oy, wy)].map(|(o, way)| (o + way * first, way * long));
+    if ![d, x, y]
         .iter()
-        .chain(&b)
-        .fold((ahead.start - Point3::ORIGIN).length(), |s: f64, x| {
-            s.max(x.abs())
-        });
-    let pad = 32.0 * f64::EPSILON * size;
+        .all(|(p, go)| p.is_finite() && go.is_finite())
+    {
+        return None;
+    }
+    let zero = Ivl::from(0.0);
+    // the part of it, from 0 to 1, that may be within the allowance
     let mut part = [0.0_f64, 1.0];
     let mut crosses = false;
-    for (p, q) in a.iter().zip(&b).skip(1) {
-        let goes = q - p;
-        if goes.abs() <= pad {
-            if p.abs() > allow + pad {
-                return Vec::new();
+    for (p, go) in [x, y] {
+        if go.lo <= 0.0 && go.hi >= 0.0 {
+            if p.hull(p + go).mig() > allow {
+                return Some(Vec::new());
             }
             continue;
         }
         crosses = true;
-        let [s, t] = [-1.0, 1.0].map(|side| (side * (allow + pad) - p) / goes);
-        part = [part[0].max(s.min(t)), part[1].min(s.max(t))];
+        let [s, t] = [-allow, allow].map(|side| (Ivl::from(side) - p).div_ulp(go));
+        let over = s.hull(t);
+        part = [part[0].max(over.lo), part[1].min(over.hi)];
     }
     let [s, t] = part;
-    if s.is_nan() || t.is_nan() || s > t {
-        return Vec::new();
+    if s > t {
+        return Some(Vec::new());
     }
-    let along = |s: f64| a[0] + s * (b[0] - a[0]);
-    let over = |s: f64| run.min() + s * (run.max() - run.min());
-    let at = [along(s), along(t)];
-    let span = [at[0].min(at[1]) - pad, at[0].max(at[1]) + pad];
     let ends = [s <= 0.0, t >= 1.0];
-    // where it crosses, in the direction square to the line it goes in: `long` its way there
-    let [gx, gy] = [b[1] - a[1], b[2] - a[2]];
-    let long = (gx * gx + gy * gy).sqrt();
-    let cross = -(a[1] * gx + a[2] * gy) / (long * long);
-    let doubt = 4.0 * pad / long;
-    let from = |end: f64, cross: f64| {
-        // no number: it does not go across
-        let far = if cross.is_nan() {
-            f64::INFINITY
-        } else {
-            along(cross.clamp(0.0, 1.0))
-        };
-        along(end).max(far) + pad
-    };
+    let at = |s: f64| run.min() + s * (run.max() - run.min());
+    let reach = |s: f64, t: f64| d.0 + d.1 * Ivl::new(s, t);
+    let span = reach(s, t);
+    // where it crosses, in the direction square to the line it goes in
+    let [gx, gy] = [x.1.mid(), y.1.mid()];
+    let off = x.0.times_point(gx) + y.0.times_point(gy);
+    let goes = x.1.times_point(gx) + y.1.times_point(gy);
+    let across = crosses && goes.lo > 0.0;
+    // the whole line where it does not go across
+    let cross = (zero - off).div_ulp(goes);
     let ways = Ways {
-        across: crosses,
-        along: i8::from(b[0] - a[0] > pad) - i8::from(a[0] - b[0] > pad),
-        ahead: [from(0.0, cross + doubt), from(1.0, cross - doubt)],
+        across,
+        along: i8::from(d.1.lo > 0.0) - i8::from(d.1.hi < 0.0),
+        ahead: [
+            reach(0.0, cross.hi.clamp(0.0, 1.0)).hi,
+            reach(cross.lo.clamp(0.0, 1.0), 1.0).hi,
+        ],
     };
-    vec![Near {
-        span,
-        run: [over(s), over(t)],
-        across: ways.across,
+    Some(vec![Near {
+        span: [span.lo, span.hi],
+        run: [
+            if ends[0] { run.min() } else { at(s) },
+            if ends[1] { run.max() } else { at(t) },
+        ],
+        across,
         ends,
-        leaves: ways.leaves(ends, span[1], allow),
-    }]
+        leaves: ways.leaves(ends, span.hi, allow),
+    }])
 }
 
 #[cfg(test)]
@@ -294,11 +306,8 @@ mod tests {
 
     /// The line x = 0, y = 0, going up from the origin.
     fn up() -> Ahead {
-        Ahead {
-            line: Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
-            start: Point3::ORIGIN,
-            along: Vec3::Z,
-        }
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
+        Ahead::new(line, 0.0, Vec3::Z)
     }
 
     /// An edge at height 6 + t: x = t up to t = 0, then x = a t / (a + t) with a half the
@@ -369,7 +378,7 @@ mod tests {
         for back in [false, true] {
             let (a, b) = (Point3::new(-1.0, 0.0, 5.0), Point3::new(1.0, 0.0, 7.0));
             let (a, b) = if back { (b, a) } else { (a, b) };
-            let line = Curve::Line(scx_curve::Line::through(a, b).unwrap());
+            let line = Curve::Line(Line::through(a, b).unwrap());
             let near = found(&line, &Extent1d::new(0.0, 1.0).unwrap());
             assert_eq!(near.len(), 1);
             let [lo, hi] = near[0].span;
@@ -487,5 +496,48 @@ mod tests {
         // it goes back, from 10 tolerances ahead or from the start, beside the line
         let back = |z: f64| leaves([z, z - 50.0, z - 100.0].map(|z| [0.5 * T, 0.0, z * T]));
         assert!(!back(10.0) && back(0.0));
+    }
+
+    /// One line written with its origin beside the seam and with one 2^39 away. It is 2^-20 off
+    /// the seam where its run begins and crosses it 4.07 tolerances up, past the allowance. Its
+    /// far form's points are rounded onto the seam: the point it begins at reads as the seam's
+    /// very start. Neither form is excused, whichever way it runs.
+    #[test]
+    fn a_straight_edge_is_read_before_it_is_rounded() {
+        let long = scx_num::fmath::powi(2.0, -9);
+        let a = scx_num::fmath::powi(2.0, 39) + scx_num::fmath::powi(2.0, -13);
+        let far = Point3::new(
+            3.0 * scx_num::fmath::powi(2.0, 32) + scx_num::fmath::powi(2.0, -18),
+            0.0,
+            -a,
+        );
+        let near = Point3::new(scx_num::fmath::powi(2.0, -20), 0.0, 0.0);
+        let way = Vec3::new(-3.0 / 128.0, 0.0, 1.0);
+        assert_eq!(Line::new(far, way).unwrap().point(a), Point3::ORIGIN);
+        for (origin, from) in [(near, 0.0), (far, a)] {
+            for back in [false, true] {
+                let (way, run) = if back {
+                    (way * -1.0, [-from - long, -from])
+                } else {
+                    (way, [from, from + long])
+                };
+                let line = Curve::Line(Line::new(origin, way).unwrap());
+                let got = found(&line, &Extent1d::new(run[0], run[1]).unwrap());
+                assert_eq!(got.len(), 1);
+                assert!(got[0].ends[usize::from(back)], "{got:?}");
+                assert_eq!(got[0].leaves, [false; 2], "{got:?}");
+                let crosses = 1.0 / 24576.0;
+                assert!(
+                    got[0].span[0] <= 0.0 && got[0].span[1] >= crosses,
+                    "{got:?}"
+                );
+            }
+        }
+        // the local form from a thousandth of the tolerance on this side, or from the far side, is excused
+        for x in [1e-3 * T, -0.5 * T] {
+            let line = Curve::Line(Line::new(Point3::new(x, 0.0, 0.0), way).unwrap());
+            let got = found(&line, &Extent1d::new(0.0, long).unwrap());
+            assert_eq!(got[0].leaves, [true, false], "{got:?}");
+        }
     }
 }

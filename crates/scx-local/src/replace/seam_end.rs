@@ -58,6 +58,7 @@ use scx_brep::{Absent, Brep, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, SplitErr
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Contact, CurveSurfaceHit};
@@ -95,11 +96,30 @@ struct Ahead {
     line: Curve,
     /// Where the end that stays is.
     start: Point3,
+    /// The same, enclosed: the point of the line itself, which `start` is rounded from.
+    known: Point3<Ivl>,
     /// The way the seam runs from there, of length 1.
     along: Vec3,
 }
 
 impl Ahead {
+    /// `line` from its parameter `from` on, the way `along`.
+    fn new(line: Curve, from: f64, along: Vec3) -> Self {
+        Self {
+            start: line.point(from),
+            known: line.point_over(Ivl::from(from)),
+            along,
+            line,
+        }
+    }
+
+    /// Whether the line's points are far finer than `tol`, so that places on it may be told apart
+    /// by their rounded points. Those of a line whose origin is very far off are not.
+    fn is_fine(&self, tol: f64) -> bool {
+        let Point3 { x, y, z } = self.known;
+        [x, y, z].iter().all(|i| i.hi - i.lo <= 1e-3 * tol)
+    }
+
     /// How far along `p` is, in mm.
     fn of(&self, p: Point3) -> f64 {
         (p - self.start).dot(self.along)
@@ -296,20 +316,24 @@ impl Read<'_> {
     }
 }
 
-/// The two ends of the stretch `run` of the straight `own`, where the whole of it lies on `line`
-/// within `tol`, the points' rounding counted: a straight stretch does where its ends do.
-/// Asked of the stretch itself, so however `own` is parametrised.
-fn lies_on(line: &Curve, own: &Curve, run: [f64; 2], tol: f64) -> Option<[Point3; 2]> {
-    let (Curve::Line(_), Curve::Line(_)) = (line, own) else {
+/// The two ends of the stretch `run` of the straight `own`, enclosed, where the whole of it is
+/// known to lie on `line` within `tol`: a straight stretch does where its ends do. Asked of the
+/// stretch itself, so however `own` is parametrised, and of its enclosure: points of a line whose
+/// origin is far off are rounded by more than they tell.
+fn lies_on(line: &Curve, own: &Curve, run: [f64; 2], tol: f64) -> Option<[Point3<Ivl>; 2]> {
+    let (Curve::Line(line), Curve::Line(own)) = (line, own) else {
         return None;
     };
-    let (o, way) = (line.point(0.0), line.jet::<1>(0.0, Approach::Above).d[0]);
-    let ends = run.map(|t| own.point(t));
-    let on = |p: &Point3| {
-        let w = *p - o;
-        let off = (w - way * (w.dot(way) / way.dot(way))).length();
-        let size = (*p - Point3::ORIGIN).length() + (o - Point3::ORIGIN).length();
-        off + 16.0 * f64::EPSILON * size <= tol
+    let (o, way) = (
+        line.origin().map(Ivl::from),
+        line.direction().map(Ivl::from),
+    );
+    let long = way.dot(way).sqrt();
+    let ends = run.map(|t| own.point_over(Ivl::from(t)));
+    let on = |p: &Point3<Ivl>| {
+        let Vec3 { x, y, z } = (*p - o).cross(way);
+        let off = (x.square() + y.square() + z.square()).sqrt();
+        off.div_ulp(long).hi <= tol
     };
     ends.iter().all(on).then_some(ends)
 }
@@ -836,11 +860,11 @@ impl Work<'_, '_> {
         if towards.is_nan() || towards.abs() <= square {
             return Ok(None);
         }
-        let ahead = Ahead {
-            start: line.point(from),
-            along: rate * (towards.signum() / rate.length()),
-            line,
-        };
+        let along = rate * (towards.signum() / rate.length());
+        let ahead = Ahead::new(line, from, along);
+        if !ahead.is_fine(self.tol) {
+            return Ok(None);
+        }
         let face = body.face(l.face).ok_or_else(|| absent(l.face.into()))?;
         let leaves = |u: &EdgeUse| (u.sense == Sense::Forward) == (v0 == l.end);
         let loops = &face.record().loops;
@@ -1071,15 +1095,16 @@ impl Work<'_, '_> {
             run
         };
         Ok(lies_on(&ahead.line, own, run, self.tol).map(|ends| {
-            let ([a, b], [v, w]) = (ends.map(|p| ahead.of(p)), edge.ends());
-            if a <= b {
+            let along = ahead.along.map(Ivl::from);
+            let ([a, b], [v, w]) = (ends.map(|p| (p - ahead.known).dot(along)), edge.ends());
+            if a.lo <= b.lo {
                 Taken {
-                    span: [a, b],
+                    span: [a.lo, b.hi],
                     ends: [v, w],
                 }
             } else {
                 Taken {
-                    span: [b, a],
+                    span: [b.lo, a.hi],
                     ends: [w, v],
                 }
             }
@@ -1311,6 +1336,18 @@ mod tests {
                 assert!(on(100.0, 1.0).is_none(), "{fast} {own}");
             }
         }
+        // one 1.5 tolerances off, whose origin is so far away that its point reads as on the line
+        let (a, x) = (
+            fmath::powi(2.0, 43) + fmath::powi(2.0, -9),
+            3.0 * fmath::powi(2.0, 36),
+        );
+        let far = Point3::new(x + fmath::powi(2.0, -14), 0.0, -a);
+        let far = scx_curve::Line::new(far, Vec3::new(-3.0 / 128.0, 0.0, 1.0)).unwrap();
+        assert_eq!(far.point(a), Point3::ORIGIN);
+        assert!(lies_on(&gen_at(0.0, 1.0), &Curve::Line(far), [a, a], 1e-5).is_none());
+        // nor is a seam read ahead of whose own points are so coarse
+        assert!(!Ahead::new(Curve::Line(far), a, Vec3::Z).is_fine(1e-5));
+        assert!(Ahead::new(gen_at(0.0, 1.0), 1e3, Vec3::Z).is_fine(1e-5));
     }
 
     const T: f64 = 1e-5;
@@ -1510,20 +1547,19 @@ mod tests {
         let body = notched(false, 1.0);
         let vs: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).collect();
         let edge = body.edges().next().unwrap().id();
-        let ahead = Ahead {
-            line: Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
-            start: Point3::ORIGIN,
-            along: Vec3::Z,
-        };
-        let read = |a: [f64; 2], b: [f64; 2], ends: [VertexId; 2]| {
-            let [a, b] = [a, b].map(|[x, z]| Point3::new(x * T, 0.0, z * T));
-            let line = Curve::Line(scx_curve::Line::through(a, b).unwrap());
-            let run = Extent1d::new(0.0, 1.0).unwrap();
+        let up = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
+        let ahead = Ahead::new(up, 0.0, Vec3::Z);
+        let read_on = |line: scx_curve::Line, [a, b]: [f64; 2], ends: [VertexId; 2]| {
+            let (line, run) = (Curve::Line(line), Extent1d::new(a, b).unwrap());
             let mut budget = scx_num::budget::Budget::unlimited();
             let stop = scx_num::budget::Stop::new();
             let near = stretches(&ahead, &line, &run, 2.0 * T, &mut budget, &stop);
             let of = |n: Near| Stretch::of(edge, ends, vs[0], n, T);
             near.unwrap().unwrap().into_iter().map(of).collect()
+        };
+        let read = |a: [f64; 2], b: [f64; 2], ends: [VertexId; 2]| -> Vec<Stretch> {
+            let [a, b] = [a, b].map(|[x, z]| Point3::new(x * T, 0.0, z * T));
+            read_on(scx_curve::Line::through(a, b).unwrap(), [0.0, 1.0], ends)
         };
         let corners = [[-1.9, -2.0], [3.0, 20.0], [3.0, 200.0]];
         let sides: [Vec<Stretch>; 3] =
@@ -1561,6 +1597,27 @@ mod tests {
                     }
                     s.others = Some(side.clone());
                 }));
+            }
+        }
+        // the like of it 4.07 tolerances up, its origin beside the seam and 2^39 off
+        let (a, long) = (
+            fmath::powi(2.0, 39) + fmath::powi(2.0, -13),
+            fmath::powi(2.0, -9),
+        );
+        let far_x = 3.0 * fmath::powi(2.0, 32) + fmath::powi(2.0, -18);
+        for (x, z, from) in [(fmath::powi(2.0, -20), 0.0, 0.0), (far_x, -a, a)] {
+            let line = |way: f64| {
+                let way = Vec3::new(-3.0 / 128.0, 0.0, 1.0) * way;
+                scx_curve::Line::new(Point3::new(x, 0.0, z), way).unwrap()
+            };
+            for side in [
+                read_on(line(1.0), [from, from + long], [vs[0], vs[1]]),
+                read_on(line(-1.0), [-from - long, -from], [vs[1], vs[0]]),
+            ] {
+                assert_eq!(side.len(), 1);
+                assert!(!side[0].leaves);
+                assert!(!side[0].clear_of(Some([6.0, 6.0]), T));
+                assert!(!side[0].clear_of(None, T));
             }
         }
         for once in [false, true] {
