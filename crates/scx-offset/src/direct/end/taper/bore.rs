@@ -4,6 +4,7 @@
 //! ends. The old seam cannot be stretched into that boundary.
 use super::super::flat::support::{add, between, cross, dot, length, mul, stored};
 use super::{Brep, EdgeId, FaceId, FaceSide, Surface};
+use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Cone, Cylinder, Plane};
@@ -148,17 +149,39 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     // into a contact by comparing with the modelling resolution.
     // The rounding of the stored places counts, or far from the origin no
     // move would ever meet the bore.
-    let places = [origin, w.frame().origin(), p.frame().origin()];
-    let size: f64 = places
-        .iter()
-        .map(|p| p.x.abs() + p.y.abs() + p.z.abs())
-        .sum();
-    let stored = 4. * f64::EPSILON * (1. + k.abs()) * size;
+    let stored = rounding(w, c, p);
     let meets = far.lo <= radius.hi + stored && far.hi >= radius.lo - stored;
     if lean <= 64. * f64::EPSILON && meets && slack + stored < zone {
         return Some(Ring::Touch);
     }
     None
+}
+
+/// What the rounding of the stored places may move the contact by.
+/// Each coordinate counts by its part along the cap's normal, which
+/// moves the cone's radius there, or across the axis, which moves the
+/// axes apart. So a cap's point far along the cap adds nothing, nor
+/// does a bore's far along its axis.
+fn rounding(w: &Cylinder, c: &Cone, p: &Plane) -> f64 {
+    let z = c.frame().z().as_vec();
+    let m = p.frame().z().as_vec();
+    let size = |a: Vec3| [a.x.abs(), a.y.abs(), a.z.abs()];
+    let [cone, bore, cap] = [c.frame(), w.frame(), p.frame()].map(|f| {
+        let at = f.origin();
+        size(Vec3::new(at.x, at.y, at.z))
+    });
+    let along = size(m);
+    let [x, y, u] = size(z);
+    let across = [hypot(y, u), hypot(x, u), hypot(x, y)];
+    let sum = |a: [f64; 3], b: [f64; 3], by: [f64; 3]| -> f64 {
+        a.iter()
+            .zip(b)
+            .zip(by)
+            .map(|((a, b), by)| (a + b) * by)
+            .sum()
+    };
+    let height = sum(cone, cap, along) / m.dot(z).abs();
+    4. * f64::EPSILON * (c.slope().abs() * height + sum(cone, bore, across))
 }
 
 pub(super) fn event(
@@ -188,4 +211,44 @@ pub(super) fn event(
         return None;
     }
     Some((mouth, next))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+
+    /// A bore of 3 and a 45 degree cone of 3.5 at the cap, `d` off its axis.
+    /// The bore stays inside the rim by 1e-6 or 1e-9, or passes it by as much,
+    /// or meets it, wherever the cap and the bore have their stored points.
+    #[test]
+    fn a_far_stored_point_makes_no_contact() {
+        let mm = Length::from_mm;
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0., z), Vec3::Z, Vec3::X).unwrap();
+        let told = |d: f64, cap: f64, bore: f64| {
+            let w = Cylinder::new(at(0., bore), mm(3.), Sense::Forward).unwrap();
+            let c = Cone::new(
+                at(d, 0.),
+                mm(3.5),
+                core::f64::consts::FRAC_PI_4,
+                Sense::Forward,
+            );
+            let p = Plane::new(at(cap, 0.));
+            target(&w, &c.unwrap(), &p, Vec3::Z, 1e-5)
+        };
+        let far = 1_073_741_824.;
+        for (step, places) in [
+            (1. / 1_048_576., [(0., 0.), (far, 0.), (-far, 0.)]),
+            (1. / 1_073_741_824., [(0., 0.), (far, 0.), (0., 1_048_576.)]),
+        ] {
+            for (cap, bore) in places {
+                assert!(told(0.5 - step, cap, bore).is_none(), "{step} {cap} {bore}");
+                assert!(matches!(told(0.5, cap, bore), Some(Ring::Touch)));
+                assert!(told(0.5 + step, cap, bore).is_none(), "{step} {cap} {bore}");
+            }
+        }
+    }
 }
