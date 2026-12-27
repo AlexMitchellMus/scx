@@ -288,9 +288,9 @@ fn resolved(
 /// ends of those heights, between which a crescent's widest run is no wider than its wider end's but by
 /// the sections' `bow` (row PF9413).
 ///
-/// Either the whole circles' does, to the figures' error, or it does over the faces' `shared` angles, proved
-/// past that error: where that is in doubt the stretch says nothing and the whole circles stand (review
-/// 1348H).
+/// Either the whole circles' does, read as [`resolved`] reads them, or it does over the faces' `shared`
+/// angles, proved past the figures' error, that of the centres ([`Sections::off`]) with it: where that is
+/// in doubt the stretch says nothing and the whole circles stand (review 1348H).
 fn thin(
     r1: f64,
     r2: f64,
@@ -300,7 +300,7 @@ fn thin(
     shared: Option<&[[f64; 2]]>,
 ) -> bool {
     let slack = rounding_of(r1, r2, at.c);
-    let err = slack + at.bow + at.off;
+    let err = slack + at.bow;
     if at
         .ends
         .iter()
@@ -310,7 +310,7 @@ fn thin(
     }
     let Some(over) = shared else { return false };
     let [(p, p_on), (q, q_on)] = at.ends.map(|e| widest_over(r1, r2, e, over, slack + delta));
-    let proved = |w: f64| w <= 2.0 * tol - err;
+    let proved = |w: f64| w <= 2.0 * tol - err - at.off;
     if p.iter().chain(&q).all(Option::is_none) {
         // Every place of the stretch is on a crossing.
         return proved(p_on.max(q_on));
