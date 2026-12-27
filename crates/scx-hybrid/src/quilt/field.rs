@@ -283,7 +283,11 @@ pub struct CapField {
     /// Maximum absolute height error of either cap in model units.
     /// Keep this separately when serializing the graph. A graph interval
     /// strictly above this bound or below its negative proves the original
-    /// sign. Floating evaluation error is separate.
+    /// sign. Take it from `Field::bounds_with`, which rounds outward.
+    ///
+    /// It does not hold the rounding of `Field::sample_with`, which can be
+    /// larger than this bound and is there when the bound is zero. A sample
+    /// alone proves no sign near a cap.
     pub height_error: f64,
 }
 
