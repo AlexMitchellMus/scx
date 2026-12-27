@@ -3183,7 +3183,7 @@ type NewSurfaces = (
     BTreeMap<FaceId, f64>,
 );
 
-/// A vertex and the three faces that cross at it.
+/// A vertex and the three faces that cross at it; a face named twice stands for itself and its seam.
 type Corner = (VertexId, [FaceId; 3]);
 
 type Carried = (
@@ -5914,7 +5914,7 @@ impl Work<'_, '_> {
                 };
                 let into = if across { &[] } else { ways.as_slice() };
                 let corner = match fins.as_slice() {
-                    &[a, b] if a != b => Some((v, [a, b, t])),
+                    &[a, b] => Some((v, [a, b, t])),
                     _ => None,
                 };
                 let from = (old, run, corner);

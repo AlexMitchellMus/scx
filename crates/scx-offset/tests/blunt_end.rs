@@ -269,6 +269,24 @@ fn a_blunt_end_is_found_on_the_run_past_the_flank_in_prove() {
     );
 }
 
+/// One flank moved by the wall of 1.2 and the other held back: the groove stays narrower than the
+/// pitch, and its edges go 0.69 along the axis, past half way to the next turn. So do the places
+/// where they cross the bore's seam, which has no third face to tell its turn (row `PF9743`).
+#[test]
+fn a_groove_that_crosses_the_seam_keeps_its_turn_there() {
+    let m = |low, high| Wall {
+        rest: 1.2,
+        low,
+        high,
+    };
+    let (down, up) = (m(1.2, 0.17), m(0.17, 1.2));
+    for start in [37.0, -1.0] {
+        let cases = [(1.1, down), (1.1, up), (2.6, down), (2.6, up)];
+        build(1.0, start, Proofs::Sample, &cases);
+    }
+    build(1.0, 0.0, Proofs::Sample, &[(1.1, up), (2.6, up)]);
+}
+
 /// From 0.95 turns at these walls the grown ends pass each other, so the floor covers a part of
 /// its cylinder twice, and at 2.6 turns the bore's wall too: refused by the face whose loop crosses
 /// itself, not as a defect.
