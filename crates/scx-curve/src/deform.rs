@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::math::EFF_ZERO_SQ;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve, NurbsError};
 
@@ -225,8 +226,12 @@ impl Motion {
         };
         let c = tangent.normalized().ok_or(DeformError::NoTangent { end })?;
         let axis = c.cross(*goal);
-        // the pin's `EFF_ZERO_SQ` test of `make_unit_ortho_vectors` for parallel
-        let turn = if let Some(about) = axis.normalized() {
+        // the pin's `EFF_ZERO_SQ` test of `make_unit_ortho_vectors` for parallel, equality with
+        // it included, which `normalized` alone gives a direction
+        let about = Some(axis)
+            .filter(|a| a.length_squared() > EFF_ZERO_SQ)
+            .and_then(Vec3::normalized);
+        let turn = if let Some(about) = about {
             Some((about, scx_num::fmath::atan2(axis.length(), c.dot(*goal))))
         } else if c.dot(*goal) > 0.0 {
             None
