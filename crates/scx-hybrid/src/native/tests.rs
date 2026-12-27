@@ -900,18 +900,22 @@ fn horn_pole_needs_a_meridian_descent() -> Result<(), Error> {
     let ring = Torus::new(Frame::WORLD, Length::from_mm(5.), r, Sense::Forward)
         .map_err(|_| Error::Invalid)?;
     let p = Point3::new(1., 0., 0.);
-    assert!(round_support(&Surface::Torus(ring), p));
+    assert!(round_support(&Surface::Torus(ring), p, 1e-5));
     let horn = Surface::Torus(horn);
-    assert!(!round_support(&horn, p));
-    assert!(!round_support(&horn, Point3::ORIGIN));
+    assert!(!round_support(&horn, p, 1e-5));
+    assert!(!round_support(&horn, Point3::ORIGIN, 1e-5));
     for z in [-1., 1.] {
-        assert!(round_support(&horn, Point3::new(0., 0., z)));
+        assert!(round_support(&horn, Point3::new(0., 0., z), 1e-5));
     }
     let origin = Point3::new(1., 4., 3.);
     let frame = Frame::from_axes(origin, -Axis::X, Axis::Y).map_err(|_| Error::Invalid)?;
     let horn = Surface::Torus(Torus::horn(frame, r, Sense::Reversed).map_err(|_| Error::Invalid)?);
-    assert!(!round_support(&horn, Point3::new(0., 4., 7.)));
-    assert!(round_support(&horn, Point3::new(1., 4_f64.next_down(), 3.)));
+    assert!(!round_support(&horn, Point3::new(0., 4., 7.), 1e-5));
+    assert!(round_support(
+        &horn,
+        Point3::new(1., 4_f64.next_down(), 3.),
+        1e-5
+    ));
     Ok(())
 }
 
@@ -941,7 +945,7 @@ fn a_skew_torus_can_keep_a_closer_point_opposite_the_projected_foot() -> Result<
         assert!(d < t.minor().mm());
         let gap = support::torus(&t, p, &mut Budget::new(1), &Stop::new())?;
         assert!(gap.is_finite() && gap.mig() <= d);
-        assert!(!round_support(&Surface::Torus(t), p));
+        assert!(!round_support(&Surface::Torus(t), p, 1e-5));
     }
     Ok(())
 }
@@ -976,7 +980,11 @@ fn a_ring_can_supply_its_own_nearest_rim() -> Result<(), Error> {
     assert!(!hit.exact);
     let face = solid.body.face(id).ok_or(Error::Defect)?;
     assert!(matches!(face.surface(), scx_surface::Surface::Torus(_)));
-    assert!(!round_support(face.surface(), p));
+    // The axes are off by roundings. They are admitted beside this body's zone,
+    // not beside one of 1e-12 mm.
+    let zone = solid.body.resolution().zone().mm();
+    assert!(round_support(face.surface(), p, zone));
+    assert!(!round_support(face.surface(), p, 1e-12));
     let foot = face_uv(&solid.body, id, p, &mut work, &stop).map_err(query_error)?;
     assert_eq!(foot.side, Some(UvSide::Outside));
 

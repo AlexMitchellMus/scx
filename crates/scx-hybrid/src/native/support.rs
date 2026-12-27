@@ -254,6 +254,36 @@ pub(super) fn torus(
         .div_ulp(m.stretch))
 }
 
+// Whether an exterior foot on this ring or horn leaves only the searched rim.
+//
+// On a round torus T the nearest places form one connected set, so none is
+// inside the trim. A signed axis frame stores T itself. Any other frame is
+// A = Q P with Q orthogonal and every stretch of P within s of 1 (the polar
+// form), so a stored point is within s (R + r) of Q T's. The kernel reads the
+// foot through the transpose of A: that is the exact foot on Q T of a point
+// within s |p - o| of p. Taking both to Q T and back, no interior point is
+// nearer than the rim by more than 2 s (R + r + |p - o|).
+//
+// At a horn's pole every meridian runs along the axis, so a height other than
+// zero gives a descent there. A pole on the rim has been searched.
+pub(super) fn torus_rim_only(t: &scx_surface::Torus, p: Point3, zone: f64) -> bool {
+    let f = t.frame();
+    let height = if let Some(d) = f.signed_axis_offsets(p) {
+        d.z
+    } else {
+        let d = offset(p, f.origin());
+        let reach = norm(d)
+            .add_ulp(Ivl::from(t.major().mm()))
+            .add_ulp(Ivl::from(t.minor().mm()));
+        let bend = squared_stretch(f).sqrt_ulp().sub_ulp(Ivl::from(1.));
+        if !within(Ivl::from(2.).mul_ulp(bend).mul_ulp(reach), zone) {
+            return false;
+        }
+        dot(d, f.z().as_vec().to_array().map(Ivl::from))
+    };
+    t.major() > t.minor() || (t.pole().is_some() && height.mig() > 0.)
+}
+
 // Exact squared distance transverse to a coordinate axis. With the
 // zero axis include every component, even a subnormal axial offset.
 fn squared_offset(p: Point3, q: Point3, axis: Vec3) -> Expansion {

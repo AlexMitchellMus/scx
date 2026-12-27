@@ -46,8 +46,8 @@ pub struct Witness {
     /// its end is not searched, so the distance may be too large by the
     /// travel [`BrepSolid::metered_only`] admits, at most 1/1024 of the
     /// resolution zone.
-    /// The same limit holds for the roundings in a stored sphere's axes
-    /// where the round shape stands for the stored one.
+    /// The same limit holds for the roundings in a stored sphere's or
+    /// torus's axes where the round shape stands for the stored one.
     pub exact: bool,
 }
 
@@ -151,19 +151,13 @@ fn query_error(err: BodyqError) -> Error {
 // ray or circle. All local minima form one connected set of global
 // minima, including the circle-centre tie. If any survived in the
 // interior, this set would have crossed the searched boundary.
-fn round_support(surface: &scx_surface::Surface, p: Point3) -> bool {
+fn round_support(surface: &scx_surface::Surface, p: Point3, zone: f64) -> bool {
     use scx_surface::Surface;
     match surface {
         Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
         // A stored skew or stretch can move the meridian minimum
-        // across the trim. Require signed coordinate axes here and
-        // leave other frames to the whole-torus distance bound.
-        // At a horn pole every meridian tangent is axial, so nonzero
-        // height gives a descent direction. A pole on the rim was
-        // already searched. Keep equatorial queries on the fallback.
-        Surface::Torus(t) => t.frame().signed_axis_offsets(p).is_some_and(|d| {
-            t.major().mm() > t.minor().mm() || (t.pole().is_some() && d.z.mig() > 0.)
-        }),
+        // across the trim.
+        Surface::Torus(t) => support::torus_rim_only(t, p, zone),
         _ => false,
     }
 }
@@ -495,7 +489,7 @@ impl BrepSolid {
             let exterior = foot.side == Some(UvSide::Outside) && face.uses().next().is_some();
             if exterior
                 && *self.round_domains.get(pos).ok_or(Error::Defect)?
-                && round_support(face.surface(), p)
+                && round_support(face.surface(), p, zone)
             {
                 continue;
             }
