@@ -218,10 +218,135 @@ fn a_far_away_tooth_keeps_its_crest_on_both_caps() -> Result<(), Error> {
     Ok(())
 }
 
+// Rounding alone is no reason to take a crossing into the cut. Here the
+// crest lies 12 epsilons beside it, which its narrow flanks show.
+#[test]
+fn a_crest_beside_the_cut_keeps_its_own_station() -> Result<(), Error> {
+    const D: f64 = 1. / 536_870_912.;
+    const P: f64 = 12. * f64::EPSILON;
+    for (phase, phases) in [
+        (P, &[P, P + D, 0.5, 1. - D + P][..]),
+        (1. - P, &[D - P, 0.5, 1. - P - D, 1. - P][..]),
+    ] {
+        for pitch in [1., -1.] {
+            let grid = Screw {
+                ends: [0., 1.],
+                pitch,
+                phases,
+                sectors: 16,
+                ..GRID
+            };
+            let field = Tooth {
+                grid,
+                phase,
+                foot: D,
+            };
+            let m = grid.preview(&field, &mut Budget::unlimited(), &Stop::new())?;
+            for end in grid.ends {
+                let crest = m
+                    .vertices
+                    .iter()
+                    .filter(|p| p[2] == end)
+                    .map(|&[x, y, _]| hypot(x, y))
+                    .fold(0., f64::max);
+                assert!((crest - 2.).abs() < 3e-7, "{crest} at {end}, {grid:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+// No crossing moves by more than a millionth of the closest phase spacing,
+// whichever way it gets to its station.
+#[test]
+fn every_crossing_stays_within_the_allowance() -> Result<(), Error> {
+    let e = f64::EPSILON;
+    let (mut joined, mut apart) = (0, 0);
+    for spacing in [0.25, 1e-3, 1e-6, 1e-8, 1e-9] {
+        for start in [0., e, 5. * e, 12. * e, 17. * e, 1e-12, 0.1, 0.3, 0.5 - e] {
+            for lift in [0., e, 7. * e, 15. * e, 0.137, spacing, spacing + 9. * e] {
+                let phases = [start, start + spacing, start + 0.5];
+                let grid = Screw {
+                    ends: [0., 1. + lift],
+                    pitch: 1.,
+                    phases: &phases,
+                    sectors: 16,
+                    ..GRID
+                };
+                let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+                let Ok(turns) = grid.turns(budget, &stop) else {
+                    continue;
+                };
+                let Ok(stations) = grid.stations(turns, budget, &stop) else {
+                    continue;
+                };
+                let mut seen = [0; 2];
+                for s in &stations {
+                    let bottom = s.bottom.map(Crossing::Bottom);
+                    let top = s.top.map(Crossing::Top);
+                    for (count, crossing) in seen.iter_mut().zip([bottom, top]) {
+                        if let Some(crossing) = crossing {
+                            *count += 1;
+                            let moved = crossing.offset(turns, &phases, s.at)?;
+                            assert!(moved <= 1e-6 * spacing, "{moved} in {grid:?}");
+                        }
+                    }
+                }
+                assert_eq!(seen, [phases.len(); 2], "{grid:?}");
+                assert!(stations.windows(2).all(|w| w[0].at < w[1].at));
+                if stations.len() < 2 * phases.len() + 1 {
+                    joined += 1;
+                } else {
+                    apart += 1;
+                }
+            }
+        }
+    }
+    assert!(joined > 0 && apart > 0);
+    Ok(())
+}
+
+// The quotient has a coarser step than its fraction. A difference taken
+// before the whole turns are off rounds the displacement away.
+#[test]
+fn a_long_screw_does_not_hide_how_far_its_count_moved() -> Result<(), Error> {
+    let count = |phases: &[f64], height: f64| {
+        Screw {
+            ends: [0., height],
+            pitch: 1.,
+            phases,
+            sectors: 16,
+            max_vertices: 10_000_000,
+            ..GRID
+        }
+        .turns(&mut Budget::unlimited(), &Stop::new())
+    };
+    let step = 1. / 1_099_511_627_776.;
+    let p = 0.25 + step;
+    let foot = 1. / 8_388_608.;
+    // 2^-40 is 8e-6 of the spacing.
+    assert_eq!(count(&[p, p + foot], 16_384.25), Err(Error::Unknown));
+    // It is within the allowance of a coarser grid, and says what it moved.
+    let turns = count(&[p, p + 0.3], 16_384.25)?;
+    assert_eq!((turns.whole, turns.part, turns.moved), (16_384, p, step));
+    // The same just below a whole turn, across the wrap.
+    let turns = count(&[0., 0.5], 16_384. - step * 2.)?;
+    assert_eq!((turns.whole, turns.part), (16_384, 0.));
+    assert_eq!(turns.moved, step * 2.);
+    assert_eq!(count(&[0., foot], 16_384. - step * 2.), Err(Error::Unknown));
+    Ok(())
+}
+
 #[test]
 fn phases_too_close_to_store_are_refused() {
     let gap = f64::EPSILON;
-    for phases in [&[0.25, 0.25 + gap][..], &[0., 1. - gap][..]] {
+    let narrow = 1. / 8_589_934_592.;
+    for phases in [
+        &[0.25, 0.25 + gap][..],
+        &[0., 1. - gap][..],
+        &[0.25, 0.25 + narrow][..],
+        &[narrow / 2., 1. - narrow / 2.][..],
+    ] {
         let g = Screw { phases, ..GRID };
         assert_eq!(
             g.preview(&Rod(GRID), &mut Budget::unlimited(), &Stop::new())

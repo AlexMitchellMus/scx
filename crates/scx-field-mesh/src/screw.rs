@@ -10,6 +10,7 @@ use super::{Mesh, MeshError, Work};
 use scx_field::{Error, Field, Vec3, charge};
 use scx_num::{
     budget::{Budget, Stop},
+    eft::two_sum,
     fmath::sin_cos,
 };
 
@@ -43,15 +44,19 @@ struct Sampler<'a> {
 
 // Rounding in a phase or a difference of two, in turns.
 const PHASE_ROUNDING: f64 = 16. * f64::EPSILON;
-// The largest part of the closest phase spacing by which rounding in the
-// turn count may move one cap's crossings against the other's.
+// The largest part of the closest phase spacing by which a crossing may
+// move in all: with the turn count and into the station it shares.
 const MAX_SHIFT: f64 = 1e-6;
 
 // The number of turns, `whole + part`. `part` is in [0, 1).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Turns {
     whole: i64,
     part: f64,
+    // How far this lies from the quotient of length and pitch, and how far
+    // a crossing may move in all.
+    moved: f64,
+    limit: f64,
 }
 
 // An angle in turns. A line that meets a cap exactly here is named by the
@@ -63,25 +68,51 @@ struct Station {
     top: Option<usize>,
 }
 
+// A line crosses the bottom at minus its phase and the top at the turn
+// count less its phase, up to whole turns.
 #[derive(Clone, Copy)]
 enum Crossing {
-    Cut,
     Bottom(usize),
     Top(usize),
 }
 
-impl Station {
-    fn add(&mut self, crossing: Crossing) -> Result<(), Error> {
-        let taken = match crossing {
-            Crossing::Cut => None,
-            Crossing::Bottom(i) => self.bottom.replace(i),
-            Crossing::Top(i) => self.top.replace(i),
+impl Crossing {
+    // Its distance along the turn from an angle, either way round. The sum
+    // keeps its rounding errors, which matter beside zero and a whole turn.
+    fn offset(self, turns: Turns, phases: &[f64], at: f64) -> Result<f64, Error> {
+        let (part, i) = match self {
+            Self::Bottom(i) => (0., i),
+            Self::Top(i) => (turns.part, i),
         };
+        let (angle, e) = two_sum(part, -*phases.get(i).ok_or(Error::Defect)?);
+        let (gap, f) = two_sum(angle, -at);
+        Ok(((gap - gap.round()) + f + e).abs())
+    }
+}
+
+impl Station {
+    // Take in a crossing that differs from this very angle by rounding alone,
+    // and by a negligible part of the phase spacing. Says whether it did.
+    fn join(
+        &mut self,
+        crossing: Crossing,
+        turns: Turns,
+        phases: &[f64],
+        rounding: f64,
+    ) -> Result<bool, Error> {
+        let offset = crossing.offset(turns, phases, self.at)?;
+        let (slot, i, moved) = match crossing {
+            Crossing::Bottom(i) => (&mut self.bottom, i, 0.),
+            Crossing::Top(i) => (&mut self.top, i, turns.moved),
+        };
+        if offset > rounding || offset + moved > turns.limit {
+            return Ok(false);
+        }
         // Two lines cannot cross one cap at the same angle.
-        if taken.is_some() {
+        if slot.replace(i).is_some() {
             return Err(Error::Unknown);
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -140,12 +171,16 @@ impl Screw<'_> {
             spacing = spacing.min(p - previous);
             previous = p;
         }
-        if spacing <= 4. * PHASE_ROUNDING {
+        // An angle is only known to within about an epsilon of a turn.
+        let limit = MAX_SHIFT * spacing;
+        if limit < f64::EPSILON {
             return Err(Error::Unknown);
         }
         let mut best = Turns {
             whole: turns.floor() as i64,
             part: turns.fract(),
+            moved: 0.,
+            limit,
         };
         let mut shift = 8. * f64::EPSILON * ((a.abs() + b.abs()) / self.pitch.abs() + 1.);
         let mut near = false;
@@ -162,21 +197,23 @@ impl Screw<'_> {
             {
                 let part = if q < p { 1. + (q - p) } else { q - p };
                 let whole = (turns - part).round();
-                let off = ((turns - part) - whole).abs();
+                // Take the integer off first. The rest is of the size of
+                // `part`, so the difference is not rounded away.
+                let (rest, e) = two_sum(turns, -whole);
+                let off = ((rest - part) + e).abs();
                 if off < shift || (off == shift && !near) {
                     best = Turns {
                         whole: whole as i64,
                         part,
+                        moved: off,
+                        limit,
                     };
                     (shift, near) = (off, true);
                 }
             }
         }
         // Rounding this large could take one line's crossing for another's.
-        if (best.whole == 0 && best.part == 0.)
-            || best.whole < 0
-            || (near && shift > MAX_SHIFT * spacing)
-        {
+        if (best.whole == 0 && best.part == 0.) || best.whole < 0 || best.moved > limit {
             return Err(Error::Unknown);
         }
         Ok(best)
@@ -190,7 +227,7 @@ impl Screw<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Station>, Error> {
-        let mut events = vec![(0., Crossing::Cut), (1., Crossing::Cut)];
+        let mut events = Vec::with_capacity(2 * self.phases.len());
         for (i, &p) in self.phases.iter().enumerate() {
             charge(budget, stop, 1)?;
             events.push((1. - p, Crossing::Bottom(i)));
@@ -203,33 +240,32 @@ impl Screw<'_> {
             events.len() as u64 * u64::from(events.len().ilog2() + 1),
         )?;
         events.sort_unstable_by(|(s, _), (t, _)| s.total_cmp(t));
-        let mut stations: Vec<Station> = Vec::with_capacity(events.len());
-        let mut last = 0.;
-        for (t, crossing) in events {
-            if let Some(station) = stations.last_mut()
-                && t - last <= PHASE_ROUNDING
-            {
-                station.add(crossing)?;
-            } else {
-                let mut station = Station {
-                    at: t,
-                    ..Station::default()
-                };
-                station.add(crossing)?;
-                stations.push(station);
+        // Compare with the angle a crossing would really get, never with the
+        // crossing before it: a chain of small steps can add up.
+        let mut cut = Station::default();
+        let mut stations: Vec<Station> = Vec::with_capacity(events.len() + 1);
+        for (at, crossing) in events {
+            if cut.join(crossing, turns, self.phases, PHASE_ROUNDING)? {
+                continue;
             }
-            last = t;
+            let previous = stations.last_mut();
+            let low = previous.as_ref().map_or(0., |s| s.at);
+            if let Some(station) = previous
+                && station.join(crossing, turns, self.phases, PHASE_ROUNDING)?
+            {
+                continue;
+            }
+            // A line of its own needs an angle of its own.
+            let mut own = Station {
+                at,
+                ..Station::default()
+            };
+            if !(low < at && at < 1. && own.join(crossing, turns, self.phases, f64::EPSILON)?) {
+                return Err(Error::Unknown);
+            }
+            stations.push(own);
         }
-        // A full turn is the cut again.
-        let (Some(end), Some(cut)) = (stations.pop(), stations.first_mut()) else {
-            return Err(Error::Unknown);
-        };
-        if let Some(i) = end.bottom {
-            cut.add(Crossing::Bottom(i))?;
-        }
-        if let Some(i) = end.top {
-            cut.add(Crossing::Top(i))?;
-        }
+        stations.insert(0, cut);
         Ok(stations)
     }
 
@@ -244,9 +280,10 @@ impl Screw<'_> {
     ///
     /// Rejects missing brackets and indistinguishable stations. A crossing
     /// with one cap and a crossing with the other share a station when they
-    /// differ only by rounding of the ends and the pitch. Two phases never
-    /// do. If that rounding is not negligible against the closest phase
-    /// spacing, or two rows get the same height, returns Unknown. Checks
+    /// differ only by rounding. Different phases on the same cap never do.
+    /// Returns Unknown if rounding moves a crossing by more than a millionth
+    /// of the closest phase spacing, if that spacing is under about 2e-10 of
+    /// a turn, or if two rows get the same height. Checks
     /// triangle links and closure, not self-contact. There are no octree
     /// cells, so both cell counters in the preview are empty. All
     /// provider calls use the caller's shared work and cancellation.
@@ -364,20 +401,21 @@ impl Sampler<'_> {
                 charge(self.budget, self.stop, 1)?;
                 // Turns above the bottom and below the top. A line named by
                 // the station is a whole number of turns from that cap.
-                let rise = station.at + p;
-                let up = k as f64
-                    + if station.bottom == Some(i) {
-                        rise.round()
+                // Any other row keeps the rounding of its sums: the station
+                // can lie a single step beside its crossing.
+                let (rise, e) = two_sum(station.at, p);
+                let (fall, f) = two_sum(turns.part, -rise);
+                let named = |line, sum: f64, rest| {
+                    if line == Some(i) {
+                        (sum.round(), 0.)
                     } else {
-                        rise
-                    };
-                let fall = turns.part - rise;
-                let down = (turns.whole - k) as f64
-                    + if station.top == Some(i) {
-                        fall.round()
-                    } else {
-                        fall
-                    };
+                        (sum, rest)
+                    }
+                };
+                let (over, rest) = named(station.bottom, rise, e);
+                let up = (k as f64 + over) + rest;
+                let (under, rest) = named(station.top, fall, f - e);
+                let down = ((turns.whole - k) as f64 + under) + rest;
                 rows.push(if up <= 0. {
                     bottom
                 } else if down <= 0. {
