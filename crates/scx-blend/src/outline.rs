@@ -3855,7 +3855,7 @@ fn setup(
             let g = match others.as_slice() {
                 [g] => g,
                 // the picked edge stored in pieces, its own two faces going on past the vertex
-                [] if square && plan.stops() => fa,
+                [] if square && plan.is_some_and(Plan::stops) => fa,
                 _ => return Ok(None),
             };
             // the edge runs on smoothly past its end: the round ends there on its whole section, square to

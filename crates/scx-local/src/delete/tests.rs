@@ -2064,12 +2064,12 @@ fn a_sliver_of_a_continued_net_grows_by_its_own_width() {
     for swapped in [false, true] {
         for weights in [None, Some([1.0, 1.0, 4.0]), Some([4.0, 1.0, 1.0])] {
             let along = KnotVector::new(1, vec![0.0, 0.0, 1e-6, 1.0, 1.0]).unwrap();
-            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-            let at = |i: usize, j: usize| [[0.0, 1.0, 2.0][i], [0.0, 5.0][j], 0.0];
+            let across = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+            let at = |i: usize, j: usize| [[0.0, 1.0, 2.0][i], [0.0, 2.5, 5.0][j], 0.0];
             let mut points = Vec::new();
             let mut of = Vec::new();
             let w = weights.unwrap_or([1.0; 3]);
-            let (rows, cols) = if swapped { (2, 3) } else { (3, 2) };
+            let (rows, cols) = (3, 3);
             for a in 0..rows {
                 for b in 0..cols {
                     let (i, j) = if swapped { (b, a) } else { (a, b) };

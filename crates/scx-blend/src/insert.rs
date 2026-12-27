@@ -5836,7 +5836,9 @@ fn blend_read(
     if let Some(still) = still {
         return after_spending(spent, cx, |cx| stands_still(body, &still, cx));
     }
-    after_spending(spent, cx, |cx| blend_unsplit(body, asks, clean, opts, cx))
+    after_spending(spent, cx, |cx| {
+        blend_unsplit(body, asks, clean, opts, earlier, cx)
+    })
 }
 
 /// The rest of [`blend_step`], with no feature to take off first: `clean` is `body` with the splits
@@ -5846,6 +5848,7 @@ fn blend_unsplit(
     asks: &[BlendAsk],
     clean: Option<crate::own_splits::Clean>,
     opts: &BlendOptions,
+    earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
