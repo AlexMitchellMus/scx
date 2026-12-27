@@ -311,9 +311,12 @@ impl ArcLengthMap {
         };
         let mut fixed = vec![a, t0, t1, b];
         fixed.dedup();
+        let mut knots = knots.to_vec();
+        knots.retain(|&t| t > a && t < b);
+        knots.dedup();
         let source = Source {
             curve,
-            joints: Joint::all(curve, [t0, t1], &fixed, knots, pay)?,
+            joints: Joint::all(curve, [t0, t1], &fixed, &knots, pay)?,
         };
         let cuts: Vec<f64> = source.joints.iter().map(|j| j.at).collect();
         // the nodes on the edge itself must all evaluate; past its ends the table starts after
@@ -351,9 +354,18 @@ impl ArcLengthMap {
                 hi.max(n.below.ds).max(n.above.ds),
             )
         });
-        // flat at the nodes: no map only where the speed is proved the same between them too
-        if hi - lo <= CONSTANT_SPEED * hi && even(&source, &cuts, pay)? {
-            return Ok(Err(Unmapped::ConstantSpeed));
+        // flat at the nodes: no map only where the speed is proved the same between them too, and
+        // that over every span of the curve, those inside a joint with the rest: the table reads
+        // nothing there, but the edge's own parameter does, and its caller takes the edge's length
+        // from the speed at one of its ends
+        if hi - lo <= CONSTANT_SPEED * hi {
+            let mut spans = knots;
+            spans.extend(fixed);
+            spans.sort_by(f64::total_cmp);
+            spans.dedup();
+            if even(curve, &spans, pay)? {
+                return Ok(Err(Unmapped::ConstantSpeed));
+            }
         }
         Ok(Ok((source, nodes)))
     }
@@ -904,10 +916,20 @@ struct Joint {
 }
 
 impl Joint {
+    /// The joint of the knot `t` alone.
+    const fn alone(t: f64) -> Self {
+        Self {
+            at: t,
+            from: t,
+            to: t,
+        }
+    }
+
     /// The joints of the edge over `[t0, t1]`, ascending: one at each of `fixed` (ascending, each
     /// once), with the knots about it that are that place, then one at each knot left between two
-    /// of them, with the knots after it that are the same. `pay` is called before each knot is
-    /// read.
+    /// of them, with the knots after it that are the same. A knot read and found near a place but
+    /// not it stays a joint of its own ([`SamePlace::near`]), so that however many stand on one
+    /// point each is read a few times at most. `pay` is called before each reading.
     fn all<E>(
         curve: &Curve,
         [t0, t1]: [f64; 2],
@@ -919,61 +941,89 @@ impl Joint {
         let [p, m, q] = [t0, f64::midpoint(t0, t1), t1].map(|t| curve.point(t));
         let fit = TABLE_FIT * (1.0 + (m - p).length() + (q - m).length());
         let mut out: Vec<Self> = Vec::new();
+        // how many knots have their joint
+        let mut settled = 0;
         for (i, &at) in fixed.iter().enumerate() {
-            // the knots since the joint before, nearest first
-            let last = out.last().map_or(f64::INFINITY, |j| j.to);
-            let before = knots.partition_point(|&t| t <= last);
+            // the knots not read yet, nearest first
             let here = knots.partition_point(|&t| t < at);
-            let between = knots.get(before..here).unwrap_or(&[]);
-            let (n, from) = same_place(curve, at, between.iter().rev(), fit, pay)?;
+            let between = knots.get(settled.min(here)..here).unwrap_or(&[]);
+            let one = same_place(curve, at, between.iter().rev(), fit, pay)?;
+            let from = one.furthest;
+            let (left, near) = between.split_at(between.len() - one.near);
             // those further off, each with the ones after it
-            let mut left = between
-                .get(..between.len().saturating_sub(n))
-                .unwrap_or(&[]);
+            let mut left = left;
             while let Some((&first, rest)) = left.split_first() {
-                let (n, to) = same_place(curve, first, rest.iter(), fit, pay)?;
+                let one = same_place(curve, first, rest.iter(), fit, pay)?;
                 out.push(Self {
                     at: first,
                     from: first,
-                    to,
+                    to: one.furthest,
                 });
-                left = rest.get(n..).unwrap_or(&[]);
+                let (near, further) = rest.split_at(one.near);
+                out.extend(near.iter().skip(one.same).map(|&t| Self::alone(t)));
+                left = further;
             }
+            out.extend(
+                near.iter()
+                    .take(near.len() - one.same)
+                    .map(|&t| Self::alone(t)),
+            );
             // the knots past it, short of the next
+            let past = knots.partition_point(|&t| t <= at);
             let next = fixed.get(i + 1).copied().unwrap_or(at);
-            let past = knots.iter().skip(here).take_while(|&&t| t < next);
-            let (_, to) = same_place(curve, at, past, fit, pay)?;
-            out.push(Self { at, from, to });
+            let end = knots.partition_point(|&t| t < next).max(past);
+            let after = knots.get(past..end).unwrap_or(&[]);
+            let one = same_place(curve, at, after.iter(), fit, pay)?;
+            out.push(Self {
+                at,
+                from,
+                to: one.furthest,
+            });
+            let near = after.iter().take(one.near).skip(one.same);
+            out.extend(near.map(|&t| Self::alone(t)));
+            settled = past + one.near;
         }
         Ok(out)
     }
 }
 
-/// How many of `knots`, nearest first, all on one side of `at`, are the place `at` ([`Joint`]),
-/// and the furthest of them (`at` itself for none): the last whose length to `at` is at most
-/// `fit`, and is so too at the speed on its far side, which is above zero. `pay` is called before
-/// each knot is read.
+/// What [`same_place`] finds.
+struct SamePlace {
+    /// The furthest knot that is the place (the place itself for none), and how many are up to it.
+    furthest: f64,
+    same: usize,
+    /// How many lie within the fit's length of the place, those past `same` having no speed to
+    /// read it by.
+    near: usize,
+}
+
+/// Which of `knots`, nearest first, each once, all on one side of `at`, are the place `at`
+/// ([`Joint`]): those up to the last whose length to `at` is at most `fit`, and is so too at the
+/// speed on its far side, which is above zero. `pay` is called before each knot is read.
 fn same_place<'k, E>(
     curve: &Curve,
     at: f64,
     knots: impl Iterator<Item = &'k f64>,
     fit: f64,
     pay: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(usize, f64), E> {
-    let mut furthest = (0, at);
+) -> Result<SamePlace, E> {
+    let mut found = SamePlace {
+        furthest: at,
+        same: 0,
+        near: 0,
+    };
     let (mut length, mut read) = (Ivl::from(0.0), at);
     for (i, &t) in knots.enumerate() {
-        if t != read {
-            pay()?;
-            let over = Ivl::new(t.min(read), t.max(read));
-            let [d] = curve.enclose_derivs_continued::<1>(over).d;
-            length = length + d.dot(d).sqrt() * (Ivl::from(over.hi) - Ivl::from(over.lo));
-            read = t;
-        }
+        pay()?;
+        let over = Ivl::new(t.min(read), t.max(read));
+        let [d] = curve.enclose_derivs_continued::<1>(over).d;
+        length = length + d.dot(d).sqrt() * (Ivl::from(over.hi) - Ivl::from(over.lo));
+        read = t;
         // (a length not enclosed proves nothing)
         if length.hi.partial_cmp(&fit) == Some(Ordering::Greater) || !length.hi.is_finite() {
             break;
         }
+        found.near = i + 1;
         let side = if t < at {
             Approach::Below
         } else {
@@ -984,17 +1034,17 @@ fn same_place<'k, E>(
         let speed = d.dot(d).sqrt();
         let width = Ivl::from(t.max(at)) - Ivl::from(t.min(at));
         if speed.lo > 0.0 && (speed * width).hi <= fit {
-            furthest = (i + 1, t);
+            (found.furthest, found.same) = (t, i + 1);
         }
     }
-    Ok(furthest)
+    Ok(found)
 }
 
 /// Whether the curve's speed is proved constant over every piece between the breaks `cuts`, to
 /// [`CONSTANT_SPEED`] of it: its enclosures over all of them lie that near together. `pay` is
 /// called before each.
 fn even<E>(
-    source: &Source<'_>,
+    curve: &Curve,
     cuts: &[f64],
     pay: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
@@ -1004,7 +1054,8 @@ fn even<E>(
             continue;
         };
         pay()?;
-        let speed = source.speed_between(a, b);
+        let [d] = curve.enclose_derivs_continued::<1>(Ivl::new(a, b)).d;
+        let speed = d.dot(d).sqrt();
         lo = lo.min(speed.lo);
         hi = hi.max(speed.hi);
         // (a speed not enclosed proves nothing)

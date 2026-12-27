@@ -570,6 +570,55 @@ fn a_curve_that_stands_still_just_past_an_end_leaves_the_edge_its_map() {
     assert!((map.length() - 1.0).abs() < 1e-11, "{}", map.length());
 }
 
+/// A span a rounding long over which the speed is 256 times that of the rest: the table is flat
+/// at its nodes, but the speed is not constant, and a caller that took the edge's length from the
+/// speed at that end would have 128 for 0.5 (t2's curve, review 1337A). A line at one speed whose
+/// knots lie a rounding apart needs no map still.
+#[test]
+fn a_fast_span_inside_a_joint_is_no_constant_speed() {
+    let h = scx_num::fmath::powi(2.0, -48);
+    let line = |x: [f64; 4]| {
+        let knots = vec![0.0, 0.0, 0.25, 0.25 + h, 1.0, 1.0];
+        let knots = KnotVector::new(1, knots).unwrap();
+        let points = x.map(|x| [x, 0.0, 0.0]).to_vec();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    };
+    let fast = line([0.0, 0.25, 0.25 + 256.0 * h, 1.0 + 255.0 * h]);
+    for edge in [[0.25, 0.75], [0.0, 0.25 + h], [0.0, 1.0]] {
+        let length = edge[1] - edge[0] + 255.0 * h;
+        let map = ArcLengthMap::for_edge(&fast, edge, LAW_RUN_ON).unwrap();
+        assert!((map.length() - length).abs() < 3e-12, "{}", map.length());
+    }
+    let even = line([0.0, 0.25, 0.25 + h, 1.0]);
+    for edge in [[0.25, 0.75], [0.0, 0.25 + h], [0.0, 1.0]] {
+        let made = ArcLengthMap::for_edge(&even, edge, LAW_RUN_ON);
+        assert_eq!(made, Err(Unmapped::ConstantSpeed));
+    }
+}
+
+/// Where the curve stands still over many knots, each is read a few times, however many they are.
+#[test]
+fn knots_on_one_point_are_read_a_few_times_each() {
+    for n in [32_u32, 64, 128, 256] {
+        let mut knots = vec![0.0, 0.0];
+        knots.extend((0..n).map(|j| 0.375 + 0.125 * f64::from(j) / f64::from(n)));
+        knots.extend([1.0, 1.0]);
+        let mut points = vec![[0.375, 0.0, 0.0]; n as usize + 2];
+        points[0] = [0.0; 3];
+        points[n as usize + 1] = [1.0, 0.0, 0.0];
+        let knots = KnotVector::new(1, knots).unwrap();
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let mut calls = 0_u32;
+        let mut pay = || {
+            calls += 1;
+            Ok::<(), Infallible>(())
+        };
+        let made = ArcLengthMap::for_edge_paid(&c, [0.25, 0.75], LAW_RUN_ON, &mut pay);
+        assert_eq!(made, Ok(Err(Unmapped::NoSpeed)));
+        assert!(calls <= 3 * n + 10, "{n}: {calls}");
+    }
+}
+
 /// Two knots a rounding apart in the middle of an edge are one place: the map has no piece
 /// between them.
 #[test]
@@ -628,11 +677,7 @@ fn constant_speed_is_proved_not_sampled() {
         Ok::<(), Infallible>(())
     };
     let cuts = [0.0, 1.0];
-    let uneven = Source {
-        curve: &rational_line(1.0, 1.1),
-        joints: Vec::new(),
-    };
-    assert_eq!(even(&uneven, &cuts, &mut pay), Ok(false));
+    assert_eq!(even(&rational_line(1.0, 1.1), &cuts, &mut pay), Ok(false));
     assert_eq!(calls, 1);
 }
 
