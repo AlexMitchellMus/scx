@@ -1566,8 +1566,8 @@ pub enum WarningKind {
     /// list every one as removed.
     ///
     /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
-    /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, row
-    /// `PF9798`): one warning each, `after` `None`, as nothing moved.
+    /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, rows
+    /// `PF9798` and `PF9761`): one warning each, `after` `None`, as nothing moved.
     FaceUsedUp {
         /// Where the finished body closes over it, x, y and z.
         at: [Mm; 3],

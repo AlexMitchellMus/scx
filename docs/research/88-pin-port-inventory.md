@@ -174642,3 +174642,19 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - **Debts** this Boolean places (an operation run after it places its own, row PF7749): a sampled decision's or a retry's note went on the first edge that owed nothing, which could be such a solid's. It goes on a solid that takes part now (on the body, `Brep::noted`, where that one has no edge), and is warned of either way. Where every solid takes part nothing changes, nor where none does: then the result is what an operand was, and the note stays on it. The body keeps the kind of each besides, as two moved to one edge would leave one. The proof a net owes, where the cut took the net whole, goes on a solid that takes part as well.
 - **Pin** (e5dbdcde30, run on one body): a block and a rod far from it, both nets, a corner cut off the block: the rod's three faces stay nets. Four faces of the block stay nets too in the pin; scx writes all of the block's, as before.
 - Not covered: the operations that rewrite a whole input before they start (row PF10016).
+
+## PF9761 as built (12-26): a chord chamfer across a round comes off with its end triangles
+
+- PR #632 (voki6). A chord chamfer on the curved end of a round, on a skew prism, leaves a flat triangle at each end. Delete Face of the chamfer alone was refused, or built a body with a new edge back along a kept ruling (`EdgesOverlap`).
+- `scx_local` `delete/end_panels.rs` recognises the triangles by the chamfer's stored blend: its two section feet and the end of its spine there. Each shrinks to the point its two rails met in.
+- **Shown before anything is built, once, each triangle by itself:** both supports, carried on, cover all of it (`covers_hull`, the proof of `scx_local::covers`, shared with PF9798). Points whose hull holds each edge are read with what rounding
+  may put them off, so an arc that bows out past its ends is held whole; one left open is not shown. An edge on the support needs none where the material is convex. Round a hollow it does, so a triangle that ends on an arc of a hole's
+  wall stays. An edge or corner that records an accuracy past the zone shows nothing. The walk is charged and polled.
+- **Said, not silent:** each triangle that goes and was not picked is a `FaceUsedUp` at the point it closed in, `after` `None`. Only the public Delete Face says it.
+- **A triangle not shown so** (a hole, an edge more, a part past a support) stays, and the refusal names it and the chamfer (`DeleteUnsupported::BevelEndStays`) where the gap that failed is that chamfer's; any other keeps its own cause. No larger pick is tried.
+- Only a person's pick takes them: `delete_faces`, and the direct edit's Delete Face by `delete_picks_and_ends`. A deletion that is a step of another operation (`delete_picks_alone`, a defeature, a blend's removal) takes the faces it was given and no more, as before this row.
+- **Not where its corner goes:** where the deletion also takes a support, a face beside the triangle or one at the corner it would close in, whether picked or added, no triangle goes along and the pick is refused as before (the round and the chamfer together).
+- **`retraces`:** a new edge from a kept junction that goes back over an edge the two faces keep is refused, for any two curves, on `Curve::proved_overlap` at the zone. What is not proved is left to the full check.
+- Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
+- The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
+- Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.

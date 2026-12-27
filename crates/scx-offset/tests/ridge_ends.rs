@@ -679,6 +679,7 @@ fn a_bevel_across_a_round_s_end_does_not_close_along_the_round() {
                         let has = mass(&made.body);
                         assert!((has - want).abs() < 1e-7, "{mode:?}: {has} for {want}");
                         assert_eq!(made.body.faces().count(), rounded.faces().count());
+                        assert_eq!(made.body.edges().count(), rounded.edges().count());
                         let ends = made.report.warnings.iter().filter(|w| {
                             matches!(w.kind, WarningKind::EndWentWithBlend { blend } if strips.contains(&blend))
                         });

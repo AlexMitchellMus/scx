@@ -7,7 +7,7 @@ use super::{
 use crate::read_nets::OwnSurfaces;
 use scx_blend::MixedPatch;
 use scx_curve::Curve;
-use scx_local::Offsetting;
+use scx_local::{LocalError, Offsetting};
 
 mod end_bevel;
 pub(super) mod mixed;
@@ -693,9 +693,13 @@ fn upright(body: &Brep, faces: &[FaceId]) -> Option<(FaceId, [FaceId; 2])> {
 }
 
 /// [`heal`] of a user's pick: the bare ends of a bevel across a round's
-/// end arc go with it and are said ([`end_bevel`]), and so is the flat a
-/// blend stopped in ([`scx_blend::say_ends_gone`]). A step inside another
-/// operation asks [`heal`] itself, which says nothing of them.
+/// end arc go with it and are said ([`end_bevel`]), so is the flat a blend
+/// stopped in ([`scx_blend::say_ends_gone`]), and so are the triangles at
+/// the ends of a chord chamfer that close
+/// ([`scx_local::delete_picks_and_ends`]). An end is said once: one that is
+/// the blend's own flat goes as that, and the triangles are read of what is
+/// left. A step inside another operation asks [`heal`] itself, which says
+/// nothing of them.
 pub(crate) fn heal_picked(
     body: &Brep,
     faces: &[FaceId],
@@ -704,7 +708,13 @@ pub(crate) fn heal_picked(
     let mut picks = faces.to_vec();
     let ends = end_bevel::include(body, &mut picks, cx.stop)?;
     let mut gone = Vec::new();
-    match heal_with(body, &picks, &mut gone, cx) {
+    match heal_with(
+        body,
+        &picks,
+        &mut gone,
+        scx_local::delete_picks_and_ends,
+        cx,
+    ) {
         Ok(done) => Ok(scx_blend::say_ends_gone(
             ends.say(done),
             body,
@@ -721,25 +731,35 @@ pub(crate) fn heal(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
-    heal_with(body, faces, &mut Vec::new(), cx)
+    heal_with(
+        body,
+        faces,
+        &mut Vec::new(),
+        scx_local::delete_picks_alone,
+        cx,
+    )
 }
 
-/// [`heal`], `gone` left with the faces deleted where the blends' own ends were read: `faces` and
-/// those ends.
+/// How a pick that is no upright's is deleted.
+type Delete = fn(&Brep, &[FaceId], &mut Cx<'_>) -> Result<Done<scx_local::Deleted>, LocalError>;
+
+/// [`heal`] by `delete`, `gone` left with the faces deleted where the blends' own ends were read:
+/// `faces` and those ends.
 fn heal_with(
     body: &Brep,
     faces: &[FaceId],
     gone: &mut Vec<FaceId>,
+    delete: Delete,
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     if let Some(off) = super::Aside::off(body, faces, &[], cx)? {
         return off.back(body, Offsetting::Faces, cx, |b, cx| {
-            heal_with(b, faces, gone, cx).map(Some)
+            heal_with(b, faces, gone, delete, cx).map(Some)
         });
     }
     let Some((wall, caps)) = upright(body, faces) else {
         *gone = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_picks_alone(body, gone, cx).map_err(OffsetError::Local);
+        return delete(body, gone, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();

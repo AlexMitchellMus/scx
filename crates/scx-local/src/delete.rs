@@ -100,6 +100,7 @@ use scx_brep::{
     LoopRecord, ShellId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::plane_of::PlaneError;
+use scx_curve::proximity::Overlap;
 use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
@@ -136,6 +137,8 @@ mod across_seam;
 mod ball_gap;
 mod chord;
 mod cut_edges;
+mod end_panels;
+use end_panels::EndPanels;
 pub(crate) mod extended;
 mod flat;
 mod frustum;
@@ -440,9 +443,9 @@ pub enum DeleteUnsupported {
         cause: &'static str,
     },
     /// A flat at an end of a deleted bevel across a round's end arc goes with the bevel only
-    /// where the round, run on to the cap, is shown to cover the whole of it. This one is not
-    /// picked and is not shown so: it has a hole or an edge more of its own, or reaches past the
-    /// round (row `PF9798`).
+    /// where the faces beside it, run on, are shown to cover the whole of it. This one is not
+    /// picked and is not shown so: it has a hole or an edge more of its own, or reaches past
+    /// them (rows `PF9798` and `PF9761`).
     BevelEndStays {
         /// The flat.
         face: FaceId,
@@ -496,6 +499,10 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
 ///
 /// `faces` may come in any order; a face listed twice is one pick. The work in the report is the
 /// closed-form surface intersections plus the curve-surface intersections made.
+/// A triangle at the end of a stored chord chamfer is gone with it where the chamfer's
+/// supports, carried on, close over it: it shrinks to the point its two rails met in. No other
+/// face goes that was not picked. Each one is said, one
+/// [`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind::FaceUsedUp) (row `PF9761`).
 ///
 /// The two flat ends of a chamfer along the outer half of two mitred tubes go with it, where nothing of
 /// them is left once the tubes meet again; each one not picked is said, one
@@ -613,16 +620,24 @@ pub fn delete_faces_within(
 ) -> Result<Done<Deleted>, LocalError> {
     let mut budget = cx.budget();
     if !reach.is_empty() {
+        // a reach holds the faces that would close over an end, so nothing more goes
         return delete_named(body, faces, reach, &mut budget, cx);
     }
     // A chamfer between two tubes goes with the caps it ends in where they turn tangent (row PF9744), each
     // one said; the picks stay what was asked.
-    let caps = tips::caps(body, &faces.iter().copied().collect(), &mut budget, cx.stop)?;
+    let mut caps = counted(&mut budget, cx, |budget, stop| {
+        tips::caps(body, &faces.iter().copied().collect(), budget, stop)
+    })?;
+    let taken: Vec<FaceId> = caps.iter().map(|c| c.face).collect();
+    let ends = counted(&mut budget, cx, |b, stop| {
+        EndPanels::of(body, faces, &taken, b, stop)
+    })?;
+    caps.retain(|c| !ends.closes(c.face));
     let all: Vec<FaceId> = (faces.iter().copied())
         .chain(caps.iter().map(|c| c.face))
         .collect();
-    let mut done = delete_named(body, &all, reach, &mut budget, cx)
-        .map_err(|e| tips::named(body, faces, &caps, e))?;
+    let mut done = delete_ending(body, &all, &ends, &mut budget, cx)
+        .map_err(|e| tips::named(body, &ends.with(faces), &caps, e))?;
     if let Some(c) = caps.iter().find(|c| !tips::closed_at(body, &done.body, c)) {
         let (face, by) = (c.face, c.by);
         return Err(DeleteUnsupported::BevelEndStays { face, by }.into());
@@ -632,6 +647,51 @@ pub fn delete_faces_within(
         done.report.warnings.sort();
     }
     Ok(done)
+}
+
+/// [`delete_picks_alone`] of a person's picks: the triangles at the ends of a chord chamfer that close
+/// go with it, and each one not picked is said, as in [`delete_faces`] (row `PF9761`).
+///
+/// # Errors
+///
+/// Those of [`delete_faces`].
+pub fn delete_picks_and_ends(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let mut budget = cx.budget();
+    let ends = counted(&mut budget, cx, |b, stop| {
+        EndPanels::of(body, faces, &[], b, stop)
+    })?;
+    delete_ending(body, faces, &ends, &mut budget, cx)
+}
+
+/// Runs `f`, a read that charges `budget` itself, and notes what it charged in the scratch, so
+/// that a caller that meters the operation ([`Cx::metered`]) pays for it.
+fn counted<R>(budget: &mut Budget, cx: &mut Cx<'_>, f: impl FnOnce(&mut Budget, &Stop) -> R) -> R {
+    let had = budget.used();
+    let read = f(budget, cx.stop);
+    let spent = budget.used().saturating_sub(had);
+    cx.scratch.note_charged(spent);
+    read
+}
+
+/// The deletion of `faces` and of those of `ends` that close with them, which are said.
+fn delete_ending(
+    body: &Brep,
+    faces: &[FaceId],
+    ends: &EndPanels,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let gone = ends.with(faces);
+    match delete_named(body, &gone, &BTreeMap::new(), budget, cx) {
+        Ok(done) => Ok(ends.say(done, body, faces)),
+        Err(e) => Err(counted(budget, cx, |b, stop| {
+            ends.named(body, &gone, e, b, stop)
+        })),
+    }
 }
 
 /// The deletion of `faces` itself, a refusal named by the underside where one is
@@ -10204,6 +10264,50 @@ fn meet_point(
     }))
 }
 
+/// Whether the new edge `curve` over `ivl`, from the junction the runs `left` and `right` keep,
+/// goes back over an edge the two faces keep there: then it is no edge of a closure, as the
+/// face would have the two on top of each other. Proved for any two curves, over the length
+/// they share, to the zone the full check asks of them ([`Curve::proved_overlap`]); a run
+/// that is not proved is left to that check. Only the edges off the gap count: the two on it
+/// are being removed.
+///
+/// [`Curve::proved_overlap`]: scx_curve::Curve::proved_overlap
+fn retraces(
+    work: &mut Work<'_, '_>,
+    left: &Run,
+    right: &Run,
+    (curve, ivl): (&Curve, &Extent1d),
+) -> Result<bool, LocalError> {
+    let body = work.body;
+    let incoming = left.bounds.last().ok_or(LocalDefect::Boundary)?;
+    let outgoing = right.bounds.first().ok_or(LocalDefect::Boundary)?;
+    let removed = [
+        bound_use(body, incoming)?.edge,
+        bound_use(body, outgoing)?.edge,
+    ];
+    let at = body.vertex(left.junction).ok_or(LocalDefect::Boundary)?;
+    let zone = body.resolution().zone().mm();
+    for e in at.edges() {
+        let ours = |f: FaceId| f == left.face || f == right.face;
+        if removed.contains(&e.id()) || !e.fins().any(|fin| ours(fin.face)) {
+            continue;
+        }
+        let EdgeShape::Curve {
+            curve: kept,
+            interval,
+        } = e.shape()
+        else {
+            continue;
+        };
+        match curve.proved_overlap(ivl, kept, interval, zone, work.budget, work.stop) {
+            Ok(Overlap::Proved(run)) if run.intervals[0].length() > 0.0 => return Ok(true),
+            Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
+}
+
 /// Three runs closing at one point `T` with one junction kept (#26099: a notch's ceiling and
 /// wall deleted beside a wall that rises past them and a plug whose top meets the wall at the
 /// ceiling's corner): the kept junction, run `q`'s, has two edges off the gap onto a face
@@ -10283,6 +10387,9 @@ fn kept_corner(
     let Some((curve, ivl)) = found else {
         return Ok(None);
     };
+    if retraces(work, ra, rb, (&curve, &ivl))? {
+        return Ok(None);
+    }
     let others: Vec<VertexId> = spoke_at
         .iter()
         .map(|&x| nth(runs, x).map(|r| r.junction))
@@ -10458,6 +10565,9 @@ fn kept_side(
     let Some((kept_curve, kept_ivl)) = found else {
         return Ok(None);
     };
+    if retraces(work, rq, rq1, (&kept_curve, &kept_ivl))? {
+        return Ok(None);
+    }
     let keep_far = vf.min(vg);
     let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
     moved.extend(lifted.iter().map(|(p, c)| (c.vertex, *p)));
