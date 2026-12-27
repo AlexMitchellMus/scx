@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The pin's binary boolean under SolidCraft's contact and latitude rules, not the bare operation.
+//! The pin's binary boolean under most of SolidCraft's rules for trying again, not the bare operation.
 //!
 //! The lab compares scx with what a SolidCraft user gets, and SolidCraft never hands on what one
 //! call of `solidcore_ops::boolean::boolean` answers: its `boolean`
@@ -11,7 +11,8 @@
 //! crossed it twice close together it holds the answer against points of the two bodies' faces,
 //! and tries again with one vertex for both (`settling_grazes`). The bare call can therefore
 //! give a wrong body where the application refuses or builds the right one
-//! (`tests/booleans.rs` has such cases). [`boolean`] is that wrapper on `solidcore-ops`' bodies.
+//! (`tests/booleans.rs` has such cases). [`boolean`] follows that wrapper on `solidcore-ops`' bodies,
+//! but for what is listed here.
 //!
 //! SolidCraft imports its operands from their records, so a caller with native bodies reads them
 //! back first (the lab's `as_read`; the difftest's recorder has records to begin with).
@@ -20,6 +21,15 @@
 //! edge sharing it, a screw's shaft, and a body kept though it fails the check where its
 //! operands already failed the same tests. Here such a body does not stand, which matters
 //! only where another reading's answer does.
+//!
+//! Two decisions of the application are missing here for no such reason (row PF10501), so an
+//! answer of [`boolean`] is not shown to be the application's where they act:
+//! - It reads the contacts by `settling_splits_held`, which also tries again without the splits at
+//!   a vertex just the tolerance off an edge where the answer came apart (`whole`). Here
+//!   `settling_contacts_held` is called directly, and a region too many stands.
+//! - Around that it calls `settling_poles`, which tries again with the points beside a surface's
+//!   pole taken as on it where the answer does not integrate (`integrates`). Here only the choice
+//!   of latitudes asks whether the volume can be measured, and only with a ball face.
 
 use solidcore_ops as ops;
 use solidcore_ops::Body;
