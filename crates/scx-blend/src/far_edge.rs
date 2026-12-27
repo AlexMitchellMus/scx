@@ -31,15 +31,14 @@
 
 use scx_curve::Curve;
 use scx_num::certified::gamma;
-use scx_num::expansion::Expansion;
+use scx_num::expansion::{
+    ExactVec3 as Exact3, Expansion, cross3 as cross, difference3 as between, dot3 as dot,
+    vec3 as exact,
+};
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Blend, Section, Size};
 use scx_surface::{Cylinder, Surface};
-
-use scx_num::expansion::{
-    ExactVec3 as Exact3, cross3 as cross, difference3 as between, dot3 as dot, vec3 as exact,
-};
 
 /// Whether `v`'s length is exactly 1.
 fn is_unit(v: &Exact3) -> bool {

@@ -35,7 +35,10 @@
 use std::cmp::Ordering;
 
 use scx_num::budget::Stop;
-use scx_num::expansion::Expansion;
+use scx_num::expansion::{
+    ExactVec3 as Exact3, Expansion, cross3 as exact_cross, difference3 as exact_offset,
+    dot3 as exact_dot, vec3 as exact3,
+};
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -808,11 +811,6 @@ impl Along {
 fn exact_cmp(a: &Expansion, b: &Expansion) -> Ordering {
     a.sub(b).sign().cmp(&0)
 }
-
-use scx_num::expansion::{
-    ExactVec3 as Exact3, cross3 as exact_cross, difference3 as exact_offset, dot3 as exact_dot,
-    vec3 as exact3,
-};
 
 /// A joint line as its places are read, exactly: its point `o`, its vector `D` as given (not
 /// made unit: a unit vector rounded has `D . D` a little off one, and a point rebuilt as

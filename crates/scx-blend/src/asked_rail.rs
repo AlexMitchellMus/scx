@@ -30,7 +30,9 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::expansion::Expansion;
+use scx_num::expansion::{
+    ExactVec3 as Exact, Expansion, cross3 as cross, difference3, dot3 as dot, vec3 as exact,
+};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
@@ -59,10 +61,6 @@ pub(crate) enum Asked {
     /// The enclosure of the distance holds the zone and is wider than that: not decided.
     Open(Bracket),
 }
-
-use scx_num::expansion::{
-    ExactVec3 as Exact, cross3 as cross, difference3, dot3 as dot, vec3 as exact,
-};
 
 /// The length of `v`.
 fn length(v: &Exact) -> Ivl {
