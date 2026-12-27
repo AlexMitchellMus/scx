@@ -174705,3 +174705,26 @@ Two rounds of one ball between two tapered bosses meet in a ridge (issue 610, PR
 - **Cause.** `scx_local::blend::identify` answers a tangency its proof could not finish as undecided, also where the work ran out. The offset's readers took that as an answer about the part: `BlendWhy::NotTangent`, or no round at all.
 - **Cure:** `blends::identified`, the crate's one call of `identify`, behind all its readers. Ten: the face offset (2), net rounds (2), the direct moves (3), the shell's rounds a hair over the wall (`sharpen::hair_rounds`) and its order of chains (`drop::riding`), and the feet of `blends::feet`, which had a check of its own and keeps it. One more came with PF9234, the blend that stopped square beside what is moved (`blends::aside`). Undecided after a step budget ran out is `Exhausted`. Undecided on enough work is as before.
 - sampled: none. retries: none. slow-downs: none. Tests: `spent_chain`, `sharpen::tests`, `drop::tests::an_order_not_read_on_a_short_budget_is_not_none`.
+
+### PF10546 as built (12-27): four repairs in scx-algo (PRs #880 to #883)
+
+Each repair is the author's commit, with ours after it where named.
+
+- **`solve_quartic` (#880).** The derivative keeps `3 c3` as a pair, and the discriminant of the derivative's own
+  derivative now reads both halves. Its error is then at most `16 u^2 c2^2`: where the sign can still be wrong the two
+  points are within eight units in the last place. `solve_cubic` keeps every bit. Ours: a critical point is refined by
+  a step longer than `FINE_STEP` only if the slope is smaller after it. A final step within `FINE_STEP` is taken before
+  the slopes are compared, and the Taylor allowance that follows uses the slope at the point kept. Two extrema refined
+  past each other are put in order, and a search towards infinity does not end on a short step outwards. Of 400 million
+  quartics aimed at such places main's answers broke the contract on 222, the author's on 8 of the first 200 million,
+  and none was found that does now (answers that differed or were out of order were judged). Four roots within `1e-5`
+  of each other cost 12% more instructions.
+- **`cdt` (#881).** Where the enclosing triangle the triangulation starts from has a corner past the doubles, the points
+  are refused as `CdtError::TooFar`; the walks and flips did not end there. Another triangle may enclose some of these
+  sets. Ours: the name (a refusal, not `Lost`), and room in the triangle for the rounding of its corners, at least four
+  units in the last place of the centre. With finite corners it then holds every point strictly, so no point is
+  checked. Points on one line far from the origin gave `Lost` at times, and now no triangles.
+- **`Bernstein2::elevate` (#882)** asks its degree bound before it counts coefficients, as the product does.
+- **`global_solve::may_contain` (#883)** widens the distance of `AtDistance` by the tolerance on both sides; it narrowed
+  it, as upstream does (docs/12 `at-distance-tolerance-narrows`). No solve in the kernel uses that operation.
+  `Endless::nearest_of` halves two heights whose difference is too large.
