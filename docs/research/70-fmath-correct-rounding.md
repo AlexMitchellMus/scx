@@ -181,6 +181,10 @@ with the same code. They take the arguments that the fast paths leave.
   (§4.3).
 - **`exp_m1`** joins `e^x` and -1. The larger one comes first.
 - **The bound** is `127 2^-68` of the result for each function, which is what the rounding test allows.
+- **The bound, by hand.** `e^a` is within `2^-70.2` (see `exp`). A difference loses the most at `1/32`: `sinh` has
+  `2^-65.2`, `tanh` `2^-66.1`, `exp_m1` `2^-65.2`. `cosh` loses nothing. The test allows `2^-61.0`. The reciprocal,
+  the sums and the division add less than `2^-97`. It takes only that `two_prod_err` is exact, and for these factors
+  it is, on wasm32 too. The largest error seen is `2^-69.9`, in 2,000 million inputs of each function.
 - **What the fast path leaves.** The rounding test failed for about 1 in 130 random arguments in the range: 13,790
   of 1,767,839 for `sinh`, 14,305 of 1,799,696 for `cosh`, 10,600 of 1,368,388 for `tanh` and 13,607 of 1,767,839
   for `exp_m1`. `sinh_cosh` leaves an argument when one of its two tests fails. Of the 1,000 vendored worst cases

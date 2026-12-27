@@ -173680,3 +173680,11 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
 - slow-downs: a size below `2^-290` or above `2^800` pays 28 cycles, 0 pays 2; one that the test leaves (1 in 2,000) pays for both paths.
 - pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1`
+
+**`fmath`'s `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1` have a fast path** (outside PR #758 by Mattias Grönlund): from the fast path of `exp`, for `|x|` from `1/32` to 40 (`cosh`: from 0, `tanh`: to 20). A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.1, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: an argument from `2^-27` to `1/32` pays 5 to 11 cycles (`cosh` gains 32), one above 40 (`tanh`: 20) 6 to 12; one that the test leaves (1 in 130) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
