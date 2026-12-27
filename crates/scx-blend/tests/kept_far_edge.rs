@@ -2154,3 +2154,147 @@ fn a_round_past_the_apex_of_a_triangular_top_keeps_the_walls_far_edge() {
     let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
     assert!(report.is_clean(), "{report:.300?}");
 }
+
+/// A wall 8 long and 3.9 thick at its ends, `h` high, its top's far side two arcs that bulge by 0.1 and 0.7 and
+/// meet in the middle; and how thick it is at `x`.
+fn wall_with_two_bows(h: f64) -> (Brep, impl Fn(f64) -> f64) {
+    let bow = |sag: f64| (4.0 + sag * sag) / (2.0 * sag);
+    let side = |mid: f64, sag: f64| {
+        let r = bow(sag);
+        let half = fmath::asin(2.0 / r);
+        arc([mid, 3.9 + sag - r], r, PI / 2.0 - half, 2.0 * half)
+    };
+    let plan = vec![
+        line([0.0, 0.0], [8.0, 0.0]),
+        line([8.0, 0.0], [8.0, 3.9]),
+        side(6.0, 0.1),
+        side(2.0, 0.7),
+        line([0.0, 3.9], [0.0, 0.0]),
+    ];
+    let thick = move |x: f64| {
+        let (mid, sag) = if x > 4.0 { (6.0, 0.1) } else { (2.0, 0.7) };
+        let r = bow(sag);
+        3.9 + sag - r + (r * r - (x - mid) * (x - mid)).sqrt()
+    };
+    (extrude_xy(plan, Vec::new(), 0.0, h), thick)
+}
+
+/// What a round of `r` rolled past both far edges leaves of a wall `h` high, 8 long and `thick` thick.
+fn left_rolled_past(r: f64, h: f64, thick: impl Fn(f64) -> f64) -> f64 {
+    let area = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r));
+    // under the ball from where it is above the wall's foot
+    let from = r - (r * r - (r - h) * (r - h)).sqrt();
+    let left = |d: f64| area(r - from) - area(r - d) - (r - h) * (d - from);
+    integral(0.0, 4.0, |x| left(thick(x))) + integral(4.0, 8.0, |x| left(thick(x)))
+}
+
+/// The reading of where the ball would rest does not hang on where two arcs of the far side meet: a joint half way
+/// along the wall was counted once for two, and the ball stood on nothing. Nor does it rest past a far side of
+/// two straight edges that meet at a point (docs/12 `keep-edges-ball-rests-past-the-face`). Rolled past, and said, in
+/// both modes.
+#[test]
+fn a_round_does_not_rest_past_a_far_side_in_two_pieces() {
+    let mut wrong = Vec::new();
+    for (h, r) in [(10.0, 11.0_f64), (10.0, 20.0), (3.0, 6.0)] {
+        let (bows, thick) = wall_with_two_bows(h);
+        let plan = [[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [4.0, 4.3], [0.0, 4.0]];
+        let point = extrude_xy(polygon(&plan), Vec::new(), 0.0, h);
+        let to_point = |x: f64| 4.3 - 0.075 * (x - 4.0).abs();
+        for (what, b, want) in [
+            ("bows", &bows, left_rolled_past(r, h, thick)),
+            ("point", &point, left_rolled_past(r, h, to_point)),
+        ] {
+            let e = edge_at(b, [3.0, 0.0, h]);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                match law_round(b, e, r, EdgeOverflow::KeepEdges, proofs) {
+                    Ok((took, true)) if (vol(b) - took - want).abs() < 1e-6 => {}
+                    other => wrong.push(format!("{what}, {r} on {h}: {other:?}, {want} left")),
+                }
+            }
+        }
+    }
+    let (b, _) = wall_with_two_bows(10.0);
+    let e = edge_at(&b, [3.0, 0.0, 10.0]);
+    let at_50 = blended(&b, e, Size::Radius(mm(50.0)), &keeping());
+    if !matches!(at_50, Err(InsertError::TooLarge { .. })) {
+        wrong.push(format!("at 50: {at_50:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whether the ball rests is asked on the call's budget: with less than it takes the round is refused as out of
+/// budget, never kept nor rolled past in silence.
+#[test]
+fn a_budget_that_ends_in_the_reading_of_a_rest_is_not_an_answer() {
+    let (b, _) = wall_with_two_bows(3.0);
+    let ask = [BlendAsk {
+        edges: vec![edge_at(&b, [3.0, 0.0, 3.0])],
+        size: Size::Radius(mm(6.0)),
+        section: Section::Circle,
+    }];
+    let doc = Document::default();
+    let mut whole = PlainCx::new();
+    blend_with(&b, &ask, &keeping(), &mut whole.cx(&doc)).unwrap();
+    let to = whole.charged();
+    let past = WarningKind::PickNotHonoured {
+        why: NotHonoured::EdgeRolledPast,
+    };
+    let (mut given, mut out) = (0, 0);
+    for limit in (0..to)
+        .step_by(1 + usize::try_from(to / 400).unwrap())
+        .chain([2 * to])
+    {
+        let mut cx = PlainCx::with_budget(limit);
+        match blend_with(&b, &ask, &keeping(), &mut cx.cx(&doc)) {
+            Ok(d) => {
+                given += 1;
+                let said = &d.done.report.warnings;
+                assert!(said.iter().any(|w| w.kind == past), "{limit}: {said:?}");
+            }
+            Err(e) => {
+                out += 1;
+                let e = format!("{e:?}");
+                assert!(e.contains("Exhausted"), "{limit} of {to}: {e:.300}");
+            }
+        }
+    }
+    assert!(given > 0 && out > 100, "{given} given, {out} out of budget");
+}
+
+/// A triangular top whose one side is drawn in two pieces keeps the wall's far edge as one drawn whole does,
+/// whether the ball rests past the apex, on the top beyond the split, or before it.
+#[test]
+fn a_triangular_top_with_a_side_in_two_pieces_keeps_as_one_in_one() {
+    let (deep, high) = (8.0, 5.0);
+    let whole = [[0.0, 0.0], [10.0, 0.0], [5.0, deep]];
+    let split = [[0.0, 0.0], [10.0, 0.0], [7.5, 4.0], [5.0, deep]];
+    let mut wrong = Vec::new();
+    for r in [5.2_f64, 6.0, 7.0, 9.0] {
+        let line = (r * r - (r - high) * (r - high)).sqrt();
+        // what stands under the ball from `line` in to where the top ends, and the wall whole past it
+        let left = |u: f64| {
+            let root = (r * r - u * u).sqrt();
+            let height = 0.5 * (u * root + r * r * fmath::asin(u / r)) - (r - high) * u;
+            let moment = -root * root * root / 3.0 - 0.5 * (r - high) * u * u;
+            10.0 / deep * ((deep - line) * height + moment)
+        };
+        let past = (deep - line).max(0.0);
+        let want = left(line) - left((line - deep).max(0.0)) + high * 5.0 / deep * past * past;
+        for (what, plan) in [("whole", &whole[..]), ("split", &split[..])] {
+            let exact = extrude_xy(polygon(plan), Vec::new(), 0.0, high);
+            let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+            for (on, b) in [("planes", &exact), ("nets", &nets)] {
+                let e = edge_at(b, [5.0, 0.0, high]);
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    match law_round(b, e, r, EdgeOverflow::KeepEdges, proofs) {
+                        Ok((took, false)) if (vol(b) - took - want).abs() < 1e-6 => {}
+                        other => {
+                            wrong.push(format!("{what}, {on}, at {r}: {other:?}, {want} left"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
