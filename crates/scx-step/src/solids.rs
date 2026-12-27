@@ -309,7 +309,7 @@ fn made(
             made
         }
     };
-    made.map(|made| (made, notes, source)).map_err(|cause| {
+    made.map(|made| (made, notes)).map_err(|cause| {
         if cause.kind() == ErrorKind::Cancelled {
             return BuildError::Cancelled;
         }
