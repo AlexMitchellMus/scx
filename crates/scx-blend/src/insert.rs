@@ -8793,6 +8793,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+pub(crate) mod end_panel;
 mod net_floor;
 mod over_feet;
 mod rim;
@@ -19744,12 +19745,14 @@ fn once_routed(
     }
     // the retries the caps took on the way (`Cap::retried`), noted with the pass's result
     retried.extend(caps.iter().flat_map(|c| c.retried.iter().copied()));
-    if ends == Ends::Judged
-        && let Some(o) =
-            crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)?
-    {
-        return Ok(Pass::Overflows(o));
-    }
+    let panels = if ends == Ends::Judged {
+        match crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)? {
+            crate::end_fits::Fit::Clear(panels) => panels,
+            crate::end_fits::Fit::Overflows(o) => return Ok(Pass::Overflows(o)),
+        }
+    } else {
+        Vec::new()
+    };
     // two rounds whose rails cross on a support they share (row PF3120): the crease trim's,
     // decided here from the rails before anything is written. Where the trim does not build
     // (a Boolean it needs unsupported), the crossing is refused here (`BandsCross`, as the
@@ -19820,6 +19823,10 @@ fn once_routed(
         &mut corners,
     )?;
     ins.place_short_seam_holes()?;
+    let mut turned = Vec::with_capacity(panels.len());
+    for panel in &panels {
+        turned.push(ins.split_panel(panel, *cx.doc)?);
+    }
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
     let leave_ends = core::mem::take(&mut ins.leave_ends);
@@ -19920,6 +19927,7 @@ fn once_routed(
         }
         _ => unfinished(cx.doc.resolution())(u),
     })?;
+    end_panel::check(&out, &turned, zone, budget, cx.stop)?;
     if !parted.is_empty() {
         for p in scx_check::pinched(&out) {
             if let Some((face, at)) = parted.get(&p.vertex) {
