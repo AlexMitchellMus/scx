@@ -14,6 +14,10 @@ them.
   names them. An area whose own numbers show that it meets its axis at a
   point gives a solid that touches itself there, with a note. One that is only nearer to its axis
   than the document tells apart is refused, as is a ring whose hole is that small.
+  `Built::source_solid` keeps the primitive or sweep such a body was made from, in the frame of its
+  part: a block's three lengths, for example. A sweep names its area or face by entity id, so keep
+  the `Exchange` to look that up. `ProductTree::placements_of` gives the places of the body in the
+  assembly. The writer writes the faces of such a body, not its construction.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Tessellated shapes, kept as meshes beside the bodies.
