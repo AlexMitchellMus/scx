@@ -11,42 +11,47 @@
 //!
 //! Speed of `exp2`, MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core
 //! pinned, 4,096 random inputs in `[-10, 10]`, before and after: 16 ns and 13 ns
-//! (`x86-64-v3`: 12 ns and 9 ns; wasm32: 28 ns and 19 ns). The slowest call seen: 9 µs, as before
-//! (research note 70, section 4.1). The speed of `exp` is in the docs of `fmath`.
+//! (`x86-64-v3`: 12 ns and 9 ns; wasm32: 28 ns and 19 ns). Research note 70, section 4.1, has the
+//! time of the slowest calls. The speed of `exp` is in the docs of `fmath`.
+//!
+//! All functions here follow a version with a proof. The same section says where it is and what it
+//! covers.
 
 use super::accurate;
-use super::dd::{at, pow2, round_int};
+use super::dd::{at, pow2};
 use super::tables::{EXP2_I, EXP2_J, INV_LN2_128, LN2_128_HI, LN2_128_LO};
 use crate::eft::{fast_two_sum, two_prod, two_prod_err, two_sum};
 
-/// `e^(rh + rl) * 2^(k/128)` as `((hi, lo), m)`, meaning `(hi + lo) * 2^m`, for
-/// `|rh| <= ln(2)/256` (a little over is harmless) and any `k`. `hi` lies in `[0.99, 2.01]`.
-pub(super) fn exp_reduced(k: i32, rh: f64, rl: f64) -> ((f64, f64), i32) {
+/// `e^(rh + rl) * 2^(k/128)` as `((hi, lo), m)`, meaning `(hi + lo) * 2^m`, for `n = k + 128 * 4096`,
+/// `|rh| <= ln(2)/256` (a little over is harmless) and `|rl| <= 2^-60`. `hi` lies in `[0.99, 2.01]`.
+fn exp_reduced(n: u64, rh: f64, rl: f64) -> ((f64, f64), i32) {
     // e^r - 1 = r + r^2/2 + r^3/6 + ... + r^6/720 (the next term is below 2^-71).
-    let q = rh
-        * rh
-        * (0.5 + rh * (1.0 / 6.0 + rh * (1.0 / 24.0 + rh * (1.0 / 120.0 + rh * (1.0 / 720.0)))));
+    let q = rh * rh * (0.5 + rh * (P3 + rh * (P4 + rh * (P5 + rh * P6))));
     let (ph, pl) = fast_two_sum(rh, rl + q + rh * rl);
-    let (th, tl) = at(&EXP2_J, (k & 127) as usize);
+    let (th, tl) = at(&EXP2_J, (n & 127) as usize);
     // 2^(j/128) (1 + p) = th + (tl + t p).
     let (a, ae) = two_prod(th, ph);
     let lo = tl + th * pl + tl * ph + ae;
     let (hi, e1) = fast_two_sum(th, a);
-    (fast_two_sum(hi, e1 + lo), k >> 7)
+    (fast_two_sum(hi, e1 + lo), (n >> 7) as i32 - 4096)
 }
 
 /// `e^(xh + xl)` as `((hi, lo), m)`, meaning `(hi + lo) * 2^m`, for a double-double with
-/// `|xh| < 1400`. Relative error below `2^-68` (the largest seen is `2^-69.2`).
+/// `|xh| < 1400` and `|xl| <= 2^-40`. Relative error below `3 2^-70`, that is `2^-68.4` (the
+/// largest seen is `2^-69.2`).
 #[inline] // without it, wasm32 calls it out of line, and `sinh` of 50 to 700 takes 10 ns more
 pub(super) fn exp_core(xh: f64, xl: f64) -> ((f64, f64), i32) {
-    let k = round_int(xh * INV_LN2_128);
+    let ks = xh * INV_LN2_128 + SHIFTER;
+    let k = ks - SHIFTER;
+    // ks is the integer SHIFTER + k, and its bits count from those of SHIFTER: n = k + 128 * 4096.
+    let n = ks.to_bits() - FROM_128;
     // k * LN2_128_HI is exact (35 + 18 bits) and xh - k * LN2_128_HI is exact
     // (Sterbenz), so r = xh + xl - k ln(2)/128 to about 2^-78.
     let r1 = xh - k * LN2_128_HI;
     let (p, pe) = two_prod(k, LN2_128_LO);
     let (s, e) = two_sum(r1, -p);
     let (rh, rl) = fast_two_sum(s, e - pe + xl);
-    exp_reduced(k as i32, rh, rl)
+    exp_reduced(n, rh, rl)
 }
 
 // The fast path of `exp` and `exp2` is Fushimi's (https://github.com/mattiasgronlund/fushimi,
@@ -56,7 +61,8 @@ pub(super) fn exp_core(xh: f64, xl: f64) -> ((f64, f64), i32) {
 // `fast_exp_by`. All from `fast_exp` to `exp_edge` and from `by_ln2` to `exp2_edge` follows a
 // version with a proof (research note 70, section 4.1, says where it is and what it covers):
 // a value that they return for a finite `x` is `e^x` or `2^x` rounded to nearest, ties to even.
-// `accurate::exp` and `accurate::exp2` take the arguments that the rounding test leaves.
+// `accurate::exp` and `accurate::exp2` take the arguments that the rounding test leaves. They
+// have a proof too.
 //
 // The reduction and the split into two tables are those of CORE-MATH's `exp` (P. Zimmermann
 // et al., `src/binary64/exp/exp.c`, MIT licence); no constant or table is copied from it.
@@ -77,6 +83,9 @@ const INV: f64 = f64::from_bits(0x40b7_1547_652b_82fe);
 /// `1/6` and `1/24`, rounded.
 const P3: f64 = f64::from_bits(0x3fc5_5555_5555_5555);
 const P4: f64 = f64::from_bits(0x3fa5_5555_5555_5555);
+/// `1/120` and `1/720`, rounded.
+const P5: f64 = 1.0 / 120.0;
+const P6: f64 = 1.0 / 720.0;
 /// `64 ln(2)` and `4 ln(2)`, high and low; each high part is a multiple of `2^-43`, so
 /// adding it to an `x` that [`fast_exp_edge`] takes is exact.
 const LN2_64_HIGH: f64 = f64::from_bits(0x4046_2e42_fefa_39f0);
@@ -87,6 +96,8 @@ const LN2_4_LOW: f64 = f64::from_bits(0xbd00_ca86_c389_8d00);
 const SHIFTER: f64 = 6_755_399_441_055_744.0;
 /// The bits of [`SHIFTER`], less `4096 * 1200`, so that the count of steps is never negative.
 const FROM: u64 = SHIFTER.to_bits() - 4_915_200;
+/// The same for the steps of [`exp_core`]: less `128 * 4096`.
+const FROM_128: u64 = SHIFTER.to_bits() - 524_288;
 
 /// `2^-53 - 2^-68` and `2^-54 - 2^-68`: half the gap from `h` to the next double, for a gap of
 /// `2^-52` and of `2^-53`, less the error bound of [`fast_exp`].
@@ -304,7 +315,7 @@ fn exp2_edge(x: f64) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::dd::round_scaled_or;
+    use super::super::dd::{round_int, round_scaled_or};
     use super::super::fast_check::{count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
     use crate::hash::Rng;
@@ -398,7 +409,8 @@ mod tests {
         let f = x - k * (1.0 / 128.0);
         let (rh, e) = two_prod(f, LN2_HIGH);
         let (rh, rl) = fast_two_sum(rh, e + f * LN2_LOW);
-        let ((hi, lo), m) = exp_reduced(k as i32, rh, rl);
+        let n = (k as i64 + 128 * 4096).cast_unsigned();
+        let ((hi, lo), m) = exp_reduced(n, rh, rl);
         round_scaled_or(hi, lo, EXP_ERR, m, || accurate::exp2(x))
     }
 
