@@ -3387,9 +3387,9 @@ fn two_places_that_close_as_well_are_rivals() {
             }
         }
     }
-    // A place past the far end turns the spoke back and leaves it nothing. No farther one stands in
-    // for it, and as near as the one at 0.5 it leaves no answer.
-    for (from, want) in [(1.2, "half"), (1.25, "tied"), (1.3, "none")] {
+    // A place past the far end turns the spoke back and leaves it nothing. As near as the one at 0.5
+    // it is no rival; no farther one stands in for it.
+    for (from, want) in [(1.2, "half"), (1.25, "half"), (1.3, "none")] {
         let old = [[on(from); 2], [b.point(); 2]];
         let places = [&[on(0.5), on(2.)][..], &[b.point()]];
         let mut budget = Budget::unlimited();
@@ -3407,8 +3407,8 @@ fn two_places_that_close_as_well_are_rivals() {
 }
 
 /// One spoke whose moved end could go to its other end, where nothing is left of it, or half way
-/// there. No farther place stands in for the one that leaves nothing, and of two as near neither
-/// is the answer.
+/// there. No farther place stands in for the one that leaves nothing, and one as near that closes is
+/// the answer.
 #[test]
 fn no_farther_place_stands_in_where_a_spoke_shrinks_to_nothing() {
     use super::{Closing, Ranked, closing};
@@ -3441,8 +3441,8 @@ fn no_farther_place_stands_in_where_a_spoke_shrinks_to_nothing() {
     // A carried vertex that moves the far end on gives it a length: it is a place like any other.
     let on_further = BTreeMap::from([(c.id(), on(2.))]);
     for (prior, trimmed, wants) in [
-        (BTreeMap::new(), true, ["half", "tied", "none"]),
-        (BTreeMap::new(), false, ["half", "tied", "the end"]),
+        (BTreeMap::new(), true, ["half", "half", "none"]),
+        (BTreeMap::new(), false, ["half", "half", "the end"]),
         (on_further.clone(), true, ["half", "tied", "the end"]),
         (on_further, false, ["half", "tied", "the end"]),
     ] {
@@ -3475,13 +3475,13 @@ fn no_farther_place_stands_in_where_a_spoke_shrinks_to_nothing() {
 
 /// What `meet_edge` says of the gap `cap` leaves in `body`, a run for each of its four sides, between
 /// the side `on` and the one across; the lift of the carried seams given `error`. With `stray` a seam
-/// is carried that stands on neither side.
+/// is carried that stands on neither side. `apart` are places of the spokes' far ends already moved.
 fn met_on(
     body: &Brep,
     cap: FaceId,
     on: FaceId,
-    stray: bool,
-    error: Option<LocalError>,
+    apart: &[(Point3, Point3)],
+    (stray, error): (bool, Option<LocalError>),
 ) -> Result<bool, LocalError> {
     use super::slide::tests::{Step, with_errors};
     let doc = Document::default();
@@ -3525,7 +3525,14 @@ fn met_on(
         .into_iter()
         .collect();
     let corners = work.work_box(&BTreeSet::new()).unwrap();
-    let prior = BTreeMap::new();
+    let prior = apart
+        .iter()
+        .map(|(from, to)| {
+            let mut all = body.vertices();
+            let v = all.find(|v| v.point().distance(*from) < 1e-6).unwrap();
+            (v.id(), *to)
+        })
+        .collect();
     let errors = error.into_iter().map(|e| (Step::Lift, e)).collect();
     with_errors(&stop, errors, || {
         super::meet_edge(&mut work, &runs, &spokes, &carried, &corners, t, &prior)
@@ -3535,8 +3542,9 @@ fn met_on(
 
 /// An error met while the carried seams are run on is the answer, though the pairs alone would have
 /// said there is no edge (the four sides of a cut pyramid meet in a point) or no one edge (half of a
-/// drum's flat, cut through its middle: the flat meets the drum as far off either way). Seams that
-/// reach no new edge are no error, and leave both answers as they are.
+/// drum with a flat, cut through the flat's middle, its far ends moved past both crossings of the
+/// flat and the drum: as near, both close). Seams that reach no new edge are no error, and leave both
+/// answers as they are.
 #[test]
 fn an_error_of_the_carried_seams_is_told_before_any_answer_of_the_pairs() {
     let doc = Document::default();
@@ -3553,8 +3561,16 @@ fn an_error_of_the_carried_seams_is_told_before_any_answer_of_the_pairs() {
         .unwrap()
         .body;
     let frame = Frame::new(Point3::new(0., 3., -1.), Vec3::Z, Vec3::X).unwrap();
-    let corner = block(&frame, [20., 20., 6.], doc);
+    let corner = block(&frame, [3.5, 20., 6.], doc);
     let half = both(&drum, &corner, scx_boolean::BooleanOp::Intersect, doc);
+    let up = 12.75_f64.sqrt();
+    let apart: Vec<(Point3, Point3)> = [0., 4.]
+        .into_iter()
+        .flat_map(|z| {
+            let p = |x, y| Point3::new(x, y, z);
+            [(p(3.5, 3.), p(6., 3.)), (p(3.5, up), p(5., 0.))]
+        })
+        .collect();
     let face = |b: &Brep, test: &dyn Fn(Point3) -> bool| {
         let on = |f: &Face<'_, Finished>| f.uses().all(|u| test(u.start().point()));
         b.faces().find(on).unwrap().id()
@@ -3572,13 +3588,16 @@ fn an_error_of_the_carried_seams_is_told_before_any_answer_of_the_pairs() {
     ];
     assert!(errors[1].spent());
     for stray in [false, true] {
-        let none = met_on(&cut, top, side, stray, None);
+        let none = met_on(&cut, top, side, &[], (stray, None));
         assert!(matches!(none, Ok(false)), "{none:?}");
-        let tied = met_on(&half, middle, flat, stray, None);
+        let tied = met_on(&half, middle, flat, &apart, (stray, None));
         assert!(format!("{tied:?}").contains("Ambiguous"), "{tied:?}");
         for e in &errors {
-            for (b, cap, on) in [(&cut, top, side), (&half, middle, flat)] {
-                let got = met_on(b, cap, on, stray, Some(e.clone()));
+            for (b, cap, on, apart) in [
+                (&cut, top, side, &[][..]),
+                (&half, middle, flat, &apart[..]),
+            ] {
+                let got = met_on(b, cap, on, apart, (stray, Some(e.clone())));
                 assert_eq!(format!("{:?}", got.unwrap_err()), format!("{e:?}"));
             }
         }

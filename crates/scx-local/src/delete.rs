@@ -11060,8 +11060,8 @@ enum Closing {
 /// stretch between an end's two old junctions has the least sum, so none of them lies there, and
 /// nothing but closing tells them apart. More than one that closes is [`Closing::Tied`]. Where
 /// none does, the refusal of one is the answer: past it a farther pair closes round the far side
-/// of a cylinder. Where a spoke shrinks to nothing at a pair, no farther one stands in for it, and
-/// one that closes as near is [`Closing::Tied`] with it.
+/// of a cylinder. Where a spoke shrinks to nothing at a pair there is no closure, so one as near that
+/// closes is the answer; no farther one stands in for it.
 /// `prior` holds every other vertex known to move, so a length missing here is missing for good.
 /// With `trimmed` false the spokes are trimmed later, beside others: then a pair whose ends pass, or
 /// failing that one that leaves a spoke no length, is given for the caller's own trims to refuse,
@@ -11131,8 +11131,6 @@ fn closing(
         }
     }
     Ok(match (kept, refused) {
-        // One as near leaves a spoke no length: which of the two is nearer is not told.
-        (Some(_), _) if no_length.is_some() => Closing::Tied,
         (Some((pair, trims)), _) => Closing::One(pair, trims),
         (None, Some((_, Some(e)))) => return Err(e),
         (None, Some((pair, None))) => Closing::One(pair, None),
