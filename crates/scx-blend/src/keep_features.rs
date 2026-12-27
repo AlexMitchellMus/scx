@@ -7901,7 +7901,7 @@ mod tests {
 
     /// What of an edge has the loose record.
     #[derive(Clone, Copy, Debug)]
-    enum Part {
+    enum LooseOn {
         Edge,
         End,
         Pcurve,
@@ -7946,7 +7946,7 @@ mod tests {
                 let base = |f: &scx_brep::Face<'_>| f.uses().all(|u| lies(u.edge(), 0.0));
                 behind(b, b.faces().find(base).unwrap(), 1e-5)
             };
-            let with = |b: &Brep, at: f64, part: Part| {
+            let with = |b: &Brep, at: f64, part: LooseOn| {
                 let pick: Vec<_> = (b.edges().filter(|e| lies(*e, at)))
                     .map(|e| (e.id(), e.start().id(), e.uses().next().unwrap().face().id()))
                     .collect();
@@ -7954,9 +7954,9 @@ mod tests {
                 let (doc, mut d) = (scx_brep::Document::default(), b.clone().into_draft());
                 for (edge, end, face) in pick {
                     match part {
-                        Part::Edge => d.edge_mut(edge).unwrap().accuracy = record(),
-                        Part::End => d.vertex_mut(end).unwrap().accuracy = record(),
-                        Part::Pcurve => {
+                        LooseOn::Edge => d.edge_mut(edge).unwrap().accuracy = record(),
+                        LooseOn::End => d.vertex_mut(end).unwrap().accuracy = record(),
+                        LooseOn::Pcurve => {
                             let loops = &mut d.face_mut(face).unwrap().loops;
                             let mut uses = loops.iter_mut().flat_map(|l| &mut l.uses);
                             uses.find(|u| u.edge == edge).unwrap().bound = record();
@@ -7967,12 +7967,16 @@ mod tests {
             };
             let (plain, footed) = (stand(&square), stand(&foot));
             assert!(told(&plain) && !told(&footed));
-            for part in [Part::Edge, Part::End, Part::Pcurve] {
+            for part in [LooseOn::Edge, LooseOn::End, LooseOn::Pcurve] {
                 assert!(!told(&with(&footed, -0.01, part)), "{up:?} {acc} {part:?}");
                 assert!(!told(&with(&plain, 0.0, part)), "{up:?} {acc} {part:?}");
                 // an end's record holds for the whole of each edge there, the ones up from the face too
                 let clear = told(&with(&plain, 1.0, part));
-                assert_eq!(clear, !matches!(part, Part::End), "{up:?} {acc} {part:?}");
+                assert_eq!(
+                    clear,
+                    !matches!(part, LooseOn::End),
+                    "{up:?} {acc} {part:?}"
+                );
             }
         }
     }
