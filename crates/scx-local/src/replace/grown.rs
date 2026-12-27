@@ -87,8 +87,16 @@ mod tests {
         let Surface::Nurbs(x) = &grown.surface else {
             panic!("not a net");
         };
-        let whole = Extent2d::from_bounds(-0.25, -0.25, 2.0625, 2.0625).unwrap();
-        assert_eq!(x.domain(), whole);
+        // to a rounding: the second ask is sized by an estimate that takes its own off
+        let d = x.domain();
+        for (side, at) in [
+            (d.x_min(), -0.25),
+            (d.y_min(), -0.25),
+            (d.x_max(), 2.0625),
+            (d.y_max(), 2.0625),
+        ] {
+            assert!((side - at).abs() < 1.0e-12, "{side} {at}");
+        }
         assert_eq!(grown.owed, [Owed::SurfaceClosure]);
         // no growth, nothing owed
         assert!(ruled(&s, fb, 0.0, true, (&mut budget, &stop)).is_none());
