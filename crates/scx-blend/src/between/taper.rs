@@ -65,7 +65,7 @@ pub(super) fn is_tapered(body: &Brep, sides: &[Vec<FaceId>; 2]) -> bool {
 #[derive(Debug, Clone, Copy)]
 struct Round {
     frame: Frame,
-    /// A cone's half angle.
+    /// A cone's half angle along `frame`'s z.
     lean: Option<f64>,
     origin: Point3,
     axis: Vec3,
@@ -93,15 +93,17 @@ impl Round {
             )),
             Surface::Cone(c) => {
                 let (origin, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
+                // a reversed cone's heights run against its frame's axis, and its radius with them
+                let along = c.sense().sign();
                 Some((
                     Self {
                         frame: *c.frame(),
-                        lean: Some(c.half_angle()),
+                        lean: Some(c.half_angle() * along),
                         origin,
                         axis,
                         flank: Flank {
                             radius: c.radius().mm(),
-                            fall: -c.slope(),
+                            fall: -c.slope() * along,
                         },
                     },
                     // the cone lies where its radius is positive: there its normal's side of the axis

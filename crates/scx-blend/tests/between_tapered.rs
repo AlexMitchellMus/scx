@@ -29,7 +29,7 @@ use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
@@ -662,6 +662,124 @@ fn cones_told_from_their_tips_are_the_same_walls() {
     }
 }
 
+/// The pair's bosses 20 high on a plate, boss `i` mirrored in the plane through both axes before
+/// it is joined: the same points, its cone of the other sense.
+fn one_reversed(pair: &Pair, i: usize) -> Brep {
+    let mirror = Affine::reflection(p3(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let mut out = block([-60.0, -60.0, -10.0], [pair.apart + 60.0, 60.0, 0.0]);
+    for k in 0..2 {
+        let radii = [pair.radius[k], pair.at(k, 20.0)];
+        let boss = frustum([[0.0, pair.apart][k], 0.0, 0.0], radii, 20.0, 0.0);
+        let boss = if k == i { moved(&boss, &mirror) } else { boss };
+        out = union(&out, &boss);
+    }
+    out
+}
+
+/// The corners of the rounds' faces, in order: where they touch the walls at either end.
+fn feet(out: &BlendedBetween, back: impl Fn(Point3) -> Point3) -> Vec<Point3> {
+    let faces = out.made.iter().map(|m| out.body().face(m.face()).unwrap());
+    let mut feet: Vec<Point3> = faces
+        .flat_map(scx_brep::Face::uses)
+        .flat_map(|u| [u.edge().start(), u.edge().end()])
+        .map(|v| back(v.point()))
+        .collect();
+    feet.sort_by(|p, q| {
+        (p.z.total_cmp(&q.z))
+            .then(p.y.total_cmp(&q.y))
+            .then(p.x.total_cmp(&q.x))
+    });
+    feet
+}
+
+/// Every foot of `got` is one of `want`, and the other way about.
+fn same_feet(got: &[Point3], want: &[Point3], what: &str) {
+    for (a, b) in [(got, want), (want, got)] {
+        for p in a {
+            let near = b
+                .iter()
+                .map(|q| (*p - *q).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(near < 1e-4, "{what}: {p:?} is {near} off");
+        }
+    }
+}
+
+fn reversed_cones(b: &Brep, faces: &[FaceId]) -> usize {
+    let is = |f: &&FaceId| {
+        let s = b.face(**f).unwrap().surface();
+        matches!(s, Surface::Cone(c) if c.sense() == Sense::Reversed)
+    };
+    faces.iter().filter(is).count()
+}
+
+/// A wall's radius falls the way its frame's axis points, whichever way its own heights run: a
+/// mirrored pair of bosses, whose cones are reversed, and a pair with one wall alone told so, with
+/// one ball and with two, either side first, are filled as the plain pair.
+#[test]
+fn reversed_cones_are_the_same_walls() {
+    let pair = issue();
+    let plain = pair.body([20.0; 2], true);
+    let sides = pair.sides(&plain);
+    for balls in [[14.0; 2], [30.0, 32.0]] {
+        let want = pair.volume(balls, [0.0, 20.0]);
+        let asks = |sides: &[Vec<FaceId>; 2]| {
+            if balls[0] == balls[1] {
+                vec![ask(sides, balls[0])]
+            } else {
+                both(&pair, sides, balls)
+            }
+        };
+        let done = |b: &Brep, mut asks: Vec<BetweenAsk>, turned: bool, what: &str| {
+            full_clean(b, what);
+            for a in asks.iter_mut().filter(|_| turned) {
+                a.sides.reverse();
+            }
+            let out = run(b, &asks).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(out.body(), what);
+            close(vol(out.body()) - vol(b), want, 2e-6, what);
+            for m in &out.made {
+                let on_wall = |f: FaceId| {
+                    let s = out.body().face(f).unwrap().surface();
+                    f != m.face() && !matches!(s, Surface::Plane(_))
+                };
+                let round = out.body().face(m.face()).unwrap();
+                let rails = round
+                    .uses()
+                    .filter(|u| u.edge().fins().any(|x| on_wall(x.face)))
+                    .count();
+                assert!(rails >= 2, "{what}: {rails}");
+                tangent_to_walls(out.body(), m, balls[m.ask()], rails, what);
+            }
+            out
+        };
+        let stay = |p: Point3| p;
+        let at = feet(&done(&plain, asks(&sides), false, "plain"), stay);
+        // the picks are in front and behind along y, which this mirror leaves
+        let over = p3(0.5 * pair.apart, 0.0, 0.0);
+        let mirror = Affine::reflection(over, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let b = moved(&plain, &mirror);
+        for turned in [false, true] {
+            let what = format!("mirrored, {balls:?}, turned {turned}");
+            assert!(
+                sides.iter().all(|s| reversed_cones(&b, s) == s.len()),
+                "{what}"
+            );
+            let out = done(&b, asks(&sides), turned, &what);
+            same_feet(&feet(&out, |p| p3(pair.apart - p.x, p.y, p.z)), &at, &what);
+            // one wall alone, the first for one order of the sides and the second for the other
+            let i = usize::from(turned);
+            let what = format!("wall {i} alone, {balls:?}, turned {turned}");
+            let b = one_reversed(&pair, i);
+            let sides = pair.sides(&b);
+            assert_eq!(reversed_cones(&b, &sides[i]), sides[i].len(), "{what}");
+            assert_eq!(reversed_cones(&b, &sides[1 - i]), 0, "{what}");
+            let out = done(&b, asks(&sides), turned, &what);
+            same_feet(&feet(&out, stay), &at, &what);
+        }
+    }
+}
+
 /// A plate that leans by more than the resolution over how far it reaches from the axis is not
 /// square to it, wherever the origins are; leaned by a hair, it is. It reaches 1000 along y and
 /// leans towards x, so its edges stay on it.
@@ -686,6 +804,25 @@ fn a_plate_that_leans_over_its_reach_is_not_square() {
             "{up}: {e:?}"
         );
     }
+}
+
+/// A round plate leans by more than the resolution over its reach, and its one corner lies where
+/// the lean does not show: the reach is the whole edge's, not the corner's.
+#[test]
+fn a_round_plates_reach_is_its_whole_edges() {
+    let pair = issue();
+    // the disc's edge starts and ends 40 off the first axis and runs out to 2040 along y
+    let plate = frustum([0.0, 1000.0, -10.0], [1040.0; 2], 10.0, 0.75);
+    let bosses = [0.0, 60.0].map(|x| frustum([x, 0.0, 0.0], [25.0, 15.0], 20.0, 0.0));
+    let plain = union(&union(&plate, &bosses[0]), &bosses[1]);
+    let sides = pair.sides(&plain);
+    let far = |p: Point3| fmath::hypot(p.x, p.y);
+    let edges = plain.edges().filter(|e| far(e.start().point()) > 39.0);
+    assert!(edges.clone().count() > 0 && edges.clone().all(|e| far(e.start().point()) < 100.0));
+    // it leans towards x: 1.02e-5 over its reach, 2e-7 over its corner's, 5.2e-6 off its own edge
+    let b = told_from(&plain, (0.0, 1.0), (0.0, 5e-9));
+    let e = refused(&b, &[ask(&sides, 14.0)]);
+    assert!(matches!(e, BetweenError::EndNotSquare { .. }), "{e:?}");
 }
 
 #[test]
