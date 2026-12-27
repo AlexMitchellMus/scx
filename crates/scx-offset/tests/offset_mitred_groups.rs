@@ -618,8 +618,9 @@ fn a_spent_walk_is_passed_up() {
         .copied()
         .chain([(ball, Length::from_mm(1.0))])
         .collect();
-    for budget in [0, 1, 15, 16, 17] {
-        for asks in [&asks, &picks] {
+    for asks in [&asks, &picks] {
+        let mut over = Vec::new();
+        for budget in 0..=80 {
             let doc = Document::default();
             let settings = Settings::new().with_budget(budget);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -631,12 +632,16 @@ fn a_spent_walk_is_passed_up() {
                 "{budget}: {:?}",
                 got.as_ref().map(|m| &m.report.warnings)
             );
-            // the last steps of the walk itself, which takes 18
-            if budget >= 15 {
-                assert_eq!(got.err(), Some(OffsetError::Exhausted));
-                assert_eq!(scratch.overruns(), 1, "{budget}");
+            // the walks of the reading are on one balance: all of them together do the work it
+            // grants and at most the one charge that was refused, 2 units where the chain is read
+            if got.err() == Some(OffsetError::Exhausted) {
+                assert!(scratch.overruns() > 0, "{budget}");
+                over.push(scratch.charged().saturating_sub(budget));
             }
         }
+        assert!(over.iter().all(|&o| o <= 2), "{over:?}");
+        // (the walk over one round's chain alone takes 18, after 4 along its sides)
+        assert!(over.len() > 22, "{over:?}");
     }
 }
 
@@ -721,6 +726,57 @@ fn an_upright_under_a_smaller_rim_is_refused_by_name() {
                 "{picks:?} by {d}: {:?}",
                 got.map(|m| vol(&m.body))
             );
+        }
+    }
+}
+
+/// A corner's ball picked with its rounds, one of them in two pieces with a slot between: the rounds
+/// at the ball go back at its radius, though the ball's distance and theirs differ by a rounding.
+/// The piece beyond the slot meets none of them and goes back at the radius of its own ask.
+#[test]
+fn a_picked_ball_moves_with_a_round_a_slot_cuts() {
+    let (b, ..) = ball_corner();
+    let at = Frame::new(
+        Point3::new(10.0, -1.0, 12.0),
+        scx_num::vector3d::Vec3::Z,
+        scx_num::vector3d::Vec3::X,
+    )
+    .unwrap();
+    let size = [4.0, 9.0, 10.0].map(Length::from_mm);
+    let slot = with_cx(|cx| scx_make::block(&at, size, cx)).unwrap().body;
+    let subtract = scx_boolean::BooleanOp::Subtract;
+    let b = with_cx(|cx| scx_boolean::boolean(&b, &slot, subtract, cx))
+        .unwrap()
+        .body;
+    let (rounds, ball) = (cylinders(&b), balls(&b)[0].1);
+    assert_eq!(rounds.len(), 4);
+    let form = |r: f64| ball_corner_form(r) - 4.0 * (64.0 - spandrel(r));
+    close(vol(&b), form(3.0), "the slot");
+    for (own, by) in [(1.0, 1.0), (3.3 - 2.2, 1.1), (-1.0, -1.0)] {
+        let asks: Vec<(FaceId, Length)> = rounds
+            .iter()
+            .map(|&f| (f, Length::from_mm(by)))
+            .chain([(ball, Length::from_mm(own))])
+            .collect();
+        let done = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{own}: {e:?}"));
+        let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{own}: {report:?}");
+        close(vol(&done.body), form(3.0 - own), "moved");
+        let radius = |f: FaceId| match done.body.face(f).unwrap().surface() {
+            Surface::Cylinder(c) => c.radius().mm(),
+            s => panic!("{s:?}"),
+        };
+        let made = cylinders(&done.body);
+        assert_eq!((made.len(), balls(&done.body).len()), (4, 1));
+        let beyond = |f: FaceId| {
+            let b = done.body.face(f).unwrap().bounding_box().unwrap();
+            b.max().x < 11.0
+        };
+        assert_eq!(made.iter().filter(|&&f| beyond(f)).count(), 1);
+        for f in made {
+            let want = if beyond(f) { by } else { own };
+            assert_eq!(radius(f), 3.0 - want, "{own}");
         }
     }
 }
