@@ -8,9 +8,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, Origin};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, MadeBlend, Size, blend_with};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, Origin};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -169,8 +169,19 @@ fn a_ball_too_large_for_the_hemisphere_names_the_size_that_fits() {
             };
             assert_eq!(fits, 5.0, "{r}");
         }
-        let made = round(&half, rim.clone(), 5.0 + 1e-6, proofs).unwrap();
-        assert!((vol(&made.done.body) - ball(5.0)).abs() < 1e-6);
+        // built at the limit: the made face says so, and nothing of the part was left out
+        for r in [5.0, 5.0 + 1e-14, 5.0 + 1e-9, 5.0 + 1e-6, 5.0 + 9e-6] {
+            let made = round(&half, rim.clone(), r, proofs).unwrap();
+            assert!((vol(&made.done.body) - ball(5.0)).abs() < 1e-6);
+            assert_eq!(features_gone(&made), 0, "{r}");
+            assert!(made.done.body.removed().is_empty(), "{r}");
+            for m in &made.made {
+                let MadeBlend::Filled { size, .. } = m.blend() else {
+                    panic!("{r}: {:?}", m.blend());
+                };
+                assert_eq!(*size, scx_surface::blend::Size::Constant(mm(5.0)), "{r}");
+            }
+        }
     }
 }
 
@@ -216,6 +227,91 @@ fn a_cap_rounded_by_half_its_height_is_the_ball() {
             let flats = made.done.body.faces();
             let flats = flats.filter(|f| matches!(f.surface(), Surface::Plane(_)));
             assert_eq!(flats.count(), 1, "{case}");
+        }
+    }
+}
+
+/// A flat wider than the resolution stays, wherever the body stands and however large it is: the four
+/// sizes leave one 6.4e-5 to 2e-4 mm across. A move along the flat changes nothing in the cut's height,
+/// so the volume is that of the same round at the origin.
+#[test]
+fn a_flat_wider_than_the_resolution_stays_wherever_the_body_stands() {
+    let upright = [Vec3::Z, Vec3::X];
+    for (x, r, size) in [
+        (0.0, 10.0, 4.999_999_999_9),
+        (131_072.0, 10.0, 4.999_999_999_9),
+        (1_048_576.0, 10.0, 4.999_999_999_5),
+        (0.0, 1000.0, 499.999_999_999_999_5),
+    ] {
+        let (b, rim) = cap(Point3::new(x, 0.0, 0.0), r, 0.0, upright);
+        // to the first order in the flat's radius `a` the round holds `pi^2 a s^2` more than its ball
+        let a = (r * (r - 2.0 * size)).sqrt();
+        let want = ball(size) + PI * PI * a * size * size;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let case = format!("{x} {r} {size} {proofs:?}");
+            let made =
+                round(&b, rim.clone(), size, proofs).unwrap_or_else(|e| panic!("{case}: {e}"));
+            let out = &made.done.body;
+            crate::sc::sound(&case, out);
+            assert_eq!(out.faces().len(), 3, "{case}");
+            let got = vol(out);
+            // a flat lost would be 1.5e-7 off
+            assert!((got / want - 1.0).abs() < 1e-8, "{case}: {got} {want}");
+            assert_eq!(features_gone(&made), 0, "{case}");
+            // and at the limit itself the ball, with nothing to say
+            let made = round(&b, rim.clone(), 0.5 * r, proofs).unwrap();
+            assert_eq!(made.done.body.faces().len(), 1, "{case}");
+            assert_eq!(features_gone(&made), 0, "{case}");
+        }
+    }
+}
+
+/// A flat proved narrower than the resolution goes with a warning on it and a record that bounds what
+/// the whole round lost, not the flat alone: `pi^2 a r^2` to the first order in its radius `a`.
+#[test]
+fn a_flat_under_the_resolution_goes_with_a_record_of_the_whole_round() {
+    let upright = [Vec3::Z, Vec3::X];
+    for (x, r) in [
+        (0.0, 10.0),
+        (131_072.0, 10.0),
+        (1_048_576.0, 10.0),
+        (0.0, 0.1),
+    ] {
+        let (b, rim) = cap(Point3::new(x, 0.0, 0.0), r, 0.0, upright);
+        let flat = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap()
+            .id();
+        for wide in [1e-6, 9e-6] {
+            let size = 0.5 * r - 0.125 * wide * wide / r;
+            let a = (r * (r - 2.0 * size)).sqrt();
+            assert!(a > 0.0 && 2.0 * a < 1e-5);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let case = format!("{x} {r} {wide} {proofs:?}");
+                let made = round(&b, rim.clone(), size, proofs).unwrap();
+                crate::sc::sound(&case, &made.done.body);
+                assert_eq!(made.done.body.faces().len(), 1, "{case}");
+                let said: Vec<_> = made.done.report.warnings.iter().collect();
+                assert!(
+                    matches!(said[..], [w] if w.entity == Entity::Face(flat)
+                        && w.kind == WarningKind::FeatureRemoved { how: Removal::Collapsed }),
+                    "{case}: {said:?}"
+                );
+                let [gone] = made.done.body.removed() else {
+                    panic!("{case}: {:?}", made.done.body.removed());
+                };
+                let lost = PI * PI * a * size * size;
+                assert!(
+                    gone.bound >= lost && gone.bound < 1.001 * lost && gone.owed.is_none(),
+                    "{case}: {gone:?} {lost}"
+                );
+                let area = PI * a * a;
+                assert!(
+                    gone.area >= area && gone.area < 1.001 * area,
+                    "{case}: {gone:?}"
+                );
+            }
         }
     }
 }
