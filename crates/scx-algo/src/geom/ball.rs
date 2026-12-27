@@ -49,7 +49,8 @@ impl Ball {
     /// order only changes the last bits of its centre and radius.
     ///
     /// Points whose largest coordinate is above 1e60 or below 1e-60 are scaled by a power of two
-    /// first, so the ball holds them too. `None` also when the radius is larger than
+    /// first, so that no product overflows or loses its digits. The fit is as near as it is at
+    /// other sizes, not exact. `None` also when the radius is larger than
     /// [`f64::MAX`]. Below about 1e-307 a double has fewer digits, and a point can be outside by
     /// that rounding.
     #[must_use]
@@ -293,8 +294,9 @@ mod tests {
         }
     }
 
-    /// Points times a power of two have the ball times that power, however large or small they
-    /// are. A ball whose radius is past the largest double is refused.
+    /// Points times a power of two have the ball times that power, to rounding, where products of
+    /// their coordinates would overflow or vanish. A ball whose radius is past the largest double
+    /// is refused. Sizes where a double itself has fewer digits (below about 1e-307) are not here.
     #[test]
     fn the_ball_scales_with_its_points_at_any_size() {
         for exp in [-1000, -500, -300, -199, 199, 250, 300, 500, 1000, 1022] {
