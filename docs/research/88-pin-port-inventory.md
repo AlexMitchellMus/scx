@@ -174658,3 +174658,14 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+## PF10661 part 1 as built (12-27): the closed form of the flux takes the true cross products
+
+- PR #962 (mattiasgronlund), the first of three for issue #953. `scx_mass` `closed.rs` integrates the flux through a rectangle of a cylinder, cone, ball or torus exactly. It read the cross products of the frame's axes off the axes themselves, as for an exact rotation. Stored axes are unit and square to 8 roundings only (`AXIS_TOLERANCE`), so a part of the height above the field's zero, times the area, times those roundings was in no bound: a cone turned by 72 degrees and back, beside a far tiny cube, had a range that does not hold its volume. A false stated bound, main's own.
+- **Now** the third components of `y x z`, `z x x` and `x x y` are computed in intervals from the stored axes, and the primitive is written with them. No pad is added. Checked by hand for the four kinds, both senses and `rect`, `rect_angles` and `rect_on`: the field's turn is a cyclic permutation, so it keeps cross products.
+- **Ours:** each side of the rectangle is read once for its two corners, and a cylinder leaves out the two terms that are 0 for it. The bound is the same argument with fewer roundings.
+- The `axes` part of the pad in `rechart.rs` stays: the closed form no longer needs it, and the rest of that pad has no proof.
+- **Measured** against 60-digit volumes made from the stored frames, flat bodies turned 0 to 100 times and back beside a cube some hundred sizes away: main misses the volume of 12 of 67 cones, by up to 37 widths, and of 8 of 76 frustums, by up to 16; now none of 140 is missed, nor a cylinder, a cut torus or a ball's cap (610 ranges in all). No sign changed. A range is 0.4 % wider at the 90th percentile and 2.5 times at the worst, a cone. 3,840 ranges of bodies in general places, at widths of 1e-8 and 1e-9 of the size cubed, hold on main and here.
+- The author's proof in Rattle was not run by us.
+- Tests: scx-mass `turned_back.rs`, two in `closed.rs` (one ours: every kind and sense on axes 8 roundings off square). sampled: none. retries: none. slow-downs: none (one `enclose_volume` costs 0.003 % to 1 % fewer instructions than on main for each of eight kinds of body).
+- Still open in #953: a strip that crosses a crease or a cut, and the slit of a closed net.
