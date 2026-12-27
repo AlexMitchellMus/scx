@@ -222,7 +222,7 @@ fn line_fit(points: &[Point3], tol_3d: f64) -> Result<(LineFit, Option<[Vec3; 3]
 
 /// The least-squares line through `points` and whether they all lie within `tol_3d` of it
 /// (`smgu_BestFitLineToPoints`). The direction of a small set is as accurate as that of the
-/// same set at unit size.
+/// same set at unit size, down to about 1e-155, where the squares vanish.
 ///
 /// # Errors
 /// The eigen solve's, when it does not converge (non-finite points).
@@ -250,7 +250,8 @@ pub struct PlaneFit {
 
 /// The least-squares plane through `points` and whether they all lie within `tol_3d` of it
 /// (`smgu_BestFitPlaneToPoints`): the smallest-eigenvalue eigenvector of the scatter
-/// matrix. The normal of a small set is as accurate as that of the same set at unit size.
+/// matrix. The normal of a small set is as accurate as that of the same set at unit size, down
+/// to about 1e-155, where the squares vanish.
 ///
 /// # Errors
 /// The eigen solve's, when it does not converge (non-finite points).
