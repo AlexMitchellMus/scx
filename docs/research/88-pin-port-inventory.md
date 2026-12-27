@@ -171651,3 +171651,16 @@ on its rim, which the kernel's search has already read.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10204 as built (12-27, outside PR #782 by donmahallem): many regions, only the near pairs read
+
+- **Before:** `sheet`, `prism` and the flat face makers built a probe region for every pair of their regions to learn whether the two meet: 900 discs, 404,550 probes.
+- **Now** (`prism::first_meeting`): a box tree over the regions' outer loops gives, region by region, the later ones within 8 resolutions, and the first pair that meets ends the search. A region with no box is read against every other, as before.
+- **Why a pair left out does not meet:** `Segment::bounds` holds the whole segment (a conic's own extremes, else its control points) and a region lies in the box of its outer loop. Two regions whose boxes are over 8 resolutions apart are side by side, with that gap. It is not that the probe would skip them: its own box of a curved segment can reach far past `bounds`, and it then reads the pair.
+- **The pair named** is the one named before: first index ascending, then the second.
+- Measured against every pair read, resolutions 1e-7 to 1e-3, up to 1e8 mm out, loops of lines, circles, arcs, ellipse arcs, cubics, hyperbolas and Beziers, some with a hole: 149,928 pairs with their boxes from 1 resolution overlapped to 50 apart, and 6,000 lists of up to 29 regions (3,322 with a pair that meets): the same answer each time. Nine points on each of 1.4 million segments lie in `bounds` to 3e-13 mm.
+- **One answer changes, for the better:** a region with a pinch (`Region::with_pinches`) was taken to meet every other, however far, since the probe reads its own pinch as a touch. Beside one far off it is built now. Beside one within 8 resolutions, or overlapping, the answer is as before.
+- Time of the search alone (test build, loaded machine): 2 discs 3.9 to 0.8 us, 100 discs 15.5 ms to 39 us, 900 discs 1.9 s to 0.5 ms. Rings inside each other, whose boxes all overlap, take as long as before (300 rings, 0.30 and 0.33 s).
+- Tests: scx-make `prism`: `a_grid_of_regions_meets_only_where_two_do`, `regions_all_on_one_another_are_refused_by_the_first_two` (the author's), `a_region_with_a_pinch_does_not_meet_one_far_off`.
+- Left: `sheet` of a region with a pinch, alone or not, fails the full check (`VerticesWithinCoincidence`), on main too.
+- sampled, retries, slow-downs, forgone: none.

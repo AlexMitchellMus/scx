@@ -495,6 +495,44 @@ fn regions_all_on_one_another_are_refused_by_the_first_two() {
     assert_eq!(e, MakeError::Unsupported(want));
 }
 
+/// A plate whose triangular hole touches its side in one point, and a square 20 away: the pinch
+/// is the plate's own and no meeting of the two, whichever comes first.
+#[test]
+fn a_region_with_a_pinch_does_not_meet_one_far_off() {
+    let ring = |q: &[[f64; 2]]| -> Vec<Segment> {
+        q.iter()
+            .zip(q.iter().cycle().skip(1))
+            .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+            .collect()
+    };
+    let plate = ring(&[
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 5.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    let hole = ring(&[[10.0, 5.0], [6.0, 3.0], [6.0, 7.0]]);
+    let pinched = Region::with_pinches(plate, vec![hole], doc().resolution()).unwrap();
+    let far = square([30.0, 0.0], [35.0, 5.0]).region();
+    for list in [[pinched.clone(), far.clone()], [far, pinched]] {
+        let made = prism(
+            &list,
+            &plain(),
+            Span::new(mm(0.0), mm(2.0)),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_eq!(made.faces.solids.len(), 2);
+        let mut cx = PlainCx::new();
+        let found = scx_check::check(&made.body, &mut cx.cx(&doc()), scx_check::Scope::Full);
+        assert!(found.unwrap().is_clean());
+        // (100 - 8 + 25) 2
+        let (v, _) = volume_area(&made.body, Point3::ORIGIN);
+        assert!(rel(v, 234.0) < 1e-9, "{v}");
+    }
+}
+
 #[test]
 fn a_prism_refuses_what_extrude_refuses_and_no_regions() {
     let d = doc();

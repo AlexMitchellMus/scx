@@ -218,8 +218,9 @@ pub(crate) fn check(regions: &[Region], resolution: Resolution) -> Result<(), Ma
 }
 
 /// The first pair of `regions` (by index) that overlap, touch or cross. Only pairs whose boxes
-/// come within a few resolutions of each other are read: [`Region::new`], which [`meet`] asks,
-/// takes segments whose boxes are over six apart as apart unread.
+/// come within a few resolutions of each other are read. [`Segment::bounds`] holds the whole
+/// segment and a region lies in the box of its outer loop, so the others are further apart than
+/// that, side by side.
 fn first_meeting(regions: &[Region]) -> Result<Option<(usize, usize)>, MakeError> {
     let Some(first) = regions.first() else {
         return Ok(None);
