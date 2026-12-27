@@ -1719,7 +1719,7 @@ struct Beside<'a> {
 
 impl<'a> Beside<'a> {
     /// None yet; the axis is the one `points` go farthest along.
-    fn new(gate: Gate<'a>, points: impl Iterator<Item = Point3> + Clone) -> Self {
+    fn new(gate: Gate<'a>, points: &(impl Iterator<Item = Point3> + Clone)) -> Self {
         let along = |x: fn(Point3) -> f64| {
             let (lo, hi) = (points.clone().map(x))
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |a, x| {
@@ -5233,7 +5233,7 @@ impl<'a> Search<'a> {
             return Ok(hits);
         }
         // the points of `out`, each by its number there
-        let mut points = Beside::new(self.gate(), points);
+        let mut points = Beside::new(self.gate(), &points);
         let mut out: Vec<CurveSurfaceHit> = Vec::with_capacity(hits.len());
         'hits: for h in hits {
             if let CurveSurfaceHit::Point { t, uv, contact, .. } = h {
