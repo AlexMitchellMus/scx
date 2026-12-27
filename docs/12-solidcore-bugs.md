@@ -350,6 +350,11 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
 - [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
+
+- [`arc-almost-straight-bends-the-wrong-way`](#arc-almost-straight-bends-the-wrong-way): an arc to a point 1e-9 to 1e-7 off straight ahead can get a wrong radius, even a negative one.
+- [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
+- [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
+
 - [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
 - [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
 - [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
@@ -3394,6 +3399,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Seen: current pin.
 
 ## Low-level numbers
+
+### `arc-almost-straight-bends-the-wrong-way`
+
+**An arc to a point a hair off straight ahead can get a wrong radius, even a negative one, and end elsewhere.**
+
+- Input: cad-geom `arc_leaving`, to a point off its tangent by 1e-9 to about 1e-7 of the chord, in a direction on no axis; `biarc` then gives such an arc for opposite directions as little off the chord.
+- Truth: the radius is the chord squared over twice the point's distance from the tangent.
+- solidcore (by reading; the numbers are of scx's copy of it): the radius is taken from the chord along the side's direction, which holds the chord's own rounding, larger than the side there. Of 2,000 random biarcs whose directions are 1e-8 off opposite, about half did not arrive the way asked.
+- scx: the side is taken square to the tangent twice, and the radius from its length.
+- Evidence: scx-paths `arc_fit` `an_arc_almost_straight_ends_on_its_point`.
+- Row: none (scx right). Seen: current pin.
 
 ### `at-distance-tolerance-narrows`
 

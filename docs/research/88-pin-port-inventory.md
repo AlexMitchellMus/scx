@@ -175383,3 +175383,77 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 - One budget runs through the look at the shape, the deletion, the planes' offset and its check, and a wall declined leaves the rest of it to the route taken instead (`closed_wall`, `offset_standing`). Before, each step had the whole grant again: 24 spent of 12. The walks over faces, uses, loops and edges are stopped on what they pass over too.
 - docs/12: `blind-hole-closed-by-growing-keeps-its-place-empty`, `round-hole-moved-to-its-axis-refused`.
 - sampled: none. retries: none. slow-downs: one look at the asked faces' kinds in every `Join::Extend` offset; the convexity read (12 edges for a block) only where a wall reaches its axis.
+
+### PF10559 as built (12-27): boxes far out, four small functions (PRs #888, #898)
+
+- **`PseudoBox::are_disjoint` (#888).** The two intervals of an axis are apart only where the gap is more than what the
+  arithmetic can be off by, `64 u m`, with `m` the sum of the sizes that went in. Worked out again by hand: `7 u m` for the
+  arithmetic, and for the stored ends (Cramer's rule on the three axes) about `17 u` of the point, which an orthonormal
+  basis turns into at most `30 u m`: `37 u m` together. That holds
+  for frames near orthonormal, which every caller in the kernel makes. A skew basis can have larger errors in its ends: the
+  caller must grow such a box, as the function says.
+  Up to `m` near 140 the fixed `1e-12` still decides. Two flat boxes that cross, 1 million pairs at each distance:
+
+| from the origin | called apart before | now |
+|---|---|---|
+| 0 | 0 | 0 |
+| 1e3 | 4 | 0 |
+| 1e5 | 694,193 | 0 |
+| 1e7 | 698,652 | 0 |
+
+  On 1 million ordinary pairs at each distance the answers are the same. A test takes 43% fewer instructions. The two
+  searches that ask it (curve with curve, curve with surface) asked 6,910 and 4,894 pairs on 2,221 hits at 0, 1e3, 1e5
+  and 1e7: the same pairs dropped and the same hits, 0.1 to 0.3% fewer instructions.
+- **`add_interval`, `crossing`, `exact_product`, `signed_area` (#898).** Two spans across the seam that meet are the whole
+  period, and were a point: a defect of the pin too (docs/12 `spans-that-meet-past-the-seam-become-a-point`), so
+  the differential test names those cases. No kernel code calls `add_interval` or `crossing`. `signed_area` of fewer
+  than three points is `+0`.
+
+### PF10560 as built (12-27): arcs between two points (PR #891)
+
+- **`arc_between` (#891).** Judged by where the points lie on the arc. The pin has since fixed the same fault with a rule of
+  its own, now ours: a start off the arc moves back, an end off it moves on, each by less than half a turn; a
+  start past the arc's end or an end before its start keeps nothing. At exactly half a turn: none. What an angle is off
+  by counts a few roundings, those of a start many turns on and those of the coordinates seen from the centre. The two
+  ends' places are judged together, as an arc that closes but for the rounding has two for a point there. No kernel code calls it.
+
+### PF10553 as built (12-27): one distance from a point to a triangle in the plane (PR #887)
+
+`scx_num::line::triangle_point_distance_2d` replaces the private copies of scx-mesh (`crossed.rs`) and scx-planar
+(`tidy.rs`). It is scx-mesh's bit for bit, and within two units in the last place of scx-planar's, except that a point in
+line with a flat triangle and past its end is at its distance, where both copies said 0.
+
+### PF10559 and PF10720 as built (12-27): what a `qp` answer says (PRs #894, #976)
+
+- **`Solved`.** A solution is finite, and each row's slack with the allowance for its rounding is finite and at least `-tol`.
+  A slack that overflows says nothing of its row and no longer passes: `1e308 y >= 1.5e308` was answered `y = 1`. The
+  same rule stands in the first scan, the working set's and that of the planar fill's sectors (`SectorRows::violated`).
+  There the row held beside the patches has the same slack with its allowance as the others: its bare sum can be 0
+  where two terms cancel and their sizes overflow.
+- **`Infeasible`.** `proven` says whether it is shown or only not decided, and allows for the rounding of its own sums:
+  with coefficients of 1e8 and more it could refute rows that a `y` meets.
+- No refusal of input that is not finite: the callers in scx-blend take a `QpError` for a defect, and all three read
+  `Infeasible` as "not certified", never `proven`.
+- 20,000 random programmes: the same bits and steps, 1.6% more instructions.
+
+### PF10560 as built, second part (12-27): biarcs, and an edge's bend from above (PRs #893, #897)
+
+- **`biarc` (#893).** None where the joint is one of the two points. The joint is judged as stored: each leg is longer than
+  `1e-9` of the chord (the pin's measure) and than `1e5` times what the joint's coordinates can be off by, and the
+  stored pieces leave, meet and arrive in the directions asked: unit vectors within `1e-4` of each other, so about
+  `1e-4` radians. The author's own limit, `1e-12` of the
+  chord on the joint's coordinates, was below their rounding far from the origin.
+- **`arc_leaving`, ours, found while trying #893.** An arc to a point `1e-9` to `1e-7` off straight ahead got a wrong radius,
+  even a negative one: the side held the chord's rounding, more than itself there. docs/12
+  `arc-almost-straight-bends-the-wrong-way`.
+- 216,000 random biarcs whose directions are 0 to `1e-3` off opposite along the chord, chords of 1e-3 to 1e4 at 0, 1 and
+  1e4 from the origin: before, nearly all those exactly opposite and about half of those `1e-8` off left or arrived
+  the wrong way; now each is right or there is none. Right ones closer to opposite than about `1e-9` are given up too.
+- `fit_arcs` on 6,000 curves: 1,305,145 pieces before and 142,168 now. 2,458 curves take fewer, 10 take one to eight
+  more. Apart from that count, 1,500 curves were checked against their pieces: each is within its tolerance. Only
+  `scx-paths` calls it.
+- **`edge_bend`, `spline_curvature` (#897).** The square under the line rounds down, so the bound is one. Now the pin's
+  `over_square`: three roundings, the author's four give the same bits. Where the square or the quotient is no normal
+  double the bound is infinite, and 0 only for a zero numerator. On main only an ellipse's bound was too low (a
+  spline's has `42 u` to spare). The change is one or two units in the last place of a number compared with a budget;
+  no body is expected to change.
