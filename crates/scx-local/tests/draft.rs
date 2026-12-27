@@ -1977,7 +1977,7 @@ mod closing_arcs {
     }
 
     /// A solid in which the Full check finds nothing, and leaves nothing open but, under Prove,
-    /// two walls of one cone that share its tip and no edge.
+    /// two walls of one cone that share its tip and no edge (row PF10746).
     fn sound(body: &Brep, proofs: Proofs) {
         let settings = Settings::new().with_proofs(proofs);
         let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
