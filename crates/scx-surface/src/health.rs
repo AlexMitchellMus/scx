@@ -67,6 +67,10 @@
 //! tangent narrows to its end as the square of the way left, so of a cubic span's four rows
 //! two are the end's point and two are not. A rational row's points are its stored numerators
 //! divided by its weights, so an inner one may stand a rounding off the row's ends (PF9975).
+//! An analytic surface's image has such rows to a rounding only (PF9678), so they are the pole too
+//! where the whole net is proved to stand so near one turned about an axis through the pole that its normal keeps to that one's side ([`turned_from_pole`]): no
+//! pinch and no fold, farther than the zone from the pole. Whether the surface crosses itself
+//! is not asked there. The pin flags no such row.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -544,6 +548,10 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 /// control points are; the line's outer ends alone say nothing of a span between them. A row whose first and last differ at all, however little, is no such row:
 /// near the side it outweighs the rows left, and can cancel them there. A way whose sign its
 /// enclosure does not decide is none.
+///
+/// Where the rows' points do differ, the rows are a pole still if each is one point to a rounding and
+/// the whole net is proved to stand so near one turned about an axis through the pole that its normal
+/// keeps to that one's side, farther than the zone from the pole ([`turned_from_pole`]).
 fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2] {
     /// Row `i` along `axis` of `net`, no entries past its end.
     fn along<T: Copy>(net: &Net<T>, axis: ParamAxis, i: usize) -> Vec<T> {
@@ -553,10 +561,11 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         }
     }
     let p = s.degree(axis);
-    let ends = bezier_ends(s.knot_vector(match axis {
+    let across = match axis {
         ParamAxis::U => ParamAxis::V,
         ParamAxis::V => ParamAxis::U,
-    }));
+    };
+    let ends = bezier_ends(s.knot_vector(across));
     let runs: Vec<usize> = s
         .knot_vector(axis)
         .knots()
@@ -625,14 +634,23 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
                 })
             })
         };
-        let pole = span
+        let shape = span
             && (2..=p).contains(&m)
-            && (m..=p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&false))
+            && (m..=p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&false));
+        let exact = shape
             && (0..m).all(|k| row(k).is_some_and(one_point))
             && (m == p
                 && (0..m).all(|k| row(k).is_some_and(|i| same(i) && alike(i)))
                 && (0..=p).all(|k| row(k).is_some_and(one_weight))
                 || every_span_runs());
+        let pole = exact
+            || shape && ends.is_some() && bezier_ends(s.knot_vector(axis)).is_some() && {
+                let mut rows: Vec<_> = (0..count).map(homogeneous).collect();
+                if high {
+                    rows.reverse();
+                }
+                turned_from_pole(&rows, p, s.degree(across), m)
+            };
         if pole { m } else { 0 }
     })
 }
@@ -966,10 +984,14 @@ mod pole;
 mod procedural;
 #[path = "health/seam.rs"]
 mod seam;
+#[path = "health/turned.rs"]
+mod turned;
 
 #[cfg(test)]
 #[path = "health/tests.rs"]
 mod tests;
+
+use turned::turned_from_pole;
 
 pub use base::{crease, creased_at, flat_corner_params, flat_corners, partials_flat};
 pub use procedural::{crossings_beside, procedural_health};
