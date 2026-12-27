@@ -3473,6 +3473,118 @@ fn no_farther_place_stands_in_where_a_spoke_shrinks_to_nothing() {
     }
 }
 
+/// What `meet_edge` says of the gap `cap` leaves in `body`, a run for each of its four sides, between
+/// the side `on` and the one across; the lift of the carried seams given `error`. With `stray` a seam
+/// is carried that stands on neither side.
+fn met_on(
+    body: &Brep,
+    cap: FaceId,
+    on: FaceId,
+    stray: bool,
+    error: Option<LocalError>,
+) -> Result<bool, LocalError> {
+    use super::slide::tests::{Step, with_errors};
+    let doc = Document::default();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let of = (doc.resolution(), doc.resolution().xsect().mm());
+    let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
+    work.held = Held::of(body, &[cap]);
+    let gone = BTreeSet::from([cap]);
+    let cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
+    let runs: Vec<super::Run> = cycles[0]
+        .iter()
+        .map(|b| super::Run {
+            face: b.face,
+            bounds: vec![*b],
+            junction: b.to,
+        })
+        .collect();
+    assert_eq!(runs.len(), 4);
+    let spokes: Vec<(EdgeId, Curve)> = runs
+        .iter()
+        .map(|r| {
+            let off = |e: &scx_brep::Edge<'_>| {
+                e.ends().contains(&r.junction) && e.fins().all(|f| f.face != cap)
+            };
+            let e = body.edges().find(off).unwrap();
+            let EdgeShape::Curve { curve, .. } = e.shape() else {
+                unreachable!()
+            };
+            (e.id(), curve.clone())
+        })
+        .collect();
+    let t = runs.iter().position(|r| r.face == on).unwrap() % 2;
+    let carried: Vec<super::Carry> = stray
+        .then(|| super::Carry {
+            run: t + 1,
+            after: 0,
+            vertex: runs[t].junction,
+            seam: spokes[t].0,
+            curve: spokes[t].1.clone(),
+        })
+        .into_iter()
+        .collect();
+    let corners = work.work_box(&BTreeSet::new()).unwrap();
+    let prior = BTreeMap::new();
+    let errors = error.into_iter().map(|e| (Step::Lift, e)).collect();
+    with_errors(&stop, errors, || {
+        super::meet_edge(&mut work, &runs, &spokes, &carried, &corners, t, &prior)
+    })
+    .map(|made| made.is_some())
+}
+
+/// An error met while the carried seams are run on is the answer, though the pairs alone would have
+/// said there is no edge (the four sides of a cut pyramid meet in a point) or no one edge (half of a
+/// drum's flat, cut through its middle: the flat meets the drum as far off either way). Seams that
+/// reach no new edge are no error, and leave both answers as they are.
+#[test]
+fn an_error_of_the_carried_seams_is_told_before_any_answer_of_the_pairs() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at =
+        |s: f64, z: f64| [(-s, -s), (s, -s), (s, s), (-s, s)].map(|(x, y)| Point3::new(x, y, z));
+    let points = [at(4., 0.), at(2., 4.)].concat();
+    let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    rings.extend((0..4).map(|i| vec![i, (i + 1) % 4, (i + 1) % 4 + 4, i + 4]));
+    let cut = scx_make::polyhedron(&points, &rings, cx).unwrap().body;
+    let mm = Length::from_mm;
+    let drum = scx_make::cylinder(&upright(), mm(5.), mm(4.), cx)
+        .unwrap()
+        .body;
+    let frame = Frame::new(Point3::new(0., 3., -1.), Vec3::Z, Vec3::X).unwrap();
+    let corner = block(&frame, [20., 20., 6.], doc);
+    let half = both(&drum, &corner, scx_boolean::BooleanOp::Intersect, doc);
+    let face = |b: &Brep, test: &dyn Fn(Point3) -> bool| {
+        let on = |f: &Face<'_, Finished>| f.uses().all(|u| test(u.start().point()));
+        b.faces().find(on).unwrap().id()
+    };
+    let top = face(&cut, &|p| p.z > 3.9);
+    let side = face(&cut, &|p| p.x > 1.9 && (p.x - 4. + p.z / 2.).abs() < 1e-9);
+    let middle = face(&half, &|p| p.x.abs() < 1e-9);
+    let flat = face(&half, &|p| (p.y - 3.).abs() < 1e-9);
+
+    let spent = Budget::new(0).charge(1).unwrap_err();
+    let errors: [LocalError; 3] = [
+        LocalError::Stopped,
+        CurveError::Exhausted(spent).into(),
+        LocalDefect::NoBox.into(),
+    ];
+    assert!(errors[1].spent());
+    for stray in [false, true] {
+        let none = met_on(&cut, top, side, stray, None);
+        assert!(matches!(none, Ok(false)), "{none:?}");
+        let tied = met_on(&half, middle, flat, stray, None);
+        assert!(format!("{tied:?}").contains("Ambiguous"), "{tied:?}");
+        for e in &errors {
+            for (b, cap, on) in [(&cut, top, side), (&half, middle, flat)] {
+                let got = met_on(b, cap, on, stray, Some(e.clone()));
+                assert_eq!(format!("{:?}", got.unwrap_err()), format!("{e:?}"));
+            }
+        }
+    }
+}
+
 /// Every pair of places in [`super::Ranked`]'s order, the ends' junctions two of `body`'s.
 fn in_order(
     body: &Brep,

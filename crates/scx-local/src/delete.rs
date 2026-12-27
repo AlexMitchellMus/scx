@@ -11179,7 +11179,9 @@ fn meet_edge(
         ],
     );
     // Where the carried seams' own ends go turns on no pair, so each pair is asked with them moved.
-    let lifted = lift_seams(work, runs, carried, [t, at(t + 2)], corners);
+    // An error of the lift is the answer whatever the pairs say. Seams that do not reach the new edge
+    // are no error: a tie between the pairs is still told first.
+    let lifted = lift_seams(work, runs, carried, [t, at(t + 2)], corners)?;
     let mut prepared = None;
     let mut pieces = None;
     let (pa, pb) = if let ([pa], [pb]) = (&at_a[..], &at_b[..]) {
@@ -11199,7 +11201,7 @@ fn meet_edge(
         let (old, j) = ([[a0, a1], [b0, b1]], [ja, jb]);
         let pairs = Ranked::new(work.budget, work.stop, old, j, [at_a, at_b], tol)?;
         let mut known = prior.clone();
-        if let Ok(Some(lifted)) = &lifted {
+        if let Some(lifted) = &lifted {
             known.extend(lifted.iter().map(|(q, c)| (c.vertex, *q)));
         }
         let kept = match closing(work, &found, spokes, &known, j, &pairs, carried.is_empty())? {
@@ -11231,7 +11233,7 @@ fn meet_edge(
         return Ok(None);
     }
     let (va, vb) = (ja[0].min(ja[1]), jb[0].min(jb[1]));
-    let Some(lifted) = lifted? else {
+    let Some(lifted) = lifted else {
         return Ok(None);
     };
     let mut moved = BTreeMap::new();
@@ -11579,6 +11581,10 @@ fn lift_seams<'c>(
     main: [usize; 2],
     corners: &[Point3; 8],
 ) -> Result<Option<Vec<(Point3, &'c Carry)>>, LocalError> {
+    #[cfg(test)]
+    if let Some(e) = slide::tests::enter(work.stop, slide::tests::Step::Lift) {
+        return Err(e);
+    }
     let body = work.body;
     let mut lifted = Vec::with_capacity(carried.len());
     for c in carried {

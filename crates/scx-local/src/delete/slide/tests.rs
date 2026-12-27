@@ -32,6 +32,8 @@ pub(in crate::delete) enum Step {
     Closure,
     /// The places a slid junction could go to where the closure failed.
     Place,
+    /// The carried seams run on to the new edge.
+    Lift,
     /// The spokes' trims with a junction moved to a point, by its bits.
     Moved(VertexId, [u64; 3]),
 }
