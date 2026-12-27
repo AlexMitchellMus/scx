@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Changes, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -38,9 +40,9 @@ struct Side {
 enum Hang {
     No,
     /// Two planes that may be one, facing opposite ways: a tangent plane of a net among them, one
-    /// that was not read, or two not told apart by the rounding.
+    /// that was not read, or two that are one over a part of the foot alone.
     Open,
-    /// Two stored planes that are one, facing opposite ways.
+    /// Two stored planes that are one all over the foot, facing opposite ways.
     Shown,
 }
 
@@ -86,17 +88,45 @@ fn hangs(b: &Brep, f: FaceId, (budget, stop): (&mut Budget, &Stop)) -> Result<Ha
             None => unread += 1,
         }
     }
-    let told = opposed(&sides, zone, (budget, stop))?;
+    // (its box is wanted for a pair only)
+    let over = (sides.len() > 1).then(|| face.bounding_box()).flatten();
+    let told = opposed(&sides, over, zone, (budget, stop))?;
     // (one not read may face any of the others)
     let open = unread > 0 && unread + sides.len() > 1;
     Ok(if open { told.max(Hang::Open) } else { told })
 }
 
-/// Whether two of `sides` are one plane within `tol`, facing opposite ways.
+/// How far apart the planes `a` and `b`, which face opposite ways, lie over the box `over`: a point
+/// of one is as far from the other as the sum of its two heights, along both ways out. The height
+/// between their stored points, and what the lean of the one to the other adds from there to the
+/// box, both enclosed. Known parallel planes ask for no box; two others without one may lie anyhow.
+fn apart(a: &Side, b: &Side, over: Option<Extent3d>) -> Ivl {
+    let (n, m, p, q) = (a.out, b.out, a.at, b.at);
+    let one = |c: f64| Ivl::new(c, c);
+    let step = |from: f64, to: f64| Ivl::difference(to, from);
+    let mut gap = one(n.x) * step(p.x, q.x) + one(n.y) * step(p.y, q.y) + one(n.z) * step(p.z, q.z);
+    let lean = [(n.x, m.x), (n.y, m.y), (n.z, m.z)].map(|(n, m)| Ivl::difference(n, -m));
+    if lean.iter().all(|l| l.mag() == 0.0) {
+        return gap;
+    }
+    let Some(over) = over else {
+        return Ivl::whole();
+    };
+    let (lo, hi) = (over.min(), over.max());
+    let ends = [(lo.x, hi.x, q.x), (lo.y, hi.y, q.y), (lo.z, hi.z, q.z)];
+    for (l, (lo, hi, q)) in lean.into_iter().zip(ends) {
+        gap = gap + l * (Ivl::new(lo, hi) - one(q));
+    }
+    gap
+}
+
+/// Whether two of `sides` are one plane within `tol` over the box `over` of the foot, facing
+/// opposite ways: shown, or shown not to be, only where that holds all over it ([`apart`]).
 ///
 /// **Cost.** A unit a pair: each two once.
 fn opposed(
     sides: &[Side],
+    over: Option<Extent3d>,
     tol: f64,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Hang, OffsetError> {
@@ -110,19 +140,19 @@ fn opposed(
             if n.dot(m) >= 0.0 || n.cross(m).length() > scx_local::TANGENT_ANGLE {
                 continue;
             }
-            let d = a.at - b.at;
+            let gap = apart(a, b, over);
             let exact = a.exact && b.exact;
-            // the rounding here, and that of a point read on a curve
-            let mut slack = 8.0 * f64::EPSILON * (d.x.abs() + d.y.abs() + d.z.abs());
-            if !exact {
-                slack += 8.0 * f64::EPSILON * (reach(a.at) + reach(b.at));
-            }
-            let (p, q) = (n.dot(d).abs(), m.dot(d).abs());
-            if exact && p.max(q) + slack <= tol {
+            if exact && gap.is_finite() && gap.mag() <= tol {
                 return Ok(Hang::Shown);
             }
-            // read either way, as the two normals differ by the rounding of a tangency
-            if p.min(q) - slack <= tol {
+            // (a point read on a curve is rounded)
+            let slack = if exact {
+                0.0
+            } else {
+                8.0 * f64::EPSILON * (reach(a.at) + reach(b.at))
+            };
+            let parted = gap.is_finite() && gap.mig() > tol + slack;
+            if !parted {
                 told = Hang::Open;
             }
         }
@@ -186,6 +216,8 @@ pub(super) fn refused(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     /// Many planes that face one way are compared pair by pair, a unit each: all of it on enough
@@ -202,7 +234,7 @@ mod tests {
         let go = Stop::new();
         let scan = |sides: &[Side], limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
-            let found = opposed(sides, 1e-5, (&mut budget, stop));
+            let found = opposed(sides, None, 1e-5, (&mut budget, stop));
             (found, budget.used())
         };
         assert_eq!(scan(&sides, 4950, &go), (Ok(Hang::No), 4950));
@@ -235,6 +267,60 @@ mod tests {
                 scan(&[at(far, Vec3::X), at(off, -Vec3::X)], 1, &go).0,
                 Ok(want)
             );
+        }
+    }
+
+    /// Two planes that lean by less than the angle of a tangency are read over the foot, not where
+    /// their stored points happen to lie: z = 0 and z = x / 2^27, each stored at x 0 or 4096. They
+    /// are one near x 0 and three zones apart near x 4096, from whichever points and in either
+    /// order; over both, or no box, it stays open, unless another pair shows it. Parallel planes
+    /// need no box.
+    #[test]
+    fn leaning_planes_are_compared_over_the_foot() {
+        const LEAN: f64 = 1.0 / 134_217_728.0;
+        const FAR: f64 = 4096.0;
+        let side = |x: f64, z: f64, out: Vec3| Side {
+            at: Point3::new(x, 0.0, z),
+            out,
+            exact: true,
+        };
+        let long = Vec3::new(LEAN, 0.0, -1.0);
+        let under = long / long.length();
+        let over = |x0: f64, x1: f64| {
+            let (lo, hi) = (Point3::new(x0, -9.0, -1.0), Point3::new(x1, 9.0, 1.0));
+            Some(Extent3d::from_corners(lo, hi).unwrap())
+        };
+        let go = Stop::new();
+        let read = |sides: &[Side], over: Option<Extent3d>| {
+            opposed(sides, over, 1e-5, (&mut Budget::new(10), &go)).unwrap()
+        };
+        let (near, far) = (over(-9.0, 9.0), over(FAR - 9.0, FAR + 9.0));
+        let both = over(-9.0, FAR + 9.0);
+        for (a, b) in [(0.0, 0.0), (FAR, 0.0), (FAR, FAR), (0.0, FAR)] {
+            let (top, lean) = (side(a, 0.0, Vec3::Z), side(b, LEAN * b, under));
+            for pair in [[top, lean], [lean, top]] {
+                assert_eq!(read(&pair, near), Hang::Shown, "{a} {b}");
+                assert_eq!(read(&pair, far), Hang::No, "{a} {b}");
+                assert_eq!(read(&pair, both), Hang::Open, "{a} {b}");
+                assert_eq!(read(&pair, None), Hang::Open, "{a} {b}");
+                // a net's tangent plane is never shown
+                let net = pair.map(|s| Side { exact: false, ..s });
+                assert_eq!(read(&net, near), Hang::Open, "{a} {b}");
+                assert_eq!(read(&net, far), Hang::No, "{a} {b}");
+                // a pair told apart after it leaves it open; one shown shows it
+                let [p, q] = pair;
+                let (up, down) = (side(b, 90.0, Vec3::Z), side(a, 90.0, -Vec3::Z));
+                assert_eq!(read(&[p, q, up], both), Hang::Open, "{a} {b}");
+                assert_eq!(read(&[p, q, up, down], both), Hang::Shown, "{a} {b}");
+            }
+            for (z, want) in [(0.0, Hang::Shown), (2e-5, Hang::No)] {
+                let (top, flat) = (side(a, 0.0, Vec3::Z), side(b, z, -Vec3::Z));
+                for pair in [[top, flat], [flat, top]] {
+                    for over in [near, far, both, None] {
+                        assert_eq!(read(&pair, over), want, "{a} {b} {z}");
+                    }
+                }
+            }
         }
     }
 }
