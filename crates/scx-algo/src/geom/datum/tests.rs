@@ -478,6 +478,54 @@ fn axes_of_any_length_and_a_small_angle_give_their_plane() {
     assert_close(*f.x(), v(-1.0, 1.0, 1.0) / 3f64.sqrt(), 1e-15);
 }
 
+/// Two axes with a small coordinate each, below every `f64` once the axis is made unit: the
+/// numbers as given say which leans further, along any two axes and with either sign.
+#[test]
+fn axes_whose_tilt_a_unit_vector_loses_give_their_plane() {
+    // `k` of the tilt along `i` and `j`, and a third coordinate as long as the first or none
+    let axis = |i: usize, j: usize, long: [f64; 2], k: f64| {
+        Vec3::from_array([0, 1, 2].map(|at| {
+            if at == i {
+                long[0] * 1e308
+            } else if at == j {
+                k * 1e-20
+            } else {
+                long[1] * 1e308
+            }
+        }))
+    };
+    for (i, j) in [(0, 1), (1, 0), (1, 2), (2, 1), (2, 0), (0, 2)] {
+        for long in [[1.0, 0.0], [-1.0, 0.0], [1.0, 1.0], [1.0, -0.5]] {
+            for (k, l) in [(2.0, 1.0), (-2.0, -1.0), (1.0, -1.0)] {
+                let (a, b) = (axis(i, j, long, k), axis(i, j, long, l));
+                assert_refuses(plane_from_axes(ORIGIN, a, a), DatumError::NoDirection);
+                assert_refuses(plane_new(ORIGIN, a, a), DatumError::NoDirection);
+                let (want, _) = exact_cross(a, b).expect("two axes");
+                for (a, b, want) in [(a, b, want), (b, a, -want), (a, -b, -want)] {
+                    let f = plane_from_axes(ORIGIN, a, b).expect("two axes");
+                    assert_close(*f.z(), want, 1e-15);
+                    let f = plane_new(ORIGIN, a, b).expect("a normal and an axis");
+                    assert_close(*f.y(), want, 1e-15);
+                }
+            }
+        }
+    }
+    let (a, b) = (v(1e308, 2e-20, 0.0), v(1e308, 1e-20, 0.0));
+    for (a, b, up) in [(a, b, -Z), (b, a, Z)] {
+        assert_eq!(*plane_from_axes(ORIGIN, a, b).expect("two axes").z(), up);
+        assert_eq!(*plane_new(ORIGIN, a, b).expect("two axes").y(), up);
+        // three points hold them, and a line only the unit vector, which lost the tilt
+        let (p, q) = (a.to_point(), b.to_point());
+        let f = plane_through_points(ORIGIN, p, q, &finest());
+        assert_eq!(f.map(|f| *f.z()), Ok(up));
+        let l = Line::new(ORIGIN, a).expect("a line");
+        assert_refuses(
+            plane_through_line_and_point(&l, q, &finest()),
+            DatumError::PointOnAxis,
+        );
+    }
+}
+
 /// Two directions a few units in the last place apart, neither a rounded multiple of the other:
 /// the numbers as given say on which side the second lies, also where the unit vectors do not.
 #[test]

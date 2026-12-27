@@ -282,7 +282,7 @@ impl Line {
 pub fn plane_from_axes(origin: Point3, x: Vec3, y: Vec3) -> Result<Frame> {
     check_finite(&[origin], &[x, y])?;
     let unit = unit_or_no_direction(x)?;
-    let normal = match clear_cross(*unit, y, MADE_UNIT + CROSS) {
+    let normal = match clear_cross(*unit, y, MADE_UNIT + CROSS, LEAST_OF_UNIT) {
         Some(cross) => cross,
         None => turn(Point3::ORIGIN, x.to_point(), y.to_point()).ok_or(DatumError::NoDirection)?,
     };
@@ -346,7 +346,7 @@ pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame> {
     // `normal × x` is as long as the part of `x` square to the normal. Where that is clear of
     // rounding the part is too: the rounding of `normal · x` moves it along the normal, and
     // `frame` removes that. Else the part is `(normal × x) × normal`, from the exact product.
-    let across = if clear_cross(*unit, x, MADE_UNIT + CROSS).is_some() {
+    let across = if clear_cross(*unit, x, MADE_UNIT + CROSS, LEAST_OF_UNIT).is_some() {
         let x = mid_range(x).ok_or(DatumError::NoDirection)?;
         x - *unit * unit.dot(x)
     } else {
@@ -462,20 +462,25 @@ const DIFFERENCE: usize = 1;
 /// a vector and its multiple rounded to `f64` are parallel.
 const CROSS: usize = 3;
 
+/// What [`cross_rounding`] adds for numbers below the normal range, whose rounding is absolute:
+/// half of the least `f64` for a coordinate of a vector as given, brought to [`mid_range`], or a
+/// product. The other factor, below `2^501`, multiplies it, so for the four factors and the
+/// products of a coordinate it is below `2^503` of them, and in the length below `2^504`.
+const LEAST: f64 = f64::from_bits((1023 + 504 - 1074) << 52);
+/// [`LEAST`] where a factor is a unit vector: the same rounding was made before [`mid_range`]
+/// scaled it by up to `2^501`, up to three times ([`HELD_UNIT`]), so a coordinate can be all
+/// lost. Below `2^(503 + 501 + 2)` of the least `f64`.
+const LEAST_OF_UNIT: f64 = f64::from_bits((1023 + 1006 - 1074) << 52);
+
 /// The most that the rounding moves `u × v`, as a length. `roundings` is the count for one
-/// product: those of its two factors and [`CROSS`].
+/// product: those of its two factors and [`CROSS`]; `least` is [`LEAST`] or [`LEAST_OF_UNIT`].
 ///
 /// A coordinate of the cross product is `a b - c d`. Each of the two products has a relative
 /// error of at most `gamma(roundings)` ([`gamma`]), so the coordinate is off by at most
 /// `gamma(roundings) (|a b| + |c d|)`. The length of these three sums is at most
 /// `2 / sqrt(3) |u| |v|`. The vectors have coordinates below `2^501`
 /// ([`mid_range`]).
-fn cross_rounding(u: Vec3, v: Vec3, roundings: usize) -> f64 {
-    // A number below the normal range has an absolute error in place of a relative one: half of
-    // the least `f64` for a factor, which the other factor, below `2^501`, multiplies. For the
-    // four factors and the products of a coordinate it is thus below `2^503` of them, and below
-    // `2^504` in the length: `2^(504 - 1074)`.
-    let least = f64::from_bits((1023 + 504 - 1074) << 52);
+fn cross_rounding(u: Vec3, v: Vec3, roundings: usize, least: f64) -> f64 {
     let [a, b] = [u, v].map(|w| w.map(f64::abs));
     let sums = Vec3::new(
         a.y * b.z + a.z * b.y,
@@ -485,14 +490,14 @@ fn cross_rounding(u: Vec3, v: Vec3, roundings: usize) -> f64 {
     length_at_any_size(sums) * gamma(roundings) + least
 }
 
-/// `u × v` times a power of two, or `None` when it is not longer than its own rounding
+/// `u × v` of two unit vectors times a power of two, or `None` when it is not longer than its own rounding
 /// ([`cross_rounding`], which gives the count `roundings`): the vectors are then parallel as far
 /// as `f64` can tell, and the direction of the product is only rounding. This is no tolerance:
 /// it does not depend on the lengths of the vectors.
 fn crossed(u: Vec3, v: Vec3, roundings: usize) -> Option<Vec3> {
     let (u, v) = (mid_range(u)?, mid_range(v)?);
     let cross = u.cross(v);
-    (length_at_any_size(cross) > cross_rounding(u, v, roundings)).then_some(cross)
+    (length_at_any_size(cross) > cross_rounding(u, v, roundings, LEAST_OF_UNIT)).then_some(cross)
 }
 
 /// `v` times the power of two that brings its largest coordinate below `2^501` and, for a normal
@@ -511,11 +516,11 @@ fn length_at_any_size(v: Vec3) -> f64 {
 }
 
 /// `u × v` times a power of two where its rounding ([`cross_rounding`]) turns it by less than
-/// [`CLEAR`], else `None`: it is then to be read exactly ([`turn`]).
-fn clear_cross(u: Vec3, v: Vec3, roundings: usize) -> Option<Vec3> {
+/// [`CLEAR`], else `None`: it is then to be read exactly ([`turn`]). `least` as there.
+fn clear_cross(u: Vec3, v: Vec3, roundings: usize, least: f64) -> Option<Vec3> {
     let (u, v) = (mid_range(u)?, mid_range(v)?);
     let cross = u.cross(v);
-    (length_at_any_size(cross) * CLEAR > cross_rounding(u, v, roundings)).then_some(cross)
+    (length_at_any_size(cross) * CLEAR > cross_rounding(u, v, roundings, least)).then_some(cross)
 }
 
 /// The sine of the angle that rounding may turn a cross product by before it is read exactly.
@@ -617,10 +622,15 @@ fn turn(a: Point3, b: Point3, c: Point3) -> Option<Vec3> {
 }
 
 /// The direction of `direction × (p - origin)`, `direction` a unit vector that holds the
-/// rounding of [`HELD_UNIT`]. `None` when `p` is on the line but for that rounding and that of
+/// rounding of [`HELD_UNIT`] and of [`LEAST_OF_UNIT`]. `None` when `p` is on the line but for that rounding and that of
 /// its own coordinates.
 fn turn_off_line(origin: Point3, direction: Vec3, p: Point3) -> Option<Vec3> {
-    if let Some(cross) = clear_cross(direction, p - origin, HELD_UNIT + DIFFERENCE + CROSS) {
+    if let Some(cross) = clear_cross(
+        direction,
+        p - origin,
+        HELD_UNIT + DIFFERENCE + CROSS,
+        LEAST_OF_UNIT,
+    ) {
         return Some(cross);
     }
     let (u, w) = (
@@ -628,9 +638,14 @@ fn turn_off_line(origin: Point3, direction: Vec3, p: Point3) -> Option<Vec3> {
         difference(origin, p),
     );
     let unit = Expansion::of(gamma(HELD_UNIT));
+    // and what the unit vector lost below the normal range, times the distance along it
+    let least = w
+        .iter()
+        .fold(Expansion::of(0.0), |sum, w| sum.add(&size(w)));
+    let least = least.mul(&Expansion::of(4.0 * f64::from_bits(1)));
     let mut slack = p.to_array().map(half_gaps);
     for (gaps, w) in slack.iter_mut().zip(&w) {
-        let turned = size(w).mul(&unit);
+        let turned = size(w).mul(&unit).add(&least);
         *gaps = gaps.each_ref().map(|gap| gap.add(&turned));
     }
     if off_multiples(&u, &w, &slack) {
@@ -838,7 +853,7 @@ pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -
         return Err(DatumError::CollinearPoints);
     }
     // far along the line, the rounding of the distance can be more than the tolerance
-    let normal = match clear_cross(ab, c - a, 2 * DIFFERENCE + CROSS) {
+    let normal = match clear_cross(ab, c - a, 2 * DIFFERENCE + CROSS, LEAST) {
         Some(cross) => cross,
         None => turn(a, b, c).ok_or(DatumError::CollinearPoints)?,
     };
@@ -888,7 +903,7 @@ pub fn midplane(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Frame> {
     }
     let s = if na.dot(nb) > 0.0 { 1.0 } else { -1.0 };
     let normal = na + nb * s;
-    if clear_cross(na, nb, 2 * HELD_UNIT + CROSS).is_none() {
+    if clear_cross(na, nb, 2 * HELD_UNIT + CROSS, LEAST_OF_UNIT).is_none() {
         // the line is far off and rounding moves it: the bisector as the points the same
         // distance from both, which asks for no line
         let mid = a.origin().midpoint(b.origin());
@@ -1122,7 +1137,7 @@ pub fn plane_along_path(
         .iter()
         .zip(directions.iter().skip(1))
         .filter(|(a, b)| a != b)
-        .map(|(a, b)| cross_rounding(**a, **b, 2 * HELD_UNIT + CROSS))
+        .map(|(a, b)| cross_rounding(**a, **b, 2 * HELD_UNIT + CROSS, LEAST))
         .sum();
     if tilt_within(spanned.length(), ext, tol) || spanned.length() <= rounding {
         return Err(DatumError::NoDirection);
