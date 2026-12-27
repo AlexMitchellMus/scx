@@ -172,7 +172,7 @@ fn crescent() -> Brep {
 
 /// The mesh of `b` at `chord` is closed (every directed edge is matched by its reverse once
 /// the points are welded) and faces outward (a positive enclosed volume close to the body's).
-fn closed_outward(b: &Brep, chord: f64) {
+fn closed_outward(b: &Brep, chord: f64) -> scx_tess::Mesh {
     let spec = MeshTolerance::chord(chord)
         .spec(size(b), b.resolution())
         .unwrap();
@@ -223,6 +223,7 @@ fn closed_outward(b: &Brep, chord: f64) {
         signed > 0.0 && (signed - v).abs() < 1e-2 * v,
         "chord {chord}: the mesh encloses {signed}, the body {v}"
     );
+    mesh
 }
 
 /// Pin `thin_planar_crescent_meshes_without_boundary_refusal` and
@@ -237,4 +238,88 @@ fn a_thin_planar_crescent_meshes_closed_without_refusal() {
         whole(&b, MeshTolerance::chord(chord), &format!("chord {chord}"));
         closed_outward(&b, chord);
     }
+}
+
+/// A point loop has no sides. When a lattice site lands there, only the
+/// shared vertex may occupy that site (#643).
+#[test]
+fn the_ball_resting_on_a_plate_keeps_its_point_of_contact() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::fmath::sin_cos;
+    use std::f64::consts::PI;
+
+    let z = [0., 0., 1.];
+    let x = [1., 0., 0.];
+    let check = |axis, degrees: f64, scale: f64, dx: f64| {
+        let doc = Document::default();
+        let plate = block(
+            &at([dx - 10. * scale, -10. * scale, 0.], z, x),
+            [mm(20. * scale); 3],
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let origin = [dx, 0., 25. * scale];
+        let base = at(origin, axis, [0., 1., 0.]);
+        let (sin, cos) = match degrees {
+            90. => (1., 0.),
+            180. => (0., -1.),
+            270. => (-1., 0.),
+            _ => sin_cos(degrees.to_radians()),
+        };
+        let direction = base.dir_to_world(Vec3::new(cos, sin, 0.));
+        let f = Frame::new(base.origin(), base.z().as_vec(), direction).unwrap();
+        let ball = sphere(&f, mm(5. * scale), &doc).unwrap().body;
+        let touch = Point3::new(dx, 0., 20. * scale);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let joined = boolean(&plate, &ball, BooleanOp::Union, &mut cx)
+                .unwrap()
+                .body;
+            scx_check::contract(&joined, &mut cx, scx_check::Contacts::Refused).unwrap();
+            let v = volume(
+                &joined,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut scratch,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap()
+            .value;
+            let expected = (8000. + 500. * PI / 3.) * scale * scale * scale;
+            assert!(
+                (v - expected).abs() < expected * 1e-9,
+                "{degrees} {proofs:?}: {v}"
+            );
+            let mesh = closed_outward(&joined, 0.03 * scale);
+            let mut plate_corner = false;
+            let mut ball_corner = false;
+            for t in &mesh.triangles {
+                let ps = t.map(|i| mesh.positions[i as usize]);
+                if ps.iter().any(|&p| (p - touch).length() < 1e-8 * scale) {
+                    if ps.iter().any(|p| p.z > touch.z + 1e-8 * scale) {
+                        ball_corner = true;
+                    } else {
+                        plate_corner = true;
+                    }
+                }
+            }
+            assert!(
+                plate_corner && ball_corner,
+                "lost contact at {degrees} {proofs:?}"
+            );
+        }
+    };
+    for seam in [
+        0., 15., 22.5, 30., 37., 45., 60., 90., 90.0001, 120., 135., 180., 270.,
+    ] {
+        check(x, seam, 1., 0.);
+        check([scx_num::fmath::cos(PI / 6.), 0., 0.5], seam, 1., 0.);
+    }
+    for scale in [0.001, 10000.] {
+        check(x, 0., scale, 0.);
+    }
+    check(x, 45., 1., 1e6);
 }

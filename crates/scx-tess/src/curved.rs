@@ -1991,6 +1991,8 @@ pub(crate) struct Points {
     pub(crate) xy: Vec<Point2>,
     /// Each loop's points in loop order, `[from, to)` of [`Points::order`] per loop.
     rings: Vec<(usize, usize)>,
+    /// Isolated boundary vertices have no side to keep a lattice point away.
+    point_loops: Vec<u32>,
     /// The loops' points in loop order: a point two loops touch at, or one a loop passes twice
     /// (a slit's), is one point named in each place ([`Points::weld`]).
     order: Vec<u32>,
@@ -2433,6 +2435,7 @@ impl Points {
             .iter_mut()
             .flatten()
             .chain(self.order.iter_mut())
+            .chain(self.point_loops.iter_mut())
         {
             *i = *alias.get(*i as usize)?;
         }
@@ -2449,6 +2452,7 @@ impl Points {
         self.pole.clear();
         self.segments.clear();
         self.rings.clear();
+        self.point_loops.clear();
         self.order.clear();
         self.fans.clear();
         self.ring.clear();
@@ -2600,7 +2604,7 @@ impl Points {
         for i in self.ring.iter_mut().flat_map(|r| r.0.iter_mut()) {
             *i = *at.get(*i as usize)?;
         }
-        for i in &mut self.order {
+        for i in self.order.iter_mut().chain(&mut self.point_loops) {
             *i = *at.get(*i as usize)?;
         }
         keep(&mut self.uv, gone);
@@ -2793,6 +2797,9 @@ fn close_sphere_chart(
         None
     };
     let segments = graded.as_ref().map_or(nv, |v| v.len() as u32 + 1);
+    // The poles now belong to the outer ring.
+    s.point_loops
+        .retain(|&i| i as usize != south && i as usize != north);
     let from = s.order.len();
     for (pole, v, dir) in [(south, 0., 1.), (north, 1., -1.)] {
         let u = start + v;
@@ -3271,7 +3278,8 @@ pub(crate) fn gather(
         }
         let to = s.uv.len();
         match to - from {
-            0 | 1 => {}
+            0 => {}
+            1 => s.point_loops.push(from as u32),
             // Two points (a loop out along a straight edge and back, as a union leaves where a
             // wall touches the other solid along a line, PF4305) are a slit: its side given
             // both ways, the face on both sides of it, as the pin's `cdt::slits` reads a side
@@ -5595,6 +5603,8 @@ fn lattice(
     if rules.most.is_finite()
         && !rules.shaped
         && !rules.ask.is_set()
+        // The rectangular grid has no clearance check for a contact inside the box.
+        && s.point_loops.is_empty()
         && let Some(points) = structured(rules, surface, lo, hi, s)
     {
         for uv in points {
@@ -6319,6 +6329,13 @@ pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
 /// first): those [`clear_of`] reads for a row of lattice points `y1 - y0` tall.
 pub(crate) fn near_row(s: &Points, y0: f64, y1: f64, near: &mut Vec<[u32; 2]>) {
     near.clear();
+    // Only the clearance query sees a zero-length side. A point contact
+    // neither crosses the row nor constrains a side of the triangulation.
+    for &i in &s.point_loops {
+        if s.uv.get(i as usize).is_some_and(|p| y0 <= p.y && p.y <= y1) {
+            near.push([i, i]);
+        }
+    }
     for &[a, b] in &s.segments {
         let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
             continue;
