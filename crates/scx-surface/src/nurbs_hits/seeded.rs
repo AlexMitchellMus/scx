@@ -74,7 +74,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Halt, Job, Search, TOUCH_REL, a_turn_on, order, proved_apart};
+use super::{Halt, Job, Search, TOUCH_REL, a_turn_on, order};
 use crate::gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
@@ -672,7 +672,7 @@ impl Search<'_> {
     }
 
     /// `roots` without those a stretch of `stretches` holds: inside it (on a closed curve,
-    /// also a turn on, as [`Self::stretches`] joins one across the start), or not [`proved_apart`] from
+    /// also a turn on, as [`Self::stretches`] joins one across the start), or not [`Gate::apart`](super::Gate::apart) from
     /// one of its ends with the curve by the face from there on to it ([`Self::one_visit`]).
     /// `false` where that is proved neither way: the certified search's to answer.
     fn outside(
@@ -681,17 +681,23 @@ impl Search<'_> {
         stretches: &[Extent1d],
         budget: &mut Budget,
     ) -> Result<bool, Halt> {
+        let gate = self.gate();
+        let ends: Vec<_> = (stretches.iter())
+            .map(|t| (t, [t.min(), t.max()].map(|e| gate.place(e))))
+            .collect();
         let mut kept = Vec::with_capacity(roots.len());
         'roots: for r in roots.drain(..) {
-            for t in stretches {
+            let here = gate.place(r.t);
+            for (t, ends) in &ends {
                 let holds = |at: Ivl| t.min() <= at.lo && at.hi <= t.max();
                 if holds(Ivl::from(r.t)) || (self.closed && holds(a_turn_on(r.t))) {
                     continue 'roots;
                 }
-                for e in [t.min(), t.max()] {
-                    if proved_apart(self.c, [e, r.t], self.tol) {
+                for end in ends {
+                    if gate.apart(end, &here, budget)? {
                         continue;
                     }
+                    let e = end.t;
                     let near = [(self, r.uv.to_array())];
                     match self.one_visit([e.min(r.t), e.max(r.t)], &near, budget)? {
                         Some(true) => continue 'roots,
@@ -1121,7 +1127,7 @@ impl Search<'_> {
 
     /// What the curve does from the root `l` on to the next one, `r`: on a closed curve `across` its
     /// start, `l` the last and `r` the first of the turn. Two not proved farther than `tol` from each
-    /// other in space ([`proved_apart`]) are one place or two by proof alone ([`Self::one_visit`]).
+    /// other in space ([`Gate::apart`](super::Gate::apart)) are one place or two by proof alone ([`Self::one_visit`]).
     /// Two proved farther are of one run where the curve's middle between them lies within `tol` of
     /// the surface, the pin's sample ([`Self::one_run`], owed with the seeds,
     /// `Owed::CurveSurfaceSeeds`); where the middle of either half is proved off the surface all the
@@ -1137,7 +1143,7 @@ impl Search<'_> {
         /// The way between the two and its two halves.
         const HALVES: usize = 3;
         let near = [l.uv, r.uv].map(|uv| (self, uv.to_array()));
-        if self.close(l, r) {
+        if self.close(l, r, budget)? {
             // both ways round, each at its own number: no turn is taken off
             let at = if across { [r.t, l.t] } else { [l.t, r.t] };
             return Ok(match self.one_visit(at, &near, budget)? {
@@ -1159,8 +1165,9 @@ impl Search<'_> {
     }
 
     /// Whether two roots are not proved farther than `tol` from each other in space.
-    fn close(&self, l: &Root, r: &Root) -> bool {
-        !proved_apart(self.c, [l.t, r.t], self.tol)
+    fn close(&self, l: &Root, r: &Root, budget: &mut Budget) -> Result<bool, Halt> {
+        let gate = self.gate();
+        Ok(!gate.apart(&gate.place(l.t), &gate.place(r.t), budget)?)
     }
 
     /// [`Self::between`] of two groups of roots taken as one each, where they meet: the root `l` that
@@ -1177,9 +1184,9 @@ impl Search<'_> {
     ) -> Result<Between, Halt> {
         let way = self.between(last, first, across, budget)?;
         Ok(match way {
-            Between::Same if !self.close(l, r) => Between::Run,
+            Between::Same if !self.close(l, r, budget)? => Between::Run,
             // close, though the curve goes farther off between them: by proof
-            Between::Run if self.close(l, r) => self.between(l, r, across, budget)?,
+            Between::Run if self.close(l, r, budget)? => self.between(l, r, across, budget)?,
             way => way,
         })
     }
@@ -1395,8 +1402,9 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
 
-    use super::super::{Search, proved_apart};
+    use super::super::{Search, across_parts, with_stretches};
     use super::{Between, Cell, Local, Reading, Root};
+    use crate::error::SurfaceError;
     use crate::intersect::{
         Contact, CurveSurfaceHit, intersect_curve_ranged, intersect_curve_ranged_seeded,
     };
@@ -2472,14 +2480,18 @@ mod tests {
     #[test]
     fn places_a_rounding_past_the_tolerance_are_one_where_the_curve_stays() {
         let (c, ce) = slow(&[-1.0, 0.0, 3.0 / 32.0, 1.0].map(|t| (t, 0.0)));
-        assert!(!proved_apart(&c, [0.0, NEARLY], 1e-6));
-        assert!(proved_apart(&c, [-NEARLY, NEARLY], 1e-6));
         let s = sheet(0.0);
         let Surface::Nurbs(n) = &s else { panic!() };
         let hulls = s.hulls().unwrap();
         let clip = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
         let stop = Stop::new();
         let search = Search::new(&c, &ce, n, &hulls, clip, 1e-6, &stop).unwrap();
+        let apart = |a: f64, b: f64| {
+            let gate = search.gate();
+            let budget = &mut Budget::unlimited();
+            gate.apart(&gate.place(a), &gate.place(b), budget).unwrap()
+        };
+        assert!(!apart(0.0, NEARLY) && apart(-NEARLY, NEARLY));
         let [first, second] = [0.0, NEARLY].map(|t| {
             let [u, v] = search.float_foot(t, [4.0, 4.0]).unwrap();
             let uv = Point2::new(u, v);
@@ -2493,6 +2505,84 @@ mod tests {
         let stretch = Extent1d::new(-1.0, 0.0).unwrap();
         assert!(search.outside(&mut roots, &[stretch], budget).unwrap());
         assert!(roots.is_empty());
+    }
+
+    /// t2's review 1347A (PF9667): the curve through the sheet halfway along each of its `n` spans, each
+    /// crossing about two tolerances from the next. Told apart, every place is enclosed once however
+    /// many it is compared with, a unit each beside one for every pair, wherever hits are compared:
+    /// in one search, with the stretches along a side (both arms), and across a seam's parts. With no
+    /// budget left, or stopped, none of them tells anything.
+    #[test]
+    fn crossings_told_apart_are_enclosed_once_each_and_charged() {
+        let s = sheet(0.0);
+        let Surface::Nurbs(net) = &s else { panic!() };
+        let hulls = s.hulls().unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        for n in [16_u32, 64, 256] {
+            let z = |i| if i % 2 == 0 { 1e-3 } else { -1e-3 };
+            let at: Vec<_> = (0..=n).map(|i| (f64::from(i), z(i))).collect();
+            let (c, ce) = slow(&at);
+            let halfway = || (0..n).map(|i| f64::from(i) + 0.5);
+            let stretch = |t: f64| Extent1d::new(t, t + 0.125).unwrap();
+            // four stretches past the crossings of interest, on the curve
+            let along = [0.0, 1.0, 2.0, 3.0].map(stretch);
+            let ask = |stop: &Stop, budget: &mut Budget| {
+                let search = Search::new(&c, &ce, net, &hulls, clip, 1e-6, stop).unwrap();
+                let root = |t: f64| {
+                    let uv = Point2::new(4.0, 4.0);
+                    Root { t, uv, gap: 0.0 }
+                };
+                let hits = || -> Vec<_> {
+                    halfway()
+                        .map(|t| {
+                            search
+                                .point_hit(t, Point2::new(4.0, 4.0), Contact::Crossing)
+                                .unwrap()
+                        })
+                        .collect()
+                };
+                let mut used = Vec::new();
+                let mut told = Vec::new();
+                let mut from = budget.used();
+                let mut note = |got: Result<usize, SurfaceError>, budget: &Budget| {
+                    used.push(budget.used() - from);
+                    from = budget.used();
+                    told.push(got);
+                };
+                let got = search.dedup(hits(), budget);
+                note(got.map(|h| h.len()).map_err(Into::into), budget);
+                let mut roots: Vec<_> = halfway().map(root).collect();
+                let got = search.outside(&mut roots, &along, budget);
+                note(got.map(|_| roots.len()).map_err(Into::into), budget);
+                let on = (&s, &**net);
+                let got = with_stretches(&c, &ce, on, clip, &along, hits(), 1e-6, budget, stop);
+                note(got.map(|h| h.len() - along.len()), budget);
+                let parts = [clip, clip];
+                let found = (hits().into_iter().enumerate())
+                    .map(|(i, h)| (i % 2, h, Some(Point2::new(4.0, 4.0))))
+                    .collect();
+                let got = across_parts(&c, &ce, on, &parts, found, 1e-6, budget, stop);
+                note(got.map(|h| h.len()), budget);
+                (told, used)
+            };
+            let (told, used) = ask(&Stop::new(), &mut Budget::unlimited());
+            assert!(
+                told.iter().all(|t| matches!(t, Ok(k) if *k == n as usize)),
+                "{told:?}"
+            );
+            let n = u64::from(n);
+            let (pairs, ends) = (n * (n - 1) / 2, 8);
+            let beside = n * ends + n + ends;
+            assert_eq!(used, [pairs + n, beside, beside, pairs + n]);
+            let (told, _) = ask(&Stop::new(), &mut Budget::new(0));
+            let spent = |t: &_| matches!(t, Err(SurfaceError::Exhausted(_)));
+            assert!(told.iter().all(spent), "{told:?}");
+            let stop = Stop::new();
+            stop.set();
+            let (told, _) = ask(&stop, &mut Budget::unlimited());
+            let stopped = |t: &_| matches!(t, Err(SurfaceError::Stopped));
+            assert!(told.iter().all(stopped), "{told:?}");
+        }
     }
 
     /// t2's review 1342C (PF9667): a thin ellipse through a flat wall at two places 0.77 tolerances
