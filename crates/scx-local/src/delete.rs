@@ -985,6 +985,7 @@ fn planning<'a, 'b>(
         given: BTreeMap::new(),
         images: BTreeMap::new(),
         touching: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
