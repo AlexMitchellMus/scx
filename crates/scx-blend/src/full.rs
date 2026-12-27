@@ -59,6 +59,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -742,8 +743,12 @@ impl Corner {
                 self.side(outline, &under, run[0], needed, budget, stop)?,
                 self.side(outline, &under, run[1], needed, budget, stop)?,
             ];
-            let mut deepest = 0.0_f64;
-            let mut first = f64::INFINITY;
+            // the wall must come this far down
+            let limit = needed - zone;
+            let mut deepest = Ivl::from(0.0);
+            let mut first = Ivl::from(f64::INFINITY);
+            // an edge whose depth is not known well enough to tell
+            let mut unsure = None;
             let bounds = wall_outlines
                 .iter()
                 .enumerate()
@@ -758,25 +763,42 @@ impl Corner {
                 }
                 let ends = [e.start().point(), e.end().point()];
                 let [shallow, deep] = if curve.as_line().is_some() {
-                    under.depths(ends)
+                    under.depths(ends.map(|p| under.place(p))).map(Ivl::from)
                 } else {
                     under
                         .curve_depths(curve, interval, budget, stop)?
                         .ok_or(FullError::Unread { edge: e.id() })?
                 };
                 // clear of the run, or on the side of it where the middle face is
-                if deep <= 0.0 {
+                if deep.lo <= 0.0 {
+                    if deep.hi > under.near {
+                        return Err(FullError::Unread { edge: e.id() });
+                    }
                     continue;
                 }
-                deepest = deepest.max(deep);
+                if deep.lo < limit && limit <= deep.hi {
+                    unsure = Some(e.id());
+                }
+                deepest = Ivl::new(deepest.lo.max(deep.lo), deepest.hi.max(deep.hi));
                 // The edges leaving the ends of the run trim the round. They count for
                 // the greatest depth above, but their zero depth at the corner is no limit.
                 if e.ends().iter().any(|v| ends_of_run.contains(v)) {
                     continue;
                 }
-                first = first.min(shallow);
+                if shallow.lo < limit && limit <= shallow.hi {
+                    unsure = Some(e.id());
+                }
+                first = first.pointwise_min(shallow);
             }
-            reaches = reaches.min(deepest.min(first));
+            let [short, long] = [deepest.lo.min(first.lo), deepest.hi.min(first.hi)];
+            if let Some(edge) = unsure
+                && short < limit
+                && limit <= long
+            {
+                return Err(FullError::Unread { edge });
+            }
+            // both on one side of the limit, so the middle is too
+            reaches = reaches.min(Ivl::new(short, long).mid());
             contacts.push(Contact {
                 under,
                 own,
@@ -867,15 +889,17 @@ struct Contact {
 }
 
 impl Contact {
-    /// The point at `place` on the line.
-    fn point(&self, place: f64) -> Point3 {
-        self.under.at + self.under.along * place + self.under.down * self.needed
+    /// The place and the depth under `other`'s run of the point at `place` on this line. No point
+    /// in space is made on the way: far out it would be rounded by more than is asked here.
+    fn seen(&self, place: f64, other: &Under) -> [f64; 2] {
+        let own = self.under.along * place + self.under.down * self.needed;
+        other.off((self.under.at - other.at) + own)
     }
 
-    /// How far inside this strip `p` is, against each of its four sides. Two lines of contact
-    /// within `zone` of each other are one, and neither strip takes the other's.
-    fn inside(&self, p: Point3, zone: f64) -> [f64; 4] {
-        let [place, depth] = self.under.place(p);
+    /// How far inside this strip a point at `place`, `depth` is, against each of its four sides.
+    /// Two lines of contact within `zone` of each other are one, and neither strip takes the
+    /// other's.
+    fn inside(&self, [place, depth]: [f64; 2], zone: f64) -> [f64; 4] {
         let [from, to] = self.width;
         [
             depth + zone,
@@ -889,7 +913,7 @@ impl Contact {
     fn taken(&self, other: &Self, zone: f64) -> Option<[f64; 2]> {
         let [s, t] = self.line;
         let (mut from, mut to) = (s, t);
-        let [at_s, at_t] = [s, t].map(|x| other.inside(self.point(x), zone));
+        let [at_s, at_t] = [s, t].map(|x| other.inside(self.seen(x, &other.under), zone));
         for (g, h) in at_s.into_iter().zip(at_t) {
             if g < 0.0 && h < 0.0 {
                 return None;
@@ -991,8 +1015,8 @@ impl Contact {
         };
         let frame = plane.frame();
         let is_wall = |place: f64| {
-            let p = self.under.at + self.under.along * place + self.under.down * depth;
-            let p = p - frame.origin();
+            let own = self.under.along * place + self.under.down * depth;
+            let p = (self.under.at - frame.origin()) + own;
             let uv = Point2::new(p.dot(*frame.x()), p.dot(*frame.y()));
             matches!(filled.contains_uv(uv), Some(UvSide::Inside | UvSide::Near))
         };
@@ -1012,7 +1036,8 @@ impl Contact {
 
     /// How much of the wall `other` leaves this ball: down to the other's line, at its nearest.
     fn left(&self, other: &Self) -> f64 {
-        let [left, _] = self.under.depths(other.line.map(|s| other.point(s)));
+        let ends = other.line.map(|s| other.seen(s, &self.under));
+        let [left, _] = self.under.depths(ends);
         if left.is_finite() {
             left.clamp(0.0, self.needed)
         } else {
@@ -1129,9 +1154,9 @@ struct Under {
 const NO_DEPTHS: [f64; 2] = [f64::INFINITY, f64::NEG_INFINITY];
 
 impl Under {
-    /// Least and greatest depth of the straight segment under the run.
-    fn depths(&self, ends: [Point3; 2]) -> [f64; 2] {
-        let [[s, y], [t, z]] = ends.map(|p| self.place(p));
+    /// Least and greatest depth under the run of the straight segment between two places and
+    /// depths.
+    fn depths(&self, [[s, y], [t, z]]: [[f64; 2]; 2]) -> [f64; 2] {
         let [from, to] = self.stretch;
         let (lo, hi) = (s.min(t).max(from), s.max(t).min(to));
         if lo > hi {
@@ -1147,7 +1172,11 @@ impl Under {
 
     /// The place and the depth of a point.
     fn place(&self, p: Point3) -> [f64; 2] {
-        let v = p - self.at;
+        self.off(p - self.at)
+    }
+
+    /// The place and the depth of a point `v` from [`Under::at`].
+    fn off(&self, v: Vec3) -> [f64; 2] {
         [v.dot(self.along), v.dot(self.down)]
     }
 
@@ -1170,7 +1199,8 @@ impl Under {
     }
 
     /// The places where the curve may pass `depth`: halved until a piece is clear of it, or as
-    /// level with it as `near`. `None` where a piece's extent is not read.
+    /// level with it as `near`, for all that is known of its depths. The places enclose it.
+    /// `None` where a piece's extent is not read.
     // perf: some twenty halvings for each crossing
     fn curve_level(
         &self,
@@ -1186,7 +1216,7 @@ impl Under {
         while let Some([lo, hi]) = pieces.pop() {
             pay(1, budget, stop)?;
             let spans = [self.down, self.along];
-            let [Some([high, low]), Some(places)] =
+            let [Some([high, low]), Some([left, right])] =
                 self.spans(curve, [lo, hi], spans, budget, stop)?
             else {
                 let Some(two) = halves(lo, hi).filter(|_| hi - lo > least) else {
@@ -1195,20 +1225,20 @@ impl Under {
                 pieces.extend(two);
                 continue;
             };
-            if low < depth - self.near || high > depth + self.near {
+            if low.hi < depth - self.near || high.lo > depth + self.near {
                 continue;
             }
-            match halves(lo, hi).filter(|_| low - high > self.near) {
+            match halves(lo, hi).filter(|_| low.lo - high.hi > self.near) {
                 Some(two) => pieces.extend(two),
-                None => out.push(places),
+                None => out.push([left.lo, right.hi]),
             }
         }
         Ok(Some(out))
     }
 
     /// The least and the greatest of a piece of a curve along each of `ways`: place (`along`) or
-    /// depth (`down`). `None` where its outermost points are not found: its ends alone do not
-    /// enclose it.
+    /// depth (`down`), each enclosed, read from [`Under::at`] and not from points in space.
+    /// `None` where they are not found: its ends alone do not enclose the piece.
     fn spans(
         &self,
         curve: &Curve,
@@ -1216,23 +1246,20 @@ impl Under {
         ways: [Vec3; 2],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<[Option<[f64; 2]>; 2], FullError> {
+    ) -> Result<[Option<[Ivl; 2]>; 2], FullError> {
         let mut out = [None; 2];
         for (d, out) in ways.into_iter().zip(&mut out) {
-            let ends = curve
-                .ends_along_within(lo, hi, d, budget, stop)
+            *out = curve
+                .reach_along_within((lo, hi), d, self.at, budget, stop)
                 .map_err(FullError::curve)?;
-            *out = ends.map(|ends| {
-                let [x, y] = ends.map(|p| (p - self.at).dot(d));
-                [x.min(y), x.max(y)]
-            });
         }
         Ok(out)
     }
 
     /// Both extrema of a curve can lie past the ends. Halve a piece that crosses an end until
-    /// it is inside, outside, cannot change either bound or is one point to `near`. `None` where
-    /// a piece's extent is not read.
+    /// it is inside, outside, cannot change either bound or is one point to `near`, for all that
+    /// is known of it. The least and the greatest depth, each enclosed. `None` where a piece's
+    /// extent is not read.
     // perf: two reads of a piece's outermost points, some twenty halvings at each place
     // where the curve passes an end, with closed forms on circles and ellipses
     fn curve_depths(
@@ -1241,9 +1268,9 @@ impl Under {
         interval: &Extent1d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<[f64; 2]>, FullError> {
+    ) -> Result<Option<[Ivl; 2]>, FullError> {
         let [from, to] = self.stretch;
-        let [mut least, mut greatest] = NO_DEPTHS;
+        let [mut least, mut greatest] = NO_DEPTHS.map(Ivl::from);
         let shortest = interval.length() * SHORTEST;
         let mut pieces = vec![[interval.min(), interval.max()]];
         while let Some([lo, hi]) = pieces.pop() {
@@ -1259,19 +1286,19 @@ impl Under {
                 pieces.extend(two);
                 continue;
             };
-            if right < from || left > to {
+            if right.hi < from || left.lo > to {
                 continue;
             }
-            if high >= least && low <= greatest {
+            if high.lo >= least.lo && low.hi <= greatest.hi {
                 continue;
             }
-            let inside = left >= from && right <= to;
-            let point = right - left <= self.near && low - high <= self.near;
+            let inside = left.lo >= from && right.hi <= to;
+            let point = right.lo - left.hi <= self.near && low.lo - high.hi <= self.near;
             if let Some(two) = halves(lo, hi).filter(|_| !inside && !point) {
                 pieces.extend(two);
             } else {
-                least = least.min(high);
-                greatest = greatest.max(low);
+                least = least.pointwise_min(high);
+                greatest = Ivl::new(greatest.lo.max(low.lo), greatest.hi.max(low.hi));
             }
         }
         Ok(Some([least, greatest]))
@@ -1437,7 +1464,7 @@ mod tests {
                 assert_eq!((depths, level), (None, None), "[{a}, {b}]");
                 continue;
             }
-            let [least, greatest] = depths.unwrap();
+            let [least, greatest] = depths.unwrap().map(Ivl::mid);
             assert!((least - 19.9).abs() < 1e-9, "{least}");
             assert!((greatest - 19.9 - 250.0 / 36.0).abs() < 1e-9, "{greatest}");
             let met = joined(level.unwrap());
@@ -1475,12 +1502,78 @@ mod tests {
             let over = Extent1d::new(a, b).unwrap();
             let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
             let depths = under.curve_depths(&curve, &over, &mut budget, &stop);
-            let least = depths.unwrap().map(|[least, _]| least);
-            assert_eq!(least, is_read.then_some(20.0 - h), "{out} [{a}, {b}]");
+            let depths = depths.unwrap();
+            assert_eq!(depths.is_some(), is_read, "{out} [{a}, {b}]");
+            if let Some([least, _]) = depths {
+                assert!(least.lo <= 20.0 - h && 20.0 - h <= least.hi, "{least:?}");
+                assert!(least.hi - least.lo < 1e-12, "{least:?}");
+            }
             for depth in [20.0 - ZONE, 20.0, 20.0 + ZONE] {
                 let level = under.curve_level(&curve, &over, depth, &mut budget, &stop);
                 let met = level.unwrap().map(|met| !met.is_empty());
                 assert_eq!(met, is_read.then_some(true), "{out} [{a}, {b}] at {depth}");
+            }
+        }
+    }
+
+    /// An edge whose depth `20 + h (2 - 8u + 7u^2)` over the place `10 u` changes by less than
+    /// the coordinates' step `h = 2^-17` at `2^35`. Its least is `20 - 2h/7`, and it passes the
+    /// first of the three lines at two places wherever the wall is. Weighed, it dips deeper.
+    #[test]
+    fn a_dip_below_the_step_of_the_coordinates_is_read() {
+        let h = 1.0 / 131_072.0;
+        for (weights, least) in [
+            (None, Some(20.0 - 2.0 * h / 7.0)),
+            (Some(vec![1.0, 2.0, 1.0]), None),
+        ] {
+            let mut seen: Vec<[Vec<[f64; 2]>; 3]> = Vec::new();
+            for out in [0.0, 1e6, 34_359_738_368.0] {
+                for stretch in [[0.0, 10.0], [ZONE, 10.0 - ZONE]] {
+                    let under = Under {
+                        at: Point3::new(0.0, out, 0.0),
+                        along: Vec3::new(1.0, 0.0, 0.0),
+                        down: Vec3::new(0.0, 1.0, 0.0),
+                        stretch,
+                        near: NEAR * ZONE,
+                    };
+                    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                    let points = [(0.0, 2.0), (5.0, -2.0), (10.0, 1.0)]
+                        .map(|(x, over)| [x, out + 20.0 + over * h, 0.0]);
+                    let n = NurbsCurve::<3>::new(knots, points.to_vec(), weights.clone());
+                    let curve = Curve::from(n.unwrap());
+                    let over = Extent1d::new(0.0, 1.0).unwrap();
+                    let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+                    let depths = under.curve_depths(&curve, &over, &mut budget, &stop);
+                    let [got, _] = depths.unwrap().unwrap();
+                    assert!(got.hi - got.lo < 1e-12 && got.hi < 20.0, "{out} {got:?}");
+                    if let Some(want) = least {
+                        assert!(got.lo <= want && want <= got.hi, "{out} {got:?}");
+                    }
+                    let needed = 20.000_009;
+                    let level = [needed - ZONE, needed, needed + ZONE].map(|depth| {
+                        let met = under.curve_level(&curve, &over, depth, &mut budget, &stop);
+                        met.unwrap().unwrap()
+                    });
+                    seen.push(level);
+                }
+            }
+            let first = &seen[0];
+            if least.is_some() {
+                assert_eq!(first[0].len(), 8, "{:?}", first[0]);
+                for place in [4.227_956_17, 7.200_615_26] {
+                    let holds = |x: &[f64; 2]| x[0] <= place + 1e-8 && place - 1e-8 <= x[1];
+                    assert!(first[0].iter().any(holds), "{place}: {:?}", first[0]);
+                }
+            }
+            assert!(first.iter().take(2).all(|met| !met.is_empty()), "{first:?}");
+            for level in &seen {
+                for (met, want) in level.iter().zip(first) {
+                    assert_eq!(met.len(), want.len(), "{met:?} for {want:?}");
+                    for (a, b) in met.iter().zip(want) {
+                        let same = (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+                        assert!(same, "{a:?} for {b:?}");
+                    }
+                }
             }
         }
     }
