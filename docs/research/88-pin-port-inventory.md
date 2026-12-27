@@ -174806,8 +174806,9 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - **`Solved`.** A solution is finite, and each row's slack with the allowance for its rounding is finite and at least `-tol`.
   A slack that overflows says nothing of its row and no longer passes: `1e308 y >= 1.5e308` was answered `y = 1`. The
-  same rule stands in the first scan, the working set's and that of the planar fill's sectors (`SectorRows::violated`,
-  the row held beside the patches too).
+  same rule stands in the first scan, the working set's and that of the planar fill's sectors (`SectorRows::violated`).
+  There the row held beside the patches has the same slack with its allowance as the others: its bare sum can be 0
+  where two terms cancel and their sizes overflow.
 - **`Infeasible`.** `proven` says whether it is shown or only not decided, and allows for the rounding of its own sums:
   with coefficients of 1e8 and more it could refute rows that a `y` meets.
 - No refusal of input that is not finite: the callers in scx-blend take a `QpError` for a defect, and all three read
@@ -174818,7 +174819,8 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - **`biarc` (#893).** None where the joint is one of the two points. The joint is judged as stored: each leg is longer than
   `1e-9` of the chord (the pin's measure) and than `1e5` times what the joint's coordinates can be off by, and the
-  stored pieces leave, meet and arrive within `1e-4` of the directions asked. The author's own limit, `1e-12` of the
+  stored pieces leave, meet and arrive in the directions asked: unit vectors within `1e-4` of each other, so about
+  `1e-4` radians. The author's own limit, `1e-12` of the
   chord on the joint's coordinates, was below their rounding far from the origin.
 - **`arc_leaving`, ours, found while trying #893.** An arc to a point `1e-9` to `1e-7` off straight ahead got a wrong radius,
   even a negative one: the side held the chord's rounding, more than itself there. docs/12
@@ -174827,7 +174829,8 @@ line with a flat triangle and past its end is at its distance, where both copies
   1e4 from the origin: before, nearly all those exactly opposite and about half of those `1e-8` off left or arrived
   the wrong way; now each is right or there is none. Right ones closer to opposite than about `1e-9` are given up too.
 - `fit_arcs` on 6,000 curves: 1,305,145 pieces before and 142,168 now. 2,458 curves take fewer, 10 take one to eight
-  more. Of 1,500 curves checked, each lies within its tolerance of the pieces. Only `scx-paths` calls it.
+  more. Apart from that count, 1,500 curves were checked against their pieces: each is within its tolerance. Only
+  `scx-paths` calls it.
 - **`edge_bend`, `spline_curvature` (#897).** The square under the line rounds down, so the bound is one. Now the pin's
   `over_square`: three roundings, the author's four give the same bits. Where the square or the quotient is no normal
   double the bound is infinite, and 0 only for a zero numerator. On main only an ellipse's bound was too low (a

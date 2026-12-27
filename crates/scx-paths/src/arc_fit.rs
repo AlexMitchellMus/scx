@@ -65,7 +65,8 @@ const ROOM: f64 = 0.99;
 
 /// How many times the rounding of its joint a leg of a [`biarc`] is at least.
 const LEG: f64 = 1e5;
-/// The most a [`biarc`]'s stored pieces turn (radians) from the directions asked or from each other.
+/// The most a [`biarc`]'s stored pieces turn from the directions asked or from each other: the
+/// distance of the unit vectors, about the angle in radians.
 const TURNED: f64 = 1e-4;
 
 /// The segment from `a` leaving along `t` to `b`: the circular arc tangent to `t` at `a` through
