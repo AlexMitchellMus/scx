@@ -64,6 +64,7 @@
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::Arc;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
 use scx_curve::{ChartKind, Circle, Curve, Curve2, ParamShift};
@@ -105,7 +106,11 @@ pub(crate) struct PairAsked {
     pub(crate) crease: u64,
     /// The units set aside for the proof asked last (`cross::HALVES_SHARE`), taken off its grant as
     /// if spent, and the pair's shared edges, which that proof reads; `None` where it is not asked.
-    pub(crate) last: Option<(u64, Vec<EdgeId>)>,
+    pub(crate) last: Option<(u64, Arc<Vec<EdgeId>>)>,
+    /// The units the proof asked last was handed and whether it proved the pair, for a test to see that
+    /// it was asked; `None` where it was not.
+    #[cfg(test)]
+    pub(crate) settled: Option<(u64, bool)>,
 }
 
 /// The gaps' findings and what they left undecided.
@@ -1912,7 +1917,7 @@ mod tests {
             .collect();
         let net = scx_nurbs_surface::Net::new(3, 3, pts).unwrap();
         let net = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(2), net, None).unwrap();
-        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let s = Surface::Nurbs(Arc::new(net));
         for (dir, over) in [(1.0, (0.0, 1.0)), (-1.0, (-1.0, 0.0))] {
             let line = scx_curve::Line2::new(
                 Point2::new(0.0, 0.0),
@@ -2033,7 +2038,6 @@ mod tests {
 #[cfg(test)]
 mod trim_tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
-    use std::sync::Arc;
 
     use scx_brep::{Document, Draft};
     use scx_curve::Line2;

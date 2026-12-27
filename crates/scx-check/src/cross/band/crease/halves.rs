@@ -81,7 +81,7 @@ const BLOCK: usize = 1024;
 const STILL: [Ivl; 3] = [Ivl::new(0.0, 0.0); 3];
 
 /// The most units the cells on one of the faces may spend, a limit of the proof's own: past it the
-/// pair is left to the search, as where a cell cannot be decided. A choice of method: the most any
+/// pair stays as the search left it, as where a cell cannot be decided. A choice of method: the most any
 /// pair it decides was seen to take is 40,176. A budget that ends before it ends the pair
 /// ([`HalvesEnd::Exhausted`]).
 const WORK: u64 = 1 << 16;
@@ -89,7 +89,7 @@ const WORK: u64 = 1 << 16;
 /// The most units of a pair's grant kept for this proof: the cells on either net.
 pub(in crate::cross) const SHARE: u64 = 2 * WORK;
 
-/// Why [`halves_clean`] gives no answer, which the pair then has none of either.
+/// Why [`halves_clean`] gives no answer: the pair stays open, as the search left it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cross) enum HalvesEnd {
     /// The caller's budget ran out in the proof, on its last cell too.
@@ -155,10 +155,7 @@ fn halves_within<'a>(
     let (Some(on_a), Some(on_b)) = (poles(a, budget, stop)?, poles(b, budget, stop)?) else {
         return Ok(false);
     };
-    budget
-        .charge((shared.len() / READS) as u64)
-        .map_err(|_| HalvesEnd::Exhausted)?;
-    let shared = &shared.iter().copied().collect();
+    let shared = &index_of(shared.iter().copied(), budget, stop)?;
     for (faces, nets) in [([a, b], [&on_a, &on_b]), ([b, a], [&on_b, &on_a])] {
         let room = budget.remaining();
         let mut own = Budget::new(room.min(work));
@@ -197,7 +194,7 @@ pub(in crate::cross) fn may_part(
     let (Some(on_a), Some(on_b)) = (poles(a, budget, stop)?, poles(b, budget, stop)?) else {
         return Ok(false);
     };
-    let shared = &shared.iter().copied().collect();
+    let shared = &index_of(shared.iter().copied(), budget, stop)?;
     let may = Parted::by([a, b], [&on_a, &on_b], shared, allowed, budget, stop).is_some()
         || Parted::by([b, a], [&on_b, &on_a], shared, allowed, budget, stop).is_some();
     stop.check().map_err(|_| HalvesEnd::Cancelled)?;
@@ -673,6 +670,31 @@ fn step(k: usize, budget: &mut Budget, stop: &Stop) -> Option<()> {
     Some(())
 }
 
+/// The edges `shared` by their ids, a walk of [`step`]s: its stop is looked at and its units charged
+/// before each block is read.
+///
+/// # Errors
+///
+/// [`HalvesEnd`] where `budget` ran out or `stop` was set on the way.
+fn index_of(
+    shared: impl Iterator<Item = EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, HalvesEnd> {
+    let mut all = BTreeSet::new();
+    for (k, e) in shared.enumerate() {
+        if step(k, budget, stop).is_none() {
+            return Err(if stop.is_set() {
+                HalvesEnd::Cancelled
+            } else {
+                HalvesEnd::Exhausted
+            });
+        }
+        all.insert(e);
+    }
+    Ok(all)
+}
+
 /// The use `face` has of each of the edges `shared`, in the face's order, a unit each beside the
 /// walk's ([`step`]); `None` where it uses one twice (a seam) or not at all.
 fn uses_of<'a>(
@@ -916,6 +938,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::cross::{keep_for_last, without_the_share};
     use crate::{Finding, Undecided, Why};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{
@@ -1291,6 +1314,101 @@ mod tests {
         assert_eq!(whole, Ok(true));
     }
 
+    /// The pair's edges are read in blocks of 64, the stop looked at and a unit charged before each past
+    /// the first: a budget that ends or a stop set on the way leaves the rest of a large joint unread,
+    /// whether the pair is asked to keep units for the proof or the proof itself.
+    #[test]
+    fn a_large_joint_is_read_in_blocks() {
+        let (b, shared) = split(512, 1, [HALF, MIRRORED], 0.0);
+        let run = |limit, stop_at: usize| {
+            let (mut budget, stop, mut read) = (Budget::new(limit), Stop::new(), 0);
+            let edges = shared.iter().copied().inspect(|_| {
+                read += 1;
+                if read == stop_at {
+                    stop.set();
+                }
+            });
+            let all = index_of(edges, &mut budget, &stop).map(|all| all.len());
+            (all, budget.used(), read)
+        };
+        // the edge whose turn it is has been taken from the list when its block is refused
+        assert_eq!(run(7, 0), (Ok(512), 7, 512));
+        assert_eq!(run(6, 0), (Err(HalvesEnd::Exhausted), 7, 449));
+        assert_eq!(run(0, 0), (Err(HalvesEnd::Exhausted), 1, 65));
+        assert_eq!(run(7, 2), (Err(HalvesEnd::Cancelled), 0, 65));
+        assert_eq!(run(7, 200), (Err(HalvesEnd::Cancelled), 3, 257));
+
+        // two units for the poles, and three of the seven for the edges
+        let faces: Vec<Face<'_>> = b.faces().collect();
+        let (faces, zone) = ([faces[0], faces[1]], b.resolution().zone().mm());
+        let mut asked = crate::gaps::PairAsked {
+            allowed: zone,
+            ..Default::default()
+        };
+        let shared = Arc::new(shared);
+        let mut ask = |left: u64, stop: &Stop| {
+            let mut budget = Budget::new(1 << 12);
+            budget.record((1 << 12) - left);
+            let ended = keep_for_last(faces, &shared, &mut budget, stop, &mut asked);
+            (ended, without_the_share(&budget, &asked).1)
+        };
+        let stop = Stop::new();
+        assert_eq!(ask(5, &stop), (Err(HalvesEnd::Exhausted), 0));
+        let mut proof = Budget::new(5);
+        let ended = answer_within(WORK, &b, &shared, &mut proof);
+        assert_eq!((ended, proof.used()), (Err(HalvesEnd::Exhausted), 6));
+        stop.set();
+        assert_eq!(ask(5, &stop), (Err(HalvesEnd::Cancelled), 5));
+        assert!(asked.last.is_none());
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    /// What is set aside for the proof is taken from what is left once it is known that a plane may part
+    /// the nets, on a grant partly used too: nothing is set aside that was spent, and the proof is
+    /// handed all the pair has not spent.
+    #[test]
+    fn the_share_is_taken_from_what_the_poles_leave() {
+        let (b, edge) = joined([HALF, MIRRORED], 0.0);
+        let faces: Vec<Face<'_>> = b.faces().collect();
+        let (faces, zone) = ([faces[0], faces[1]], b.resolution().zone().mm());
+        let (shared, stop) = (Arc::new(vec![edge]), Stop::new());
+        let mut read = Budget::new(16);
+        assert_eq!(may_part(faces, &shared, zone, &mut read, &stop), Ok(true));
+        let read = read.used();
+        assert_eq!(read, 4);
+        for (grant, left) in [(8, 4), (8, 5), (8, 6), (64, 4), (64, 5), (64, 7), (64, 64)] {
+            let mut budget = Budget::new(grant);
+            budget.record(grant - left);
+            let mut out = crate::gaps::Found::default();
+            out.asked.allowed = zone;
+            let kept = keep_for_last(faces, &shared, &mut budget, &stop, &mut out.asked);
+            assert_eq!(kept, Ok(()), "{left} of {grant}");
+            let (share, list) = out.asked.last.as_ref().unwrap();
+            assert!(Arc::ptr_eq(list, &shared));
+            let unspent = left - read;
+            assert_eq!(*share, (unspent / 2).min(grant / 4), "{left} of {grant}");
+            assert_eq!(budget.used(), grant - unspent + share);
+            // the search ends here: what it spent and the proof is handed make the grant
+            let (spent, handed) = without_the_share(&budget, &out.asked);
+            assert_eq!((spent, handed), (grant - unspent, unspent));
+            // and with the search run out, the proof is handed the share and no more
+            budget.record(grant);
+            assert_eq!(
+                without_the_share(&budget, &out.asked),
+                (grant - share, *share)
+            );
+        }
+        let mut budget = Budget::new(8);
+        budget.record(5);
+        let asked = &mut crate::gaps::PairAsked {
+            allowed: zone,
+            ..Default::default()
+        };
+        let short = keep_for_last(faces, &shared, &mut budget, &stop, asked);
+        assert_eq!(short, Err(HalvesEnd::Exhausted));
+        assert_eq!(without_the_share(&budget, asked), (8, 0));
+    }
+
     /// The first open cell of a joint in 128 pieces asks 127 units to be held against them. A budget
     /// that lacks one of them walks none of their ends and does not ask the face; the last one
     /// buys the walk.
@@ -1303,8 +1421,8 @@ mod tests {
             assert_eq!(ended, Err(HalvesEnd::Exhausted), "{limit}");
             tests
         };
-        assert_eq!([run(395), run(521)], [0, 0]);
-        assert!(run(522) > 0);
+        assert_eq!([run(394), run(520)], [0, 0]);
+        assert!(run(521) > 0);
     }
 
     /// A stop ends the search for an edge's image, and the allowance it falls back to is not read.
@@ -1386,12 +1504,15 @@ mod tests {
         }
     }
 
-    /// The proof is asked after the search and on units the search never had: a budget the search
-    /// runs out of leaves the pair decided, one too small for both leaves it open for the budget.
+    /// Two faces of the loft to a tangent tip, a pair whose search runs out: from one budget on, a unit
+    /// under which the pair is open for the budget, the proof is asked after the search, on units set
+    /// aside from it, and settles the pair.
     #[test]
-    fn the_proof_has_its_share_where_the_search_runs_out() {
-        let (b, _) = joined([HALF, MIRRORED], 0.0);
-        let pair: Vec<FaceId> = b.faces().map(Face::id).collect();
+    fn the_proof_settles_a_pair_whose_search_runs_out() {
+        let text = include_str!("../../../../tests/data/loft_tangent_tip.scx.txt");
+        let limits = scx_record::Limits::default();
+        let b = scx_record::read_text(text, &Document::default(), limits).unwrap();
+        let pair: Vec<FaceId> = b.faces().map(Face::id).take(2).collect();
         let run = |limit| {
             let (mut budget, stop) = (Budget::new(limit), Stop::new());
             let touch = crate::cross::Touching::Unasked;
@@ -1399,29 +1520,35 @@ mod tests {
             let f = f.unwrap();
             assert!(f.list.is_empty(), "{limit}: {:?}", f.list);
             assert!(budget.used() <= limit, "{limit}: {}", budget.used());
-            (f.undecided, budget.used())
+            f
         };
-        let (open, whole) = run(1 << 24);
-        assert!(open.is_empty(), "{open:?}");
-        let clean: Vec<u64> = (1..32)
-            .map(|k| whole * k / 32)
-            .filter(|&limit| {
-                let open = run(limit).0;
-                let spent = |u: &Undecided| {
-                    matches!(
-                        u,
-                        Undecided::FacesCross {
-                            why: Why::Exhausted,
-                            ..
-                        }
-                    )
-                };
-                assert!(open.iter().all(spent), "{limit} of {whole}: {open:?}");
-                open.is_empty()
-            })
-            .collect();
-        assert!(!clean.is_empty(), "never on less than {whole}");
-        assert!(!run(8).0.is_empty());
+        let (mut short, mut enough) = (6000, 7000);
+        while enough - short > 1 {
+            let mid = u64::midpoint(short, enough);
+            if run(mid).undecided.is_empty() {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        let (open, clean) = (run(short), run(enough));
+        // a unit less in the grant is at most one less for the proof, which then lacks its last
+        let [Some((lacks, false)), Some((has, true))] = [open, clean].map(|f| {
+            let spent = |u: &Undecided| {
+                matches!(
+                    u,
+                    Undecided::FacesCross {
+                        why: Why::Exhausted,
+                        ..
+                    }
+                )
+            };
+            assert!(f.undecided.iter().all(spent), "{:?}", f.undecided);
+            f.asked.settled
+        }) else {
+            panic!("the proof is asked on both, and settles the pair on the larger alone");
+        };
+        assert!(lacks < has && has < enough / 4, "{lacks} {has} of {enough}");
     }
 
     /// Between the search and the proof: a pair the search left open for its budget is settled by the
