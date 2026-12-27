@@ -616,6 +616,44 @@ fn both_ends_on_one_ball() {
     }
 }
 
+/// One ball about the first wall's axis ends both posts at both ends, so that the first wall has
+/// two square rims, and each belongs to the ball's own side it lies on. The filling stands from
+/// the lower side to the upper, whichever wall is named first and whichever way an axis runs,
+/// which turns the order the ends are met in.
+#[test]
+fn a_ball_about_one_axis_caps_both_ends() {
+    // about the first wall's axis or the second's, and which way each axis runs
+    for (g, second, [up_a, up_b]) in [
+        (STD, false, [true, true]),
+        (STD, true, [false, false]),
+        (OTHERS[0], true, [true, false]),
+        (OTHERS[1], false, [false, true]),
+    ] {
+        let ([a, b], d, _) = g;
+        let what = format!("{g:?}, about the second {second}, axes {up_a} {up_b}");
+        let post = |x: f64, r: f64, up: bool| {
+            let (from, way) = if up { (-80.0, 1.0) } else { (80.0, -1.0) };
+            cylinder([x, 0.0, from], [0.0, 0.0, way], r, 160.0)
+        };
+        let mid = [if second { d } else { 0.0 }, 0.0, 0.0];
+        let pole = if second {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let two = [post(0.0, a, up_a), post(d, b, up_b)];
+        let body = bowed(g, &two.map(|p| common(&p, &ball(mid, 60.0, pole))));
+        let (top, bottom) = (on_ball(mid, 60.0, true), on_ball(mid, 60.0, false));
+        let added = over_section(g, |x, y| top(x, y) - bottom(x, y));
+        let mut asked = asks(&body, g);
+        built_by(&body, &asked, g, added, 1e-8, &what);
+        for ask in &mut asked {
+            ask.sides.reverse();
+        }
+        built_by(&body, &asked, g, added, 1e-8, &format!("{what}, swapped"));
+    }
+}
+
 /// The cone of half-angle `half` (radians) from `apex` along `axis`, `length` long.
 fn cone(apex: [f64; 3], axis: [f64; 3], half: f64, length: f64) -> Brep {
     let z = Vec3::new(axis[0], axis[1], axis[2]);

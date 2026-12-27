@@ -131,6 +131,8 @@ pub(super) struct Rim {
     pub(super) height: f64,
     /// The height of an arc square to the axes, enclosed.
     pub(super) level: Ivl,
+    /// Points of it, within the strip where any was found, each with how near it is known.
+    on: Vec<(Point3, f64)>,
     /// The surface it lies on, where that is no plane square to the axes.
     pub(super) lid: Option<Lid>,
     /// The arc's span about the axis: where it starts and how far it turns, up to `2 pi`.
@@ -371,13 +373,18 @@ impl<'a> Wall<'a> {
                     continue;
                 };
                 let (lo, hi) = (interval.min(), interval.max());
-                let at = curve.point(interval.mid());
+                let known = scx_brep::need::reach(edge.accuracy(), body.resolution());
+                let on = strip.points(
+                    seat,
+                    [interval.mid(), lo, hi].map(|t| curve.point(t)),
+                    known,
+                );
                 if let (Some(across), Some((level, span))) =
                     (other, rim(&edge, seat, strip, zone * STRAY))
                 {
                     let lid = if tilted(body, across, seat) {
                         let mut work = Work { budget, stop };
-                        Lid::read(body, seat, ground, (edge.id(), across), at, &mut work)?
+                        Lid::read(body, seat, ground, (edge.id(), across), &on, &mut work)?
                     } else {
                         None
                     };
@@ -386,6 +393,7 @@ impl<'a> Wall<'a> {
                         across,
                         height: level.mid(),
                         level,
+                        on,
                         lid,
                         span,
                     };
@@ -451,7 +459,7 @@ impl<'a> Wall<'a> {
                         seat,
                         ground,
                         (edge.id(), across),
-                        at,
+                        &on,
                         &mut Work { budget, stop },
                     )?
                 {
@@ -460,6 +468,7 @@ impl<'a> Wall<'a> {
                         across,
                         height: lid.height(ground.middle),
                         level: Ivl::whole(),
+                        on,
                         lid: Some(lid),
                         span: turned([lo, interval.mid(), hi].map(|t| {
                             let d = curve.point(t) - centre;
@@ -847,6 +856,23 @@ impl Strip {
         (n, (f - self.centre).dot(n))
     }
 
+    /// Those of the three points of an edge that lie within the strip, or the first where none
+    /// does, each known to `known`.
+    fn points(&self, seat: &Seat, points: [Point3; 3], known: f64) -> Vec<(Point3, f64)> {
+        let [from, over] = self.span();
+        let centre = seat.at(self.centre, 0.0);
+        let within = |p: &Point3| {
+            let d = *p - centre;
+            turn(from, fmath::atan2(d.dot(seat.y), d.dot(seat.x))) <= over
+        };
+        let [first, _, _] = points;
+        let mut out: Vec<_> = points.into_iter().filter(within).collect();
+        if out.is_empty() {
+            out.push(first);
+        }
+        out.into_iter().map(|p| (p, known)).collect()
+    }
+
     /// Where the strip starts about the axis, counter-clockwise, and how far it turns.
     pub(super) fn span(&self) -> [f64; 2] {
         let [front, behind] = self.contacts.map(|p| {
@@ -1084,7 +1110,7 @@ pub(super) fn together(
     for (read, lids) in [&mut a, &mut b].into_iter().zip(lids) {
         for rim in read.rims.iter_mut().filter(|r| r.lid.is_none()) {
             for lid in &lids {
-                if lid.holds(body, rim.across, (seat, ground)) {
+                if lid.has(seat, &rim.on) && lid.holds(body, rim.across, (seat, ground)) {
                     rim.height = lid.height(ground.middle);
                     rim.lid = Some(lid.at((rim.edge, rim.across)));
                     break;

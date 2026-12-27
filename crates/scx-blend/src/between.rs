@@ -1216,11 +1216,23 @@ fn placed(
         if sides.iter().any(|s| s.binary_search(&face).is_ok()) {
             continue;
         }
-        let mut at_end = false;
+        // on a ball, a cone or a cylinder that is one surface at both ends, or at an end and
+        // elsewhere: where the filling meets the face tells which
+        let met = || met_points(body, after, face, &faces.kept(face), &filling_faces);
+        let mut lids = [&reach.lower, &reach.upper]
+            .into_iter()
+            .filter(|l| l.lid.is_some() && lies_at(face, l))
+            .filter_map(|l| l.lid.as_ref())
+            .peekable();
+        let mut at_end = lids.peek().is_some() && {
+            let lids: Vec<&Lid> = lids.collect();
+            let mut met = met().into_iter();
+            met.all(|p| lids.iter().any(|l| l.has(seat, &[p])))
+        };
         for level in [&reach.lower, &reach.upper] {
             // a face that draws in from a wall's rim is met along that rim alone
             at_end = at_end
-                || lies_at(face, level)
+                || level.lid.is_none() && lies_at(face, level)
                 || level.drawn_in.contains(&face)
                     && met_at(
                         after,
@@ -1264,6 +1276,38 @@ fn is_touched(was: FaceId, after: &Brep, changes: &Changes, filling: &BTreeSet<F
         || kept
             .iter()
             .any(|f| filling.contains(f) || after.face(*f).is_some_and(cut))
+}
+
+/// Points where the filling met the face `was` of `body`, each with how near it is known: on every
+/// edge that what is `kept` of it in `after` shares with a face of the filling, or of the face
+/// itself where nothing is kept. None where the two are one face, which lies along the end that
+/// made it so.
+fn met_points(
+    body: &Brep,
+    after: &Brep,
+    was: FaceId,
+    kept: &[FaceId],
+    filling: &BTreeSet<FaceId>,
+) -> Vec<(Point3, f64)> {
+    let point = |of: &Brep, e: scx_brep::Edge<'_>| {
+        let known = scx_brep::need::reach(e.accuracy(), of.resolution());
+        let at = match e.shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+            EdgeShape::Collapsed => e.start().point(),
+        };
+        (at, known)
+    };
+    if kept.is_empty() {
+        let uses = body.face(was).into_iter().flat_map(scx_brep::Face::uses);
+        return uses.map(|u| point(body, u.edge())).collect();
+    }
+    let kept = kept.iter().filter(|f| !filling.contains(f));
+    kept.filter_map(|&f| after.face(f))
+        .flat_map(scx_brep::Face::uses)
+        .map(scx_brep::Use::edge)
+        .filter(|e| e.fins().any(|x| filling.contains(&x.face)))
+        .map(|e| point(after, e))
+        .collect()
 }
 
 /// Whether every edge the faces `kept` of `after` share with a face of the filling lies within

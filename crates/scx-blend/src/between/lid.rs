@@ -462,6 +462,16 @@ impl Quadric {
         (Ivl::from(middle) + Ivl::from(apart.min(root))).hi
     }
 
+    /// Whether `p`, a point of the surface known to `give` along each axis of the space, is
+    /// proved on this root; `None` where it is not told which root it is on.
+    fn holds_point(&self, seat: &Seat, (p, give): (Point3, f64)) -> Option<bool> {
+        let grown = Ivl::new(-give, give);
+        let to = between(seat.origin, p).map(|c| c + grown);
+        let [x, y, z] = seat.axes().map(|axis| ivl_dot(&to, &axis));
+        let over = (z - self.middle([x, y])) * self.lead;
+        (over.mig() > 0.0).then_some((over.lo > 0.0) == self.plus)
+    }
+
     /// The least and greatest middle of the roots over the section of `ground`, and of the
     /// distance from it to either; `None` where a line along the axes there misses the quadric.
     /// The surface may end short of the section elsewhere: only the filling is cut by it.
@@ -528,10 +538,11 @@ impl Form {
         }
     }
 
-    /// The height of `surface` over the plane of `seat`, a quadric's at the root on whose side
-    /// `on` lies, and whether the surface's normal points up along the axes; `None` for another
-    /// kind and for one that runs along the walls.
-    fn of(surface: &Surface, seat: &Seat, on: Option<Point3>) -> Option<(Self, bool)> {
+    /// The height of `surface` over the plane of `seat`, a quadric's at the root the points `on`
+    /// it are proved to lie on, each known to the length beside it, or without them at the root
+    /// `plus`; and whether the surface's normal points up along the axes. `None` for another
+    /// kind, for one that runs along the walls and where the root is not told.
+    fn of(surface: &Surface, seat: &Seat, on: Option<&[(Point3, f64)]>) -> Option<(Self, bool)> {
         let axes = seat.axes();
         let here = |v: &[Ivl; 3]| axes.map(|axis| ivl_dot(v, &axis));
         let one = Ivl::from(1.0);
@@ -584,8 +595,14 @@ impl Form {
             plus: true,
         };
         if let Some(on) = on {
-            let [x, y, z] = here(&between(seat.origin, on)).map(Ivl::mid);
-            quadric.plus = (z - quadric.middle([x, y])) * lead.mid() > 0.0;
+            let first = quadric.holds_point(seat, *on.first()?)?;
+            quadric.plus = first;
+            if on
+                .iter()
+                .any(|&p| quadric.holds_point(seat, p) != Some(true))
+            {
+                return None;
+            }
         }
         // away from the axis the quadric's own function rises along the walls' as its root's sign
         let up = quadric.plus == (sense == Sense::Forward);
@@ -684,14 +701,15 @@ pub(super) struct Lid {
 }
 
 impl Lid {
-    /// The surface of `face`, across the wall's `edge` through `on`, as a lid; `None` where it
-    /// is no plane or quadric that lies across the walls all over the section of `ground`.
+    /// The surface of `face`, across the wall's `edge` through the points `on`, as a lid; `None`
+    /// where it is no plane or quadric that lies across the walls all over the section of
+    /// `ground`, and where the points do not tell one root of it.
     pub(super) fn read(
         body: &Brep,
         seat: &Seat,
         ground: &Ground,
         (edge, face): (EdgeId, FaceId),
-        on: Point3,
+        on: &[(Point3, f64)],
         work: &mut Work<'_>,
     ) -> Result<Option<Self>, BetweenError> {
         let Some((by, (front, _))) = body.face(face).zip(material(body, face)) else {
@@ -805,8 +823,20 @@ impl Lid {
         }
     }
 
+    /// Whether each of the points `on` this lid's surface is proved to lie on its root: a ball
+    /// that ends both ends of a wall is one surface, and an end of it says nothing of the other.
+    pub(super) fn has(&self, seat: &Seat, on: &[(Point3, f64)]) -> bool {
+        match &self.form {
+            Form::Flat { .. } => true,
+            Form::Round(q) => {
+                !on.is_empty() && on.iter().all(|&p| q.holds_point(seat, p) == Some(true))
+            }
+        }
+    }
+
     /// Whether `face` lies on this lid's surface, within the resolution over the ground, and
-    /// faces the same way along the axes.
+    /// faces the same way along the axes. A quadric's face is read at the lid's own root: that
+    /// it is there is for [`Self::has`] to tell.
     pub(super) fn holds(
         &self,
         body: &Brep,
@@ -1084,7 +1114,7 @@ struct Ending {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
@@ -1192,8 +1222,8 @@ mod tests {
                     .unwrap()
             };
             for (seat, ground) in orders() {
-                let on = Point3::new(12.0, 9.0, 0.0);
-                let of = |s: &Surface| Form::of(s, &seat, Some(on)).unwrap().0;
+                let on = [(Point3::new(12.0, 9.0, 0.0), ZONE)];
+                let of = |s: &Surface| Form::of(s, &seat, Some(&on)).unwrap().0;
                 let (low, high) = (of(&cone(0.0)), of(&cone(1.0 / 4096.0)));
                 assert_eq!(closes(&ground, &low, &high), known, "{h}");
                 assert!(!closes(&ground, &high, &low), "{h}");
@@ -1215,8 +1245,8 @@ mod tests {
         };
         for (seat, ground) in orders() {
             let of = |s: &Surface| {
-                let on = Some(Point3::new(12.0, 9.0, 40.0));
-                Form::of(s, &seat, on).unwrap().0
+                let on = [(Point3::new(12.0, 9.0, 40.0), ZONE)];
+                Form::of(s, &seat, Some(&on)).unwrap().0
             };
             let one = of(&ball(0.0, 30.0));
             for (z, r, same) in [
@@ -1231,6 +1261,33 @@ mod tests {
                 let two = of(&ball(z, r));
                 assert_eq!(one.off(&two, &ground) <= ZONE, same, "{z} {r}");
                 assert_eq!(two.off(&one, &ground) <= ZONE, same, "{z} {r}");
+            }
+        }
+    }
+
+    /// A point tells the root of a ball it lies on where it is farther from the middle of the two
+    /// than it is known, and otherwise neither.
+    #[test]
+    fn a_point_tells_its_root_or_none() {
+        let frame = Frame::new(Point3::new(20.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let ball = scx_surface::Sphere::new(frame, Length::from_mm(30.0), Sense::Forward);
+        let ball = Surface::Sphere(ball.unwrap());
+        let point = |z: f64| Point3::new(20.0 + (900.0 - z * z).sqrt(), 0.0, z);
+        for (seat, _) in orders() {
+            for z in [28.0, 1.0, 2e-5, -2e-5, -28.0] {
+                let on = [(point(z), ZONE)];
+                let (Form::Round(q), _) = Form::of(&ball, &seat, Some(&on)).unwrap() else {
+                    panic!("a ball")
+                };
+                assert_eq!(q.upper(), z > 0.0);
+                assert_eq!(q.holds_point(&seat, (point(-z), ZONE)), Some(false));
+                // two points on two roots tell none
+                let both = [on[0], (point(-z), ZONE)];
+                assert!(Form::of(&ball, &seat, Some(&both)).is_none());
+            }
+            for z in [5e-6, 0.0, -5e-6] {
+                let on = [(point(z), ZONE)];
+                assert!(Form::of(&ball, &seat, Some(&on)).is_none(), "{z}");
             }
         }
     }
@@ -1301,8 +1358,8 @@ mod tests {
                 assert!(!on_level(&body, face, (10.0, false), (&seat, &ground)));
                 let (own, by) = top(0.0, 0.0, false, false);
                 let edge = own.face(by).unwrap().uses().next().unwrap().edge().id();
-                let at = Point3::new(20.0, 0.0, 14.0);
-                let lid = Lid::read(&own, &seat, &ground, (edge, by), at, &mut work);
+                let at = [(Point3::new(20.0, 0.0, 14.0), ZONE)];
+                let lid = Lid::read(&own, &seat, &ground, (edge, by), &at, &mut work);
                 let (body, face) = top(up, lean, false, disc);
                 let told = lid.unwrap().unwrap().holds(&body, face, (&seat, &ground));
                 assert_eq!(told, on, "slanting: {what}");
