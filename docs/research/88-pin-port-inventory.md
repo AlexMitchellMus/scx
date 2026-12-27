@@ -175341,11 +175341,17 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 
 - Two bodies that touch at one point share a vertex there, a loop of one point on each face. It has no side, so the grids kept no distance from it. A grid point laid on it was two points at one place: `tessellate` refused
   the body (`Defect(Duplicate)`), and the display left the face out without a word. A ball of radius 5 on a plate, axis level, seam at 90 degrees, chord 0.03, was 14 triangles, the plate's.
-- `Points::point_loops` holds those points, renumbered with the others. `Points::clearance_sides` gives them to what keeps clear of the boundary, as sides of no length: the rows and the division grid (PR #944), and here also both grids of a
-  net. A pole's fan does not cover a contact, the mend of folds does not take one out, and one a period past the outer loop is moved inside it as a hole is (`holes_beside_outer`).
+- `Points::point_loops` holds those points, renumbered with the others. What keeps clear of the boundary keeps clear of them (`Contacts`): the rows and the division grid (PR #944), and here also both grids of a
+  net. They are sorted by height and along the row, so a row finds its own by search: read as sides of no length, every row scanned them all, and each of its points all of the row's. A net's lattice, laid in runs of
+  columns with rows of their own, takes a band's contacts once and shares them out to the runs by their reach. A pole's fan does not cover a contact, the mend of folds does not take one out, and one a period past the outer loop is moved inside it as a hole is (`holes_beside_outer`).
 - The structured grid stays for such a face, less the crossing within `CLEAR` of the contact, so a display keeps the mesh it had to a few triangles. The pin (58b1877ee3, `mesher::mod::boundary`) gives a loop of one point no node and
   meshes the ball as if it were free: closed, 1,708 triangles at every seam, the contact a corner only where a line of its grid happens to run.
-- 5,961 meshes of touching bodies (balls, rods, cones, rings, plates, corners of two and three faces, trimmed ones, the same as nets; chords 0.1 to 0.003): all closed, with every contact a corner and no triangle facing away. Bodies
-  that do not touch have the same mesh to the bit.
+- 5,961 meshes of touching bodies (balls, rods, cones, rings, plates, corners of two and three faces, trimmed ones, the same as nets; chords 0.1 to 0.003): all closed, with every contact a corner and no triangle facing away. The
+  140 meshes among them of bodies that do not touch are main's to the bit.
+- `placed` picks a loop's copy beside the outer loop with the shifts of both closed directions as one pair (a direction with one copy to take first, a loop inside already stays). Chosen each by itself, a contact at (22, 101) over
+  periods of 10 and 100 stayed outside a strip that holds it at (2, 1). The counts of periods are kept to the move itself, which takes them off in one rounding
+  (`fma`), in the test and where the loop is written: the periods rounded first put a contact outside a face narrower than that rounding. The copies are counted, charged (a unit for 256 sides read) and read the stop; a loop past 2^32 periods off, or an outer loop of more than 2^20 copies, is refused
+  by name (`period_copy`), where the walk did not end once a period more was no longer another double.
 - No body of the table has a contact a period past its outer loop, or one on a folded triangle: unit tests hold those two.
-- Tests: scx-boolean `probe_thin_and_touching_meshes`, scx-tess `curved` and `cap`. sampled: none. retries: none. slow-downs: none measured.
+- Tests: scx-boolean `probe_thin_and_touching_meshes`, scx-tess `curved` and `cap`. sampled: none. retries: none. slow-downs: none measured, on faces with 24 and 200 contacts in one row either (within 0.1% of main in instructions, the probe's own volume check included);
+  200,000 contacts in one row are asked for at 400,000 places by a unit test.
