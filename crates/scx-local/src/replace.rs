@@ -1467,11 +1467,29 @@ pub(crate) fn section_error(edge: EdgeId, cause: SsiError) -> LocalError {
     }
 }
 
-/// One run of [`replace_open`] on the body as it is.
+/// One run of [`replace_open`] on the body as it is. What it spent before it failed is noted, but
+/// for a unit past its budget, which did not run.
 fn replace_core(
     body: &Brep,
     with: &[(FaceId, Surface)],
     known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+    let mut budget = cx.budget();
+    let made = replace_once(body, with, known, &mut budget, cx);
+    if made.is_err() {
+        let spent = budget.used().min(budget.limit());
+        cx.scratch.note_unreported(spent);
+    }
+    made
+}
+
+/// [`replace_core`] on `budget`.
+fn replace_once(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    known: &mut Known,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let res = cx.doc.resolution();
@@ -1479,10 +1497,9 @@ fn replace_core(
         return Err(LocalRefusal::OtherDocument.into());
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let mut budget = cx.budget();
     // a test's forced section error in this run ([`retry_tests`])
     #[cfg(test)]
-    if let Some(e) = retry_tests::enter(body, &mut budget, cx.stop) {
+    if let Some(e) = retry_tests::enter(body, budget, cx.stop) {
         return Err(e);
     }
     let mut work = Work {
@@ -1490,7 +1507,7 @@ fn replace_core(
         new: BTreeMap::new(),
         res,
         tol: res.xsect().mm(),
-        budget: &mut budget,
+        budget,
         stop: cx.stop,
         calls: 0,
         balls: BTreeMap::new(),
@@ -1726,7 +1743,7 @@ fn replace_core(
                 let wall = wide.get(&fin.face).or_else(|| new.get(&fin.face)).or(held);
                 walls.push(wall.ok_or_else(|| absent(fin.face.into()))?);
             }
-            let off = line_off((curve, *interval), &walls, res, &mut budget, cx.stop)?;
+            let off = line_off((curve, *interval), &walls, res, budget, cx.stop)?;
             let record = off.and_then(on_surfaces);
             let Some(record) = record else {
                 return Err(ReplaceUnsupported::KeptEdgeUnproved { edge: *e }.into());
@@ -1747,7 +1764,7 @@ fn replace_core(
             (&new, &wide, carried),
             (curve, *interval),
             limit,
-            &mut budget,
+            budget,
             cx.stop,
         )? {
             if body.edge(*e).is_some_and(|edge| edge.accuracy().is_none()) {
@@ -1821,9 +1838,9 @@ fn replace_core(
                 continue;
             }
             let crosses = if local {
-                crate::crossing::draft_loop_crossings(face, res, &mut budget, cx.stop)? % 2 == 1
+                crate::crossing::draft_loop_crossings(face, res, budget, cx.stop)? % 2 == 1
             } else {
-                crate::crossing::draft_loop_crosses_itself(face, res, &mut budget, cx.stop)?
+                crate::crossing::draft_loop_crosses_itself(face, res, budget, cx.stop)?
             };
             if crosses {
                 return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
@@ -1856,7 +1873,7 @@ fn replace_core(
             );
             for i in loops {
                 if asked.insert((f, i))
-                    && crate::crossing::draft_loop_crosses(face, i, res, &mut budget, cx.stop)?
+                    && crate::crossing::draft_loop_crosses(face, i, res, budget, cx.stop)?
                 {
                     return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
                 }
@@ -1888,7 +1905,7 @@ fn replace_core(
         let near = ridge || stepped.contains(f) || through.contains(f);
         if near || plan.reshape.bends(*f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
             let fitted = draft
-                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => unwound(&draft, *f, e),
