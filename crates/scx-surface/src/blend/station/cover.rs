@@ -67,6 +67,10 @@ const CLOSE: f64 = 1e-9;
 /// halves it, so ten metres come under [`WALKED`].
 const CLOSING: usize = 90;
 
+/// How many halvings bring a side of that bracket in from the first place its side of the plane is sure
+/// at towards the last it was not: those are eight times as far out as one another.
+const CLOSER: usize = 4;
+
 /// The surface read at a node's parameters: its two plane equations there, the inverse of their
 /// Jacobian, the point and the first partials.
 #[derive(Clone, Copy)]
@@ -489,6 +493,30 @@ impl<'a> Graph<'a> {
                     }
                 }
                 off *= 8.0;
+            }
+            // each step out was eight times the last: a side is sure somewhere between two of them
+            // perf: up to eight more points, only where the first two did not tell
+            if !told {
+                let (mut near, mut above) = (lo, hi);
+                for up in [false, true] {
+                    let mut unsure = at;
+                    for _ in 0..CLOSER {
+                        let x = 0.5 * (unsure + if up { above } else { near });
+                        if !(near < x && x < above) {
+                            break;
+                        }
+                        match past(x) {
+                            Some(true) => near = x,
+                            Some(false) => above = x,
+                            None => unsure = x,
+                        }
+                    }
+                }
+                // only where that places the crossing: one known no better than its points' rounding
+                // is sought again in a shorter stretch while its bracket is wide ([`Met::Near`])
+                if (above - near) * speed <= WALKED {
+                    (lo, hi) = (near, above);
+                }
             }
             w = w.clamp(lo, hi);
             // points no closer together than their rounding: no more to be had
