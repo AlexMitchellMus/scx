@@ -23,7 +23,7 @@ use super::datum::sketch_plane;
 /// How near parallel (`1 - |cos|`) a target is to be met by an offset, no turn (the pin's).
 const PARALLEL: f64 = 1e-9;
 
-/// The most that the rounding can add to `1 + cos` of two unit normals. With `u` half of
+/// The most that the rounding can add to `1 + cos` of two normals just made unit. With `u` half of
 /// [`f64::EPSILON`]: a vector made unit has a length within `3.5 u` of 1, the dot product of two
 /// of them adds `3 u`, and the bound that it is compared with adds `u`. The sum is `11 u`.
 const COS_ROUNDING: f64 = 6.0 * f64::EPSILON;
@@ -140,12 +140,21 @@ pub struct FlushTarget {
 /// target's plane do not meet, or when `moving` has no shadow there ([`FlatOutline::shadow`]).
 ///
 /// The test of the normals allows `6 * f64::EPSILON` more than `facing`, for the rounding of
-/// `cos`. Thus a `facing` of 0 takes all exactly opposite normals. It also takes normals that
-/// are less than about 5.2e-8 radians from opposite, because `cos` cannot show that angle.
+/// `cos`, which is that of the two directions: each normal is made unit again first, since a kept
+/// one may be a few roundings off ([`UnitVec3::checked`], [`Frame::from_axes`]). Thus a `facing`
+/// of 0 takes all exactly opposite normals. It also takes some that are not, up to 7.2e-8 radians
+/// from opposite, because `cos` cannot show that angle.
+///
+/// The height is that of one point of `moving` ([`FlatOutline::anchor`]). Where the faces are not
+/// quite opposite, the rest of it stands off by up to its size times the angle: at 7.2e-8 radians
+/// 7.2e-5 over 1e3, 7.2e-3 over 1e5. A caller that needs the whole face flush compares that with
+/// its own tolerance; no `facing` stands for it.
 #[must_use]
 pub fn flush_gap(moving: &FlatOutline, by: Vec3, target: &FlushTarget, facing: f64) -> Option<f64> {
+    let from = moving.normal.normalized()?;
+    let onto = target.plane.z().normalized()?;
     // A NaN makes this false.
-    let faces = moving.normal.dot(*target.plane.z()) <= facing - 1.0 + COS_ROUNDING;
+    let faces = from.dot(*onto) <= facing - 1.0 + COS_ROUNDING;
     if !faces {
         return None;
     }
@@ -255,6 +264,24 @@ mod tests {
                 assert_eq!(gap(-normal, f64::NAN), None);
                 assert_eq!(gap(normal, f64::NAN), None);
             }
+        }
+    }
+
+    /// Kept normals may be a few roundings longer or shorter than 1. Exactly opposite ones face each
+    /// other all the same, and a length does not hide an angle that `cos` can show.
+    #[test]
+    fn kept_normals_a_few_roundings_off_unit_are_compared_as_directions() {
+        const E: f64 = f64::EPSILON;
+        for (plane_z, x, z, want) in [
+            (1.0 - 4.0 * E, 0.0, 1.0 - 4.0 * E, Some(0.0)),
+            (1.0 + 4.0 * E, 7.6e-8, 1.0 - 10.0 * E, None),
+        ] {
+            let normal = Vec3::new(0.0, 0.0, plane_z);
+            let plane = Frame::from_axes(Point3::ORIGIN, Vec3::X, normal).unwrap();
+            let moving = face(UnitVec3::checked(Vec3::new(x, 0.0, -z)).unwrap());
+            let shadow = moving.shadow(&plane).unwrap();
+            let target = FlushTarget { plane, shadow };
+            assert_eq!(flush_gap(&moving, Vec3::ZERO, &target, 0.0), want, "{x}");
         }
     }
 
