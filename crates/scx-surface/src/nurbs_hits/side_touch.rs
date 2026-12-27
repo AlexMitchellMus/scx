@@ -225,7 +225,8 @@ impl Search<'_> {
         Ok(run)
     }
 
-    /// Whether the feet `a` and `b` are one: along the surface from `a`, `b` is within `tol`.
+    /// Whether the feet `a` and `b` are taken for one: `b` within `tol` of `a` by the surface's
+    /// tangents at `a`. A local estimate, not a bound on the way between them where it bends.
     fn same_foot(&self, a: Point2, b: Point2) -> bool {
         self.local()
             .surface_jet(a)
