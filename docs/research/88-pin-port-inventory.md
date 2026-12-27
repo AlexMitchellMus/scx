@@ -171666,8 +171666,9 @@ on its rim, which the kernel's search has already read.
   - the two parts' edges end together (`edges_end_there`): each end is held on the rim, or at a vertex of the other face, and there
     no edge of that face, nor of the faces the rim bounds, runs on the way the piece came (`runs_on_past`, within the angle
     of parallel directions). Only the edges at that vertex are read, each charged. A closed edge, or one with no direction there,
-    counts as running on. Where the merge holds the end on no edge of the rim's own part, the rim is read at its nearest
-    vertex, which must stand level with the end within the coincidence.
+    counts as running on. Where the merge does not hold the end on the rim itself, the rim is read at the end it comes to
+    going the piece's way (`end_beside`), which must stand within the coincidence of the piece's end along the
+    rim, on a circle about its axis: a small offset along the tangent is had across the circle too (review 1330B).
 - The second condition is there because of a slot cut through the rim of a leaning hole in one part only. The other's
   closed rim runs on past the cut one's end, and the two leave a lens under the resolution, in no face. Without the condition
   such a union, refused before, came out with both rims kept as slits (`EdgesWithinCoincidence`, `Slit`). A vertex alone is no end:
@@ -171707,4 +171708,4 @@ on its rim, which the kernel's search has already read.
   not measured.
 - Tests: scx-boolean `seams::drilled_parts_lapped_under_the_resolution_are_the_drilled_block`,
   `lapped_layers_of_a_leaning_hole_with_a_slot_are_right_or_refused`, `a_whole_rim_beside_a_slotted_one_is_never_kept_twice`
-  (red without the ends' condition).
+  (red without the ends' condition); `faceface::end_tests`.

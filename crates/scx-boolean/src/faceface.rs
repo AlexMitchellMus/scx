@@ -4121,8 +4121,8 @@ fn across(
 /// Whether the edge `e` of `side` and the other body's edges end together at both `ends` of the piece
 /// `curve` over `t`: the merge holds the end on `e`, or at a vertex of the other body's face, and
 /// there no edge of that face, or of the faces `e` bounds, runs on the way the piece came
-/// ([`runs_on_past`]). Where the merge holds the end on no edge of `side`'s, `e` is read at its own
-/// vertex, which stands level with the piece's end within the coincidence, else `e` goes on.
+/// ([`runs_on_past`]). Where the merge does not hold the end on `e` itself, `e` is read at the end it
+/// runs to the same way, which must stand beside the piece's ([`end_beside`]), else `e` goes on.
 ///
 /// Where one body's rim goes on past the other's end (a whole rim beside one cut by a slot), the two
 /// leave a lens under the resolution between them there, in no face; the piece stays undecided. A
@@ -4168,38 +4168,57 @@ fn edges_end_there(
         if !met {
             return Ok(false);
         }
-        let mut held = false;
         for o in own {
-            match runs_on_past(ops.of(side), &own_faces, o, out, budget)? {
-                Some(true) => return Ok(false),
-                Some(false) => held = true,
-                None => {}
+            if runs_on_past(ops.of(side), &own_faces, o, out, budget)? == Some(true) {
+                return Ok(false);
             }
         }
-        if held {
+        if held_on(ops, q, side, e) {
             continue;
         }
-        let level = |v: &scx_brep::Vertex<'_>| (v.point() - q.at).dot(out).abs();
-        let Some(v) = rim
-            .ends()
-            .into_iter()
-            .filter_map(|v| ops.of(side).vertex(v))
-            .min_by(|v, w| {
-                v.point()
-                    .distance(q.at)
-                    .total_cmp(&w.point().distance(q.at))
-            })
-        else {
+        // Another edge of the rim's faces there says nothing of where the rim itself stops.
+        let EdgeShape::Curve { curve, interval } = rim.shape() else {
             return Ok(false);
         };
-        if level(&v) > reach
-            || runs_on_past(ops.of(side), &own_faces, &On::Vertex(v.id()), out, budget)?
-                != Some(false)
-        {
+        let Some(end) = end_beside(curve, *interval, q.at, out, reach) else {
+            return Ok(false);
+        };
+        let Some(&v) = rim.ends().get(end) else {
+            return Ok(false);
+        };
+        if runs_on_past(ops.of(side), &own_faces, &On::Vertex(v), out, budget)? != Some(false) {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// The end (0 the start, 1 the finish) that `curve` over `t` comes to, going from beside `q` the way `out`,
+/// if it stands beside `q`: within `reach` of it along the curve. How far off the curve `q` stands is
+/// not asked. For a line and a circle, else `None`.
+///
+/// On a circle a small offset along the tangent is had on the far side too. So the way and the offset
+/// are read about the axis, and an offset of an eighth of a turn or more is refused.
+fn end_beside(curve: &Curve, t: Extent1d, q: Point3, out: Vec3, reach: f64) -> Option<usize> {
+    let at = |on: bool| if on { (1, t.max()) } else { (0, t.min()) };
+    match curve {
+        Curve::Line(l) => {
+            let d = l.direction();
+            let (end, s) = at(d.dot(out) > 0.0);
+            ((q - curve.point(s)).dot(d).abs() <= reach * d.length()).then_some(end)
+        }
+        Curve::Circle(c) => {
+            let f = c.frame();
+            let flat = |v: Vec3| (v.dot(f.x().as_vec()), v.dot(f.y().as_vec()));
+            let turn = |(a, b): (f64, f64), (g, h): (f64, f64)| a * h - b * g;
+            let from = flat(q - f.origin());
+            let (end, s) = at(turn(from, flat(out)) * c.sense().sign() > 0.0);
+            let to = flat(curve.point(s) - f.origin());
+            let (along, off) = (from.0 * to.0 + from.1 * to.1, turn(from, to).abs());
+            (along > off && off <= reach * fmath::hypot(from.0, from.1)).then_some(end)
+        }
+        _ => None,
+    }
 }
 
 /// Whether an edge of one of `faces`, faces of `body`, runs on in the direction `out` from the place
@@ -4223,8 +4242,10 @@ fn runs_on_past(
             let Some(x) = body.edge(edge).filter(|x| theirs(x)) else {
                 return Ok(None);
             };
-            let EdgeShape::Curve { curve, .. } = x.shape() else {
-                return Ok(Some(true));
+            let [first, last] = x.ends();
+            let curve = match x.shape() {
+                EdgeShape::Curve { curve, .. } if first != last => curve,
+                _ => return Ok(Some(true)),
             };
             let [d] = curve.jet_over::<f64, 1>(t, Approach::Above).d;
             Ok(Some(
@@ -19240,6 +19261,122 @@ mod flat_tests {
             // the direction's length does not count
             assert!(!flat_within(&net(1.1e-5, weights), up * 0.5, 1e-5));
             assert!(flat_within(&net(9e-6, weights), up * 2.0, 1e-5));
+        }
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{EdgeShape, FaceId, On, end_beside, runs_on_past};
+    use core::f64::consts::PI;
+    use scx_brep::Document;
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::budget::Budget;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath::{cos, sin};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::{block, cylinder};
+
+    const REACH: f64 = 1e-5;
+
+    fn unit(sense: Sense) -> Curve {
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(1.0), sense).unwrap())
+    }
+
+    /// Row PF9751 (review 1330B): a rim open by 1.2e-5 at the angle pi. From the far side, level with
+    /// both ends along the tangent there, neither is the piece's end, whichever way it goes. Beside the gap it
+    /// is the end the rim comes to that way, though the other is as near, and a stand-off from the
+    /// rim, 1.7e-5 off it or along its axis, does not hide it. Past the reach along the rim it is none.
+    /// The same on a circle run the other way round.
+    #[test]
+    fn a_rims_end_is_the_one_beside_the_place_not_across_the_circle() {
+        for (sense, down, up) in [(Sense::Forward, 1, 0), (Sense::Reversed, 0, 1)] {
+            let rim = unit(sense);
+            let t = Extent1d::new(-PI + 4e-6, PI - 8e-6).unwrap();
+            let end =
+                |x: f64, y: f64, z: f64, out| end_beside(&rim, t, Point3::new(x, y, z), out, REACH);
+            for x in [1.0, 1.000_017, 0.999_983] {
+                let across = [end(x, 0.0, 0.0, -Vec3::Y), end(x, 0.0, 0.0, Vec3::Y)];
+                assert_eq!(across, [None, None], "{sense:?} {x}");
+                for z in [0.0, 1.7e-5] {
+                    let beside = [end(-x, 0.0, z, -Vec3::Y), end(-x, 0.0, z, Vec3::Y)];
+                    assert_eq!(beside, [Some(down), Some(up)], "{sense:?} {x} {z}");
+                }
+                for y in [3e-5, -3e-5] {
+                    let past = [end(-x, y, 0.0, -Vec3::Y), end(-x, y, 0.0, Vec3::Y)];
+                    assert_eq!(past, [None, None], "{sense:?} {x} {y}");
+                }
+            }
+            // a third of a turn: at its finish it is that end one way, and none the other
+            let third = Extent1d::new(0.0, 2.0 * PI / 3.0).unwrap();
+            let onward = |t: f64| Vec3::new(-sin(t), sense.sign() * cos(t), 0.0);
+            let from = |t: f64, out| end_beside(&rim, third, rim.point(t), out, REACH);
+            let (mid, last) = (third.mid(), third.max());
+            assert_eq!(
+                [from(mid, onward(mid)), from(mid, -onward(mid))],
+                [None, None]
+            );
+            assert_eq!(
+                [from(last, onward(last)), from(last, -onward(last))],
+                [Some(1), None]
+            );
+        }
+    }
+
+    /// The same on a line, whose direction is not of unit length.
+    #[test]
+    fn a_lines_end_is_the_one_it_comes_to_that_way() {
+        let l = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X * 4.0).unwrap());
+        let t = Extent1d::new(0.0, 1.0).unwrap();
+        let end = |x: f64, out| end_beside(&l, t, Point3::new(x, 1.7e-5, 0.0), out, REACH);
+        assert_eq!([end(4.0, Vec3::X), end(4.0, -Vec3::X)], [Some(1), None]);
+        assert_eq!([end(0.0, Vec3::X), end(0.0, -Vec3::X)], [None, Some(0)]);
+        assert_eq!(
+            [end(4.000_009, Vec3::X), end(4.000_02, Vec3::X)],
+            [Some(1), None]
+        );
+    }
+
+    /// A closed edge runs on past a place inside it whatever way is asked, as past its vertex; an open one
+    /// only along itself.
+    #[test]
+    fn a_closed_edge_runs_on_whichever_way_is_asked() {
+        let doc = Document::default();
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let rod = cylinder(&f, mm(1.0), mm(2.0), &doc).unwrap().body;
+        let cube = block(&f, [mm(1.0); 3], &doc).unwrap().body;
+        for (body, closed) in [(&rod, true), (&cube, false)] {
+            let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+            let mut read = 0;
+            for e in body.edges() {
+                let [v, w] = e.ends();
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                if (v == w) != closed {
+                    continue;
+                }
+                let on = On::Edge {
+                    edge: e.id(),
+                    t: interval.mid(),
+                };
+                let along = curve.point(interval.max()) - curve.point(interval.min());
+                for (out, open) in [(Vec3::Z, along.x == 0.0 && along.y == 0.0), (along, true)] {
+                    if out.length() == 0.0 {
+                        continue;
+                    }
+                    let on = runs_on_past(body, &faces, &on, out, &mut Budget::unlimited());
+                    assert_eq!(on.unwrap(), Some(closed || open));
+                    read += 1;
+                }
+            }
+            assert!(read > 0);
         }
     }
 }
