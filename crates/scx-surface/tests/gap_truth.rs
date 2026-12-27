@@ -911,7 +911,7 @@ fn line_over_circle(
         &Curve::Line(line),
         &over(-l, 0.8 * l),
         &Curve::Circle(circle),
-        &over(-0.5, 0.5),
+        &over(-0.40002, 0.300016),
         aim,
         &mut budget,
         stop,
@@ -928,17 +928,19 @@ fn leaning(at: f64) -> Frame {
     .unwrap()
 }
 
-/// PF10652: reading a point finer never costs an answer the search had. A kilometre off, a gap
-/// past its allowance by 2e-8 is told from it by some point's lower end, though the points that
-/// straddle it cannot be read as narrow as asked: 1.3e-10 is a coordinate's own rounding there.
+/// PF10652: reading a point finer never costs an answer the search had. A kilometre off, some
+/// point's lower end tells these gaps from their allowance, 2e-8 and 5e-9 under them, though the
+/// points that straddle it are not read as narrow as asked. Read finer at once, those points
+/// spent the search's work before it came to that one, and the gaps were left undecided.
 #[test]
 fn a_gap_past_its_allowance_far_out_is_still_found_past_it() {
     let f = leaning(1e6);
-    let allowance = 1e-5;
-    for width in [1e-8, 1e-12] {
-        let aim = Aim::Decide { allowance, width };
-        let (got, used) = line_over_circle(&f, [0.5, 1e-5, 1.002e-5], aim, 100_000, &Stop::new());
-        assert_eq!(got.unwrap().exceeds(allowance), Some(true), "{used}");
+    let (allowance, width) = (1e-5, 1e-12);
+    let aim = Aim::Decide { allowance, width };
+    for (r, l, past) in [(0.5, 1e-5, 2e-8), (5.0, 1e-4, 5e-9)] {
+        let (got, used) = line_over_circle(&f, [r, l, allowance + past], aim, 20_000, &Stop::new());
+        let side = |b: Bracket| b.exceeds(allowance);
+        assert_eq!(got.map(side), Ok(Some(true)), "radius {r}, {used} units");
     }
 }
 
