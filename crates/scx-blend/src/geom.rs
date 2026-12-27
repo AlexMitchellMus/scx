@@ -3143,15 +3143,15 @@ struct Crossed {
 /// ([`Ctx::clear_of_rails`]), however flat the rail.
 const STEEP: f64 = 1e-3;
 
-/// How much farther than [`MeetsAt::Before`]'s distance the crossing is looked for: the
-/// search's end is then clear of the crossing, whatever either is rounded by.
+/// How much farther than [`MeetsAt::Before`]'s distance the crossing is looked for. Room for the
+/// search alone: it proves nothing, and what the search finds is judged as any crossing is.
 const BEFORE_SPARE: f64 = 1.125;
 
-/// The side of the corner the line of the end faces' shared edge meets the round on, told from
-/// the rails' ends alone ([`Ctx::meets_at`], row `PF10625`).
+/// The side of the corner the shared edge of the end faces, carried on straight from there, meets
+/// the round on, told from the rails' ends alone ([`Ctx::meets_at`], row `PF10625`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum MeetsAt {
-    /// The blend's side, no farther off than this: never past the edge's far end.
+    /// The blend's side, a straight edge's line no farther off than this.
     Before(f64),
     /// The edge's own side.
     Past,
@@ -9870,20 +9870,6 @@ impl Ctx<'_> {
             );
         }
         at.push(q[1]);
-        // two cuts that meet on the round's other end pinch its face there to a point (row
-        // `PF10625`): the straight line between the rails' other ends, which is that end's own
-        // edge on a chamfer that ends flat
-        let far = [r0.end_point(1 - end), r1.end_point(1 - end)];
-        let over = far[1] - far[0];
-        for (p, a) in best.iter().flatten().map(|b| b.1).zip(&along) {
-            let k = ((p - far[0]).dot(over) / over.dot(over)).clamp(0.0, 1.0);
-            if (far[0] + over * k - p).length() <= reach {
-                return Err(GeomError::Crossing {
-                    edge: e,
-                    other: a.x,
-                });
-            }
-        }
         // an edge crosses at a rail's end: that rail's face is left whole, the next cut
         // runs from the rail's end (row `BL14j`; the pin's cap on the face that holds both);
         // a crossing at a rail's end it does not neighbour is no chain
@@ -10623,9 +10609,10 @@ impl Ctx<'_> {
     /// Which side of the corner `v` the line of the end faces' shared edge `x` meets the flat on
     /// that holds both rails' ends `q` and runs along the blended edge (row `PF10625`).
     ///
-    /// A chamfer is that flat, and a round's arc lies between it and the corner: the line meets
-    /// either one on that side, no farther off. So the side is known without a search, and with it
-    /// whether the end can lie past `x`'s far vertex at all.
+    /// A chamfer of one section is that flat, and a round's arc lies between it and the corner: a
+    /// straight `x`'s line meets either one on that side, no farther off. For an `x` that bends, or
+    /// a blend along a bent edge, the tangents at `v` prove no side: they choose how far to look and
+    /// whether the faces past `x`'s far vertex are asked, and any end is still checked as made.
     fn meets_at(&self, x: EdgeId, v: VertexId, q: [Point3; 2]) -> MeetsAt {
         let told = || {
             let along = crate::runout::leaving(self.body, self.run.at_vertex(self.body, v), v)?;

@@ -18,11 +18,15 @@
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
-use scx_brep::{Brep, EdgeId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_surface::blend::Section;
+use scx_testkit::relations;
 
 use crate::sc::{
-    blended, block, edge_at, extrude_xy, mm, polygon, round, sound, union, vol, with_cx,
+    blended, block, edge_at, extrude_xy, mm, p3, polygon, round, sound, union, vol, with_cx,
 };
 
 const HEIGHT: f64 = 30.0;
@@ -173,4 +177,77 @@ fn an_upright_too_wide_for_its_height_is_refused() {
             assert!(made.is_err(), "{d}: {}", vol(&made.unwrap()));
         }
     }
+}
+
+/// A round's lower edges meet higher than the feet by what its middle stands off the walls, so at the radius that
+/// brings them to the block's top they meet in the middle of the arc the round ends on there, `7`
+/// off the straight line between its ends; with feet at the top too, where the upper edges meet. The
+/// volume is right there and no two faces cross, but the round's face is pinched to a point.
+///
+/// On the planes, their nets, and turned, proved and sampled.
+#[test]
+fn a_round_whose_lower_edges_come_to_its_upper_end_is_refused() {
+    let low = feet(&l_block(10.0), 0.0, 3.0);
+    let both = feet(&feet(&l_block(10.0), 0.0, 2.0), 10.0, 2.0);
+    let size = |k: f64| k / (1.0 - FRAC_1_SQRT_2);
+    let turn = relations::turned();
+    for (case, plain, most) in [("low", &low, 7.0), ("both", &both, 3.0)] {
+        let nets = scx_bodyq::nurbs_twin(plain, &[]).unwrap().body;
+        let turned = relations::moved(plain, &turn).unwrap();
+        let middle = p3([0.0, 0.0, 5.0]);
+        let bodies = [
+            ("planes", plain, middle),
+            ("nets", &nets, middle),
+            ("turned", &turned, turn.point(middle)),
+        ];
+        // the nets are slow, and the feet at the top change nothing in how they are read
+        for (on, b, up) in bodies
+            .into_iter()
+            .filter(|b| case == "low" || b.0 != "nets")
+        {
+            let up = [edge_at(b, [up.x, up.y, up.z])];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let made = |off: f64| {
+                    let ask = BlendAsk {
+                        edges: up.to_vec(),
+                        size: Size::Radius(mm(size(most + off))),
+                        section: Section::Circle,
+                    };
+                    in_mode(proofs, |cx| blend(b, &[ask], cx)).map(|d| d.done.body)
+                };
+                for off in [-0.01, -1e-4] {
+                    let at = format!("{case} {on} {proofs:?} {off}");
+                    let m = made(off).unwrap_or_else(|e| panic!("{at}: {}", e.name()));
+                    sound(&at, &m);
+                    if case == "low" && off == -0.01 {
+                        assert!(
+                            (vol(&m) - 33_223.715_630_267).abs() < 1e-6,
+                            "{at}: {}",
+                            vol(&m)
+                        );
+                    }
+                }
+                for (off, why) in [
+                    (-2e-6, "blend_end_faces"),
+                    (0.0, "blend_end_faces"),
+                    (2e-6, "blend_end_faces"),
+                    (0.01, "blend_breaks_through"),
+                    (0.5, "blend_breaks_through"),
+                ] {
+                    let at = format!("{case} {on} {proofs:?} {off}");
+                    match made(off) {
+                        Ok(m) => panic!("{at}: built, {}", vol(&m)),
+                        Err(e) => assert_eq!(e.name(), why, "{at}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn in_mode<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
