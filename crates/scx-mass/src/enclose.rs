@@ -4645,6 +4645,41 @@ mod tests {
 
     /// The moments of `dt^i` over `[-1, 2]` hold `(2^(i+1) - (-1)^(i+1)) / (i + 1)`, and
     /// those of `|dt|^i` `(2^(i+1) + 1) / (i + 1)`.
+    /// Both middles a run is read about lie in it and before its end, for a range of any size
+    /// and place: one float wide, subnormal, or so wide that its length overflows.
+    #[test]
+    fn a_run_s_middle_is_before_its_end() {
+        let tiny = f64::from_bits(1);
+        let mut from = vec![
+            0.0,
+            1.0,
+            0.4,
+            1e6,
+            1e-300,
+            1e308,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+        ];
+        from.extend((1..9_u64).map(|i| f64::from_bits(i)));
+        from.extend(from.clone().iter().map(|x| -x));
+        let mut ranges = vec![(-f64::MAX, f64::MAX), (-tiny, tiny), (-1.0, tiny)];
+        for lo in from {
+            let mut hi = lo;
+            for _ in 0..9 {
+                hi = hi.next_up();
+                ranges.push((lo, hi));
+            }
+            ranges.extend([(lo, lo + 1.0), (lo, lo + 1e300), (lo, f64::MAX)]);
+        }
+        ranges.retain(|&(lo, hi)| lo < hi && hi.is_finite());
+        assert!(ranges.len() > 400);
+        for (lo, hi) in ranges {
+            for m in [middle(lo, hi), patch::short_of(0.5 * lo + 0.5 * hi, lo, hi)] {
+                assert!(lo <= m && m < hi, "{lo:e} {hi:e}: {m:e}");
+            }
+        }
+    }
+
     /// A start grouping a trim's knots keeps every `every`-th of them and every other end.
     #[test]
     fn grouped_columns_keep_every_other_end() {
