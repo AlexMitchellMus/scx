@@ -253,13 +253,13 @@ pub fn face_area_moment(
 /// The body's mass properties ([`Mass`]) as `spec` asks.
 ///
 /// The body's own middle, the default, is the accurate point. A volume is a flux, and about a
-/// point given ([`MassSpec::with_about`]) `h` away it moves by what the faces fail to meet by,
-/// times the edges' length, times `h`; the moments by further powers of `h`. That is meant to
-/// show: what `h` adds is in the stated errors as far as the edges' records and the
-/// coordinates' rounding tell of it, and a volume that moves by more has an unrecorded gap (row
-/// PF6670).
+/// point given ([`MassSpec::with_about`]) `h` outside the body's box it moves by what the faces
+/// fail to meet by, times the edges' length, times `h`; the moments by further powers of `h`.
+/// That is meant to show: what `h` adds is in the stated errors as far as the edges' records
+/// and the coordinates' rounding tell of it, and a volume that moves by more has an unrecorded
+/// gap (row PF6670).
 ///
-/// About the body's own middle the stated error covers the integration, the evaluation's
+/// About a point in the body's box the stated error covers the integration, the evaluation's
 /// rounding, each face's stored place and the recorded gaps. What the stored faces fail to meet
 /// by from rounding alone is not in it there: that it stays below the rest is measured, not
 /// proved (88 `PF10174`).
@@ -282,9 +282,9 @@ pub fn mass(
         }));
     }
     let about = body_reference(body, spec.about)?;
-    // About a point asked for, what is open between the faces counts by its distance.
+    // About a point outside the body, what is open between the faces counts by its distance.
     let lever = match (spec.about, body.bounding_box()) {
-        (Some(p), Some(b)) => Some(((b.mid() - p).length(), b.max_length())),
+        (Some(p), Some(b)) => Some((b.min_distance_to_point(p), b.max_length())),
         _ => None,
     };
     let mut meter = Meter::new(budget, stop);
@@ -305,7 +305,7 @@ pub fn mass(
         }
         let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
-        if let Some((away, size)) = lever.filter(|_| sign != 0.0) {
+        if let Some((away, size)) = lever.filter(|&(away, _)| sign != 0.0 && away > 0.0) {
             let open = rim(f)?;
             let powers = Set::Full.powers();
             for (e, &p) in r.error.iter_mut().zip(&powers).skip(FIRST_MONOMIAL) {

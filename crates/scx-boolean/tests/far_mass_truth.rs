@@ -23,6 +23,7 @@ use scx_brep::{Brep, Document};
 use scx_mass::{MassSpec, RelAccuracy, Sym3, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made;
@@ -152,6 +153,8 @@ fn a_mass_holds_what_it_states_about_near_and_far_points() {
             let on = [*here.x(), *here.y(), *here.z()];
             for (way, frame, about) in [
                 ("far about its middle", &there, None),
+                // the box's corner, the ball's middle, the foot of the tube's axis
+                ("far about its frame", &there, Some(far)),
                 ("far about the origin", &there, Some(Point3::ORIGIN)),
                 ("here about a far point", &here, Some(far)),
             ] {
@@ -171,8 +174,78 @@ fn a_mass_holds_what_it_states_about_near_and_far_points() {
     }
     assert!(
         bad.is_empty(),
-        "{} of 405 miss by more than they state (volume, first, second moments over it):\n{}",
+        "{} of 540 miss by more than they state (volume, first, second moments over it):\n{}",
         bad.len(),
         bad.join("\n")
     );
+}
+
+/// Issue 825's two bodies, 20 to 30 m wide, at home, moved, turned and both: a cone less a
+/// coaxial cylinder `G` narrower than its base, which leaves a ring of 5e-5 mm^3, and a ball less
+/// a box whose face stands `G` off its middle. What they state holds in every pose; the accuracy
+/// asked is met only where the coordinates' rounding lets it.
+#[test]
+fn a_sliver_ring_and_a_notched_ball_hold_what_they_state_when_moved() {
+    const G: f64 = 2e-5;
+    let doc = Document::default();
+    let up = |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let less = |a: &Brep, b: &Brep| {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(a, b, BooleanOp::Subtract, &mut cx).unwrap().body
+    };
+    let (r, base, h) = (1e4, 3e4, 4e4);
+    let narrow = base - G;
+    // The width as the cylinder's radius is stored.
+    let g = base - narrow;
+    let cone = made::cone(&up(0.0, 0.0, 0.0), [mm(base), mm(0.0)], mm(h), &doc).unwrap();
+    let rod = made::cylinder(&up(0.0, 0.0, -0.25 * h), mm(narrow), mm(1.5 * h), &doc).unwrap();
+    let ball = made::sphere(&up(0.0, 0.0, 0.0), mm(r), &doc).unwrap();
+    let sides = [mm(2.0 * r), mm(2.0 * r - G), mm(4.0 * r)];
+    let cut = made::block(&up(0.0, G, -2.0 * r), sides, &doc).unwrap();
+    let bodies = [
+        (
+            "ring",
+            less(&cone.body, &rod.body),
+            PI * h * g * g * (3.0 * base - 2.0 * g) / (3.0 * base),
+        ),
+        (
+            "notched ball",
+            less(&ball.body, &cut.body),
+            PI * r * r * r + PI * r * r / 2.0 * G,
+        ),
+    ];
+    let turn = (
+        Vec3::new(0.6, 0.8, 0.0),
+        Vec3::new(-0.224, 0.168, 0.96),
+        Vec3::new(0.768, -0.576, 0.28),
+    );
+    let out = Point3::new(1e5, -2e5, 5e4);
+    let still = (Vec3::X, Vec3::Y, Vec3::Z);
+    let mut bad = Vec::new();
+    for (name, body, exact) in bodies {
+        for (pose, (x, y, z), to) in [
+            ("home", still, Point3::ORIGIN),
+            ("moved", still, out),
+            ("turned", turn, Point3::ORIGIN),
+            ("turned and moved", turn, out),
+        ] {
+            let mut draft = body.edit();
+            draft
+                .transform(&Affine::from_axes(x, y, z, to), &doc)
+                .unwrap();
+            let (copy, _) = draft.finish(&doc).unwrap();
+            let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+            let (mut scratch, mut budget) = (Scratch::new(), Budget::new(100_000_000));
+            let m = mass(&copy, &spec, &mut scratch, &mut budget, &Stop::new()).unwrap();
+            let off = (m.volume - exact).abs();
+            if off > m.error.volume + 16.0 * f64::EPSILON * exact {
+                bad.push(format!(
+                    "{name}, {pose}: {:e} is {off:e} off {exact:e}, stated {:e}",
+                    m.volume, m.error.volume
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
