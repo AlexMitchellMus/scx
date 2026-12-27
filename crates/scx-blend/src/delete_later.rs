@@ -68,7 +68,8 @@ use scx_surface::{Surface, SurfaceError};
 use crate::{
     BlendAsk, BlendEnd, BlendOptions, EdgeExtension, EdgeOverflow, EndAt, EndStyle, EndsNow,
     InsertError, Size, SurfaceExtension, TurnChoice, blend_ends, blend_step, ends_by_choice,
-    ends_shown, ends_that_follow, flat_ends, say_ends_gone, square_ends, with_flat_ends_covered,
+    ends_shown, ends_that_follow, flat_ends, name_ends_left, say_ends_gone, square_ends,
+    with_flat_ends_covered,
 };
 
 /// `body` less `faces`, the gap closed ([`scx_local::delete_faces`]), and where that is refused
@@ -102,7 +103,7 @@ pub fn delete_faces_past_later_round(
     let del: BTreeSet<FaceId> = faces.iter().copied().collect();
     let tol = cx.doc.resolution().zone().mm();
     let Some((patch, by)) = corner_patch(body, &del, tol) else {
-        return Err(refused);
+        return Err(name_ends_left(body, picked, faces, refused, cx));
     };
     let mark = cx.scratch.owed_mark();
     match through_later_round(body, &del, patch, tol, cx)? {

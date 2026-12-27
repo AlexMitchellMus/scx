@@ -715,7 +715,12 @@ pub(crate) fn heal_picked(
             &picks,
             &gone,
         )),
-        Err(OffsetError::Local(error)) => Err(OffsetError::Local(ends.name(body, error))),
+        Err(OffsetError::Local(error)) => {
+            let error = ends.name(body, error);
+            Err(OffsetError::Local(scx_blend::name_ends_left(
+                body, &picks, &gone, error, cx,
+            )))
+        }
         Err(error) => Err(error),
     }
 }

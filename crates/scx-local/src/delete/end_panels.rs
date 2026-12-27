@@ -366,6 +366,27 @@ pub fn chord_ends(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Chor
     })
 }
 
+/// `refused`, the refusal of deleting `gone` from `body`, or where the gap that failed is that of a
+/// chamfer with an end in `staying`, each with its chamfer, the refusal that names the two
+/// ([`DeleteUnsupported::BevelEndStays`]). For a reader of a blend's own ends that left them where
+/// they are ([`chord_ends`]). Nothing is deleted, and any other refusal, a spent budget, a stop or a
+/// defect keeps its own name.
+#[must_use]
+pub fn name_ends_left(
+    body: &Brep,
+    gone: &[FaceId],
+    staying: BTreeMap<FaceId, FaceId>,
+    refused: LocalError,
+    cx: &mut Cx<'_>,
+) -> LocalError {
+    let closing = BTreeMap::new();
+    let ends = EndPanels { closing, staying };
+    let mut budget = cx.budget();
+    super::counted(&mut budget, cx, |b, stop| {
+        ends.named(body, gone, refused, b, stop)
+    })
+}
+
 /// Whether the chord chamfer `id` runs beside a face that is neither plane nor cylinder, as the
 /// round along an arc, a torus: the edge that comes back there is a traced one ([`chamfer`]).
 fn beside_traced(

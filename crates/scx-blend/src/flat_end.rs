@@ -113,12 +113,54 @@ pub fn with_flat_ends_covered(
 ) -> Result<Vec<FaceId>, LocalError> {
     let chords = scx_local::chord_ends(body, faces, cx)?;
     let tol = cx.doc.resolution().zone().mm();
-    let goes = |end: &crate::SquareEnd| {
-        let chord = chords.chamfers.contains(&end.blend) || cut_straight(body, end, tol);
-        let held = |f: FaceId| faces.contains(&f) || chords.covered.contains(&f);
-        !chord || end.faces().all(held)
-    };
+    let goes = |end: &crate::SquareEnd| proved(body, end, (faces, &chords), tol);
     with_ends_that(body, faces, goes, cx)
+}
+
+/// Whether the square end `end` may go with the pick `faces`: any but a chord chamfer's, and of that
+/// one proved covered.
+fn proved(
+    body: &Brep,
+    end: &crate::SquareEnd,
+    (faces, chords): (&[FaceId], &scx_local::ChordEnds),
+    tol: f64,
+) -> bool {
+    let chord = chords.chamfers.contains(&end.blend) || cut_straight(body, end, tol);
+    let held = |f: FaceId| faces.contains(&f) || chords.covered.contains(&f);
+    !chord || end.faces().all(held)
+}
+
+/// `refused`, the refusal of deleting `gone`, the pick `picked` with its ends
+/// ([`with_flat_ends_covered`]), or where the gap that failed is that of a chamfer an end of which was
+/// not proved covered and stayed, the refusal that names the two
+/// ([`BevelEndStays`](scx_local::DeleteUnsupported::BevelEndStays)). The ends are read again, on a
+/// refusal alone; nothing is deleted.
+#[must_use]
+pub fn name_ends_left(
+    body: &Brep,
+    picked: &[FaceId],
+    gone: &[FaceId],
+    refused: LocalError,
+    cx: &mut Cx<'_>,
+) -> LocalError {
+    if refused.spent() {
+        return refused;
+    }
+    let ends = match crate::square_ends_of(body, picked, &mut cx.budget(), cx.stop) {
+        Ok(ends) if !ends.is_empty() => ends,
+        Err(BodyqError::Cancelled) => return LocalError::Stopped,
+        Ok(_) | Err(_) => return refused,
+    };
+    let chords = match scx_local::chord_ends(body, picked, cx) {
+        Ok(chords) => chords,
+        Err(e) => return e,
+    };
+    let tol = cx.doc.resolution().zone().mm();
+    let left = ends
+        .iter()
+        .filter(|end| !proved(body, end, (picked, &chords), tol));
+    let staying = left.map(|end| (end.face, end.blend)).collect();
+    scx_local::name_ends_left(body, gone, staying, refused, cx)
 }
 
 /// Whether the blend of `end` is a chamfer that no closed form gives: neither plane nor cone, and

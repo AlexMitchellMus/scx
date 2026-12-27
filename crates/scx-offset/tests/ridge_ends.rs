@@ -619,7 +619,7 @@ fn a_top_that_meets_the_crease_past_its_far_end_is_not_in_the_way() {
 /// along the round meet too, 15.7 from the bevel of 0.04, and that body came back, 0.64 short. The
 /// triangles are the bevel's own ends (row `PF9234`): taken with it, the end and the round meet where
 /// they did before the bevel, and the rounded prism comes back. As nets nothing
-/// proves that the end and the round cover them (row `PF9761`): they stay, and the pick is refused.
+/// proves that the end and the round cover them (row `PF9761`): one stays, and the refusal names it.
 #[test]
 fn a_bevel_across_a_round_s_end_does_not_close_along_the_round() {
     let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
@@ -661,6 +661,12 @@ fn a_bevel_across_a_round_s_end_does_not_close_along_the_round() {
         .map(scx_brep::Face::id)
         .collect();
     assert_eq!(strips.len(), 1);
+    let ends: Vec<FaceId> = b
+        .faces()
+        .filter(|f| rounded.face(f.id()).is_none() && f.uses().count() == 3)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(ends.len(), 2);
     let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
     let want = mass(&rounded);
     for (b, net) in [(&b, false), (&nets, true)] {
@@ -673,17 +679,24 @@ fn a_bevel_across_a_round_s_end_does_not_close_along_the_round() {
             });
             for made in [direct, local] {
                 match made {
-                    Err(e) => assert!(net && e.contains("GapDoesNotClose"), "{mode:?}: {e}"),
+                    Err(e) => {
+                        let named = |f: &FaceId| {
+                            let by = strips[0];
+                            let why = scx_local::DeleteUnsupported::BevelEndStays { face: *f, by };
+                            e.contains(&format!("{why:?}"))
+                        };
+                        assert!(net && ends.iter().any(named), "{mode:?}: {e}");
+                    }
                     Ok(made) => {
                         assert!(!net, "{mode:?}");
                         let has = mass(&made.body);
                         assert!((has - want).abs() < 1e-7, "{mode:?}: {has} for {want}");
                         assert_eq!(made.body.faces().count(), rounded.faces().count());
                         assert_eq!(made.body.edges().count(), rounded.edges().count());
-                        let ends = made.report.warnings.iter().filter(|w| {
+                        let said = made.report.warnings.iter().filter(|w| {
                             matches!(w.kind, WarningKind::EndWentWithBlend { blend } if strips.contains(&blend))
                         });
-                        assert_eq!(ends.count(), 2, "{mode:?}");
+                        assert_eq!(said.count(), 2, "{mode:?}");
                     }
                 }
             }
