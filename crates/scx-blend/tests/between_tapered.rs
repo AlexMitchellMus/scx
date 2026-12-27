@@ -1017,7 +1017,7 @@ fn a_wall_parted_across_names_the_face_the_round_starts_on() {
         let b = [-2.0, top].iter().fold(whole.clone(), |b, &z| {
             let up = Vec3::new(0.0, 0.0, 1.0);
             let frame = Frame::new(p3(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
-            let plane = Surface::Plane(scx_surface::Plane::new(frame));
+            let plane = Surface::Plane(Plane::new(frame));
             with_cx(|cx| split_faces(&b, &walls(&b, 0.0), &[Tool::Surface(&plane)], cx))
                 .unwrap()
                 .body

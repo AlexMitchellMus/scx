@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId, Origin, RegionId};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
