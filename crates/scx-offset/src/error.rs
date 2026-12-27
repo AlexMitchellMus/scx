@@ -505,6 +505,10 @@ pub enum BlendWhy {
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
     Chain,
+    /// Three rounds or more meet in one point with no other face there, so that one blend of them all may
+    /// give another corner ([`BlendWhy::Chain`]), and which of them each new edge belongs to is not told:
+    /// alike rounds between the same two faces, whose pieces of the edge can't be matched (row `PF9234`).
+    WhichEdge,
     /// The blend's supports are not one face on each side.
     Supports,
     /// The blend's size is a law, offsets or setbacks: reblending those is not built.
@@ -560,6 +564,13 @@ pub enum BlendWhy {
     /// would not all have its new radius, or would be gone (row `PF9762`). A ball that was not
     /// picked is made again, or not, as its rounds need.
     Ball,
+    /// The round stops square at the round `at` of another radius, both tangent to one face there,
+    /// and both grow with the body. Grown, they meet along a curve that starts in the point where
+    /// they touch the face and each other, and that curve is not built (row `PF9234`).
+    StopsAt {
+        /// The round it stops at.
+        at: FaceId,
+    },
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -608,9 +619,11 @@ pub enum ShellWhy {
     /// rounds meet, asked open with them dropped), so the cavity would be sealed there. The
     /// pin's defect "sharpening the shell cavity removed a selected opening"
     /// (`offset_faces::sharpen_inside_rounds`, #33441), here a refusal. Also any shell whose
-    /// result still holds an open face as it was, whatever made it (row `PF7356`).
+    /// result still holds an open face as it was, whatever made it (row `PF7356`). Also a side a
+    /// pocket cuts in pieces, some open, where a closed piece is not flat or not square to a face
+    /// it meets at a concave edge, so that its own wall is not read (row `PF10232`).
     OpeningLost {
-        /// The open face lost.
+        /// The open face lost, or the closed piece.
         face: FaceId,
     },
     /// An inward shell with a slot or notch whose floor, moved in, lands on the wall behind it
@@ -772,6 +785,12 @@ impl fmt::Display for OffsetUnsupported {
                 ..
             } => {
                 "the ball picked at a corner would be lost, because the rounds that meet in it would not all have its new radius; pick the rounds without the ball, or move them so that they stay equal"
+            }
+            Self::Blend {
+                why: BlendWhy::StopsAt { .. },
+                ..
+            } => {
+                "a round stops square at a round of another radius, and the wall that grows from both is not built"
             }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
             Self::Hole { why, .. } => match why {
@@ -1434,11 +1453,13 @@ impl scx_brep::Located for BlendWhy {
         match self {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Cut { by } => by.map_or_else(Vec::new, |f| f.loci()),
+            Self::StopsAt { at } => at.loci(),
             Self::Distance
             | Self::Hanging
             | Self::NotExact
             | Self::OtherPatch
             | Self::Chain
+            | Self::WhichEdge
             | Self::Supports
             | Self::Size
             | Self::NoEdge

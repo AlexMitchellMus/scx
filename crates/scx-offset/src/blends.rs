@@ -182,6 +182,29 @@ fn found(
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     moves: Moves,
+    how: (Picks, &BTreeSet<FaceId>),
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Carried>, OffsetError> {
+    let mut out: Vec<Carried> = Vec::new();
+    for c in found_each(body, own, asks, moves, how, cx)? {
+        // the last piece of a blend before its square end is that blend (row PF9234)
+        let c = match aside::piece_of(body, own, &c, cx)? {
+            Some(whole) if !c.picked => whole,
+            _ => c,
+        };
+        if !out.iter().any(|o| o.face == c.face) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// [`found`], each face read by itself.
+fn found_each(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    moves: Moves,
     (picks, open): (Picks, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Carried>, OffsetError> {
@@ -2737,6 +2760,18 @@ pub(crate) fn with_blends(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Gated>, OffsetError> {
+    if let Some(off) = aside_of(body, own, asks, offsetting, cx)? {
+        return off
+            .back(body, offsetting, cx, |b, cx| {
+                match with_blends(b, own, asks, offsetting, cx)? {
+                    Some(gated) => Ok(Some(gated.done)),
+                    None => extend_resolved(b, asks, &[], offsetting, cx).map(|g| Some(g.done)),
+                }
+            })
+            .map(Gated::unpassed)
+            .map(Some);
+    }
+    flat_end::grown_at_round(body, asks, cx)?;
     let carried = found(
         body,
         own,
@@ -2820,6 +2855,22 @@ pub(crate) fn with_blends(
         Err(e) if e.spent() => Err(e),
         Ok(_) | Err(_) => first,
     }
+}
+
+/// The blends that stopped square beside the faces `asks` of a body move, off it ([`Aside`]). None
+/// where the body is offset whole: every blend goes with it.
+fn aside_of(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Aside>, OffsetError> {
+    if !matches!(offsetting, Offsetting::Faces) {
+        return Ok(None);
+    }
+    let picks: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    Aside::off_read(body, own, &picks, &[], cx)
 }
 
 /// The followed rounds of `carried` a side moved in can cut instead: lone cylinder rounds on a
@@ -3089,19 +3140,43 @@ pub(crate) fn turned_with_blends<K>(
     cx: &mut Cx<'_>,
     turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
+    let on = |b: &Brep, carried: &[Carried], cx: &mut Cx<'_>| {
+        // nothing else follows: the blends that came off before were all there were
+        if carried.is_empty() {
+            return turn(b, cx);
+        }
+        follow(
+            b,
+            &OwnSurfaces::new(),
+            carried,
+            Offsetting::Faces,
+            cx,
+            |removed, cx| turn(removed, cx).map(Some),
+        )
+    };
+    if let Some(off) = Aside::off(body, faces, &[], cx)? {
+        return off
+            .back(body, Offsetting::Faces, cx, |b, cx| {
+                let carried = turned(b, faces, cx)?;
+                on(b, &carried, cx).map(Some)
+            })
+            .map(Some);
+    }
     let carried = turned(body, faces, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
-    follow(
-        body,
-        &OwnSurfaces::new(),
-        &carried,
-        Offsetting::Faces,
-        cx,
-        |removed, cx| turn(removed, cx).map(Some),
-    )
-    .map(Some)
+    on(body, &carried, cx).map(Some)
+}
+
+/// [`turned`], with the blends that come off before them ([`Aside`]).
+fn turned_all(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<Carried>, OffsetError> {
+    let Some(off) = Aside::off(body, faces, &[], cx)? else {
+        return turned(body, faces, cx);
+    };
+    let mut all = turned(off.body(), faces, cx)?;
+    all.extend(off.carried().iter().cloned());
+    Ok(all)
 }
 
 /// The blends that follow `faces` turned by a draft ([`turned_with_blends`]): made again, so
@@ -3111,7 +3186,7 @@ pub(crate) fn turned_blends(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    Ok(turned(body, faces, cx)?
+    Ok(turned_all(body, faces, cx)?
         .into_iter()
         .map(|c| c.face)
         .collect())
@@ -3130,7 +3205,7 @@ pub(crate) fn turned_rounds(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<TurnedRound>, OffsetError> {
-    Ok(turned(body, faces, cx)?
+    Ok(turned_all(body, faces, cx)?
         .into_iter()
         .map(|c| {
             let r = match (&c.section, &c.size) {
@@ -3161,6 +3236,7 @@ fn follow<K>(
     Ok(done)
 }
 
+mod aside;
 mod behind;
 mod cuts;
 mod feet;
@@ -3170,6 +3246,7 @@ mod link;
 mod mitred;
 mod nets;
 mod turn;
+pub(crate) use aside::Aside;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, a_round_stops, heal, heal_picked, prepare_turn};
 
@@ -3236,6 +3313,11 @@ fn rebuild<K>(
         .iter()
         .map(|c| flat_end::shown(body, &removed, c, carried, cx))
         .collect::<Result<_, _>>()?;
+    let spent = budget.used();
+    let styles = cx.metered(&mut budget, |cx| {
+        flat_end::Styles::read(body, &removed, carried, cx)
+    })?;
+    let mut styling = budget.used() - spent;
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
     // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
     // identify_fillet::test_for_fillet_surface_u_or_v).
@@ -3469,7 +3551,21 @@ fn rebuild<K>(
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let whose = |e: EdgeId| owners.get(&e).or_else(|| stretched.get(&e));
+        // before the blend: one blend of rounds made one after another is another corner
+        let spent = budget.used();
+        let parted = link::parted(body, &moved, &blend_asks, whose, &mut budget, cx.stop);
+        let read = budget.used() - spent;
+        cx.scratch.note_charged(read);
+        styling += read;
+        if let Some((f, why)) = parted? {
+            return Err(unsupported(f, why));
+        }
         let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
+        let spent = budget.used();
+        let (style, end_at) = cx.metered(&mut budget, |cx| {
+            styles.again(&moved, &blend_asks, whose, cx)
+        })?;
+        styling += budget.used() - spent;
         let opts = scx_blend::BlendOptions {
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
             // a round moved into a cavity is refused, as the pin's: only a blend asked for
@@ -3479,6 +3575,8 @@ fn rebuild<K>(
             mixed_patch,
             surface_extension: scx_blend::SurfaceExtension::Follow,
             edge_extensions: ends.listed.clone(),
+            ends: style,
+            end_at,
             ..scx_blend::BlendOptions::default()
         };
         let made = crate::direct::stage(
@@ -3530,6 +3628,7 @@ fn rebuild<K>(
         let mut out = Done::new(moved, changes, report).then(done.kind());
         // first, so that a flat end stands as its own in the check of the cuts
         flat_end::name(body, carried, &new, &mut out, cx)?;
+        let ends = flat_end::name_square(body, carried, &new, &mut out, cx)?;
         let before = budget.used();
         let held = cuts::held(
             body,
@@ -3549,9 +3648,10 @@ fn rebuild<K>(
         });
         let work = budget.used() - before;
         cx.scratch.note_charged(work);
-        out.report.extend(scx_brep::op::Report::empty(work));
+        out.report
+            .extend(scx_brep::op::Report::empty(work + styling));
         held?;
-        restore(body, carried, &new, &mut out);
+        restore(body, carried, (&new, &ends), &mut out);
         out.report.warnings.extend(unasked);
         out
     };
@@ -3696,7 +3796,12 @@ fn stretch_asks<K>(
 /// edges finds the new ones, as the pin's tags carry it. A face beside no carried blend's two
 /// supports (a corner patch) keeps what the blend gave it, but for the one that is a ball again
 /// ([`balls_again`]).
-fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], out: &mut Done<K>) {
+fn restore<K>(
+    body: &Brep,
+    carried: &[Carried],
+    (new, ends): (&[(FaceId, Vec<FaceId>)], &BTreeSet<FaceId>),
+    out: &mut Done<K>,
+) {
     let final_body = &out.body;
     let changes = &out.changes;
     // where each face of `body` went, among the faces the reblend did not make
@@ -3716,7 +3821,7 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
     };
     // each new face with the carried blend it is
     let mut faces: Vec<(FaceId, &Carried)> = Vec::new();
-    for (f, owner) in new {
+    for (f, owner) in new.iter().filter(|(f, _)| !ends.contains(f)) {
         let f = *f;
         let Some(face) = final_body.face(f) else {
             continue;
@@ -4584,7 +4689,12 @@ mod pf7052 {
                 picked: false,
                 stretches: None,
             };
-            restore(&body, &[old], &[(made, Vec::new())], &mut out);
+            restore(
+                &body,
+                &[old],
+                (&[(made, Vec::new())], &BTreeSet::new()),
+                &mut out,
+            );
             let origins = out.changes.faces.origins(made).unwrap();
             let origins: Vec<_> = origins.iter().collect();
             assert_eq!(origins, [&Origin::Face(face)], "{mirrored}");

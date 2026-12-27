@@ -767,6 +767,7 @@ fn replace_judged(
         reaches,
         pinches,
         definitions,
+        keep_pieces: false,
     };
     replace_open(body, with, known, cx)
 }
@@ -904,7 +905,9 @@ fn lone_lift(face: Face<'_>, z: Vec3, at: Point3, zone: f64) -> Option<f64> {
 
 /// [`replace_faces`], with the new curve of each edge of `given` taken as it is instead of
 /// met again (module docs, row `PF81`). Each curve must run as its old edge did and lie on
-/// both its faces' new surfaces; an edge the replacement does not change ignores its entry.
+/// both its faces' new surfaces; an edge the replacement does not change ignores its entry. The
+/// vertices of `body` between two edges stay, also where both pieces come to lie on one curve: the
+/// faces are only read on other surfaces, and the caller's edges are still to be found.
 ///
 /// # Errors
 ///
@@ -928,6 +931,7 @@ pub fn replace_faces_given(
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
+        keep_pieces: true,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -936,6 +940,9 @@ pub fn replace_faces_given(
 /// edges ([`replace_faces_given`]).
 #[derive(Default)]
 pub(crate) struct Known {
+    /// Whether a vertex of the body between two edges stays where their curves come out as one
+    /// ([`replace_faces_given`]).
+    pub(crate) keep_pieces: bool,
     pub(crate) carry: Option<Carry>,
     pub(crate) given: BTreeMap<EdgeId, Curve>,
     /// The records of given edges whose curves the caller took by a sampled method
@@ -1025,6 +1032,7 @@ pub(crate) fn replace_carrying(
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
+        keep_pieces: false,
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
     // The pin's local operation resolves the crossing loops of the faces it met again
@@ -1956,8 +1964,17 @@ fn replace_once(
                 .filter(|e| draft.edge(*e).is_some()),
         )
         .collect();
+    // An edge stored in two pieces stays in two where no face goes anywhere (row `PF9234`)
+    let kept: BTreeSet<VertexId> = if known.keep_pieces {
+        body.vertices()
+            .filter(|v| v.edges().count() == 2)
+            .map(scx_brep::Vertex::id)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     draft
-        .heal(&protected, cx.doc)
+        .heal_but_at(&protected, &kept, cx.doc)
         .map_err(LocalDefect::Absent)?;
     // For an offset ([`replace_faces_crossing`]), a plane face whose loops cross (an inner
     // loop's wall moved past the outer loop's), or whose hole the outer loop has passed whole
@@ -7214,7 +7231,44 @@ impl Work<'_, '_> {
                     same
                 }
             };
-            let turn = if let Some(same) = by_faces.or(round) {
+            // A tangent ruling becomes an ellipse when its wall leans. At
+            // the old contact meridian the tangent can point back along the
+            // ruling. Leave that meridian toward the other end,
+            // not along the rest of the ellipse through the opposite side.
+            let leaves_tip = || {
+                let [a, b] = faces.as_slice() else {
+                    return None;
+                };
+                if closed || old.as_line().is_none() || !matches!(&curve, Curve::Ellipse(_)) {
+                    return None;
+                }
+                let (c, round, wall) = match (self.surface(*a)?, self.surface(*b)?) {
+                    (Surface::Cylinder(c), Surface::Plane(_)) => (c, *a, *b),
+                    (Surface::Plane(_), Surface::Cylinder(c)) => (c, *b, *a),
+                    _ => return None,
+                };
+                let (Surface::Cylinder(_), Surface::Plane(p)) =
+                    (body.face(round)?.surface(), body.face(wall)?.surface())
+                else {
+                    return None;
+                };
+                let axis = c.frame().z().as_vec();
+                if axis
+                    .cross(old.point(old_ivl.max()) - old.point(old_ivl.min()))
+                    .length()
+                    > self.tol
+                {
+                    return None;
+                }
+                let across = *axis.cross(p.frame().z().as_vec()).normalized()?;
+                let [start, end] = [p0, p1].map(|p| (p - c.frame().origin()).dot(across));
+                let run = dir.dot(across);
+                (start.abs() <= self.tol
+                    && end.abs() > self.tol
+                    && run.abs() > SQUARE * dir.length())
+                .then_some(run * end > 0.)
+            };
+            let turn = if let Some(same) = by_faces.or(round).or_else(leaves_tip) {
                 !same
             } else if closed || cos.abs() > SQUARE || !cos.is_finite() {
                 dir.dot(old_dir) < 0.0
