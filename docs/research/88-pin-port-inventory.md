@@ -174587,6 +174587,25 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
 
+## PF10248, the figures (12-27): ridges between tapered bosses that the Full check leaves undecided
+
+Two rounds of one ball between two tapered bosses meet in a ridge (issue 610, PR #684). Where the ridge opens by about 2.1 to 3.3 degrees at its tip, the Full check does not decide which round lies in front there (`RadialOrder`, `Why::Ceiling`). Each body below is built with six rounds, has no finding, and has the right volume. `R` is a boss's radius at the foot, `fall` how much it loses per mm of height. The volume is what the filling adds, summed on a grid with no part of scx (good to about 4e-5 of itself); scx's differs from the tests' finer sum by the last column.
+
+| R | fall | apart | tops | ball | volume added, mm3 | scx against the finer sum | undecided |
+|---|---|---|---|---|---|---|---|
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 15.65 | 2259.83 | -1.2e-7 | `RadialOrder`, in the test |
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 15.7 | 2281.01 | -1.1e-7 | `RadialOrder` |
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 15.8 | 2323.51 | -9.3e-8 | `RadialOrder` |
+| 25, 25 | 0.5, 0.5 | 60 | 30, 30 | 16 | 2409.19 | -6.8e-8 | `RadialOrder`, in the test |
+| 8.17666, 14.1585 | 0.460786, 0.680982 | 30.29507 | 13.54328, 16.14087 | 8.76494 | 119.6935 | 2.7e-7 | `RadialOrder` |
+| 18.33986, 11.23186 | 0.581334, 0.499996 | 42.83351 | 17.04596, 9.89976 | 11.81878 | 121.2365 | -1.4e-7 | `RadialOrder` |
+| 20.48507, 26.07708 | 0.516906, 0.068525 | 52.44231 | 18.85585, 11.29477 | 7.46751 | 1038.151 | -1.1e-7 | `RadialOrder` |
+| 21.99137, 21.72836 | 0.392579, 0.377571 | 56.40244 | 20.59734, 25.54524 | 14.5322 | 1790.369 | 5.0e-9 | `SsiRefused`, `Stalled`; opens by 14.7 degrees, in the test |
+
+- With R 25 the balls of 16.5, 17 and 18 are decided. The author's own head leaves the same four undecided.
+- What the check would need, by reading (not traced): `Edgewise::tie_stretch` (`scx-check/src/radial.rs`) shows the order from the tip on only where the slope of the angle has one sign over the whole stretch, in one box, up to where the angle clears its margin. On so flat a ridge that place lies too far out for one box. The slope's sign shown piece by piece from the tip on would do.
+- Test: `crates/scx-blend/tests/between_ridge.rs`, `ridges_the_check_leaves_undecided_are_right`. All eight passed there on 12-27 before five were taken out for their time (90 s in all).
+
 ## PF10508 as built (12-27, PR #860 by voki6): a moved round beside leaned ends
 
 - **The faults**, both refusals: a wall that touches a moved round at one end, where the end planes lean. The old contact line becomes an ellipse whose tangent there can point back along the ruling, so nearly the whole ellipse was taken (`Winds`, `EndsPassed`). And two cuts that leave one corner the same way round, almost touching, read as `LoopCrossesItself`.
