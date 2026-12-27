@@ -315,7 +315,7 @@ fn exp2_edge(x: f64) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::dd::{round_int, round_scaled_or};
+    use super::super::dd::{round_int, round_scaled_if};
     use super::super::fast_check::{count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
     use crate::hash::Rng;
@@ -334,7 +334,7 @@ mod tests {
             return 0.0;
         }
         let ((hi, lo), m) = exp_core(x, 0.0);
-        round_scaled_or(hi, lo, EXP_ERR, m, || accurate::exp(x))
+        round_scaled_if(hi, lo, EXP_ERR, m).unwrap_or_else(|| accurate::exp(x))
     }
 
     /// Whether `exp(x)` takes its last phase, `accurate::exp`.
@@ -411,7 +411,7 @@ mod tests {
         let (rh, rl) = fast_two_sum(rh, e + f * LN2_LOW);
         let n = (k as i64 + 128 * 4096).cast_unsigned();
         let ((hi, lo), m) = exp_reduced(n, rh, rl);
-        round_scaled_or(hi, lo, EXP_ERR, m, || accurate::exp2(x))
+        round_scaled_if(hi, lo, EXP_ERR, m).unwrap_or_else(|| accurate::exp2(x))
     }
 
     /// Whether `exp2(x)` takes its last phase, `accurate::exp2`.

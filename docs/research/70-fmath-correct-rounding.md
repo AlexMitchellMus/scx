@@ -84,7 +84,8 @@ The results have the same bits as before.
   overflow. The result is the rounding of a number within one part in `2^465` of the true value. So it is the nearest
   double, but for a value that is so near a midpoint. A power that is a double or a midpoint is found exactly.
 - **`erfc`.** Its proof came later, with the tag `erfc-1` (§4.2b). Its limit is `2^441`, not `2^465`.
-- **What is not proved.** The last phase of `ln_gamma` keeps its text of before. `unit2` has no proof.
+- **`ln_gamma`.** Its proof came later, with the tag `gamma-1` (§4.2b). Its limit is absolute: `2^-467 (1 + |y|)`.
+- **What is not proved.** `unit2` has no proof.
 - **By hand.** The proof was not run by us. Our own check of the text: `recip` and `sqrt` start within `2^-51.4`, and
   each step doubles that. The steps they take (2 at 128 and 192 bits, 3 at 256, 4 at 512) end below `2^-203`,
   `2^-407` and `2^-812`, so the roundings alone are left, a few units of `2^(1-64p)`. `reduce` leaves out less than
@@ -99,7 +100,6 @@ The results have the same bits as before.
   most of those with this allowance). `C` allows `2^47`, and `erfc`, with its own constant, needs `2^63` of the `2^71` allowed.
   Every result was the nearest double.
 - **Compared with the text before,** bit for bit: 7 million arguments of each last phase, and 2 million of each with 512 bits
-  only, so that each one goes through the last step (`erfc` and `ln_gamma` 1.6 and 0.5 million). No difference.
 - **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
   reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
   have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
@@ -495,7 +495,7 @@ outside the range of the fast path.
 | `erfc(-a)`, `1/2 <= a <= 6`: `2 - erfc a` | the same, of a part below 0.81 in a value above 1.19 | `2^-67` |
 | `ln_gamma` next to 2: `z B(z)`, `x = 2 + z` | `2^-70.5` | `2^-69` |
 | `ln_gamma`, `-1/2 < x < 16` | `2^-70.5` of the series, the logarithms' own (§4.2, §4.2a) and `2^-97` of the parts, absolute | ball, twice each |
-| `ln_gamma` from 16: Stirling | `2^-73.2`: `2^-74.3` from `ln x`, `2^-75.2` left out, `2^-75.1` from the terms in doubles | `2^-72` |
+| `ln_gamma` from 16: Stirling | below 14 units of `2^-76`: 5.3 from `ln x`, 1.7 left out, 5.5 at most from the terms in doubles | `2^-72`, 16 units |
 
 - `G(a) = e^(a^2) erfc a` is a Taylor series at the centre of each of 23 quarters of a binade, and
   `e^(-a^2)` is taken at the exact `a^2`. From about `x = 26.543` the result is subnormal: `round_scaled_if`
@@ -528,8 +528,40 @@ outside the range of the fast path.
   `f` the distance from `a` to an integer, which is a double.
 - The accurate phase starts at 192 bits, as `pow`'s. `erfc` there is `1 - erf` below 6 and Laplace's
   continued fraction from 6; `ln_gamma` is the Stirling series after the recurrence has brought `x` to
-  where it serves. `ln_gamma`'s error is stated against `max(|v|, 1)` and tested so (`ziv_abs`), so
-  next to a zero the test fails rather than trusting cancelled digits.
+  where it serves. `ln_gamma`'s error is stated against `1 + |v|`, and the test takes a ball of
+  `max(|v|, 1)` (`ziv_abs`), so next to a zero the test fails rather than trusting cancelled digits.
+- **12-27: `ln_gamma` has the text that is proved,** in `gamma.rs`, `accurate.rs` and `tables.rs`. The results have
+  the same bits as before.
+  - `near_2`, `lowered`, `joined`, `stirling_phase` and `stirling_large` are functions with names, so that a promise
+    can speak about each. The sums are loops with an index. The coefficients of the Stirling series are constants
+    with the same values, and `LN_GAMMA_2_TAIL` holds the bits of the same doubles.
+  - In the last phase, `raised`, `stirling_term`, `tangent_numbers` and `tangent_pass` are functions too. The
+    precisions (192 and then 512 bits), the number of terms and the error constant did not change.
+- **The radius from 16 on.** The comment of `STIRLING_ERR` said that the error is `2^-73.2`, so less than half of the
+  radius. That was too small: `ln x` is within `2^-72.76`, not `2^-73.5`, and the terms in doubles have a larger
+  bound. The proof gives an error below 7/8 of the radius. The rounding test is safe up to that part, so the
+  constant stays.
+- **What is proved of `ln_gamma`.** For each argument, it ends without a panic and without an overflow. A value of a
+  double-double phase is the double nearest to the true value `y`. In these phases, the error is at most 7/8 of the
+  radius. A value of the last phase is the nearest double, or the rounding of a number within the absolute distance
+  `2^-467 (1 + |y|)` of `y`. The special values below are proved too, and a NaN gives a NaN. All this also holds on
+  wasm32, without an FMA.
+- **Next to the zeros of `ln_gamma`.** It is not proved that the result is always the nearest double there. The result
+  is the nearest double, or it is the rounding of a number within the absolute distance `2^-467 (1 + |y|)` of `y`. The
+  second case occurs only if the tests at 192 and at 512 bits both refuse. A relative limit needs a proved lower bound
+  of `|y|`, which is only tested (least size `5.6e-17`).
+- **Where the proof of `ln_gamma` is.** <https://github.com/mattiasgronlund/scx-profs>, tag `gamma-1`:
+  `proofs/fmath_gamma_near` (all of the function, and the phase below 16), `proofs/fmath_gamma` (the phase from 16 on),
+  `proofs/fmath_gamma_last` (the last phase), and `proofs/fmath_gamma_series` and `proofs/fmath_analysis` (the
+  mathematics). The definition of `ln_gamma` there is the limit of Gauss.
+- **What is not proved of `ln_gamma`.** The lower bound of `|y|` next to the zeros, and that no value is so near a
+  midpoint that both tests refuse it (§5).
+- **How to compare `ln_gamma` again.** In a checkout of that tag, `python3 proofs/compare.py --part gamma --scx SCX`
+  compares the two texts. The part also has the slow paths of `ln`, because `ln_gamma` calls `ln_dd` and `ln_1p_dd`. So
+  it needs the change to these slow paths in SCX. `proofs/check.sh RATTLE` checks the proofs.
+- **Time of `ln_gamma`.** MEASURED 2026-12-27 on a Ryzen 9 3900X, one core pinned. An argument from 0 to 20 takes the
+  same time as before, 196 ns on x86-64. Below -1/2, each argument takes the last phase. The mean from -20 to 0 is
+  40 µs on x86-64 (43 µs before the new last phase of §4.0) and 94 µs on wasm32 (111 µs before).
 
 Special values: `erfc` is 1 up to `2^-55` in size, 2 below -6 and 0 above 27.3. `ln_gamma` is `+inf` at
 zero, at the negative integers and at both infinities, `+0` at 1 and 2, and `+inf` from `2^1015`.
@@ -1101,7 +1133,8 @@ argument that midpoints cannot occur, or an exact decision.
   goes on, and the result is one of the two doubles beside the true value, the same on every
   platform. For `ln_gamma`, whose last radius is `2^-464` absolute below 1, this holds as no result
   but the zeros at 1 and 2 is below `2^-54` in size (the argument is at `accurate::ln_gamma`; the
-  least, `5.6e-17`, is found by a test). No input known ends there.
+  least, `5.6e-17`, is found by a test). The proof of `ln_gamma` does not contain this argument
+  (§4.2b). No input known ends there.
 
 ## 6. Cost
 
