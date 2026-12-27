@@ -40,6 +40,11 @@ const T: f64 = 13.312_991_699_359_163;
 /// The pin's volume of the body before any round.
 const PIN_BEFORE: f64 = 8726.163347355694;
 
+/// The regression threshold on volume (mm^3) on a sampled round, an estimate: the farthest from an
+/// integral over the ball's centres over 41 of these rounds is 1.2e-5, with the seam parting them
+/// or not.
+const SAMPLED: f64 = 2e-5;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -146,8 +151,13 @@ fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64, want: f64, proofs: Proofs) -> B
     let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
     assert_eq!(class, Class::Solid, "r {r}");
     let after = vol(&got);
+    let bound = if proofs == Proofs::Sample {
+        SAMPLED
+    } else {
+        1e-9 * want
+    };
     assert!(
-        (after - want).abs() < 1e-9 * want,
+        (after - want).abs() < bound,
         "r {r}: the volume {after}, not the pin's {want}"
     );
     got
