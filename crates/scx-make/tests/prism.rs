@@ -39,7 +39,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{PlanarError, Region, Segment};
 use scx_testkit::profile::Seg;
 use scx_testkit::solid;
 
@@ -495,10 +495,8 @@ fn regions_all_on_one_another_are_refused_by_the_first_two() {
     assert_eq!(e, MakeError::Unsupported(want));
 }
 
-/// A plate whose triangular hole touches its side in one point, and a square 20 away: the pinch
-/// is the plate's own and no meeting of the two, whichever comes first.
-#[test]
-fn a_region_with_a_pinch_does_not_meet_one_far_off() {
+/// A plate 10 by 10 whose triangular hole touches its side in one point, (10, 5).
+fn pinched_plate() -> Region {
     let ring = |q: &[[f64; 2]]| -> Vec<Segment> {
         q.iter()
             .zip(q.iter().cycle().skip(1))
@@ -513,8 +511,14 @@ fn a_region_with_a_pinch_does_not_meet_one_far_off() {
         [0.0, 10.0],
     ]);
     let hole = ring(&[[10.0, 5.0], [6.0, 3.0], [6.0, 7.0]]);
-    let pinched = Region::with_pinches(plate, vec![hole], doc().resolution()).unwrap();
-    let far = square([30.0, 0.0], [35.0, 5.0]).region();
+    Region::with_pinches(plate, vec![hole], doc().resolution()).unwrap()
+}
+
+/// A square 20 away from the pinched plate: the pinch is the plate's own and no meeting of the
+/// two, whichever comes first.
+#[test]
+fn a_region_with_a_pinch_does_not_meet_one_far_off() {
+    let (pinched, far) = (pinched_plate(), square([30.0, 0.0], [35.0, 5.0]).region());
     for list in [[pinched.clone(), far.clone()], [far, pinched]] {
         let made = prism(
             &list,
@@ -531,6 +535,27 @@ fn a_region_with_a_pinch_does_not_meet_one_far_off() {
         let (v, _) = volume_area(&made.body, Point3::ORIGIN);
         assert!(rel(v, 234.0) < 1e-9, "{v}");
     }
+}
+
+/// A sheet would hold the pinch as two vertices at one place, so it says where the pinch is
+/// instead, for the plate alone and beside another region. The other region alone builds.
+#[test]
+fn a_sheet_refuses_a_region_with_a_pinch() {
+    let (pinched, far) = (pinched_plate(), square([30.0, 0.0], [35.0, 5.0]).region());
+    let build = |list: &[Region]| sheet(list, &plain(), &mut PlainCx::new().cx(&doc()));
+    let at = Point2::new(10.0, 5.0);
+    let want = MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at }));
+    for list in [
+        vec![pinched.clone()],
+        vec![pinched.clone(), far.clone()],
+        vec![far.clone(), pinched],
+    ] {
+        assert_eq!(build(&list).unwrap_err(), want);
+    }
+    let made = build(&[far]).unwrap();
+    let mut cx = PlainCx::new();
+    let found = scx_check::check(&made.body, &mut cx.cx(&doc()), scx_check::Scope::Full);
+    assert!(found.unwrap().is_clean());
 }
 
 #[test]
