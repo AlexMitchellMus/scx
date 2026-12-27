@@ -174979,7 +174979,8 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - **Now** the scale is read from the map alone (`edit::shared_scale`): the scale it states along the axes, else the mean stretch of the world's axes. It is the number a placed blend's size was read by already (`edit::length_scale`). The frame test, and so what is refused, is as it was.
 - **It is the same scale.** The squares of a map's stretches add up to its Frobenius norm squared over any three square directions, so two frames' means differ only by the square of the misfit a similarity may have (16 roundings), and by their own rounding.
 - **A map that is a similarity in some frames only,** at the edge of the 16 roundings, takes the shared scale too. So the path never depends on the surface, and the radii of the surfaces that take such a map stay equal.
-- **At any size.** The test for a similarity compares squared lengths. Past 1e154 those are infinite and under 1e-162 zero, and two such compare equal: a map that stretches a unit cylinder by 1.5e154 one way and 1e154 the other gave a round one of radius 1.18e154. `scx_num::math::square_and_even` is the one test now, for the surfaces, the conics, `Affine::keeps_sizes` and the body's transform. Where a largest entry is outside 2^-400 to 2^500 it first multiplies all by one power of two (`square_range`), and the scale, the Frobenius norm and what a kept certificate adds are read so too. `scx_mass`'s test of a placement keeps its own limit, 1e-12, and reads its squares so. In that range every bit is as before.
+- **The comparison holds at any size.** The test for a similarity compares squared lengths. Past 1e154 those are infinite and under 1e-162 zero, and two such compare equal: a map that stretches a unit cylinder by 1.5e154 one way and 1e154 the other gave a round one of radius 1.18e154. `scx_num::math::square_and_even` is the one test now, for the surfaces, the conics, `Affine::keeps_sizes` and the body's transform. Where a largest entry is outside 2^-400 to 2^500 it first multiplies all by one power of two (`square_range`), and the scale, the Frobenius norm and what a kept certificate adds are read so too. `scx_mass`'s test of a placement keeps its own limit, 1e-12, and reads its squares so. In that range every bit is as before.
+- **This is the comparison alone** (t2 1350B). Which way a map turns a body has a limit of its own: `mirrors` in scx-brep's `draft/transform.rs` reads the sign of a triple product that is not scaled, and at k = 1e-150 it is 0 for diag(-k, k, k), as on main (row PF10715). Whether the image can be stored is asked apart too.
 - **Beside the edges:** a circle's radius is still scaled by the mean stretch of its own two axes. The gap between a surface's scale and its circle's is at most 7.3 roundings, as on main, at sizes 1e-3 to 1e6 with maps up to the edge of what is taken; for a plain turn and scale 3 on both. What `scx_brep`'s transform adds to a kept certificate (`Rounding`) covers it unchanged.
 - Not changed: two circles alike may still come out a rounding or two apart, as may a plane's uv.
 - pin: moves these surfaces as nets and keeps no radius.
@@ -174992,6 +174993,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - **Which triangle:** among those that failed in the last pass, first one the surface gives no bound for (its miss may be any size and no point added mends it), then by bound over limit, so that a length and an angle compare, then folds and the like, which have no number. Of equals the least sorted triple of point numbers. A numeric reading is the bound that failed, which may be above the true distance.
 - **Meshes:** the same bits. 36 bodies (cylinder, cones, ball, tori, a block rounded and chamfered on every edge, #702's joined cylinders at eight radii, and spline copies; 27 of them made), eight settings of chord, angle, edge length and size field, mesh and display: 403 meshes equal in every point, normal, triangle and stated bound, 13 refused as on main, three of them `Refinement`.
 - **pin:** its refinement (`mesher::sag::refine`) stops at its most points and keeps the face; no triangle is named. Nothing is ported.
+- **Limits** (t2 1350F): "worst" is among the checks the last pass reached, not among all there are. The reading calls the bound again, a size field given by the caller too, so it takes the field to answer alike twice; that walk has no look at the stop of its own.
 - Tests: `refinement_names_the_worst_remaining_cylinder_cell` (scx-tess), also with a patch that has no bound; the sampled grid's checks. sampled: none new. retries: none. slow-downs: about 0.2 % of the instructions of meshing a rounded body, as each round's failing triangles now return their reading.
 
 ## PF10561 as built (12-27): the assembly path of a QIF nominal reference (PR #895, issue #889)
@@ -175177,7 +175179,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 
 - PR #954 (maxwxyz). A disc r 15, 5 high, a hole r 5 set 9.9 off its centre, both top rims rounded 0.5: built with the seams at the thin end, refused `Interacts` with either seam opposite. A closed rail that starts off the flat is an `Off`, one that starts on it a `Leaves`; only the first had to prove its two regions apart, and these cross on purpose.
 - **Now** `returning_rims` (`crease.rs`) shows on intervals that two whole rims of one radius cross at the thin end (`R - H - d < r`) and leave flat at the wide end (`R - H + d > 2 r`), and the pair is taken as with the other seams: the body less each region. No region, order or trim is new.
-- `walls_past`: both walls reach down past the round's foot all round, read from their edges' heights, once a flat; a unit and a look at the stop for each use of either wall. The PR asked for a body of four faces instead; so a blind hole, a counterbore, another hole, a boss, a cavity or a slanted bottom kept the fault.
+- `walls_past`: both walls reach down past the round's foot all round, read from their edges' heights, once a flat; a unit and a look at the stop before testing each use of either wall. The PR asked for a body of four faces instead; so a blind hole, a counterbore, another hole, a boss, a cavity or a slanted bottom kept the fault.
 - **Table** (d 3 to 9.99999, r 0.05 to 6, four seam pairs, Sample; 13 rows of it under Prove; eight more pairs with the four-face rule alone): no body main builds is lost or changed, every body made new is Full clean and within 2e-5 of an own integral.
 - One body main refuses at every seam builds now: a small hole under the disc's round (3099.746175).
 - Still by the seam, as before (row PF10717): a wall between `r` and `2 r` (`TooLarge`, naming half the wall), two radii, chamfers, a conical bore, a third round in the same request.
@@ -175226,11 +175228,12 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 
 ## PF10661 part 1 as built (12-27): the closed form of the flux takes the true cross products
 
-- PR #962 (mattiasgronlund), the first of three for issue #953. `scx_mass` `closed.rs` integrates the flux through a rectangle of a cylinder, cone, ball or torus exactly. It read the cross products of the frame's axes off the axes themselves, as for an exact rotation. Stored axes are unit and square to 8 roundings only (`AXIS_TOLERANCE`), so a part of the height above the field's zero, times the area, times those roundings was in no bound: a cone turned by 72 degrees and back, beside a far tiny cube, had a range that does not hold its volume. A false stated bound, main's own.
+- PR #962 (mattiasgronlund), the first of three for issue #953. `scx_mass` `closed.rs` integrates the flux through a rectangle of a cylinder, cone, ball or torus by its antiderivative, which is exact for the stored surface and the angles as given in intervals. It read the cross products of the frame's axes off the axes themselves, as for an exact rotation. Stored axes are unit and square to 8 roundings only (`AXIS_TOLERANCE`), so a part of the height above the field's zero, times the area, times those roundings was in no bound: a cone turned by 72 degrees and back, beside a far tiny cube, had a range that does not hold its volume. A false stated bound, main's own.
 - **Now** the third components of `y x z`, `z x x` and `x x y` are computed in intervals from the stored axes, and the primitive is written with them. No pad is added. Checked by hand for the four kinds, both senses and `rect`, `rect_angles` and `rect_on`: the field's turn is a cyclic permutation, so it keeps cross products.
 - **Ours:** each side of the rectangle is read once for its two corners, and a cylinder leaves out the two terms that are 0 for it. The bound is the same argument with fewer roundings.
 - The `axes` part of the pad in `rechart.rs` stays: the closed form no longer needs it, and the rest of that pad has no proof.
-- **Measured** against 60-digit volumes made from the stored frames, flat bodies turned 0 to 100 times and back beside a cube some hundred sizes away: main misses the volume of 12 of 67 cones, by up to 37 widths, and of 8 of 76 frustums, by up to 16; now none of 140 is missed, nor a cylinder, a cut torus or a ball's cap (610 ranges in all). No sign changed. A range is 0.4 % wider at the 90th percentile and 2.5 times at the worst, a cone. 3,840 ranges of bodies in general places, at widths of 1e-8 and 1e-9 of the size cubed, hold on main and here.
+- **Measured** against 60-digit volumes made from the stored frames, flat bodies turned 0 to 100 times and back beside a cube some hundred sizes away: main misses the volume of 12 of 67 cones, by up to 37 widths, and of 8 of 76 frustums, by up to 16; now none of 140 is missed, nor a cylinder, a cut torus or a ball's cap (610 ranges in all). No sign changed. A range is 0.4 % wider at the 90th percentile and 2.46 times at the worst of this flat set, a cone (3.1 times for a cut ball in a general place). 3,840 ranges of bodies in general places, at widths of 1e-8 and 1e-9 of the size cubed, hold on main and here.
+- **Not covered** (t2 1352J, row PF10779): the angles themselves. `arc_angle` takes a whole interval of the parameter by the formula of the quarter its middle lies in, so for an interval across a quarter's end it can leave out an endpoint's angle: for u in [0.249, 0.251] the lower end alone reads 1.56513285, and the range begins at 1.56514611. No finished body is known to pass so wide an interval. As on main.
 - The author's proof in Rattle was not run by us.
 - Tests: scx-mass `turned_back.rs`, two in `closed.rs` (one ours: every kind and sense on axes 8 roundings off square). sampled: none. retries: none. slow-downs: none (one `enclose_volume` costs 0.003 % to 1 % fewer instructions than on main for each of eight kinds of body).
 - Still open in #953: a strip that crosses a crease or a cut, and the slit of a closed net.
@@ -175251,7 +175254,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 
 ### PF10539 as built (12-27), the slow paths of the logarithms and the powers
 
-**`log.rs` and `pow.rs`: each slow path is a double-double phase that gives a value or none, and then the last phase** (outside PR #862 by Mattias Grönlund). One rounding test of `powf` changed, for a power from about 2^15.5 to 2^16.7 in size, where the radius did not cover the stated bound. No result changes. Research 70, sections 4.0, 4.2, 4.2a and 4.6.
+**`log.rs` and `pow.rs`: each slow path is a double-double phase that gives a value or none, and then the last phase** (outside PR #862 by Mattias Grönlund). One rounding test of `powf` changed, for a power from about 2^15.5 to 2^16.7 in size, where the radius did not cover the stated bound. No difference was seen in the runs below. Research 70, sections 4.0, 4.2, 4.2a and 4.6.
 
 - Compared with the functions before, bit for bit: 500 million inputs of each public function, and 500 million of each slow path called directly, no difference. For `powf`, 500 million more with a power from 2^13 to 2^18 in size, no difference: no wrong result of the old test was found.
 - cost: usual arguments the same. A slow path takes up to 2% fewer instructions (`powf` 453 to 449), `log` of 0, 1, an infinity or a NaN 160 to 67.
@@ -175259,7 +175262,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 
 ### PF10539 as built (12-27), the slow paths of the exponentials and the hyperbolic functions
 
-**`hyper.rs` in the same form as `log.rs`; `exp_core` takes its count of steps from the bits of a double** (outside PR #863 by Mattias Grönlund). No series and no radius changed. No result changes. Research 70, sections 4.0, 4.1 and 4.2a.
+**`hyper.rs` in the same form as `log.rs`; `exp_core` takes its count of steps from the bits of a double** (outside PR #863 by Mattias Grönlund). No series and no radius changed. No difference was seen in the runs below. Research 70, sections 4.0, 4.1 and 4.2a.
 
 - Compared with the functions before, bit for bit: 500 million inputs of each public function, and 500 million of each slow path called directly, no difference.
 - cost: usual arguments the same. The slow path of `exp_m1` 178 to 170 instructions, `cosh` 201 to 194, `sinh` 225 to 220, `tanh` 228 to 231; the special values within 3.
@@ -175267,7 +175270,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 
 ### PF10539 as built (12-27), `erfc`
 
-**`erfc` in the same form** (outside PR #868 by Mattias Grönlund), with loops in place of `fold`. No table, no radius and no error constant changed. No result changes. Research 70, sections 4.0 and 4.2b.
+**`erfc` in the same form** (outside PR #868 by Mattias Grönlund), with loops in place of `fold`. No table, no radius and no error constant changed. No difference was seen in the runs below. Research 70, sections 4.0 and 4.2b.
 
 - Compared with the function before, bit for bit: 300 million inputs, 3 million of the last phase alone and 0.7 million of it at 512 bits only, no difference.
 - cost: 571 to 565 instructions for a usual argument.
@@ -175275,7 +175278,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 
 ### PF10539 as built (12-27), `ln_gamma`
 
-**`ln_gamma` in the same form** (outside PR #870 by Mattias Grönlund), the parts of its sums and of its last phase as functions with names. The stated error from 16 on is larger than it was, below 7/8 of the radius, and the radius stays. No result changes. Research 70, sections 4.0 and 4.2b. That the last phase decides next to a zero is tested and not proved.
+**`ln_gamma` in the same form** (outside PR #870 by Mattias Grönlund), the parts of its sums and of its last phase as functions with names. The stated error from 16 on is larger than it was, below 7/8 of the radius, and the radius stays. No difference was seen in the runs below. Research 70, sections 4.0 and 4.2b. That the last phase decides next to a zero is tested and not proved.
 
 - Compared with the function before, bit for bit: 300 million inputs, 3 million of the last phase alone and 0.7 million of it at 512 bits only, no difference.
 - cost: 881 to 877 instructions for a usual argument, the vendored worst cases 2.4% fewer.

@@ -251,7 +251,8 @@ paths leave.
     It gives no value where its rounding test fails, and then `accurate` decides.
   - `sinh`, `cosh` and `sinh_cosh` share `half_sum`, `half_difference`, `sinh_low` and `half_exp`. `tanh` and
     `exp_m1` have one function for each range.
-  - `exp_core` takes its number of steps from the bits of a double, as `fast_exp` does. Its bound needs a low part
+  - `exp_core` takes its number of steps from the bits of a double, as `fast_exp` does. From `|xh| < 1400` that
+    number is at most 258,531 in size, 18 bits, so it stays above the bias of `128 * 4096` taken off it. Its bound needs a low part
     of at most `2^-40`, which all its callers have. No series and no radius changed.
   - The proof has these bounds: `3 2^-70` for `exp_core`, `2^-69.2` for the series of `sinh`, and `2^-67` for the
     quotient of the two series. For `exp_m1` below `1/8`, all errors are together below 9/16 of the radius.
@@ -979,6 +980,8 @@ and through it from CORE-MATH; `docs/06-licence-and-source.md` records the sourc
   - Near 1, for `|ln x| < 2^-9`, the error of `ln_dd` is below `2^-69.69 |ln x|`. The radius is
     `2^-66.9 + 2^-69.4 |z|`.
   - Elsewhere, the error is `d = 3.25 2^-70 + 9.5 2^-76 |y|`, and the radius is `d (1 + 4/3 2^54 d)`.
+    That radius can reach `(4/3) 2^-56`: the cutoff at `2^-56` is on `d`, not on the radius. So the text in `dd.rs` for
+    a radius of at most `2^-56` does not cover this use; the check of `d` in section 4.0 does.
     For `d` above `2^-56` (`|y|` above about `2^16.7`), it goes straight to `accurate::pow`.
 
   The test of `powf` before 12-27 was checked against `mp::pow` on 4,000 inputs with `x` within
