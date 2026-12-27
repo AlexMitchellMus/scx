@@ -13714,6 +13714,16 @@ pub(crate) fn apart_along(
     n: &NurbsSurface<3>,
     x: EdgeId,
 ) -> Option<[bool; 2]> {
+    let [u, v] = uses_apart(face, x)?;
+    Some(
+        [(ParamAxis::U, u), (ParamAxis::V, v)]
+            .map(|(axis, d)| d > 0.5 * n.knot_vector(axis).domain().length()),
+    )
+}
+
+/// How far apart along `u` and along `v` the middles of the two pcurves are of the edge `x`,
+/// which the loops of `face` hold twice; `None` for an edge held once.
+fn uses_apart(face: scx_brep::Face<'_>, x: EdgeId) -> Option<[f64; 2]> {
     let mut at = face
         .uses()
         .filter(|u| u.record().edge == x)
@@ -13722,10 +13732,7 @@ pub(crate) fn apart_along(
             scx_brep::UseGeom::Point(_) => None,
         });
     let (a, b) = (at.next()?, at.next()?);
-    Some(
-        [(ParamAxis::U, a.x - b.x), (ParamAxis::V, a.y - b.y)]
-            .map(|(axis, d)| d.abs() > 0.5 * n.knot_vector(axis).domain().length()),
-    )
+    Some([(a.x - b.x).abs(), (a.y - b.y).abs()])
 }
 
 /// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that

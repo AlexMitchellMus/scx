@@ -19,9 +19,10 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Debts, Owed};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_surface::Surface;
 use scx_surface::blend::{Blend, Piece, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
+use scx_surface::{Definition, Surface};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -135,6 +136,8 @@ fn march_joined(
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
+    // of those, the faces of revolution whose turn closes at every such seam (row PF9758)
+    let mut of_turn = [true; 2];
     let mut on_rim = first.rim;
     let bend = first.blend.held_along().then_some(tol);
     for link_on in links {
@@ -198,8 +201,11 @@ fn march_joined(
             (off - near) / (far - p.joint)
         };
         maps.push((p.joint, near, scale));
-        for (slot, f) in at_seam.iter_mut().zip(first.faces) {
-            *slot |= on_own_seam(body, shared, f);
+        for ((slot, turn), f) in at_seam.iter_mut().zip(&mut of_turn).zip(first.faces) {
+            if on_own_seam(body, shared, f) {
+                *slot = true;
+                *turn &= seam_of_turn(body, shared, f);
+            }
         }
         // the next join is at the far end of this link, the end away from the vertex shared
         at_end = usize::from(edge.start().id() == shared);
@@ -269,8 +275,10 @@ fn march_joined(
     let mut supports = first.blend.supports().clone();
     let mut unrolled = [None, None];
     let own = first.unrolled;
-    for (((s, slot), crossed), own) in
-        (supports.iter_mut().zip(&mut unrolled).zip(at_seam)).zip(own)
+    for ((((s, slot), crossed), turns), own) in
+        (supports.iter_mut().zip(&mut unrolled).zip(at_seam))
+            .zip(of_turn)
+            .zip(own)
     {
         if !crossed {
             continue;
@@ -280,11 +288,20 @@ fn march_joined(
             *slot = own;
             continue;
         }
-        // an analytic surface reads its period itself; a procedural one has no unrolled copy
-        // for its rails to cross its seam on (on a revolved spindle the rail's pcurve is not
-        // placed on it across the seam), so the group keeps its seam split there, the pin's
+        // an analytic surface reads its period itself. So does a surface of revolution over the
+        // seam its turn closes at (row PF9758: a spindle's seam crossing a valley's round parts
+        // no face): its `u` is a whole turn by definition, one period, so a point's parameters
+        // either side of that seam differ by the period and the rail runs on over it on the one
+        // surface. Any other seam of a procedural support has no period and no unrolled copy to
+        // cross it on (a revolved closed net's own seam, along `v`): the group keeps its split
+        // there, the pin's. Told from the seam's two uses, before the march ([`seam_of_turn`])
         let n = match s.surface() {
             Surface::Nurbs(n) => n,
+            Surface::Procedural(p)
+                if turns && matches!(p.definition(), Definition::Revolution(_)) =>
+            {
+                continue;
+            }
             Surface::Procedural(_) => return Ok(None),
             _ => continue,
         };
@@ -610,6 +627,34 @@ fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
             matches!((fs.next(), fs.next(), fs.next()), (Some(a), Some(b), None) if a == b && a == face)
         })
     })
+}
+
+/// Whether each seam of `face` that ends at `v` is one its turn closes at: `face` a surface of
+/// revolution, the seam's two uses half a turn or more apart along `u` (they are one turn apart)
+/// and at one `v`. `false` where one is the generator's own seam, its uses apart along `v`.
+fn seam_of_turn(body: &Brep, v: VertexId, face: FaceId) -> bool {
+    let (Some(x), Some(f)) = (body.vertex(v), body.face(face)) else {
+        return false;
+    };
+    let Surface::Procedural(p) = f.surface() else {
+        return false;
+    };
+    let domain = p.domain();
+    let Some(turn) = domain.u.period() else {
+        return false;
+    };
+    let along = match domain.v {
+        ParamDomain::Periodic { period, .. } => period,
+        ParamDomain::Bounded(e) => e.length(),
+        _ => f64::INFINITY,
+    };
+    matches!(p.definition(), Definition::Revolution(_))
+        && x.edges()
+            .filter(|e| e.fins().filter(|n| n.face == face).count() == 2)
+            .all(|e| {
+                super::uses_apart(f, e.id())
+                    .is_some_and(|[du, dv]| du > 0.5 * turn && dv < 0.5 * along)
+            })
 }
 
 #[cfg(test)]
