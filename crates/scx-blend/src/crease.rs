@@ -3022,6 +3022,14 @@ fn prepare(
         overflow: Box::new(overflow),
         why,
     };
+    // the region is that of the ball between the edge's own faces: a side rolled over onto the
+    // face beyond is on that face, and cut so it would be another body with nothing found (row
+    // PF10874); two faces of one surface carry one ball
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let apart = |r: &crate::tangent_roll::RolledOver| surface(r.off) != surface(r.onto);
+    if plan.rolled_over().iter().any(apart) {
+        return Err(refuse(RollWhy::Partway));
+    }
     let tol = cx.doc.resolution().approx().mm();
     let Cuts {
         rounds,
