@@ -4003,9 +4003,9 @@ fn pair<'n, 'b: 'n>(
             // perf: charge the cell proof to the pair's existing share for
             // boundary proofs. Anything left open takes the usual ask.
             // perf: PF10001: a pair it does not settle pays for up to `Joint`'s cap of cell pairs
-            // and is asked as before: a full check of the rounded segment at radius 0.4 takes 9
-            // times as long in all, 17 at worst, and all but one pair stays undecided (at 0.15 and
-            // under they are settled, in about the same time as before).
+            // and is asked as before. PF10203: of 6,396 pairs of rounded segments whose cells run past
+            // the 1,024th pair (radius 0.3 to 0.6), 19 are left so, none of them a torus's; the rest are settled
+            // in about a third of the units and half of the time they took with the cells alone.
             if let Some(joint) = &mut tip
                 && on_share(budget, &mut out.asked, |own| {
                     joint.clear([a, b], [ea, eb], &mut sides, allowed, own, stop)
