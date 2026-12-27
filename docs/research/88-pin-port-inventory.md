@@ -173577,3 +173577,16 @@ PR #796 (donmahallem, issue #791): `closest_to_point` and `closest_to_points` lo
 - Tests: scx-surface `a_curve_there_and_back_past_half_a_turn_has_its_exact_pcurve` (0.49, 0.5, 0.51, 0.74 and 0.76 of a turn, on a cylinder, a cone to 1e-3 of its tip and a ball to 1e-3 of its pole, both ways round, the seam beside the way and amid it; through the tip and the pole), `a_turn_between_the_samples_is_seen_by_the_certificate` (0.49 to 2 turns between two samples); scx-boolean `a_section_that_swings_round_a_wall_and_back_builds`, whose section of 0.68 of a turn was fitted and is exact now, runs with a seam that leaves 0.85 too, which is still fitted.
 - pin-shape: none to follow. The pin's exact writer (`eval/pcurve.rs`) has lines, polylines and splines on a plane, circles about the axis and rulings on the other walls; it refuses a section curve there.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10048 as built (12-27): a Newton step that goes round
+A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, and which places show it hangs on the last bits. The PR itself is not in here.
+- Beside a line of a net the residual's last bits alternate, so `krawczyk::newton_back`, which stops where neither the step nor the residual falls, went round a few points for all its 40 steps, some 1,900 units each,
+  and a held chamfer's station ran out of work at a root it had after three: `NoBox` or `Exhausted` at a quarter turn. Where two consecutive iterates since the last halving come again, compared by their bits, the point
+  the 40th step would end on is given at once: the same answer. It takes `F` to give one reading at one point.
+- **Tables** against main a581cb6c70, results by place to 5e6 mm, `Prove` and `Sample` counted apart; what is gained is right and clean, and none is lost. Of 14,330 results 32 rims and 48 tilted pockets of balls on nets,
+  chamfered, are gained, and the 13,406 main gives are the same. Of 480 more rims at the origin main refuses 72; 55 of them build, and of the 408 main builds one reads another volume (2.17e-5 mm3 off for 2.18e-5).
+- One 3 mm chamfer along an S-shaped wall is built under `Sample`, where main refused it, in its case's own range and with six kinds of debt (docs/12 `equal-chamfer-distance-held-at-one-station`); `Prove` refuses it
+  (row `PF8076`).
+- **Still refused:** 17 of the 480 rims, whose stations beside a net's line run out of work reading their sections (held back with row `PF9581`).
+- Tests: scx-algo `newton_that_goes_round_ends_where_all_its_steps_would_and_asks_once_round`, scx-blend `sc_d3_ball_rims` (four more places). sampled: none new. retries: none. slow-downs: none known (at most 780 pairs
+  of iterates compared in a Newton of forty steps).
