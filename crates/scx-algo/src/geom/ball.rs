@@ -49,7 +49,7 @@ impl Ball {
     /// order only changes the last bits of its centre and radius.
     ///
     /// Points whose largest coordinate is above 1e60 or below 1e-60 are scaled by a power of two
-    /// first, so that no product overflows or loses its digits. The fit is as near as it is at
+    /// first, to avoid overflow and underflow from the overall scale. The fit is as near as it is at
     /// other sizes, not exact. `None` also when the radius is larger than
     /// [`f64::MAX`]. Below about 1e-307 a double has fewer digits, and a point can be outside by
     /// that rounding.
