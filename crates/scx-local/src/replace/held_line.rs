@@ -10,7 +10,27 @@ use scx_nurbs::deviation::distance;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-/// The line of `n` that the pcurve `c` runs on over `run`, and the axis whose parameter it holds:
+/// A line of a net that a pcurve runs on ([`on`]).
+pub(super) struct Held {
+    /// The axis whose parameter the line holds.
+    axis: ParamAxis,
+    pub(super) line: NurbsCurve<3>,
+    /// How far the pcurve's points may stand from the line's, at most.
+    off: f64,
+}
+
+impl Held {
+    /// Whether the pcurve of `other`, on the same net, is within `tol` of this line too: what it
+    /// may stand off its own line, and that line off this one at every parameter, every rounding
+    /// counted ([`distance`]).
+    pub(super) fn holds(&self, other: &Self, tol: f64) -> bool {
+        self.axis == other.axis
+            && distance(&self.line, &other.line)
+                .is_ok_and(|d| (Ivl::from(d) + Ivl::from(other.off)).hi <= tol)
+    }
+}
+
+/// The line of `n` that the pcurve `c` runs on over `run`:
 /// one coordinate held to within `tol` in space over the whole of it. A line's two ends hold all
 /// of it between them, as do the ends of a line in angle and height for its height; a net curve's
 /// control points do (its weights are positive). The net's speed across, bounded over the strip
@@ -31,12 +51,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 /// measured to the line's end.
 ///
 /// `None` where any of it is not known.
-pub(super) fn on(
-    n: &NurbsSurface<3>,
-    c: &Curve2,
-    run: &Extent1d,
-    tol: f64,
-) -> Option<(ParamAxis, NurbsCurve<3>)> {
+pub(super) fn on(n: &NurbsSurface<3>, c: &Curve2, run: &Extent1d, tol: f64) -> Option<Held> {
     let places = places(c, run)?;
     let range = |k: usize| {
         (places.iter())
@@ -122,7 +137,11 @@ pub(super) fn on(
         };
         let step = Ivl::from(distance(&first, &last).ok()?);
         let off = step + across(before, end)? + across(start, after)?;
-        return (off.hi <= tol).then_some((axis, first));
+        return (off.hi <= tol).then_some(Held {
+            axis,
+            line: first,
+            off: off.hi,
+        });
     }
     // from the line that is taken, where the pcurve reads it, to the farthest the pcurve goes from it
     let seen = (places.iter())
@@ -131,7 +150,11 @@ pub(super) fn on(
     let at = n.home(axis, seen, Approach::Above).0.clamp(start, end);
     let line = n.iso(axis, at).ok()?;
     let off = across(at.min(held.lo), at.max(held.hi))? + inserted(n, axis, &line)?;
-    (off.hi <= tol).then_some((axis, line))
+    (off.hi <= tol).then_some(Held {
+        axis,
+        line,
+        off: off.hi,
+    })
 }
 
 /// Places of `c` that hold all of `run` between them, each as it is read and as an enclosure of
@@ -236,12 +259,6 @@ fn inserted(n: &NurbsSurface<3>, axis: ParamAxis, line: &NurbsCurve<3>) -> Optio
     off.is_finite().then_some(off)
 }
 
-/// Whether two lines of one net are one curve within `tol` at every parameter, every rounding
-/// counted ([`distance`]).
-pub(super) fn are_one(a: &NurbsCurve<3>, b: &NurbsCurve<3>, tol: f64) -> bool {
-    distance(a, b).is_ok_and(|d| d <= tol)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +284,20 @@ mod tests {
         NurbsSurface::new(line(), line(), Net::new(2, 2, points).unwrap(), None).unwrap()
     }
 
+    /// Whether a pcurve standing `off` its line `b` is within `tol` of the line `a`.
+    fn within(a: &NurbsCurve<3>, b: &NurbsCurve<3>, off: f64, tol: f64) -> bool {
+        let held = |line: &NurbsCurve<3>, off| Held {
+            axis: ParamAxis::U,
+            line: line.clone(),
+            off,
+        };
+        held(a, 0.0).holds(&held(b, off), tol)
+    }
+
+    fn are_one(a: &NurbsCurve<3>, b: &NurbsCurve<3>, tol: f64) -> bool {
+        within(a, b, 0.0, tol)
+    }
+
     /// The cubic with the given `u` and `v = t`.
     fn cubic(u: [f64; 4]) -> Curve2 {
         let v = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
@@ -276,8 +307,8 @@ mod tests {
     }
 
     fn at(n: &NurbsSurface<3>, c: &Curve2) -> Option<f64> {
-        let (_, line) = on(n, c, &Extent1d::new(0.0, 1.0).unwrap(), 1.0e-5)?;
-        Some(line.point(0.5, Approach::Above).unwrap()[0])
+        let held = on(n, c, &Extent1d::new(0.0, 1.0).unwrap(), 1.0e-5)?;
+        Some(held.line.point(0.5, Approach::Above).unwrap()[0])
     }
 
     /// Its ends and its middle are at 0.5 and it is at 0.640625 a quarter of the way.
@@ -606,5 +637,24 @@ mod tests {
         // from 0.1 a tenth at a time: 1 only to a rounding
         let line = Line2::new(Point2::new(0.5, 0.1), Vec2::new(0.0, 0.1)).unwrap();
         assert!(taken(&flat(1.0), &Curve2::Line(line), [0.0, 9.0]));
+    }
+
+    /// The other side of a seam is held to the line that is taken, not to its own: 6e-6 off its
+    /// own, and that 6e-6 off this one, may be 1.2e-5.
+    #[test]
+    fn the_other_side_counts_from_the_line_that_is_taken() {
+        let line = |x: f64| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::new(knots, vec![[x, 0.0, 0.0], [x, 1.0, 0.0]], None).unwrap()
+        };
+        let (a, b) = (line(0.0), line(6.0e-6));
+        assert!(within(&a, &b, 0.0, 1.0e-5));
+        assert!(within(&a, &b, 3.0e-6, 1.0e-5));
+        assert!(!within(&a, &b, 6.0e-6, 1.0e-5));
+        // and what a pcurve stands off is what `on` found: 5e-6 of a flat 1 wide
+        let slanted = Line2::new(Point2::new(0.5, 0.0), Vec2::new(5.0e-6, 1.0)).unwrap();
+        let run = Extent1d::new(0.0, 1.0).unwrap();
+        let held = on(&flat(1.0), &Curve2::Line(slanted), &run, 1.0e-5).unwrap();
+        assert!((held.off - 5.0e-6).abs() < 1.0e-12);
     }
 }

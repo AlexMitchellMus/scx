@@ -3261,7 +3261,7 @@ impl Work<'_, '_> {
     /// its own.
     ///
     /// Known is meant over the whole run, not at places on it ([`held_line::on`]), at both of the seam's
-    /// sides, and the net's lines there one curve within the tolerance. An edge the map carries
+    /// sides, each within the tolerance of the one line that is taken. An edge the map carries
     /// whole keeps its image.
     fn carried_on(&self, e: EdgeId) -> Result<Option<NewCurve>, LocalError> {
         if self.carry.as_ref().is_none_or(|c| c.promotes) {
@@ -3284,7 +3284,7 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let mut line: Option<(ParamAxis, NurbsCurve<3>)> = None;
+        let mut line: Option<held_line::Held> = None;
         for u in face.uses().filter(|u| u.record().edge == e) {
             let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return Ok(None);
@@ -3294,11 +3294,11 @@ impl Work<'_, '_> {
             };
             match &line {
                 None => line = Some(at),
-                Some((axis, one)) if *axis == at.0 && held_line::are_one(one, &at.1, self.tol) => {}
+                Some(one) if one.holds(&at, self.tol) => {}
                 Some(_) => return Ok(None),
             }
         }
-        Ok(line.map(|(_, l)| NewCurve::Seam(Curve::Nurbs(Arc::new(l)))))
+        Ok(line.map(|l| NewCurve::Seam(Curve::Nurbs(Arc::new(l.line)))))
     }
 
     /// The face's surface after the replacement.
