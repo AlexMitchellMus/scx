@@ -7,9 +7,9 @@
 //! with the pad's column on top: the pad's section moved in, less the grown hole's, three high
 //! whatever the wall.
 //!
-//! Still refused, as by solidcore (row `PF9004`): a slot with a round end in the square pad, at walls
-//! where the pad's side, moved, passes the end's axis. The slot's material has a step there, and its
-//! offset does not carry the step's edge across the tangent edge from the round onto the flat wall.
+//! At walls where the pad's side, moved out with the slot's material, passes the axis of a round
+//! end, the shell was refused (row `PF9004`); that side stays now. So does the top beside a sharp
+//! corner of a pocket, whose mitre took part of a boss's column above it (row `PF10155`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::f64::consts::PI;
@@ -18,10 +18,13 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::fmath;
-use scx_offset::{Join, shell};
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
 
 use crate::sc_b12::{
-    block, circle, cut, cylinder, extrude_xy, mm, solid_shells, sound, union, vol,
+    block, circle, common, cut, cylinder, extrude_in, extrude_xy, face_at, frame, mm, polygon,
+    solid_shells, sound, union, vol, with_cx,
 };
 
 /// The hole's radius, and the slot's half width.
@@ -45,6 +48,19 @@ enum Hole {
     Through,
     /// A blind slot with round ends, 5 long between their middles, that runs away from the pad.
     Slot,
+    /// The same, through the block.
+    SlotThrough,
+}
+
+/// The slot's material from `floor` up, its near end's axis at (25, 22 - d).
+fn slot_tool(d: f64, floor: f64) -> Brep {
+    let y = 22.0 - d;
+    let ends = union(
+        &extrude_xy(circle([25.0, y], R), floor, 42.0),
+        &extrude_xy(circle([25.0, y - 5.0], R), floor, 42.0),
+    );
+    let straight = block([25.0 - R, y - 5.0, floor], [2.0 * R, 5.0, 42.0 - floor]);
+    union(&ends, &straight)
 }
 
 /// The block and pad with the hole's axis at (25, 22 - d).
@@ -59,16 +75,8 @@ fn body(pad: Pad, hole: Hole, d: f64) -> Brep {
     let tool = match hole {
         Hole::Blind => cylinder([25.0, y, floor], up, R, 30.0),
         Hole::Through => cylinder([25.0, y, -1.0], up, R, 40.0),
-        Hole::Slot => {
-            let ends = union(
-                &extrude_xy(circle([25.0, y], R), floor, 42.0),
-                &extrude_xy(circle([25.0, y - 5.0], R), floor, 42.0),
-            );
-            union(
-                &ends,
-                &block([25.0 - R, y - 5.0, floor], [2.0 * R, 5.0, 42.0 - floor]),
-            )
-        }
+        Hole::Slot => slot_tool(d, floor),
+        Hole::SlotThrough => slot_tool(d, -1.0),
     };
     cut(&b, &tool)
 }
@@ -102,78 +110,420 @@ fn disc_in_disc(r: f64, s: f64, c: f64) -> f64 {
     cap(r, x) + cap(s, c - x)
 }
 
-/// The cavity's volume by hand (module docs), for `d >= 0` or a slot whose straight part stays
-/// clear of the pad: the pad's section meets the round end nearest it alone.
-fn cavity(pad: Pad, hole: Hole, d: f64, t: f64) -> f64 {
+/// The area a grown round end of radius `r` about the origin and the straight part behind it
+/// (`y < 0`, as wide) take of the box `|x| <= a, p <= y <= q`.
+fn taken(r: f64, a: f64, p: f64, q: f64, straight: bool) -> f64 {
+    if straight && p < 0.0 {
+        2.0 * r.min(a) * (q.min(0.0) - p) + disc_in_box(r, a, 0.0, q.max(0.0))
+    } else {
+        disc_in_box(r, a, p, q)
+    }
+}
+
+/// The section of the pad's column of the cavity, its cut side at `p` and its back at `q` from
+/// the hole's axis and its half width `a`, all moved in.
+fn column(r: f64, a: f64, p: f64, q: f64, straight: bool) -> f64 {
+    if a <= 0.0 || q <= p {
+        0.0
+    } else {
+        2.0 * a * (q - p) - taken(r, a, p, q, straight)
+    }
+}
+
+/// The hole's section moved out by `t`.
+fn section(hole: Hole, t: f64) -> f64 {
     let grown = R + t;
-    let section = match hole {
-        Hole::Slot => PI * grown * grown + 2.0 * grown * 5.0,
+    match hole {
+        Hole::Slot | Hole::SlotThrough => PI * grown * grown + 2.0 * grown * 5.0,
         _ => PI * grown * grown,
-    };
+    }
+}
+
+/// The block's part of the cavity, `high` high.
+fn inner(t: f64, high: f64) -> f64 {
+    (50.0 - 2.0 * t) * (40.0 - 2.0 * t) * high
+}
+
+/// The cavity's volume by hand (module docs).
+fn cavity(pad: Pad, hole: Hole, d: f64, t: f64) -> f64 {
     let deep = match hole {
-        Hole::Through => TOP - 2.0 * t,
+        Hole::Through | Hole::SlotThrough => TOP - 2.0 * t,
         _ => DEEP,
     };
-    let block = (50.0 - 2.0 * t) * (40.0 - 2.0 * t) * (TOP - 2.0 * t);
-    let column = match pad {
-        Pad::Square => {
-            let (a, p, q) = (2.5 - t, d + t, d + 4.0 - t);
-            if a <= 0.0 || q <= p {
-                0.0
-            } else {
-                2.0 * a * (q - p) - disc_in_box(grown, a, p, q)
-            }
-        }
+    let straight = matches!(hole, Hole::Slot | Hole::SlotThrough);
+    let above = match pad {
+        Pad::Square => column(R + t, 2.5 - t, d + t, d + 4.0 - t, straight),
         Pad::Round => {
             let r = 2.0 - t;
             if r <= 0.0 {
                 0.0
             } else {
-                PI * r * r - disc_in_disc(grown, r, d + 2.0)
+                PI * r * r - disc_in_disc(R + t, r, d + 2.0)
             }
         }
     };
-    block - section * deep + column * HIGH
+    inner(t, TOP - 2.0 * t) - section(hole, t) * deep + above * HIGH
 }
 
-/// What stays refused (row `PF9004`, module docs), of the walls and distances asked below.
-fn step_passes(pad: Pad, hole: Hole, d: f64, t: f64) -> bool {
-    matches!((pad, hole), (Pad::Square, Hole::Slot)) && d < 1.0 && t > 1.0
+/// One shell: its name, body, open faces by a point on each, wall, how many skins it has and its
+/// cavity by hand, and how far from that it may be.
+struct Case {
+    name: String,
+    body: Brep,
+    open: Vec<[f64; 3]>,
+    wall: f64,
+    skins: usize,
+    want: f64,
+    near: f64,
 }
 
-fn shells(proofs: Proofs) {
-    let (doc, stop) = (Document::default(), Stop::new());
-    let settings = Settings::new().with_proofs(proofs);
+/// The shells of the table still refused (row `PF9004` stays open for them). A slot through the
+/// block is not split off, and at a thick wall its grown end takes the pad's horns or its column.
+/// With the pad's side 1e-5 from the hole's axis, the inset of the filled body is refused at a
+/// thick wall.
+fn still_refused(pad: Pad, hole: Hole, d: f64, t: f64) -> bool {
+    let close = d.abs() == 1e-5;
+    match (pad, hole) {
+        (Pad::Square, Hole::SlotThrough) => d < 0.1 || (d < 0.9 && t > 0.7) || (d < 1.1 && t > 0.9),
+        (Pad::Round, Hole::SlotThrough) => d < 0.5 && t > 1.3,
+        (Pad::Square, Hole::Blind) => close && t > 1.1,
+        (Pad::Square, Hole::Slot) => close && t > if d < 0.0 { 0.9 } else { 1.1 },
+        _ => false,
+    }
+}
+
+/// The holes and slots of the table, the pad's side on the hole's axis and 1e-5 to either side of
+/// it among the distances.
+fn table() -> Vec<Case> {
+    let mut all = Vec::new();
     for pad in [Pad::Square, Pad::Round] {
-        for hole in [Hole::Blind, Hole::Through, Hole::Slot] {
-            for d in [0.0, 0.7, 1.4] {
-                let b = body(pad, hole, d);
-                for t in [0.1, 0.3, 0.5, 1.2, 1.5] {
-                    if step_passes(pad, hole, d, t) {
+        for hole in [Hole::Blind, Hole::Through, Hole::Slot, Hole::SlotThrough] {
+            for d in [-1e-5, 0.0, 1e-5, 0.35, 0.7, 1.0, 1.4] {
+                let body = body(pad, hole, d);
+                for t in [0.1, 0.3, 0.5, 0.8, 1.0, 1.2, 1.5] {
+                    if still_refused(pad, hole, d, t) {
                         continue;
                     }
-                    let case = format!("{pad:?} {hole:?}, axis {d} off the pad, wall {t}");
-                    let mut scratch = Scratch::new();
-                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                    let made = shell(&b, &[], mm(-t), Join::Extend, &mut cx)
-                        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
-                        .body;
-                    let (got, want) = (vol(&b) - vol(&made), cavity(pad, hole, d, t));
-                    assert!((got - want).abs() < 1e-6, "{case}: {got}, by hand {want}");
-                    sound(&case, &made);
-                    assert_eq!(solid_shells(&made), 2, "{case}");
+                    all.push(Case {
+                        name: format!("{pad:?} {hole:?}, axis {d} off the pad, wall {t}"),
+                        body: body.clone(),
+                        open: Vec::new(),
+                        wall: t,
+                        skins: 2,
+                        want: cavity(pad, hole, d, t),
+                        near: 1e-6,
+                    });
                 }
             }
         }
+    }
+    all
+}
+
+fn placed(b: &Brep, [x, y, z]: [[f64; 3]; 3], at: [f64; 3]) -> Brep {
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let doc = Document::with_resolution(b.resolution());
+    let mut d = b.edit();
+    d.transform(&Affine::from_axes(v(x), v(y), v(z), at.into()), &doc)
+        .unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// The slot in the square pad: turned, far out and as nets; run out of the block's side; two in
+/// one pad; with faces open; and with the pad's cut side leaning.
+fn others() -> Vec<Case> {
+    let mut all = Vec::new();
+    for d in [0.0, 0.7] {
+        for t in [0.3, 0.8, 1.2, 1.5] {
+            let mut add =
+                |name: &str, body: Brep, (open, skins): Open<'_>, want: f64, near: f64| {
+                    all.push(Case {
+                        name: format!("{name}, axis {d} off the pad, wall {t}"),
+                        body,
+                        open: open.to_vec(),
+                        wall: t,
+                        skins,
+                        want,
+                        near,
+                    });
+                };
+            elsewhere(d, t, &mut add);
+            shaped(d, t, &mut add);
+            opened(d, t, &mut add);
+            leaning(d, t, &mut add);
+        }
+    }
+    all
+}
+
+/// Points on the open faces, and how many skins the shell has.
+type Open<'a> = (&'a [[f64; 3]], usize);
+type Add<'a> = &'a mut dyn FnMut(&str, Brep, Open<'_>, f64, f64);
+/// Closed: the outside and the cavity.
+const CLOSED: Open<'static> = (&[], 2);
+
+fn elsewhere(d: f64, t: f64, add: Add<'_>) {
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let flat = [[0.8, 0.6, 0.0], [-0.6, 0.8, 0.0], [0.0, 0.0, 1.0]];
+    let space = [
+        [0.6, 0.8, 0.0],
+        [-0.224, 0.168, 0.96],
+        [0.768, -0.576, 0.28],
+    ];
+    let slot = body(Pad::Square, Hole::Slot, d);
+    let want = cavity(Pad::Square, Hole::Slot, d, t);
+    for (name, turn, at, near) in [
+        ("turned about z", flat, [0.0; 3], 1e-6),
+        ("turned in space", space, [0.0; 3], 1e-6),
+        ("far out", axes, [1e5, -1e5, 1e5], 1e-3),
+        ("turned and far out", space, [1e5, 0.0, 0.0], 1e-3),
+    ] {
+        add(name, placed(&slot, turn, at), CLOSED, want, near);
+    }
+    let nets = scx_bodyq::nurbs_twin(&slot, &[]).unwrap().body;
+    add("as nets", nets, CLOSED, want, 1e-6);
+}
+
+fn shaped(d: f64, t: f64, add: Add<'_>) {
+    let up = [0.0, 0.0, 1.0];
+    let (g, y, floor) = (R + t, 22.0 - d, TOP - DEEP);
+    let above = column(g, 2.5 - t, d + t, d + 4.0 - t, true);
+    let out = cut(
+        &body(Pad::Square, Hole::Blind, d),
+        &block([25.0 - R, -5.0, floor], [2.0 * R, y + 5.0, 30.0]),
+    );
+    let by_side = 0.5 * PI * g * g + 2.0 * g * (y - t);
+    let want = inner(t, TOP - 2.0 * t) - by_side * DEEP + above * HIGH;
+    // Refused at the others (row `PF9004` stays open for them), as with the cut side open.
+    if d > 0.1 && t < 0.7 {
+        add("run out of the side", out, CLOSED, want, 1e-6);
+    }
+
+    // The second slot is the first's mirror image in the pad's middle, y 24; their grown round
+    // ends stand apart.
+    if 2.0 * g < 4.0 + 2.0 * d {
+        let tool = union(
+            &union(
+                &cylinder([25.0, 26.0 + d, floor], up, R, 30.0),
+                &cylinder([25.0, 31.0 + d, floor], up, R, 30.0),
+            ),
+            &block([25.0 - R, 26.0 + d, floor], [2.0 * R, 5.0, 30.0]),
+        );
+        let slot = body(Pad::Square, Hole::Slot, d);
+        let one = taken(g, 2.5 - t, d + t, d + 4.0 - t, true);
+        let want =
+            cavity(Pad::Square, Hole::Slot, d, t) - section(Hole::Slot, t) * DEEP - one * HIGH;
+        add("two slots", cut(&slot, &tool), CLOSED, want, 1e-6);
+    }
+}
+
+fn opened(d: f64, t: f64, add: Add<'_>) {
+    let slot = || body(Pad::Square, Hole::Slot, d);
+    let (g, off) = (R + t, section(Hole::Slot, t));
+    let above = column(g, 2.5 - t, d + t, d + 4.0 - t, true);
+    let closed = inner(t, TOP - 2.0 * t);
+    add(
+        "the bottom open",
+        slot(),
+        (&[[5.0, 5.0, 0.0]], 1),
+        inner(t, TOP - t) - off * DEEP + above * HIGH,
+        1e-6,
+    );
+    // Nothing holds the slot's walls and floor and the pad on them: a second piece.
+    add(
+        "the top open",
+        slot(),
+        (&[[5.0, 5.0, TOP]], 2),
+        inner(t, TOP - t) - off * (DEEP + t) + above * (HIGH - t),
+        1e-6,
+    );
+    // Where the slot takes the pad's whole column, the opening meets no cavity.
+    let skins = if above > 1e-9 { 1 } else { 2 };
+    add(
+        "the pad's top open",
+        slot(),
+        (&[[25.0, 25.5, TOP + HIGH]], skins),
+        closed - off * DEEP + above * (HIGH + t),
+        1e-6,
+    );
+    if t < 0.7 {
+        let front = column(g, 2.5 - t, d, d + 4.0 - t, true);
+        add(
+            "the pad's cut side open",
+            slot(),
+            (&[[22.7, 22.0, 21.5], [27.3, 22.0, 21.5]], 1),
+            closed - off * DEEP + front * HIGH,
+            1e-6,
+        );
+    }
+}
+
+/// The pad's cut side at 60 degrees from the block's top, over the slot (-1) or away from it.
+fn leaning(d: f64, t: f64, add: Add<'_>) {
+    let g = R + t;
+    for lean in [-1.0, 1.0] {
+        let run = lean / 3f64.sqrt();
+        let (back, top) = (27.0, TOP + HIGH);
+        let side = [
+            [22.0, TOP],
+            [back, TOP],
+            [back, top],
+            [22.0 + run * HIGH, top],
+        ];
+        let f = frame([22.5, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let pad = extrude_in(&f, polygon(&side), Vec::new(), 0.0, 5.0);
+        let b = union(&block([0.0; 3], [50.0, 40.0, TOP]), &pad);
+        let b = cut(&b, &slot_tool(d, TOP - DEEP));
+        let n = 200_000;
+        let h = HIGH / f64::from(n);
+        let above: f64 = (0..n)
+            .map(|i| {
+                let k = h * (f64::from(i) + 0.5) - t;
+                let p = d + run * k + t * 2.0 / 3f64.sqrt();
+                h * column(g, 2.5 - t, p, d + 5.0 - t, true)
+            })
+            .sum();
+        let want = inner(t, TOP - 2.0 * t) - section(Hole::Slot, t) * DEEP + above;
+        add(
+            &format!("the pad's side leaning {lean}"),
+            b,
+            CLOSED,
+            want,
+            1e-5,
+        );
+    }
+}
+
+/// A square pocket with a round boss past its corner, nearer than its corner's mitre reaches (row
+/// `PF10155`). The mitre takes the boss's column up to the block's top, as deep as the wall, and
+/// nothing above it.
+fn bosses() -> Vec<Case> {
+    let mut all = Vec::new();
+    for t in [1.0, 1.2, 1.5] {
+        for gap in [0.1, 0.2, 0.4, 0.5] {
+            let (r, high) = (4.0, 5.0);
+            let c = (gap * t + r) / 2f64.sqrt();
+            let boss = cylinder([28.0 + c, 22.0 + c, TOP], [0.0, 0.0, 1.0], r, high);
+            let b = union(&block([0.0; 3], [50.0, 40.0, TOP]), &boss);
+            let body = cut(&b, &block([22.0, 14.0, TOP - DEEP], [6.0, 8.0, 30.0]));
+            let pocket = (6.0 + 2.0 * t) * (8.0 + 2.0 * t) * DEEP;
+            let r = r - t;
+            all.push(Case {
+                name: format!("a boss {gap} walls from a pocket's corner, wall {t}"),
+                body,
+                open: Vec::new(),
+                wall: t,
+                skins: 2,
+                want: inner(t, TOP - 2.0 * t) - pocket + PI * r * r * high
+                    - corner_bite(r, c, t) * t,
+                near: 1e-6,
+            });
+        }
+    }
+    all
+}
+
+/// The area of the disc of radius `r` about `(c, c)` in the quadrant `x <= t, y <= t`.
+fn corner_bite(r: f64, c: f64, t: f64) -> f64 {
+    let n = 400_000;
+    let (lo, hi) = (c - r, t.min(c + r));
+    let h = (hi - lo).max(0.0) / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let x = lo + h * (f64::from(i) + 0.5) - c;
+            let s = (r * r - x * x).max(0.0).sqrt();
+            h * (t.min(c + s) - (c - s)).max(0.0)
+        })
+        .sum()
+}
+
+fn made(case: &Case, proofs: Proofs) -> Result<Brep, OffsetError> {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let open: Vec<_> = (case.open.iter())
+        .map(|&q| face_at(&case.body, q))
+        .collect();
+    shell(&case.body, &open, mm(-case.wall), Join::Extend, &mut cx).map(|d| d.body)
+}
+
+fn shells(cases: &[Case], proofs: Proofs) {
+    for case in cases {
+        let name = &case.name;
+        let b = made(case, proofs).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let (got, want) = (vol(&case.body) - vol(&b), case.want);
+        assert!(
+            (got - want).abs() < case.near,
+            "{name}: {got}, by hand {want}"
+        );
+        sound(name, &b);
+        assert_eq!(solid_shells(&b), case.skins, "{name}");
     }
 }
 
 #[test]
 fn a_pad_a_hole_cuts_is_shelled_as_by_hand() {
-    shells(Proofs::Prove);
+    shells(&table(), Proofs::Prove);
 }
 
 #[test]
 fn a_pad_a_hole_cuts_is_shelled_as_by_hand_sampled() {
-    shells(Proofs::Sample);
+    shells(&table(), Proofs::Sample);
+}
+
+#[test]
+fn a_pad_a_slot_cuts_is_shelled_wherever_it_lies() {
+    shells(&others(), Proofs::Prove);
+    shells(&others(), Proofs::Sample);
+}
+
+#[test]
+fn a_boss_past_a_pockets_corner_keeps_its_column_above_the_top() {
+    shells(&bosses(), Proofs::Prove);
+    shells(&bosses(), Proofs::Sample);
+}
+
+/// The slot's material alone, a step where the pad's side stood on its round end's axis, its walls
+/// moved and its flat ends not: each corner on the axis stays on its own side of the round,
+/// `R + t` from it (row `PF9004`; from a wall just over 1 the left one went to the right).
+#[test]
+fn a_round_ends_corners_keep_their_sides_as_it_grows_and_shrinks() {
+    let low = common(
+        &slot_tool(0.0, 12.0),
+        &block([20.0, 10.0, 0.0], [10.0, 20.0, 20.0]),
+    );
+    let high = common(
+        &slot_tool(0.0, 12.0),
+        &block([20.0, 22.0, 0.0], [10.0, 10.0, 23.0]),
+    );
+    let b = union(&low, &high);
+    let walls = [
+        [23.5, 19.0, 15.0],
+        [26.5, 19.0, 15.0],
+        [25.0, 23.5, 15.0],
+        [25.0, 15.5, 15.0],
+    ];
+    for t in [-1.0, -0.5, 0.5, 1.0, 1.1, 1.2, 3.0] {
+        let asks = walls.map(|q| (face_at(&b, q), mm(t)));
+        let grown = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+            .unwrap()
+            .body;
+        for x in [25.0 - R - t, 25.0 + R + t] {
+            let at = Point3::new(x, 22.0, 20.0);
+            let near = (grown.vertices()).map(|v| v.point().distance(at));
+            assert!(
+                near.fold(f64::MAX, f64::min) < 1e-9,
+                "walls {t}: no corner at {at:?}"
+            );
+        }
+        let r = R + t;
+        let want = (PI * r * r + 10.0 * r) * 8.0 + 0.5 * PI * r * r * 3.0;
+        let got = vol(&grown);
+        assert!(
+            (got - want).abs() < 1e-7,
+            "walls {t}: {got}, by hand {want}"
+        );
+        sound(&format!("walls {t}"), &grown);
+    }
 }

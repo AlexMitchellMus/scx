@@ -2073,16 +2073,24 @@ fn the_faces_of_a_shared_shell_are_counted() {
     }
 }
 
-/// A ply's shape given by its construction is read as any other body, and one of no size is said
-/// to be none.
+/// A ply's shape given by its construction, by itself or as a tree, is read as any other body, and
+/// one of no size is said to be none.
 #[test]
 fn a_ply_can_be_a_block() {
-    for (height, bodies) in [("0.25", 1), ("0.", 0)] {
+    for (height, tree, bodies) in [
+        ("0.25", false, 1),
+        ("0.", false, 0),
+        ("0.25", true, 1),
+        ("0.", true, 0),
+    ] {
         let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
         let f = &mut p.file;
         let o = f.point([1.0, 2.0, 3.0]);
         let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
-        let block = f.add(format!("BLOCK('laid',#{at},100.,50.,{height})"));
+        let mut block = f.add(format!("BLOCK('laid',#{at},100.,50.,{height})"));
+        if tree {
+            block = f.add(format!("CSG_SOLID('laid',#{block})"));
+        }
         let rep = f.add(format!("SHAPE_REPRESENTATION('',(#{block}),#4)"));
         let (_, d) = f.product("solid", "ply");
         f.uses(p.sequences[0], d);

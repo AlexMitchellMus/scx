@@ -348,12 +348,56 @@ fn a_hole_s_chamfer_that_rolls_on_onto_a_round_beside_its_top_is_refused() {
 /// Row `PF7505` (t2 1260X): the same pocket with the whole part tilted, the ball's seam toward the plate's
 /// open side, so the chamfer runs past the side across the seam. The twin's ball is a net, and it takes
 /// off what the analytic pocket does, its repair said once.
+///
+/// Row `PF10048`: the last four are the same part turned or moved by a little. At a quarter of the rim
+/// the Newton of a station beside a line of the ball's net went round its last bits for all its steps,
+/// and the station ran out of work: refused as a rail with no box over no length (`trace_rail`).
 #[test]
 fn a_tilted_ball_pocket_s_chamfer_runs_past_the_side_across_its_seam() {
     let want = 62.128_810_801_355;
     for (o, z, x) in [
         ([0.0; 3], [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]),
         ([2000.0, 0.3, -1.7], [-0.5, 0.2, 0.7], [0.3, 1.0, 0.1]),
+        (
+            [
+                0.000_587_182_407_528_979_5,
+                0.000_502_932_113_041_816_3,
+                -9.362_168_856_741_083e-5,
+            ],
+            [0.3, -0.4, 0.86],
+            [1.0, 0.2, 0.0],
+        ),
+        (
+            [0.0; 3],
+            [0.299_049_915_743_009_43, -0.400_880_618_070_819_54, 0.86],
+            [1.0, 0.2, 0.0],
+        ),
+        (
+            [0.0; 3],
+            [
+                -0.911_407_428_348_197_4,
+                -0.699_599_937_187_535_7,
+                -0.776_310_416_258_845_9,
+            ],
+            [
+                0.673_394_838_461_549_6,
+                -0.825_303_957_494_573_7,
+                0.870_790_723_635_065_2,
+            ],
+        ),
+        (
+            [0.0; 3],
+            [
+                0.884_932_320_283_335,
+                -0.337_895_454_981_562_9,
+                0.368_096_567_195_628_9,
+            ],
+            [
+                0.326_485_543_593_034_06,
+                -0.346_166_668_911_577,
+                -0.823_960_811_377_500_5,
+            ],
+        ),
     ] {
         let up = frame(o, z, x);
         let [ax, ay, az] = [up.x(), up.y(), up.z()].map(Vec3::from);

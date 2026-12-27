@@ -273,7 +273,7 @@ impl BrepSolid {
         let faces = body.faces().map(Face::id).collect();
         let boxes = if report_domains {
             body.faces()
-                .map(|face| index::cover(face).and_then(grow))
+                .map(|face| face.box_with_rim().and_then(grow))
                 .collect::<Option<Vec<_>>>()
         } else {
             None
@@ -637,6 +637,7 @@ impl BrepSolid {
         // distance and the entire point interval clears the coincidence band.
         if self.point_domains_proved()
             && let Some(shape) = &self.primitive
+            && shape.samples()
         {
             point(p)?;
             scx_field::charge(budget, stop, 1)?;

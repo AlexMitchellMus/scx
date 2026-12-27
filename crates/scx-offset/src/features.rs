@@ -11,8 +11,9 @@
 //! sharp as the body's inward offset does; its rim's convex edges are where `A`'s moved face
 //! meets `B`'s moved walls, as in the body's offset. `A`'s own edges keep their sides. So the cavity is `A`'s
 //! inward offset less `B`'s outward offset, both by `offset_faces` with the shell's join, and
-//! the shell is the body less the cavity, by the Boolean. No face is offset by a distance
-//! other than the wall, and no new constant is used.
+//! the shell is the body less the cavity, by the Boolean. A pocket's walls are offset by the wall
+//! and by nothing else, `B`'s caps by the wall or not at all (**Caps** below), and no new constant is
+//! used.
 //!
 //! **The pockets.** A pocket is the faces reached across one loop of a face `F`, flooding
 //! without crossing `F`. It counts only when every edge it shares with the rest of the body
@@ -50,6 +51,23 @@
 //! edge is smooth in `B` as in the body, and both offsets keep it so. A notch joined so whose
 //! deletion refuses is not split off, as a pocket is not.
 //!
+//! **Caps** (rows `PF9004`, `PF10155`). A lump's faces are the pockets' own walls and its caps,
+//! where the pockets open through `A`. A cap that moves out by the wall takes too much at a sharp
+//! corner of the pocket: the mitre, longer than the wall, runs on past the cap into whatever of `A`
+//! stands beside it (a boss's column). And a pad's side cut by a slot's round end would pass the
+//! tangent edge from the end onto the flat wall. A closed flat cap that no wall leans past stays
+//! ([`resting`]). No wall comes out thinner for it: let a point of `A`'s inset outside the grown
+//! lump be nearer than the wall `t` to `B`. Its nearest point is on no closed cap, such a cap
+//! being `A`'s boundary, which the inset is `t` from; so it is on a pocket's wall, on an open
+//! cap, or on a join of these, and the way to it crosses the plane of a cap that stayed, so that
+//! it leans past that cap, by an angle `a`. The cap's rim is on `A`'s boundary too, `t` or more
+//! from the point, so the point is `t cos a` or more from the nearest one: at the most that way
+//! may lean, [`EFF_ZERO_RAD`], that is `t` less `t a^2 / 2`, 1.5e-12 of `t`. At a join the way is
+//! any combination of the normals and may lean far more than each, so the joins are asked too
+//! (`crate::caps`). Any other cap moves, which covers every such point: a wall that leans out
+//! under the cap, with a ramp of `A` rising beside the rim, needs it, and so does a sloping
+//! opening beside a level cap. The cap of an open face moves too, to run past the opening.
+//!
 //! **A landed floor** (row `PF5723`). Where a slot's moved floor lands on the face below it, or
 //! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
 //! `crate::landing`); the rest of the body keeps the ordinary offset and its gate.
@@ -82,7 +100,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::{BooleanOp, NoItems};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, PartError, RegionId, UvSide};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceSide, Origin, PartError, RegionId, UvSide,
+};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -93,6 +113,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use crate::caps::{Walls, Work as CapWork};
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
 use crate::landing::Landed;
@@ -608,7 +629,13 @@ fn split(
     let lumps: Vec<RegionId> = material.body.lumps().collect();
     for &lump in &lumps {
         let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
-        let b_asks: Vec<(FaceId, Length)> = b.faces().map(|f| (f.id(), out)).collect();
+        let stay = resting(&b, &material.changes, opened, out, cx)?;
+        let b_asks: Vec<(FaceId, Length)> = b
+            .faces()
+            .map(Face::id)
+            .filter(|f| !stay.contains(f))
+            .map(|f| (f, out))
+            .collect();
         let grown = offset_body_by(&b, &b_asks, join, cx)?;
         let grown = crate::apex::capped(&b, &b_asks, join, grown, cx)?;
         made.report.extend(grown.report);
@@ -623,6 +650,37 @@ fn split(
         return Err(Unsplit::Empty);
     }
     Ok(made)
+}
+
+/// The caps of the lump `b` that stay where they are while its other faces move out by the wall
+/// (module docs, **Caps**): each flat face that `made`, the changes of the filled body less the
+/// body, took from the filled body, not from an open face, and that no pocket wall leans past.
+fn resting(
+    b: &Brep,
+    made: &Changes,
+    opened: &BTreeSet<FaceId>,
+    out: Length,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let from = |f: FaceId| made.faces.origins(f).into_iter().flat_map(|o| o.iter());
+    let own = |f: FaceId| from(f).any(|o| matches!(o, Origin::Operand(..)));
+    let open = |f: FaceId| {
+        opened.contains(&f) || from(f).any(|o| matches!(o, Origin::Face(x) if opened.contains(x)))
+    };
+    let mut walls = Walls::new(b, own, open);
+    let mut work = CapWork {
+        budget: &mut cx.budget(),
+        stop: cx.stop,
+    };
+    let mut stay = BTreeSet::new();
+    for cap in b.faces().filter(|f| !own(f.id()) && !open(f.id())) {
+        if let Some(plane) = outward_plane(cap)
+            && walls.let_stay(plane, out.mm(), &mut work)?
+        {
+            stay.insert(cap.id());
+        }
+    }
+    Ok(stay)
 }
 
 /// A lump that could not be taken out of the pockets' material: a defect, as the lump is the
@@ -1097,11 +1155,15 @@ fn refused(why: ShellWhy) -> Unsplit {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::f64::consts::PI;
+
     use scx_boolean::{BooleanError, boolean};
     use scx_brep::Document;
-    use scx_brep::op::PlainCx;
+    use scx_brep::op::{NoTrace, PlainCx, Proofs, Scratch, Settings};
     use scx_local::LocalError;
+    use scx_mass::{RelAccuracy, volume};
     use scx_num::budget::Stop;
+    use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::vector3d::{Point3, Vec3};
 
@@ -1223,6 +1285,197 @@ mod tests {
             ],
             cx,
         )
+    }
+
+    /// The area common to discs of radii `r` and `s`, their middles `c` apart.
+    fn lens(r: f64, s: f64, c: f64) -> f64 {
+        if r <= 0.0 || s <= 0.0 || c >= r + s {
+            return 0.0;
+        }
+        if c <= (r - s).abs() {
+            let least = r.min(s);
+            return PI * least * least;
+        }
+        let x = (c * c + r * r - s * s) / (2.0 * c);
+        let cap = |r: f64, x: f64| r * r * fmath::acos(x / r) - x * (r * r - x * x).sqrt();
+        cap(r, x) + cap(s, c - x)
+    }
+
+    /// Row PF10155: a round pocket that widens downwards at 45 degrees, its rim 0.1 from the foot
+    /// of a boss that leans back at 60. Beyond the rim the boss's inset stands above the block's
+    /// top less than the wall from the pocket's wall, so the pocket's cap there has to move with
+    /// the wall. By hand, from the discs of each height; were the cap to stay, the cavity would
+    /// be `thin` larger.
+    #[test]
+    fn a_cap_a_wall_leans_past_moves_with_it() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let slope = PI / 3.0;
+        let (foot, high) = (6.0, 6.0);
+        let apart = 4.0 + 0.1 + foot;
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 30.0, z), Vec3::Z, Vec3::X).unwrap();
+        let blk = scx_make::block(&Frame::WORLD, [60.0, 60.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body;
+        let radii = [foot, foot - high / fmath::tan(slope)].map(mm);
+        let boss = scx_make::cone(&at(20.0 + apart, 20.0), radii, mm(high), cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::cone(&at(20.0, 12.0), [12.0, 4.0].map(mm), mm(8.0), cx)
+            .unwrap()
+            .body;
+        let body = boolean(&blk, &boss, BooleanOp::Union, cx).unwrap().body;
+        let body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        for t in [1.0, 1.5, 2.0] {
+            let pocket = |z: f64| 24.0 - z + 2f64.sqrt() * t;
+            let n = 200_000;
+            let sum = |from: f64, to: f64, f: &dyn Fn(f64) -> f64| -> f64 {
+                let h = (to - from) / f64::from(n);
+                (0..n).map(|i| h * f(from + h * (f64::from(i) + 0.5))).sum()
+            };
+            let boss = |z: f64| foot - t / fmath::sin(slope) - (z - 20.0) / fmath::tan(slope);
+            let side = 60.0 - 2.0 * t;
+            let want = side * side * (20.0 - 2.0 * t)
+                - sum(12.0 - t, 20.0 - t, &|z| PI * pocket(z) * pocket(z))
+                + sum(20.0 - t, 26.0 - t, &|z| {
+                    PI * boss(z) * boss(z) - lens(boss(z), pocket(z), apart)
+                });
+            let thin = sum(20.0, 26.0 - t, &|z| lens(boss(z), pocket(z), apart));
+            let made = cavity(&body, &BTreeSet::new(), mm(-t), Join::Extend, cx)
+                .unwrap()
+                .unwrap();
+            let got = volume(
+                &made.body,
+                RelAccuracy::new(1e-12).unwrap(),
+                cx.scratch,
+                &mut Budget::unlimited(),
+                cx.stop,
+            )
+            .unwrap()
+            .value;
+            assert!(thin > 5e-3, "wall {t}: {thin}");
+            assert!(
+                (got - want).abs() < 1e-5,
+                "wall {t}: {got}, by hand {want}, thin {thin}"
+            );
+        }
+    }
+
+    /// A block whose top slopes, z = h = `fall` (x + 0.05 y - 0.1), but for a level roof z = 0 cut
+    /// into it from y 1.6 on, and a square notch across both, `-4 <= x <= 0`, all lengths times
+    /// `long`; the slope is open. Under the slope the cavity stands past the roof's plane beside
+    /// the notch, up to y `1.6 - t`. Were the notch's level cap to stay, it would come `short` too
+    /// near the notch there. By hand, from the heights over the plane. The split is asked, and
+    /// the whole shell: at the full slope another route builds that one, over the long notch at
+    /// 1e-6 and 1.5e-6 the split does.
+    #[test]
+    fn a_level_cap_beside_a_sloping_opening_moves_with_the_walls() {
+        sloping_opening(1.0, 1.0, 1e-5);
+        for fall in [1e-6, 1.5e-6, 2e-6, 1e-5] {
+            // One step of a double at the cavity's 4e14 mm3 is 0.0625.
+            sloping_opening(1000.0, fall, 0.5);
+        }
+    }
+
+    fn sloping_opening(long: f64, fall: f64, near: f64) {
+        // The integral of the positive part of `h + c` over a box.
+        let above = |c: f64, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2]| {
+            let h = |x: f64, y: f64| x + 0.05 * y - 0.1 * long + c / fall;
+            if h(x0, y0) >= 0.0 {
+                return fall * h(0.5 * (x0 + x1), 0.5 * (y0 + y1)) * (x1 - x0) * (y1 - y0);
+            }
+            let cube = |x: f64, y: f64| {
+                let h = h(x, y).max(0.0);
+                h * h * h
+            };
+            fall * (cube(x1, y1) - cube(x0, y1) - cube(x1, y0) + cube(x0, y0)) / 0.3
+        };
+        let slope = |x: f64, y: f64| fall * (x + 0.05 * y - 0.1 * long);
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let at = at.map(|a| a * long);
+            let frame = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            let size = size.map(|a| mm(a * long));
+            scx_make::block(&frame, size, cx).unwrap().body
+        };
+        let corners: Vec<Point3> = [0.0, 120.0]
+            .iter()
+            .flat_map(|&up| {
+                [(-40.0, -90.0), (40.0, -90.0), (40.0, 90.0), (-40.0, 90.0)].map(|(x, y)| {
+                    let (x, y) = (x * long, y * long);
+                    Point3::new(x, y, slope(x, y) + up * long)
+                })
+            })
+            .collect();
+        let rings = [
+            [3, 2, 1, 0],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        let over = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+        let mut body = block([-30.0, -80.0, -50.0], [60.0, 160.0, 90.0], cx);
+        let roof = block([-31.0, 1.6, 0.0], [62.0, 90.0, 60.0], cx);
+        let notch = block([-4.0, -60.0, -12.0], [4.0, 120.0, 60.0], cx);
+        for tool in [over, roof, notch] {
+            body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        }
+        let tilted =
+            |(_, n): (Point3, Vec3)| n.dot(Vec3::Z) > 0.5 && n.x < -0.5 * fall && n.y < 0.0;
+        let opened: BTreeSet<FaceId> = (body.faces())
+            .filter(|&f| outward_plane(f).is_some_and(tilted))
+            .map(Face::id)
+            .collect();
+        assert_eq!(opened.len(), 1);
+        for t in [0.5, 1.0, 1.4].map(|t| t * long) {
+            let [x30, y80, x4, y60, deep, step] =
+                [30.0, 80.0, 4.0, 60.0, 12.0, 1.6].map(|a| a * long);
+            let area = |x: [f64; 2], y: [f64; 2]| (x[1] - x[0]) * (y[1] - y[0]);
+            // The heights over z = 0, summed over a box: the slope's, and from `1.6 - t` on no
+            // more than the wall under the roof.
+            let high = |x: [f64; 2], y: [f64; 2]| {
+                area(x, y) * slope(0.5 * (x[0] + x[1]), 0.5 * (y[0] + y[1]))
+                    - above(t, x, [step - t, y[1]])
+            };
+            let (x, y) = ([t - x30, x30 - t], [t - y80, y80 - t]);
+            let (nx, ny) = ([-x4 - t, t], [-y60 - t, y60 + t]);
+            let want = high(x, y) + area(x, y) * (50.0 * long - t)
+                - high(nx, ny)
+                - area(nx, ny) * (deep + t);
+            let short = above(0.0, nx, [-y60 - t, step - t]);
+            assert!(short > 600.0 * near, "slope {fall}, wall {t}: {short}");
+            let made = cavity(&body, &opened, mm(-t), Join::Extend, cx)
+                .unwrap()
+                .unwrap();
+            let mut got = vec![("split", sized(&made.body))];
+            let faces: Vec<FaceId> = opened.iter().copied().collect();
+            for (name, proofs) in [("prove", Proofs::Prove), ("sample", Proofs::Sample)] {
+                let (settings, stop) = (Settings::new().with_proofs(proofs), Stop::new());
+                let mut scratch = Scratch::new();
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = crate::shell(&body, &faces, mm(-t), Join::Extend, cx).unwrap();
+                got.push((name, sized(&body) - sized(&made.body)));
+            }
+            for (name, got) in got {
+                assert!(
+                    (got - want).abs() < near,
+                    "{name}, slope {fall}, wall {t}: {got}, by hand {want}, short {short}"
+                );
+            }
+        }
+    }
+
+    fn sized(b: &Brep) -> f64 {
+        let (exact, stop) = (RelAccuracy::new(1e-12).unwrap(), Stop::new());
+        let budget = &mut Budget::unlimited();
+        volume(b, exact, &mut Scratch::new(), budget, &stop)
+            .unwrap()
+            .value
     }
 
     /// Row PF7690: under a wall of 2 the floored bore grows 2 past its floor and the other begins

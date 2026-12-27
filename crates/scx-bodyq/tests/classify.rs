@@ -286,6 +286,109 @@ fn a_face_is_met_within_its_own_accuracy_not_its_edges_record() {
     );
 }
 
+/// A corner's record can reach a point that none of its incident curves' boxes reach.
+#[test]
+fn a_vertex_can_reach_past_the_boxes_of_its_edges() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    use std::sync::Arc;
+
+    let cube = common::unit_cube();
+    let corner = cube
+        .vertices()
+        .find(|v| v.point() == pt([0.; 3]))
+        .unwrap()
+        .id();
+    let mut draft = cube.edit();
+    draft.vertex_mut(corner).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(4. * C)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let (body, _) = draft.finish(&Document::default()).unwrap();
+    let p = [-2. * C; 3];
+    assert!(
+        body.edges()
+            .all(|e| !e.bounding_box().unwrap().contains_point(pt(p), 0.))
+    );
+    let vertex = Entity::Vertex(corner);
+    assert_eq!(class(&body, p), PointClass::On(vertex));
+    assert_eq!(
+        scx_bodyq::edge_or_vertex_at(&body, pt(p), &mut Budget::new(0), &Stop::new()),
+        Ok(Some(vertex))
+    );
+    for shell in body.shells() {
+        assert_eq!(
+            scx_bodyq::shell_side(
+                &body,
+                shell.id(),
+                pt(p),
+                &mut Budget::unlimited(),
+                &Stop::new()
+            ),
+            Ok(None)
+        );
+    }
+    assert_eq!(
+        class(&body, [-4.5 * C, p[1], p[2]]),
+        PointClass::In(RegionId::OUTSIDE)
+    );
+    // A stretch or a piece that passes there is where its own points are: never on the vertex.
+    for (p, want) in [
+        ([-2. * C; 3], PointClass::In(RegionId::OUTSIDE)),
+        (
+            [2. * C; 3],
+            PointClass::In(body.regions().find(|r| r.is_solid()).unwrap().id()),
+        ),
+        ([2. * C, 2. * C, 0.], class(&cube, [2. * C, 2. * C, 0.])),
+        ([3. * C, 0., 0.], class(&cube, [3. * C, 0., 0.])),
+    ] {
+        let got = scx_bodyq::classify_witness_under(
+            &body,
+            pt(p),
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(got, Ok(want), "{p:?}");
+        assert_eq!(class(&body, p), PointClass::On(vertex), "{p:?}");
+    }
+}
+
+/// Where the records of several corners reach a point, the lowest id wins, whichever edge holds
+/// it, and a corner wins over the face the point lies on. The four corners of a unit cube's
+/// bottom record 0.6: each reaches the bottom's middle, which no edge's box holds; then one after
+/// another, from the lowest id, records 0.4 and falls short of it.
+#[test]
+fn the_lowest_of_the_corners_that_reach_a_point_wins() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    use std::sync::Arc;
+
+    let cube = common::unit_cube();
+    let bottom: Vec<_> = cube
+        .vertices()
+        .filter(|v| v.point().z == 0.)
+        .map(scx_brep::Vertex::id)
+        .collect();
+    assert_eq!(bottom.len(), 4);
+    let mut records = [0.6; 4];
+    for best in 0..bottom.len() {
+        let mut draft = cube.edit();
+        for (&id, mm) in bottom.iter().zip(records) {
+            draft.vertex_mut(id).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
+        let (body, _) = draft.finish(&Document::default()).unwrap();
+        assert_eq!(
+            class(&body, [0.5, 0.5, 0.]),
+            PointClass::On(Entity::Vertex(bottom[best]))
+        );
+        records[best] = 0.4;
+    }
+}
+
 /// A point off a corner by up to a coincidence along each axis at once is on its vertex, as
 /// the pin's boundary solve takes it (its vertex box grown by the zone, `vertex-box-band` in
 /// docs/12): `0.7` coincidence along every axis is `1.21` away. Past the band on one axis it

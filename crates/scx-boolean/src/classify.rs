@@ -39,8 +39,8 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
-    Along, BodyqError, BodyqUnsupported, PointClass, classify_point_sampled, classify_point_under,
-    sides_along,
+    Along, BodyqError, BodyqUnsupported, PointClass, classify_witness_sampled,
+    classify_witness_under, sides_along,
 };
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide, VertexId,
@@ -184,7 +184,8 @@ impl<'l, 'f> Reading<'l, 'f> {
         Self(Rays::Sampled(licence))
     }
 
-    /// Where `p` lies against `body`, read this way.
+    /// Where the open piece or stretch `p` was taken from lies against `body`, read this way: on an
+    /// edge or a face, or in a region, never on a vertex.
     pub(crate) fn class(
         self,
         body: &Brep,
@@ -193,8 +194,8 @@ impl<'l, 'f> Reading<'l, 'f> {
         stop: &Stop,
     ) -> Result<PointClass, BodyqError> {
         match self.0 {
-            Rays::Sampled(licence) => classify_point_sampled(licence, body, p, budget, stop),
-            Rays::Certified(proofs) => classify_point_under(body, p, proofs, budget, stop),
+            Rays::Sampled(licence) => classify_witness_sampled(licence, body, p, budget, stop),
+            Rays::Certified(proofs) => classify_witness_under(body, p, proofs, budget, stop),
         }
     }
 }
@@ -1289,14 +1290,7 @@ pub(crate) fn exact_side(
             crate::error::NurbsSite::SurfaceFoot,
         )
     };
-    let closed = matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    );
+    let closed = s.is_analytic();
     // An analytic kind's foot is its closed form, within the rounding of copies the bound
     // already holds (PF3843: a cone's wall just above the resolution at its base, thinning
     // to the apex it shares with the other's, every inside point within the coincidence).

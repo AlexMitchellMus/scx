@@ -273,6 +273,8 @@ pub enum BodyKind {
     RevolvedAreaSolid,
     /// `REVOLVED_FACE_SOLID`.
     RevolvedFaceSolid,
+    /// `CSG_SOLID`: the solid of a tree.
+    CsgSolid,
 }
 
 impl BodyKind {
@@ -295,7 +297,8 @@ impl BodyKind {
             | Self::ExtrudedAreaSolid
             | Self::ExtrudedFaceSolid
             | Self::RevolvedAreaSolid
-            | Self::RevolvedFaceSolid => true,
+            | Self::RevolvedFaceSolid
+            | Self::CsgSolid => true,
         }
     }
 }
@@ -664,6 +667,7 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
         "EXTRUDED_FACE_SOLID" => Some(BodyKind::ExtrudedFaceSolid),
         "REVOLVED_AREA_SOLID" => Some(BodyKind::RevolvedAreaSolid),
         "REVOLVED_FACE_SOLID" => Some(BodyKind::RevolvedFaceSolid),
+        "CSG_SOLID" => Some(BodyKind::CsgSolid),
         _ => None,
     }
 }

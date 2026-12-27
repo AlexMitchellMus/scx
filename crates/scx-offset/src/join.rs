@@ -748,6 +748,25 @@ pub(crate) fn extend_resolved(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    let made = resolved(body, asks, rounds, offsetting, cx)?;
+    // A step taken before the join, a band closed or a face landed, has a budget of its own.
+    let mut whole = cx.budget();
+    let report = &made.done.report;
+    whole.record(report.work);
+    within(&mut whole)?;
+    Ok(made)
+}
+
+/// [`extend_resolved`], each step before the join on a budget of its own.
+fn resolved(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    rounds: &[FaceId],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    // The work noted from here that no report carries is the join's ([`gated`]).
+    let since = cx.scratch.unreported();
     kinds(body, asks, rounds)?;
     // What closes by its own walls on a body of planes is taken out first, and the rest makes its
     // move without it (row `PF9262`, `crate::gone`). A move that grows or shrinks the whole body is
@@ -758,7 +777,7 @@ pub(crate) fn extend_resolved(
         && let Some(closed) = crate::gone::closed(body, asks, cx)?
     {
         let made = match closed.without {
-            None => one_go(body, asks, rounds, offsetting, cx)?,
+            None => one_go(body, asks, (rounds, since), offsetting, cx)?,
             Some(pre) => {
                 let rest: Vec<(FaceId, Length)> = asks
                     .iter()
@@ -768,7 +787,8 @@ pub(crate) fn extend_resolved(
                 let mut made = if rest.is_empty() {
                     Gated::unpassed(pre)
                 } else {
-                    one_go(&pre.body, &rest, rounds, offsetting, cx)?.after(|done| pre.then(done))
+                    one_go(&pre.body, &rest, (rounds, since), offsetting, cx)?
+                        .after(|done| pre.then(done))
                 };
                 made.done.report.closed = crate::used_up::closures(body, asks, &made.done);
                 made
@@ -777,14 +797,15 @@ pub(crate) fn extend_resolved(
         crate::gone::left_over(body, &made.done, &closed.left, asks)?;
         return Ok(made);
     }
-    one_go(body, asks, rounds, offsetting, cx)
+    one_go(body, asks, (rounds, since), offsetting, cx)
 }
 
-/// [`extend_resolved_gated`] on a body from which nothing is to be taken out first.
+/// [`extend_resolved`] on a body from which nothing is to be taken out first. `since` is what the
+/// scratch had unreported when the join began.
 fn one_go(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    rounds: &[FaceId],
+    (rounds, since): (&[FaceId], u64),
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
@@ -849,9 +870,9 @@ fn one_go(
                 .collect();
             // The landing's warnings (a step under the resolution joined across,
             // `crate::passes`) stand with the rest of the move's.
-            Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| pre.then(done)))
+            Ok(banded(&pre.body, &rest, offsetting, since, cx)?.after(|done| pre.then(done)))
         }
-        None => banded(body, asks, offsetting, cx),
+        None => banded(body, asks, offsetting, since, cx),
     }
 }
 
@@ -862,40 +883,53 @@ fn banded(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     if !matches!(offsetting, Offsetting::Faces) {
-        return gated(body, asks, offsetting, cx);
+        return gated(body, asks, offsetting, since, cx);
     }
     let Some(cut) = crate::closes::without_band(body, asks, cx)? else {
-        return gated(body, asks, offsetting, cx);
+        return gated(body, asks, offsetting, since, cx);
     };
-    Ok(gated(&cut.body, asks, offsetting, cx)?.after(|done| cut.then(done)))
+    Ok(gated(&cut.body, asks, offsetting, since, cx)?.after(|done| cut.then(done)))
 }
 
 /// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
-/// number where refused.
+/// number where refused. The end of a notch goes its own way before that ([`ended`]). `since` is what
+/// the scratch had unreported when the join began: what it grew by is counted here.
 fn gated(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
-    let since = cx.scratch.unreported();
-    if matches!(offsetting, Offsetting::Faces)
-        && let Some(mut done) = swept(body, asks, cx)?
-    {
-        gate_moved(&mut done.body, cx)?;
-        return Ok(Gated::passed(done));
-    }
     let mut budget = cx.budget();
-    // What the sweep's reading cost before it left the faces to the join is the join's.
+    // What a search or a step that built nothing cost is counted with what is built after it.
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
+    if matches!(offsetting, Offsetting::Faces) {
+        if let Some(done) = cx.metered(&mut budget, |cx| ended(body, asks, cx))? {
+            return settled(done, &mut budget).map(Gated::passed);
+        }
+        let swept = counted(
+            &mut budget,
+            cx,
+            |cx| swept(body, asks, cx),
+            |d| d.as_ref().map(|d| &d.report),
+        )?;
+        if let Some(mut done) = swept? {
+            cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
+            return settled(done, &mut budget).map(Gated::passed);
+        }
+    }
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
-        Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
+        Err(refused) => {
+            return wound(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed);
+        }
     };
     // A separate piece or a hollow that a curved face grows over or into goes with the space it
     // passed (the pin's `material_past_swallowed_skins`, #37791, row `PF9352`), as the direct
@@ -919,26 +953,77 @@ fn gated(
             BTreeSet::new()
         } else {
             let since = scx_check::pairs_since(&done.body, body);
-            match crate::breakthrough::read(body, asks, &done, &since, cx)? {
+            let read = cx.metered(&mut budget, |cx| {
+                crate::breakthrough::read(body, asks, &done, &since, cx)
+            })?;
+            match read {
                 Read::Through(through) => {
-                    return crate::breakthrough::opened(body, asks, &through, cx)
-                        .map(Gated::unpassed);
+                    let made = counted(
+                        &mut budget,
+                        cx,
+                        |cx| crate::breakthrough::opened(body, asks, &through, cx),
+                        |d| Some(&d.report),
+                    )?;
+                    return settled(made?, &mut budget).map(Gated::unpassed);
                 }
                 Read::Clear(clear) => clear,
             }
         };
-        let Err(e) = gate_keeping_contacts(body, &mut done.body, clear, cx) else {
+        let gate = cx.metered(&mut budget, |cx| {
+            gate_keeping_contacts(body, &mut done.body, clear, cx)
+        });
+        let Err(e) = gate else {
             let done = crate::edges_meet::apart(body, done, &mut budget, cx.stop)?;
-            return Ok(Gated::passed(done));
+            return settled(done, &mut budget).map(Gated::passed);
         };
         e
     } else {
         match gate_one_loops(done, body, asks, offsetting, &mut budget, cx) {
-            Ok(done) => return Ok(Gated::passed(done)),
+            Ok(done) => return settled(done, &mut budget).map(Gated::passed),
             Err(e) => e,
         }
     };
-    resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed)
+    wound(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed)
+}
+
+/// Runs `op` on what `budget` has left, and charges `budget` what it spent, once: what its meter
+/// noted, and beyond that what its report and the steps in it that built nothing say
+/// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported), taken here), as
+/// [`crate::direct::stage`] does. What a failure spent is only recorded: the error is still the
+/// answer, and a route that goes on from it finds the budget spent at its first charge.
+fn counted<T, E, K>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    op: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+    report: impl FnOnce(&T) -> Option<&Report<K>>,
+) -> Result<Result<T, E>, OffsetError> {
+    let (before, since) = (budget.used(), cx.scratch.unreported());
+    let made = cx.metered(budget, op);
+    let said = made.as_ref().ok().and_then(report).map_or(0, |r| r.work);
+    let work = said.saturating_add(cx.scratch.take_unreported(since));
+    let rest = work.saturating_sub(budget.used() - before);
+    cx.scratch.note_charged(rest);
+    budget.record(rest);
+    if made.is_ok() {
+        within(budget)?;
+    }
+    Ok(made)
+}
+
+/// [`OffsetError::Exhausted`] where the work recorded on `budget` is past its limit.
+fn within(budget: &mut Budget) -> Result<(), OffsetError> {
+    budget.charge(0).map_err(|_| OffsetError::Exhausted)
+}
+
+/// `done`, every step of which is on `budget`: its report says that work, which is within the
+/// limit.
+fn settled(mut done: Done<Offset>, budget: &mut Budget) -> Result<Done<Offset>, OffsetError> {
+    within(budget)?;
+    done.report = Report {
+        work: budget.used(),
+        ..done.report
+    };
+    Ok(done)
 }
 
 /// The body less the space the flat faces `asks` sweep into it, where one passes through or
@@ -1059,16 +1144,18 @@ fn extended(
         .map(Face::id)
         .collect();
     let moved: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    let parted = counted(
+        budget,
+        cx,
+        |cx| scx_local::resolve_crossing_loops(&done.body, &planes, &moved, cx),
+        |r| r.as_ref().map(|r| &r.report),
+    )?;
     let done: Done<scx_local::Replaced> =
-        match scx_local::resolve_crossing_loops(&done.body, &planes, &moved, cx)
-            .map_err(|e| replaced(body, asks, e, budget))?
-        {
+        match parted.map_err(|e| replaced(body, asks, e, budget))? {
             Some(r) => done.then(r.kind()),
             None => done,
         };
-    let mut done: Done<Offset> = done.kind();
-    done.report = done.report.plus_work(budget.used());
-    Ok(done)
+    settled(done.kind(), budget)
 }
 
 /// [`gate`] on the extended join `done`, where a plane face of one loop the gate refuses
@@ -1092,7 +1179,7 @@ fn gate_one_loops(
 ) -> Result<Done<Offset>, OffsetError> {
     let mut tried: BTreeSet<FaceId> = BTreeSet::new();
     loop {
-        let refused = match gate(&mut done.body, cx) {
+        let refused = match cx.metered(budget, |cx| gate(&mut done.body, cx)) {
             Ok(()) => return Ok(done),
             Err(e) => e,
         };
@@ -1128,19 +1215,28 @@ fn gate_one_loops(
             open,
             wall,
         };
-        match scx_local::resolve_plane_loops_crossing_themselves(&done.body, &ask, cavity, cx)
-            .map_err(|e| replaced(body, asks, e, budget))?
-        {
-            Some(r) => done = done.then(r.kind()),
+        let parted = counted(
+            budget,
+            cx,
+            |cx| scx_local::resolve_plane_loops_crossing_themselves(&done.body, &ask, cavity, cx),
+            |r| r.as_ref().map(|r| &r.report),
+        )?;
+        if let Some(r) = parted.map_err(|e| replaced(body, asks, e, budget))? {
+            done = done.then(r.kind());
+        } else {
             // A clockwise chain whose far side is no cavity: where an open face's neighbour
             // passes its plane, the region lies beyond the opening, and the offset is cut
             // there (the pin's `opening_cuts_again`, row PF4621).
-            None => match scx_local::cut_past_opening(&done.body, cavity, cx)
-                .map_err(|e| replaced(body, asks, e, budget))?
-            {
+            let cut = counted(
+                budget,
+                cx,
+                |cx| scx_local::cut_past_opening(&done.body, cavity, cx),
+                |r| r.as_ref().map(|r| &r.report),
+            )?;
+            match cut.map_err(|e| replaced(body, asks, e, budget))? {
                 Some(r) => done = done.then(r.kind()),
                 None => return Err(refused),
-            },
+            }
         }
     }
 }
@@ -1423,7 +1519,7 @@ fn replaced_on_nets(
     let met = if nets {
         let closed: BTreeMap<FaceId, &Surface> = with
             .iter()
-            .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
+            .filter(|(f, s)| !exacts.contains_key(f) && s.is_analytic())
             .map(|(f, s)| (*f, s))
             .collect();
         let early: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
@@ -1569,15 +1665,22 @@ fn replaced_on_nets(
         stop,
     );
     if !nets {
-        return Ok(scx_local::replace_faces_opened(
-            body,
-            &with,
-            (given, records),
-            (fits, definitions, reaches),
-            images,
-            offsetting,
+        return counted(
+            budget,
             cx,
-        ));
+            |cx| {
+                scx_local::replace_faces_opened(
+                    body,
+                    &with,
+                    (given, records),
+                    (fits, definitions, reaches),
+                    images,
+                    offsetting,
+                    cx,
+                )
+            },
+            |d| Some(&d.report),
+        );
     }
     // A crease met before the fits is given; a crease left to the steps after them, or one the
     // steps since gave, is read now (row PF5792).
@@ -1595,7 +1698,7 @@ fn replaced_on_nets(
     // The rest are read off the nets: the carried edges, and the creases left to now.
     let closed: BTreeMap<FaceId, &Surface> = with
         .iter()
-        .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
+        .filter(|(f, s)| !exacts.contains_key(f) && s.is_analytic())
         .map(|(f, s)| (*f, s))
         .collect();
     let carried = crate::stations::creases(
@@ -1631,15 +1734,22 @@ fn replaced_on_nets(
         records.insert(e, s.record);
         given.entry(e).or_insert(s.curve);
     }
-    let mut made = scx_local::replace_faces_opened(
-        body,
-        &with,
-        (given, records),
-        (fits, definitions, reaches),
-        images,
-        offsetting,
+    let mut made = counted(
+        budget,
         cx,
-    );
+        |cx| {
+            scx_local::replace_faces_opened(
+                body,
+                &with,
+                (given, records),
+                (fits, definitions, reaches),
+                images,
+                offsetting,
+                cx,
+            )
+        },
+        |d| Some(&d.report),
+    )?;
     if let Ok(done) = &mut made {
         // a face run on past its source to where its offset has turned back (row PF9117)
         for face in folds_past(
@@ -1653,7 +1763,9 @@ fn replaced_on_nets(
                 .owe(Owed::FoldPast, Some(scx_brep::Entity::Face(face)));
         }
         if !rounds.is_empty() {
-            done.body = moved_round::recorded(&done.body, &rounds, &rail_edges, aim, cx)?;
+            done.body = cx.metered(budget, |cx| {
+                moved_round::recorded(&done.body, &rounds, &rail_edges, aim, cx)
+            })?;
         }
         // the creases met at stations keep their ids, written with their records
         for e in owed {
@@ -1731,6 +1843,70 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
     room
 }
 
+/// The end of a notch or a rib that is used up or stops on its way (`crate::tip`, row `PF9725`),
+/// made from the space it goes through. Moved with other faces, they go first and it alone after
+/// them. Chosen from the input before any other route builds, and then the answer or the refusal is
+/// its own. Left to the routes that are right for them: an end that only leaves a corner of four faces
+/// (the replacement parts it), and a body of planes all of whose faces move (the winding route closes
+/// it in turn, PF8509).
+fn ended(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let mut budget = cx.budget();
+    if let Some(mut done) = cx.metered(&mut budget, |cx| {
+        crate::tip::end_ahead(body, asks, false, cx)
+    })? {
+        cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
+        return Ok(Some(done));
+    }
+    if crate::planar::grows(body, asks) {
+        return Ok(None);
+    }
+    let among = cx.metered(&mut budget, |cx| crate::tip::end_among(body, asks, cx))?;
+    let Some((end, d)) = among else {
+        return Ok(None);
+    };
+    let rest: Vec<(FaceId, Length)> = asks.iter().copied().filter(|a| a.0 != end).collect();
+    let mut each = |body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>| {
+        let own = OwnSurfaces::default();
+        let faces = Offsetting::Faces;
+        crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| Ok(joined(body, &own, asks, faces, Join::Extend, cx)?.done),
+            |d| Some(&d.report),
+        )
+    };
+    let first = each(body, &rest, cx)?;
+    let [end] = first.changes.faces.kept(end)[..] else {
+        return Err(crate::lens::refused(end));
+    };
+    let made = each(&first.body, &[(end, d)], cx)?;
+    Ok(Some(first.then(made)))
+}
+
+/// [`resolve`], but not for the end of a notch or a rib that is used up or stops on its way and that
+/// no space is made for (`crate::tip::barred`): wound round, it leaves a wedge outside the body. Its
+/// refusal stands, as a stop, a spent budget or a defect does.
+pub(crate) fn wound(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    refused: OffsetError,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    if matches!(refused.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+        && matches!(offsetting, Offsetting::Faces)
+        && cx.metered(budget, |cx| crate::tip::barred(body, asks, cx))?
+    {
+        return Err(refused);
+    }
+    resolve(body, asks, refused, budget, cx)
+}
+
 /// Whether a local operation's error may come of walls moved past each other, which the winding
 /// route makes: a refusal, an unsupported case, a finish that found a loop or a shell turned over,
 /// or a face whose moved edges do not follow one another round its loop (a hole closed under
@@ -1796,10 +1972,11 @@ fn solid(
     body: &Brep,
     asks: &[(FaceId, Length)],
     (mut brep, changes, warnings): (Brep, Changes, Vec<scx_brep::op::Warning>),
-    budget: &Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    gate(&mut brep, cx)?;
+    cx.metered(budget, |cx| gate(&mut brep, cx))?;
+    within(budget)?;
     let mut report = Report::empty(budget.used());
     report.warnings = warnings;
     let mut done = Done::new(brep, changes, report);
@@ -1838,23 +2015,16 @@ pub(crate) fn staged(
     };
     let mut done: Option<Done<Offset>> = None;
     let (mut left, mut at) = (asks.to_vec(), Some(at));
-    // Each stage after the first reports its own work, and `then` sums them. The search that found
-    // where to split a stage is work of that stage.
-    let mut own = cx.budget();
+    // Every stage is on the one budget, with the searches that found where to split it.
     for _ in 0..=body.faces().len() {
         let from = done.as_ref().map_or(body, |d| &d.body);
         let now = part(&left, at.unwrap_or(1.));
-        let spent = if done.is_some() {
-            &mut own
-        } else {
-            &mut *budget
-        };
-        let made = match planar_offset(from, &now, Some(between), spent, cx).map_err(named)? {
+        let made = match planar_offset(from, &now, Some(between), budget, cx).map_err(named)? {
             Some(Planar::Closes { at: sooner }) if at.is_none() => {
                 at = Some(sooner);
                 continue;
             }
-            Some(Planar::Solid(built)) => solid(from, &now, *built, spent, cx).map_err(named)?,
+            Some(Planar::Solid(built)) => solid(from, &now, *built, budget, cx).map_err(named)?,
             Some(Planar::Empty) => return Err(OffsetError::NoSolid),
             Some(Planar::Closes { .. }) | None => return Err(refuse()),
         };
@@ -1866,9 +2036,8 @@ pub(crate) fn staged(
             Some(before) => before.then(made),
             None => made,
         };
-        own = cx.budget();
         if rest.is_empty() {
-            return Ok(all);
+            return settled(all, budget);
         }
         (left, at, done) = (rest, None, Some(all));
     }
@@ -3265,19 +3434,6 @@ pub(crate) fn plane_loops_reading(
         loops.push(segs);
     }
     Some(loops)
-}
-
-/// Whether `s` is a closed-form surface, its offset exact: met with a net's exact offset at
-/// stations as one ([`crate::stations::creases`]).
-fn is_closed_form(s: &Surface) -> bool {
-    matches!(
-        s,
-        Surface::Plane(_)
-            | Surface::Cylinder(_)
-            | Surface::Cone(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_)
-    )
 }
 
 #[cfg(test)]

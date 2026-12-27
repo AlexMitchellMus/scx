@@ -22,6 +22,10 @@ mod numbers;
 mod primitives;
 #[path = "solids/swept.rs"]
 mod swept;
+#[path = "solids/trees.rs"]
+mod trees;
+
+use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -169,6 +173,62 @@ impl Place {
 /// Three numbers as a file lists them.
 fn list(v: [f64; 3]) -> String {
     format!("({:?},{:?},{:?})", v[0], v[1], v[2])
+}
+
+/// A box from `at` in the frame `place`, `size` along its axes, by its faces: the solid #`id` of the
+/// entity type `kind`, on the 45 records that are next.
+fn faceted(kind: &str, id: u64, place: Place, at: [f64; 3], size: [f64; 3]) -> String {
+    // A corner is the bits of x, y and z at the far end; the faces run left about their normals.
+    const FACES: [[u64; 4]; 6] = [
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+    ];
+    let mut text = format!("#{id}={kind}('',#{});\n", id + 1);
+    let of = |face: u64| id + 10 + 6 * face;
+    let faces: Vec<_> = (0..6).map(|f| format!("#{}", of(f))).collect();
+    writeln!(text, "#{}=CLOSED_SHELL('',({}));", id + 1, faces.join(",")).unwrap();
+    for corner in 0..8 {
+        let far = |k: usize| f64::from(u32::from(corner >> k & 1 == 1));
+        let p = place.point([0, 1, 2].map(|k| at[k] + size[k] * far(k)));
+        writeln!(
+            text,
+            "#{}=CARTESIAN_POINT('',{});",
+            id + 2 + corner,
+            list(p)
+        )
+        .unwrap();
+    }
+    for (face, corners) in (0..).zip(FACES) {
+        let (f, side) = (of(face), if face % 2 == 0 { -1.0 } else { 1.0 });
+        let mut normal = [0.0; 3];
+        normal[usize::try_from(face / 2).unwrap()] = side;
+        let corners = corners.map(|c| format!("#{}", id + 2 + c));
+        writeln!(
+            text,
+            "#{f}=FACE_SURFACE('',(#{}),#{},.T.);\n#{}=FACE_OUTER_BOUND('',#{},.T.);
+#{}=POLY_LOOP('',({}));\n#{}=PLANE('',#{});
+#{}=AXIS2_PLACEMENT_3D('',{},#{},$);\n#{}=DIRECTION('',{});",
+            f + 1,
+            f + 3,
+            f + 1,
+            f + 2,
+            f + 2,
+            corners.join(","),
+            f + 3,
+            f + 4,
+            f + 4,
+            corners[0],
+            f + 5,
+            f + 5,
+            list(place.direction(normal))
+        )
+        .unwrap();
+    }
+    text
 }
 
 /// The assembly `whole` of `part` twice: at (100, 0, 0), and a quarter turn about z, 50 up.
@@ -327,13 +387,19 @@ fn comes_back(body: &Brep, faces: usize, what: &str) {
 /// its name, as large as it has to be and where, and no finding of the full check; and written
 /// and read again the same.
 fn holds(row: &Row) {
-    let what = &row.what;
+    holds_in("SHAPE_REPRESENTATION", row);
+}
+
+/// As [`holds`], listed by a representation of the entity type `kind`.
+fn holds_in(kind: &str, row: &Row) {
+    let what = &format!("{} in a {kind}", row.what);
     for unit in [Unit::Mm, Unit::Inch] {
         for place in [PLAIN, TURNED] {
             let records = format!("{}{}\n{RED}", place.records(), (row.records)(place));
             let alone = part(unit, "#40", &records);
             let twice = part(unit, "#40", &format!("{records}{TWICE}"));
             for (text, whole) in [(alone, false), (twice, true)] {
+                let text = text.replace("#20=SHAPE_REPRESENTATION(", &format!("#20={kind}("));
                 let ex = exchange(&text);
                 let got = read(&text);
                 let what = format!("{what} in {unit:?}, {place:?}, in an assembly: {whole}");

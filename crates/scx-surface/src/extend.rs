@@ -57,7 +57,7 @@ mod uniform;
 pub use hold::{Held, HoldError, Ray, extend_as_itself, extend_to_hold};
 pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
-pub use turn::extend_short_of_itself;
+pub use turn::{extend_short_of_itself, ruled_short_of_crossing};
 pub use uniform::distance_is_uniform;
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
@@ -830,7 +830,9 @@ fn on_net_ends(
 /// The box returned is where the offset is wanted: past a side of `fb` on its net's end, the
 /// grown side; past a side inside the net, `fb` grown by `margin` ([`grown_by`]) within the
 /// net, where the surface itself goes on. The pin offsets its whole grown surface; the box
-/// here is the face's part of it.
+/// here is the face's part of it. So the surface returned may reach far past the box, on the sides the
+/// face stops short of: a caller that keeps it without the box looks at its own domain
+/// ([`ruled_short_of_crossing`]).
 ///
 /// Every other surface is grown as [`extend_by_margin`] grows it (an analytic kind is its own
 /// continuation either way). A first ask refused leaves the surface as it is and the box `fb`,
@@ -873,30 +875,39 @@ pub fn extend_ruled_by_margin(
     };
     let inside = grown_by(s, fb, margin);
     let to = made.to;
-    let side = |at_end: bool, grown: f64, within: f64| if at_end { grown } else { within };
-    let over = Extent2d::from_bounds(
-        side(
-            fb.x_min() <= net.x_min(),
-            to.x_min(),
-            inside.x_min().max(net.x_min()),
-        ),
-        side(
-            fb.y_min() <= net.y_min(),
-            to.y_min(),
-            inside.y_min().max(net.y_min()),
-        ),
-        side(
-            fb.x_max() >= net.x_max(),
-            to.x_max(),
-            inside.x_max().min(net.x_max()),
-        ),
-        side(
-            fb.y_max() >= net.y_max(),
-            to.y_max(),
-            inside.y_max().min(net.y_max()),
-        ),
-    )
-    .unwrap_or(fb);
+    let along = |axis: ParamAxis, own: Extent1d, of: Extent1d, to: Extent1d, inside: Extent1d| {
+        let held = of.min() <= own.min() && own.max() <= of.max();
+        // off the net's own parameters in a direction that repeats: the net goes on there too
+        if n.period(axis).is_some() && !held {
+            return (inside.min(), inside.max());
+        }
+        let lo = if own.min() <= of.min() {
+            to.min()
+        } else {
+            inside.min().max(of.min())
+        };
+        let hi = if own.max() >= of.max() {
+            to.max()
+        } else {
+            inside.max().min(of.max())
+        };
+        (lo, hi)
+    };
+    let (u0, u1) = along(
+        ParamAxis::U,
+        fb.x_interval(),
+        net.x_interval(),
+        to.x_interval(),
+        inside.x_interval(),
+    );
+    let (v0, v1) = along(
+        ParamAxis::V,
+        fb.y_interval(),
+        net.y_interval(),
+        to.y_interval(),
+        inside.y_interval(),
+    );
+    let over = Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(fb);
     (made.surface, over, made.owed)
 }
 

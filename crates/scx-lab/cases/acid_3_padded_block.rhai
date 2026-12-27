@@ -33,7 +33,7 @@
 // The notch at 1e-5 leaves a wall as thick as the resolution along a line; scx closes it there, with a
 // warning (PF8251).
 
-describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the shell (PF9743), slot_shell (PF9004)");
+describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the shell (PF9743)");
 
 let drilled = choice("drilled", "yes", ["yes", "no", "slot"]);
 let threaded = choice("threaded", "no", ["no", "yes"]);      // with the bores
@@ -86,7 +86,7 @@ if notch > 0.0 {
     show(out);
 }
 if wall > 0.0 {
-    // with the bores solidcore refuses here (PF7693, PF8975); with the slot (PF9004) and with the
+    // with the bores (PF7693, PF8975) and with the slot (PF9004) solidcore refuses here; with the
     // thread (PF9743) scx does too
     out = shell(out, [], wall);
     if threaded == "yes" && notch == 0.00001 && wall == 1.2 && rounds == "yes" {

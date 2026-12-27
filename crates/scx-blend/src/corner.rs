@@ -55,9 +55,11 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod across;
 pub(crate) mod bevel_rim;
 pub(crate) mod curved;
 pub(crate) mod curved_rim;
+mod hang;
 pub(crate) mod leaning_rim;
 pub(crate) mod quadric_ball;
 pub(crate) mod saddle;
@@ -8838,6 +8840,9 @@ pub(crate) struct Meet {
     /// A bound on how far along the lines `point` may stand from the exact meet: the gap and
     /// the rounding of the inputs' scale, over the sine.
     pub(crate) drift: f64,
+    /// The rounding's part of `drift`: how far the lines' closest points themselves may stand
+    /// from the exact ones.
+    pub(crate) unplaced: f64,
 }
 
 /// The meet of two lines `(o_i, z_i)` (unit `z_i`) near point `near` (row BL39). Each line's
@@ -8862,12 +8867,13 @@ pub(crate) fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) 
     let point = qa + (qb - qa) * 0.5;
     let sine = s2.sqrt();
     let scale = (near - Point3::ORIGIN).length() + w.length() + ta.abs().max(tb.abs());
-    let drift = (gap + 8.0 * f64::EPSILON * scale) / sine;
+    let rounding = 8.0 * f64::EPSILON * scale;
     Some(Meet {
         point,
         gap,
         sine,
-        drift,
+        drift: (gap + rounding) / sine,
+        unplaced: rounding / sine,
     })
 }
 
@@ -9272,6 +9278,30 @@ pub(crate) fn mitre(
     )
     .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
     let (m, gap) = (two.point, two.gap);
+    // the axes pass apart, by unlike walls either side of a crossed turn, far enough to move
+    // the seam off the mitre plane: the rounds meet in their own section. Axes no further apart
+    // than twice the tolerance are refused below: the intersector cuts the section at a
+    // parameter line of each cylinder, those two lie the axes' gap apart along it, and a piece
+    // that short may be left with a bend the body check finds (PF10238)
+    if !(two.drift <= reach)
+        && gap > 2.0 * res.approx().mm()
+        && two.unplaced <= reach
+        && ca.radius() == cb.radius()
+        && !shares_support(all, [a, b])?
+        && crossed_skew(
+            body,
+            all,
+            v,
+            [a, b],
+            [(ca, ua), (cb, ub)],
+            reach,
+            res,
+            budget,
+            stop,
+        )?
+    {
+        return Ok(Vec::new());
+    }
     // The reach identifies a shared corner. The ellipse also has to
     // fit both cylinders to the pcurve tolerance. Its axes meet at m,
     // halfway between the closest points, and it uses the first radius.
@@ -9441,8 +9471,7 @@ fn crossed_apart(
         _ => q1,
     };
     let (x0, x1) = (at(0, inner[0]), at(1, inner[1]));
-    // per side: the deeper face (0 for `a`, 1 for `b`), its rail there, its cut's face and rib
-    let mut cut: [Option<(usize, usize, FaceId, Rib)>; 2] = [None, None];
+    let mut cut: [Option<SideRib>; 2] = [None, None];
     for (k, slot) in cut.iter_mut().enumerate() {
         if !gaps.get(k).copied().unwrap_or(false) {
             continue;
@@ -9474,10 +9503,29 @@ fn crossed_apart(
         *slot = Some((d, i_deep, face_s, rib));
     }
     let over = ellipse.arc(x0, x1)?;
-    let curve = ellipse.curve.clone();
-    for (d, x) in [a, b].into_iter().enumerate() {
+    let curve = &ellipse.curve;
+    let shared = [
+        rib_on(face_at(all, a)?, curve, over, res)?,
+        rib_on(face_at(all, b)?, curve, over, res)?,
+    ];
+    crossed_ends(all, v, [a, b], shared, &cut)
+}
+
+/// A crossed turn's cut beside one of its sharp edges: the deeper face (0 for the turn's first,
+/// 1 for its second), its rail there, and the shallower one's side face with the cut.
+type SideRib = (usize, usize, FaceId, Rib);
+
+/// Ends the two rounds of a crossed turn at `v`: each on its rib `shared` along the seam, and
+/// the deeper beside a sharp edge on its `cut` there too.
+fn crossed_ends(
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    ends: [At; 2],
+    shared: [Rib; 2],
+    cut: &[Option<SideRib>; 2],
+) -> Result<(), CornerError> {
+    for (d, (x, shared)) in ends.into_iter().zip(shared).enumerate() {
         let f = face_at(all, x)?;
-        let shared = rib_on(f, &curve, over, res)?;
         let mut own: Vec<(usize, FaceId, Rib)> = cut
             .iter()
             .flatten()
@@ -9514,6 +9562,153 @@ fn crossed_apart(
         }
     }
     Ok(())
+}
+
+/// A crossed turn of two rounds of one radius whose `axes` pass apart, so their mitre plane
+/// does not hold the seam: the walls beside the two edges lean by unlike angles, the axes pass
+/// `g` apart and the seam stands `g tan(phi) / sine` off the plane,
+/// `phi` the angle on the round from the plane of the turn. The seam is the two cylinders' own
+/// section, by the general intersector ([`crate::turn::traced_rounds`]).
+///
+/// Beside each of the corner's two other edges a rail of either round reaches the other's wall.
+/// Where the two reach it at one point the seam ends there. Else the one nearer the vertex, the
+/// shallower round's, ends where it meets the deeper round, and the deeper one runs on to the
+/// shallower one's wall and is cut by it ([`deep_cut`]), as in [`crossed_apart`].
+///
+/// Answers whether it built: `false`, nothing changed, where the walls do not pair one to one
+/// across the edges at `v` ([`across::pairs`]), or the intersector finds no seam between those
+/// ends.
+///
+/// # Errors
+///
+/// Those of [`deep_cut`] and [`trim_rail_at`]; [`CornerError::Faces`] where a rail is missing;
+/// [`CornerError::Apart`] where a rail misses the wall or the
+/// round it is to end on.
+#[allow(clippy::too_many_arguments)]
+fn crossed_skew(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    ends: [At; 2],
+    axes: [(scx_surface::Cylinder, Vec3); 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    /// Beside one sharp edge: the seam's end, each round's rail there with the parameter it
+    /// ends at, and the deeper round (its place in the turn) with how much further it reaches.
+    struct Beside {
+        seam: Point3,
+        rails: [(usize, f64); 2],
+        deep: Option<(usize, f64)>,
+    }
+    let [a, b] = ends;
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let (fa, fb) = (face_at(all, a)?.clone(), face_at(all, b)?.clone());
+    let wall = |r: &FaceRail| {
+        body.face(r.face)
+            .map(scx_brep::Face::surface)
+            .ok_or(CornerError::Faces)
+    };
+    let walls = [&fa, &fb].map(|f| f.rails.each_ref().map(|r| r.face));
+    let Some(pairs) = across::pairs(body, v, walls) else {
+        return Ok(false);
+    };
+    let mut sides = Vec::with_capacity(2);
+    for (i, j) in pairs {
+        let (Some(ra), Some(rb)) = (fa.rails.get(i), fb.rails.get(j)) else {
+            return Err(CornerError::Faces);
+        };
+        let missed = CornerError::Apart { gap: f64::INFINITY };
+        let ta = rail_meets(ra, a.2, wall(rb)?).ok_or(missed)?;
+        let tb = rail_meets(rb, b.2, wall(ra)?).ok_or(missed)?;
+        let (pa, pb) = (ra.curve.point(ta), rb.curve.point(tb));
+        let gap = (pa - pb).length();
+        sides.push(if gap <= reach {
+            Beside {
+                seam: pa + (pb - pa) * 0.5,
+                rails: [(i, ta), (j, tb)],
+                deep: None,
+            }
+        } else {
+            let first_deep = (pa - vertex).length() > (pb - vertex).length();
+            let on = |r: &FaceRail, k: usize, other: usize| {
+                let round = Surface::Cylinder(axes.get(other)?.0);
+                rail_meets(r, k, &round)
+            };
+            if first_deep {
+                let t = on(rb, b.2, 0).ok_or(missed)?;
+                Beside {
+                    seam: rb.curve.point(t),
+                    rails: [(i, ta), (j, t)],
+                    deep: Some((0, gap)),
+                }
+            } else {
+                let t = on(ra, a.2, 1).ok_or(missed)?;
+                Beside {
+                    seam: ra.curve.point(t),
+                    rails: [(i, t), (j, tb)],
+                    deep: Some((1, gap)),
+                }
+            }
+        });
+    }
+    let [s0, s1] = sides.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    let between = [s0.seam, s1.seam];
+    // on samples it owes no tangent end: the rounds share no support
+    let Some((curve, over, on, record, stands)) = crate::turn::traced_rounds(
+        [&fa, &fb],
+        between,
+        Owed::RibTrace,
+        reach,
+        res,
+        budget,
+        stop,
+    )?
+    else {
+        return Ok(false);
+    };
+    let shared = on.map(|on_blend| Rib {
+        grown: None,
+        curve: curve.clone(),
+        over,
+        on_blend,
+        on_face: None,
+        sampled: Some(record.clone()),
+        stands,
+        standoff: None,
+        corner: None,
+    });
+    let mut cut: [Option<SideRib>; 2] = [None, None];
+    for (side, slot) in sides.iter().zip(&mut cut) {
+        for (d, (x, (i, t))) in ends.into_iter().zip(side.rails).enumerate() {
+            if side.deep.is_some_and(|(deep, _)| deep == d) {
+                continue;
+            }
+            let f = face_at(all, x)?;
+            let (surface, edge) = (f.surface.clone(), f.lead());
+            let rail = f.rails.get_mut(i).ok_or(CornerError::Faces)?;
+            trim_rail_at(body, &surface, rail, x.2, t, res, edge)?;
+        }
+        let Some((d, gap)) = side.deep else {
+            continue;
+        };
+        let ([(i, _), (j, _)], [axis_a, axis_b]) = (side.rails, axes);
+        let (pair, rails, axis) = if d == 0 {
+            ([a, b], [i, j], axis_a)
+        } else {
+            ([b, a], [j, i], axis_b)
+        };
+        let (face, rib) = deep_cut(
+            body, all, pair, rails, axis, side.seam, gap, reach, res, budget, stop,
+        )?;
+        *slot = Some((d, rails[0], face, rib));
+    }
+    crossed_ends(all, v, ends, shared, &cut)?;
+    Ok(true)
 }
 
 /// Ends both rounds of a mitre at `v` on the one arc of `ellipse` from `p` to `q`, the

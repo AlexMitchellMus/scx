@@ -1,4 +1,4 @@
-# pin e1f9a0303dbd8dc69431691ba85ba8f04495ba64 driver d7323f3f575e5a1f
+# pin 58b1877ee343f0bfc8cd1b225eb0c6419f6c132b driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -183,6 +183,7 @@
 32020-chamfer-ball-pocket-ends-meet-beside-seam%234 65d602613b58c18e built ok 40c44936c47754df ok
 324-fillet-over-hole-cut-by-overlong-cylinder%233 91db094bf9758a93 built ok 40bd9c498d80503d ok
 324-fillet-over-hole-overlap%233 0f1d1a64e49922c4 built ok 40bd9c498d80503d ok
+32426-round-rib-near-block-rim%230 3bbd365a317dfe68 built ok 40c145aeca44c78e ok
 3276-chamfer-edge-of-1mm-protrusion-on-joined-l%233 18fc4995bef077b4 built ok 40c7d2c000000000 ok
 3314-round-running-on-into-an-earlier-round%235 180d1a5258141bd5 built ok 411d0fa4aaf29f34 ok
 3314-round-running-on-into-an-earlier-round%238 3a899e68909ad8cc built ok 411d06ae1a0628fc ok

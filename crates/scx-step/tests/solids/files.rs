@@ -12,7 +12,8 @@ use super::*;
 /// A block of 6 mm³ and 22 mm².
 const BLOCK: &str = "BLOCK('',#30,1.,2.,3.)";
 
-/// Solids no reader takes stay in the report, with those that only stand in them.
+/// A tree with an operation is skipped with all that stands in it, and a solid no reader takes
+/// stays in the report.
 #[test]
 fn trees_and_other_sweeps_are_still_reported() {
     let records = format!(
@@ -30,12 +31,52 @@ fn trees_and_other_sweeps_are_still_reported() {
     let got = read(&part(Unit::Mm, "#40,#45,#46", &records));
     assert_eq!(got.built.len(), 1);
     assert_eq!(got.built[0].entity, 40);
+    assert_eq!(got.read.skipped.len(), 1);
+    assert_eq!(got.read.skipped[0].entity, 45);
     assert_eq!(
         unused(&got.read.report),
-        [("constructed solids", 2, 45)],
+        [("constructed solids", 1, 46)],
         "{:?}",
         got.read.report.warnings
     );
+}
+
+/// A solid by its faces that a skipped tree is done on is of that tree, as its primitives are: the
+/// report says of the tree that it was skipped. One that nothing has is in it.
+///
+/// Where a file lists none but solids by construction, one by faces that nothing has is a body of it,
+/// as it was before these were read.
+#[test]
+fn what_a_skipped_tree_is_done_on() {
+    let records = "#41=CSG_SOLID('',#42);
+#42=BOOLEAN_RESULT('',.UNION.,#43,#50);
+#43=BOOLEAN_RESULT('',.DIFFERENCE.,#44,#51);
+#44=MANIFOLD_SOLID_BREP('',#201);
+#50=SOLID_REPLICA('',#53,#52);
+#51=ELLIPSOID('',#30,5.,5.,5.);
+#52=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#32,1.,$);
+#53=MANIFOLD_SOLID_BREP('',#201);\n";
+    let by_faces = faceted("MANIFOLD_SOLID_BREP", 200, PLAIN, [0.0; 3], [1.0, 2.0, 3.0]);
+    let by_construction = by_faces.replace(
+        "#200=MANIFOLD_SOLID_BREP('',#201)",
+        &format!("#200={BLOCK}"),
+    );
+    let alone = "#56=MANIFOLD_SOLID_BREP('',#201);";
+    for (good, more, bodies, left) in [
+        (&by_faces, "", &[200][..], &[][..]),
+        (&by_faces, alone, &[200], &[("bodies", 1, 56)]),
+        (&by_construction, "", &[200], &[]),
+        (&by_construction, alone, &[56, 200], &[]),
+    ] {
+        let records = format!("{}{records}{good}{more}", PLAIN.records());
+        let got = read(&part(Unit::Mm, "#200,#41", &records));
+        let built: Vec<_> = got.built.iter().map(|b| b.entity).collect();
+        assert_eq!(built, bodies);
+        assert_eq!(got.read.skipped.len(), 1);
+        assert_eq!(got.read.skipped[0].entity, 41);
+        let warnings = &got.read.report.warnings;
+        assert_eq!(unused(&got.read.report), left, "{warnings:?}");
+    }
 }
 
 /// A solid by construction is numbered after the bodies that were read before it could be: what

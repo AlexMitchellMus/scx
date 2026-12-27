@@ -472,6 +472,20 @@ impl Surface {
         )
     }
 
+    /// [`Surface::jet_over`] read along `frame`: each part's jet is mapped ([`Jet::mapped`]) before the
+    /// parts are hulled. Where a partial jumps across a break, as every arc of a circle's second one
+    /// does along its tangent, the hull is wide along the axes the jump lies along: along the
+    /// tangent alone in a frame that has it for an axis, along all three in any other.
+    #[must_use]
+    pub fn jet_over_along(&self, uv: Extent2d, frame: &[Vec3; 3]) -> Option<Jet> {
+        self.over_pieces(
+            uv,
+            false,
+            |p, u, v| p.jet_tight(u, v).map(|j| j.mapped(frame)),
+            |a, b| a.hull(&b),
+        )
+    }
+
     /// [`Surface::jet_over`], and also for a revolution or an extrusion (not one that is
     /// exactly its net), read from its definition ([`Patch::jet`]) over the parts of the box
     /// cut at its arcs ([`Procedural::near_arcs`]), as [`Surface::normal_over`] reads its
@@ -1204,7 +1218,7 @@ fn along_kind(parts: &[KindPart], d: [Ivl; 3]) -> Option<Along> {
         let sv = dot_ivl(d, p.sv);
         let m = dot_ivl(d, p.mid);
         let mean = m + su * Ivl::new(-p.hu, p.hu) + sv * Ivl::new(-p.hv, p.hv);
-        let r = meet(mean, natural);
+        let r = mean.narrowed(natural);
         if !r.is_finite() {
             return None;
         }
@@ -1267,7 +1281,7 @@ fn patch_along(
             let boxed = dot(j.point());
             let (du, dv) = (dot(su), dot(sv));
             Some(Along {
-                range: meet(mean, boxed),
+                range: mean.narrowed(boxed),
                 du,
                 dv,
             })
@@ -1328,7 +1342,7 @@ impl AlongPart {
         let dot = |a: [Ivl; 3]| d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
         let mean = dot(self.mid) + dot(self.su) * self.hu + dot(self.sv) * self.hv;
         Along {
-            range: meet(mean, dot(self.boxed)),
+            range: mean.narrowed(dot(self.boxed)),
             du: dot(self.su),
             dv: dot(self.sv),
         }
@@ -1609,13 +1623,6 @@ fn ivl_half(t: Ivl, m: f64) -> f64 {
     a.hi.max(b.hi)
 }
 
-/// The meet of two enclosures of the same value (so they intersect); were rounding to
-/// part them, the first stands.
-fn meet(a: Ivl, b: Ivl) -> Ivl {
-    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
-    if lo <= hi { Ivl::new(lo, hi) } else { a }
-}
-
 /// A sphere or torus has two independent arc coordinates. Evaluate each
 /// longitude and meridian interval once, then combine them in the same
 /// order as [`analytic`]. Keep each cell separate until after the frame
@@ -1867,7 +1874,7 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
     // tight box halved every cell near its extremes down to the depth cap).
     if let Some(slopes) = definition_along(p, d, uv) {
         return Some(Along {
-            range: meet(range, slopes.range),
+            range: range.narrowed(slopes.range),
             ..slopes
         });
     }
@@ -2064,7 +2071,7 @@ fn net_range_along(n: &NurbsSurface<3>, d: [Ivl; 3], uv: Extent2d) -> Option<Ivl
     }
     let r = nurbs_along(n, d, uv)?.range;
     Some(match hull {
-        Some(h) if h.is_finite() => meet(r, h),
+        Some(h) if h.is_finite() => r.narrowed(h),
         _ => r,
     })
 }

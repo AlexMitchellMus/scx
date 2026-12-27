@@ -45,6 +45,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -372,46 +373,71 @@ fn the_truths_hold_the_pin_s_answers() {
 /// A wall turned into the part leaves nothing across the run-on, which takes away the section
 /// wherever it is in the plate. The run-on's cut bends beside `J1` with radius about
 /// `r |eps|`, tighter than the curve check's tolerance over the whole cut: that bend is its
-/// own edge on its own parameter (row PF4052), so `r = 1` is Full-clean from `eps = -1e-5`
-/// to `-1e-4` in both frames. At `r = 0.3` from `eps = -1e-5` to `-1e-2` (but `-1e-4` and
-/// `-3e-3`) the intersector's fallback cubic turns more than a degree at its knots where the
-/// cut bends (row PF4051), in the world frame; each takes away its truth.
+/// own edge on its own parameter (row PF4052). Where the march's proof of the cut refuses
+/// there, the intersector's cubic through its traced points follows the bend too, no knot of
+/// it turning (row PF4051). Full-clean in both frames, each at its truth.
 #[test]
 fn a_wall_kinked_in_runs_on() {
-    let world = [Frame::WORLD];
-    holds(
-        RC,
-        &[
-            (-1e-6, BOTH, true),
-            (-1e-5, &[1.0], true),
-            (-3e-5, &[1.0], true),
-            (-1e-4, BOTH, true),
-            (-4e-4, &[1.0], true),
-            (-1e-3, &[1.0], true),
-            (-3e-3, BOTH, true),
-            (-1e-2, &[1.0], true),
-            (-5e-2, BOTH, true),
-        ],
-        &world,
-    );
-    // in the far frame the same cuts are Full-clean from `eps = -1e-5` to `-1e-3` at both
-    // radii (row PF4052); at `r = 0.3` past that, the fallback cubic's knots (row PF4051)
-    let far = [frames()[1]];
-    holds(
-        RC,
-        &[
-            (-1e-6, BOTH, true),
-            (-1e-5, BOTH, true),
-            (-3e-5, BOTH, true),
-            (-1e-4, BOTH, true),
-            (-4e-4, BOTH, true),
-            (-1e-3, BOTH, true),
-            (-3e-3, &[1.0], true),
-            (-1e-2, &[1.0], true),
-            (-5e-2, BOTH, true),
-        ],
-        &far,
-    );
+    let big: &[f64] = &[1.0];
+    // the one left out turns with the last digits: a span 4.7e-6 long before the bend, whose
+    // cubic can read half the bend's radius
+    let all = KINKED_IN.map(|eps| (eps, if eps == -4e-4 { big } else { BOTH }, true));
+    holds(RC, &all, &[Frame::WORLD]);
+}
+
+/// [`a_wall_kinked_in_runs_on`] in the far frame.
+#[test]
+fn a_wall_kinked_in_runs_on_far_out() {
+    let all = KINKED_IN.map(|eps| (eps, BOTH, true));
+    holds(RC, &all, &[frames()[1]]);
+}
+
+/// The kinks into the part.
+const KINKED_IN: [f64; 9] = [
+    -1e-6, -1e-5, -3e-5, -1e-4, -4e-4, -1e-3, -3e-3, -1e-2, -5e-2,
+];
+
+/// Rounds a fortieth of the plate's height and up, where the cut's vertices stand as far
+/// apart as the bend is wide (`r |eps|` down to `5e-6`): a chord there turned 35 degrees at the
+/// knot (row PF4051).
+#[test]
+fn a_small_round_s_cut_follows_its_tight_bend() {
+    let small: &[f64] = &[0.05, 0.1];
+    let kinks = [-1e-4, -1e-3, -3e-3, -1e-2];
+    let [world, far] = frames();
+    // the one left out is not cured (`Radius` at a knot 6.9e-6 before the cut's end): the cut's
+    // vertices stand 3.5e-6 apart there, on a bend of radius 1e-4, and their own error can tell
+    // in its curvature
+    let all = kinks.map(|eps| (eps, if eps == -1e-3 { &small[..1] } else { small }, true));
+    holds(RC, &all, &[world]);
+    holds(RC, &kinks.map(|eps| (eps, small, true)), &[far]);
+}
+
+/// The same cuts under the sampled rule, which the intersector's cubic writes there too: the
+/// kinks that turned 2 to 40 degrees at its knots are gone.
+#[test]
+fn the_sampled_rule_s_cut_has_no_kink() {
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    for f in &frames() {
+        for eps in [-1e-2, -3e-3] {
+            let b = plate(f, RC, eps);
+            let ask = BlendAsk {
+                edges: vec![arc_top(&b, f, RC)],
+                size: Size::Radius(mm(0.1)),
+                section: Section::Circle,
+            };
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = blend(&b, &[ask], &mut cx).unwrap();
+            let report = scx_check::check(&out.done.body, &mut cx, Scope::Full).unwrap();
+            assert!(report.list.is_empty(), "eps {eps}: {:?}", report.list);
+            let g = gauss();
+            let want = quarter(&g, RC, 0.1) + past(&g, RC, 0.1, 0.0) + past(&g, RC, 0.1, eps);
+            let taken = vol(&b) - vol(&out.done.body);
+            // sampled bounds: the accuracy over the cut's area, `r` tall by `r` wide
+            assert!((taken - want).abs() <= 1e-7, "eps {eps}: {taken} {want}");
+        }
+    }
 }
 
 /// A wall turned out of the part runs on while the fin it leaves is within the zone, and is

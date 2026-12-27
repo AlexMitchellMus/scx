@@ -40,8 +40,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_bodyq::{
-    PointClass, classify_point_under, face_contains, face_straying, face_uv, outward_normal,
-    tight_box,
+    PointClass, classify_point_under, classify_witness_under, face_contains, face_straying,
+    face_uv, outward_normal, tight_box,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
@@ -481,8 +481,8 @@ pub(crate) fn plan(
     }
     for (i, ((a, pa), &(_, da))) in wedges.iter().zip(&plans).zip(each).enumerate() {
         for ((c, pc), &(_, dc)) in wedges.iter().zip(&plans).zip(each).skip(i + 1) {
-            let apart = line_distance(a.start, a.along, c.start, c.along);
-            if apart <= pa.reach + pc.reach + tolerance
+            let apart = Apart::edges([a, c]);
+            if apart.least <= pa.reach + pc.reach + tolerance
                 && !one_prism([a, c], [da, dc], apart, tolerance)
             {
                 return Ok(None);
@@ -526,12 +526,13 @@ pub(crate) fn ends_convex(
 }
 
 /// Whether two wedges blended `d` carry one prism (the pin's `one_prism`): their edges lie on
-/// one line (`apart` the lines' distance), between faces in the same two planes, at one size.
-pub(crate) fn one_prism([a, c]: [&Wedge; 2], d: [f64; 2], apart: f64, tolerance: f64) -> bool {
+/// one line (`apart` the edges' distance, all of it), between faces in the same two planes, at
+/// one size.
+pub(crate) fn one_prism([a, c]: [&Wedge; 2], d: [f64; 2], apart: Apart, tolerance: f64) -> bool {
     let same = |u: Vec3, v: Vec3| (u - v).length() <= ONE_PRISM_ANGLE;
     let [m, n] = [a.normals, c.normals];
-    apart <= tolerance
-        && a.along.cross(c.along).length() <= ONE_PRISM_ANGLE
+    apart.most <= tolerance
+        && parallel(a.along, c.along)
         && a.concave == c.concave
         && (d[0] - d[1]).abs() <= tolerance
         && ((same(m[0], n[0]) && same(m[1], n[1])) || (same(m[0], n[1]) && same(m[1], n[0])))
@@ -983,7 +984,7 @@ impl RunOut {
                     let mut budget = cx.budget();
                     cx.rest_on_nets(piece);
                     let proofs = cx.settings.proofs;
-                    match classify_point_under(piece, probe, proofs, &mut budget, cx.stop) {
+                    match classify_witness_under(piece, probe, proofs, &mut budget, cx.stop) {
                         Ok(PointClass::In(r))
                             if !piece.region(r).is_some_and(scx_brep::Region::is_solid) => {}
                         Ok(_) if side == 0 => {
@@ -1355,17 +1356,93 @@ fn step<T, E: Into<RunOutWhy>>(
     }
 }
 
-/// The least distance between the line through `p` along unit `u` and the line through `q`
-/// along unit `v` (the pin's `run_out::line_distance`).
-pub(crate) fn line_distance(p: Point3, u: Vec3, q: Point3, v: Vec3) -> f64 {
-    let between = q - p;
-    let normal = u.cross(v);
-    let n = normal.length();
-    // the pin's floor below which the lines are taken as parallel
-    if n > 1e-12 {
-        (between.dot(normal) / n).abs()
-    } else {
-        (between - u * between.dot(u)).length()
+/// The square to the units `u` and `v`, as long as the sine between them. It is formed on their
+/// difference (their sum where they are opposed), which is exact for near ones: the products of a
+/// plain cross round off as much as is left of them there, and turn it.
+fn square_to(u: Vec3, v: Vec3) -> Vec3 {
+    u.cross(if u.dot(v) < 0.0 { v + u } else { v - u })
+}
+
+/// Whether the units `u` and `v` run along one direction, either way, within
+/// [`ONE_PRISM_ANGLE`]: the one test of it, for [`Apart`] and for all who ask it. The square
+/// taken from each to the other can differ by a rounding, so both must be within it: which pick
+/// comes first does not count.
+pub(crate) fn parallel(u: Vec3, v: Vec3) -> bool {
+    square_to(u, v).length() <= ONE_PRISM_ANGLE && square_to(v, u).length() <= ONE_PRISM_ANGLE
+}
+
+/// The distance between two lines or edges, read from each to the other's line: the least and the
+/// most read. For lines that turn from each other both are the least distance between them (the
+/// pin's `run_out::line_distance`). [`parallel`] ones part by up to a billionth of their length,
+/// so a distance depends on where it is read: what two picks share or keep clear of must hold at
+/// both, whichever pick comes first and whichever way an edge runs (row `PF10213`).
+///
+/// The pin reads one distance, and takes lines as parallel only below 1e-12. The square to two
+/// lines that near is what rounding left of their directions, and the distance along it is any
+/// number up to the true one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Apart {
+    pub(crate) least: f64,
+    pub(crate) most: f64,
+}
+
+impl Apart {
+    /// Between the lines through `p` along unit `u` and through `q` along unit `v`, read at `p`
+    /// and `q` where they are parallel.
+    pub(crate) fn lines(p: Point3, u: Vec3, q: Point3, v: Vec3) -> Self {
+        Self::read([(&[p], p, u), (&[q], q, v)])
+    }
+
+    /// Between the edges of `a` and `c`, read at all their ends.
+    pub(crate) fn edges([a, c]: [&Wedge; 2]) -> Self {
+        Self::read([
+            (&[a.start, a.end], a.start, a.along),
+            (&[c.start, c.end], c.start, c.along),
+        ])
+    }
+
+    /// Between the edges of `a` and `c` where they lie side by side, read at that span's ends.
+    pub(crate) fn side_by_side([a, c]: [&Wedge; 2]) -> Self {
+        let shared = |w: &Wedge, o: &Wedge| {
+            let long = (w.end - w.start).dot(w.along).max(0.0);
+            [o.start, o.end].map(|e| {
+                let at = (e - w.start).dot(w.along);
+                w.start + w.along * at.max(0.0).min(long)
+            })
+        };
+        Self::read([
+            (&shared(a, c), a.start, a.along),
+            (&shared(c, a), c.start, c.along),
+        ])
+    }
+
+    /// Two lines, each by the places it is read at, a point and its unit direction.
+    fn read([(ps, p, u), (qs, q, v)]: [(&[Point3], Point3, Vec3); 2]) -> Self {
+        let mut out = Self {
+            least: f64::INFINITY,
+            most: 0.0,
+        };
+        let mut take = |d: f64| {
+            out.least = out.least.min(d);
+            out.most = out.most.max(d);
+        };
+        let across = |from: Point3, at: Point3, along: Vec3| {
+            let between = at - from;
+            (between - along * between.dot(along)).length()
+        };
+        if parallel(u, v) {
+            for &x in ps {
+                take(across(q, x, v));
+            }
+            for &x in qs {
+                take(across(p, x, u));
+            }
+        } else {
+            for normal in [square_to(u, v), square_to(v, u)] {
+                take(((q - p).dot(normal) / normal.length()).abs());
+            }
+        }
+        out
     }
 }
 
@@ -1810,19 +1887,19 @@ fn cutter<'a>(prism: Option<&'a Brep>, within: &Brep, piece: &'a Brep) -> &'a Br
 fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
     let mut budget = cx.budget();
     cx.rest_on_nets(out);
-    let filled = match classify_point_under(out, p.inside, cx.settings.proofs, &mut budget, cx.stop)
-    {
-        Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
-        Ok(_) => return Ok(false),
-        Err(e) => {
-            failed(e, p.edge, cx)?;
-            return Ok(false);
-        }
-    };
+    let filled =
+        match classify_witness_under(out, p.inside, cx.settings.proofs, &mut budget, cx.stop) {
+            Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
+            Ok(_) => return Ok(false),
+            Err(e) => {
+                failed(e, p.edge, cx)?;
+                return Ok(false);
+            }
+        };
     if filled != p.concave {
         return Ok(false);
     }
-    match classify_point_under(out, p.face_point, cx.settings.proofs, &mut budget, cx.stop) {
+    match classify_witness_under(out, p.face_point, cx.settings.proofs, &mut budget, cx.stop) {
         Ok(at) => Ok(matches!(at, PointClass::On(_))),
         Err(e) => {
             failed(e, p.edge, cx)?;
@@ -2498,6 +2575,179 @@ mod tests {
             b = with_cx(|cx| crate::blend(&b, &[ask], cx).unwrap().done.body);
         }
         b
+    }
+
+    /// The wedge of an edge from `start` to `end` with the faces' normals `x` and `y`.
+    fn edge_wedge(start: Point3, end: Point3, along: Vec3) -> Wedge {
+        Wedge {
+            edge: an_edge(&leaning_box(0.0)),
+            start,
+            end,
+            along,
+            into: [Vec3::X; 2],
+            normals: [Vec3::X, Vec3::Z],
+            faces: [leaning_box(0.0).faces().next().unwrap().id(); 2],
+            vertices: [leaning_box(0.0).vertices().next().unwrap().id(); 2],
+            concave: false,
+        }
+    }
+
+    /// `w` run the other way.
+    fn reversed(w: &Wedge) -> Wedge {
+        Wedge {
+            start: w.end,
+            end: w.start,
+            along: w.along * -1.0,
+            ..*w
+        }
+    }
+
+    /// Two lines half apart whose directions differ by a rounding are half apart, whichever way the
+    /// difference points (row `PF10213`); two that do turn from each other are read as skew.
+    #[test]
+    fn lines_parallel_but_for_a_rounding_keep_their_distance() {
+        let near = |a: Apart, d: f64, within: f64, what: &str| {
+            assert!(
+                (a.least - d).abs() < within && (a.most - d).abs() < within,
+                "{what}: {a:?} for {d}"
+            );
+        };
+        let (p, q) = (Point3::ORIGIN, Point3::new(0.5, 0.0, 0.0));
+        let u = Vec3::new(0.0, 1.0, 0.0);
+        for tilt in [0.0, 1e-13, 5e-12, 5e-11, 9e-10] {
+            for (x, z) in [(1.0, 0.0), (0.0, 1.0), (0.6, 0.8), (-0.8, 0.6)] {
+                let v = Vec3::new(tilt * x, 1.0, tilt * z);
+                near(Apart::lines(p, u, q, v), 0.5, 1e-12, "in or out of plane");
+                near(Apart::lines(p, u, q, v * -1.0), 0.5, 1e-12, "opposed");
+            }
+        }
+        // half apart along the square to both, the second turned by `tilt` and starting far along
+        // the first, neither along an axis
+        let u = Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt());
+        let m = Vec3::new(3.0, 0.0, -1.0) * (1.0 / 10.0_f64.sqrt());
+        for tilt in [
+            0.0, 1e-12, 1e-11, 1e-10, 9e-10, 1.1e-9, 2e-9, 1e-8, 1e-7, 1e-6,
+        ] {
+            let v = u + u.cross(m) * tilt;
+            for along in [-1000.0, -70.0, 0.0, 70.0, 1000.0] {
+                let q = p + m * 0.5 + u * along;
+                near(Apart::lines(p, u, q, v), 0.5, 1e-11, "along the square");
+                near(Apart::lines(q, v, p, u), 0.5, 1e-11, "the other first");
+            }
+        }
+        // square to each other, the second 0.3 above the first
+        let (y, x) = (Vec3::Y, Vec3::X);
+        let q = Point3::new(2.0, 5.0, 0.3);
+        near(Apart::lines(p, y, q, x), 0.3, 1e-15, "square");
+    }
+
+    /// Just past the angle of parallel lines, the gap lies across the square to both as much as
+    /// along it, so the square must not turn: the distance is that of the stored directions at 65
+    /// digits, for the lines in either order and either way round (t2's figures).
+    #[test]
+    fn lines_just_past_parallel_have_the_distance_of_their_directions() {
+        let u = Vec3::new(
+            -0.612_908_000_359_300_9,
+            -0.301_001_940_862_380_1,
+            0.730_576_221_001_370_5,
+        );
+        let v = Vec3::new(
+            -0.612_908_000_020_726_4,
+            -0.301_001_941_808_064_55,
+            0.730_576_220_895_785_7,
+        );
+        let (p, q) = (Point3::ORIGIN, Point3::new(100.0, 0.0, 0.0));
+        assert!(!parallel(u, v) && !parallel(u, v * -1.0));
+        for (a, b) in [(u, v), (u * -1.0, v), (u, v * -1.0)] {
+            for d in [Apart::lines(p, a, q, b), Apart::lines(q, b, p, a)] {
+                for d in [d.least, d.most] {
+                    assert!((d - 71.552_064_091_663_11).abs() < 1e-12, "{d}");
+                }
+            }
+        }
+    }
+
+    /// `a` and `c` with either first and either run the other way.
+    fn every_order(a: &Wedge, c: &Wedge) -> [[Wedge; 2]; 8] {
+        let (ra, rc) = (reversed(a), reversed(c));
+        [
+            [*a, *c],
+            [*c, *a],
+            [ra, *c],
+            [*c, ra],
+            [*a, rc],
+            [rc, *a],
+            [ra, rc],
+            [rc, ra],
+        ]
+    }
+
+    /// Two edges whose angle is the limit's to a rounding: the square from the first to the second
+    /// is one step past it, the other way on it. They are skew in every order, 0.835 apart, and so
+    /// not clear of each other at reaches of 0.9; read as parallel they would be, 1 apart.
+    #[test]
+    fn edges_at_the_limit_of_parallel_decide_alike_in_every_order() {
+        let straight = |start: Point3, end: Point3| {
+            let (_, along) = (end - start).length_and_unit().unwrap();
+            edge_wedge(start, end, Vec3::from(along))
+        };
+        let a = straight(Point3::ORIGIN, Point3::new(60.0, 80.0, 0.0));
+        let c = straight(
+            Point3::new(-0.8, 0.6, 0.0),
+            Point3::new(
+                59.199_999_956_000_006,
+                80.600_000_033,
+                8.351_646_829_468_425e-8,
+            ),
+        );
+        // the case is the rounding: one square is past the limit, the other is not
+        assert!(square_to(a.along, c.along).length() > ONE_PRISM_ANGLE);
+        assert!(square_to(c.along, a.along).length() <= ONE_PRISM_ANGLE);
+        for [m, n] in every_order(&a, &c) {
+            assert!(!parallel(m.along, n.along));
+            let apart = Apart::edges([&m, &n]);
+            for d in [apart.least, apart.most] {
+                assert!((d - 0.835_164_682_946_842_5).abs() < 1e-14, "{apart:?}");
+            }
+            assert!(
+                apart.least <= 0.9 + 1.01e-7,
+                "clear in one order: {apart:?}"
+            );
+        }
+    }
+
+    /// Two edges parallel within the angle, but parting along their length, are read the same with
+    /// either first and either way round, and what they decide holds at all their ends: not clear
+    /// of each other and not one prism where only one end says so.
+    #[test]
+    fn edges_that_part_decide_alike_in_every_order() {
+        let v = Vec3::new(9e-10, -1.0, 0.0);
+        let a = edge_wedge(Point3::ORIGIN, Point3::new(0.0, 40.0, 0.0), Vec3::Y);
+        let tolerance = 1.01e-7;
+        for (x, grouped) in [(0.5, false), (6e-8, false), (1e-9, true)] {
+            let from = Point3::new(x, 100.0, 0.0);
+            let c = edge_wedge(from, from + v * 40.0, v);
+            let first = Apart::edges([&a, &c]);
+            assert!(first.most - first.least > 1e-9);
+            for [m, n] in every_order(&a, &c) {
+                let apart = Apart::edges([&m, &n]);
+                assert!((apart.least - first.least).abs() < 1e-15);
+                assert!((apart.most - first.most).abs() < 1e-15);
+                assert_eq!(
+                    one_prism([&m, &n], [1.0; 2], apart, tolerance),
+                    grouped,
+                    "{x}"
+                );
+            }
+        }
+        // side by side over 30 of their 40: read there, not at the far ends
+        let from = Point3::new(0.5, 50.0, 0.0);
+        let c = edge_wedge(from, from + v * 40.0, v);
+        for [m, n] in every_order(&a, &c) {
+            let apart = Apart::side_by_side([&m, &n]);
+            assert!((apart.least - (0.5 + 9e-9)).abs() < 1e-12, "{apart:?}");
+            assert!((apart.most - (0.5 + 3.6e-8)).abs() < 1e-12, "{apart:?}");
+        }
     }
 
     /// The pin's `an_opening_across_the_contact_line_between_whole_millimetres_is_found`

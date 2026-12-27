@@ -34,7 +34,7 @@ fn block() -> Brep {
 }
 
 fn to(letters: &[&str]) -> Compartment {
-    Compartment(letters.iter().map(|l| DatumRef::new(*l)).collect())
+    Compartment::new(letters.iter().map(|l| DatumRef::new(*l)).collect())
 }
 
 /// PMI on the block's faces in which every kind of record has another that rests on it: a

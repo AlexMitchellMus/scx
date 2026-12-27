@@ -699,10 +699,13 @@ impl Reader<'_> {
         if modifiers.is_empty() || !lost.visit(modifiers.len()) {
             return;
         }
-        // A reference that is not read holds none of them.
+        // A read compartment keeps its own modifiers even when its base is a list.
+        // On a skip only a single datum's material modifier is accounted for elsewhere.
         let mut held = self.held_datum_modifiers(e);
-        let datum = self.referred(e).is_some();
-        held.retain(|m| datum && (read || m.material().is_some()));
+        if !read {
+            let datum = self.referred(e).is_some();
+            held.retain(|m| datum && m.material().is_some());
+        }
         let letters = reference
             .first()
             .and_then(Param::as_ref_id)

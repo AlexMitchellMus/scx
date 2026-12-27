@@ -457,6 +457,193 @@ fn a_span_of_hardly_any_parameter_counts_by_its_length() {
     }
 }
 
+/// An edge cut off at a knot whose end lies a rounding off it, on either side: the knot is the
+/// edge's end, and the map has no piece from the one to the other, whose derivatives would be past
+/// any bound. The slopes are those of the quarters on both sides.
+#[test]
+fn a_knot_a_rounding_off_an_end_of_the_edge_is_that_end() {
+    let c = half_circle();
+    let whole = ArcLengthMap::for_edge(&c, [0.0, 0.5], LAW_RUN_ON).unwrap();
+    for off in [-4e-13, -8e-16, 0.0, 8e-16, 4e-13] {
+        let end = 0.5 + off;
+        for interval in [[0.0, end], [end, 1.0]] {
+            let map = ArcLengthMap::for_edge(&c, interval, LAW_RUN_ON).unwrap();
+            let nodes: Vec<f64> = map.node_parameters().collect();
+            assert!(nodes.contains(&end), "{off:e}");
+            assert!(nodes.windows(2).all(|w| w[1] - w[0] > 1e-6), "{off:e}");
+        }
+        let map = ArcLengthMap::for_edge(&c, [0.0, end], LAW_RUN_ON).unwrap();
+        for t in [0.1, 0.25, 0.4, 0.6] {
+            assert!((map.map(t) - whole.map(t)).abs() < 1e-11, "{off:e} {t}");
+        }
+    }
+}
+
+/// Two knots a rounding off a place the table's pieces run between, the span between the two a
+/// thousand times as fast as that beside it: no piece holds both speeds, and the edge has its map. So it
+/// is at either end of the edge, on either side of it, and at a pair of knots in its middle. The
+/// edge is 1 long but for the 2e-10 between the knots at most, a quarter of it before 0.5 and the rest, three times as fast, after: a radius
+/// running 1 to 2 is 1.25 there, 1.75 the other way.
+#[test]
+fn knots_a_rounding_apart_of_unlike_speeds_leave_the_edge_its_map() {
+    let ulp = scx_num::fmath::powi(2.0, -54);
+    for (at, sign) in [
+        (0.25, 1.0),
+        (0.25, -1.0),
+        (0.75, 1.0),
+        (0.75, -1.0),
+        (0.5, 1.0),
+        (0.375, 1.0),
+    ] {
+        for (n, m) in [(2.0, 100.0), (8.0, 3000.0)] {
+            let (p, q) = (at + sign * n * ulp, at + sign * m * ulp);
+            let (p, q) = (p.min(q), p.max(q));
+            let mut at = vec![0.0, p, q, 0.5, 1.0];
+            at.sort_by(f64::total_cmp);
+            let mut x = vec![0.0];
+            for w in at.windows(2) {
+                let speed = if w[0] == p {
+                    1000.0
+                } else if w[0] < 0.5 {
+                    1.0
+                } else {
+                    3.0
+                };
+                x.push(x[x.len() - 1] + (w[1] - w[0]) * speed);
+            }
+            let mut knots = vec![0.0];
+            knots.extend(&at);
+            knots.push(1.0);
+            let knots = KnotVector::new(1, knots).unwrap();
+            let points = x.iter().map(|&x| [x, 0.0, 0.0]).collect();
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            let map = ArcLengthMap::for_edge(&c, [0.25, 0.75], LAW_RUN_ON);
+            let map = Arc::new(map.unwrap_or_else(|e| panic!("{p} {q}: {e:?}")));
+            assert!((map.length() - 1.0).abs() < 1e-9, "{}", map.length());
+            for (origin, scale, want) in [(0.25, 2.0, 1.25), (0.75, -2.0, 1.75)] {
+                let (measure, round) = (Measure::Radius, LawRound::CrossSection);
+                let law = Law::new(measure, round, &[1.0, 2.0], origin, scale).unwrap();
+                let r = law.along(Arc::clone(&map)).at(0.5);
+                assert!((r - want).abs() < 1e-9, "{p} {q} {origin}: {r}");
+            }
+        }
+    }
+}
+
+/// The same at speeds of 10 and 1, 400 and 3000 floats before the edge's end: the nodes between
+/// the two lie closer than the nearer knot to the end, so some lie past it, where the curve is
+/// read before it.
+#[test]
+fn a_node_nearer_an_end_than_its_knot_reads_the_speed_before_the_knot() {
+    let ulp = scx_num::fmath::powi(2.0, -53);
+    let (p, q) = (0.75 - 3000.0 * ulp, 0.75 - 400.0 * ulp);
+    let at = [0.0, 0.5, p, q, 0.75, 1.0];
+    let mut x = vec![0.0];
+    for (w, speed) in at.windows(2).zip([1.0, 3.0, 10.0, 1.0, 3.0]) {
+        x.push(x[x.len() - 1] + (w[1] - w[0]) * speed);
+    }
+    let mut knots = vec![0.0];
+    knots.extend(&at);
+    knots.push(1.0);
+    let knots = KnotVector::new(1, knots).unwrap();
+    let points = x.iter().map(|&x| [x, 0.0, 0.0]).collect();
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let map = ArcLengthMap::for_edge(&c, [0.25, 0.75], LAW_RUN_ON).unwrap();
+    assert!((map.length() - 1.0).abs() < 1e-11, "{}", map.length());
+}
+
+/// A span past the edge's end over which the curve stands still is no place to read a speed: the
+/// knot before it is not taken as the end with it, and the edge has its map.
+#[test]
+fn a_curve_that_stands_still_just_past_an_end_leaves_the_edge_its_map() {
+    let ulp = scx_num::fmath::powi(2.0, -53);
+    let (p, q) = (0.75 + 2.0 * ulp, 0.75 + 100.0 * ulp);
+    let knots = vec![0.0, 0.0, 0.5, 0.75, p, q, 1.0, 1.0];
+    // speed 1, 3, 1000, none, 3
+    let end = 1.25 + 2000.0 * ulp;
+    let points = [0.0, 0.5, 1.25, end, end, end + 0.75].map(|x| [x, 0.0, 0.0]);
+    let knots = KnotVector::new(1, knots).unwrap();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ));
+    let map = ArcLengthMap::for_edge(&c, [0.25, 0.75], LAW_RUN_ON).unwrap();
+    assert!((map.length() - 1.0).abs() < 1e-11, "{}", map.length());
+}
+
+/// A span a rounding long over which the speed is 256 times that of the rest: the table is flat
+/// at its nodes, but the speed is not constant, and a caller that took the edge's length from the
+/// speed at that end would have 128 for 0.5 (t2's curve, review 1337A). A line at one speed whose
+/// knots lie a rounding apart needs no map still.
+#[test]
+fn a_fast_span_inside_a_joint_is_no_constant_speed() {
+    let h = scx_num::fmath::powi(2.0, -48);
+    let line = |x: [f64; 4]| {
+        let knots = vec![0.0, 0.0, 0.25, 0.25 + h, 1.0, 1.0];
+        let knots = KnotVector::new(1, knots).unwrap();
+        let points = x.map(|x| [x, 0.0, 0.0]).to_vec();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    };
+    let fast = line([0.0, 0.25, 0.25 + 256.0 * h, 1.0 + 255.0 * h]);
+    for edge in [[0.25, 0.75], [0.0, 0.25 + h], [0.0, 1.0]] {
+        let length = edge[1] - edge[0] + 255.0 * h;
+        let map = ArcLengthMap::for_edge(&fast, edge, LAW_RUN_ON).unwrap();
+        assert!((map.length() - length).abs() < 3e-12, "{}", map.length());
+    }
+    let even = line([0.0, 0.25, 0.25 + h, 1.0]);
+    for edge in [[0.25, 0.75], [0.0, 0.25 + h], [0.0, 1.0]] {
+        let made = ArcLengthMap::for_edge(&even, edge, LAW_RUN_ON);
+        assert_eq!(made, Err(Unmapped::ConstantSpeed));
+    }
+}
+
+/// Where the curve stands still over many knots, each is read a few times, however many they are.
+#[test]
+fn knots_on_one_point_are_read_a_few_times_each() {
+    for n in [32_u32, 64, 128, 256] {
+        let mut knots = vec![0.0, 0.0];
+        knots.extend((0..n).map(|j| 0.375 + 0.125 * f64::from(j) / f64::from(n)));
+        knots.extend([1.0, 1.0]);
+        let mut points = vec![[0.375, 0.0, 0.0]; n as usize + 2];
+        points[0] = [0.0; 3];
+        points[n as usize + 1] = [1.0, 0.0, 0.0];
+        let knots = KnotVector::new(1, knots).unwrap();
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let mut calls = 0_u32;
+        let mut pay = || {
+            calls += 1;
+            Ok::<(), Infallible>(())
+        };
+        let made = ArcLengthMap::for_edge_paid(&c, [0.25, 0.75], LAW_RUN_ON, &mut pay);
+        assert_eq!(made, Ok(Err(Unmapped::NoSpeed)));
+        assert!(calls <= 3 * n + 10, "{n}: {calls}");
+    }
+}
+
+/// Two knots a rounding apart in the middle of an edge are one place: the map has no piece
+/// between them.
+#[test]
+fn two_knots_a_rounding_apart_are_one_place() {
+    let w = FRAC_1_SQRT_2;
+    let off = 4e-13;
+    let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5 + off, 1.0, 1.0, 1.0];
+    let points = vec![
+        [0.0, -5.0, 6.0],
+        [5.0, -5.0, 6.0],
+        [5.0, 0.0, 6.0],
+        [5.0, 5.0, 6.0],
+        [0.0, 5.0, 6.0],
+    ];
+    let knots = KnotVector::new(2, knots).unwrap();
+    let c = NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0, w, 1.0])).unwrap();
+    let near = ArcLengthMap::for_edge(&Curve::Nurbs(Arc::new(c)), [0.0, 1.0], LAW_RUN_ON).unwrap();
+    let one = ArcLengthMap::for_edge(&half_circle(), [0.0, 1.0], LAW_RUN_ON).unwrap();
+    let nodes: Vec<f64> = near.node_parameters().collect();
+    assert!(nodes.windows(2).all(|w| w[1] - w[0] > 1e-6));
+    for t in [0.1, 0.4, 0.5, 0.6, 0.9] {
+        assert!((near.map(t) - one.map(t)).abs() < 1e-11, "{t}");
+    }
+}
+
 /// A span of a few floats over which the speed changes by more than the table holds has no
 /// place to read it at: no map, and named so.
 #[test]

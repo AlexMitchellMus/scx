@@ -294,6 +294,13 @@ pub enum TopologyCause {
         /// offset first makes.
         on: [Option<scx_brep::Entity>; 2],
     },
+    /// A cylinder between two flat sides that is a round in their corner or a bore opened through
+    /// them, by which side of its circle they meet on, and the enclosure of that corner does not
+    /// tell (row PF9505). The two move by different edits.
+    CornerUndecided {
+        /// The cylinder's face.
+        face: FaceId,
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).

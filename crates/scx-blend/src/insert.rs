@@ -2779,7 +2779,9 @@ pub fn blend_with(
         report.warnings.sort();
         report.warnings.dedup();
     }
-    let made = crate::cut_edges::noted(body, asks, made, spent + read, cx)?;
+    let work = crate::taken_whole::used_up(&made, spent + read, cx)?;
+    made.done.report.work += work;
+    let made = crate::cut_edges::noted(body, asks, made, spent + read + work, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
     crate::turned_wall::noted(body, asks, made, (spent, opts), cx)
 }
@@ -5463,26 +5465,36 @@ fn blend_read(
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
     // of it (pin #2401, `refuse_polygons_taken_whole`); at that depth itself mitred blends
     // build the face's ridge or apex (row `PF7618`)
-    match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
-        Taken::No => {}
-        Taken::AtLimit(sizes, lost) => {
-            let made = blend_at_limit(body, asks, &sizes, opts, cx)?;
-            let lost = lost.into_iter().map(|l| {
-                let how = Removal::Collapsed;
-                let (area, bound) = (l.area, l.bound);
-                (
-                    l.face,
-                    Removed {
-                        how,
-                        area,
-                        bound,
-                        owed: None,
-                    },
-                )
-            });
-            return removals_noted(made, lost.collect(), 0, cx);
-        }
+    let limit = match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
+        Taken::No => None,
+        Taken::AtLimit(sizes, lost) => Some((sizes, lost, None)),
+        Taken::ArchedAtLimit(sizes, lost, short) => Some((sizes, lost, Some(short))),
         Taken::Refused(refused) => return Err(refused),
+    };
+    if let Some((sizes, lost, short)) = limit {
+        let made = match (blend_at_limit(body, asks, &sizes, opts, cx), short) {
+            // the intersection's own limit alone: not a blend's or the plan's refusal, a spent
+            // budget nor a defect
+            (Err(InsertError::Swallowed { cause, .. }), Some(short)) if matches!(&*cause, SwallowedWhy::Boolean(e) if e.kind() == ErrorKind::Unsupported) =>
+            {
+                return Err(short);
+            }
+            (made, _) => made?,
+        };
+        let lost = lost.into_iter().map(|l| {
+            let how = Removal::Collapsed;
+            let (area, bound) = (l.area, l.bound);
+            (
+                l.face,
+                Removed {
+                    how,
+                    area,
+                    bound,
+                    owed: None,
+                },
+            )
+        });
+        return removals_noted(made, lost.collect(), 0, cx);
     }
     // picks whose bands take a strip or a short edge between them whole: their prisms cut
     // together (row `PF7422`, the pin's `plan_past_swallowed_edges`), decided from the lines
@@ -8793,6 +8805,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+pub(crate) mod end_panel;
 mod net_floor;
 mod over_feet;
 mod rim;
@@ -14475,7 +14488,16 @@ fn saddle_ahead(
     let found = match plan {
         // a corner the passes refuse beside nets does not go ahead (row PF7566)
         Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
-            .map(|s| s.is_some_and(|s| corner::saddle::larger_first(body, &plan, asks, s).is_ok())),
+            .and_then(|s| {
+                s.map(|s| corner::saddle::larger_first(body, &plan, asks, s, &mut budget, cx.stop))
+                    .transpose()
+            })
+            .map(|s| s.is_some())
+            .or_else(|e| match e {
+                // nor corners no order of the passes meets (row PF10347); any other error is said
+                InsertError::MixedOrder { .. } | InsertError::ViaSetback { .. } => Ok(false),
+                e => Err(e),
+            }),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(false),
@@ -14660,7 +14682,8 @@ fn disputed_refusal(
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input);
 /// [`InsertError::RollRefused`] where a rolled corner's is, or that of a corner beside nets;
 /// [`InsertError::ViaSetback`] at a corner refused beside a net
-/// ([`corner::saddle::larger_first`]).
+/// ([`corner::saddle::larger_first`]); [`InsertError::MixedOrder`] where the corners ask for
+/// orders no one order meets.
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
@@ -14703,13 +14726,7 @@ fn saddle_first(
     };
     // beside nets a smaller odd round goes second, along the crease of the larger two (row
     // PF7351); where the corners' orders do not agree the fill in its place is another solid
-    let saddle = corner::saddle::larger_first(body, plan, asks, saddle).map_err(|vertex| {
-        InsertError::ViaSetback {
-            vertex,
-            event: CornerEvent::Ball,
-            why: SetbackWhy::UnequalSizes,
-        }
-    })?;
+    let saddle = corner::saddle::larger_first(body, plan, asks, saddle, budget, cx.stop)?;
     let done = match saddle_passes(body, plan, asks, opts, &saddle, cx, budget)? {
         Passed::Built(done) => *done,
         // the rim left no one mitre at a wall: the setback would take off more than the ball,
@@ -18696,7 +18713,8 @@ fn once(
     }
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
         let end = CornerEvent::End(EndKind::OnEndFace);
-        (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
+        let takes = || crate::crease::takes_corner(body, c.blended(), c.others(), *v);
+        (*r == CornerRoute::Built(end) && !takes()).then_some(*v)
     });
     // a rail leaving partway, or a round off its face that the analytic roll does not take:
     // the rounds continued and cut at the creases (rows BL36c, BL36d), on plans whose corners
@@ -19744,12 +19762,14 @@ fn once_routed(
     }
     // the retries the caps took on the way (`Cap::retried`), noted with the pass's result
     retried.extend(caps.iter().flat_map(|c| c.retried.iter().copied()));
-    if ends == Ends::Judged
-        && let Some(o) =
-            crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)?
-    {
-        return Ok(Pass::Overflows(o));
-    }
+    let panels = if ends == Ends::Judged {
+        match crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)? {
+            crate::end_fits::Fit::Clear(panels) => panels,
+            crate::end_fits::Fit::Overflows(o) => return Ok(Pass::Overflows(o)),
+        }
+    } else {
+        Vec::new()
+    };
     // two rounds whose rails cross on a support they share (row PF3120): the crease trim's,
     // decided here from the rails before anything is written. Where the trim does not build
     // (a Boolean it needs unsupported), the crossing is refused here (`BandsCross`, as the
@@ -19820,6 +19840,10 @@ fn once_routed(
         &mut corners,
     )?;
     ins.place_short_seam_holes()?;
+    let mut turned = Vec::with_capacity(panels.len());
+    for panel in &panels {
+        turned.push(ins.split_panel(panel, *cx.doc)?);
+    }
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
     let leave_ends = core::mem::take(&mut ins.leave_ends);
@@ -19920,6 +19944,7 @@ fn once_routed(
         }
         _ => unfinished(cx.doc.resolution())(u),
     })?;
+    end_panel::check(&out, &turned, zone, budget, cx.stop)?;
     if !parted.is_empty() {
         for p in scx_check::pinched(&out) {
             if let Some((face, at)) = parted.get(&p.vertex) {
@@ -39397,6 +39422,71 @@ mod tests {
         draft.finish(&doc).map_err(|u| u.cause).unwrap().0
     }
 
+    /// Row PF10347 (t2's review 1342T): the look ahead at a net block's corner of 2, 2 and 1 says
+    /// that its budget ran out, up to the last unit of the larger pair's walk, and not that no
+    /// passes take the corner.
+    #[test]
+    fn a_look_ahead_cut_short_is_no_answer() {
+        use super::{InsertError, saddle_ahead};
+        use crate::{BlendAsk, BlendOptions, Size};
+        use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+        use scx_brep::{Document, Edge};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Point3;
+        use scx_surface::blend::Section;
+
+        let doc = Document::default();
+        let side = Length::from_mm(20.0);
+        let mut own = PlainCx::new();
+        let body = scx_make::block(&Frame::WORLD, [side; 3], &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let corner = body
+            .vertices()
+            .find(|v| v.point().distance(Point3::new(0.0, 0.0, 0.0)) < 1e-9)
+            .unwrap();
+        let asks: Vec<BlendAsk> = corner
+            .edges()
+            .map(Edge::id)
+            .zip([2.0, 2.0, 1.0])
+            .map(|(e, r)| BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let ahead = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            saddle_ahead(&body, &asks, &BlendOptions::default(), &mut cx)
+        };
+        // the least budget it answers on
+        let (mut short, mut enough) = (0, 1);
+        while !matches!(ahead(enough), Ok(true)) {
+            assert!(enough < 1 << 40, "{:?}", ahead(enough));
+            (short, enough) = (enough, enough * 2);
+        }
+        while enough - short > 1 {
+            let mid = short + (enough - short) / 2;
+            if matches!(ahead(mid), Ok(true)) {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        for limit in enough.saturating_sub(12)..enough {
+            let got = ahead(limit);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{limit} of {enough}: {got:?}"
+            );
+        }
+    }
+
     /// Row PF7105 (t2's review 1239M): the crest ends of two chains on the top edge of a hole of
     /// radius 10, open where a notch 8 wide crosses its rim, which the hole's own seam parts in
     /// two, at its middle. Ends that leave some of the edge between them are let through, over
@@ -44041,6 +44131,107 @@ mod wall_band_tests {
             not_on(Err(BodyqError::Cancelled)),
             Err(InsertError::Stopped)
         ));
+    }
+}
+
+#[cfg(test)]
+mod past_to_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{PastTo, past_to};
+    use crate::crease::PastSide;
+    use crate::plan::Overflow;
+    use scx_bodyq::{PointClass, classify_witness_under};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document, EdgeId, FaceId, RegionId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Proofs, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+
+    const SIDE: f64 = 10.0;
+
+    /// `body` with the corner at `at` of accuracy 1 mm.
+    fn loosened(body: &Brep, at: Point3) -> Brep {
+        let v = body.vertices().find(|v| v.point() == at).unwrap().id();
+        let mut draft = body.edit();
+        draft.vertex_mut(v).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1.0)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        draft.finish(&Document::default()).unwrap().0
+    }
+
+    /// The rail's end is a point, so a corner of wide accuracy that reaches it answers for it (row
+    /// `PF10178`): one on the wall past the side edge makes it that corner, one off the wall the
+    /// skin at the far side. Out of the corner's reach it is in the air, as beside the block as made.
+    #[test]
+    fn a_loose_corner_answers_for_the_end_of_a_rail() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let plain = scx_testkit::bodies::made::block(&frame, [SIDE; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        // the rail leaves the top across its edge at x = SIDE: the wall past it is the face there
+        let face_at = |of: fn(Point3) -> f64| -> FaceId {
+            let on = |f: &scx_brep::Face<'_>| {
+                f.uses().all(|u| {
+                    let e = u.edge();
+                    [e.start(), e.end()].iter().all(|v| of(v.point()) == SIDE)
+                })
+            };
+            plain.faces().find(on).unwrap().id()
+        };
+        let (top, wall) = (face_at(|p| p.z), face_at(|p| p.x));
+        let across: EdgeId = plain
+            .edges()
+            .find(|e| [top, wall].iter().all(|f| e.fins().any(|x| x.face == *f)))
+            .unwrap()
+            .id();
+        let (far, vertex) = {
+            let e = plain.edge(across).unwrap();
+            (e.start().point(), e.end().id())
+        };
+        let read = |body: &Brep, at: Point3| {
+            let past = PastSide {
+                overflow: Overflow::End {
+                    chain: 0,
+                    vertex,
+                    face: wall,
+                    met: Some(across),
+                },
+                edge: across,
+                vertex,
+                ask: 0,
+                face: top,
+                across,
+                far,
+                at,
+                reaches: None,
+                stop: None,
+            };
+            let mut plain = PlainCx::new();
+            past_to(body, &past, &mut Budget::unlimited(), &plain.cx(&doc)).unwrap()
+        };
+        let on_wall = Point3::new(SIDE, 0.0, 0.0);
+        let off_wall = Point3::ORIGIN;
+        for (corner, out, want) in [
+            (on_wall, Vec3::new(1.0, -1.0, -1.0), PastTo::Corner),
+            (off_wall, Vec3::new(-1.0, -1.0, -1.0), PastTo::Material),
+        ] {
+            let loose = loosened(&plain, corner);
+            for (times, loose_want) in [(0.95, want), (1.1, PastTo::Air)] {
+                let at = corner + out * times;
+                assert_eq!(read(&plain, at), PastTo::Air, "{at:?}");
+                assert_eq!(read(&loose, at), loose_want, "{at:?}");
+                // a query for a stretch would not see the corner
+                let mut budget = Budget::unlimited();
+                let stop = Stop::new();
+                let of = classify_witness_under(&loose, at, Proofs::Prove, &mut budget, &stop);
+                assert_eq!(of.unwrap(), PointClass::In(RegionId::OUTSIDE), "{at:?}");
+            }
+        }
     }
 }
 

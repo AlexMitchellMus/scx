@@ -16,7 +16,8 @@
 //!   characteristic with composite segments (position, profiles; symmetry up to three).
 //! - **Datums** in a frame have no material modifier `NONE`, or `MAXIMUM` or `LEAST`; several of
 //!   equal weight are one `CompoundDatum`. Frames that say the same are one.
-//! - **A datum target** has a feature zone of its shape and place.
+//! - **A datum target** has a feature zone of its shape and place. A point or a line has its normal
+//!   from the feature it lies on, so one on none is left out ([`Omission::Target`]).
 //! - **The standard** is required (`FormalStandardId`); where the part names none, the document
 //!   says `not stated`.
 //!
@@ -256,7 +257,7 @@ impl<'a> Lost<'a> {
                 let mut all = frames
                     .iter()
                     .flat_map(|t| t.datums.iter())
-                    .flat_map(|c| &c.0);
+                    .flat_map(|c| &c.references);
                 all.any(|d| of.contains(d.letters.as_str()))
             };
             if named(&datums) {
@@ -398,7 +399,7 @@ const fn is_name_character(c: char) -> bool {
 
 /// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case, grade
 /// `01`, `0` or `1` to `18`.
-fn is_fit(deviation: &str, grade: &str) -> bool {
+pub(crate) fn is_fit(deviation: &str, grade: &str) -> bool {
     let graded = grade == "01"
         || grade
             .parse::<u8>()
@@ -560,10 +561,13 @@ impl<'a> Work<'a, '_> {
         let mut said = Vec::with_capacity(datums.len());
         for c in datums {
             let mut each = BTreeSet::new();
-            if c.0.is_empty() || !c.0.iter().all(|d| each.insert(&d.letters)) {
+            if c.references.is_empty() || !c.references.iter().all(|d| each.insert(&d.letters)) {
                 return Err(RequirementCause::Compartment.into());
             }
-            for d in &c.0 {
+            if !c.modifiers.is_empty() {
+                return Err(Omission::Unsaid(Unsaid::DatumModifier).into());
+            }
+            for d in &c.references {
                 let DatumRef {
                     letters: _,
                     modifiers,
@@ -578,9 +582,10 @@ impl<'a> Work<'a, '_> {
                     return Err(Omission::Datum.into());
                 }
             }
-            let each =
-                c.0.iter()
-                    .map(|d| (d.letters.as_str(), material(d.material())));
+            let each = c
+                .references
+                .iter()
+                .map(|d| (d.letters.as_str(), material(d.material())));
             said.push(each.collect::<Vec<_>>());
         }
         let id = if let Some(id) = self.stated.get(&said) {
@@ -670,6 +675,7 @@ impl<'a> Work<'a, '_> {
             }
             Measured::Distance { location, from, to } => {
                 size(value)?;
+                let (from, to) = (&self.features.centres(from)?, &self.features.centres(to)?);
                 let straight = match location {
                     Location::Linear => true,
                     // A feature's place is its centre or axis.
@@ -925,6 +931,10 @@ impl<'a> Work<'a, '_> {
                 on,
                 movable,
             } => {
+                // Their normal is their feature's, and the document has no other place for it.
+                if on.is_empty() && matches!(shape, TargetShape::Point | TargetShape::Line { .. }) {
+                    return Err(Omission::Target.into());
+                }
                 let (kind, e) = placed(*shape, at, self.unit)?;
                 if !e.is_finite() {
                     return Err(RequirementCause::Value {
@@ -1231,7 +1241,7 @@ fn frame_el(of: &BTreeMap<String, DatumOut>, datums: &[Compartment]) -> El {
         .iter()
         .zip(["PRIMARY", "SECONDARY", "TERTIARY"])
         .map(|(c, rank)| {
-            let datum = match c.0.as_slice() {
+            let datum = match c.references.as_slice() {
                 [one] => simple(one),
                 all => El::new("CompoundDatum")
                     .with("n", all.len().to_string())

@@ -16,6 +16,8 @@
 //! - a cubic that dips past the plane after its flat span and crosses back keeps the crossing;
 //! - a segment held at degree 1 or 2 along a straight side of a twisted wall of either degree,
 //!   or along a part of it, is one overlap, never cut to pieces;
+//! - two chords of a cone's narrow end meet it at their ends and nowhere else, and the search
+//!   for a line ending on that end comes to an end (PF10217);
 //! - the budget and the stop end the search with their errors.
 
 #![allow(
@@ -1215,4 +1217,98 @@ fn a_side_of_many_spans_is_proved_within_the_callers_budget() {
             );
         }
     }
+}
+
+/// A quarter of a cone about z as its exact rational net, from radius `narrow` at `z = 5` to 5 at
+/// `z = 0`, over the unit square.
+fn cone_quarter(narrow: f64) -> Surface {
+    let row = |r: f64, z: f64| [[-r, 0.0, z], [-r, -r, z], [0.0, -r, z]];
+    let w = [1.0, FRAC_1_SQRT_2, 1.0];
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(2, 3, [row(narrow, 5.0), row(5.0, 0.0)].concat()).unwrap();
+    let weights = Net::new(2, 3, [w, w].concat()).unwrap();
+    Surface::from(NurbsSurface::new(u, v, net, Some(weights)).unwrap())
+}
+
+/// A line meets a cone's quadric in at most two places, so the line through two points of the
+/// quarter meets it there and nowhere else. Near its narrow end, at radii from 0.015 to 1.5 and
+/// tolerances up to a thousandth of the radius, both are found, each a crossing in its place.
+#[test]
+fn no_crossing_near_a_cones_narrow_end_is_lost() {
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for narrow in [0.015, 0.15, 1.5] {
+        let cone = cone_quarter(narrow);
+        // the points at the share `x` of the narrow radius down from it, at `deg` about the axis
+        let at = |x: f64, deg: f64| {
+            let r = narrow * (1.0 + x);
+            let (sin, cos) = fmath::sin_cos(deg.to_radians());
+            [-r * cos, -r * sin, 5.0 * (5.0 - r) / (5.0 - narrow)]
+        };
+        for (a, b) in [
+            (at(0.1, 10.0), at(0.1, 80.0)),
+            (at(0.02, 30.0), at(1.0, 60.0)),
+            (at(0.5, 85.0), at(0.05, 20.0)),
+        ] {
+            // a quarter of the chord past each end
+            let on = |t: f64| [0, 1, 2].map(|k| a[k] + t * (b[k] - a[k]));
+            let c = nurbs_segment(on(-0.25), on(1.25), 1);
+            for part in [1e-3, 1e-4] {
+                let tol = Resolution::new(Length::from_mm(part * narrow)).unwrap();
+                let mut budget = Budget::new(1_000_000);
+                let got =
+                    intersect_curve(&c, &domain(&c), &cone, &se, tol, &mut budget, &Stop::new());
+                let what = format!("{narrow} {a:?} {b:?} {part}");
+                let got = points(&got.unwrap_or_else(|e| panic!("{what}: {e:?}")));
+                assert_eq!(got.len(), 2, "{what}: {got:?}");
+                for ((_, p, contact), want) in got.iter().zip([a, b]) {
+                    let want = Point3::new(want[0], want[1], want[2]);
+                    assert!(p.distance(want) <= 1e-9, "{what}: {p:?} {want:?}");
+                    assert_eq!(*contact, Contact::Crossing, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The corner of a weld whose wall leans by 0.0025 mm, as the wrap builds it (PF10217): ruled from
+/// an arc of radius 0.0106, from the wall's axis to the leg's end, to a quarter of radius 5 on the
+/// floor. The bead's leg runs from the axis at the floor to the arc's far end. At 0.01, near the
+/// arc's own radius, the wide end's turning asked for boxes far below the tolerance and 300,000
+/// units, and a million, ran out. It is undecided by name, within 200,000 (the
+/// weld itself stays refused; row PF10217 is open for it).
+#[test]
+fn a_leg_ending_on_a_wraps_narrow_end_ends_its_search() {
+    let far = [-0.014999932500455655, 0.0, 4.999977500151874];
+    let rows = [
+        [0.0, 0.0, 5.0],
+        [
+            -0.007499966250227827,
+            -0.0074999662502278274,
+            4.9999887500759375,
+        ],
+        far,
+        [0.0, -5.0, 0.0],
+        [-5.0, -5.0, 0.0],
+        [-5.0, 0.0, 0.0],
+    ];
+    let w = [1.0, FRAC_1_SQRT_2, 1.0];
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(2, 3, rows.to_vec()).unwrap();
+    let weights = Net::new(2, 3, [w, w].concat()).unwrap();
+    let wrap = Surface::from(NurbsSurface::new(u, v, net, Some(weights)).unwrap());
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // the leg as the bead has it: a cubic of two spans
+    let leg = [0.0, 1.0 / 6.0, 0.5, 5.0 / 6.0, 1.0].map(|t| far.map(|x| t * x));
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 2.5, 5.0, 5.0, 5.0, 5.0];
+    let c = nurbs(3, knots, leg.to_vec(), None);
+    let tol = Resolution::new(Length::from_mm(0.01)).unwrap();
+    let mut budget = Budget::new(300_000);
+    let got = intersect_curve(&c, &domain(&c), &wrap, &se, tol, &mut budget, &Stop::new());
+    assert!(
+        matches!(got, Err(SurfaceError::Undecided { .. })),
+        "{got:?}"
+    );
+    assert!(budget.used() < 200_000, "{}", budget.used());
 }

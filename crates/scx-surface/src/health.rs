@@ -713,10 +713,10 @@ fn one_way(
     })
 }
 
-/// Whether every iso line wider than [`ZONE_DEFAULT`] of the span that `rows` make, homogeneous, the
-/// side's own row first and the first `m` of them a point each to a rounding, goes on along one
-/// direction from its first point to its last: proved, from enclosures of the stored numbers. Such a
-/// line meets itself nowhere.
+/// Whether every iso line that leaves the ball of radius [`ZONE_DEFAULT`] about its first point goes on
+/// along one direction from its first point to its last, over the span that `rows` make, homogeneous,
+/// the side's own row first and the first `m` of them a point each to a rounding: proved, from
+/// enclosures of the stored numbers. Such a line meets itself nowhere.
 ///
 /// With `N` the homogeneous points taken from the side's own point and `h` their way along the
 /// direction, the iso line at `t` has the control points `sum B_k N_kj / sum B_k w_kj`. The step from
@@ -727,7 +727,8 @@ fn one_way(
 /// `G > error / step`, and a curve with positive weights climbs with them (it crosses a level no
 /// more often than they do). Where `G` is no more, every control point of the line is within
 /// `(2 G wide + narrow) / weight^2` of its first, `wide` and `narrow` the sizes of the same terms
-/// between column 0 and `j` for `N`. That has to be within the zone: the whole line is a point there.
+/// between column 0 and `j` for `N`. That has to be within the zone: the whole line stays in the ball of that
+/// radius about its first point, and counts as a point there.
 fn advances(rows: &[Vec<([f64; 3], f64)>], m: usize) -> bool {
     let ends = rows.last().and_then(|r| Some((r.first()?, r.last()?)));
     let (Some((&(a, v), &(b, w))), Some(&(side, unit))) =
