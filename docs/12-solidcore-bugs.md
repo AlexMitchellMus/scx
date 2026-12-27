@@ -463,6 +463,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-chamfer-names-the-corners-depth`](#window-chamfer-names-the-corners-depth): a window's top edge chamfered deeper than its wall is refused naming the depth of the window's filled corners, though solidcore builds sizes up to the wall's thickness.
 - [`groove-end-rounds-on-nets-refused`](#groove-end-rounds-on-nets-refused): the rounds of a ramped groove's two ends on a disc's side are refused on NURBS faces; solidcore builds them on the analytic ones.
 - [`curved-wall-window-rounded-comes-out-small`](#curved-wall-window-rounded-comes-out-small): a window through a tube's or a hollow ball's wall, all its edges rounded in one blend, comes out 0.13 to 0.71 mm3 short.
+- [`window-corner-chamfers-past-each-other`](#window-corner-chamfers-past-each-other): a flat wall's window with every edge chamfered by more than a third of the wall comes out crossing itself, called valid.
 - [`pin-corner-of-one-closed-wall-refused`](#pin-corner-of-one-closed-wall-refused): the round of the sharp upright edge where a wall of one closed spline meets itself
 - [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
 
@@ -1168,6 +1169,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - The mouth of a slot in a post (row `PF8166`, 12-24, case lab `post_cross_cut_seam` with `tool` slot, point `slot_mouth_chamfer`): a post of radius 10 and height 20 less a slot 6 wide from its axis outwards, floor at 14, its six mouth edges chamfered `d`, all mitred. Truth (D59, the uprights' feet `d / 10` rad round the wall), integrated over the height from the solid's own sections: 5906.796534 at 1, 5839.160628 at 2, 5819.897066 at 2.2, 5723.094505 at 3. The pin's 5906.793985, 5839.117633, 5819.833548 and 5722.867954 are the same integral with the feet the straight `d` from the edge, to 1e-6. scx takes the first (`crates/scx-blend/tests/slot_mouth_chamfer.rs`).
 - Rows: `PF5783`, `PF2094`, `PF6244`, `PF6515`, `PF7241`, `PF7424`, `PF8166`.
 - A chamfer beside a corner's round that ends on a cut (row `PF8623`, 12-25, case lab `angled_corner_block` point `side_chamfer_2_cut_chamfer_6`): the two breakout edges, between a bore of radius 9 and a round of radius 15, chamfered 2, the bore's rim then rounded 1. With each foot 2 along its face's section 71243.5898, with the straight distance 2 71243.4654: the height over the plan integrated without a kernel, the chamfer run on past its ends. scx builds 71243.589699, solidcore (d917cbe37f) 71243.465151, each its own law.
+- The rims of a window in a tube (rows `PF10809`, `PF10810`, 12-27, case lab `tube_window_seam` point `chamfer_convex`): a cylinder of radius 10 with a bore opening 5 degrees downwards and a window through its wall, only the window's convex edges chamfered 1. Truth (D59, by quadrature over height and radius outside both kernels) 3093.549997; solidcore (58b1877ee3) builds 3093.542063. The same quadrature with the chord gives 3093.542110, 4.7e-5 from solidcore's, so the chord is most of the difference and not shown to be all. With another bore, straight and of radius 7, solidcore builds 3005.852682, the quadrature's figure with the chord, and scx 3005.860414, the one with the arc.
 - An edge between a bulging and a hollow wall (row `PF8943`, 12-25): both r 10 and square to each other, under a top that falls at slope 1 from 0.1 beside the edge. The body is 309.099250. A chamfer of 1 with each foot 1 along its wall leaves 304.143133, the height over the plan integrated without a kernel; solidcore leaves 304.139026, scx 304.143133 (`crates/scx-blend/tests/blend_end_over_two_faces.rs`).
 - Seen: pin a04dce878a.
 
@@ -9527,6 +9529,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0b976da3bc, every fix on, run): valid by its own check, (a) 3116.236811491 with the cylinder's seam clear of the window and 3116.236803163 with the seam across it, 0.71 short; (b) 1758.670879234, 0.13 short. With the seam on the window's corner, and at (b) with r 1, it refuses (`BlendFailed`).
 - scx: 3116.942689881 at each place of the seam and 1758.802633472, no finding of the Full check; (b) at r 1 1734.390230557 (Sample mode).
 - Row: none (scx right). Evidence: crates/scx-lab/cases/tube_window_seam.points and ball_shell_window.points (PF9589).
+
+### `window-corner-chamfers-past-each-other`
+
+**A window's edges all chamfered, past a third of the wall: solidcore's body crosses itself and passes its own check.**
+
+- Input: a plate 20 x 3 x 20 with a window 12 x 5 through its thickness of 3, the window's twelve edges (both rims and the four through the wall) chamfered 1.01 or 1.1 in one call.
+- Truth: refused. At each corner of the window the two rim chamfers and the filled edge's chamfer meet in one point, 1.5 times the size deep, so past a third of the wall, 1, the front's point lies behind the back's.
+- solidcore (58b1877ee3, run): valid by its own check, 983.881659333 at 1.01 and 976.359333333 at 1.1. At 1.1 the front's corner points stand 1.65 deep and the back's 1.35, so the faces pass through each other; the volume is the one that counts the overlap as negative. At 1.3 it refuses (`NotSolidBecause`). Below 1 it is right: 1012.083333 at 0.5.
+- scx: refuses 1.01 and 1.1 (`blend_breaks_through`).
+- Row: none (scx right). Found with rows PF10809 and PF10810.
 
 ### `groove-end-rounds-on-nets-refused`
 
