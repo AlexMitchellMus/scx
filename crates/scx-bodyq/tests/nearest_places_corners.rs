@@ -471,6 +471,40 @@ fn check_run(got: &NearestPlaces, f: &Frame, side: usize, gap: f64, ends: [f64; 
     assert!(off.min(back) < 1e-7, "{s:?} to {e:?} for {t:?} to {u:?}");
 }
 
+/// A ball far off the side of a cone near its apex: 100 from the apex, in a direction that leans by
+/// 0.0003 off the normal of one of the cone's lines towards that line. The line leads 4.5e-6 nearer,
+/// to 0.03 from the apex, so the apex is no place, wherever round the cone the line lies.
+#[test]
+fn the_apex_of_a_cone_is_no_place_where_one_line_leads_nearer() {
+    let doc = Document::default();
+    let lean: f64 = 3e-4;
+    let far = 100.0 * (1.0 - lean * lean).sqrt();
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    for f in frames(2) {
+        let foot = Frame::new(at(&f, [0.0, 0.0, 10.0]), -*f.z(), f.x().as_vec()).unwrap();
+        let b = cone(&foot, [mm(10.0), mm(0.0)], mm(10.0), &doc)
+            .unwrap()
+            .body;
+        for k in [0, 1, 2, 3, 77, 130] {
+            // a quarter of a 64th of a turn a step
+            let (sin, cos) = fmath::sin_cos(f64::from(k) * core::f64::consts::TAU / 256.0);
+            let on = |s: f64, d: f64| [cos * half * (s + d), sin * half * (s + d), half * (s - d)];
+            let o = on(100.0 * lean, far);
+            let ball = Frame::new(at(&f, o), f.z().as_vec(), f.x().as_vec()).unwrap();
+            let ball = sphere(&ball, mm(1.0), &doc).unwrap().body;
+            for (side, got) in both(&b, &ball, 0.01).iter().enumerate() {
+                assert_eq!(got.places().len(), 1, "{k}: {:?}", got.places());
+                let place = &got.places()[0];
+                check_gap(place, far - 1.0);
+                let w = &place.witness;
+                let foot = if side == 0 { &w.a } else { &w.b };
+                let p = at(&f, on(100.0 * lean, 0.0));
+                assert!(foot.point.distance(p) < 1e-6, "{k}: {foot:?}");
+            }
+        }
+    }
+}
+
 /// A cone in a bore that one of its straight lines runs along: as near all along that line, 0.1
 /// from the wall. (Its axis crosses the bore's nowhere near square.)
 #[test]

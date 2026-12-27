@@ -635,30 +635,65 @@ fn add_level<const N: usize>(
     (piece.width() <= most).then(|| levels.push(piece))
 }
 
-/// The pieces of `over` between the `cuts` of each parameter.
-fn cut_at<const N: usize>(over: [Ivl; N], cuts: &[Vec<f64>]) -> Vec<[Ivl; N]> {
-    let mut out = vec![over];
-    for (i, cuts) in cuts.iter().enumerate() {
-        for &t in cuts {
-            let parts = out.iter().flat_map(|y| {
-                let side = at(y, i);
-                let put = |x: Ivl| {
-                    let mut part = *y;
-                    if let Some(s) = part.get_mut(i) {
-                        *s = x;
+/// The boxes of a search between the cuts of its parameters, one at a time: the last parameter runs
+/// fastest, and each runs from its end to its start.
+///
+/// There are as many as the product of the pieces of each parameter, 6.8 million for 50 cuts in each
+/// of four, so none is made before it is asked for: a budget or a stop then ends the search at the
+/// box it is at.
+struct Boxes<const N: usize> {
+    /// The ends of each parameter and its cuts between them, ascending.
+    ends: [Vec<f64>; N],
+    /// The place of the next box among the pieces of each parameter; `None` past the last.
+    next: Option<[usize; N]>,
+}
+
+impl<const N: usize> Boxes<N> {
+    /// The boxes of `over` between the `cuts` of each parameter; a cut that is not inside is none.
+    fn new(over: [Ivl; N], cuts: &[Vec<f64>]) -> Self {
+        let ends: [Vec<f64>; N] = core::array::from_fn(|i| {
+            let whole = at(&over, i);
+            let mut ends = vec![whole.lo, whole.hi];
+            for &t in cuts.get(i).into_iter().flatten() {
+                if whole.lo < t && t < whole.hi {
+                    let k = ends.partition_point(|&e| e < t);
+                    if ends.get(k).is_some_and(|&e| t < e) {
+                        ends.insert(k, t);
                     }
-                    part
-                };
-                if side.lo < t && t < side.hi {
-                    vec![put(Ivl::new(side.lo, t)), put(Ivl::new(t, side.hi))]
-                } else {
-                    vec![*y]
                 }
-            });
-            out = parts.collect();
-        }
+            }
+            ends
+        });
+        let next = Some(core::array::from_fn(|i| Self::last(&ends, i)));
+        Self { ends, next }
     }
-    out
+
+    /// The place of the last piece of the parameter `i`.
+    fn last(ends: &[Vec<f64>; N], i: usize) -> usize {
+        ends.get(i).map_or(0, |e| e.len().saturating_sub(2))
+    }
+}
+
+impl<const N: usize> Iterator for Boxes<N> {
+    type Item = [Ivl; N];
+
+    fn next(&mut self) -> Option<[Ivl; N]> {
+        let place = self.next?;
+        let piece = core::array::from_fn(|i| {
+            let end = |k: usize| self.ends.get(i).and_then(|e| e.get(k)).copied();
+            let k = at(&place, i);
+            Ivl::new(end(k).unwrap_or_default(), end(k + 1).unwrap_or_default())
+        });
+        // one back in the last parameter that has a piece before it, and those after it start again
+        self.next = (0..N).rev().find(|&i| at(&place, i) > 0).map(|back| {
+            core::array::from_fn(|i| match i.cmp(&back) {
+                core::cmp::Ordering::Less => at(&place, i),
+                core::cmp::Ordering::Equal => at(&place, i) - 1,
+                core::cmp::Ordering::Greater => Self::last(&self.ends, i),
+            })
+        });
+        Some(piece)
+    }
 }
 
 fn hunt_in<const N: usize>(
@@ -675,8 +710,10 @@ where
     let mut out = Vec::new();
     let mut levels: Vec<Level<N>> = Vec::new();
     let widest = LEVEL_MOST * ask.touch;
-    let mut todo = cut_at(over, cuts);
-    while let Some(y) = todo.pop() {
+    let mut boxes = Boxes::new(over, cuts);
+    // the halves of the box at hand: the next box is made where none is left
+    let mut todo: Vec<[Ivl; N]> = Vec::new();
+    while let Some(y) = todo.pop().or_else(|| boxes.next()) {
         work.charge(1)?;
         let values = field.over(&y);
         let step = match &values {
@@ -1038,5 +1075,113 @@ impl Room<'_, '_> {
         };
         let p = Point3::new(v.points.x.mid(), v.points.y.mid(), v.points.z.mid());
         Ok(foot.is_inside(p, 0.0, work)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// All pieces of `over` between the `cuts` at once, each cut in turn through every piece: what a
+    /// search held before it began, and took from the end.
+    fn all_at_once<const N: usize>(over: [Ivl; N], cuts: &[Vec<f64>]) -> Vec<[Ivl; N]> {
+        let mut out = vec![over];
+        for (i, cuts) in cuts.iter().enumerate() {
+            for &t in cuts {
+                let mut next = Vec::new();
+                for y in out {
+                    if y[i].lo < t && t < y[i].hi {
+                        let [mut low, mut high] = [y, y];
+                        low[i] = Ivl::new(y[i].lo, t);
+                        high[i] = Ivl::new(t, y[i].hi);
+                        next.extend([low, high]);
+                    } else {
+                        next.push(y);
+                    }
+                }
+                out = next;
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    #[test]
+    fn boxes_are_all_the_pieces_in_the_order_they_were_taken() {
+        fn check<const N: usize>(over: [Ivl; N], cuts: &[Vec<f64>], count: usize) {
+            let got: Vec<_> = Boxes::new(over, cuts).collect();
+            assert_eq!(got, all_at_once(over, cuts));
+            assert_eq!(got.len(), count);
+        }
+        // out of order, twice, on an end, outside and no number
+        let odd = vec![0.7, 0.2, 0.2, 0.0, 1.0, -3.0, 5.0, f64::NAN, 0.5];
+        let unit = Ivl::new(0.0, 1.0);
+        let other = Ivl::new(-2.0, 3.0);
+        check([], &[], 1);
+        check([unit], &[Vec::new()], 1);
+        check([unit], std::slice::from_ref(&odd), 4);
+        check([other, unit], &[vec![0.5], odd.clone()], 8);
+        check([unit, Ivl::new(4.0, 4.0)], &[odd.clone(), vec![4.0]], 4);
+        check(
+            [unit, other, unit, other],
+            &[odd.clone(), vec![1.0], Vec::new(), odd],
+            // the last holds 0, 0.2, 0.5, 0.7 and 1 inside
+            4 * 2 * 6,
+        );
+    }
+
+    /// 1000 cuts in each of four parameters are 1e12 boxes. A search with no work left, or one that
+    /// is stopped, ends without them, and one with work for ten looks at ten.
+    #[test]
+    fn a_search_ends_before_its_boxes_are_made() {
+        let flat = |z: f64| {
+            let o = Point3::new(0.0, 0.0, z);
+            Surface::Plane(Plane::new(Frame::new(o, Vec3::Z, Vec3::X).unwrap()))
+        };
+        let (low, high) = (flat(0.0), flat(1.0));
+        let field = Field::Apart {
+            a: Param::Surface(&low),
+            b: Param::Surface(&high),
+        };
+        let cuts: Vec<f64> = (1..=1000).map(f64::from).collect();
+        let over = Over {
+            whole: vec![Ivl::new(0.0, 1001.0); 4],
+            cuts: vec![cuts; 4],
+        };
+        let ask = Ask {
+            most: 0.5,
+            least_at: 0.0,
+            above: f64::INFINITY,
+            touch: 1e-5,
+            size: 1001.0,
+            least: true,
+            cross: false,
+        };
+        let run = |limit: u64, stopped: bool| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let mut work = Work {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let mut room = Room {
+                own: Vec::new(),
+                foot: None,
+            };
+            match hunt(&field, &over, ask, &mut room, &mut work) {
+                Err(Halt::Cut(e)) => e,
+                other => panic!("{other:?}"),
+            }
+        };
+        for limit in [0, 10] {
+            assert_eq!(run(limit, false), BodyqError::Exhausted { limit });
+        }
+        assert_eq!(run(10, true), BodyqError::Cancelled);
     }
 }
