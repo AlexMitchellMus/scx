@@ -33,10 +33,11 @@
 //! no net: the faces left over form net groups as before.
 //!
 //! **Round groups** (row `PF7072`, [`rounds`]): the closed forms left over, a path of them on
-//! one pair of supports whose surfaces are one point set to the records' own rounding and well
-//! within the resolution, all that parts them over the band counted at once ([`form_gap`]) (a
-//! disc's rim in two edges, parted where the wall's seam or a bare vertex stands on it: two
-//! tori whose radii, read from each edge, differ in the last place). Each member keeps its own
+//! one pair of supports that are one blend by definition ([`one_blend`], row `PF9192`: the same
+//! faces, sides, section and asked size), or whose surfaces are one point set to the records' own
+//! rounding; both well within the resolution, all that parts them over the band counted at once
+//! ([`form_gap`]) (a disc's rim in two edges, parted where the wall's seam or a bare vertex stands
+//! on it: two tori whose radii, read from each edge, differ in the last place). Each member keeps its own
 //! run, ends and rails and is built on the first member's surface, how far that moved under its
 //! rails recorded on their uses ([`BlendFace`]'s `moved`). A member whose edge has the two
 //! supports in the other order is turned to the first member's before that (row `PF9139`,
@@ -63,7 +64,7 @@ use scx_surface::blend::{NetFit, Section, Size as BlendSize};
 
 use scx_curve::{Curve, Line};
 use scx_num::vector3d::Point3;
-use scx_surface::blend::ExactRound;
+use scx_surface::blend::{ExactRound, Support};
 use scx_surface::{Plane, Surface};
 
 use super::{BlendFace, CHECKS, Ctx, EndAt, GeomError, NetBy, Ready, run_on, spans_on};
@@ -570,8 +571,9 @@ pub(super) struct Grouped {
 }
 
 /// The round groups of `items` not in `built` (module docs): each member's closed form made
-/// the first member's, where all that changes over the two bands is within the records' own
-/// rounding, [`JOINT`] of the zone and the fit tolerance `tol`; any other keeps its own form
+/// the first member's, where the two are one blend by definition ([`one_blend`]) or all that
+/// changes over the two bands is within the records' own rounding, and in both within [`JOINT`] of
+/// the zone and the fit tolerance `tol`; any other keeps its own form
 /// and its Join, and is built as it always was.
 pub(super) fn rounds(
     body: &Brep,
@@ -640,7 +642,21 @@ pub(super) fn rounds(
             let (Some(over_a), Some(over_b)) = (over_a, over_b) else {
                 continue;
             };
-            let Some(moved) = one_form(&on, &b, &over_a.union(over_b), allowed) else {
+            // two pieces of one blend by their definition are one form however their readings
+            // round (row PF9192); of any others the forms themselves must be one to rounding
+            let same = {
+                let own = items.get(next.item).map(|it| it.run.as_ref());
+                let member = turned.as_ref().map(|t| t.run.as_ref()).or(own);
+                let before = items.get(m.item).map(|it| it.run.as_ref());
+                before.zip(member).is_some_and(|(a, b)| one_blend(a, b))
+            };
+            let over = over_a.union(over_b);
+            let moved = if same {
+                form_gap(&on, &b, &over).filter(|gap| *gap <= allowed)
+            } else {
+                one_form(&on, &b, &over, allowed)
+            };
+            let Some(moved) = moved else {
                 continue;
             };
             if let (Some(t), Some(slot)) = (turned, items.get_mut(next.item)) {
@@ -685,6 +701,38 @@ fn band(rails: &[Curve; 2], overs: [Extent1d; 2]) -> Option<Extent3d> {
         })
         .reduce(|a, b| Some(a?.union(b?)))??;
     held.expanded(0.5 * held.size().length())
+}
+
+/// Whether the closed forms of `a` and `b`, two links that meet at a [`EndAt::Join`] with their
+/// supports in one order, are one surface by what they are made from (row `PF9192`): the same two
+/// faces, each read as the same surface from the same side, one section, and one size as it was
+/// asked. No number read at a station takes part.
+///
+/// The closed form of such a blend is a function of those alone. Each link reads it at a station
+/// of its own edge, so two pieces of a rim, parted where a wall's seam stands on it, state it a few
+/// roundings apart, and whether that is over the rounding of the coordinates ([`one_form`]) is
+/// chance. A chamfer's distances are compared as asked ([`Run::held_at`]): the offsets that hold
+/// them on a wall that bends in the section are such a reading too, one for each link.
+///
+/// Two crossings of one pair of faces have one definition as well; [`form_gap`] says how far
+/// apart the forms are, and a gap that a joint may not have ([`JOINT`]) keeps them two.
+fn one_blend(a: &Run, b: &Run) -> bool {
+    let [x, y] = [a.blend(), b.blend()];
+    let size = match (a.held_at(), b.held_at()) {
+        (Some(p), Some(q)) => p == q,
+        (None, None) => x.size() == y.size(),
+        _ => false,
+    };
+    let read = |(s, t): (&Support, &Support)| {
+        let of = |s| Support::analytic(s).unwrap_or_else(|| Support::surface(s));
+        s.side() == t.side()
+            && of(s) == of(t)
+            && [s, t].iter().all(|s| s.leads().is_empty())
+            && [s, t].iter().all(|s| s.spindle().is_none())
+    };
+    size && x.section() == y.section()
+        && a.faces() == b.faces()
+        && x.supports().iter().zip(y.supports()).all(read)
 }
 
 /// How far, at most, any point of the closed form `b` over `over` stands from `a`, where the

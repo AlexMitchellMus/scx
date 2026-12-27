@@ -171677,3 +171677,43 @@ on its rim, which the kernel's search has already read.
 - solidcore's station (`gn_solve_station`) is sampled, and settles on a residual within a tolerance and a small step, so it has no such stop.
 - Tests: `station::tests::a_station_runs_on_to_the_feet_it_proves`, `a_station_is_not_read_again_by_another_piece`, `a_station_is_not_read_again_on_another_arc`, `a_box_past_a_region_in_one_unknown_is_not_within_it`.
 - sampled: none. retries: none; the second proof is of a point nearer the same root, after a proof that held. slow-downs: 0.4 % more instructions over 200,000 of those stations, all of it in the comparison and the stations proved twice.
+
+## PF9844, PF7253 as built (12-26): a round that takes a post's whole top builds wherever it stands
+
+- Two causes, not one. The box's top loop over uprights of the ball's radius (PF7253) was refused by the rail's zero and the run's bound; PF7476 mended
+  both, and it builds up to 229 m out, turned too, on main. The post (PF9844, issue #654) was refused by the ball's centre: 5e-8 off, where `dome` lets a foot be 6e-9 off.
+- The centre is where the two faces' meridian lines, moved by the radius, meet. `Meridian::dir2` measured a normal along the way from the axis to the
+  foot. A ball as wide as its post touches the top at the axis, so that way was the foot's rounding: 1.5e-11 long 1e5 from the origin, and leaning along the axis by its own rounding, 1e-4 of it. The
+  plane's normal then leant by 1.4e-4, and the offset plane met the axis 5 x (1.4e-4)^2 / 2 too low.
+- Now the normal is read by its own two parts: along the axis, and the length of the rest. A normal of a surface about the axis lies in the foot's
+  half-plane, so that rest is all radial and the foot tells its sign alone. No allowance is added or widened. Same rule as the pin's `meridian_line`, which
+  gives a plane square to the axis no radial part.
+- A radius within 64 of its own roundings of the post's is that size. Past the rounding of the place main's answers stay, and the pin builds more: a post
+  at 5 +- 1e-6 anywhere, and top loops 2.9e-11 to 1e-6 under uprights of 5 at the origin (a rail under the resolution is the pole: #31946, row PF6033).
+- Two bodies main built are refused now: uprights written as nets, at the origin, turned one way, the top 2.9e-11 or 1e-9 under them. Main refuses both
+  sizes unturned. The pin builds both sizes over plain uprights; its nets were not asked. PF6033's case.
+- Still open (PF5112): blends wider than the uprights (0.0505 over 0.05, a chamfer of 5.5 over 5) build right 229 m out, but the full check calls the
+  corner patches' written poles nearly singular; the test for it is kept, ignored.
+- Tests: scx-blend `full_rounds_far.rs` (post, its chamfer, a hole's floor; 12 places; both modes); `sc_d4_blend.rs`, `sc_d4_shell.rs` run.
+- sampled: none. retries: none. slow-downs: none.
+
+## PF9192 as built (12-26): two pieces of a rim parted at its wall's seam are one blend by what they are made from
+
+- **Case:** a rim's arc in two edges, parted where its wall's seam stands on it, with a chamfer 0.4 along the flat and 0.8 along the wall:
+  a hole in a sphere, a post in a torus, a hole in a cone with the seam at 180 degrees. Two chamfer faces for one; volume, names and check right.
+- **Cause:** each edge reads the chamfer's cone at a station of its own, and `groups::rounds` took the two for one face only where the bound on
+  their gap was within the rounding of the coordinates. Both are roundings: 3.4e-13 mm over 3.2e-13 (cone, 180), 3.8e-13 to 4.0e-13 over 3.3e-13 to
+  3.7e-13 (sphere), 7.4e-13 to 7.9e-13 over 3.0e-13 to 3.7e-13 (torus). On the sphere and the torus the offsets that hold the distances are read
+  once for each edge as well, and differ in the last place. PF9844 moves a cone's angle by 1e-15 or so, and the cone hole with its seam at 100
+  went from 3.79e-13 to 4.76e-13, over its 3.94e-13.
+- **Now:** `groups::one_blend` asks what the two pieces are made from, up front: the same two faces, read as the same surfaces from the same sides, one
+  section, and the same size as it was asked (a chamfer's distances, not the offsets that hold them). No number read at a station takes part. Such
+  pieces are one form; the gap between their readings is still bounded and recorded on the rails (`moved`), and one that a joint may not
+  have (1e-3 of the zone, or the fit tolerance) keeps them two. Any other pair is held to rounding as before. No seam is moved.
+- **Table**, main against this, both modes, posts and holes in a cylinder, cone, sphere and torus, both orders of the faces, a round and five
+  chamfers: the seam every 10 degrees and at the rim's ends (19980 rows, the cylinder, cone and sphere also 1.2e5 mm out), then the torus far out, the same
+  bodies as nets, a straight edge split at a bare vertex, and a rim with a crease at the seam (1535 rows). 896 rows lose their false face at the same volume, all
+  clean at Full; every other row is the same, and no body is lost. Nets are the same before and after: none kept two faces there.
+- **Never merged:** pieces asked 1e-9 mm apart are refused at their joint before any face is made (`ViaSetback`), as on main. A crease parts two top
+  faces, so its pieces are not on one pair.
+- sampled: none. retries: none. slow-downs: a few comparisons for each joint, not measured.
