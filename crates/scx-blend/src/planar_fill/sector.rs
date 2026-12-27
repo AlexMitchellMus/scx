@@ -376,7 +376,7 @@ impl QpRows for SectorRows {
                         #[allow(clippy::cast_precision_loss)] // the count of unknowns
                         let rounding = (y.len() + 1) as f64 * f64::EPSILON * size;
                         slack += rounding;
-                        if slack < -tol || slack.is_nan() {
+                        if slack < -tol || !slack.is_finite() {
                             out.push((slack, current));
                         }
                     }
@@ -387,7 +387,7 @@ impl QpRows for SectorRows {
             let current = self.slots - 1;
             let slack = row.iter().zip(y).map(|(c, t)| c * t).sum::<f64>() - b;
             if !taken.get(current).copied().ok_or(QpError::Defect)?
-                && (slack < -tol || slack.is_nan())
+                && (slack < -tol || !slack.is_finite())
             {
                 out.push((slack, current));
             }

@@ -102,3 +102,37 @@ fn the_scan_finds_every_violated_row() {
         }
     }
 }
+
+/// A slack past the doubles says nothing of its row: the scan gives each such row, the one held
+/// beside the patches' too, and none for met.
+#[test]
+fn a_slack_that_overflows_is_not_taken_for_met() {
+    let mut patch = bump();
+    let z = patch.shares[0].1.clone();
+    patch.shares.push((1, z));
+    let patches = [patch];
+    let curv = curvatures(&patches, Vec3::new(0.0, 0.0, 1.0), 6)
+        .unwrap()
+        .unwrap();
+    let ways = [vec![1.0, 0.0], vec![0.0, 1.0]];
+    let mut rows = SectorRows::new(&patches, &curv, &[None], &[0.0; 2], &ways, 1.0).unwrap();
+    rows.hold(vec![1.0, 1.0], 0.0);
+    let taken = vec![false; rows.slot_count()];
+    for t in [1.5e308, -1.5e308] {
+        let found = rows.violated(&[t, t], 0.0, &taken).unwrap();
+        let mut row = Vec::new();
+        let mut past = 0;
+        for slot in 0..rows.slot_count() {
+            let Some(b) = rows.row(slot, &mut row) else {
+                continue;
+            };
+            let size = b.abs() + row.iter().map(|c| (c * t).abs()).sum::<f64>();
+            if !size.is_finite() {
+                past += 1;
+                assert!(found.iter().any(|&(_, s)| s == slot), "{t}: slot {slot}");
+            }
+        }
+        assert!(past > 1, "{t}: {past}");
+        assert!(found.iter().any(|&(_, s)| s + 1 == rows.slot_count()));
+    }
+}

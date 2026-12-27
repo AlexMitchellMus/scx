@@ -140,6 +140,53 @@ fn a_solution_is_finite_and_its_rows_are_shown_met() {
     );
 }
 
+/// The terms of `1e308 (y0 - y1) >= 0` are finite at `y = (1, 1)` and cancel, but the sum of their
+/// sizes, the norm the rounding bound is taken from, overflows: the row holds, and is not shown to.
+/// The same row at the size of 1 is met, and the solution is that of the free programme.
+#[test]
+fn a_row_whose_sizes_overflow_in_their_sum_is_not_shown_met() {
+    let solve = |c: f64| {
+        let rows = SparseRows {
+            dense: vec![(vec![c, -c], 0.0)],
+        };
+        compare(&[1.0, 0.0, 0.0, 1.0], &[-1.0, -1.0], &rows)
+    };
+    assert_eq!(solve(1e308), QpOutcome::Infeasible { proven: false });
+    assert_eq!(solve(1.0), QpOutcome::Solved(vec![1.0, 1.0]));
+}
+
+/// `1e308 y >= 1.5e308` is `y >= 1.5`, but the size of its slack's terms is past the doubles: that
+/// says nothing of the row, so it is not taken for met: in the first scan (`y = 1` misses it), nor,
+/// for `1e150 y >= 1.5e308`, in the working set's, by one row or by four side by side.
+#[test]
+fn a_row_whose_slack_overflows_is_not_taken_for_met() {
+    let solve = |g: f64, rows: usize, c: f64, b: f64| {
+        let cm = Matrix::from_row_major(rows, 1, vec![c; rows]).unwrap();
+        let b = vec![b; rows];
+        let rows = DenseRows::new(&cm, &b).unwrap();
+        dual_qp(&square(1, &[1.0]), &[g], &rows, 1e-13)
+            .unwrap()
+            .outcome
+    };
+    // (g, then a row and the same row scaled, whose least y is the last)
+    for (g, [c, b], [least, unit]) in [
+        (-1.0, [1e308, 1.5e308], [1.5, 1.0]),
+        (0.0, [1e150, 1.5e308], [1.5e158, 1.0]),
+    ] {
+        for rows in [1, LANES, LANES + 1] {
+            assert_eq!(
+                solve(g, rows, c, b),
+                QpOutcome::Infeasible { proven: false },
+                "{c} {rows}"
+            );
+            let QpOutcome::Solved(y) = solve(g, rows, unit, least) else {
+                panic!("{c} {rows}")
+            };
+            assert!((y[0] / least - 1.0).abs() < 1e-15, "{c} {rows}: {y:?}");
+        }
+    }
+}
+
 #[test]
 fn a_row_is_violated_only_past_its_rounding() {
     let b = f64::from_bits(1.0_f64.to_bits() + 1);

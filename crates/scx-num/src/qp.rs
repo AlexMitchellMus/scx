@@ -134,7 +134,8 @@ fn row_of(cm: &[f64], i: usize, n: usize) -> Result<&[f64]> {
 
 /// Row `C_i`'s slack `C_i y - b_i` past its own rounding bound: the slack plus
 /// `(n + 1) eps (sum_k |C_ik y_k| + |b_i|)`, the bound of its dot product's rounding. Negative
-/// only where the row is violated by more than its rounding can account for.
+/// only where the row is violated by more than its rounding can account for. Not finite where a
+/// term or a sum of them is past the doubles, which says nothing of the row.
 fn violation(row: &[f64], b: f64, y: &[f64]) -> f64 {
     let mut s = -b;
     let mut size = b.abs();
