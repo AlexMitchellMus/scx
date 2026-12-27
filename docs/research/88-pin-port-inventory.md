@@ -174548,3 +174548,13 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - A ball whose circle ends short of the rim but passes over the rim by less than the resolution touches it there: the union says `Pinched` at that point of the rim, and rightly.
 - pin: solidcore (e5dbdcde30) joins at the zone, cuts nothing and shares nothing up to 1.5e-5; not followed (docs/12 `bodies-the-resolution-deep-in-each-other-left-apart`).
 - Tests: scx-boolean `ball_at_the_zone.rs`, `ball_ring/tests.rs`; scx-ssi `seam_circles.rs`; `thin_lens.rs` changes its answer for a ball on a block at the zone, from the weld to the circle. Acid test 4's `final` and `pair` are held to their truths. sampled: none. retries: none. slow-downs: three exact dot products for a ball's seam on a plane's face with no hit; closed forms only.
+
+## PF10596 as built (12-27, PR #918 by donmahallem and our own commit): a run of seams that runs down is joined
+
+- **The fault.** `scx_stitch::merge_faces` and `join_lines` put a run of line edges on one line (`merge.rs::one_run`) and turn over each edge that runs against it, its uses with it. They did so once per fin. A seam has two fins on one face, so its uses were turned and turned back while the edge itself stayed turned: `write_pcurves` said `LoopOpen` and the seams stayed apart (a bar of two pieces whose axes run down kept 4 edges for 3).
+- **The author's cure.** Each face of the edge is edited once.
+- **Ours, the way back.** Where a face's pcurves cannot be written the run is put back. That wrote them again with the exact writer, which on a face whose circles have no exact pcurve (a NURBS wall, `NeedsFit`) fails as before, and the whole merge ended in `Defect(Draft)`. Now each face's record and each edge's fins are kept from before the run and put back, so the body is the one given, to the bit and with its ids, and the run is reported `MergeLeft::Lines`.
+- **Who else turns uses over.** Every other edit of an edge's faces in scx-stitch (`edges.rs`, `touch.rs`, `own.rs`), scx-brep (`draft/heal.rs`) and scx-repair (`heal.rs`) already takes each face once.
+- **Which seams.** Only line edges are put on one line: cylinders, cones and nets. The seams of spheres and tori are arcs and are joined by `Draft::join_edges_at` where their circles are equal.
+- pin: solidcore joins two edges at a vertex (`stitch.rs::join_edges_at`) and has no step that turns a run over; nothing to port.
+- Tests: scx-stitch `sew.rs`: `two_stacked_bars_with_downward_seams_merge_into_one_bar` (the author's), `a_run_of_seams_joins_whichever_way_each_runs` (bars and cones of 2 to 4 pieces, each piece up or down, 84 bodies), `a_run_that_cannot_be_written_leaves_the_body_as_it_was`. sampled: none. retries: none.
