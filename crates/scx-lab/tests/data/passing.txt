@@ -480,6 +480,7 @@ scx stacked_splines design
 scx stacked_splines one_level
 scx stacked_splines one_level_5
 scx stacked_splines one_level_nurbs
+scx stacked_splines rims
 scx step_edge_pocket one_span
 scx step_edge_pocket slot
 scx tapered_stadium fillet1_raised_1e_3_nurbs
