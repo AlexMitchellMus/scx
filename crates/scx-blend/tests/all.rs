@@ -543,6 +543,7 @@ mod sc_repin_c25_foot_round;
 mod sc_repin_c30_mill;
 mod sc_repin_c31_blends;
 mod sc_repin_c31_booleans;
+mod sc_repin_c36_blends;
 mod sc_round_fit;
 mod sc_sides;
 mod sc_size;

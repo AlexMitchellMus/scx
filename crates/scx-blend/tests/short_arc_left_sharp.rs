@@ -9,7 +9,7 @@
 //! rests on the top and on a side takes the strip of the outline within `d(z)` of that side.
 //! Two picks take the union of two strips; with the arc picked as well the outline moves in by
 //! `d` on both sides and round the arc. The volumes are those areas summed over the height.
-#![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_4, FRAC_PI_6};
 
