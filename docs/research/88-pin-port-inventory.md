@@ -175374,3 +175374,12 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 - **Still refused, before this step, on main too:** the seam through the foot itself, where the blend leaves the side (`TraceError::NoCrossing`; the pin builds most of these), and every varying round of the table, on the cut-away drum as well.
 - Tests: scx-blend `foot_off_a_closed_side`, `insert::chained::tests`. sampled: none. retries: none. slow-downs: none; the piece's judgement takes at most 0.4 percent more instructions a round on these bodies (main 262a8142d7, one core, Sample; 7.74 G against 7.71 G for 3 at 20, the seamless drum).
 - Solidcore bugs: `foot-chamfer-over-rim-rounds-lost-at-the-seam`, `foot-round-folded-on-the-rim-round` (docs/12).
+
+## PR #955 (PF9847) as built (12-27)
+
+- A whole cylinder wall between two planes square to its axis, moved to its axis or past it, comes off with the loops at its ends, a blind hole's floor or a boss's top: `drop::closed_wall`, asked before the ring route in `offset_unsaid`. For the wall alone, and for every face out by one distance. The pin refuses both; Brett's D128 (build and warn) decides, as the flat walls of a square hole already do.
+- A radius left under the resolution goes the same way. One `FaceUsedUp` names the wall and counts the end that goes with it; the changes list both as removed.
+- Refused as before, by the wall's name: a body that is not convex without the wall, or has another curved face. Nothing may reach into the space that closes, and convexity is what tells it.
+- One budget runs through the look at the shape, the deletion, the planes' offset and its check, and a wall declined leaves the rest of it to the route taken instead (`closed_wall`, `offset_standing`). Before, each step had the whole grant again: 24 spent of 12. The walks over faces, uses, loops and edges are stopped on what they pass over too.
+- docs/12: `blind-hole-closed-by-growing-keeps-its-place-empty`, `round-hole-moved-to-its-axis-refused`.
+- sampled: none. retries: none. slow-downs: one look at the asked faces' kinds in every `Join::Extend` offset; the convexity read (12 edges for a block) only where a wall reaches its axis.
