@@ -7,16 +7,17 @@
 
 use std::sync::Arc;
 
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Definition, SpindlePart, Surface};
 
-use super::super::{NodeKind, Traced, intersect_spindles};
+use super::super::{NodeKind, OnSurface, Traced, intersect_spindles};
 use super::*;
 use crate::error::Refusal;
 
@@ -591,6 +592,76 @@ fn a_box_on_another_copy_of_a_net_keeps_its_curve() {
         let (t, _) = cross(&x, &over, Proofs::Sample).unwrap();
         let l = length_on(&t, [&a.2, &b.2]);
         assert!((l - whole).abs() <= 2e-5, "{share:?}: {l} {whole}");
+    }
+}
+
+/// The most a branch's images on the two nets stand off its curve, at 65 places of each, every
+/// one within what the branch states of it. The images are `home` turns out on each net: they are
+/// read there moved back by them, exactly, as far out the reading alone rounds by a step of the
+/// parameter.
+fn images_off(t: &Traced, nets: [&Lemon; 2], home: [f64; 2]) -> f64 {
+    let mut most = 0.0_f64;
+    for br in &t.branches {
+        let d = br.curve.domain();
+        for (((image, net), on), turns) in (br.pcurves.iter().zip(nets))
+            .zip(br.certificate.on_surface)
+            .zip(home)
+        {
+            let (Curve2::Nurbs(c), OnSurface::Within(bound)) = (image, on) else {
+                panic!("a net's image is a spline with a bound");
+            };
+            let by = turns * net.0.domain().u.period().unwrap();
+            let points = c.points().iter().map(|[u, v]| {
+                assert_eq!((u - by) + by, *u);
+                [u - by, *v]
+            });
+            let own = NurbsCurve::new(c.knot_vector().clone(), points.collect(), None).unwrap();
+            for k in 0..=64 {
+                let x = d.min() + d.length() * f64::from(k) / 64.0;
+                let q = br.curve.point(x, Approach::Above).unwrap();
+                let [u, v] = own.point(x, Approach::Above).unwrap();
+                let off = (net.0.point(Point2::new(u, v))).distance(Point3::new(q[0], q[1], q[2]));
+                assert!(off <= bound.mm() + 1e-12, "{off} {bound:?} {turns}");
+                most = most.max(off);
+            }
+        }
+    }
+    most
+}
+
+/// A box wider than a turn has one copy of the curve, cut where the turn read from the box's low
+/// end closes, and nowhere inside it: a foot was given the copy nearest the box's middle, and of two
+/// copies in the box that turned over at a place inside, so the same box two turns on was refused.
+/// A box of one turn that starts on the curve cuts it there.
+#[test]
+fn a_box_wider_than_a_turn_has_one_copy_of_the_curve() {
+    let [a, b] = hair_apart();
+    let (low, high) = (0.5 - 1.652e-7, 0.5 + 1.8e-7);
+    let x = boxed(&a, [0.0, 0.002_159_6, 0.0, low], 0.0);
+    let far = 268_435_456.0;
+    // From where to where the box runs, and the branches: the first jumped inside at two turns on.
+    for (from, to, curves) in [
+        (0.375_976_562_5, 2.375_976_562_5, 1),
+        (0.375_976_562_5, 1.375_976_562_5, 1),
+        (0.875_976_562_5, 1.875_976_562_5, 2),
+        (0.875_976_562_5, 2.875_976_562_5, 2),
+    ] {
+        for turns in [0.0, 2.0, -3.0, far] {
+            let y = boxed(&b, [from, to, high, 1.0], turns);
+            for (first, second, home) in [(&x, &y, [0.0, turns]), (&y, &x, [turns, 0.0])] {
+                let (t, _) = cross(first, second, Proofs::Sample).unwrap();
+                let at = (from, to, turns);
+                assert_eq!(t.branches.len(), curves, "{at:?}");
+                assert_eq!(t.debts().count(), 0, "{at:?}");
+                let seams = t.nodes.iter().filter(|n| n.kind == NodeKind::Seam).count();
+                assert_eq!(seams, curves - 1, "{at:?}");
+                let l = length_on(&t, [&a.2, &b.2]);
+                assert!((l - 0.036_742_132).abs() <= 2e-8, "{at:?}: {l}");
+                // Far out, the parameter's own step is all of it.
+                let off = images_off(&t, [first, second], home);
+                assert!(turns == far || off <= 1e-7, "{at:?}: {off}");
+            }
+        }
     }
 }
 
