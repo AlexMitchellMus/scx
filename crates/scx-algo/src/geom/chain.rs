@@ -280,6 +280,8 @@ pub enum NotOnePath {
     /// Pieces no longer than the reach fit in more than one way as well, or there are more than
     /// [`MAX_SHORT`] of them.
     Ambiguous,
+    /// The sum of their lengths is not finite.
+    TooLong,
 }
 
 impl core::fmt::Display for NotOnePath {
@@ -290,6 +292,7 @@ impl core::fmt::Display for NotOnePath {
             Self::Branch(i) => write!(f, "more than two ends meet at an end of piece {i}"),
             Self::Gap => f.write_str("the pieces stand apart"),
             Self::Ambiguous => f.write_str("short pieces fit in the path in more than one way"),
+            Self::TooLong => f.write_str("the sum of the lengths is not finite"),
         }
     }
 }
@@ -569,13 +572,17 @@ impl Chain {
             return Err(NotOnePath::Empty);
         };
         let ends = [start, end];
+        let length = total(&mut pieces.iter().map(|p| p.length).collect::<Vec<_>>());
+        if !length.is_finite() {
+            return Err(NotOnePath::TooLong);
+        }
         let link = |step: Step| {
             let length = pieces.get(step.index)?.length;
             Some(Link { step, length })
         };
         Ok(Self {
             links: path.into_iter().filter_map(link).collect(),
-            length: total(&mut pieces.iter().map(|p| p.length).collect::<Vec<_>>()),
+            length,
             ends,
         })
     }
@@ -702,6 +709,18 @@ fn shared(paths: &[Vec<Point3>], step: Step) -> Vec<(Point3, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each length is finite but their sum is not, so no place on the path is a fraction of it.
+    #[test]
+    fn a_path_whose_length_overflows_is_refused() {
+        let on = |x: f64, length| Piece {
+            ends: [x, x + 1.0].map(|x| Point3::new(x, 0.0, 0.0)),
+            length,
+        };
+        let of = |length| Chain::of(&[on(0.0, length), on(1.0, length)], 0.1);
+        assert_eq!(of(1e308), Err(NotOnePath::TooLong));
+        assert_eq!(of(8e307).unwrap().length(), 1.6e308);
+    }
 
     /// A path of many pieces needs no more of the thread's stack than a path of one. The stack
     /// here is small, so a call for each piece overflows it.
