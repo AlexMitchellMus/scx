@@ -328,6 +328,7 @@ mod net_seam_turn;
 mod net_slit_chamfer;
 mod net_wall_foot;
 mod net_walls_sized;
+mod nets_far_out;
 mod nose_ledge;
 mod notch;
 mod notch_across_seam;
