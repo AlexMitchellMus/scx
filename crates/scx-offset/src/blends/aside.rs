@@ -23,6 +23,8 @@ use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface};
 
+use crate::read_nets::OwnSurfaces;
+
 use super::{AskSize, BlendWhy, Carried, OffsetError, Route, flat_end, rebuild, stored};
 
 /// The blends taken off before an edit, and the body without them.
@@ -30,6 +32,8 @@ use super::{AskSize, BlendWhy, Carried, OffsetError, Route, flat_end, rebuild, s
 pub(crate) struct Aside {
     carried: Vec<Carried>,
     sharp: Done<scx_local::Deleted>,
+    /// The own surfaces of the body's faces read on nets.
+    own: OwnSurfaces,
 }
 
 impl Aside {
@@ -42,13 +46,28 @@ impl Aside {
         named: &[FaceId],
         cx: &mut Cx<'_>,
     ) -> Result<Option<Self>, OffsetError> {
-        let carried = beside(body, picks, named, cx)?;
+        Self::off_read(body, &OwnSurfaces::new(), picks, named, cx)
+    }
+
+    /// [`Aside::off`] of a body some of whose faces are read on nets, `own` their own surfaces.
+    pub(super) fn off_read(
+        body: &Brep,
+        own: &OwnSurfaces,
+        picks: &[FaceId],
+        named: &[FaceId],
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Self>, OffsetError> {
+        let carried = beside(body, own, picks, named, cx)?;
         if carried.is_empty() {
             return Ok(None);
         }
         let gone = flat_end::with(body, &carried, cx)?;
         let sharp = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-        Ok(Some(Self { carried, sharp }))
+        Ok(Some(Self {
+            carried,
+            sharp,
+            own: own.clone(),
+        }))
     }
 
     /// The body without them.
@@ -72,7 +91,7 @@ impl Aside {
         let mark = cx.scratch.owed_mark();
         let laid = (&[][..], offsetting, MixedPatch::Current);
         let sharp = self.sharp.clone().kind();
-        let mut done = rebuild(body, &self.carried, sharp, laid, cx, edit)?;
+        let mut done = rebuild(body, &self.own, &self.carried, sharp, laid, cx, edit)?;
         done.settle(cx.scratch, mark);
         Ok(done)
     }
@@ -88,6 +107,7 @@ fn across(body: &Brep, f: FaceId) -> BTreeSet<FaceId> {
 
 fn beside(
     body: &Brep,
+    surfaces: &OwnSurfaces,
     picks: &[FaceId],
     named: &[FaceId],
     cx: &mut Cx<'_>,
@@ -133,7 +153,7 @@ fn beside(
         } else if changed.iter().any(|f| own(f) || on(f)) {
             continue;
         }
-        match carry(body, &end, cx)? {
+        match carry(body, surfaces, &end, cx)? {
             Some(c) => out.push(c),
             // The flat hides the round that follows, which would be left behind: one of two rims
             // wider than the upright round between them, joined where they pass it.
@@ -150,6 +170,7 @@ fn beside(
 /// where it is none.
 pub(super) fn piece_of(
     body: &Brep,
+    surfaces: &OwnSurfaces,
     c: &Carried,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Carried>, OffsetError> {
@@ -167,21 +188,26 @@ pub(super) fn piece_of(
         if let Some(end) = read.map_err(flat_end::spent)?
             && end.over == Some(c.face)
         {
-            return carry(body, &end, cx);
+            return carry(body, surfaces, &end, cx);
         }
     }
     Ok(None)
 }
 
 /// The blend that stops in `end`, as it is made again; `None` where it is not read as one.
-fn carry(body: &Brep, end: &SquareEnd, cx: &mut Cx<'_>) -> Result<Option<Carried>, OffsetError> {
+fn carry(
+    body: &Brep,
+    surfaces: &OwnSurfaces,
+    end: &SquareEnd,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Carried>, OffsetError> {
     let Some(face) = body.face(end.blend) else {
         return Ok(None);
     };
     let mut supports = end.supports;
     let (size, section) = match face.surface() {
         Surface::Procedural(p) => match p.definition() {
-            Definition::Blend(b) => match stored(body, end.blend, b)? {
+            Definition::Blend(b) => match stored(body, surfaces, end.blend, b)? {
                 Some((on, size, section)) => {
                     supports = on;
                     (size, section)

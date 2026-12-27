@@ -187,7 +187,7 @@ fn found(
     let mut out: Vec<Carried> = Vec::new();
     for c in found_each(body, own, asks, moves, how, cx)? {
         // the last piece of a blend before its square end is that blend (row PF9234)
-        let c = match aside::piece_of(body, &c, cx)? {
+        let c = match aside::piece_of(body, own, &c, cx)? {
             Some(whole) if !c.picked => whole,
             _ => c,
         };
@@ -2254,7 +2254,7 @@ pub(crate) fn with_blends(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Gated>, OffsetError> {
-    if let Some(off) = aside_of(body, asks, offsetting, cx)? {
+    if let Some(off) = aside_of(body, own, asks, offsetting, cx)? {
         return off
             .back(body, offsetting, cx, |b, cx| {
                 match with_blends(b, own, asks, offsetting, cx)? {
@@ -2339,6 +2339,7 @@ pub(crate) fn with_blends(
 /// where the body is offset whole: every blend goes with it.
 fn aside_of(
     body: &Brep,
+    own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
@@ -2347,7 +2348,7 @@ fn aside_of(
         return Ok(None);
     }
     let picks: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    Aside::off(body, &picks, &[], cx)
+    Aside::off_read(body, own, &picks, &[], cx)
 }
 
 /// The followed rounds of `carried` a side moved in can cut instead: lone cylinder rounds on a
