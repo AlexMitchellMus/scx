@@ -1313,3 +1313,78 @@ fn a_small_segment_as_it_is_written() {
         near(measure(&b.body).volume, 54.0 * PI, 54.0 * PI, large);
     }
 }
+
+/// One curve of 20 mm in two segments, each in the other and each said to take its own length of the
+/// parameter: half of the outer is half of the curve, however small or large the two are, also where
+/// their product is less than any double, or has too few bits left, or is more than any. And from the
+/// other end. The sum of the volumes is not enough: what is swept may be another half.
+#[test]
+fn a_segment_in_a_segment() {
+    let draw = |[inner, outer]: [f64; 2], same: bool, span: [f64; 2]| {
+        let mut d = Drawing::new(PLAIN);
+        let line = d.polyline(&[[0.0; 3], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0]]);
+        let mut of = line;
+        for (takes, sense) in [(inner, "T"), (outer, if same { "T" } else { "F" })] {
+            let segment = d.add(&format!(
+                "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.{sense}.,#{of},{takes:?})"
+            ));
+            of = d.add(&format!("COMPOSITE_CURVE('',(#{segment}),.F.)"));
+        }
+        spoilt(&d, of, TUBE, span)
+    };
+    for lengths in [
+        [2.0, 2.0],
+        [1e-100, 1e-100],
+        [1e-160, 1e-160],
+        [1e-200, 1e-200],
+        [1e-200, 1e-160],
+        [1e-300, 7.0],
+        [1e305, 1e8],
+        [1e305, 1e-305],
+    ] {
+        let outer = lengths[1];
+        for (same, span, from) in [
+            (true, [0.0, outer / 2.0], 0.0),
+            (true, [outer / 2.0, outer], 10.0),
+            (false, [0.0, outer / 2.0], 10.0),
+            (true, [outer / 4.0, outer * 0.75], 5.0),
+        ] {
+            let what = format!("{lengths:?} {same} {span:?}");
+            let got = read(&draw(lengths, same, span));
+            let b = got.built.iter().find(|b| b.entity == 40);
+            let b = b.unwrap_or_else(|| panic!("{what}: {:?}", got.unbuilt));
+            assert_eq!(b.notes, [], "{what}");
+            let m = measure(&b.body);
+            near(m.volume, 30.0 * PI, 30.0 * PI, &what);
+            near(m.centroid().unwrap().x, from + 5.0, 10.0, &what);
+        }
+    }
+    // Three times the least double of all has no half that is one.
+    let least = f64::from_bits(1);
+    let why = unbuilt(&draw([3.0 * least; 2], true, [0.0, least]));
+    assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
+}
+
+/// A segment that takes less of the parameter than what is known of the ones before it is never left
+/// out without a word: 10 mm that take 1e-40 between two of 1/3 and more, which is no double.
+#[test]
+fn a_segment_that_is_lost() {
+    let mut d = Drawing::new(PLAIN);
+    let mut ids = Vec::new();
+    for (k, takes) in (0_u32..).zip([0.1, 0.2, 1e-40, 0.1]) {
+        let x = 10.0 * f64::from(k);
+        let line = d.polyline(&[[x, 0.0, 0.0], [x + 10.0, 0.0, 0.0]]);
+        let id = d.add(&format!(
+            "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{line},{takes:?})"
+        ));
+        ids.push(format!("#{id}"));
+    }
+    let of = d.add(&format!("COMPOSITE_CURVE('',({}),.F.)", ids.join(",")));
+    // Its place is known well enough for ends that are elsewhere.
+    let got = read(&spoilt(&d, of, TUBE, [0.05, 0.35]));
+    let b = got.built.iter().find(|b| b.entity == 40);
+    let b = b.unwrap_or_else(|| panic!("{:?}", got.unbuilt));
+    let m = measure(&b.body);
+    near(m.volume, 90.0 * PI, 90.0 * PI, "from 5 to 35");
+    near(m.centroid().unwrap().x, 20.0, 30.0, "from 5 to 35");
+}

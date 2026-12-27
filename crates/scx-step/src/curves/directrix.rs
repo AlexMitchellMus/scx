@@ -55,15 +55,15 @@ impl Stretch {
     }
 
     /// How far (mm) any point of the disc of `radius` that faces along it is at most from where it is
-    /// at its first point, or at its `last`, over so much (`off`) of its parameter next to that. `None`
+    /// at its first point, or at its `last`, over so much (`part`, 1 for all) of it next to that. `None`
     /// where that is not known.
     ///
     /// On a circle the disc turns about the centre, so its rim goes farther than the curve. A spline is
     /// one where a disc is swept along it, and else is refused for what it is: there it is the curve
     /// alone that is asked.
-    fn reaches(&self, off: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
+    fn reaches(&self, part: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
         let CurvePiece { curve, range: r } = &self.piece;
-        let of = r.length() * (off / self.params());
+        let of = r.length() * part;
         if let Some(pace) = pace(&self.piece, radius).filter(|_| self.even) {
             return Some(of * pace);
         }
@@ -335,7 +335,7 @@ impl Directrix<'_> {
                 end = self.stretches(parent, same == up, depth + 1, cx, start, out)?;
                 if let Some(said) = length_of(ex, segment)? {
                     let (own, said) = (end.minus(start), At::of(said));
-                    let place = |t: At| start.plus(t.minus(start).times(said).over(own));
+                    let place = |t: At| start.plus(t.minus(start).times_over(said, own));
                     end = start.plus(said);
                     let of = out.get_mut(first..).unwrap_or_default();
                     for s in &mut *of {
@@ -472,37 +472,58 @@ enum End {
     At(At),
 }
 
-/// Where the parameter `t` is on the stretch `s`: 0 at its start, and all that it takes at its end;
-/// less or more where it is not on it. The same as an end where the numbers do not tell them apart.
+/// Where a parameter is from a stretch.
+#[derive(Clone, Copy)]
+enum Place {
+    Before,
+    /// So much of it from its start: 0 there, and 1 at its end.
+    On(f64),
+    After,
+}
+
+/// Where the parameter `t` is from the stretch `s`, and how far (mm) the disc of `radius` may be from
+/// there at most. The same as an end where the numbers do not tell them apart; where they do not tell
+/// the ends apart either, all that the stretch is long is in doubt.
 ///
-/// None where they leave the disc of `radius` more than `zone` in doubt.
-fn on(s: &Stretch, t: At, [radius, zone]: [f64; 2]) -> Option<f64> {
+/// None where they leave more than `zone` in doubt, or it is not known how much.
+fn on(s: &Stretch, t: At, [radius, zone]: [f64; 2]) -> Option<(Place, f64)> {
     let [lo, hi] = s.over;
     let (after, before) = (t.minus(lo), hi.minus(t));
-    let params = s.params();
-    if after.value() < -after.off() || before.value() < -before.off() {
-        return Some(after.value());
+    let doubt = after.off().max(before.off());
+    if !doubt.is_finite() {
+        return None;
+    }
+    if after.value() < -after.off() {
+        return Some((Place::Before, 0.0));
+    }
+    if before.value() < -before.off() {
+        return Some((Place::After, 0.0));
     }
     let edge = if after.value() <= after.off() {
         Some(0.0)
     } else {
-        (before.value() <= before.off()).then_some(params)
+        (before.value() <= before.off()).then_some(1.0)
+    };
+    let params = s.params();
+    let part = |of: f64| {
+        if of < params { of / params } else { 1.0 }
     };
     // And what the parameter of the piece itself is rounded by there.
     let r = s.piece.range;
     let own = if edge.is_some() {
         0.0
     } else {
-        2.0 * f64::EPSILON * r.min().abs().max(r.max().abs()) / r.length() * params
+        2.0 * f64::EPSILON * r.min().abs().max(r.max().abs()) / r.length()
     };
-    let by = 2.0 * after.off().max(before.off()) + own;
+    let at = Place::On(edge.unwrap_or_else(|| part(after.value())));
     // Nothing is in doubt where the file's own numbers meet at an end.
-    let known = by == 0.0 || {
-        let at = |last| s.reaches(by.min(params), last, [radius, zone]);
-        let most = at(false).zip(at(true)).map(|(a, b)| a.max(b));
-        most.is_some_and(|most| most <= zone)
-    };
-    known.then(|| edge.unwrap_or_else(|| after.value()))
+    if doubt == 0.0 && own == 0.0 {
+        return Some((at, 0.0));
+    }
+    let by = (part(2.0 * doubt) + own).min(1.0);
+    let of = |last| s.reaches(by, last, [radius, zone]);
+    let most = of(false).zip(of(true)).map(|(a, b)| a.max(b))?;
+    (most <= zone).then_some((at, most))
 }
 
 /// The parts of `all`, the stretches of the curve `#id`, between its parameters `span`, which count
@@ -525,7 +546,9 @@ fn cut(
     // there; any distance where that is farther than the stretch there is long.
     let apart = |s: &Stretch, past: At, last: bool| {
         let off = past.value().abs() + past.off();
-        let near = (off <= s.params()).then(|| s.reaches(off, last, [radius, zone]));
+        let params = s.params();
+        let part = if off == 0.0 { 0.0 } else { off / params };
+        let near = (off <= params).then(|| s.reaches(part, last, [radius, zone]));
         near.flatten().unwrap_or(f64::INFINITY)
     };
     let closes = start.piece.ends()[0].distance(end.piece.ends()[1]) <= allowed;
@@ -540,6 +563,9 @@ fn cut(
         is_end(moved[1], past[1], end),
     ];
     for (past, is_end) in past.into_iter().zip(is_ends) {
+        if !is_end && !past.off().is_finite() {
+            return fault(id, DirectrixFault::Unsure);
+        }
         // `NaN` is on no curve.
         let on = past.value() <= past.off();
         if !is_end && !on {
@@ -549,13 +575,16 @@ fn cut(
     let [from, to] = [(from, is_ends[0]), (to, is_ends[1])]
         .map(|(t, is_end)| if is_end { End::Curve } else { End::At(t) });
     let mut out = Vec::new();
+    // How far (mm) the disc may be from each end in all: stretches one after another whose ends the
+    // numbers do not tell apart may each be short, and are not together.
+    let mut doubt = [0.0; 2];
     for mut s in all {
-        let params = s.params();
-        let place = |end: End, whole: f64| match end {
-            End::Curve => Some(whole),
+        let place = |end: End, whole: Place| match end {
+            End::Curve => Some((whole, 0.0)),
             End::At(t) => on(&s, t, [radius, zone]),
         };
-        let (Some(a), Some(b)) = (place(from, 0.0), place(to, params)) else {
+        let ends = place(from, Place::Before).zip(place(to, Place::After));
+        let Some([(from, a), (to, b)]) = ends.map(<[_; 2]>::from) else {
             // How far a disc is on a spline that does not run evenly is not known.
             let cause = if s.even {
                 DirectrixFault::Unsure
@@ -564,17 +593,31 @@ fn cut(
             };
             return fault(s.entity, cause);
         };
-        if a >= params || b <= 0.0 {
+        doubt = [doubt[0] + a, doubt[1] + b];
+        if doubt.iter().any(|by| *by > zone) {
+            return fault(s.entity, DirectrixFault::Unsure);
+        }
+        let from = match from {
+            Place::Before => 0.0,
+            Place::On(at) => at,
+            Place::After => continue,
+        };
+        let to = match to {
+            Place::Before => continue,
+            Place::On(at) => at,
+            Place::After => 1.0,
+        };
+        if from >= 1.0 || to <= 0.0 {
             continue;
         }
-        if a > 0.0 || b < params {
+        if from > 0.0 || to < 1.0 {
             if !s.even {
                 return fault(s.entity, DirectrixFault::Kind);
             }
             let r = s.piece.range;
-            let at = |t: f64| r.min() + r.length() * (t / params);
-            let start = if a > 0.0 { at(a) } else { r.min() };
-            let end = if b < params { at(b) } else { r.max() };
+            let at = |part: f64| r.min() + r.length() * part;
+            let start = if from > 0.0 { at(from) } else { r.min() };
+            let end = if to < 1.0 { at(to) } else { r.max() };
             let Some(range) = Extent1d::new(start, end) else {
                 continue;
             };
