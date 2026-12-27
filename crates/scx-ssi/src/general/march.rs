@@ -9452,7 +9452,8 @@ mod start_tests {
                 None,
                 &mut budget,
                 &stop,
-            );
+            )
+            .unwrap();
             // The start, the seed on the way, and the two ends on the rims.
             for (x, used, aside) in [
                 (0.3, true, false),
@@ -9522,7 +9523,8 @@ mod start_tests {
             None,
             &mut budget,
             &stop,
-        );
+        )
+        .unwrap();
         m.rule = Rule::SAMPLED.at_starts();
         for (x, aside) in [(-0.01, false), (-0.001, true)] {
             let uv = [Point2::new(x, -0.001 * x); 2];
