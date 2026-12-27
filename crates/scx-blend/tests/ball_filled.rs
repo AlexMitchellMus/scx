@@ -85,6 +85,98 @@ fn ball(r: f64) -> f64 {
     4.0 / 3.0 * PI * r * r * r
 }
 
+/// #648. Cut the sphere as in the original four cases. Changing its axis
+/// moves its seam and poles without changing the solid or its round.
+fn hemisphere(z: Vec3, x: Vec3) -> (Brep, Vec<EdgeId>) {
+    let frame = Frame::new(Point3::ORIGIN, z, x).unwrap();
+    let sphere = with_cx(|cx| scx_make::sphere(&frame, mm(10.), cx).unwrap().body);
+    let half = cut(&sphere, &block([-20.; 3], [40., 40., 20.]));
+    let rim: Vec<_> = half
+        .edges()
+        .filter_map(|e| {
+            let [a, b] = half.edge_face_pair(e.id())?;
+            (a != b).then_some(e.id())
+        })
+        .collect();
+    assert!(!rim.is_empty());
+    (half, rim)
+}
+
+#[test]
+fn the_whole_rim_at_half_the_radius_leaves_one_ball() {
+    for (z, x) in [
+        (Vec3::Z, Vec3::X),
+        (Vec3::X, Vec3::Y),
+        (Vec3::Y, -Vec3::X),
+        (Vec3::new(1., 1., 1.), Vec3::new(-1., 1., 0.)),
+    ] {
+        let (half, rim) = hemisphere(z, x);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let made = round(&half, rim.clone(), 5., proofs).unwrap();
+            let out = &made.done.body;
+            assert_eq!(out.faces().len(), 1);
+            let Surface::Sphere(s) = out.faces().next().unwrap().surface() else {
+                panic!("expected the inscribed sphere");
+            };
+            assert_eq!(s.radius(), mm(5.));
+            assert_eq!(s.frame().origin(), Point3::new(0., 0., 5.));
+            assert!((vol(out) - ball(5.)).abs() < 1e-6);
+            every_edge_named("hemisphere", &rim, &made);
+            let faces = &made.done.changes.faces;
+            assert_eq!(faces.removed.len(), 2);
+            assert_eq!(faces.created.len(), 1);
+            let (_, origins) = faces.created.first().unwrap();
+            for e in &rim {
+                assert!(origins.contains(Origin::Edge(*e)));
+            }
+            let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full).unwrap());
+            assert!(
+                report.is_clean() && report.class == Class::Solid,
+                "{report:?}"
+            );
+        }
+    }
+}
+
+/// Past the limit the two offsets no longer meet. Do not silently
+/// substitute the inscribed ball.
+#[test]
+fn a_ball_too_large_for_the_hemisphere_is_refused() {
+    let (half, rim) = hemisphere(Vec3::Z, Vec3::X);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let error = round(&half, rim.clone(), 5.0001, proofs).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Refused, "{error:?}");
+        assert!(
+            matches!(error, InsertError::TooLarge { fits: 5.0, .. }),
+            "{error:?}"
+        );
+    }
+}
+
+/// Below the limit the centre still travels on a circle of radius
+/// a = sqrt(100 - 20r). Integrate pi (a + sqrt(r² - (z-r)²))² from 0
+/// to the contact height 10r/(10-r), then add the spherical cap above.
+#[test]
+fn below_half_the_radius_the_flat_and_dome_remain() {
+    let (half, rim) = hemisphere(Vec3::Z, Vec3::X);
+    for (r, want) in [(1., 2_078.830_062_015_979), (4.9999, 534.664_304_160_777)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let made = round(&half, rim.clone(), r, proofs).unwrap();
+            let out = &made.done.body;
+            assert!(
+                out.faces()
+                    .any(|f| matches!(f.surface(), Surface::Plane(_)))
+            );
+            assert!(
+                out.faces()
+                    .any(|f| matches!(f.surface(), Surface::Sphere(_)))
+            );
+            let got = vol(out);
+            assert!((got - want).abs() < 1e-5, "{r}: {got} {want}");
+        }
+    }
+}
+
 #[test]
 fn a_cube_rounded_by_half_its_side_is_the_ball() {
     for at in [[0.0; 3], [1000.0, -500.0, 300.0]] {
