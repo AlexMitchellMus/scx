@@ -592,22 +592,54 @@ again from its definition at 512 bits and compare the bits. CORE-MATH's code was
 
 ### 4.3 `sin`, `cos`, `sin_cos`, `tan`
 
-The reduction: no double lies within `2^-60.89` of a multiple of `pi/2`. So the reduced argument's
-relative error is at most `2^-66.4` for the fast kernel. For the precise kernel it is `2^-104`
-relative plus `2^-127.3` absolute. The old module doc claimed `2^-120` absolute, which was untrue.
+The reduction: the reduced argument is within `2^-102` relative plus `2^-127` absolute. No double lies within
+`2^-60.89` of a multiple of `pi/2`. The proof uses only that the reduced argument is at least `2^-63` in size. So its
+relative error is at most `2^-63.9` for the fast kernel. The largest seen is `2^-68.2`.
 
 | path | bound | radius / test | seen |
 |---|---|---|---|
-| fast kernel (doubles) | `2^-61.93` with the reduction | `e = 1 + 2^-6`, good for `2^-60.02` | `2^-65.4` |
-| precise double-double | `2^-82.6` | ball `2^-81.5 |h| + 2^-126` | |
+| fast kernel (doubles) | `2^-61` with the reduction | `e = 1 + 2^-6`, good for `2^-60.02` | `2^-65.4` |
+| precise double-double | `2^-82.4` | ball `2^-81.5 |h| + 2^-126` | |
+
+These are the bounds of the proof. By hand, the first estimates were `2^-61.93` and `2^-82.6`. For `tan`, the proof
+takes `2^-60.09` for the fast kernel, with the same test.
 
 The old `2^-63` middle kernel was replaced. As a middle stage its `2^-64.5` radius sent 0.2-0.5%
 of calls to the fallback. `sin` now takes the fast path, which only `cos` had before. `tan`
 divides the fast pair and runs the same test.
 
+**12-27: the slow paths of `sin`, `cos`, `sin_cos`, `tan`, `sind`, `cosd` and `sincosd` have a proof too.** The
+code in `trig.rs` and `degrees.rs` now has the text that is proved. The results have the same bits as before.
+
+- **The form.** Each slow path of `trig.rs` is in two parts. `sin_if`, `cos_if`, `sin_cos_if` and `tan_if` have the
+  two double-double phases, and give a value or none. Where they give none, `*_rare` calls the last phase.
+- **The reduction from `2^20` up** has the same bits of `2/pi`. It cuts the fraction into three parts of 43, 43 and
+  42 bits, which are exact doubles. Before, it changed a signed number of 128 bits to a double two times.
+- **`sin_cos_rare`** reduces each argument. Before, it did not reduce an argument below `pi/4`.
+- **The reduction in degrees from `2^52` up** uses that `2^s` mod 360 repeats with the period 12 from `s = 3`. So one
+  shift takes the place of a loop.
+- **A tiny rest in degrees.** Below `2^-45`, `sind` takes the angle in radians as its sine. Before, this limit was
+  `2^-900`, and the kernels took the arguments between the two.
+- **What is proved.** For each argument, each function ends without a panic. A value of a double-double phase is the
+  double nearest to the true value. A value of the last phase has the promise of §4.0. A NaN, an infinity and an exact
+  zero have their special results.
+- **Where the proof is.** <https://github.com/mattiasgronlund/scx-profs>, tag `slow-1`: `proofs/fmath_trig_rare`,
+  `proofs/fmath_degrees_rare` and `proofs/fmath_trig_last`. `proofs/fmath_trig` has the fast paths. It joins them with
+  the slow paths in one promise for each function.
+- **What is not proved.** The product without an FMA, `two_prod_split`, which wasm32 uses in the fast paths and in the
+  double-double phases. Of `sin_cos_terms`, the proof covers the three doubles of `accurate::sin_quadrant_terms`,
+  whose sum is within `2^-159` of the true value, but not the function itself. Tests cover these parts.
+- **How to run it again.** As in §4.0.
+
+- **Time.** MEASURED 2026-12-27, before and after the changes of 12-27, with the new last phase (§4.0), on a Ryzen 9
+  3900X, one core pinned. On the vendored worst cases, `sin`, `cos`, `sin_cos` and `tan` take 21% less time on x86-64
+  and 24% less on wasm32. `tan` has the slowest set: 11.9 to 9.4 µs on x86-64, and 39 to 30 µs on wasm32. In the last
+  phase, the functions of degrees take 20 to 21% less on x86-64 and 24% less on wasm32. Where the double-double phases
+  decide, the times are the same within 4%.
+
 **12-26: `sin`, `cos` and `sin_cos` have a fast path of their own**, in `wave.rs`, for `|x| <= 2048`. The
-text above holds for `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` in `trig.rs`. These four are
-the functions from before, with the same code. They take the arguments that the fast paths leave.
+bounds in the table above are of `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare` in `trig.rs`. These four
+take the arguments that the fast paths leave.
 
 - **The reduction** is `x = k pi/128 + y + yl`, with `pi/128` in three parts. The first two products with `k`
   are exact, and so is the first difference. The size of `y + yl` is about `pi/256` at most.
@@ -624,10 +656,9 @@ the functions from before, with the same code. They take the arguments that the 
 - **A tiny argument.** Below `2^-27` in size, also for 0, the sine is the argument and the cosine is 1. The
   functions return them at once, as the functions from before do. The proof covers this.
 - **What the fast path leaves.** The rounding test fails for less than 1 in 100 arguments in `[-4, 4]`. A
-  result below `2^-27` of another argument also goes to the function from before, and so does an argument
-  above 2048.
-- **The last phase does not change.** `accurate::sin_quadrant` takes what the two double-double phases leave:
-  128 bits, and then 512. It is the same code as before.
+  result below `2^-27` of another argument also goes to the slow path, and so does an argument above 2048.
+- **The last phase.** `accurate::sin_quadrant` takes what the two double-double phases leave: 128 bits, and then
+  512.
 - **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
   argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst
   cases of each function, 128 bits decide 487 (`sin`) and 488 (`cos`), and 512 bits decide all others. If
@@ -635,24 +666,23 @@ the functions from before, with the same code. They take the arguments that the 
 - **The time has a limit.** A call of `sin` or `cos` makes at most two evaluations, at 128 and at 512 bits. A
   call of `sin_cos` makes at most two for each of its results. The functions before had the same limit.
   The slowest call seen, MEASURED 2026-12-26 on the vendored worst cases: 13 µs on x86-64 and 42 µs on
-  wasm32, for each of the three functions, before and now.
+  wasm32, for each of the three functions, before and after. This is of the slow paths before 12-27.
 - **What is proved.** A proof in Rattle (<https://github.com/anthropics/rattle>) is about the text here:
   <https://github.com/mattiasgronlund/scx-profs>, tag `trig-2`. A value that the fast path returns is the
   double nearest to the true value. The proof covers the three functions, all that they call in `wave.rs`,
   and the table, on the targets where `two_prod_err` is a `mul_add` (x86-64, aarch64). A script compares the two texts.
-- **What is not proved.** The three `*_rare` functions and `accurate::sin_quadrant` as they are here (the
-  repository has proofs of later texts of them), and the product without an FMA, `two_prod_split`, which
-  wasm32 uses. Tests cover these parts.
-- **How to run it again.** In a checkout of that tag, `python3 proofs/compare.py --part trig --scx SCX`
-  compares the texts; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a built
-  Rattle, and its `README.md` says how to build it.
+- **What is not proved.** The product without an FMA, `two_prod_split`, which wasm32 uses. Tests cover it. The
+  tag `slow-1` has the proof of the three `*_rare` functions and of `accurate::sin_quadrant` (see above).
+- **How to run it again.** In a checkout of the tag `trig-2`, `python3 proofs/compare.py --part trig --scx SCX`
+  compares the texts of the fast paths; it needs only Python. `proofs/check.sh RATTLE` checks the proof; it needs a
+  built Rattle, and its `README.md` says how to build it.
 - **The source.** The fast path was written for this repository. `docs/06-licence-and-source.md` has an entry.
 - **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,
   101 million on `x86-64-v3` and 52 million on `wasm32-wasip1`. These include the vendored worst cases.
   The `sin`, `cos` and `sin_cos` rows of §6 are of the functions before.
 
 **12-26: `tan` has a fast path of its own**, also in `wave.rs` and for `|x| <= 2048`. It divides the pair of
-the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from before, with the same code.
+the sine by the pair of the cosine. `tan_rare` in `trig.rs` takes the arguments that it leaves.
 
 - **The division** (`quotient`) takes `q`, near the quotient of the two high parts. It then adds what `q` times
   the cosine leaves of the sine, divided by the cosine. One reciprocal serves for both divisions.
@@ -667,19 +697,18 @@ the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from
   1,000 vendored worst cases, it takes 984.
 - **A tiny argument.** Below `2^-27` in size, also for 0, the tangent is the argument, and `tan` returns it at
   once, as the function from before does. The proof covers this.
-- **The last phase does not change.** `accurate::tan` takes what the two double-double phases leave: 128 bits,
-  and then 512. It is the same code as before.
+- **The last phase.** `accurate::tan` takes what the two double-double phases leave: 128 bits, and then 512.
 - **What decides at the limit.** No result is a midpoint of two doubles (§5), so some precision decides each
   argument. It is not proved that 512 bits are sufficient for each double. Of the 1,000 vendored worst cases,
   128 bits decide 504, and 512 bits decide the other 496. If 512 bits did not decide, `ziv` would return its
   512-bit value rounded.
 - **The time has a limit.** A call makes at most two evaluations, at 128 and at 512 bits, as before. The slowest
   call seen, MEASURED 2026-12-26 on the vendored worst cases: 27 µs on x86-64 and 88 µs on wasm32 (before:
-  27 µs and 87 µs).
+  27 µs and 87 µs). This is of the slow path before 12-27.
 - **What is proved.** The same proof repository, tag `tan-2`. A value that the fast path returns is the double
   nearest to the true value, on the targets where `two_prod_err` is a `mul_add`.
-- **What is not proved.** `tan_rare` and `accurate::tan` as they are here (the repository has proofs of later
-  texts of them), and `two_prod_split`, which wasm32 uses. Tests cover these parts.
+- **What is not proved.** `two_prod_split`, which wasm32 uses. Tests cover it. The tag `slow-1` has the proof of
+  `tan_rare` and of `accurate::tan` (see above).
 - **How to run it again.** As for `sin`, in a checkout of the tag `tan-2`, with `--part tan`. This part also
   covers `sin`, `cos` and `sin_cos`.
 - **The source.** The fast path was written for this repository. The division has the form of `dd::div`, which
@@ -690,8 +719,8 @@ the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from
   52 million on `wasm32-wasip1`, with the vendored worst cases. The `tan` row of §6 is of the function before.
 
 **12-26: `sind`, `cosd` and `sincosd` use the same table and the same sum**, in `wave.rs`, for `|x| <= 2^17`
-degrees. `sind_rare`, `cosd_rare` and `sincosd_rare` in `degrees.rs` are the functions from before, with the
-same code. They take the arguments that the fast path leaves. The module docs there give their bounds.
+degrees. `sind_rare`, `cosd_rare` and `sincosd_rare` in `degrees.rs` take the arguments that the fast path leaves.
+The module docs there give their bounds.
 
 - **The reduction** is `x = k 45/32 + r`, because 45/32 degrees are `pi/128`. The product and the difference
   are exact. So only `r pi/180` has an error, and it is a pair within `2^-103` of its value.
@@ -705,10 +734,10 @@ same code. They take the arguments that the fast path leaves. The module docs th
   million inputs of each function. The constants and the four entries were computed again with integers of 400 bits,
   with the same bits.
 - **What the fast path leaves.** The rounding test of `sind` fails for 7,813 of 1,000,000 random arguments in
-  `[-360, 360]`. A result below `2^-27` that is not at a multiple of 90 also goes to the function from before.
+  `[-360, 360]`. A result below `2^-27` that is not at a multiple of 90 also goes to the slow path.
   An argument above `2^17` in size, or below `2^-27` and not 0, goes there at once.
-- **The last phase does not change.** `accurate::sin_quadrant_deg` takes what the two double-double phases
-  leave: 128 bits, and then 512. It is the same code as before.
+- **The last phase.** `accurate::sin_quadrant_deg` takes what the two double-double phases leave: 128 bits, and
+  then 512.
 - **What decides at the limit.** No result is a midpoint of two doubles: the sine of a rational number of
   degrees is irrational, or 0, `±1/2` or `±1` (Niven). So some precision decides each argument. It is not
   proved that 512 bits are sufficient for each double, and CORE-MATH's vendored files have no cases for these
@@ -718,14 +747,14 @@ same code. They take the arguments that the fast path leaves. The module docs th
 - **The time has a limit.** A call of `sind` or `cosd` makes at most two evaluations, at 128 and at 512 bits. A
   call of `sincosd` makes at most two for each of its results. The functions before had the same limit.
   The slowest call seen, MEASURED 2026-12-26 on 514 arguments that reach the last phase or come near it:
-  13 µs on x86-64 and 42 µs on wasm32 (before: 14 µs and 46 µs).
+  13 µs on x86-64 and 42 µs on wasm32 (before: 14 µs and 46 µs). This is of the slow paths before 12-27.
 - **What is proved.** The proof of `sin` covers these fast paths too: a value that the fast path returns is
   the double nearest to the true value, and a zero has the correct sign. It is at the tag `degrees-3` of the
   same repository, and holds on the same targets.
-- **What is not proved.** `sind_rare`, `cosd_rare`, `sincosd_rare` and `accurate::sin_quadrant_deg` as they are
-  here (the repository has proofs of later texts of them), and `two_prod_split`. Tests cover these parts.
-- **How to run it again.** As for `sin`, with `--part degrees`. That part also covers `sin`, `cos` and
-  `sin_cos`.
+- **What is not proved.** `two_prod_split`, which wasm32 uses. Tests cover it. The tag `slow-1` has the proof of
+  `sind_rare`, `cosd_rare`, `sincosd_rare` and `accurate::sin_quadrant_deg` (see above).
+- **How to run it again.** As for `sin`, in a checkout of the tag `degrees-3`, with `--part degrees`. That part
+  also covers `sin`, `cos` and `sin_cos`.
 - **The source.** The fast path was written for this repository. No code, constant or table of it is from
   Fushimi, Rattle or CORE-MATH. Fushimi and Rattle have no function of an angle in degrees.
 - **Seen.** The functions before and these agree bit for bit on 100 million inputs for each function on x86-64,

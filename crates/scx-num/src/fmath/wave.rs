@@ -4,7 +4,7 @@
 //! They follow a version with a proof (research note 70, section 4.3, says where it is and what
 //! it covers), so the names, the expressions and the order of the operations stay as they are.
 //! A value that a fast path returns is the double nearest to the true value. The functions in
-//! `trig` take the arguments that the rounding test leaves.
+//! `trig` take the arguments that the rounding test leaves. They have a proof too.
 //!
 //! In `sin`, `cos`, `sin_cos` and `tan`, an argument below `2^-27` in size, also 0, has its result at
 //! once. The proof covers this too.
@@ -327,8 +327,8 @@ mod tests {
         !(x.abs() <= MOST && LEAST <= h.abs() && LEAST <= g.abs() && q + r * CLEAR == q)
     }
 
-    /// Checks the four functions bit for bit, at `x` and at `-x`, against the functions as they
-    /// were before the fast path, which are the `*_rare` functions.
+    /// Checks the four functions bit for bit, at `x` and at `-x`, against the rare paths alone,
+    /// which are the `*_rare` functions.
     fn check(x: f64) {
         for x in [x, -x] {
             assert_eq!(tan(x).to_bits(), tan_rare(x).to_bits(), "tan({x:e})");
@@ -380,7 +380,7 @@ mod tests {
             }
         }
         for (name, left) in [("sin", left), ("tan", tan_left)] {
-            println!("{name}: {left} of {near} inputs in [-4, 4] left to the function before");
+            println!("{name}: {left} of {near} inputs in [-4, 4] left to the rare path");
             assert!(left < near / 50 + 10, "{name}: {left} of {near}");
         }
         // The doubles next to each multiple of pi/2: the zeros and the largest values of `tan`.
@@ -450,7 +450,7 @@ mod tests {
                 left += u64::from(fast_sind(x).is_none());
             }
         }
-        println!("sind: {left} of {near} inputs in [-360, 360] left to the function before");
+        println!("sind: {left} of {near} inputs in [-360, 360] left to the rare path");
         assert!(left < near / 50 + 10, "{left} of {near}");
         for _ in 0..n / 4 {
             check_degrees(log_uniform(&mut r, -1074.0, 1024.0));
@@ -470,7 +470,9 @@ mod tests {
             360.0,
             // The limit between the two reductions of `degrees`.
             pow2(52),
-            // The limit for the scaled product of `degrees`.
+            // Below this, `degrees` takes the scaled product as the sine.
+            pow2(-45),
+            // Below this, a product without the scale would lose bits.
             pow2(-900),
             f64::MIN_POSITIVE,
         ] {
