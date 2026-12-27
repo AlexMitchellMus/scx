@@ -504,13 +504,13 @@ fn intersect_core(
     let out = across_parts(c, ce, (s, n), &parts, found, tol, budget, stop)?;
     // perf: the runs joined, only where a part's were told by a search the check refused before.
     if let Some(open) = to_prove {
-        let runs = || {
-            out.iter().filter_map(|h| match h {
+        let runs: Vec<Extent1d> = (out.iter())
+            .filter_map(|h| match h {
                 CurveSurfaceHit::Overlap { t } => Some(*t),
                 CurveSurfaceHit::Point { .. } => None,
             })
-        };
-        for run in runs() {
+            .collect();
+        for &run in &runs {
             if !over_seam::run_holds(c, s, n, se, &parts, run, tol, budget, stop)? {
                 return Err(SurfaceError::Undecided { t: run.mid() });
             }
@@ -518,17 +518,8 @@ fn intersect_core(
         // A run that ends at the cut goes on in the next part, and neither part's reading of its
         // own piece is one of the whole: a piece told as points is asked nothing above. Only a
         // proved run that holds it answers for it.
-        let gate = Gate { c, tol, stop };
         for piece in open {
-            let mut held = false;
-            for run in runs().filter(|r| r.min() <= piece.hi && piece.lo <= r.max()) {
-                let past = |a: f64, b: f64, budget: &mut Budget| {
-                    gate.apart(&gate.place(a), &gate.place(b), budget)
-                };
-                held |= (run.min() <= piece.lo || !past(piece.lo, run.min(), budget)?)
-                    && (piece.hi <= run.max() || !past(run.max(), piece.hi, budget)?);
-            }
-            if !held {
+            if !over_seam::piece_held(c, s, n, se, &parts, &runs, piece, tol, budget, stop)? {
                 return Err(SurfaceError::Undecided { t: piece.mid() });
             }
         }
@@ -789,11 +780,10 @@ fn intersect_in(
         if let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.length() > 0.0) {
             let found = searched(c, &rest, s, n, (clip, cut), tol, fine, ranged, budget, stop)?;
             hits.extend(found.0);
-            if let Told::OverSeam(mut open) = found.1 {
-                if let Told::OverSeam(before) = told {
-                    open.extend(before);
-                }
-                told = Told::OverSeam(open);
+            match (&mut told, found.1) {
+                (Told::OverSeam(all), Told::OverSeam(open)) => all.extend(open),
+                (told, Told::OverSeam(open)) => *told = Told::OverSeam(open),
+                (_, Told::Proved | Told::Ranged) => {}
             }
         }
         if let Some(t) = piece {
