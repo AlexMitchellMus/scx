@@ -759,12 +759,16 @@ impl Affine {
         let [a, b, c] = self.axes;
         let (a, b, c) = (scaled(a, ka), scaled(b, kb), scaled(c, kc));
         let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
-        let s = 1.0 / a.dot(bc);
+        // The scaled rows can still all but cancel, and the reciprocal of a determinant below
+        // 2^-1024 is past the range where the inverse need not be: a lift keeps it in.
+        let det = a.dot(bc);
+        let lift = if det.abs() < 1e-300 { 100 } else { 0 };
+        let s = 1.0 / scale(det, lift);
         let image = |x: f64, y: f64, z: f64, r: i32| {
             Vec3::new(
-                scale(x * s, -ka - r),
-                scale(y * s, -kb - r),
-                scale(z * s, -kc - r),
+                scale(x * s, lift - ka - r),
+                scale(y * s, lift - kb - r),
+                scale(z * s, lift - kc - r),
             )
         };
         let linear = Self::from_axes(
@@ -3414,6 +3418,15 @@ mod tests {
             [-1.0 / e, 1.0 / e, 0.0],
             [-1.0 / e, 0.0, 1.0 / e],
         ];
+        // ordinary sizes but for one entry: the scaled determinant is 2^-1040, its reciprocal
+        // past the range, the inverse 2^1020 at the most
+        let (u, d) = (1_048_576.0, f64::from_bits(0x0030_0000_0000_0000));
+        let thin = map([u, u, u], [u, 0.0, 0.0], [u, 0.0, d], [0.0; 3]);
+        let thin_back = [
+            [0.0, 1.0 / u, 0.0],
+            [1.0 / u, 1.0 / d, -1.0 / d],
+            [0.0, -1.0 / d, 1.0 / d],
+        ];
         // a row far below the others, which only its own scale keeps from the subnormals
         let low = map(
             [1e300, 1e-20, 0.0],
@@ -3433,6 +3446,7 @@ mod tests {
                 [[1.0, 0.0, 0.0], [0.0, 1.0 / e, 0.0], [0.0, 0.0, 1.0 / e]],
             ),
             (shear, shear_back),
+            (thin, thin_back),
             (low, low_back),
         ] {
             let got = m.inverse().unwrap().axes.map(Vec3::to_array);
