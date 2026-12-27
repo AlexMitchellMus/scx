@@ -13,16 +13,16 @@ use std::f64::consts::SQRT_2;
 
 use scx_brep::{Entity, FaceId};
 use scx_num::frame::Frame;
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Location, Material, Measured, On,
     Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
     Zone,
 };
-use scx_surface::{Cylinder, Surface};
+use scx_surface::Surface;
 
 use super::agree::{
-    self, Band, Fit, I3, Off, between, judge, known, one_cylinder, size, square, unit_known,
+    self, Band, Fit, I3, Off, between, judge, known, one_cylinder, square, unit_known,
 };
 use super::covers::{self, circle, line};
 use super::document::{
@@ -662,92 +662,67 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 _ => 1,
             };
             self.d.spend(faces(from).saturating_mul(faces(to)))?;
-            if self
-                .apart(from, to)
-                .is_some_and(|own| own.iter().all(|own| agree::along(*own, stated)))
-            {
+            if self.apart(from, to, stated).is_some() {
                 return Ok(());
             }
         }
         Err(Unread::word(mode))
     }
 
-    /// The direction in which `from` and `to` are apart, where their shapes have one. The faces of
-    /// one cylinder may each say it a little otherwise: it is each of those then.
-    fn apart(&self, from: &[On], to: &[On]) -> Option<Vec<I3>> {
+    /// Whether `from` and `to` are apart along `way`, a unit vector, as their shapes have it: every
+    /// plane of either end is square to it, and every axis one is measured to along the plane; or
+    /// every axis of one end is apart from every one of the other that way, over the heights of
+    /// both walls ([`agree::heads`]).
+    fn apart(&self, from: &[On], to: &[On], way: I3) -> Option<()> {
         enum End {
-            Plane(I3),
-            Axis(Vec<(V3, I3)>),
+            Plane,
+            Axis(Vec<Band>),
             Other,
         }
-        let vec = |v: UnitVec3| unit_known([v.x, v.y, v.z]);
-        let end = |on: &[On]| {
-            // Several may be apart in several directions.
-            let [on] = on else {
-                return self.parallel(on).map(End::Plane);
-            };
-            let axis = |c: &Cylinder| {
-                let o = c.frame().origin();
-                ([o.x, o.y, o.z], vec(c.frame().z()))
-            };
-            let f = match &on.item {
-                Item::Face(f) | Item::Centre(f) => *f,
-                Item::CentreOf(all) => {
-                    let body = &self.bodies.get(on.body)?.built.body;
-                    let each = all.iter().map(|f| match body.face(*f)?.surface() {
-                        Surface::Cylinder(c) => Some(axis(c)),
-                        _ => None,
-                    });
-                    return each.collect::<Option<_>>().map(End::Axis);
-                }
-                _ => return Some(End::Other),
+        let plane = |on: &On| -> Option<bool> {
+            let (Item::Face(f) | Item::Centre(f)) = on.item else {
+                return Some(false);
             };
             let face = self.bodies.get(on.body)?.built.body.face(f)?;
-            Some(match face.surface() {
-                Surface::Plane(p) => End::Plane(vec(p.frame().z())),
-                Surface::Cylinder(c) => End::Axis(vec![axis(c)]),
-                _ => End::Other,
-            })
-        };
-        match (end(from)?, end(to)?) {
-            (End::Plane(a), End::Plane(b)) => agree::along(a, b).then(|| vec![a]),
-            (End::Plane(a), _) | (_, End::Plane(a)) => Some(vec![a]),
-            (End::Axis(from), End::Axis(to)) => {
-                let between_axes = |(p, a): (V3, I3), (q, b): (V3, I3)| {
-                    if !agree::along(a, b) {
-                        return None;
-                    }
-                    // Two axes nearer than their places are known have no direction between them.
-                    let d = between(q, p);
-                    let along = agree::dot(d, a) * (-1.0).into();
-                    let across = agree::moved(d, a, along);
-                    let apart = size(across);
-                    (apart.lo > 0.0).then(|| across.map(|x| x / apart))
-                };
-                let each = from.iter().flat_map(|a| to.iter().map(move |b| (*a, *b)));
-                each.map(|(a, b)| between_axes(a, b)).collect()
-            }
-            _ => None,
-        }
-    }
-
-    /// The normal that all of `on` have, if they are planes.
-    fn parallel(&self, on: &[On]) -> Option<I3> {
-        let mut normal: Option<I3> = None;
-        for on in on {
-            let (Item::Face(f) | Item::Centre(f)) = on.item else {
-                return None;
-            };
-            let Surface::Plane(p) = self.bodies.get(on.body)?.built.body.face(f)?.surface() else {
-                return None;
+            let Surface::Plane(p) = face.surface() else {
+                return Some(false);
             };
             let z = p.frame().z();
-            let z = unit_known([z.x, z.y, z.z]);
-            if !agree::along(*normal.get_or_insert(z), z) {
-                return None;
+            agree::along(unit_known([z.x, z.y, z.z]), way).then_some(true)
+        };
+        let end = |on: &[On]| {
+            // Several may be apart in several directions.
+            let [one] = on else {
+                let all = on.iter().all(|on| plane(on) == Some(true));
+                return (all && !on.is_empty()).then_some(End::Plane);
+            };
+            if plane(one)? {
+                return Some(End::Plane);
             }
-        }
-        normal
+            let faces = match &one.item {
+                Item::Face(f) | Item::Centre(f) => std::slice::from_ref(f),
+                Item::CentreOf(all) => all.as_slice(),
+                _ => return Some(End::Other),
+            };
+            let body = &self.bodies.get(one.body)?.built.body;
+            let round = |f: &FaceId| Some(matches!(body.face(*f)?.surface(), Surface::Cylinder(_)));
+            if let [f] = faces
+                && !round(f)?
+            {
+                return Some(End::Other);
+            }
+            let each = faces.iter().map(|f| self.band(one.body, *f));
+            each.collect::<Option<_>>().map(End::Axis)
+        };
+        let ok = match (end(from)?, end(to)?) {
+            (End::Axis(from), End::Axis(to)) => agree::heads(&from, &to, way),
+            (End::Plane, End::Axis(all)) | (End::Axis(all), End::Plane) => {
+                all.iter().all(|b| b.square_to(way))
+            }
+            (End::Plane, _) | (_, End::Plane) => true,
+            _ => false,
+        };
+        ok.then_some(())
     }
 
     /// Names the balloon number of the definition `d` where the nominal `n` has another: the

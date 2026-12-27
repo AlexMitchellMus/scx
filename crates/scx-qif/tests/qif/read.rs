@@ -1275,6 +1275,117 @@ fn a_cylinder_in_bands_is_measured_from_its_axis() {
     assert!(to.iter().all(|on| matches!(on.item, Item::Face(_))));
 }
 
+/// A distance along a direction is judged where the two holes have their walls: the same holes read
+/// the same from wherever along its axis the one that leans by `5e-7` is stated.
+#[test]
+fn a_direction_between_axes_is_that_of_their_walls() {
+    for lean in [0.0, 5e-7] {
+        let mut body = block([0.0; 3], [60.0, 20.0, 10.0]);
+        for (x, z, r, h, lean) in [
+            (15.0, -1.0, 3.0, 12.0, 0.0),
+            (45.0, -1.0, 3.0, 12.0, lean),
+            (15.0, 6.0, 5.0, 2.0, 0.0),
+        ] {
+            let at = frame([x, 10.0 + lean * z, z], [0.0, lean, 1.0], [1.0, 0.0, 0.0]);
+            body = bodies::cut(&body, &bodies::cylinder(&at, r, h));
+        }
+        let hole = |x: f64| {
+            let of = |s: &Surface| match s {
+                Surface::Cylinder(c) => {
+                    (c.frame().origin().x - x).abs() < 1e-9 && c.radius().mm() == 3.0
+                }
+                _ => false,
+            };
+            let faces = body.faces().filter(|f| of(f.surface()));
+            faces.map(|f| f.id()).collect::<Vec<_>>()
+        };
+        let ends = [Item::CentreOf(hole(15.0)), Item::Centre(hole(45.0)[0])];
+        let swapped = [ends[1].clone(), ends[0].clone()];
+        for (ends, order) in [(ends, "banded first"), (swapped, "banded last")] {
+            let text = distance_text(&body, &ends, 30.0);
+            let space = if text.contains("<AnalysisVector>") {
+                straight(&text)
+            } else {
+                text
+            };
+            for h in [0.0, 1e3, 1e5, 1e6] {
+                let space = stated_from(&space, 45.0, [45.0, 10.0 - lean * h, -h], h + 20.0);
+                let says = |text: &str| {
+                    let m = read(text);
+                    assert_eq!(m.bodies.len(), 1);
+                    (m.requirements.pmi.dimensions.len(), m.skipped.len())
+                };
+                let along = |v: &str| {
+                    let mode = "<AnalysisMode>THREEDIMENSIONAL<";
+                    let one = "<AnalysisMode>ONEDIMENSIONAL<";
+                    let one = format!("<AnalysisVector>{v}</AnalysisVector>{one}");
+                    assert!(space.contains(mode));
+                    says(&space.replacen(mode, &one, 1))
+                };
+                let case = format!("lean {lean}, {order}, from {h}");
+                assert_eq!(says(&space), (1, 0), "in space, {case}");
+                assert_eq!(along("1 0 0"), (1, 0), "along x, {case}");
+                assert_eq!(along("-1 0 0"), (1, 0), "against x, {case}");
+                // The way between the places the two are stated from, for a height of 1e6.
+                let off = "0.99986114002893 -0.0166643523338155 0";
+                assert_eq!(along(off), (0, 1), "askew, {case}");
+            }
+        }
+    }
+}
+
+/// Along a hole's own axis no plane is at a distance from it.
+#[test]
+fn a_direction_along_an_axis_is_no_distance_to_it() {
+    let hole = frame([15.0, 10.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let block = block([0.0; 3], [60.0, 20.0, 10.0]);
+    let body = bodies::cut(&block, &bodies::cylinder(&hole, 3.0, 12.0));
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    for (k, way, read_as) in [(0, "1 0 0", (1, 0)), (2, "0 0 1", (0, 1))] {
+        let flat = body.faces().find(|f| {
+            f.uses().all(|u| {
+                let p = u.start().point();
+                [p.x, p.y, p.z][k] == 0.0
+            })
+        });
+        let ends = [Item::Face(flat.unwrap().id()), Item::Centre(wall)];
+        let text = distance_text(&body, &ends, 15.0);
+        let text = if text.contains("<AnalysisVector>") {
+            straight(&text)
+        } else {
+            text
+        };
+        let one = format!("<AnalysisVector>{way}</AnalysisVector><AnalysisMode>ONEDIMENSIONAL<");
+        let m = read(&text.replacen("<AnalysisMode>THREEDIMENSIONAL<", &one, 1));
+        let got = (m.requirements.pmi.dimensions.len(), m.skipped.len());
+        assert_eq!(got, read_as, "{way}");
+    }
+}
+
+/// `text`, whose cylinder surface nearest to `x` is stated from `at`, with this `length`.
+fn stated_from(text: &str, x: f64, at: [f64; 3], length: f64) -> String {
+    let root = Node::read(text);
+    let all = root.named("Cylinder23");
+    let place = |s: &Node| s.at("Cylinder23Core/Axis/AxisPoint").point()[0];
+    let far = |s: &&&Node| (place(s) - x).abs();
+    let own = all.iter().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+    let start = text
+        .find(&format!("<Cylinder23 id=\"{}\"", own.id()))
+        .unwrap();
+    let mut wall = text[start..].to_owned();
+    let point = format!("{} {} {}", at[0], at[1], at[2]);
+    for (name, to) in [("AxisPoint", point), ("Length", length.to_string())] {
+        let from = wall.find(&format!("<{name}>")).unwrap() + name.len() + 2;
+        let end = wall.find(&format!("</{name}>")).unwrap();
+        wall.replace_range(from..end, &to);
+    }
+    format!("{}{wall}", &text[..start])
+}
+
 /// The document of a block with three bores of radius 3 one above the other, wider between them, and
 /// a distance of 15 from its side to the lowest; and the numbers of the bores' faces from the
 /// bottom up. `bores` has where the axis of each is at height 0, on x, and how much it leans.
@@ -1392,19 +1503,8 @@ fn bands_near_a_third_alone_are_no_one_cylinder_in_any_order() {
 #[test]
 fn bands_that_lean_apart_stay_faces_wherever_they_are_stated_from() {
     let (text, ids) = bands([(15.0, 0.0), (15.0, 0.0), (15.0, 5e-7)]);
-    let root = Node::read(&text);
-    let faces = root.named("Face");
-    let face = faces.iter().find(|f| f.id() == ids[2]).unwrap();
-    let head = format!("<Cylinder23 id=\"{}\"", face.at("Surface/Id").text);
-    let start = text.find(&head).unwrap();
-    let mut wall = text[start..].to_owned();
-    for (name, to) in [("AxisPoint", "15 10 0"), ("Length", "120")] {
-        let from = wall.find(&format!("<{name}>")).unwrap() + name.len() + 2;
-        let end = wall.find(&format!("</{name}>")).unwrap();
-        wall.replace_range(from..end, to);
-    }
     // The same wall, whose surface is stated from where the two axes meet.
-    let low = format!("{}{wall}", &text[..start]);
+    let low = stated_from(&text, 15.001, [15.0, 10.0, 0.0], 120.0);
     let mut wrong = Vec::new();
     for (from, text) in [("its wall", &text), ("the bottom", &low)] {
         for ids in [[ids[0], ids[2]], [ids[2], ids[0]]] {

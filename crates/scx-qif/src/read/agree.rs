@@ -272,8 +272,11 @@ pub(super) fn moved([a, b, c]: I3, [x, y, z]: I3, h: Ivl) -> I3 {
 /// Whether two directions run along one line for certain, either way, as nearly as the writer
 /// takes two for one. By their cross product: the cosine of a small angle does not tell it.
 pub(super) fn along(a: I3, b: I3) -> bool {
-    size(cross(a, b)).mag() <= 1e-6
+    size(cross(a, b)).mag() <= ONE_WAY
 }
+
+/// The most two directions of one line are apart, as the sine of the angle between them.
+const ONE_WAY: f64 = 1e-6;
 
 /// A band of a round wall: a point of its axis and that axis, the least and the greatest height of
 /// the band along it from there, and its radius, mm.
@@ -305,6 +308,53 @@ impl Band {
         let apart = Ivl::from(self.aside(o).max(o.aside(self))) + Ivl::from(radii);
         apart.hi <= allowed && along(unit_known(self.axis), unit_known(o.axis))
     }
+
+    /// Whether the axis is square to the unit vector `way`, as nearly as [`along`] takes it.
+    pub fn square_to(&self, way: I3) -> bool {
+        dot(unit_known(self.axis), way).mag() <= ONE_WAY
+    }
+
+    /// Whether the axis of `o` is to that side of the line of this one's that the unit vector
+    /// `way` points to, or to the other, and nowhere else, over all the height where `o` has its
+    /// wall. `None` where that is not so for certain.
+    ///
+    /// What is square to this axis of the way from it to a place of the other changes evenly along
+    /// that. So both how much of it goes along `way`, which is to be of one sign, and the most of
+    /// it that does not are known from the two ends.
+    fn side(&self, o: &Self, way: I3) -> Option<bool> {
+        let (axis, along) = (unit_known(self.axis), unit_known(o.axis));
+        let from = between(o.at, self.at);
+        let ends = o.reach.map(|h| {
+            let end = moved(from, along, Ivl::from(h));
+            let across = moved(end, axis, dot(end, axis) * Ivl::from(-1.0));
+            (dot(across, way), size(cross(across, way)).mag())
+        });
+        let [(a, x), (b, y)] = ends;
+        let ahead = if a.lo > 0.0 && b.lo > 0.0 {
+            true
+        } else if a.hi < 0.0 && b.hi < 0.0 {
+            false
+        } else {
+            return None;
+        };
+        let near = Ivl::from(a.mig().min(b.mig())) * Ivl::from(ONE_WAY);
+        (x.max(y) <= near.lo).then_some(ahead)
+    }
+}
+
+/// Whether every one of the axes `to` is apart from every one of `from` along the unit vector
+/// `way` for certain, all to one side, and so for each of the two over the heights of both walls.
+/// So it does not hang on where along an axis a surface has its place.
+pub(super) fn heads(from: &[Band], to: &[Band], way: I3) -> bool {
+    let mut sides = from.iter().flat_map(|a| {
+        to.iter().map(move |b| {
+            let there = a.side(b, way)?;
+            let back = b.side(a, way)?;
+            (there != back && along(unit_known(a.axis), unit_known(b.axis))).then_some(there)
+        })
+    });
+    let first = sides.next().flatten();
+    first.is_some() && sides.all(|side| side == first)
 }
 
 /// Whether each two of `bands` are of one cylinder for certain, to `allowed` mm. It is asked of
@@ -441,5 +491,49 @@ mod tests {
         let [x, y, z] = between([1.0, 2.5e-5, 536_870_912.0], [1.0, 0.0, 536_870_912.0]);
         assert!(x.mag() < 1e-14 && (y.mag() - 2.5e-5).abs() < 1e-18);
         assert!(z.mag() > 1e-7 && z.mag() < 1e-5);
+    }
+
+    #[test]
+    fn axes_are_apart_one_way_where_they_have_their_walls() {
+        let band = |x: f64, lean: f64, h: f64| {
+            let l = (1.0 + lean * lean).sqrt();
+            Band {
+                at: [x, 10.0 - lean * h, -h],
+                axis: [0.0, lean / l, 1.0 / l],
+                reach: [h * l, (h + 10.0) * l],
+                radius: 3.0,
+            }
+        };
+        let to = |x: f64, y: f64| {
+            let l = (x * x + y * y).sqrt();
+            unit_known([x / l, y / l, 0.0])
+        };
+        let one = [band(15.0, 0.0, 0.0), band(15.0, 0.0, 500.0)];
+        for h in [0.0, 1e3, 1e5, 1e6] {
+            let says = |x: f64, lean: f64, way: I3| {
+                let other = [band(x, lean, h)];
+                let back = way.map(|x| x * Ivl::from(-1.0));
+                let all = [
+                    heads(&one, &other, way),
+                    heads(&other, &one, way),
+                    heads(&one, &other, back),
+                    heads(&other, &one, back),
+                ];
+                assert!(all.iter().all(|a| *a == all[0]), "{x} {lean} {h}: {all:?}");
+                all[0]
+            };
+            // 5e-6 mm over the wall, 30 mm off: as good as parallel, wherever it is stated from.
+            assert!(says(45.0, 5e-7, to(1.0, 0.0)), "{h}");
+            assert!(says(45.0, 0.0, to(1.0, 0.0)), "{h}");
+            // Where the places of the two are off from each other for a height of 1e6.
+            assert!(!says(45.0, 5e-7, to(30.0, -0.5)), "{h}");
+            // The same lean 1 mm off is another way at the top than at the bottom.
+            assert!(!says(16.0, 5e-7, to(1.0, 0.0)), "{h}");
+            // One cylinder is nowhere from itself.
+            assert!(!says(15.0, 0.0, to(1.0, 0.0)), "{h}");
+        }
+        // Between two axes that are one there is no side.
+        let two = [band(15.0 - 4e-6, 0.0, 0.0), band(15.0 + 4e-6, 0.0, 0.0)];
+        assert!(!heads(&two, &[band(15.0, 0.0, 0.0)], to(1.0, 0.0)));
     }
 }
