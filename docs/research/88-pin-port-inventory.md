@@ -174959,3 +174959,12 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - **Meshes:** the same bits. 36 bodies (cylinder, cones, ball, tori, a block rounded and chamfered on every edge, #702's joined cylinders at eight radii, and spline copies; 27 of them made), eight settings of chord, angle, edge length and size field, mesh and display: 403 meshes equal in every point, normal, triangle and stated bound, 13 refused as on main, three of them `Refinement`.
 - **pin:** its refinement (`mesher::sag::refine`) stops at its most points and keeps the face; no triangle is named. Nothing is ported.
 - Tests: `refinement_names_the_worst_remaining_cylinder_cell` (scx-tess), also with a patch that has no bound; the sampled grid's checks. sampled: none new. retries: none. slow-downs: about 0.2 % of the instructions of meshing a rounded body, as each round's failing triangles now return their reading.
+
+## PF10561 as built (12-27): the assembly path of a QIF nominal reference (PR #895, issue #889)
+
+- **What it adds** (scx-qif): `Requirement::nominal_path`, the path on the `CharacteristicNominalId` of the item measured. Two items of one nominal at two places of an assembly are told apart by it. It was named as left out (`CharacteristicNominalId/asmPathId`) before.
+- **The numbers are the schema's** (`QIFReferenceFullType`): `asmPathId` alone is a path of this document; with `asmPathXId` the first is the number of an external document and the second the path there. The nominal's own document has no part in it.
+- **Left out and named, per measurement** (`Skipped::NominalPath`): a number that is none, an `asmPathXId` alone, a document that is not listed. The value and the nominal stay. Two external documents under one number refuse the file (`qif_repeated_id`), as any repeated id.
+- Not followed: whether the path exists is not looked at, and no document is opened.
+- The work of a look at an item counts its long attributes, as before; nothing is copied but two numbers and the document's identifier.
+- Tests: scx-qif `qif/results.rs`. sampled: none. retries: none. slow-downs: none (two attribute looks a measurement, which it did before). No pin counterpart.
