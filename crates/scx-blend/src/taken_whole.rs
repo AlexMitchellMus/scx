@@ -356,9 +356,50 @@ pub(crate) fn taken_whole(
     let mut taken = false;
     // the edges round faces met at their bound, with it, and whether one is passed
     let (mut limit, mut past): (BTreeMap<EdgeId, f64>, bool) = (BTreeMap::new(), false);
-    // the edges round faces of arcs met at their bound or past it ([`crate::arched_top`]), and the
-    // least size short of one by the margin
+    // the faces of arcs ([`crate::arched_top`]) with how the size asked fits each and whether rounds
+    // are among it, and their edges, all of them before any is judged: the blends round one are built
+    // each alone only where those round every other are
+    let mut tops: BTreeMap<FaceId, (arched_top::Top, f64, Fit, bool)> = BTreeMap::new();
     let mut arched: BTreeSet<EdgeId> = BTreeSet::new();
+    for &f in &faces {
+        budget.charge(1)?;
+        let Some(face) = body.face(f) else { continue };
+        let Surface::Plane(plane) = face.surface() else {
+            continue;
+        };
+        let mut loops = face.loops();
+        let (Some(l), None) = (loops.next(), loops.next()) else {
+            continue;
+        };
+        let uses: Vec<_> = l.uses().collect();
+        let Some(own) = uses
+            .iter()
+            .map(|u| of(u.edge().id()))
+            .collect::<Option<Vec<&BlendAsk>>>()
+        else {
+            continue;
+        };
+        let Some(top) = arched_top::Top::of(body, f, plane, &uses, &mut budget, cx.stop)? else {
+            continue;
+        };
+        let size = own
+            .iter()
+            .map(|a| a.size.scale().mm())
+            .fold(f64::INFINITY, f64::min);
+        let (fit, rounds) = (
+            top.fit(size),
+            own.iter().any(|a| matches!(a.size, Size::Radius(_))),
+        );
+        // Past the bound the rounds of two edges that run along one another roll past the top
+        // and meet under it, as anywhere (row `PF2798`): not each alone.
+        if !(fit == Fit::Past && rounds && top.strip) {
+            arched.extend(uses.iter().map(|u| u.edge().id()));
+        }
+        tops.insert(f, (top, size, fit, rounds));
+    }
+    // whether each of the blends is built alone, once it is asked
+    let mut alone: Option<bool> = None;
+    // the least size short of the bound of a face of arcs by the margin
     let mut short: Option<(f64, EdgeId)> = None;
     let mut least: Option<(f64, EdgeId)> = None;
     // that size before its margin
@@ -378,26 +419,20 @@ pub(crate) fn taken_whole(
         if edges.iter().any(|&e| of(e).is_none()) {
             continue;
         }
-        let uses: Vec<_> = l.uses().collect();
-        if let Some(top) = arched_top::Top::of(body, f, plane, &uses, &mut budget, cx.stop)? {
-            let asked = |e: &EdgeId| of(*e).map(|a| a.size.scale().mm());
-            let size = edges.iter().filter_map(asked).fold(f64::INFINITY, f64::min);
-            let fit = top.fit(size);
+        if let Some((top, size, fit, rounds)) = tops.remove(&f) {
             let Some(&first) = edges.first() else {
                 continue;
             };
-            let rounds = edges
-                .iter()
-                .any(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Radius(_))));
-            // Past the bound the rounds of two edges that run along one another roll past the top
-            // and meet under it, as anywhere (row `PF2798`).
             let on = fit == Fit::Short || (fit == Fit::Past && rounds && top.strip);
             if !on {
-                arched.extend(&edges);
                 let builds = mitres
                     && ruled
                     && top.builds(rounds)
-                    && mitred(body, asks, &arched, &mut budget, cx.stop)?.is_some();
+                    && match alone {
+                        Some(known) => known,
+                        None => *alone
+                            .insert(mitred(body, asks, &arched, &mut budget, cx.stop)?.is_some()),
+                    };
                 let open = (top.best - FIT_MARGIN * top.accuracy).max(0.0);
                 if short.is_none_or(|(l, _)| open < l) {
                     short = Some((open, first));
@@ -607,6 +642,10 @@ pub(crate) fn taken_whole(
             || crate::ball_ends::at_limit(body, asks, bound, &mut budget, cx)?)
     {
         *named = bound;
+    }
+    // beside faces of arcs that all keep some of them a polygon's limit is as without them
+    if short.is_none() {
+        arched.clear();
     }
     if ruled
         && mitres

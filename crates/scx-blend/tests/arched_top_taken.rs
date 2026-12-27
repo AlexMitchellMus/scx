@@ -674,3 +674,35 @@ fn a_crescent_used_up_at_its_middle_is_refused() {
         assert!(none, "round {round}, {proofs:?}: {e}");
     }
 }
+
+/// The lens with both its outlines blended, top and foot, in one ask: up to half the thickness, at
+/// it and past it as with the top alone. The first of the two faces is judged with the arcs of the
+/// other in hand.
+#[test]
+fn both_rims_of_a_lens_used_up() {
+    let (sides, left) = lens(10.0, THICK);
+    for (seam, proofs) in [(0.0, Proofs::Prove), (37.0, Proofs::Sample)] {
+        let b = part(&Frame::WORLD, &sides, HIGH, seam);
+        let mut edges = rim(&b, Point3::ORIGIN, Vec3::Z);
+        edges.extend(rim(&b, Point3::new(0.0, 0.0, HIGH), Vec3::Z));
+        assert_eq!(edges.len(), 4);
+        for round in [true, false] {
+            for (size, faces) in [(0.5, 8), (1.0, 6)] {
+                let ask = Blend { size, round };
+                let tag = format!("seam {seam}, {ask:?}");
+                let got = made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{tag}: {e}"));
+                sound(&tag, &got);
+                assert_eq!(got.faces().len(), faces, "{tag}");
+                let want = 2.0 * volume_of(&left, HIGH, ask) - HIGH * left(0.0);
+                assert!(
+                    rel(vol(&got), want) < 1e-7,
+                    "{tag}: {} vs {want}",
+                    vol(&got)
+                );
+            }
+            let ask = Blend { size: 1.5, round };
+            let fit = fits("both rims", made_by(proofs, &b, &edges, ask));
+            assert!((fit - 1.0).abs() < 1e-12, "{ask:?}: {fit}");
+        }
+    }
+}
