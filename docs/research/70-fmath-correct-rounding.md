@@ -508,6 +508,11 @@ the sine by the pair of the cosine. `tan_rare` in `trig.rs` is the function from
 - **The division** (`quotient`) takes `q`, near the quotient of the two high parts. It then adds what `q` times
   the cosine leaves of the sine, divided by the cosine. One reciprocal serves for both divisions.
 - **The bound** is `127 2^-68` of the result, which is what the rounding test allows.
+- **The bound, by hand,** is `2^-61.7`, and the test allows `2^-61.0`. The largest sizes of the errors of the sine
+  and of the cosine are added up for each half step of the table. The worst place is half a step from a multiple of
+  `pi/2`: there one of the two has its own worst place, `2^-62.1`, and the other is near 1. The division adds less
+  than `2^-100`. It takes only that `two_prod_err` is exact, and for these factors it is, on wasm32 too. The largest
+  error seen is `2^-64.6`, in 2,000 million inputs.
 - **What the fast path leaves.** The rounding test failed for 5,915 of 750,000 random arguments in `[-4, 4]`, about
   1 in 127. `tan_rare` also takes an argument above 2048, and one whose sine or cosine is below `2^-27`. Of the
   1,000 vendored worst cases, it takes 984.

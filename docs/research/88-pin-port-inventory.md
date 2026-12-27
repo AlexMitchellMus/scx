@@ -173648,3 +173648,11 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - The seam records its certificate's bound (`turn::traced_rounds`), also where `exact_side_turn` calls it.
 - Left: where the axes pass within twice the approximation tolerance the turn is refused by name (`blend_near_straight`), as before. The fitted seam can hold a span as short as that gap, and the full check finds its bend. The pin builds these (row `PF10372`).
 - Against main: 3611 requests (leans, turns, folds, places, sizes, mirrored, NURBS twins), volumes from an integral of their own, the full check on each. No body of main's is lost or changed, none has a finding, and an end has one answer whatever stands at the far end.
+
+### PF10476 as built (12-27), `tan`
+
+**`fmath`'s `tan` has a fast path** (outside PR #754 by Mattias Grönlund): the quotient of the fast sine and cosine, up to 2,048 in size. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.3, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: an argument above 2,048 in size pays 2 to 10 cycles; one that the test leaves (1 in 127) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
