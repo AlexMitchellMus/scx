@@ -174663,9 +174663,9 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 
 - PR #954 (maxwxyz). A disc r 15, 5 high, a hole r 5 set 9.9 off its centre, both top rims rounded 0.5: built with the seams at the thin end, refused `Interacts` with either seam opposite. A closed rail that starts off the flat is an `Off`, one that starts on it a `Leaves`; only the first had to prove its two regions apart, and these cross on purpose.
 - **Now** `returning_rims` (`crease.rs`) shows on intervals that two whole rims of one radius cross at the thin end (`R - H - d < r`) and leave flat at the wide end (`R - H + d > 2 r`), and the pair is taken as with the other seams: the body less each region. No region, order or trim is new.
-- `walls_past`: both walls reach down past the round's foot all round, read from their edges' heights. The PR asked for a body of four faces instead; so a blind hole, a counterbore, another hole, a boss, a cavity or a slanted bottom kept the fault.
-- **Table** (12 seam pairs, d 3 to 9.99999, r 0.05 to 6, Sample; four pairs under Prove): no body main builds is lost or changed, every body made new is Full clean and within 2e-5 of an own integral.
+- `walls_past`: both walls reach down past the round's foot all round, read from their edges' heights, once a flat; a unit and a look at the stop for each use of either wall. The PR asked for a body of four faces instead; so a blind hole, a counterbore, another hole, a boss, a cavity or a slanted bottom kept the fault.
+- **Table** (d 3 to 9.99999, r 0.05 to 6, four seam pairs, Sample; 13 rows of it under Prove; eight more pairs with the four-face rule alone): no body main builds is lost or changed, every body made new is Full clean and within 2e-5 of an own integral.
 - One body main refuses at every seam builds now: a small hole under the disc's round (3099.746175).
-- Still by the seam, as before: a wall between `r` and `2 r` (`TooLarge`, naming half the wall), two radii, chamfers, a conical bore, a third round in the same request.
+- Still by the seam, as before (row PF10717): a wall between `r` and `2 r` (`TooLarge`, naming half the wall), two radii, chamfers, a conical bore, a third round in the same request.
 - The pin refuses 9.9 at each of seven seam pairs.
 - Tests: scx-blend `arched_top_taken`. sampled: none. retries: none. slow-downs: none, a read of the two walls' edges where a round is off its face from the start.
