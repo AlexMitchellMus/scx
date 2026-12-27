@@ -1,7 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Lower bounds against whole supporting surfaces, independent of trims.
 use scx_bodyq::{CylinderFace, Nearest, OutwardPlane};
-use scx_num::{interval::Ivl, vector3d::Point3};
+use scx_num::{
+    expansion::Expansion,
+    interval::Ivl,
+    vector3d::{Point3, Vec3},
+};
 use scx_nurbs_surface::NurbsSurface;
 
 type WeightedNet<'a> = (&'a [[f64; 3]], &'a [f64]);
@@ -97,31 +101,127 @@ fn norm([x, y, z]: [Ivl; 3]) -> Ivl {
         .sqrt_ulp()
 }
 
+fn dot([x, y, z]: [Ivl; 3], [u, v, w]: [Ivl; 3]) -> Ivl {
+    x.mul_ulp(u).add_ulp(y.mul_ulp(v)).add_ulp(z.mul_ulp(w))
+}
+
+fn cross([x, y, z]: [Ivl; 3], [u, v, w]: [Ivl; 3]) -> [Ivl; 3] {
+    [
+        y.mul_ulp(w).sub_ulp(z.mul_ulp(v)),
+        z.mul_ulp(u).sub_ulp(x.mul_ulp(w)),
+        x.mul_ulp(v).sub_ulp(y.mul_ulp(u)),
+    ]
+}
+
 // Signed distance to the supporting plane, even when the projected
 // point is too close to a trim to classify it.
 pub(super) fn plane(c: OutwardPlane, p: Point3) -> Ivl {
-    let [x, y, z] = offset(p, c.point);
     let normal = c.outward.to_point().to_array().map(Ivl::from);
-    let [u, v, w] = normal;
-    x.mul_ulp(u)
-        .add_ulp(y.mul_ulp(v))
-        .add_ulp(z.mul_ulp(w))
-        .div_ulp(norm(normal))
+    dot(offset(p, c.point), normal).div_ulp(norm(normal))
 }
 
 // For any nonzero axis a, rho = |(p - origin) x a| / |a|.
 // Every point on the trimmed wall is at least |rho - radius| away.
 pub(super) fn cylinder(c: CylinderFace, p: Point3) -> Ivl {
-    let [x, y, z] = offset(p, c.axis_point);
     let axis = c.axis.to_point().to_array().map(Ivl::from);
-    let [u, v, w] = axis;
-    let cross = [
-        y.mul_ulp(w).sub_ulp(z.mul_ulp(v)),
-        z.mul_ulp(u).sub_ulp(x.mul_ulp(w)),
-        x.mul_ulp(v).sub_ulp(y.mul_ulp(u)),
-    ];
-    let radial = norm(cross).div_ulp(norm(axis));
+    let radial = norm(cross(offset(p, c.axis_point), axis)).div_ulp(norm(axis));
     radial.sub_ulp(Ivl::from(c.radius.mm()))
+}
+
+// A frame can store slightly non-unit, non-orthogonal axes. For the
+// matrix A of its columns, B = adj(A) maps the torus to a circular one
+// scaled by det(A), since B A = det(A) I. Reversing the sense changes
+// only the parametrisation. In these coordinates a closest point shares
+// the query's longitude, including the axis tie and the horn pole.
+pub(super) fn torus(
+    t: &scx_surface::Torus,
+    p: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Ivl, scx_field::Error> {
+    scx_field::charge(budget, stop, 1)?;
+    let f = t.frame();
+    let [x, y, z] = [f.x(), f.y(), f.z()].map(|a| a.as_vec().to_array().map(Ivl::from));
+    let [a, b, c] = [cross(y, z), cross(z, x), cross(x, y)];
+    let det = dot(x, a);
+    if !det.is_positive() {
+        return Ok(Ivl::whole());
+    }
+    // Every squared length ratio under B lies between the extreme
+    // eigenvalues of B B^T. Enclose them by the three Gershgorin discs.
+    // The same bounds on lengths apply after minimising over the torus.
+    let disc = |r, s, t| {
+        let radius = Ivl::from(dot(r, s).mag())
+            .add_ulp(Ivl::from(dot(r, t).mag()))
+            .hi;
+        dot(r, r).add_ulp(Ivl::new(-radius, radius))
+    };
+    let stretch = disc(a, b, c)
+        .hull(disc(b, a, c))
+        .hull(disc(c, a, b))
+        .sqrt_ulp();
+    let delta = offset(p, f.origin());
+    let [u, v, h] = [a, b, c].map(|row| dot(row, delta));
+    let rho = u.square().add_ulp(v.square()).sqrt_ulp();
+    Ok(rho
+        .sub_ulp(det.mul_ulp(Ivl::from(t.major().mm())))
+        .square()
+        .add_ulp(h.square())
+        .sqrt_ulp()
+        .sub_ulp(det.mul_ulp(Ivl::from(t.minor().mm())))
+        .div_ulp(stretch))
+}
+
+// Exact squared distance transverse to a coordinate axis. With the
+// zero axis include every component, even a subnormal axial offset.
+fn squared_offset(p: Point3, q: Point3, axis: Vec3) -> Expansion {
+    p.to_array()
+        .into_iter()
+        .zip(q.to_array())
+        .zip(axis.to_array())
+        .filter(|&(_, z)| z == 0.)
+        .fold(Expansion::default(), |sum, ((a, b), _)| {
+            let t = Expansion::difference(a, b);
+            sum.add(&t.mul(&t))
+        })
+}
+
+// A full cylinder can tie a witness on another face along a generator.
+// For an exactly coordinate-aligned axis z, x perpendicular to z and
+// y = z cross x, the transverse basis scales both directions by |x|.
+// Prove |x| >= 1 even if its rounded squared length is exactly one.
+// Then any interior point is at least radius - radial_distance from p.
+pub(super) fn cylinder_tie(c: &scx_surface::Cylinder, p: Point3, w: Point3, d: f64) -> bool {
+    use scx_num::predicates::dot_sign;
+    if !p.is_finite() || !w.is_finite() || !d.is_finite() || d < 0. {
+        return false;
+    }
+    let frame = c.frame();
+    let (x, z) = (frame.x().as_vec(), frame.z().as_vec());
+    let mut nonzero = z.to_array().into_iter().filter(|&a| a != 0.);
+    if !nonzero.next().is_some_and(|a| a.abs() == 1.) || nonzero.next().is_some() || x.dot(z) != 0.
+    {
+        return false;
+    }
+    // x + z is exact because the vectors have disjoint components.
+    if dot_sign(z.to_point(), x.to_point(), x + z).is_lt() {
+        return false;
+    }
+    // Require rho + D <= R, with D the larger of the reported distance
+    // and the distance to the stored witness. Squaring gives
+    // s = R² - rho² - D² >= 2 rho D. Check its sign before squaring again.
+    let rho2 = squared_offset(p, frame.origin(), z);
+    let witness2 = squared_offset(p, w, Vec3::ZERO);
+    let reported = Expansion::of(d);
+    let reported2 = reported.mul(&reported);
+    let d2 = if reported2.sub(&witness2).sign() > 0 {
+        reported2
+    } else {
+        witness2
+    };
+    let r = Expansion::of(c.radius().mm());
+    let s = r.mul(&r).sub(&rho2).sub(&d2);
+    s.sign() >= 0 && s.mul(&s).sub(&rho2.mul(&d2).mul(&Expansion::of(4.))).sign() >= 0
 }
 
 // The entire supporting sphere is a superset of any trim. Preserve
