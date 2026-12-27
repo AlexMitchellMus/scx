@@ -728,10 +728,11 @@ fn frame_is(a: V, b: Option<V>, x: V, y: V) -> Result<(), String> {
 /// `bug:unit-of-extreme-vector`.
 pub fn tr_orthonormal_frame() -> PinDefect<(V, V), scx_num::Result<[scx_num::vector3d::Vec3; 2]>> {
     PinDefect {
-        reason: "the pin's unit of an overflowing vector is zero, so it finds no perpendicular",
+        reason: "the pin's unit of an overflowing vector is zero, so it finds no perpendicular, \
+                 and it takes any perpendicular for a second vector that is not finite",
         applies: Applies::Disagreeing,
         check: |(a, b), r| {
-            if dir3(*a).is_none() {
+            if dir3(*a).is_none() || !finite(b) {
                 return refused(r, "a vector with no direction");
             }
             let [x, y] = answer(r)?.map(|v| v.to_array());

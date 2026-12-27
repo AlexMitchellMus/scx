@@ -867,6 +867,12 @@ impl From<Affine> for [[f64; 4]; 4] {
 /// # Errors
 /// Non-finite coordinates or an `x` of no length.
 pub fn orthonormal_frame(x: Vec3, y: Vec3) -> crate::error::Result<[Vec3; 2]> {
+    if !y.is_finite() {
+        return Err(crate::error::NumError::invalid_input(
+            "math::orthonormal_frame",
+            crate::error::Invalid::NotFinite,
+        ));
+    }
     let [x, y, _] = x.make_unit_ortho_vectors(Some(y))?;
     Ok([x.as_vec(), y.as_vec()])
 }
@@ -1065,7 +1071,8 @@ pub fn rectangle_three_point_dimensions(a: Point2, b: Point2, h: Point2) -> Opti
 /// unit normal. The cursor chooses the side of the edge; a cursor on the edge chooses its
 /// left for a square. Which side is decided by the exact sign of the edge and cursor's cross
 /// product ([`Expansion`](crate::expansion::Expansion)), so normalising the edge cannot flip
-/// the square at a collinear cursor, and products need not fit in a double. Returns the
+/// the square at a collinear cursor, and products need not fit in a double. The same sign tells
+/// whether a cursor is on the edge's line, where only a square has a height. Returns the
 /// corners `[a, b, far_from_b, far_from_a]`; `None` for geometry not finite, overflowing or
 /// collapsed. No unit-dependent tolerance is imposed here.
 #[must_use]
@@ -1078,15 +1085,17 @@ pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> O
         height,
         ..
     } = rectangle_frame(a, b, h)?;
+    let side = Expansion::of(edge.x)
+        .mul(&Expansion::of(cursor.y))
+        .sub(&Expansion::of(edge.y).mul(&Expansion::of(cursor.x)))
+        .sign();
     // For a square the unnormalised quarter turn is exact when the base coordinates are.
     let off = if square {
-        let cross = Expansion::of(edge.x)
-            .mul(&Expansion::of(cursor.y))
-            .sub(&Expansion::of(edge.y).mul(&Expansion::of(cursor.x)));
-        let sign = if cross.sign() < 0 { -1.0 } else { 1.0 };
+        let sign = if side < 0 { -1.0 } else { 1.0 };
         Vec2::new(-edge.y * sign, edge.x * sign)
     } else {
-        if height == 0.0 {
+        // The height of a cursor on the line is only the rounding of the unit normal.
+        if side == 0 || height == 0.0 {
             return None;
         }
         Vec2::new(normal.x * height, normal.y * height)
@@ -1136,6 +1145,9 @@ fn own_direction(placement: &Affine, axis: Vec3) -> Result<Vec3, AxisRefusal> {
 /// origin does not overflow on its ends). Tight when `axis` runs along one of the body's own
 /// axes ([`axis_along_own_axes`]).
 ///
+/// This is a length in the body's own frame. It is the reach in the outer frame only for a
+/// `placement` that keeps lengths: a unit cube placed by a scale of 2 gives 1.
+///
 /// # Errors
 /// [`AxisRefusal`]: a number not finite (also the box's, or an extent not finite), a zero
 /// `axis`, or a `placement` that flattens space.
@@ -1175,6 +1187,9 @@ pub fn axis_along_own_axes(placement: &Affine, axis: Vec3) -> Result<bool, AxisR
 /// origin when the placed normal is parallel to `axis` (the unit vectors' cross product no
 /// longer than `1e-9`), `None` when it is not, or when `origin` or `normal` is not finite or
 /// `normal` or the placed unit normal has no direction.
+///
+/// `placement` moves `normal` as a vector, so the answer is right only for a `placement` that
+/// keeps angles. The offset is not finite where it is too large for a double.
 ///
 /// # Errors
 /// [`AxisRefusal`] for a `placement` or `axis` with a number not finite, or a zero `axis`.
@@ -2846,6 +2861,11 @@ mod tests {
         assert_eq!(rectangle_three_point(o, o, one, true), None);
         assert_eq!(
             rectangle_three_point(o, q(1.0, 0.0), q(2.0, 0.0), false),
+            None
+        );
+        // On the base's line, where the unit normal's rounding gives a height that is not 0.
+        assert_eq!(
+            rectangle_three_point(o, q(1.0, 3.0), q(3.0, 9.0), false),
             None
         );
         assert_eq!(
