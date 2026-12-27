@@ -659,9 +659,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                         ..
                     },
                 ] => all.len(),
-                _ => 1,
+                _ => on.len(),
             };
-            self.d.spend(faces(from).saturating_mul(faces(to)))?;
+            // Every two are compared.
+            let all = faces(from).saturating_add(faces(to));
+            self.d.spend(all.saturating_mul(all))?;
             if self.apart(from, to, stated).is_some() {
                 return Ok(());
             }
@@ -669,35 +671,38 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         Err(Unread::word(mode))
     }
 
-    /// Whether `from` and `to` are apart along `way`, a unit vector, as their shapes have it: every
-    /// plane of either end is square to it, and every axis one is measured to along the plane; or
-    /// every axis of one end is apart from every one of the other that way, over the heights of
-    /// both walls ([`agree::heads`]).
+    /// Whether `from` and `to` are apart along `way`, a unit vector, as their shapes have it: it is
+    /// the normal of every plane of either end, those are one direction among each other, and an
+    /// axis at the other end is square to it and to each of them; or every axis of one end is
+    /// apart from every one of the other that way, over the heights of both walls
+    /// ([`agree::heads`]). A record does not have the direction, so the shapes alone have to say
+    /// it: that each is near what the document states is not enough.
     fn apart(&self, from: &[On], to: &[On], way: I3) -> Option<()> {
         enum End {
-            Plane,
+            Plane(Vec<I3>),
             Axis(Vec<Band>),
             Other,
         }
-        let plane = |on: &On| -> Option<bool> {
+        // Its normal, if it is a plane.
+        let plane = |on: &On| -> Option<I3> {
             let (Item::Face(f) | Item::Centre(f)) = on.item else {
-                return Some(false);
+                return None;
             };
             let face = self.bodies.get(on.body)?.built.body.face(f)?;
             let Surface::Plane(p) = face.surface() else {
-                return Some(false);
+                return None;
             };
             let z = p.frame().z();
-            agree::along(unit_known([z.x, z.y, z.z]), way).then_some(true)
+            Some(unit_known([z.x, z.y, z.z]))
         };
         let end = |on: &[On]| {
             // Several may be apart in several directions.
             let [one] = on else {
-                let all = on.iter().all(|on| plane(on) == Some(true));
-                return (all && !on.is_empty()).then_some(End::Plane);
+                let all: Vec<I3> = on.iter().map(plane).collect::<Option<_>>()?;
+                return (!all.is_empty()).then_some(End::Plane(all));
             };
-            if plane(one)? {
-                return Some(End::Plane);
+            if let Some(normal) = plane(one) {
+                return Some(End::Plane(vec![normal]));
             }
             let faces = match &one.item {
                 Item::Face(f) | Item::Centre(f) => std::slice::from_ref(f),
@@ -716,10 +721,17 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         };
         let ok = match (end(from)?, end(to)?) {
             (End::Axis(from), End::Axis(to)) => agree::heads(&from, &to, way),
-            (End::Plane, End::Axis(all)) | (End::Axis(all), End::Plane) => {
-                all.iter().all(|b| b.square_to(way))
+            (End::Plane(mut all), End::Plane(more)) => {
+                all.extend(more);
+                agree::one_way(&all, way)
             }
-            (End::Plane, _) | (_, End::Plane) => true,
+            (End::Plane(all), End::Axis(axes)) | (End::Axis(axes), End::Plane(all)) => {
+                let square = |b: &Band| b.square_to(way) && all.iter().all(|n| b.square_to(*n));
+                agree::one_way(&all, way) && axes.iter().all(square)
+            }
+            (End::Plane(all), End::Other) | (End::Other, End::Plane(all)) => {
+                agree::one_way(&all, way)
+            }
             _ => false,
         };
         ok.then_some(())

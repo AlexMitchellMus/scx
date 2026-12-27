@@ -1366,6 +1366,98 @@ fn a_direction_along_an_axis_is_no_distance_to_it() {
     }
 }
 
+/// The shapes at the two ends have to say one direction among themselves, as a record does not have
+/// the one the document states: that each is within a millionth of that is not enough.
+#[test]
+fn a_direction_is_that_of_the_shapes_at_both_ends_together() {
+    /// A wall across x, or a pin across it, that leans by so much.
+    #[derive(Clone, Copy, Debug)]
+    enum End {
+        Wall(f64),
+        Pin(f64),
+    }
+    use End::{Pin, Wall};
+    let says = |ends: [&[End]; 2]| {
+        let mut bodies = Vec::new();
+        let [from, to] = ends.map(|end| {
+            let made = end.iter().map(|e| {
+                let o = [20.0 * bodies.len() as f64, 0.0, 0.0];
+                let body = match *e {
+                    Wall(t) => {
+                        let at = frame(o, [0.0, 0.0, 1.0], [1.0, t, 0.0]);
+                        bodies::block_at(&at, [5.0; 3])
+                    }
+                    Pin(t) => {
+                        let at = frame(o, [t, 1.0, 0.0], [0.0, 0.0, 1.0]);
+                        bodies::cylinder(&at, 2.0, 5.0)
+                    }
+                };
+                let is = |f: &scx_brep::Face<'_>| match (e, f.surface()) {
+                    (Wall(_), Surface::Plane(p)) => p.frame().z().x.abs() > 0.9,
+                    (Pin(_), Surface::Cylinder(_)) => true,
+                    _ => false,
+                };
+                let face = body.faces().find(is).unwrap().id();
+                let item = match e {
+                    Wall(_) => Item::Face(face),
+                    Pin(_) => Item::Centre(face),
+                };
+                bodies.push(body);
+                let body = bodies.len() - 1;
+                On { body, item }
+            });
+            made.collect::<Vec<_>>()
+        });
+        let location = Location::Linear;
+        let measured = Measured::Distance { location, from, to };
+        let pmi = Pmi {
+            dimensions: vec![Dimension::new(measured, 20.0)],
+            ..Pmi::default()
+        };
+        let marks = Vec::new();
+        let all = bodies.iter().map(|b| Body::new("One", b)).collect();
+        let part = Part::new("Parts", all).requiring(Requirements { pmi, marks });
+        let text = text_of(&part).0;
+        let text = if text.contains("<AnalysisVector>") {
+            straight(&text)
+        } else {
+            text
+        };
+        let mode = "<AnalysisMode>THREEDIMENSIONAL<";
+        assert!(text.contains(mode));
+        let one = "<AnalysisVector>1 0 0</AnalysisVector><AnalysisMode>ONEDIMENSIONAL<";
+        let m = read(&text.replacen(mode, one, 1));
+        let found = (m.requirements.pmi.dimensions.len(), m.skipped.len());
+        assert!(matches!(found, (1, 0) | (0, 1)), "{ends:?}: {found:?}");
+        found.0 == 1
+    };
+    let t = 9e-7;
+    let mut wrong = Vec::new();
+    for (from, to, want) in [
+        (&[Wall(t)][..], &[Wall(t)][..], true),
+        (&[Wall(0.0)], &[Wall(t)], true),
+        (&[Wall(t)], &[Wall(-t)], false),
+        (&[Wall(t)], &[Pin(-t)], true),
+        (&[Wall(0.0)], &[Pin(t)], true),
+        (&[Wall(t)], &[Pin(t)], false),
+        // Whichever of several is first.
+        (&[Wall(0.0), Wall(t)], &[Wall(t)], true),
+        (&[Wall(0.0), Wall(t)], &[Wall(-t)], false),
+        (&[Wall(t), Wall(-t)], &[Wall(0.0)], false),
+        (&[Wall(0.0), Wall(t)], &[Pin(-t)], true),
+        (&[Wall(0.0), Wall(t)], &[Pin(t)], false),
+    ] {
+        let mut back = from.to_vec();
+        back.reverse();
+        for ends in [[from, to], [to, from], [&back, to], [to, &back]] {
+            if says(ends) != want {
+                wrong.push(format!("{ends:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `text`, whose cylinder surface nearest to `x` is stated from `at`, with this `length`.
 fn stated_from(text: &str, x: f64, at: [f64; 3], length: f64) -> String {
     let root = Node::read(text);

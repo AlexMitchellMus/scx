@@ -275,6 +275,12 @@ pub(super) fn along(a: I3, b: I3) -> bool {
     size(cross(a, b)).mag() <= ONE_WAY
 }
 
+/// Whether every two of `all`, and each of them and `way`, run along one line for certain.
+pub(super) fn one_way(all: &[I3], way: I3) -> bool {
+    let mut each = all.iter().enumerate();
+    each.all(|(k, a)| along(*a, way) && all.iter().skip(k + 1).all(|b| along(*a, *b)))
+}
+
 /// The most two directions of one line are apart, as the sine of the angle between them.
 const ONE_WAY: f64 = 1e-6;
 
