@@ -16,6 +16,7 @@
 # `lint` goes first: the jobs on big runners and `xplat` wait for it and do not start when it failed (12-22: in a
 # quarter of the failed runs lint had failed first, with everything else already running). Where lint is
 # not needed (a light lane, or main's tree already passed) it is skipped, and a skipped lint holds nothing back.
+# A commit that is pushed here and in a pull request runs its suites once, in the pull request's run: see `once`.
 # `form-twin` and `sample-census`, asked for by name, and `bench-compile` do not wait.
 name: ci
 on:
@@ -146,9 +147,40 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings # every member, difftest too
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' # the lane rules
 
-  tests:
+  # A push to a branch of this repository with an open pull request gets this run and the pull request's, for the same
+  # commit. When that one waits, goes on or has passed, the suites below are left to it (`twin`): .github/scripts/ci_once.py.
+  # Any doubt is no `twin`, and both run in full. It comes after lint because a pull request is as a rule opened some
+  # seconds after its branch is pushed. Not asked on main, for the queue's requests (`ci/`) and probes, or in a fork.
+  once:
     needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
+    if: ${{ !cancelled() && needs.lint.result == 'success' && github.event_name == 'push' && github.repository == 'tangency-labs/scx' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      twin: ${{ steps.look.outputs.twin }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - id: look
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          gh api "repos/$REPO/actions/runs?head_sha=$GITHUB_SHA&event=pull_request&per_page=100" > runs.json || { echo "no answer: the suites run here"; exit 0; }
+          python3 .github/scripts/ci_once.py "$REPO" "$REF" "$GITHUB_SHA" < runs.json > once.txt || exit 0
+          cat once.txt; cat once.txt >> "$GITHUB_OUTPUT"
+          url=$(sed -n 's/^run=//p' once.txt)
+          [ -z "$url" ] || echo "This commit is tested in its pull request's run, $url: the suites are not run here too." >> "$GITHUB_STEP_SUMMARY"
+
+  tests:
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 60 }}
     steps:
@@ -191,8 +223,8 @@ jobs:
         run: cargo xtask warm-target seal --target target
 
   xplat:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     name: xplat (${{ matrix.name }})
     runs-on: ${{ vars.CI_RUNNER && matrix.github || matrix.os }} # `github`: the runner of a fork without Blacksmith
     strategy:
@@ -227,8 +259,8 @@ jobs:
         run: cargo nextest run --target ${{ matrix.target }} -p scx-epoch --lib
 
   difftest:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -282,8 +314,8 @@ jobs:
   # its wall alone, so parts on more runners would not shorten it (docs/02-testing.md 8.2).
   # It mounts `difftest`'s build disk and never writes it.
   rig:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -380,8 +412,8 @@ jobs:
   # without those marked `runs full` (ci_lane.py). The records of the runs keep the two apart.
   lab:
     name: ${{ startsWith(needs.gate.outputs.points, 'regular') && 'lab (regular)' || 'lab' }}
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.lab != 'false' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 45 }}
     steps:
@@ -427,8 +459,8 @@ jobs:
   # the lab job, so the lab's own build never needs the pin; on the gates and where the changed
   # paths reach it (`pin` of the lane step), never on main or in a light lane.
   lab-pin:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.pin != 'false' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.pin != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -451,8 +483,8 @@ jobs:
   # (cargo reads its manifests even with the feature off), the browser build links the pin into
   # its worker, and the build without it (`--no-default-features`) is checked too.
   lab-view:
-    needs: [gate, lint]
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.view != 'false' }}
+    needs: [gate, lint, once]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.once.outputs.twin != 'true' && needs.gate.outputs.view != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
     steps:
