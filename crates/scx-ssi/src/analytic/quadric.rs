@@ -222,17 +222,16 @@ impl Parallel {
         };
         let (za, zb) = (ra.axes.z, rb.axes.z);
         let dir = zb.dot(za).signum();
-        let shared = Shared::of(ra, rb, r2);
-        let one = same_axis(za, zb);
         let lean = (zb - za * dir).length();
-        // Off the section the wall moves out by what its centre does and its cut's widening, and along the
-        // axis by the lean over its radius.
-        let delta = shared
-            .as_ref()
-            .map_or(lean * rb.reach, |s| s.reach().max(lean * r2));
-        if delta > tol {
+        let whole = lean * rb.reach;
+        if whole > tol {
             return None;
         }
+        let shared = Shared::of(ra, rb, r2);
+        let one = same_axis(za, zb);
+        // Off the section the wall moves out by what its centre does and its cut's widening, and along the
+        // axis by the lean over its radius.
+        let delta = shared.as_ref().map_or(whole, |s| s.reach().max(lean * r2));
         let [x, y, _] = ra.axes.local(rb.axes.o);
         let (c, up) = match &shared {
             Some(s) if !one => (s.middle(), [0.5 * (s.heights[0] + s.heights[1]), s.up]),

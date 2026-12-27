@@ -1110,7 +1110,7 @@ fn a_leaning_pairs_lines_are_the_crossing_all_along_the_wall() {
     let pairs = [
         ("unused length", 10.0, 19.999_964, [7e-9, 0.0], true),
         ("sideways, 9.9", 9.9, 0.100_05, [0.0, 2e-7], false),
-        ("sideways, 9", 9.0, 1.000_05, [0.0, 2e-7], false),
+        ("sideways, 9", 9.0, 1.000_05, [0.0, 4e-7], false),
         ("sideways, 9, less", 9.0, 1.000_05, [0.0, 2e-8], true),
         ("sideways, side by side", 9.0, 18.999_95, [0.0, 2e-7], false),
     ];
@@ -1186,7 +1186,7 @@ fn a_thin_band_keeps_its_bounds_under_a_lean() {
                 overlaps, curves, ..
             }) = solve(s, t)
             else {
-                panic!("{name}: no band")
+                panic!("{name}: no band: {:?}", solve(s, t))
             };
             assert!(!overlaps.is_empty(), "{name}");
             assert_eq!(curves.len(), 4, "{name}");

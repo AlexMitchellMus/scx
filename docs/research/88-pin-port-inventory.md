@@ -171396,6 +171396,7 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
 - **What goes unchecked**: axes stored as one direction, or opposite ones, bit for bit, and a crossing that is a band of PF670, decided by the bands' own rule (`band::banded`), which `in_band` asks through the same function. A lean is never let by for
   its size: 7e-9 beside a crossing 0.019 off the line of centres moves it 1.9e-5 in a height of ten, and a long unused length of the first rod made that look like rounding. Nor for crescents as wide all along: a lean of 2e-7 across the offset (radii 10
   and 9.9, five zones deep) carries both crossings 2e-4 the same way (review 1338J). Both were given lines before. A bore a hair out of a larger disc, the disc the longer and given first, was 0.025 mm2 short in silence; it is the truth's now. A band's bounds record the lean's reach too.
+  The reach is what the lean moves the second wall off the section over the shared heights, so a length neither wall shares adds nothing to it.
 - **One limit for two cylinders**, parallel or leaning: `Depth::walls`, the document's zone less the rounding of copies (PF7777). The rim's reading (`arc_inside`) holds the same limit. A plane or a line against a circle keeps PF6252's.
 - **`leaning_touch`** holds the lens to that limit, no longer to the reach.
 - **The rim at the zone.** Where the lens meets the short rod's cap, the rim's arc in the other wall is as deep as the lens (1.6e-12 more). Stage 2 gave the dip as one touch in a copy far off, and stage 4 laid the arc on the wall
