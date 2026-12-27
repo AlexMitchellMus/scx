@@ -45,6 +45,7 @@ use std::collections::BTreeSet;
 
 use scx_curve::{Curve, CurveError, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::certified::Verdict;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -54,7 +55,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
-use crate::contact::Contact;
+use crate::cert::{IP, Iv};
+use crate::contact::{Contact, Shape, point_apart};
 use crate::cross::CrossError;
 use crate::error::LoopId;
 use crate::loop_corner::circles_cross;
@@ -77,14 +79,20 @@ pub enum LoopOffsetError {
     /// towards each other meet across a gone tip, fewer than two segments are left, or the
     /// moved loop turns the other way or encloses nothing.
     Closes,
-    /// Two segments of the moved loop are proved to cross ([`crate::loop_crossing`]), or lie on
-    /// each other where the loop is proved to go round a point twice or the wrong way: the
-    /// offset pinches the loop, as the waist of a dumbbell moved inward past its half width,
-    /// or its sides grow into each other, as a slot narrower at its mouth.
+    /// Two segments of the moved loop are proved to cross ([`crate::loop_crossing`]): the offset
+    /// pinches the loop, as the waist of a dumbbell moved inward past its half width, or its sides
+    /// grow into each other, as a slot narrower at its mouth.
     Crosses {
         /// The segments of the loop given that the two came from, the lesser first.
         segments: [usize; 2],
-        /// Where they cross, or the point beside them.
+        /// Where they cross.
+        at: Point2,
+    },
+    /// The moved loop is proved to go round a point twice or the wrong way, so it is not simple,
+    /// though no two of its segments are proved to cross: the sides of a neck have changed places
+    /// and the shoulders at its ends lie on each other.
+    Folds {
+        /// The point, more than the resolution from the whole loop. It tells of no one segment.
         at: Point2,
     },
     /// An arc meets a segment that is not an arc at a corner that is not smooth (the pin's
@@ -134,7 +142,9 @@ impl LoopOffsetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Distance { .. } | Self::Closes | Self::Crosses { .. } => ErrorKind::Refused,
+            Self::Distance { .. } | Self::Closes | Self::Crosses { .. } | Self::Folds { .. } => {
+                ErrorKind::Refused
+            }
             Self::ArcAtCorner { .. }
             | Self::ArcsPart { .. }
             | Self::Ellipse { .. }
@@ -158,6 +168,11 @@ impl fmt::Display for LoopOffsetError {
             } => write!(
                 f,
                 "the moved segments {a} and {b} cross at ({}, {})",
+                at.x, at.y
+            ),
+            Self::Folds { at } => write!(
+                f,
+                "the moved loop is folded over itself about ({}, {})",
                 at.x, at.y
             ),
             Self::ArcAtCorner { at } => {
@@ -211,9 +226,10 @@ impl LoopOffsetError {
 /// # Errors
 ///
 /// [`LoopOffsetError::Distance`] for a distance not finite; [`LoopOffsetError::Closes`] where
-/// the offset closes the loop, and for no segments; [`LoopOffsetError::Crosses`] where the
-/// moved loop is proved to cross itself (two that touch, or cross too little for their numbers
-/// to tell, are not refused); [`LoopOffsetError::ArcAtCorner`] and
+/// the offset closes the loop, and for no segments; [`LoopOffsetError::Crosses`] where two
+/// segments of the moved loop are proved to cross, and [`LoopOffsetError::Folds`] where it is
+/// proved to lie folded over itself though no two are (sides that touch, or overlap by less than
+/// twice the resolution, may come back); [`LoopOffsetError::ArcAtCorner`] and
 /// [`LoopOffsetError::ArcsPart`] for a corner of arcs it does not move;
 /// [`LoopOffsetError::Ellipse`] for an ellipse arc; [`LoopOffsetError::Offset`] and
 /// [`LoopOffsetError::Pieces`] for a free curve whose offset is refused;
@@ -265,41 +281,46 @@ fn uncrossed(
         .collect();
     let flat: Vec<Segment> = of.iter().map(|&(_, s)| s).collect();
     let from = |k: usize| of.get(k).map_or(k, |&(i, _)| i);
-    let found = match loop_crossing(&flat, res, budget, stop) {
-        Ok(LoopCrossing::Crosses { segments, at }) => Some((segments, at)),
-        Err(CrossError::Exhausted(e)) => return Err(LoopOffsetError::Exhausted(e)),
-        Err(CrossError::Stopped(_)) => return Err(LoopOffsetError::Stopped),
+    match loop_crossing(&flat, res, budget, stop) {
+        Ok(LoopCrossing::Crosses { segments, at }) => Err(LoopOffsetError::Crosses {
+            segments: segments.map(from),
+            at,
+        }),
+        Err(CrossError::Exhausted(e)) => Err(LoopOffsetError::Exhausted(e)),
+        Err(CrossError::Stopped(_)) => Err(LoopOffsetError::Stopped),
         // A touch is no crossing, and a doubt no proof of one.
         Ok(
             LoopCrossing::NoneFound
             | LoopCrossing::Undecided { .. }
             | LoopCrossing::Unresolved { .. },
         )
-        | Err(_) => folded(flat, res, budget, stop)?,
-    };
-    match found {
-        Some((segments, at)) => Err(LoopOffsetError::Crosses {
-            segments: segments.map(from),
-            at,
-        }),
-        None => Ok(()),
+        | Err(_) => match folded(flat, res, budget, stop)? {
+            Some(at) => Err(LoopOffsetError::Folds { at }),
+            None => Ok(()),
+        },
     }
 }
 
-/// Two segments of the closed loop `flat` that lie on each other, and a point beside them that
-/// the loop goes round twice, or the other way about; `None` where there is none.
+/// A point more than the resolution from the whole of the closed loop `flat` that it is proved to
+/// go round twice, or the other way about; `None` where none is found.
 ///
 /// The sides of a neck drawn alike change places without one crossing: the shoulders at its two
 /// ends come to lie on each other. A loop that does not cross itself goes round every point once
-/// in its own sense or not at all, so any other number is a proof. It is asked beside the middles
-/// of the two segments and of those next to them, the resolution off on each side: a fold
-/// thinner than that is not told from a touch.
+/// in its own sense or not at all, so any other number is a proof that it does, but not of where.
+/// Two segments that lie on each other only say where to ask: beside their middles and those of
+/// the segments next to them, a hair over the resolution off on each side.
+///
+/// An answer counts only at a point proved more than the resolution from every segment, which
+/// [`crate::winding::winding`] asks for: one beside a segment can lie on another. The loop is
+/// closed for it by the chords of its joints, each within the resolution. Its own sense is taken
+/// from its area only where that is more than its rounding; else only twice round is a proof. So
+/// a fold with no room for such a point, less than two resolutions wide, is not told from a touch.
 fn folded(
     flat: Vec<Segment>,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<([usize; 2], Point2)>, LoopOffsetError> {
+) -> Result<Option<Point2>, LoopOffsetError> {
     let n = flat.len();
     let zone = res.zone().mm();
     let whole = Pending {
@@ -318,12 +339,33 @@ fn folded(
     };
     let near = contacts_until(core::slice::from_ref(&whole), zone, &[], || spend(1))?;
     let flat = &whole.segments;
-    let (area, _) = crate::winding::signed_area(flat);
-    let once = if area < 0.0 { -1 } else { 1 };
+    let mut closed = flat.clone();
+    for (s, next) in flat.iter().zip(flat.iter().cycle().skip(1)) {
+        let (end, start) = (s.end(), next.start());
+        if end.distance(start) > zone {
+            return Ok(None);
+        }
+        if end != start {
+            closed.push(Segment::line(end, start));
+        }
+    }
+    let (area, rounding) = crate::winding::signed_area(&closed);
+    let wrong =
+        |w: i64| w.abs() > 1 || (w == 1 && area < -rounding) || (w == -1 && area > rounding);
+    let zone_iv = Iv::exact(zone);
+    let clear = |q: Point2| {
+        let at = IP::exact(q);
+        let apart = |s: &Segment| point_apart(at, &Shape::new(s), zone_iv) == Verdict::Yes;
+        closed.iter().all(apart)
+    };
+    let beside = zone * (1.0 + 1.0 / 1024.0);
     let mut asked = BTreeSet::new();
     for (_, a, b) in near.iter().filter(|(c, ..)| *c != Contact::Apart) {
-        let pair = [a.segment, b.segment];
-        for k in pair.into_iter().flat_map(|k| [k + n - 1, k, k + 1]) {
+        spend(1)?;
+        for k in [a.segment, b.segment]
+            .into_iter()
+            .flat_map(|k| [k + n - 1, k, k + 1])
+        {
             let k = k % n;
             let Some(s) = flat.get(k).filter(|_| asked.insert(k)) else {
                 continue;
@@ -331,11 +373,16 @@ fn folded(
             let Some(t) = unit(s.derivative_at(0.5)) else {
                 continue;
             };
-            for off in [zone, -zone] {
-                spend(n)?;
+            for off in [beside, -beside] {
+                spend(closed.len())?;
                 let q = s.point_at(0.5) + right(t) * off;
-                if crate::winding::winding(flat, q).is_some_and(|w| w != 0 && w != once) {
-                    return Ok(Some((pair, q)));
+                if !crate::winding::winding(&closed, q).is_some_and(wrong) {
+                    continue;
+                }
+                // perf: the point is proved clear only where its number would count.
+                spend(closed.len())?;
+                if clear(q) {
+                    return Ok(Some(q));
                 }
             }
         }

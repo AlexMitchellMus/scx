@@ -348,7 +348,8 @@ fn a_ring_s_ends_that_have_grown_into_each_other_are_refused() {
 
 /// Lines: two blocks joined by a neck of half width 0.5, moved inward, and a slot of half
 /// width 0.5 at its mouth and 3 behind it, moved outward. Each crosses past 0.5, its lines all
-/// still running their own way.
+/// still running their own way,
+/// and no two of them cross: the shoulders lie on each other.
 #[test]
 fn a_neck_and_a_slot_s_mouth_of_lines_that_have_crossed_are_refused() {
     let neck = polygon(&[
@@ -379,14 +380,48 @@ fn a_neck_and_a_slot_s_mouth_of_lines_that_have_crossed_are_refused() {
         p(-0.5, 3.0),
         p(-6.0, 3.0),
     ]);
+    // forwards, then backwards, which moves the other way to its right
     for (lp, out) in [(&neck, -1.0), (&slot, 1.0)] {
-        closed(&run(lp, 0.499 * out).unwrap());
-        for d in [0.501, 0.6, 1.0] {
-            let got = run(lp, d * out);
-            assert!(
-                matches!(got, Err(LoopOffsetError::Crosses { .. })),
-                "{d}: {got:?}"
-            );
+        for (lp, out) in [(lp.clone(), out), (backwards(lp), -out)] {
+            closed(&run(&lp, 0.499 * out).unwrap());
+            for d in [0.501, 0.6, 1.0] {
+                let got = run(&lp, d * out);
+                assert!(
+                    matches!(got, Err(LoopOffsetError::Folds { .. })),
+                    "{d}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+fn backwards(lp: &[Segment]) -> Vec<Segment> {
+    lp.iter().rev().map(Segment::reversed).collect()
+}
+
+/// A block with a notch whose tip, moved, stands 1.0e-5 from the block's right side: a simple
+/// loop. A point the resolution off that side lies on the tip, where a winding number means
+/// nothing; the height decides whether the side's middle is there. The loop comes back as it
+/// does for a hair more or less height.
+#[test]
+fn a_tip_a_resolution_from_a_side_is_no_fold() {
+    let (r, h) = (0.580_175_971_987_306_7, 7.478_865_663_386_102);
+    for h in [h, h + 1e-8, h - 1e-8] {
+        let block = polygon(&[
+            p(-3.0, -3.0),
+            p(r, -3.0),
+            p(r, h),
+            p(-3.0, h),
+            p(-3.0, 0.0625),
+            p(0.0, 0.0625),
+            p(0.25, 1.0),
+            p(0.0, 0.0),
+            p(-3.0, 0.0),
+        ]);
+        for (lp, d) in [(block.clone(), -0.01), (backwards(&block), 0.01)] {
+            let out = run(&lp, d).unwrap();
+            closed(&out);
+            assert_eq!(out.iter().flatten().count(), 9);
         }
     }
 }
