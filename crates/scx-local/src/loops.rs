@@ -2257,12 +2257,24 @@ impl Arm<'_> {
     }
 }
 
+/// The proven arms of each two neighbouring uses, by their edges in the loop's order.
+type Partings<'a> = BTreeMap<(EdgeId, EdgeId), [Arm<'a>; 2]>;
+
 /// Computed at most once per face. Never join across a chart shift
 /// or apply a proof to a different use of the same edge.
-fn partings(face: Face<'_>, scale: f64, zone: f64) -> BTreeMap<(EdgeId, EdgeId), [Arm<'_>; 2]> {
+///
+/// # Errors
+///
+/// [`Stopped`] once `stop` is set, polled before each prefix is tried.
+fn partings<'a>(
+    face: Face<'a>,
+    scale: f64,
+    zone: f64,
+    stop: &Stop,
+) -> Result<Partings<'a>, Stopped> {
     let mut out = BTreeMap::new();
     if !matches!(face.surface(), Surface::Cylinder(_)) {
-        return out;
+        return Ok(out);
     }
     for lp in face.loops() {
         for (u, v) in lp.uses().zip(lp.uses().cycle().skip(1)) {
@@ -2309,6 +2321,7 @@ fn partings(face: Face<'_>, scale: f64, zone: f64) -> BTreeMap<(EdgeId, EdgeId),
                 .abs()
                 .min((second[1] - second[0]).abs());
             for _ in 0..f64::MANTISSA_DIGITS {
+                stop.check()?;
                 span *= 0.5;
                 first[1] = first[0] + span.copysign(first[1] - first[0]);
                 second[1] = second[0] + span.copysign(second[1] - second[0]);
@@ -2338,7 +2351,7 @@ fn partings(face: Face<'_>, scale: f64, zone: f64) -> BTreeMap<(EdgeId, EdgeId),
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
@@ -2414,7 +2427,11 @@ pub(crate) fn uv_boxes_apart(
             m[1] as f64 * periods[1].unwrap_or(0.0),
         )
     };
-    let cusps = OnceCell::new();
+    let cusps: OnceCell<Partings<'_>> = OnceCell::new();
+    let parted = || match cusps.get() {
+        Some(map) => Ok(map),
+        None => partings(face, sc[0], zone, stop).map(|map| cusps.get_or_init(|| map)),
+    };
     let mut rings: Vec<Ring<'_>> = Vec::new();
     // A periodic direction the face's seam edge cuts: an edge it uses twice, a period apart.
     let mut seamed = [false; 2];
@@ -2508,7 +2525,7 @@ pub(crate) fn uv_boxes_apart(
                 let end = if p.rev { p.a } else { p.b };
                 let start = if q.rev { q.b } else { q.a };
                 if a.point(end) != b.point(start) {
-                    let map = cusps.get_or_init(|| partings(face, sc[0], zone));
+                    let map = parted()?;
                     *join = map.get(&(p.edge, q.edge)).is_some_and(|[x, y]| {
                         core::ptr::eq(x.curve, p.curve) && core::ptr::eq(y.curve, q.curve)
                     });
@@ -2639,7 +2656,7 @@ pub(crate) fn uv_boxes_apart(
                                         && matches!(p.curve, Curve2::AngleWave(_))
                                         && matches!(q.curve, Curve2::AngleWave(_))
                                     {
-                                        let map = cusps.get_or_init(|| partings(face, sc[0], zone));
+                                        let map = parted()?;
                                         let holds = |x: &Piece<'_>, y: &Piece<'_>| {
                                             map.get(&(x.edge, y.edge))
                                                 .is_some_and(|[a, b]| a.holds(x) && b.holds(y))
