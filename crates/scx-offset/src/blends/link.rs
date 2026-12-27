@@ -35,7 +35,7 @@ pub(super) fn parted(
 ) -> Option<FaceId> {
     let round = |v: VertexId, b: &Brep| -> BTreeSet<EdgeId> {
         let at = b.edges().filter(|e| e.ends().contains(&v));
-        at.map(|e| e.id()).collect()
+        at.map(scx_brep::Edge::id).collect()
     };
     corners
         .iter()

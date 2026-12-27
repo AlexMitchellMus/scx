@@ -2988,7 +2988,7 @@ fn step_read(
         _ => Vec::new(),
     };
     let on = built.iter().find(|(_, s)| *s == crate::EndStyle::RunOn);
-    let mut done = if let Some((first, _)) = on {
+    let done = if let Some((first, _)) = on {
         let checked = run_on_checked(body, asks, &own, since, cx)?;
         let of = (&own, &checked);
         crate::straight_on::blend(body, asks, of, &built, first, since, cx)?

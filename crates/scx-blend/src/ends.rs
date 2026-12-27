@@ -1305,7 +1305,7 @@ mod tests {
             });
             planes.count() == 2
         };
-        let hinges: Vec<EdgeId> = cut.edges().filter(hinge).map(|e| e.id()).collect();
+        let hinges: Vec<EdgeId> = cut.edges().filter(hinge).map(scx_brep::Edge::id).collect();
         let &[e] = hinges.as_slice() else {
             panic!("{hinges:?}");
         };
