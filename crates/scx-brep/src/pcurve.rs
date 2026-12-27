@@ -4136,7 +4136,8 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 /// move here (one `pcurve_of` gives only on a plane, which has no period), and for an angle or a
 /// chart's curve whose own turn is not the period ([`one_turn`]). A direction with no period does
 /// not move. A NURBS pcurve (a fitted one) moves its stored points, exact up to their rounding, and
-/// not at all in a direction it is not moved along.
+/// not at all in a direction it is not moved along. A joint of its pieces that the rounding of its
+/// points alone would turn is kept straight, within that rounding ([`joints_laid`]).
 pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
     let m = turns_of(m, periods);
@@ -4235,11 +4236,8 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
                 .map(|c| Curve2::Nurbs(Arc::new(c)))
         }
         Curve2::Nurbs(n) => {
-            let points = n
-                .points()
-                .iter()
-                .map(|&[x, y]| [x + d.x, y + d.y])
-                .collect();
+            let points = n.points().iter().map(|&[x, y]| [x + d.x, y + d.y]);
+            let points = joints_laid(n, points.collect(), [d.x, d.y]);
             NurbsCurve::new(
                 n.knot_vector().clone(),
                 points,
@@ -4250,6 +4248,97 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
         }
         _ => None,
     }
+}
+
+/// `to`, the points of the polynomial `was` moved by `d`, with the legs at each joint of its pieces
+/// (a knot inside the domain, of its degree's multiplicity) in one line again where the rounding of
+/// their stored points is all that turned them.
+///
+/// A point moved nearer 0 keeps the rounding of the place it was made at: a joint made at `u = 1.18`
+/// and moved to 0.18 turns by `8.5e-13` over a leg of `2e-4`, and a trim's certificate reads a
+/// corner (row PF4051). The joint's own point stays, and so does every coordinate not moved. Along
+/// one moved axis the two points beside it are laid on a line through it, each by no more than half
+/// an ulp of its own coordinate as stored in `was` ([`leg_ends`]); where no line does that, the
+/// points are left as moved. Where both axes are moved the one is tried, then the other, each
+/// within its own rounding. Below degree 3 a point may be of two joints' legs, and nothing is laid.
+fn joints_laid(was: &NurbsCurve<2>, mut to: Vec<[f64; 2]>, d: [f64; 2]) -> Vec<[f64; 2]> {
+    let p = was.degree();
+    if p < 3 || was.is_rational() {
+        return to;
+    }
+    let (knots, over) = (was.knots(), was.domain());
+    let mut first = 0;
+    while let Some(&k) = knots.get(first) {
+        let times = knots.iter().skip(first).take_while(|&&x| x == k).count();
+        // the curve at a knot of full multiplicity is the point before its first copy
+        let at = first.checked_sub(1);
+        first += times;
+        let Some(i) = at.filter(|_| times == p && over.min() < k && k < over.max()) else {
+            continue;
+        };
+        let three = |points: &[[f64; 2]]| -> Option<[[f64; 2]; 3]> {
+            points.get(i.checked_sub(1)?..=i + 1)?.try_into().ok()
+        };
+        let (Some(old), Some(new)) = (three(was.points()), three(&to)) else {
+            continue;
+        };
+        let laid = (d[0] != 0.0)
+            .then(|| {
+                leg_ends(
+                    old.map(|[u, _]| u),
+                    new.map(|[u, _]| u),
+                    new.map(|[_, v]| v),
+                )
+            })
+            .flatten()
+            .map(|[a, b]| [[a, new[0][1]], [b, new[2][1]]])
+            .or_else(|| {
+                (d[1] != 0.0)
+                    .then(|| {
+                        leg_ends(
+                            old.map(|[_, v]| v),
+                            new.map(|[_, v]| v),
+                            new.map(|[u, _]| u),
+                        )
+                    })
+                    .flatten()
+                    .map(|[a, b]| [[new[0][0], a], [new[2][0], b]])
+            });
+        let Some([a, b]) = laid else { continue };
+        for (j, q) in [(i - 1, a), (i + 1, b)] {
+            if let Some(at) = to.get_mut(j) {
+                *at = q;
+            }
+        }
+    }
+    to
+}
+
+/// The coordinate along a moved axis of the two points beside a joint that puts them on one line
+/// through it: `old` and `new` the three points' own before the move and after, `other` their
+/// coordinates across, which stay. `None` where the line would take either farther from `new`,
+/// as stored, than half an ulp of its `old`; where a leg does not go across, or the two turn back
+/// (no move along the axis lines those up); where the joint is moved no nearer 0; and where the
+/// stored points would turn no less.
+fn leg_ends(old: [f64; 3], new: [f64; 3], other: [f64; 3]) -> Option<[f64; 2]> {
+    let ([_, was, _], [a, m, b], [x, y, z]) = (old, new, other);
+    let nearer = m.abs() < was.abs();
+    let (back, on) = (y - x, z - y);
+    let across = back * on > 0.0;
+    if !nearer || !across {
+        return None;
+    }
+    let half = |x: f64| 0.5 * (x.abs().next_up() - x.abs());
+    let [ha, _, hb] = old.map(half);
+    // each leg's slope, and how far its end's rounding lets it turn; the mean weighed by the other's
+    // room is within both rooms wherever any slope is
+    let (sa, sb) = ((m - a) / back, (b - m) / on);
+    let (ra, rb) = (ha / back.abs(), hb / on.abs());
+    let slope = sa + (sb - sa) * (ra / (ra + rb));
+    let (a1, b1) = (m - slope * back, m + slope * on);
+    let within = |x: f64, y: f64, h: f64| Ivl::difference(x, y).mag() <= h;
+    let turn = |a: f64, b: f64| ((m - a) * on - (b - m) * back).abs();
+    (within(a1, a, ha) && within(b1, b, hb) && turn(a1, b1) < turn(a, b)).then_some([a1, b1])
 }
 
 /// The joint from `end` to `start` holds within `budget` (3-D) taken to uv by the
@@ -6673,6 +6762,129 @@ mod moved_pole_tests {
                 };
                 assert_eq!(step(at(1.0, pole)), Some(whole), "{what}");
                 assert_eq!(step(at(0.0, off)), None, "{what}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod joints_laid_tests {
+    use core::f64::consts::PI;
+    use std::sync::Arc;
+
+    use scx_curve::Curve2;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::fmath::{cos, sin};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::{ImageBound, ImageRefusal, Surface, certify_image};
+
+    use super::shifted;
+
+    /// Row PF4051: two cubic pieces of a line, joined at `u = 63.1` with legs of 1.4e-4 and 2.6e-4
+    /// and moved a period down to 0.3. Moved point by point some of them turn by more there than the
+    /// check takes for rounding; as [`shifted`] moves them none does, and each point is within the
+    /// old place's rounding of where the period takes it. A corner of 2e-10, a little past what that
+    /// rounding can turn those legs (4e-11), is moved point by point and refused.
+    #[test]
+    fn a_joint_moved_a_period_keeps_its_legs_in_line() {
+        let turn = 20.0 * PI;
+        let rod = scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+            .unwrap();
+        let net = rod
+            .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, turn, 20.0).unwrap())
+            .unwrap();
+        let rod = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        let kv = || {
+            let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+            KnotVector::new(3, knots.to_vec()).unwrap()
+        };
+        let read = |c: &NurbsCurve<2>| certify_image(c, &rod, 0.0, 1.0, ImageBound::Radius(1e-3));
+        let corner = Err(ImageRefusal::CornerKnot { at: 0.5 });
+        let mut refused = 0;
+        for i in 0..24 {
+            let (at, way) = (turn + 0.3 + 0.001 * f64::from(i), 0.2 + 0.1 * f64::from(i));
+            let made = |bend: f64| {
+                let point = |k: f64| {
+                    let way = if k > 0.0 { way + bend } else { way };
+                    [at + 2e-4 * k * cos(way), 0.1 + 2e-4 * k * sin(way)]
+                };
+                [-2.1, -1.4, -0.7, 0.0, 1.3, 2.6, 3.9].map(point).to_vec()
+            };
+            let by_points = |points: &[[f64; 2]]| {
+                let points = points.iter().map(|&[u, v]| [u - turn, v]).collect();
+                NurbsCurve::new(kv(), points, None).unwrap()
+            };
+            let moved = |points: Vec<[f64; 2]>| {
+                let c = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv(), points, None).unwrap()));
+                match shifted(&c, [-1.0, 0.0], [Some(turn), None]) {
+                    Some(Curve2::Nurbs(c)) => c,
+                    other => panic!("{other:?}"),
+                }
+            };
+            let smooth = made(0.0);
+            let (plain, laid) = (by_points(&smooth), moved(smooth));
+            refused += usize::from(read(&plain) == corner);
+            assert_eq!(read(&laid), Ok(()), "{i}");
+            for (a, b) in plain.points().iter().zip(laid.points()) {
+                assert_eq!(a[1], b[1], "{i}");
+                assert!((a[0] - b[0]).abs() <= 16.0 * f64::EPSILON, "{i}");
+            }
+            let bent = made(2e-10);
+            let (plain, laid) = (by_points(&bent), moved(bent));
+            assert_eq!(plain.points(), laid.points(), "{i}");
+            assert_eq!(read(&laid), corner, "{i}");
+        }
+        assert!(refused > 0);
+    }
+    /// Two joints that no rounding of the moved coordinate made, `2^36` turns out, where it rounds
+    /// to 6e-5, and back: legs along the axis and up by 6e-5, and a joint of an unclamped curve, whose
+    /// first point is a knot before its domain. Neither is touched, nor along the other axis.
+    #[test]
+    fn a_turn_across_the_moved_axis_is_the_curves_own() {
+        let turns = 68_719_476_736.0;
+        let tau = 2.0 * PI;
+        let far = turns * tau;
+        let d = 1.0 / 16384.0;
+        let level = [
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, d],
+            [5.0, 2.0 * d],
+            [6.0, 3.0 * d],
+        ];
+        let open = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, d],
+            [4.0, 1.0],
+            [5.0, 1.0],
+            [6.0, 1.0],
+        ];
+        for (points, start) in [(level, 0.0), (open, -1.0)] {
+            for axis in [0, 1] {
+                let place =
+                    |[u, v]: [f64; 2], by: f64| if axis == 0 { [u + by, v] } else { [v, u + by] };
+                let knots = [start, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+                let kv = KnotVector::new(3, knots.to_vec()).unwrap();
+                let made = points.map(|q| place(q, far)).to_vec();
+                let c = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, made, None).unwrap()));
+                let (m, periods) = if axis == 0 {
+                    ([-turns, 0.0], [Some(tau), None])
+                } else {
+                    ([0.0, -turns], [None, Some(tau)])
+                };
+                let Some(Curve2::Nurbs(back)) = shifted(&c, m, periods) else {
+                    panic!("{start} {axis}");
+                };
+                // the far place takes the points to its own spacing, and the move is exact
+                let stored = points.map(|q| place([(q[0] + far) - far, q[1]], 0.0));
+                assert_eq!(back.points(), stored, "{start} {axis}");
             }
         }
     }
