@@ -47,8 +47,8 @@
 //! step's top the step stands the other way about.
 //!
 //! **One construction.** Which of these it is ([`road_of`]) is read from the body before anything is
-//! built of it. The direct move asks first, a face offset where the replacement refused the shape and
-//! before the winding rule, which would keep the wedge. A space
+//! built of it. The direct move and the face offset ask before their other routes, of which the winding rule would
+//! keep the wedge. A space
 //! chosen is the answer: where its Boolean refuses, the budget is spent or the body made is not the
 //! one chosen, that is the move's error, and nothing else is tried. An end met or used up that no
 //! space is made for ([`Road::Barred`]) is not wound round either.
@@ -114,22 +114,25 @@ pub(crate) fn joined(
         return Ok(None);
     };
     let side = shape.side;
+    let (way, op) = if side > 0.0 {
+        (ConvexAlong::Convex, BooleanOp::Union)
+    } else {
+        (ConvexAlong::Concave, BooleanOp::Subtract)
+    };
+    // Asked before the space is read, so that an end with edges of both kinds pays for it once.
+    if !bends(body, face, way, cx)? {
+        return Ok(None);
+    }
     let over = searched(cx, |meter| {
         Tip::over(body, face, side, |_, _| Ok(Some(side)), (&[], None), meter)
     });
     let Some(tip) = over.1? else {
         return Ok(None);
     };
-    let (way, op) = if side > 0.0 {
-        (ConvexAlong::Convex, BooleanOp::Union)
-    } else {
-        (ConvexAlong::Concave, BooleanOp::Subtract)
-    };
     let beside: BTreeSet<FaceId> = tip.walls.iter().copied().collect();
     let foot = (tip.on, shape.n);
     if clear_of(body, id, foot, &beside, &tip.planes, &tip.corners, side)
         || crate::passes::closes(body, asks, id, cx.stop)
-        || !bends(body, face, way, cx)?
     {
         return Ok(None);
     }
@@ -201,7 +204,8 @@ fn searched<T>(
 
 /// [`joined`] for a face with convex edges and concave ones alone, the end of a notch or a rib. Once
 /// its space is chosen ([`road_of`]), the body made of it or the error met on the way is the answer.
-/// `None` where no space is made for it: other routes keep the faces round it, or refuse.
+/// `None` where no space is made for it: other routes keep the faces round it, or refuse. An end that
+/// only leaves a corner of four faces is taken with `corners` alone.
 ///
 /// # Errors
 ///
@@ -212,6 +216,7 @@ fn searched<T>(
 pub(crate) fn end_ahead(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    corners: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let Some((face, d)) = one_moved(body, asks) else {
@@ -219,10 +224,21 @@ pub(crate) fn end_ahead(
     };
     let (mut budget, road) = searched(cx, |meter| road_of(body, face, d, meter));
     match road? {
-        Road::Space(way) => cx
-            .metered(&mut budget, |cx| used_up(body, (face, d), &way, asks, cx))
-            .map(Some),
-        Road::Barred | Road::Plain => Ok(None),
+        Road::Space(way) if corners || !way.corner => {
+            let mut done = crate::direct::stage(
+                cx,
+                &mut budget,
+                |cx| used_up(body, (face, d), &way, asks, cx),
+                |d| Some(&d.report),
+            )?;
+            // the search, the space and the Boolean
+            done.report = scx_brep::op::Report {
+                work: budget.used(),
+                ..done.report
+            };
+            Ok(Some(done))
+        }
+        Road::Space(_) | Road::Barred | Road::Plain => Ok(None),
     }
 }
 
@@ -252,6 +268,9 @@ fn both_ways(
     sides: &mut Sides<'_>,
     meter: &mut Meter<'_>,
 ) -> Result<bool, LocalError> {
+    if face.outward_flat().is_none() {
+        return Ok(false);
+    }
     let mut seen = [false; 2];
     for f in face.uses().flat_map(|u| u.edge().fins()).map(|x| x.face) {
         if f == face.id() || body.face(f).and_then(Face::outward_flat).is_none() {
@@ -401,12 +420,13 @@ fn way_of(
         // is left along that neighbour. So is one that leaves a corner of four faces, among planes:
         // on nets the plain routes part that corner.
         let ends = closes || turned;
-        let made = ends || free.lost_a_side(face.id()) || parts(body, face, &free, meter)?;
-        return Ok(if made {
+        let own = ends || free.lost_a_side(face.id());
+        return Ok(if own || parts(body, face, &free, meter)? {
             Road::Space(Way {
                 tip: free,
                 stops,
                 ends,
+                corner: !own,
             })
         } else {
             Road::Plain
@@ -418,6 +438,7 @@ fn way_of(
             tip,
             stops,
             ends: true,
+            corner: false,
         })
     }))
 }
@@ -594,6 +615,8 @@ struct Way {
     stops: Vec<FaceId>,
     /// Whether the end is used up or stopped on its way, not only another shape.
     ends: bool,
+    /// Whether all it does is leave a corner of four faces, which comes apart.
+    corner: bool,
 }
 
 impl Way {

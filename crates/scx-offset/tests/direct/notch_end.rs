@@ -212,3 +212,88 @@ fn a_boss_on_the_side_bars_a_notch_end_and_a_hole_does_not() {
         assert!(off.abs() < 1e-7, "{off}");
     }
 }
+
+/// The move by one entry, on a budget of `limit`: its report's work.
+fn spent(
+    entry: &str,
+    (b, asks): (&Brep, &[(FaceId, f64)]),
+    limit: u64,
+) -> Result<u64, scx_num::error::ErrorKind> {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(limit);
+    let cx = &mut plain.cx(&doc);
+    let by = mm(asks.first().unwrap().1);
+    let faces: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
+    let made = if entry == "move" {
+        direct::move_faces(b, &faces, Motion::Offset(by), cx).map(|m| m.report.work)
+    } else {
+        let asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
+        scx_offset::offset_faces(b, &asks, Join::Extend, cx).map(|m| m.report.work)
+    };
+    made.map_err(|e| e.kind())
+}
+
+/// The work reported is the work done, the search for the space with it, so
+/// one unit less runs out. The least budget that does is pinned beside it: the
+/// check at the end shares what is left between pairs of faces, and asks for a
+/// few units more than it spends (`scx_check::Spent`). The end alone, used up
+/// and stopped on the side, and with the notch's far wall.
+#[test]
+fn a_notch_end_costs_what_it_reports() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let (used, end) = notched(0.05, 0., false, cx);
+    let (short, stops) = notched(0.3, 0.06, false, cx);
+    let far = used
+        .faces()
+        .find(|f| {
+            f.outward_flat().is_some_and(|(q, n)| {
+                n.dot(Vec3::X) > 0.999_999 && (q.to_vec().dot(Vec3::X) + WIDE).abs() < 1e-9
+            })
+        })
+        .unwrap()
+        .id();
+    let mut costs = Vec::new();
+    for (what, b, asks) in [
+        ("used up", &used, vec![(end, -0.2)]),
+        ("stopped", &short, vec![(stops, 0.1)]),
+        ("with the wall", &used, vec![(end, -0.2), (far, -0.2)]),
+    ] {
+        for entry in ["move", "offset"] {
+            let on = (b, &asks[..]);
+            let work = spent(entry, on, u64::MAX).unwrap();
+            let short = spent(entry, on, work - 1);
+            let out = scx_num::error::ErrorKind::Exhausted;
+            assert_eq!(short, Err(out), "{what}, {entry}: {work}");
+            let least = (work..work + 64).find(|&limit| spent(entry, on, limit).is_ok());
+            assert_eq!(
+                spent(entry, on, least.unwrap()),
+                Ok(work),
+                "{what}, {entry}"
+            );
+            costs.push((what, entry, work, least.unwrap() - work));
+        }
+    }
+    let pinned = [
+        ("used up", "move", 782, 6),
+        ("used up", "offset", 768, 6),
+        ("stopped", "move", 1256, 10),
+        ("stopped", "offset", 1231, 10),
+        ("with the wall", "move", 1320, 0),
+        ("with the wall", "offset", 1225, 6),
+    ];
+    assert_eq!(costs, pinned);
+}
+
+/// A replacement that refuses says in the scratch what it spent.
+#[test]
+fn a_refused_replacement_notes_its_work() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let (b, end) = notched(0.3, 0.06, false, cx);
+    let before = cx.scratch.unreported();
+    let refused = scx_local::move_faces(&b, &[end], Motion::Offset(mm(0.1)), cx);
+    assert!(refused.is_err() && cx.scratch.unreported() > before);
+}

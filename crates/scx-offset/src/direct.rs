@@ -1179,13 +1179,11 @@ fn without_corners(
     // offset ends it (row PF9725).
     if let Some(asks) = levels(body, faces, request)
         && let Some(mut made) =
-            cx.metered(&mut remaining, |cx| crate::tip::end_ahead(body, &asks, cx))?
+            cx.metered(remaining, |cx| crate::tip::end_ahead(body, &asks, true, cx))?
     {
-        cx.metered(&mut remaining, |cx| {
-            crate::join::gate_moved(&mut made.body, cx)
-        })?;
+        cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
         let mut made: Done<Moved> = made.kind();
-        let parted = cx.metered(&mut remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
         if !parted.is_empty() {
             return Err(OffsetError::Local(
                 LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
@@ -1200,13 +1198,13 @@ fn without_corners(
     // Moved with faces beside it, it is the face offset's.
     if let Some(asks) = levels(body, faces, request)
         && cx
-            .metered(&mut remaining, |cx| crate::tip::end_beside(body, &asks, cx))?
+            .metered(remaining, |cx| crate::tip::end_beside(body, &asks, cx))?
             .is_some()
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
-            &mut remaining,
+            remaining,
             |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
             |d| Some(&d.report),
         )?
@@ -1701,7 +1699,7 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     );
     let asks = levels(&cut, &[id], request).unwrap();
     assert!(
-        crate::tip::end_ahead(&cut, &asks, &mut scan.cx(&doc))
+        crate::tip::end_ahead(&cut, &asks, true, &mut scan.cx(&doc))
             .unwrap()
             .is_none()
     );
@@ -1798,7 +1796,7 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     let asks = levels(&cut, &[id], request).unwrap();
     assert!(
-        crate::tip::end_ahead(&cut, &asks, &mut scan.cx(&doc))
+        crate::tip::end_ahead(&cut, &asks, true, &mut scan.cx(&doc))
             .unwrap()
             .is_none()
     );

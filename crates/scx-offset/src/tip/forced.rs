@@ -115,3 +115,35 @@ fn a_failed_boolean_of_the_chosen_space_is_the_answer() {
         }
     }
 }
+
+/// Pcurves that a replacement did not get to, or whose fit was stopped or ran out, say nothing of
+/// walls that passed each other: neither this space nor the winding route takes them on (review
+/// 1337Y). Put in as the replacement's error.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_replacement_s_own_failure_is_the_answer() {
+    use scx_brep::{FitCause, PcurveWriteError};
+    use scx_local::{LocalDefect, LocalError};
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let (body, end) = notched();
+    let edge = body.edges().next().unwrap().id();
+    let ran_out = FitCause::Exhausted(scx_num::budget::Exhausted { limit: 7 });
+    let fit = |cause| PcurveWriteError::Fit { edge, cause };
+    for (e, kind) in [
+        (PcurveWriteError::Pending { edge }, ErrorKind::Defect),
+        (fit(ran_out), ErrorKind::Exhausted),
+        (fit(FitCause::Stopped), ErrorKind::Cancelled),
+    ] {
+        for by in [0.1, -0.2] {
+            let e = crate::OffsetError::Local(LocalError::Defect(LocalDefect::Pcurves(e)));
+            let asks = [(end, Length::from_mm(by))];
+            let budget = &mut scx_num::budget::Budget::unlimited();
+            let faces = scx_local::Offsetting::Faces;
+            let made = crate::join::wound(&body, &asks, faces, e.clone(), budget, cx);
+            assert_eq!(e.kind(), kind, "{e:?}");
+            assert_eq!(made.err(), Some(e));
+        }
+    }
+}

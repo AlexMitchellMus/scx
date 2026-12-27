@@ -54,7 +54,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, note_owed};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, Origin, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FinishCause, GeometryCause, OrientationCause,
+    Origin, PcurveWriteError, VertexId,
+};
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
@@ -736,6 +739,8 @@ pub(crate) fn extend_resolved(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    // The work noted from here that no report carries is the join's ([`gated`]).
+    let since = cx.scratch.unreported();
     kinds(body, asks, rounds)?;
     // Past the floor of a hole in a moved face, or the top of a boss on it, the floor or top goes
     // along (rows `PF8476`, `PF8492`, `crate::planar::past_ends`). Chosen from the input: on a
@@ -798,9 +803,9 @@ pub(crate) fn extend_resolved(
                 .collect();
             // The landing's warnings (a step under the resolution joined across,
             // `crate::passes`) stand with the rest of the move's.
-            Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| pre.then(done)))
+            Ok(banded(&pre.body, &rest, offsetting, since, cx)?.after(|done| pre.then(done)))
         }
-        None => banded(body, asks, offsetting, cx),
+        None => banded(body, asks, offsetting, since, cx),
     }
 }
 
@@ -811,41 +816,63 @@ fn banded(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     if !matches!(offsetting, Offsetting::Faces) {
-        return gated(body, asks, offsetting, cx);
+        return gated(body, asks, offsetting, since, cx);
     }
     let Some(cut) = crate::closes::without_band(body, asks, cx)? else {
-        return gated(body, asks, offsetting, cx);
+        return gated(body, asks, offsetting, since, cx);
     };
-    Ok(gated(&cut.body, asks, offsetting, cx)?.after(|done| cut.then(done)))
+    Ok(gated(&cut.body, asks, offsetting, since, cx)?.after(|done| cut.then(done)))
 }
 
 /// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
-/// number where refused.
+/// number where refused. The end of a notch goes its own way before that ([`ended`]). `since` is what
+/// the scratch had unreported when the join began: what it grew by is counted here.
 fn gated(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
-    let since = cx.scratch.unreported();
-    if matches!(offsetting, Offsetting::Faces)
-        && let Some(mut done) = swept(body, asks, cx)?
-    {
-        gate_moved(&mut done.body, cx)?;
-        return Ok(Gated::passed(done));
-    }
     let mut budget = cx.budget();
-    // What the sweep's reading cost before it left the faces to the join is the join's.
-    budget
-        .charge(cx.scratch.take_unreported(since))
-        .map_err(|_| OffsetError::Exhausted)?;
+    // What a search or a step that built nothing cost is counted with what is built after it.
+    let told = |budget: &mut scx_num::budget::Budget, cx: &mut Cx<'_>| {
+        budget
+            .charge(cx.scratch.take_unreported(since))
+            .map_err(|_| OffsetError::Exhausted)
+    };
+    told(&mut budget, cx)?;
+    if matches!(offsetting, Offsetting::Faces) {
+        if let Some(mut done) = cx.metered(&mut budget, |cx| ended(body, asks, cx))? {
+            // The gate's work comes last, and is held to the limit as the steps before it are.
+            budget.charge(0).map_err(|_| OffsetError::Exhausted)?;
+            // Every step's work is on this budget, its own report's included.
+            done.report = Report {
+                work: budget.used(),
+                ..done.report
+            };
+            return Ok(Gated::passed(done));
+        }
+        if let Some(mut done) = swept(body, asks, cx)? {
+            gate_moved(&mut done.body, cx)?;
+            done.report = done.report.plus_work(budget.used());
+            return Ok(Gated::passed(done));
+        }
+    }
+    told(&mut budget, cx)?;
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => {
-            return changed(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed);
+            // What the replacement spent counts against the winding's first charge, so that a
+            // refusal no route takes on is still the answer. It stays noted where that fails.
+            budget.record(cx.scratch.unreported().saturating_sub(since));
+            let done = wound(body, asks, offsetting, refused, &mut budget, cx)?;
+            cx.scratch.take_unreported(since);
+            return Ok(Gated::unpassed(done));
         }
     };
     // A separate piece or a hollow that a curved face grows over or into goes with the space it
@@ -889,7 +916,7 @@ fn gated(
             Err(e) => e,
         }
     };
-    changed(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed)
+    wound(body, asks, offsetting, refused, &mut budget, cx).map(Gated::unpassed)
 }
 
 /// The body less the space the flat faces `asks` sweep into it, where one passes through or
@@ -1684,34 +1711,52 @@ fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideM
 
 /// The end of a notch or a rib that is used up or stops on its way (`crate::tip`, row `PF9725`),
 /// made from the space it goes through. Moved with other faces, they go first and it alone after
-/// them. Chosen from the input, and then the answer or the refusal is its own.
+/// them. Chosen from the input before any other route builds, and then the answer or the refusal is
+/// its own. Left to the routes that are right for them: an end that only leaves a corner of four faces
+/// (the replacement parts it), and a body of planes all of whose faces move (the winding route closes
+/// it in turn, PF8509).
 fn ended(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    if let Some(mut done) = crate::tip::end_ahead(body, asks, cx)? {
-        gate_moved(&mut done.body, cx)?;
+    let mut budget = cx.budget();
+    if let Some(mut done) = cx.metered(&mut budget, |cx| {
+        crate::tip::end_ahead(body, asks, false, cx)
+    })? {
+        cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
         return Ok(Some(done));
     }
-    let Some((end, d)) = crate::tip::end_among(body, asks, cx)? else {
+    if crate::planar::grows(body, asks) {
+        return Ok(None);
+    }
+    let among = cx.metered(&mut budget, |cx| crate::tip::end_among(body, asks, cx))?;
+    let Some((end, d)) = among else {
         return Ok(None);
     };
     let rest: Vec<(FaceId, Length)> = asks.iter().copied().filter(|a| a.0 != end).collect();
-    let faces = Offsetting::Faces;
-    let first = joined(body, &rest, faces, Join::Extend, cx)?.done;
+    let mut each = |body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>| {
+        let own = OwnSurfaces::default();
+        let faces = Offsetting::Faces;
+        crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| Ok(joined(body, &own, asks, faces, Join::Extend, cx)?.done),
+            |d| Some(&d.report),
+        )
+    };
+    let first = each(body, &rest, cx)?;
     let [end] = first.changes.faces.kept(end)[..] else {
         return Err(crate::lens::refused(end));
     };
-    let made = joined(&first.body, &[(end, d)], faces, Join::Extend, cx)?.done;
+    let made = each(&first.body, &[(end, d)], cx)?;
     Ok(Some(first.then(made)))
 }
 
-/// [`resolve`], but not for an error that tells nothing of the shape (a stop, a spent budget, a
-/// defect that is no turned body, [`turned_over`]), which is the answer. The end of a notch or a rib
-/// that the replacement refuses is made from the space it goes through ([`ended`]); one that no space
-/// is made for (`crate::tip::barred`) is not wound round, which would leave a wedge outside the body.
-fn changed(
+/// [`resolve`], but not for the end of a notch or a rib that is used up or stops on its way and that
+/// no space is made for (`crate::tip::barred`): wound round, it leaves a wedge outside the body. Its
+/// refusal stands, as a stop, a spent budget or a defect does.
+pub(crate) fn wound(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
@@ -1719,36 +1764,41 @@ fn changed(
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let shape = matches!(refused.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
-    if !shape && !turned_over(&refused) {
+    if matches!(refused.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+        && matches!(offsetting, Offsetting::Faces)
+        && cx.metered(budget, |cx| crate::tip::barred(body, asks, cx))?
+    {
         return Err(refused);
-    }
-    let topology = refused.changes_topology() || matches!(refused, OffsetError::Local(_));
-    // Where every face of a body of planes moves, what closes on the way is the winding route's (PF8509).
-    if topology && matches!(offsetting, Offsetting::Faces) && !crate::planar::grows(body, asks) {
-        if let Some(done) = cx.metered(budget, |cx| ended(body, asks, cx))? {
-            return Ok(done);
-        }
-        if cx.metered(budget, |cx| crate::tip::barred(body, asks, cx))? {
-            return Err(refused);
-        }
     }
     resolve(body, asks, refused, budget, cx)
 }
 
-/// Whether the replacement went through and its body did not finish: turned inside out, a loop turned
-/// over or its ends apart. Its faces passed each other, so the shape changed.
-const fn turned_over(e: &OffsetError) -> bool {
-    matches!(
-        e,
-        OffsetError::Local(LocalError::Defect(
-            LocalDefect::Finish(_) | LocalDefect::Pcurves(_)
-        ))
-    )
+/// Whether a local operation's error may come of walls moved past each other, which the winding
+/// route makes: a refusal, an unsupported case, a finish that found a loop or a shell turned over,
+/// or a face whose moved edges do not follow one another round its loop (a hole closed under
+/// faces split along its ends' diagonals). That route takes only plane faces with straight edges,
+/// with no pole or period to mistake, so a gap there is evidence that the moved loop may have
+/// broken; it is no proof, as a pcurve exact in form still loses digits. The winding settles it
+/// from the planes the body had, and its result is held to the same checks. Any other defect is
+/// a fault of what was built.
+fn moved_past(e: &LocalError) -> bool {
+    match e {
+        LocalError::Defect(LocalDefect::Finish(cause)) => matches!(
+            cause,
+            FinishCause::Geometry(GeometryCause::LoopOrientation { .. })
+                | FinishCause::Orientation(OrientationCause::Inward { .. })
+        ),
+        LocalError::Defect(LocalDefect::Pcurves(cause)) => {
+            matches!(cause, PcurveWriteError::LoopOpen { .. })
+        }
+        other => matches!(other.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+    }
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the
-/// body is all planes (module docs, step 5); any other refusal stands.
+/// body is all planes (module docs, step 5); any other refusal stands. A local operation that
+/// was stopped, ran out or failed on a defect of its own refused nothing: its error is the answer
+/// ([`moved_past`], row PF9764).
 fn resolve(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1757,7 +1807,8 @@ fn resolve(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
-    let resolvable = changes(&refused) || matches!(refused, OffsetError::Local(_));
+    let resolvable =
+        changes(&refused) || matches!(&refused, OffsetError::Local(e) if moved_past(e));
     if !resolvable {
         return Err(refused);
     }
