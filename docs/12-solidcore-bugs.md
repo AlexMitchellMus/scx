@@ -9161,6 +9161,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
 - Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
 
+### `step-ball-on-a-post-whose-wall-is-turned-over-is-the-hollow`
+
+- Input: a STEP file of a ball, r 5, on a cylinder post, r 3, that ends 11 below the centre of the ball; the cylinder's face is written with the wrong sense and its loops the other way round. The ball's own axis lies across the post.
+- Truth: the ball and the post, 706.858. The post's foot and the ball both say that the cylinder is outside.
+- solidcore (0b976da3bc, run): 183.260, the post with the ball hollowed out of it, closed, with one warning that a face was turned over. With the ball's axis along the post: 706.858. A cone for the post: 33.510 for 557.109; a ball drilled through: 127.758 for 395.841.
+- scx (PF8940): right with the ball's axis along x, y and z, with a note that the side of the rim is in doubt.
+- Row: none (scx right). Evidence: `crates/scx-step/tests/closed_surfaces/sides.rs` `a_ball_keeps_its_side_from_a_wall_turned_over_as_a_whole`.
+
 ### `blend-end-off-a-flat-refused`
 
 **solidcore refuses to move the end of a blend round a cylinder away from the wall it stands at.**
