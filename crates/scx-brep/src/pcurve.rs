@@ -1403,7 +1403,7 @@ impl Draft {
                         (Err(cause), Mode::Fit(fitter)) => {
                             // Only what the exact writer would call `NeedsFit` is fitted.
                             // An edge fitted here before was near then.
-                            let near = fitter.done.iter().any(|d| d.0 == edge)
+                            let near = fitter.done.contains_key(&edge)
                                 || is_near(
                                     &cause,
                                     (curve, surface, interval),
@@ -5492,7 +5492,8 @@ struct Fitter<'a> {
     face: Option<Length>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
     near: &'a [OnSurface],
-    done: Vec<(EdgeId, Fit)>,
+    /// The first fit made of each edge on this surface, which its other uses take.
+    done: BTreeMap<EdgeId, Fit>,
     out: Vec<FittedUse>,
 }
 
@@ -5533,7 +5534,7 @@ impl Fitter<'_> {
         t: Target,
         project: Project,
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         // Exact forms only: a line or conic on an analytic surface. A spline curve, or a spline
@@ -5576,7 +5577,7 @@ impl Fitter<'_> {
         t: Target,
         held: &[Held; 2],
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         let pc = scx_surface::near_form(curve, surface, interval, Length::from_mm(t.re + t.zone))?;
@@ -5601,7 +5602,7 @@ impl Fitter<'_> {
         t: Target,
         held: [Option<(Point3, f64)>; 2],
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone, held)?);
@@ -5664,7 +5665,7 @@ impl Fitter<'_> {
             recorded,
             proof: Some(Length::from_mm(bound)),
         };
-        self.done.push((edge, fit.clone()));
+        self.done.entry(edge).or_insert_with(|| fit.clone());
         Some(fit)
     }
 
@@ -5720,7 +5721,7 @@ impl Fitter<'_> {
         res: Resolution,
         t: Target,
     ) -> Result<Fit, PcurveWriteError> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Ok(done.clone());
         }
         let fail = |cause| PcurveWriteError::Fit { edge, cause };
@@ -5807,7 +5808,7 @@ impl Fitter<'_> {
             recorded,
             proof,
         };
-        self.done.push((edge, fit.clone()));
+        self.done.entry(edge).or_insert_with(|| fit.clone());
         Ok(fit)
     }
 }
@@ -6262,7 +6263,7 @@ impl Draft {
             given,
             face,
             near,
-            done: Vec::new(),
+            done: BTreeMap::new(),
             out: Vec::new(),
         });
         let mut alone = Vec::with_capacity(loops.len());

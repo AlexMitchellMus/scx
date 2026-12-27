@@ -3315,6 +3315,81 @@ fn a_rim_read_past_its_reach_is_asked_once_on_the_callers_budget() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
+/// An edge is fitted once on a face, however many uses it has and however many other edges were
+/// fitted between them (row PF10536, t2 1350L): a later use takes the first fit and no work, and the
+/// fits are told in the order of their first uses.
+#[test]
+fn an_edge_fitted_once_is_taken_again_after_a_thousand_others() {
+    use scx_brep::op::Proofs;
+    const RIMS: u32 = 1024;
+    let zone = doc().resolution().zone().mm();
+    let leaning =
+        |o: Point3, s: f64| Frame::new(o, Vec3::new(s, 0.0, 1.0), Vec3::new(1.0, 0.0, -s)).unwrap();
+    let write = |d: &Draft, s: &Surface, loops: &[Vec<(EdgeId, Sense)>]| {
+        let mut budget = Budget::new(1_000_000);
+        let (loops, fits) = d
+            .fitted_loops_alone(
+                s,
+                loops,
+                &[],
+                &doc(),
+                Proofs::Prove,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+        let fits: Vec<EdgeId> = fits.iter().map(|f| f.edge).collect();
+        let uses: Vec<_> = loops.iter().flat_map(|l| l.record().uses.clone()).collect();
+        (uses, fits, budget.used())
+    };
+    let turn = span(0.0, TAU);
+
+    // Both ways along one rim, read past the reach by its samples' rounding and proved within it.
+    let up = Point3::new(0.0, 0.0, 1e4);
+    let close = zone - 11.0 * 5e-14;
+    let rim = Curve::Circle(Circle::new(leaning(up, 1.4e-6), mm(5.0), FWD).unwrap());
+    let cap = Surface::Plane(Plane::new(leaning(up, 1.4e-6 - close / 5.0)));
+    let miss = pcurve_standing(&rim, &cap, turn, doc().resolution());
+    assert!(matches!(miss, Err(PcurveError::NotOnSurface { miss, .. }) if miss > zone));
+    let (mut d, _) = solid();
+    let v = vertex(&mut d, rim.point(0.0));
+    let e = edge(&mut d, rim, turn, [v, v]);
+    let (once, _, one) = write(&d, &cap, &[vec![(e, FWD)]]);
+    let (uses, fits, both) = write(&d, &cap, &[vec![(e, FWD), (e, REV)]]);
+    assert_eq!((fits, both), (vec![e], one));
+    for u in &uses {
+        assert_eq!((&u.geom, &u.bound), (&once[0].geom, &once[0].bound));
+    }
+
+    // Many rims on one plane, each leaning off it by 0.7 zone, then the first and the last again.
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let (mut d, _) = solid();
+    let rims: Vec<EdgeId> = (0..RIMS)
+        .map(|i| {
+            let o = Point3::new(12.0 * f64::from(i % 32), 12.0 * f64::from(i / 32), 0.0);
+            let rim = Circle::new(leaning(o, 0.7 * zone / 5.0), mm(5.0), FWD).unwrap();
+            let rim = Curve::Circle(rim);
+            let v = vertex(&mut d, rim.point(0.0));
+            edge(&mut d, rim, turn, [v, v])
+        })
+        .collect();
+    // The edges are not used in the order of their ids.
+    let order: Vec<EdgeId> = rims.iter().rev().copied().collect();
+    let mut loops: Vec<_> = order.iter().map(|e| vec![(*e, FWD)]).collect();
+    let (first, fits, work) = write(&d, &plane, &loops);
+    assert_eq!(fits, order);
+    assert!(work >= u64::from(RIMS), "{work}");
+    let (a, z) = (order[0], order[order.len() - 1]);
+    loops.extend([vec![(a, REV)], vec![(z, REV)]]);
+    let (uses, fits, again) = write(&d, &plane, &loops);
+    assert_eq!((fits, again), (order, work));
+    let (before, late) = uses.split_at(first.len());
+    assert_eq!(before, first);
+    for (u, v) in late.iter().zip([&first[0], &first[first.len() - 1]]) {
+        assert_eq!((u.edge, &u.geom, &u.bound), (v.edge, &v.geom, &v.bound));
+    }
+}
+
 /// A rim that starts `h` past the seam of a net closed with no period, as a marched edge ends
 /// near a seam and not on it (row `PF7262`): the square tube of side 1, `u` once round it, the
 /// loop up the seam and back down. Within the zone the rim's pcurve starts on the seam and
