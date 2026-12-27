@@ -727,13 +727,16 @@ impl Affine {
     /// prove apart from 0 (nor where two axes are some 1e160 times shorter than the third), where
     /// an entry of the inverse, or a product or a sum on the way to its translation, is past the
     /// range of a double, and where the axes are so near one plane that the determinant rounds
-    /// to 0 here.
+    /// to 0 here. This is asked of the entries as computed, each with its roundings: `Some`
+    /// where all of them are finite. So one whose exact value is within those roundings of the
+    /// range's end can fall on either side of it.
     ///
     /// The products of three entries leave that range long before the inverse does (at a
     /// uniform scale of 1e-103 or 1e103). So a map with an entry, other than 0, outside
     /// `[2^-128, 2^128]` is inverted in numbers whose exponent has no limit (`Wide`). The
     /// switch changes no bit: inside it every number on the way is 0 or a normal double. Outside
-    /// it an inverse whose products and sums plain doubles hold keeps their bits too.
+    /// it an inverse keeps the bits of plain doubles too where every number on the way is 0 or
+    /// normal in them.
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         if !self.is_regular(0.0).is_yes() {
@@ -3591,6 +3594,20 @@ mod tests {
         );
         assert!(near_flat.is_regular(0.0).is_yes());
         assert_eq!(near_flat.inverse(), None);
+    }
+
+    /// The exact first entry of the inverse is 2^1024 for each `b`, one rounding past the range:
+    /// the entry as computed decides.
+    #[test]
+    fn an_inverse_at_the_end_of_the_range_is_decided_by_its_computed_entries() {
+        let least = f64::from_bits(1 << 50);
+        let inverse = |b: f64| {
+            let map = Affine::from_axes(Vec3::X * least, Vec3::Y * b, Vec3::Z, Point3::ORIGIN);
+            assert!(map.is_regular(0.0).is_yes(), "{b}");
+            map.inverse()
+        };
+        assert_eq!(inverse(1.03), None);
+        assert_eq!(inverse(1.27).unwrap().axes[0].x, f64::MAX);
     }
 
     /// An inverse that plain doubles give without leaving their range keeps their bits, inside
