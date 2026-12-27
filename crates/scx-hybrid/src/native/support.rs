@@ -131,7 +131,7 @@ fn squared_stretch(f: &scx_num::frame::Frame) -> Ivl {
     gram_bounds([x, y, z])
 }
 
-fn gram_bounds([x, y, z]: [[Ivl; 3]; 3]) -> Ivl {
+pub(super) fn gram_bounds([x, y, z]: [[Ivl; 3]; 3]) -> Ivl {
     let disc = |r, s, t| {
         let radius = Ivl::from(dot(r, s).mag())
             .add_ulp(Ivl::from(dot(r, t).mag()))
@@ -261,8 +261,9 @@ pub(super) fn torus(
 // A = Q P with Q orthogonal and every stretch of P within s of 1 (the polar
 // form), so a stored point is within s (R + r) of Q T's. The kernel reads the
 // foot through the transpose of A: that is the exact foot on Q T of a point
-// within s |p - o| of p. Taking both to Q T and back, no interior point is
-// nearer than the rim by more than 2 s (R + r + |p - o|).
+// within s |p - o| of p. Taking both to Q T and back, no interior
+// minimum beats the rim by more than 2 s (R + r + |p - o|). A tied one can
+// lie inside the trim.
 //
 // At a horn's pole every meridian runs along the axis, so a height other than
 // zero gives a descent there. A pole on the rim has been searched.

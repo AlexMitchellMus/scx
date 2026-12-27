@@ -47,7 +47,9 @@ pub struct Witness {
     /// travel [`BrepSolid::metered_only`] admits, at most 1/1024 of the
     /// resolution zone.
     /// The same limit holds for the roundings in a stored sphere's or
-    /// torus's axes where the round shape stands for the stored one.
+    /// torus's axes where the round shape stands for the stored one. It
+    /// covers that exchange of frames alone, not the rounding of dot
+    /// products, of the inversion or of the trim classification.
     pub exact: bool,
 }
 

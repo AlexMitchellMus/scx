@@ -119,7 +119,9 @@ For ring and horn tori, the exterior projection shortcut requires the
 stored axes to be a signed permutation of the coordinate axes, or their
 roundings to move the answer by at most 1/1024 of the resolution zone. The
 bound is `2 s (R + r + |p - o|)`, with every stretch of the axes within `s`
-of 1. On a horn the query point must also have nonzero axial height
+of 1. This limit covers the exchange of the frame alone. It does not
+certify the rounding of dot products, the inversion or the trim
+classification. On a horn the query point must also have nonzero axial height
 relative to the pole. The great-circle check and a tie with the whole
 sphere admit the roundings in a sphere's own axes at the same limit.
 For other torus frames a competing face can still be excluded by the
