@@ -2587,6 +2587,74 @@ fn two_lines_a_zone_apart_are_decided_in_closed_form() {
     holds(g, far.length());
 }
 
+/// PF10289: two circles on one axis, 2e-5 apart, about an axis 2.3e5 mm from the origin and at it,
+/// are read in closed form at one unit, a part of one against the whole other too; a centre off the
+/// axis and a height over the plane count.
+#[test]
+fn two_circles_on_one_axis_are_read_in_closed_form() {
+    let near = tilted();
+    let far = frame_at(Point3::new(1e5, -2e5, 5e4), *near.z(), *near.x());
+    for f in [near, far] {
+        for r in [0.3, 30.0, 30_000.0] {
+            let whole = circle(&f, (0.0, 0.0, 0.0), r);
+            for (centre, inner, truth) in [
+                ((0.0, 0.0, 0.0), r - 2e-5, 2e-5),
+                ((0.0, 0.0, 3e-5), r - 4e-5, 5e-5),
+                ((1e-5, 0.0, 0.0), r - 2e-5, 3e-5),
+            ] {
+                let mut budget = Budget::new(1);
+                let g = curve_curve_gap(
+                    &circle(&f, centre, inner),
+                    &over(0.0, 4.0),
+                    &whole,
+                    &over(0.5, 0.5 + TAU),
+                    Aim::Decide {
+                        allowance: 1.0,
+                        width: 1e-8,
+                    },
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(budget.used(), 1, "{f:?} {r}");
+                let off = 1e-10;
+                assert!(
+                    g.lower() <= truth + off && g.upper() >= truth - off,
+                    "{g:?} {truth}"
+                );
+                if centre.0 == 0.0 {
+                    assert!(g.width() < 1e-9, "{g:?}");
+                }
+            }
+        }
+    }
+}
+
+/// PF10289, review 1357P: circles of 10 and `10 - d`, the centres `d` apart, are nowhere more than
+/// `2 d` from each other and touch: no distance is proved, either way round. On one axis they are
+/// `d` apart all round, and `sqrt 2 d` with one `d` higher.
+#[test]
+fn circles_that_touch_are_proved_no_distance_apart() {
+    let d = f64::from(1u32 << 17).recip();
+    for f in [tilted(), frame_at(Point3::ORIGIN, Vec3::Z, Vec3::X)] {
+        let whole = circle(&f, (0.0, 0.0, 0.0), 10.0);
+        for (centre, clear) in [
+            ((d, 0.0, 0.0), 0.0),
+            ((0.0, 0.0, 0.0), d),
+            ((0.0, 0.0, d), d * 2.0_f64.sqrt()),
+        ] {
+            let other = circle(&f, centre, 10.0 - d);
+            for (a, b) in [(&whole, &other), (&other, &whole)] {
+                let got = circles_clear(a, b).unwrap();
+                assert!(
+                    got <= clear + 1e-14 && got >= clear - 1e-12,
+                    "{centre:?}: {got}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_point_against_a_curve() {
     let f = tilted();

@@ -4732,6 +4732,72 @@ fn line_line_gap(
     })
 }
 
+/// How far the points of the circle `a` stand from the whole circle `b`, in closed form: every one
+/// of these distances is in the interval. `None` unless both are circles. A point of `a` is at a
+/// height over `b`'s plane and a distance from `b`'s axis known to within the two axes' offset and
+/// tilt, and its nearest point of `b` is in its own direction from the axis. Two circles on one
+/// axis are so read to rounding, wherever they stand (PF10289).
+fn circle_distances(a: &Curve, b: &Curve) -> Option<Ivl> {
+    let (Curve::Circle(ca), Curve::Circle(cb)) = (a, b) else {
+        return None;
+    };
+    let wide = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+    let dot = |p: [Ivl; 3], q: [Ivl; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let (fa, fb) = (ca.frame(), cb.frame());
+    let (ra, rb) = (Ivl::from(ca.radius().mm()), Ivl::from(cb.radius().mm()));
+    let one = Ivl::from(1.0);
+    let z = wide(*fb.z());
+    let long = norm(z);
+    let n = z.map(|c| c / long);
+    // how far a circle's `cos x + sin y` is from a unit vector, and from square to `n`
+    let bent = |f: &scx_num::frame::Frame| {
+        let (x, y) = (wide(*f.x()), wide(*f.y()));
+        let size = |c: Ivl| Ivl::from(c.mag());
+        let off = size(dot(x, x) - one) + size(dot(y, y) - one) + size(dot(x, y));
+        let tilt = size(dot(x, n)) + size(dot(y, n));
+        (Ivl::from(off.hi), Ivl::from(tilt.hi))
+    };
+    let ((off_a, tilt_a), (off_b, tilt_b)) = (bent(fa), bent(fb));
+    let d = sub3(wide(fa.origin().to_vec()), wide(fb.origin().to_vec()));
+    let along = dot(d, n);
+    let across = norm(sub3(d, n.map(|c| c * along)));
+    let either = |r: Ivl| Ivl::new(-r.hi, r.hi);
+    // a point of `a`: its distance from `b`'s axis and its height over `b`'s plane
+    let from_axis = ra * Ivl::new((one - off_a - tilt_a).lo, (one + off_a).hi) + either(across);
+    let height = along + either(ra * tilt_a);
+    let gap = norm([from_axis - rb, height, Ivl::from(0.0)]);
+    let far = gap + either(rb * (off_b + tilt_b));
+    far.is_finite().then_some(far)
+}
+
+/// The least distance any point of the circle `a` has from the circle `b`, proved: `None` unless
+/// both are circles, and 0 where nothing above it is proved, as for two that touch or cross. A part
+/// of either stands off the other at least as far. What a one-sided gap does not say: that is its
+/// largest distance, and two circles all of whose points are close may still touch (PF10289).
+#[must_use]
+pub fn circles_clear(a: &Curve, b: &Curve) -> Option<f64> {
+    circle_distances(a, b).map(|d| d.lo.max(0.0))
+}
+
+/// The one-sided gap of the circle `a` (any part of it) from the circle `b`, by
+/// [`circle_distances`]: `None` unless both are circles and `b_range` is a whole turn. A flat ring's
+/// two rims, whose width the search of nearest points otherwise closes on piece by piece.
+fn circle_circle_gap(a: &Curve, b: &Curve, b_range: (f64, f64)) -> Option<Bracket> {
+    let Curve::Circle(cb) = b else {
+        return None;
+    };
+    // the turn `b_range` lacks, a rounding of its two ends at most
+    let lacks = (Ivl::new(TAU, TAU.next_up()) - (Ivl::from(b_range.1) - Ivl::from(b_range.0)))
+        .hi
+        .max(0.0);
+    if lacks > 8.0 * f64::EPSILON * (1.0 + b_range.0.abs().max(b_range.1.abs())) {
+        return None;
+    }
+    let far = circle_distances(a, b)?;
+    let lacks = Ivl::from(cb.radius().mm()) * Ivl::from(lacks);
+    Bracket::new(far.lo.max(0.0), (far + lacks).hi)
+}
+
 /// One curve's largest distance from another: `sup_t min_s |a(t) - b(s)|`, each `t`'s
 /// nearest by an inner search, a piece bounded through the correspondence `s(t)` linear
 /// between its ends' nearest parameters (the chord bound on `a(t) - b(s(t))`).
@@ -5121,6 +5187,21 @@ pub fn curve_curve_gap(
                 why: Short::Precision,
             })
         };
+    }
+    // Two circles: the closed form, where the aim is met by it. Tilted or offset axes are read
+    // more finely by the search.
+    if let Some(bracket) = circle_circle_gap(a, b, b_range)
+        && aim.met(bracket)
+    {
+        stop.check().map_err(|_| GapError::Undecided {
+            reached: bracket,
+            why: Short::Stopped,
+        })?;
+        budget.charge(1).map_err(|e| GapError::Undecided {
+            reached: bracket,
+            why: Short::Exhausted(e),
+        })?;
+        return Ok(bracket);
     }
     let scale = [a.point(lo), a.point(hi)]
         .iter()
