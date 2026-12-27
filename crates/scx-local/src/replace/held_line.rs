@@ -10,6 +10,16 @@ use scx_nurbs::deviation::distance;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
+/// The least a weight, a homogeneous coordinate and a weight's share of the largest weight may be
+/// for a rational point to be read to a relative rounding ([`reads`]).
+///
+/// The evaluators sum products of shares (at most 1) and homogeneous numbers, then divide by the
+/// summed weight, at least the least weight. Each product, and each share before it, may also lose
+/// up to half the smallest subnormal number, `EPSILON * MIN_POSITIVE / 2`, whatever its own size.
+/// Over a divisor of at least this much that is at most `EPSILON^2 / 2` of the point: nothing
+/// beside the `EPSILON` a degree that the relative rounding counts.
+const LEAST_READ: f64 = f64::MIN_POSITIVE / f64::EPSILON;
+
 /// A line of a net that a pcurve runs on ([`on`]).
 pub(super) struct Held {
     /// The axis whose parameter the line holds.
@@ -165,7 +175,8 @@ pub(super) fn on(n: &NurbsSurface<3>, c: &Curve2, run: &Extent1d, tol: f64) -> O
 ///   middle);
 /// - a net curve's control points from the homogeneous ones, whose quotients its own points are,
 ///   rounded, each by as much more as evaluating the curve may round. They hold the curve between
-///   its first and last knot. `None` where `run` goes on past those.
+///   its first and last knot. `None` where `run` goes on past those, or where the numbers are so
+///   small that its evaluation loses more than a relative rounding ([`reads`]).
 fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
     let ends = [run.min(), run.max()];
     let read = |t: f64| {
@@ -207,7 +218,10 @@ fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
             if run.min() < knots.min() || knots.max() < run.max() {
                 return None;
             }
-            let largest = (c.points().iter().flatten()).fold(0.0_f64, |m, x| x.abs().max(m));
+            if !reads(c.points(), c.weights().unwrap_or(&[1.0])) {
+                return None;
+            }
+            let largest = largest(c.points());
             // a mean of the points, its shares each off by a few units for each degree
             let read = 16.0 * f64::EPSILON * (c.degree() + 1) as f64 * largest;
             let read = Ivl::new(-read, read);
@@ -227,6 +241,22 @@ fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
     })
 }
 
+/// Whether a curve or a net of these points and weights is read to a rounding relative to its
+/// largest coordinate: nothing its evaluation loses below the floating range counts beside that
+/// ([`LEAST_READ`]).
+fn reads<const D: usize>(points: &[[f64; D]], weights: &[f64]) -> bool {
+    let least = weights.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = weights.iter().copied().fold(0.0, f64::max);
+    [least, least * largest(points), least / most]
+        .iter()
+        .all(|&x| x >= LEAST_READ)
+}
+
+/// The largest coordinate, without its sign.
+fn largest<const D: usize>(points: &[[f64; D]]) -> f64 {
+    (points.iter().flatten()).fold(0.0, |m, x| x.abs().max(m))
+}
+
 /// `at + rate t`, with what rounding its product and its sum leaves out put back, and `read`, the
 /// value an evaluation gave for it.
 fn along(at: f64, rate: f64, t: f64, read: f64) -> Ivl {
@@ -242,7 +272,6 @@ fn along(at: f64, rate: f64, t: f64, read: f64) -> Ivl {
 /// small it is). A point is the quotient, and the weights' part of it goes with how far out the
 /// net lies.
 fn inserted(n: &NurbsSurface<3>, axis: ParamAxis, line: &NurbsCurve<3>) -> Option<Ivl> {
-    let largest = |all: &[[f64; 3]]| (all.iter().flatten()).fold(0.0_f64, |m, x| x.abs().max(m));
     let points = n.points().points();
     let share = Ivl::from(12.0 * f64::EPSILON) * Ivl::from(n.degree(axis) as f64);
     // what a product may lose below the floating range
@@ -658,5 +687,77 @@ mod tests {
         let run = Extent1d::new(0.0, 1.0).unwrap();
         let held = on(&flat(1.0), &Curve2::Line(slanted), &run, 1.0e-5).unwrap();
         assert!((held.off - 5.0e-6).abs() < 1.0e-12);
+    }
+
+    /// `(0.5, 0)` to `(0.5, 1)` with one weight, or its two coordinates exchanged.
+    fn weighted(w: f64, swapped: bool) -> Curve2 {
+        let points = [[0.5, 0.0], [0.5, 1.0]].map(|[u, v]| if swapped { [v, u] } else { [u, v] });
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(knots, points.to_vec(), Some(vec![w; 2])).unwrap();
+        Curve2::Nurbs(Arc::new(c))
+    }
+
+    /// Half of an odd number of the smallest subnormal rounds to an even one: such a pcurve is
+    /// read 2.5e-5 off the line that its control points are on, to either side of it.
+    #[test]
+    fn a_pcurve_whose_weights_are_lost_in_its_reading_takes_no_line() {
+        for swapped in [false, true] {
+            for (weight, off) in [
+                (40_002.0, 0.0),
+                (f64::from_bits(40_002), -2.499_875e-5),
+                (f64::from_bits(40_006), 2.499_625e-5),
+            ] {
+                let c = weighted(weight, swapped);
+                let p = c.point(0.5);
+                let read = if swapped { p.y } else { p.x };
+                assert!((read - 0.5 - off).abs() < 1.0e-10, "{read}");
+                assert_eq!(taken(&flat(1.0), &c, [0.0, 1.0]), off == 0.0, "{weight}");
+            }
+        }
+    }
+
+    /// The least weight, the numbers it multiplies and its share of the largest weight each count.
+    #[test]
+    fn numbers_read_to_a_rounding_are_far_above_the_least() {
+        let (points, least) = ([[0.5, 0.0], [0.5, 1.0]], LEAST_READ);
+        assert!(reads(&points, &[least; 2]));
+        assert!(!reads(&points, &[least / 2.0; 2]));
+        assert!(!reads(&[[0.25, 0.0], [0.5, 0.0]], &[least; 2]));
+        assert!(reads(&points, &[1.0, 1.0 / least]));
+        assert!(!reads(&points, &[1.0, 4.0 / least]));
+    }
+
+    /// A net round in `u` whose first and last rows are one line, x = 0.5, with the weights
+    /// `first` and `last`.
+    fn round_with_weights(first: f64, last: f64) -> NurbsSurface<3> {
+        let corners = [(0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.0)];
+        let points = (corners.into_iter())
+            .flat_map(|(x, y)| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let weights = [first, first, first, first, last];
+        let weights = weights.into_iter().flat_map(|w| [w, w]).collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(5, 2, points).unwrap();
+        let weights = Net::new(5, 2, weights).unwrap();
+        let n = NurbsSurface::new(u, v, net, Some(weights)).unwrap();
+        n.with_period(ParamAxis::U).unwrap()
+    }
+
+    /// The two rows of the cut are one line, but the net is read 5e-5 apart on them.
+    #[test]
+    fn a_net_whose_weights_are_lost_in_its_reading_gives_no_line() {
+        let tiny = f64::from_bits;
+        for (first, last, apart) in [
+            (40_002.0, 40_006.0, 0.0),
+            (tiny(40_002), tiny(40_006), 5.0e-5),
+        ] {
+            let n = round_with_weights(first, last);
+            let rows = [0.0, 1.0].map(|u| n.iso(ParamAxis::U, u).unwrap());
+            assert!(distance(&rows[0], &rows[1]).unwrap() < 1.0e-12);
+            let [a, b] = rows.map(|r| r.point(0.5, Approach::Above).unwrap()[0]);
+            assert!((b - a - apart).abs() < 1.0e-8, "{a} {b}");
+            assert_eq!(taken(&n, &straight(1.0, 1.0), [0.0, 1.0]), apart == 0.0);
+        }
     }
 }
