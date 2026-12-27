@@ -327,6 +327,16 @@ impl Aim {
         }
     }
 
+    /// The width a bracket at a point has to come under for the aim to be met in all but a sliver
+    /// of cases: its own, and for [`Aim::Against`], which has none, the share of the allowance
+    /// [`Aim::near`] stops at.
+    fn asks(self) -> f64 {
+        match self {
+            Self::Width(width) | Self::Decide { width, .. } | Self::Bound { width, .. } => width,
+            Self::Against(allowance) => NEAR * allowance,
+        }
+    }
+
     /// The aim for a bracket that can never be narrower than `by` more than the aim's width:
     /// a distance read through a net within `bound` of the surface is bracketed at least
     /// `2 bound` wide (the net's gap less and plus the bound), so a width the net's own gap
@@ -1522,22 +1532,34 @@ impl<'a> Source<'a> {
     }
 
     /// Whether a conic's series loses more than half its digits to cancellation in the
-    /// squared distance from the axis at `t`: a circle far larger than its distance from the axis (a short arc of a
+    /// squared distance from the axis at `t`, or reads the gap there wider than an eighth of
+    /// `width`, the finest its question asks ([`Aim::asks`]): a circle far larger than its distance from the axis (a short arc of a
     /// 7000 mm circle along a 0.2 mm cylinder) sums terms of `R^2` to `rho^2`, so its
     /// brackets cannot narrow past about `eps R^2 / rho` (PF2034), where the curve's own jet,
     /// whose coordinates are `rho` to `eps R`, can. Lines are not asked: their cancellation
     /// at the axis is the plane coordinates' ([`Kind::cone_planar`]).
-    fn cancels(&self, t: f64) -> bool {
-        let Self::Series {
-            rr: rr @ Series::Trig(_),
-            ..
-        } = self
-        else {
+    ///
+    /// The digits alone do not tell: with half of them kept a distance of 1000 mm is read to
+    /// 7e-6, and the jet, which reads it to 1e-9 there, was not asked (row PF10536).
+    ///
+    /// perf: one point of the series more for a question of a conic, uncharged; and two readings
+    /// a point where the series alone is too wide for the aim.
+    fn cancels(&self, kind: Kind, t: f64, width: f64) -> bool {
+        if !matches!(
+            self,
+            Self::Series {
+                z: Series::Trig(_),
+                ..
+            }
+        ) {
             return false;
-        };
-        let f = rr.jet(Ivl::from(t)).f;
+        }
+        let l = self.loc(Ivl::from(t));
+        let f = l.rr.f;
+        let b = bracket_of(&kind.dist(&l));
         // NaN (an enclosure that holds nothing) cancels too.
-        let kept = f.hi - f.lo <= f.mag() * f64::EPSILON.sqrt();
+        let kept =
+            f.hi - f.lo <= f.mag() * f64::EPSILON.sqrt() && b.upper - b.lower <= 0.125 * width;
         !kept
     }
 
@@ -2102,7 +2124,7 @@ pub fn curve_surface_gap_then(
     let about = About::new(kind, &axes);
     let src = Source::new(curve, kind, about);
     let alt = src
-        .cancels(lo + (hi - lo) / 2.0)
+        .cancels(kind, lo + (hi - lo) / 2.0, first.asks().min(then.asks()))
         .then_some(Source::Jet { curve, about });
     let field = ToSurface { src, alt, kind };
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
@@ -2217,7 +2239,8 @@ pub fn curve_surface_end_gaps(
     let about = About::new(kind, &axes);
     let src = Source::new(curve, kind, about);
     let alt = src
-        .cancels(lo + (hi - lo) / 2.0)
+        // The callers compare the ends' brackets with one another: as fine as they come.
+        .cancels(kind, lo + (hi - lo) / 2.0, 0.0)
         .then_some(Source::Jet { curve, about });
     let field = ToSurface { src, alt, kind };
     let one_way = |src: &Source<'_>| {

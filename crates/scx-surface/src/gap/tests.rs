@@ -411,6 +411,55 @@ fn a_short_arc_of_a_huge_circle_along_a_thin_cylinder_is_its_sagitta() {
     }
 }
 
+/// The series of a conic, in space and in a plane's parameters, hold the points its own formula
+/// gives all round, either way round, for semi-axes from a micrometre to 1e10 mm and centres far
+/// off; and the constant term is the stored centre, however long the axes (row PF10536).
+#[test]
+fn a_conics_series_holds_the_conic_and_its_centre_exactly() {
+    use scx_curve::{Circle2, Curve2, Ellipse2};
+    use scx_num::frame::Frame2;
+    use scx_num::vector2d::{Point2, Vec2};
+
+    let far = Frame::new(
+        Point3::new(1e6, -1e6, 0.3),
+        Vec3::new(0.3, -0.2, 0.9),
+        Vec3::new(1.0, 0.1, 0.0),
+    )
+    .unwrap();
+    let flat = Frame2::new(Point2::new(-7.0, 1e6), Vec2::new(0.6, 0.7)).unwrap();
+    let meets = |a: Ivl, b: Ivl| a.lo <= b.hi && b.lo <= a.hi;
+    for i in -3..=10 {
+        let (a, b) = (10_f64.powi(i), 0.37 * 10_f64.powi(7 - i));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let space = [
+                Curve::Circle(Circle::new(far, mm(a), sense).unwrap()),
+                Curve::Ellipse(Ellipse::new(far, mm(a), mm(b), sense).unwrap()),
+            ];
+            let plane = [
+                Curve2::Circle(Circle2::new(flat, mm(a), sense).unwrap()),
+                Curve2::Ellipse(Ellipse2::new(flat, mm(a), mm(b), sense).unwrap()),
+            ];
+            for (c, p) in space.iter().zip(&plane) {
+                let [k, x, y] = conic_parts(c).unwrap();
+                let o = far.origin();
+                assert_eq!(k, [o.x, o.y, o.z].map(Ivl::from));
+                let uv = planar_conic(p).unwrap();
+                for j in 0..24 {
+                    let t = Ivl::from(TAU * f64::from(j) / 24.0);
+                    let at = ivl3(c.point_over(t));
+                    for n in 0..3 {
+                        let on = Series::trig(k[n], x[n], y[n]).jet(t).f;
+                        assert!(meets(on, at[n]), "{c:?} at {t:?}: {on:?}, {at:?}");
+                    }
+                    let q = p.point_over(t);
+                    let on = [uv[0].jet(t).f, uv[1].jet(t).f];
+                    assert!(meets(on[0], q.x) && meets(on[1], q.y), "{p:?} at {t:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_torus_from_its_equators() {
     let f = tilted();
