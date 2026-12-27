@@ -173252,3 +173252,13 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
 - pin: `approx_end_directions` calls `approx_knots` where both directions are absent, the same choice.
 - Tests: scx-nurbs `fit_tp`: the direction-free fit is the plain one in every bit, a line on the shortest span keeps its points, a missing pivot and an overflowing point are named.
 - sampled, retries, slow-downs, forgone: none.
+
+## PF10234 as built (12-27): a long pcurve fit keeps the samples of the spans a round left alone
+
+- **Before** (outside PR #789 by brett19): each round of a pcurve fit read every span at 16 points. A halving often leaves most pieces of a long fit as they were, to the bit.
+- **Now** (scx-surface `fit_pcurve.rs`, `PreviousSamples`): with 64 spans or more, on a NURBS face with no pole to check, the round before is kept. A span takes its samples from there where both ends, the degree, the `p` knots on each side and the `p + 1` controls are the same bits. A sample rounded onto the upper knot reads the next piece, so such a span is read again. The stop is looked at and the samples charged before the look-up.
+- Same results and charges to the bit in 552 fits, at 345 small budgets and, with every reuse worked out again, in the progress suites.
+- Cost, instructions in release: `a_bow_past_a_cut_counts_with_the_wall_and_the_end` 5,101 to 2,946 G (with #768 1,870 G); long fits 3 to 44% fewer; fits under 64 spans the same.
+- Memory: 40 bytes a span and two rounds at once, 327 KB at 4,093 spans.
+- pin: nothing to port. sampled, retries: none. slow-downs: none measured; a span looked up and not found costs the look-up.
+- Not cured here: the fits of 8,187 rounds in that test. Their nets have knots from `2^34`, where one step of a double is 1.2e-4 mm on the face and the aim is 5e-6, so no pcurve can come within it.
