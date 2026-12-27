@@ -12923,7 +12923,7 @@ pub(crate) fn section_follows(
 /// # Errors
 ///
 /// The first [`GapError`] of a piece's search.
-fn window_within(
+pub(crate) fn window_within(
     curve: &Curve,
     over: Extent1d,
     ends: [f64; 2],
@@ -12932,42 +12932,63 @@ fn window_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, GapError> {
+    window_stands(curve, over, ends, surface, reach, budget, stop).map(|s| s == Some(true))
+}
+
+/// As [`window_within`], a window not proved within told apart: `Some(false)` where a piece of it is
+/// proved past what it is given, `None` where the pieces' distances are told neither way (a procedural
+/// surface's, read off its net, is known no closer than the net's own bound).
+///
+/// # Errors
+///
+/// As [`window_within`].
+pub(crate) fn window_stands(
+    curve: &Curve,
+    over: Extent1d,
+    ends: [f64; 2],
+    surface: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, GapError> {
     // the whole window to the reach alone first: a window that lies on the surface is
     // proved in one search, with no slack wanted at either end. A search it leaves undecided
     // is no answer: the pieces are asked as before (not a retry: the pieces are the proof).
     // perf: PF3601 (SD415): one reading ([`stays_within`]) per window, the pieces' (up to
     // three) only where it is not proved within the reach
-    match stays_within(curve, &over, surface, reach, budget, stop) {
-        Ok(true) => return Ok(true),
-        Err(
-            e @ GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            },
-        ) => return Err(e),
-        _ => {}
+    match stays(curve, &over, surface, reach, budget, stop) {
+        Ok(Some(true)) => return Ok(Some(true)),
+        // told past the reach, or not told by the numbers
+        Ok(_)
+        | Err(GapError::Undecided {
+            why: Short::Precision,
+            ..
+        }) => {}
+        // the work spent, a stop or a fault is the caller's
+        Err(e) => return Err(e),
     }
     let (lo, hi) = (over.min(), over.max());
-    let a = end_stretch(curve, over, ends[0]);
-    let b = end_stretch(curve, over, ends[1]).min(over.length() - a);
-    let lo_end = (lo + a).min(hi);
-    let hi_start = (hi - b).max(lo_end);
+    let [lo_end, hi_start] = end_cuts(curve, over, ends);
+    let (first, last) = (lo_end > lo, hi_start < hi);
     // the interior: present unless the two ends' stretches cover the window (a window with
     // no stretch at either end is all interior, even a point)
-    let middle = (hi_start > lo_end || (a <= 0.0 && b <= 0.0)).then_some((lo_end, hi_start, 0.0));
+    let middle = (hi_start > lo_end || !(first || last)).then_some((lo_end, hi_start, 0.0));
     let pieces = middle
         .into_iter()
-        .chain((a > 0.0).then_some((lo, lo_end, ends[0])))
-        .chain((b > 0.0).then_some((hi_start, hi, ends[1])));
+        .chain(first.then_some((lo, lo_end, ends[0])))
+        .chain(last.then_some((hi_start, hi, ends[1])));
+    let mut told = Some(true);
     for (from, to, slack) in pieces {
         let Some(piece) = Extent1d::new(from, to) else {
             continue;
         };
-        if !stays_within(curve, &piece, surface, reach + slack, budget, stop)? {
-            return Ok(false);
+        match stays(curve, &piece, surface, reach + slack, budget, stop)? {
+            Some(true) => {}
+            Some(false) => return Ok(Some(false)),
+            None => told = None,
         }
     }
-    Ok(true)
+    Ok(told)
 }
 
 /// Whether `curve` over `piece` is proved within `within` of `surface`. Where its distance only grows
@@ -12993,13 +13014,26 @@ pub(crate) fn stays_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, GapError> {
+    stays(curve, piece, surface, within, budget, stop).map(|s| s == Some(true))
+}
+
+/// As [`stays_within`], `None` where the search ends on a bracket that holds `within` and `Some(false)`
+/// only for a piece proved past it.
+fn stays(
+    curve: &Curve,
+    piece: &Extent1d,
+    surface: &Surface,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, GapError> {
     let Some(ends) = curve_surface_end_gaps(curve, piece, surface, budget, stop)? else {
         let gap = curve_surface_gap(curve, piece, surface, Aim::Against(within), budget, stop)?;
-        return Ok(gap.exceeds(within) == Some(false));
+        return Ok(gap.exceeds(within).map(|past| !past));
     };
     // An end past it settles the piece, whatever the other is.
     if ends.iter().any(|gap| gap.exceeds(within) == Some(true)) {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let mut open = None;
     for (reached, t) in ends.into_iter().zip([piece.min(), piece.max()]) {
@@ -13011,17 +13045,59 @@ pub(crate) fn stays_within(
             why: Short::Exhausted(e),
         })?;
         match curve_point_past(curve, t, surface, within) {
-            Some(true) => return Ok(false),
+            Some(true) => return Ok(Some(false)),
             Some(false) => {}
             None => open = Some(reached),
         }
     }
-    open.map_or(Ok(true), |reached| {
+    open.map_or(Ok(Some(true)), |reached| {
         Err(GapError::Undecided {
             reached,
             why: Short::Precision,
         })
     })
+}
+
+/// Where the stretch each end of `over` is given stops: `curve` from `over`'s min to the first, and
+/// from the second to its max, stays within that end's gap (`ends`) of its point there. The two do not
+/// overlap: where they would, the first keeps what it has. An end given nothing has its own place.
+///
+/// A place is a parameter of the curve, so far along it the least step there may be longer than the
+/// stretch: each cut is rounded towards its end, and the width it leaves, rounded up, is held to the gap at
+/// the curve's largest speed. A stretch that is not proved so is given nothing.
+fn end_cuts(curve: &Curve, over: Extent1d, ends: [f64; 2]) -> [f64; 2] {
+    use scx_num::interval::{round_down, round_up};
+
+    let (lo, hi) = (over.min(), over.max());
+    if hi <= lo || !ends.iter().any(|&gap| gap > 0.0) {
+        return [lo, hi];
+    }
+    let speed = top_speed(curve, over);
+    let pays = |from: f64, to: f64, gap: f64| round_up(round_up(to - from) * speed) <= gap;
+    // short of the gap by more than the roundings `pays` widens by
+    let reach = |gap: f64| gap / speed * (1.0 - gamma(8));
+    let inside = |at: f64| lo < at && at < hi;
+    let first = {
+        let (gap, at) = (ends[0], round_down(lo + reach(ends[0])));
+        if gap > 0.0 && pays(lo, hi, gap) {
+            hi
+        } else if gap > 0.0 && inside(at) && pays(lo, at, gap) {
+            at
+        } else {
+            lo
+        }
+    };
+    let last = {
+        let (gap, at) = (ends[1], round_up(hi - reach(ends[1])));
+        if gap > 0.0 && pays(lo, hi, gap) {
+            lo
+        } else if gap > 0.0 && inside(at) && pays(at, hi, gap) {
+            at
+        } else {
+            hi
+        }
+    };
+    [first, last.max(first)]
 }
 
 /// The length of parameter from either end of `over` over which `curve` stays within `gap` of

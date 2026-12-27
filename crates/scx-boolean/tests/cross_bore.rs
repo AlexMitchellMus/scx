@@ -178,8 +178,9 @@ fn bore_sweep_passes_the_full_check() {
 
 /// The cube of 40 about the origin less three bores of radius 9 along its axes and two of radius
 /// 4 along `x` at `y` -10 and 10, their seams turned `seam` degrees from `+z` towards `+y`, then
-/// two of radius 4 along `y` at `x` -10 and 10, `lift` higher.
-fn seven_bores(seam: f64, lift: f64, proofs: Proofs) -> Brep {
+/// two of radius 4 along `y` at `x` -10 and 10, `lift` higher. With `nets` the last cut's two
+/// bodies are NURBS copies.
+fn seven_bores(seam: f64, lift: f64, proofs: Proofs, nets: bool) -> Brep {
     let doc = Document::default();
     let mm = Length::from_mm;
     let (s, c) = fmath::sin_cos(seam.to_radians());
@@ -192,7 +193,7 @@ fn seven_bores(seam: f64, lift: f64, proofs: Proofs) -> Brep {
     .unwrap()
     .body;
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
-    for (at, axis, start, r) in [
+    let bores = [
         ([-21.0, 0.0, 0.0], x, [0.0, bc, bs], 9.0),
         ([0.0, -21.0, 0.0], y, [bs, 0.0, bc], 9.0),
         ([0.0, 0.0, -21.0], z, [bc, bs, 0.0], 9.0),
@@ -200,11 +201,18 @@ fn seven_bores(seam: f64, lift: f64, proofs: Proofs) -> Brep {
         ([-21.0, 10.0, 0.0], x, [0.0, s, c], 4.0),
         ([-10.0, -21.0, lift], y, z, 4.0),
         ([10.0, -21.0, lift], y, z, 4.0),
-    ] {
-        let tool = cylinder(&frame(at, axis, start), mm(r), mm(42.0), &doc)
+    ];
+    for (n, (at, axis, start, r)) in bores.into_iter().enumerate() {
+        let mut tool = cylinder(&frame(at, axis, start), mm(r), mm(42.0), &doc)
             .unwrap()
             .body;
-        let settings = Settings::new().with_proofs(proofs);
+        let mut settings = Settings::new().with_proofs(proofs);
+        if nets {
+            settings = settings.with_geometry_promotion_disabled(true);
+            if n + 1 == bores.len() {
+                [body, tool] = [&body, &tool].map(|b| scx_bodyq::nurbs_twin(b, &[]).unwrap().body);
+            }
+        }
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         body = boolean(&body, &tool, BooleanOp::Subtract, &mut cx)
@@ -229,20 +237,50 @@ fn seven_crossing_bores_build_at_every_seam() {
         (35.1279, 1.02e-5, Proofs::Sample),
     ] {
         let label = format!("seam {seam} lift {lift:e} {proofs:?}");
-        let body = seven_bores(seam, lift, proofs);
+        let body = seven_bores(seam, lift, proofs, false);
         passes(&body, &label);
-        let volume = scx_mass::volume(
-            &body,
-            scx_mass::RelAccuracy::new(1e-10).unwrap(),
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value;
+        holds_the_bores_volume(&body, &label);
+    }
+}
+
+fn holds_the_bores_volume(body: &Brep, label: &str) {
+    let volume = scx_mass::volume(
+        body,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!(
+        (volume - 39_190.471_507_79).abs() < 1e-6,
+        "{label}: {volume}"
+    );
+}
+
+/// PF10078: the same cut on NURBS copies. The traced edge lies `1.078e-5` off the last bore's
+/// net and its record said `5.9e-6`: the pcurve's fit takes a curve that far off, and nothing
+/// recorded the distance, so the check found the edge off its face. Under `Prove` the check
+/// leaves pairs of nearly touching nets undecided, no edge.
+#[test]
+fn seven_crossing_bores_on_nets_record_how_far_an_edge_stands_off() {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let label = format!("nets {proofs:?}");
+        let body = seven_bores(54.8721, 1e-5, proofs, true);
+        let doc = Document::default();
+        let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{label}: {:?}", found.list);
         assert!(
-            (volume - 39_190.471_507_79).abs() < 1e-6,
-            "{label}: {volume}"
+            found
+                .undecided
+                .iter()
+                .all(|u| matches!(u, scx_check::Undecided::SsiRefused { .. })),
+            "{label}: {:?}",
+            found.undecided
         );
+        holds_the_bores_volume(&body, &label);
     }
 }
