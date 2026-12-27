@@ -87,9 +87,12 @@ The results have the same bits as before.
 - **By hand.** The proof was not run by us. Our own check of the text: `recip` and `sqrt` start within `2^-51.4`, and
   each step doubles that. The steps they take (2 at 128 and 192 bits, 3 at 256, 4 at 512) end below `2^-203`,
   `2^-407` and `2^-812`, so the roundings alone are left, a few units of `2^(1-64p)`. `reduce` leaves out less than
-  `2^-(64p+80)` of a quarter turn, no double is nearer than `2^-62` to a multiple of `pi/2`, and the table has 1,792
-  bits of `2/pi`, where 1,616 are the most that a double needs. A quotient word of `quotient_and_rest` is right or
+  `2^-(64p+80)` of a quarter turn. No double in the range of the reduction is nearer than `2^-62` to a multiple of
+  `pi/2` other than 0, and below 0.78 there is no reduction. The table has 1,792 bits of `2/pi`, where 1,616 are the
+  most that a double needs. A quotient word of `quotient_and_rest` is right or
   one too small before its correction, and no product there passes 64 bits. Every series stops, as its terms shrink.
+  After 512 bits, `undecided` rounds the last value, as before. So each call ends, but this is no proof that 512 bits
+  decide every argument.
 - **The errors, measured.** Against MPFR at 1,400 bits, on 21,000 arguments of each function with the vendored
   worst cases, the values at 128, 192 and 512 bits are within `2^15` units of `2^(1-64p)` (`powf` has the
   most of those with this allowance). `C` allows `2^47`, and `erfc`, with its own constant, needs `2^63` of the `2^71` allowed.
