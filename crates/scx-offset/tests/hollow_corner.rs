@@ -367,8 +367,9 @@ fn a_touch_the_body_came_with_is_kept_and_not_made_longer() {
             let f = face_at(&b, at);
             for (how, t) in moves(&b, f, by, promote) {
                 let name = format!("{form}, {at:?}, {how}");
-                // on nets the direct move cuts, and the cut joins the two hollows along the line, or cannot read it
-                let cuts = form.starts_with("nets") && how.starts_with("move");
+                // on nets both cut (Offset Face to ask what the moved face passed), and the cut joins the two hollows
+                // along the line, or cannot read it
+                let cuts = form.starts_with("nets");
                 let (b, _) = match t {
                     Ok(t) => t,
                     Err(e) if cuts && format!("{e:?}").contains("SsiPair") => continue,
