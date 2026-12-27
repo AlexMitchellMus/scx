@@ -369,6 +369,26 @@ fn a_spherical_dome_checks_clean_up_to_nearly_a_whole_ball() {
     }
 }
 
+/// The apex of the cap's net is one point to the bit, at heights where a point multiplied by its
+/// weight and divided again is not: an offset refuses a side that is one point to rounding only.
+#[test]
+fn the_apex_of_a_spherical_dome_is_one_point_to_the_bit() {
+    let (b, top, _) = the_cylinder();
+    for h in [5.5, 13.5, 15.5, 18.5, 41.0] {
+        let body = run(&b, top, h, DomeShape::Outward(Profile::Spherical)).unwrap();
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let Surface::Nurbs(net) = cap.surface() else {
+            unreachable!()
+        };
+        let points = net.points();
+        let apex = |i: usize| points.row(i).unwrap().last().unwrap().map(f64::to_bits);
+        assert!((1..points.nrows()).all(|i| apex(i) == apex(0)), "h {h}");
+    }
+}
+
 /// Keep the same weights, seam and collapsed pole, but make the surface really
 /// retrace itself. The two inner controls straddle the rim with equal weights,
 /// so at the middle knot the surface returns to the rim after moving past it.
