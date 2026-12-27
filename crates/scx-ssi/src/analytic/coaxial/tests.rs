@@ -418,3 +418,57 @@ fn walls_that_end_about_the_tolerance_apart_touch_or_are_apart() {
         }
     }
 }
+
+/// PF10175: the same two walls 2.6e10 out answer as at home, either way round. Their axes lean to
+/// each other by 8e-5 and one starts just above the other's end. Read off places in space, where
+/// numbers are 3.8e-6 apart, a pair whose walls cross was a touch and one 9.2e-6 apart was `Empty`.
+/// Leaving a pair to the general intersector is no wrong answer.
+#[test]
+fn leaning_walls_far_out_keep_their_crossing_and_their_touch() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let t = 4e-5;
+    let ask = |far: f64, e: f64, g: f64| {
+        let wall = |t: f64, r: f64, v: [f64; 2]| {
+            let (z, x) = (Vec3::new(t, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let f = Frame::new(Point3::new(far, 0.0, 0.0), z, x).unwrap();
+            let s = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+            (s, ext([0.0, core::f64::consts::TAU * r], v))
+        };
+        let (a, ae) = wall(t, 1.0 + e, [0.23, 0.235]);
+        let (b, be) = wall(-t, 1.0, [0.235 + g, 0.236]);
+        let acc = [Accuracy::ZERO; 2];
+        [
+            kind(&intersect(&a, &ae, &b, &be, acc, res)),
+            kind(&intersect(&b, &be, &a, &ae, acc, res)),
+        ]
+    };
+    for far in [0.0, 25_769_803_776.0] {
+        for got in ask(far, 18e-6, 70e-6) {
+            let kept = matches!(got, Kind::Pieces(1.., _) | Kind::General);
+            assert!(kept, "a crossing {far} out: {got:?}");
+            assert!(far > 0.0 || got != Kind::General, "at home: {got:?}");
+        }
+        for got in ask(far, 28e-6, 80e-6) {
+            let kept = matches!(got, Kind::Coincident(_) | Kind::General);
+            assert!(kept, "9.2e-6 apart {far} out: {got:?}");
+        }
+    }
+}
+
+/// PF10175: a patch written so many turns round that one turn more is the same number is left
+/// open by the least distance, not stepped through turn by turn.
+#[test]
+fn walls_written_past_the_last_turn_are_left_open() {
+    let wall = |z: f64| {
+        let s =
+            Surface::Cylinder(Cylinder::new(up([0.0, 0.0, z]), mm(8.0), Sense::Forward).unwrap());
+        let e = ext([0.0, core::f64::consts::TAU * 8.0], [0.0, 1.0]);
+        let r = super::Revolution::of(&s, &e).unwrap();
+        (s, r)
+    };
+    let ((a, ra), (b, mut rb)) = (wall(0.0), wall(1.0 + 1e-5));
+    let near = |rb: &super::Revolution| super::Sides::new(&ra, rb, 1e-5, 0.0).nearest(&a, &b);
+    assert!(near(&rb).is_some());
+    rb.around = [1e17, 1e17 + 16.0];
+    assert!(near(&rb).is_none());
+}

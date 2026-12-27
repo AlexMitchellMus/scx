@@ -228,14 +228,10 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64, depth: Depth) -> Opt
     }
 }
 
-/// Whether two meridians are one within `tol` ([`meet`]'s [`Meet::Coincident`]), however far
-/// apart in height two lines' pieces are: that gap is the overlap's to read.
+/// Whether two meridians are one within `tol` ([`meet`]'s [`Meet::Coincident`]).
 fn one_within(m1: &Meridian, m2: &Meridian, tol: f64) -> bool {
     // Only coincidence is asked: no lens is read, so its depth rule is immaterial.
-    matches!(
-        meet(m1, m2, tol, f64::INFINITY, Depth::Reach),
-        Some(Meet::Coincident)
-    )
+    matches!(meet(m1, m2, tol, tol, Depth::Reach), Some(Meet::Coincident))
 }
 
 /// Two lines: one over the heights both extents share, or crossing at a point.
@@ -601,6 +597,10 @@ enum Side {
 /// The most parts a side is read in for its greatest distance ([`Sides::told`]).
 const SIDE_PARTS: u32 = 1024;
 
+/// The largest angle [`Sides::nearest`] reads, about ten turns: past it an angle's own rounding
+/// counts, and far past it [`lifts`] could not step from one turn to the next.
+const MOST_ANGLE: f64 = 64.0;
+
 /// The pieces of no width of two coincident patches on one axis, judged by the distance in
 /// space that the axes' snap, the meridians' difference and the gaps in both coordinates make
 /// together.
@@ -757,6 +757,10 @@ impl<'a> Sides<'a> {
     fn nearest(&self, a: &Surface, b: &Surface) -> Option<Closed<Intersection>> {
         let [round, along] = self.maps;
         let v = self.facing(along)?;
+        let angles = self.angles();
+        if angles.is_nan() || angles > MOST_ANGLE {
+            return None;
+        }
         let us = lifts(self.a.around, self.b.around, round);
         // Walls side by side may cross: not a question of their distance.
         if v.width() > 0.0 && us.iter().any(|(_, u)| u.width() > 0.0) {
@@ -786,6 +790,13 @@ impl<'a> Sides<'a> {
             told = rectangles(a, b, &[u], &[v])?;
         }
         Some(Closed::Solved(Intersection::Coincident(told)))
+    }
+
+    /// The size of the angles a gap round the axis is read from: both patches', and the shift
+    /// between their frames (its rounding is an angle's of order 1 however small it is).
+    fn angles(&self) -> f64 {
+        let most = |[p, q]: [f64; 2]| p.abs().max(q.abs());
+        most(self.a.around) + most(self.b.around) + self.maps[0].shift.abs() + 1.0
     }
 
     /// The heights at which two walls are nearest in the meridian plane, `b` on `a`'s axis: all
@@ -850,10 +861,11 @@ impl<'a> Sides<'a> {
     ///
     /// The snap moves a cylinder's points less along the axis than across it ([`shared`]), so
     /// each is taken off its own part: on parallel axes the gap in the heights is the walls' own.
+    /// The walls are on two sides only where that holds past the rounding of the reading.
     fn at_least(&self, u: &Span1, v: &Span1) -> Option<f64> {
         let [p, q] = [profile(self.a, v.a[0]), profile(self.b, v.b[0])];
         let up = gap(self.maps[1], v);
-        let turn = gap(self.maps[0], u);
+        let turn = (gap(self.maps[0], u) - 4.0 * f64::EPSILON * self.angles()).max(0.0);
         if let (Form::Cylinder { r }, Form::Cylinder { r: s }) = (self.a.form, self.b.form) {
             let lean = (self.b.axes.z - self.a.axes.z * self.maps[1].s).length();
             let far = self.b.along[0].abs().max(self.b.along[1].abs());
@@ -863,10 +875,11 @@ impl<'a> Sides<'a> {
             let slide = lean * s + 0.5 * lean * lean * far;
             let chord = 2.0 * (r * s).sqrt() * fmath::sin(0.5 * turn);
             let (across, up) = (fmath::hypot(r - s, chord) - wall, up - slide);
-            return (across > 0.0 || up >= 0.0).then(|| fmath::hypot(across.max(0.0), up.max(0.0)));
+            return (across.max(up) > self.rounding)
+                .then(|| fmath::hypot(across.max(0.0), up.max(0.0)));
         }
         let least = fmath::hypot(p[0] - q[0], up) - self.delta;
-        (turn == 0.0 && least >= 0.0).then_some(least)
+        (turn == 0.0 && least > self.rounding).then_some(least)
     }
 
     /// The least distance from `a`'s wall at the height of `v` to a point of `b`'s, over the
@@ -1313,9 +1326,13 @@ struct OnAxis {
 
 /// Where a sphere's centre sits on an axis: its height and its distance off.
 pub(super) fn on_axis(axis: &Axes, c: Point3) -> (f64, f64) {
-    let d = c - axis.o;
-    let h = d.dot(axis.z);
-    (h, (d - axis.z * h).length())
+    along_and_off(axis.z, c - axis.o)
+}
+
+/// How far `d` runs along the unit `z`, and how far it stands off it.
+fn along_and_off(z: Vec3, d: Vec3) -> (f64, f64) {
+    let h = d.dot(z);
+    (h, (d - z * h).length())
 }
 
 /// A ball's meridian on `rev`'s axis, its centre at height `h` there and `off` from it.
@@ -1357,11 +1374,16 @@ fn ball_meridian(ball: &Revolution, rev: &Revolution, h: f64, off: f64, tol: f64
 /// slides on itself. The offset at `b`'s origin and the tilt over all of `b` added up would count
 /// the two ends of a rod leaning about its middle together: rods 20 long that lean
 /// 9.2e-7 to each other stand 9.2e-6 apart at the ends, read as 3e-5 (PF7794).
+///
+/// Each end is taken from the other's origin before anything is added to it: as a place in space it
+/// would round to the spacing of numbers there, 3.8e-6 for walls 2.6e10 out, and 1.9e-5 apart read
+/// as 1.7e-5 (PF10175).
 fn axes_apart(a: &Revolution, b: &Revolution) -> f64 {
     let apart = |on: &Revolution, of: &Revolution| {
+        let from = of.axes.o - on.axes.o;
         let [p, q] = of
             .heights
-            .map(|v| on_axis(&on.axes, of.axes.o + of.axes.z * v).1);
+            .map(|v| along_and_off(on.axes.z, from + of.axes.z * v).1);
         p.max(q)
     };
     apart(a, b).max(apart(b, a))
