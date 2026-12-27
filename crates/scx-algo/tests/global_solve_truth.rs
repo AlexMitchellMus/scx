@@ -557,6 +557,306 @@ fn directed_tests_widen_by_the_tolerance() {
     }
 }
 
+fn bits(b: [u64; 3]) -> Vec3 {
+    let [x, y, z] = b.map(f64::from_bits);
+    Vec3::new(x, y, z)
+}
+
+/// The box from two corners and the answer of `op` for it, all from bits: the least corner and
+/// the greatest corner of each box, then the tolerance and the best squared value.
+fn kept(op: &Operation, a: [[u64; 3]; 2], b: [[u64; 3]; 2], tol: u64, best_sq: u64) -> bool {
+    let at = |c: [u64; 3]| Point3::ORIGIN + bits(c);
+    let of = |c: [[u64; 3]; 2]| Extent3d::spanning(at(c[0]), at(c[1])).unwrap();
+    let (tol, best_sq) = (f64::from_bits(tol), f64::from_bits(best_sq));
+    may_contain(op, &[of(a), of(b)], tol, best_sq)
+}
+
+const NO_BEST: u64 = 0x7ff0000000000000;
+
+/// Pairs that a search found: each has a point of each box at the tolerance or at the best, by
+/// arithmetic with 106 bits. The start of the ray is far from the second box (1e3, 1e5, 1e7).
+#[test]
+fn rayfire_keeps_a_pair_at_the_limit_with_a_far_start() {
+    // direction, first box, second box, tolerance, best
+    let pairs = [
+        (
+            [0x3fe2094744046eff, 0x3fe18a1269bdefd4, 0xbfe3c67eca9478a1],
+            [
+                [0xc0813c850207c044, 0xc080c3223d2f12cc, 0x4082e9ad4d867ccb],
+                [0xc081305320460c0c, 0xc080b6f05b6d5e94, 0x4082f5df2f483103],
+            ],
+            [
+                [0xbfc8ca24bd07e85e, 0xbfd0b330e807b5e0, 0xbfd478b9baca61a7],
+                [0x3fc17cadacdc7e06, 0x3fbc441b5d55968a, 0x3fd3e30ce0594fe7],
+            ],
+            0x3e136e8a38000000,
+            NO_BEST,
+        ),
+        (
+            [0xbfe786c8bcbd589e, 0xbfe58f5a891d9ab3, 0x3fb30d2ee49e58d9],
+            [
+                [0x4086faf7d310cb01, 0x40850a6f383d7360, 0xc0528d87fa58a60a],
+                [0x408709397a571a62, 0x408518b0df83c2c1, 0xc0521b7ac0262b03],
+            ],
+            [
+                [0xbfcbb2d21a00a848, 0xbfe98186968eb910, 0x3fcaafa1d27eb700],
+                [0x3fc57cac0cc4f846, 0xbfdc798d44fb25e0, 0x3fcfaa303837371e],
+            ],
+            0x3e112e0be826d695,
+            0x412e847ffffd4fae,
+        ),
+        (
+            [0xbfe714878d031541, 0x3fc987cd38cc0ed6, 0xbfe539ffd7505a89],
+            [
+                [0x40f17ef7d46c7c02, 0xc0d35a7c1ebcfefc, 0x40f0173e0aba6160],
+                [0x40f17ef95f1d64c7, 0xc0d35a75f3f95bea, 0x40f0173f956b4a25],
+            ],
+            [
+                [0x3fb129ec1cbde01f, 0xbfb15efb2f34d022, 0xbfaea162a96e79fd],
+                [0x3fb129ec1dd21fc0, 0xbfb15efb2ef89b72, 0xbfaea162a6f18681],
+            ],
+            0x3e14a4033c86da53,
+            NO_BEST,
+        ),
+        (
+            [0x3f89a7ef6b1a3a75, 0x3fe8a701bec669e3, 0x3fe46605e9f64f8c],
+            [
+                [0xc0936b804ce7b722, 0xc0f2ac7af790fd36, 0xc0eee71558a16ded],
+                [0xc0936485074dc4f9, 0xc0f2ac5f0a7a956d, 0xc0eee6dd7e749e5c],
+            ],
+            [
+                [0x3feca15a6e440c00, 0xbfd2f91a00d6e5c5, 0x3fe2c6915021056d],
+                [0x3fedac48f02d3f02, 0x3ffb5164efb4b971, 0x4001f558ed47fea4],
+            ],
+            0x3e112e0be826d695,
+            0x42025c5f912bb898,
+        ),
+        (
+            [0x3fdda139a1d73c64, 0xbfec2baa7500a560, 0x3fba75436fdbafaa],
+            [
+                [0xc150dfb240977939, 0x41600af5356bff0f, 0xc12e229701e80418],
+                [0xc150dfb21b1bac8d, 0x41600af54829e565, 0xc12e2295d6099eb5],
+            ],
+            [
+                [0xbfefe6b6096af17a, 0x3fc4cd6b35fffecc, 0xbfe16839a056501a],
+                [0xbfefe6b6096af16b, 0x3fc4cd6b35fffeeb, 0xbfe16839a056501a],
+            ],
+            0x3e355f5b2f54ea59,
+            NO_BEST,
+        ),
+        (
+            [0x3fe2c668598d3ebd, 0xbfe990568ad9d419, 0x3fc0f72d5937543d],
+            [
+                [0xc1560255c772512f, 0x415df7a242d1e0ef, 0xc133e3504a91b5ac],
+                [0xc15602556ee7159d, 0x415df7a29b5d1c81, 0xc133e34ee864c763],
+            ],
+            [
+                [0x3fdf6f9f35d6ff39, 0x3fd741a860ddd3f3, 0xbfe32e5271300000],
+                [0x3fe4a8678e948065, 0x3fe25aae94111605, 0xbfe210a4af67392c],
+            ],
+            0x3e112e0be826d695,
+            0x42d5fca62377debe,
+        ),
+    ];
+    for (i, (direction, a, b, tol, best_sq)) in pairs.into_iter().enumerate() {
+        let direction = bits(direction);
+        let op = Operation::Rayfire { direction };
+        assert!(kept(&op, a, b, tol, best_sq), "pair {i}");
+    }
+}
+
+/// Boxes with a common corner that a search found, with the pivot far from them (1e3, 1e5, 1e7).
+/// The corner is in the two boxes, at one distance from the axis.
+#[test]
+fn pivot_test_keeps_boxes_that_share_a_corner_with_a_far_pivot() {
+    // axis, pivot, first box, second box, tolerance
+    let pairs = [
+        (
+            [0x3fc0a1c4a7d5e992, 0xbfef989d98ea13e7, 0xbfb72da1711576c3],
+            [0xc090f0aa93ccf012, 0x408a158160d27826, 0x4075b2851b028f0c],
+            [
+                [0xc001ac64ac5d910f, 0x3fca3e38f71709ac, 0x3f9f3d9746d7284e],
+                [0x3fb29c8d83f4e1b6, 0x3fe1f8d099edf8a0, 0x3fe4a078ef13726a],
+            ],
+            [
+                [0x3fb29c8d83f4e1b6, 0x3fe1f8d099edf8a0, 0xbfdc58ca665fbfdc],
+                [0x3ffd4f8f31e34de5, 0x3feac4f88972a212, 0x3f9f3d9746d7284e],
+            ],
+            0x3d6c1a0000000000,
+        ),
+        (
+            [0x3fdcd6d579adc625, 0xbfc770e0b83ae3ef, 0xbfebf5a0e9045c31],
+            [0x40dc8a9f3d8b48d8, 0x40f6d4f7736cd9f4, 0xc0dd14a2bbaa5b79],
+            [
+                [0x3fdf1a5dc6ebb448, 0x3fdb1ac31d1d44d0, 0xbfe13b9aec3851d5],
+                [0x3fe23a705761412f, 0x3feb17fb07575d97, 0xbfdf8cd8d7f3a232],
+            ],
+            [
+                [0x3fd26b84793832ce, 0xbfe28743d248a26a, 0xbfdf8cd8d7f3a232],
+                [0x3fdf1a5dc6ebb448, 0x3fdb1ac31d1d44d0, 0xbfd8a4a765c0e6a6],
+            ],
+            0x3dd93a8900000000,
+        ),
+        (
+            [0x3fb6dff4884d615c, 0x3fb1b5d1e647dbf3, 0xbfefcb866a1e9bbd],
+            [0x41627ce7d2fe0960, 0x41518a50b0b72f60, 0xc156f2959240f40e],
+            [
+                [0x3fd107771c699def, 0x3fd00cd61f75715f, 0x3fd3bfdd280d315b],
+                [0x3fe48a449ecb310a, 0x3fdaf3157e0b9328, 0x3fd6abd997093048],
+            ],
+            [
+                [0xbfd56363da699def, 0xbf95c19eb917e990, 0x3fce2a2bcf3cbed4],
+                [0x3fd107771c699def, 0x3fd00cd61f75715f, 0x3fd3bfdd280d315b],
+            ],
+            0x3e4649d92dffffff,
+        ),
+    ];
+    for (i, (axis, pivot, a, b, tol)) in pairs.into_iter().enumerate() {
+        let pivot = Point3::ORIGIN + bits(pivot);
+        let axis = bits(axis);
+        let op = Operation::SignedPivotMinimize { axis, pivot };
+        assert!(kept(&op, a, b, tol, NO_BEST), "pair {i}");
+    }
+}
+
+/// The same for the test that turns the boxes into a plane around an axis: a common corner, and
+/// a point of the axis far from the boxes.
+#[test]
+fn rotated_test_keeps_boxes_that_share_a_corner_with_a_far_point() {
+    // axis, x axis, point, first box, second box, tolerance
+    let pairs = [
+        (
+            [0x3fe03bcd98d99779, 0xbfd81e32462f3c24, 0xbfe8ccdb79265d60],
+            [0x3fe5368b1053d3d7, 0x3fe7d94ba54dfe61, 0x3fb2503dba0eaf86],
+            [0xc08ed727eed3c12a, 0xc08e2b901d83c77d, 0xc076397c05aa9e5d],
+            [
+                [0xbfdd360487abe633, 0x3fe2d65a1104705d, 0xbfdfbdbd674b59b4],
+                [0x3fef2628ddfa1fe8, 0x4000a99aea1e0ce8, 0xbfdc38752cca37d4],
+            ],
+            [
+                [0xc003c7669b04c2bb, 0xbff84990654f2630, 0xbfe25a3c8489da17],
+                [0xbfdd360487abe633, 0x3fe2d65a1104705d, 0xbfdfbdbd674b59b4],
+            ],
+            0x3d71b88000000000,
+        ),
+        (
+            [0x3fd8bb2c8556338e, 0xbfd958833d468f9b, 0x3feaa7b03e8583cb],
+            [0xbfe75e49a495f6d7, 0xbfe5db5809b235b0, 0x3f8cbffaaf433490],
+            [0x40f7d0068c07f6b2, 0x40f642ca4b5463ff, 0xc0f0899bc5dec6d2],
+            [
+                [0xc0009e7613cea1f5, 0xc000128b518ad4b1, 0xbfd8498eff473a88],
+                [0x3fd38e3100510fa1, 0x3fdc8dbef16a833a, 0xbfb51d6129e02fb0],
+            ],
+            [
+                [0x3fd38e3100510fa1, 0x3fdc8dbef16a833a, 0xbfe101a109b3a677],
+                [0x3ff8654b64b6bc17, 0x3ffb3ca747489b80, 0xbfd8498eff473a88],
+            ],
+            0x3ddf1c69ffffffff,
+        ),
+        (
+            [0x3fea7fafa9d7245e, 0xbfd5a56930f42e34, 0xbfdc9cee94a97c3d],
+            [0xbfe1ca8d03a63463, 0xbfe32065f4086d66, 0xbfe27bd4787c7c93],
+            [0x4162c0e31ce0b897, 0x4162a37c9b63562a, 0x4162b7dd5439598d],
+            [
+                [0xbfee18a990bd39ba, 0x3fe153325b5292c5, 0xbfaff2a8272b3e58],
+                [0x3fc4942ac73c5270, 0x3ffe0560f5dfff26, 0x3ff3e0f111b959f2],
+            ],
+            [
+                [0xc0007e3f0e9982c0, 0xbfea297b0c6bebff, 0xbff64071bd46a60d],
+                [0xbfee18a990bd39ba, 0x3fe153325b5292c5, 0xbfaff2a8272b3e58],
+            ],
+            0x3e48c97773ffffff,
+        ),
+    ];
+    for (i, (axis, x_axis, point, a, b, tol)) in pairs.into_iter().enumerate() {
+        let op = Operation::RotatedProjectedIntersect {
+            point: Point3::ORIGIN + bits(point),
+            axis: bits(axis).normalized().unwrap(),
+            x_axis: bits(x_axis).normalized().unwrap(),
+        };
+        assert!(kept(&op, a, b, tol, NO_BEST), "pair {i}");
+    }
+}
+
+/// The pair of the same search for a directed test: a common corner, coordinates up to 18023.
+#[test]
+fn directed_minimum_keeps_large_boxes_that_share_a_corner() {
+    let x = 2475.997369070776;
+    let z = -44.6048106816753;
+    let a = boxed(
+        [-18023.02452163581, -2021.2287968685043, -17373.31034501551],
+        [x, 16882.335928979326, z],
+    );
+    let b = boxed(
+        [x, -16358.216953717156, z],
+        [18023.024521608593, -2021.2287968685043, 13097.96642500795],
+    );
+    let op = Operation::DirectedMinimize {
+        normal: Vec3::new(-0.37708131890268226, 0.3695864983821603, 0.8492440751328365),
+        direction: Vec3::new(0.684065962489507, 0.7292925101813719, -0.013645275983209488),
+    };
+    assert!(may_contain(&op, &[a, b], 1e-9, f64::INFINITY));
+}
+
+/// Two cubes with a common corner, on the diagonal of the cubes, with the tolerance 0. The
+/// spheres only touch, so the rounding alone decides, and it grows with the distance of the
+/// pivot, of the point and of the boxes from the origin. Cubes that are apart are refused.
+#[test]
+fn sphere_tests_keep_cubes_that_share_a_corner_at_any_distance() {
+    // across the diagonal (1, 1, 1) of the cubes
+    let across = Vec3::new(1.0, -1.0, 0.0).normalized().unwrap();
+    let diagonal = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap();
+    for far in [1.0, 1e3, 1e5, 1e7] {
+        for i in 1..=200 {
+            let t = f64::from(i) * 0.37 / 74.0;
+            let away = Point3::new(-far * (0.3 + t), -far * (1.1 - 0.4 * t), -0.7 * far);
+            let cubes = |c: Point3, gap: f64| {
+                let (h, g) = (0.2 + t, 1.3 - t);
+                let low = c - Vec3::new(h, h, h);
+                let high = c + Vec3::new(gap, gap, gap);
+                [
+                    Extent3d::spanning(low, c).unwrap(),
+                    Extent3d::spanning(high, high + Vec3::new(g, g, g)).unwrap(),
+                ]
+            };
+            let near = Point3::new(0.31 * t, -0.17 * t, 0.23);
+            for (op, c) in [
+                (
+                    Operation::SignedPivotMinimize {
+                        axis: *across,
+                        pivot: away,
+                    },
+                    near,
+                ),
+                (
+                    Operation::RotatedProjectedIntersect {
+                        point: away,
+                        axis: across,
+                        x_axis: diagonal,
+                    },
+                    near,
+                ),
+                (Operation::ProjectedIntersect { normal: across }, away),
+                (Operation::ProjectedMinimize { normal: *across }, away),
+                (
+                    Operation::Signed3dDirectedMinimize { direction: *across },
+                    away,
+                ),
+            ] {
+                assert!(
+                    may_contain(&op, &cubes(c, 0.0), 0.0, 0.0),
+                    "{op:?} {far:e} {i}"
+                );
+                // the pivot is not on the diagonal: the distances differ by less than the gap
+                assert!(
+                    !may_contain(&op, &cubes(c, 1.0), 0.0, 0.0),
+                    "{op:?} {far:e} {i}, apart"
+                );
+            }
+        }
+    }
+}
+
 /// A box of one rounding step whose middle rounds to its high corner: each sphere test keeps
 /// it with its low corner, a point of the box.
 #[test]

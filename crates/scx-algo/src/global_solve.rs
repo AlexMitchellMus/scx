@@ -1029,6 +1029,22 @@ const RADIUS_PAD: f64 = 16.0 * f64::EPSILON;
 /// `512 u`, `u = 2^-53`.
 const DIRECTED_PAD: f64 = 256.0 * f64::EPSILON;
 
+/// The share of the size that a sphere test along one direction adds to the tolerance, for its
+/// own rounding: `128 u`, `u = 2^-53`.
+///
+/// With `S` the size, one projection of a centre along the direction is wrong by at most
+/// `37 u S` (`52 u S` for a signed distance, whose sign can be wrong too). A length adds
+/// `14 u S`, the sums and the square at most `48 u S`, and the scale of [`projected_extreme`]
+/// `28 u S`, but that test has no sign: each sum is less than `128 u S`.
+const LINE_PAD: f64 = 64.0 * f64::EPSILON;
+
+/// The share of the size that a sphere test around an axis adds to the tolerance, for its own
+/// rounding: `256 u`, `u = 2^-53`. The size includes the point on the axis.
+///
+/// With `S` the size, a centre turned around the axis is wrong by at most `50 u S`, so the two
+/// centres by `100 u S`. The length and the sums add at most `40 u S`.
+const AXIS_PAD: f64 = 128.0 * f64::EPSILON;
+
 /// The least size of a margin, so that the margin is more than the loss of a square that
 /// underflows (a length below 1e-161).
 const LEAST_SIZE: f64 = 1e-135;
@@ -1040,6 +1056,11 @@ const LARGEST_SIZE: f64 = 1e150;
 /// [`LEAST_SIZE`].
 fn rounding_size(b: &Extent3d) -> f64 {
     b.max_dimension().max(LEAST_SIZE)
+}
+
+/// The size that bounds the rounding of a test of `b0` and `b1` ([`rounding_size`]).
+fn pair_size(b0: &Extent3d, b1: &Extent3d) -> f64 {
+    rounding_size(b0).max(rounding_size(b1))
 }
 
 /// [`Extent3d::sphere_bound`] with a radius that is sure to hold the box: the rounded radius
@@ -1124,6 +1145,7 @@ fn may_contain_two(
             let s2 = enclosing_sphere(b1);
             let v1 = axis.cross(s1.center - pivot).cross(axis);
             let v2 = axis.cross(s2.center - pivot).cross(axis);
+            let tol = tol + AXIS_PAD * pair_size(b0, b1).max(pivot.max_dimension());
             !((v1.length() - v2.length()).abs() - tol > s1.radius + s2.radius)
         }
         Operation::Rayfire { direction } => rayfire(direction, b0, b1, tol, best_sq),
@@ -1132,6 +1154,7 @@ fn may_contain_two(
             let s2 = enclosing_sphere(b1);
             let t = closest_t(s1.center, direction, s2.center);
             let closest = s1.center + t * direction;
+            let tol = tol + LINE_PAD * pair_size(b0, b1).max(tol);
             // the spheres do not meet along the direction
             if closest.distance(s2.center) > s1.radius + s2.radius + tol {
                 return false;
@@ -1181,6 +1204,8 @@ fn projected_extreme(
         return true;
     };
     let centres = s1.center.distance(projected) * scale;
+    // the tolerance is in the objective's units, and so is the margin
+    let tol = tol + LINE_PAD * (pair_size(b0, b1) * scale).max(tol);
     let r1 = s1.radius * scale + tol;
     let r2 = s2.radius * scale;
     let bound = if maximizes {
@@ -1212,12 +1237,15 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
             point,
             axis,
             x_axis,
-        } => (
-            s1.center
-                .rotate_project_point_to_plane(point, *axis, *x_axis),
-            s2.center
-                .rotate_project_point_to_plane(point, *axis, *x_axis),
-        ),
+        } => {
+            r1 += AXIS_PAD * pair_size(b0, b1).max(point.max_dimension());
+            (
+                s1.center
+                    .rotate_project_point_to_plane(point, *axis, *x_axis),
+                s2.center
+                    .rotate_project_point_to_plane(point, *axis, *x_axis),
+            )
+        }
         Operation::PerspectiveIntersect {
             plane_point,
             normal,
@@ -1246,6 +1274,7 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
             (p1, p2)
         }
         Operation::ProjectedIntersect { normal } => {
+            r1 += LINE_PAD * pair_size(b0, b1);
             match point_project_to_plane(s2.center, s1.center, *normal) {
                 Some(p2) => (s1.center, p2),
                 None => return true,
@@ -1288,7 +1317,7 @@ fn directed(
     // the cross product turns the plane by up to this many roundings
     let spread =
         sqrt(direction.length_squared() * normal.length_squared() / plane_normal.length_squared());
-    let size = rounding_size(b0).max(rounding_size(b1)).max(tol);
+    let size = pair_size(b0, b1).max(tol);
     // a spread below 1 is an underflow, and the squares of a larger size can overflow
     if !(spread > 0.5 && size < LARGEST_SIZE) {
         return true;
@@ -1331,12 +1360,15 @@ fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: f64, best_sq: f64
     let s = enclosing_sphere(b1);
     let t = closest_t(start, direction, s.center);
     let closest = start + t * direction;
+    // the size includes the start, a corner of the first box
+    let margin = LINE_PAD * pair_size(b0, b1);
+    let tol = tol + margin;
     // the sphere misses the line
     if closest.distance(s.center) > s.radius + tol {
         return false;
     }
     // the sphere is behind the start
-    if t + s.radius < 0.0 {
+    if t + s.radius + margin < 0.0 {
         return false;
     }
     // the sphere is farther along than the best
