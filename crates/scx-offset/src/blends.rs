@@ -4219,7 +4219,7 @@ mod pf4434 {
         let (joint, cut) = (u.max() - 1.2e-5, u.max() - 4e-6);
         for (tilt, flat) in [(0.0, true), (5e-6, false)] {
             let at = |u: f64, v: f64, z: f64| {
-                let p = top.surface().point(scx_num::vector2d::Point2::new(u, v));
+                let p = top.surface().point(Point2::new(u, v));
                 [p.x, p.y, p.z + z]
             };
             let ku = KnotVector::new(1, vec![u.min(), u.min(), joint, cut, cut]).unwrap();

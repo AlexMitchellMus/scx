@@ -486,6 +486,7 @@ mod tests {
                 let open = BTreeSet::new();
                 let read = super::super::found(
                     &b,
+                    &crate::read_nets::OwnSurfaces::new(),
                     &asks,
                     super::super::Moves::Offset,
                     (super::super::Picks::Read, &open),
