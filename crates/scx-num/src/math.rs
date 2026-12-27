@@ -124,6 +124,45 @@ impl Default for Affine {
 /// The operation name of the refusals of the maps built from their numbers.
 const OP_MAPS: &str = "math::Affine";
 
+/// A power of two that brings `vectors` where their squares, and sums of those, neither overflow
+/// nor lose the largest to underflow: 1 for all whose largest entry is within 2^-400 and 2^500, so
+/// ordinary vectors keep their bits. To multiply by it is exact for every entry that counts beside
+/// the largest.
+#[must_use]
+pub fn square_range(vectors: &[Vec3]) -> f64 {
+    const HIGH: f64 = f64::from_bits((1023 + 500) << 52);
+    const LOW: f64 = f64::from_bits((1023 - 400) << 52);
+    let largest = vectors
+        .iter()
+        .flat_map(|v| [v.x, v.y, v.z])
+        .fold(0.0, |m: f64, c| m.max(c.abs()));
+    if largest > HIGH {
+        f64::from_bits((1023 - 600) << 52)
+    } else if largest < LOW {
+        f64::from_bits((1023 + 600) << 52)
+    } else {
+        1.0
+    }
+}
+
+/// Whether `vectors` are pairwise square and of one length to 16 roundings, as every edit takes a
+/// similarity from the images of its axes: `|p.p - q.q|` and `|p.q|` at most that part of
+/// `p.p + q.q`. At any size ([`square_range`]): past 1e154 the squares are infinite, and under
+/// 1e-162 zero, and either would compare equal.
+#[must_use]
+pub fn square_and_even(vectors: &[Vec3]) -> bool {
+    let close = 16.0 * f64::EPSILON;
+    let by = square_range(vectors);
+    vectors.iter().enumerate().all(|(i, p)| {
+        let p = *p * by;
+        vectors.iter().skip(i + 1).all(|q| {
+            let q = *q * by;
+            let (pp, qq, pq) = (p.dot(p), q.dot(q), p.dot(q));
+            (pp - qq).abs() <= close * (pp + qq) && pq.abs() <= close * (pp + qq)
+        })
+    })
+}
+
 /// How far the mean length of a turn's columns may be from one by its entries' rounding: over
 /// 200,000 turns of [`Affine::rotation`] it is at most two roundings, of two composed three, of
 /// four composed four.
@@ -483,14 +522,7 @@ impl Affine {
     pub fn keeps_sizes(&self) -> bool {
         let entries = |v: &Vec3| [v.x, v.y, v.z];
         let along = |v: &Vec3| entries(v).iter().filter(|&&x| x != 0.0).count() == 1;
-        let close = 16.0 * f64::EPSILON;
-        let similar = self.axes.iter().enumerate().all(|(i, p)| {
-            self.axes.iter().skip(i + 1).all(|q| {
-                let (pp, qq, pq) = (p.dot(*p), q.dot(*q), p.dot(*q));
-                (pp - qq).abs() <= close * (pp + qq) && pq.abs() <= close * (pp + qq)
-            })
-        });
-        if !similar {
+        if !square_and_even(&self.axes) {
             return false;
         }
         if self.axes.iter().all(along) {
@@ -2940,6 +2972,34 @@ mod tests {
 
     /// A turn, a mirror and a few of them composed keep sizes; a scale written along the axes is
     /// that scale however small, and a scaled turn is one past the turn's own rounding.
+    /// A map's columns are told square and of one length at every size alike: three rounded ones of
+    /// a turn are, and are not once two of them lean or one is longer.
+    #[test]
+    fn square_and_even_is_told_at_any_size() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74).unwrap();
+        let [x, y, z] = [turn.x_axis(), turn.y_axis(), turn.z_axis()];
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let uneven = [
+            Vec3::new(1.5 * c, -c, 0.0),
+            Vec3::new(1.5 * c, c, 0.0),
+            Vec3::Z,
+        ];
+        let sizes = [
+            1e-300, 1e-170, 1e-162, 1e-155, 1e-120, 1e-3, 1.0, 1e6, 1e150, 1e153, 1e154, 1.3e154,
+            1e160, 1e300,
+        ];
+        for k in sizes {
+            assert!(square_and_even(&[x * k, y * k, z * k]), "{k:e}");
+            assert!(!square_and_even(&uneven.map(|v| v * k)), "{k:e}");
+            assert!(!square_and_even(&[x * k, y * k, z * (3.0 * k)]), "{k:e}");
+            assert!(!square_and_even(&[x * k, (y + x * 1e-9) * k]), "{k:e}");
+        }
+        for k in [1e-119, 1e-3, 1.0, 1e6, 1e150] {
+            assert_eq!(square_range(&[x * k, Vec3::ZERO]), 1.0, "{k:e}");
+        }
+        assert_eq!(square_range(&[Vec3::ZERO]) * 0.0, 0.0);
+    }
+
     #[test]
     fn a_turn_keeps_sizes_and_a_scale_does_not() {
         let o = Point3::ORIGIN;

@@ -17,7 +17,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::math::Affine;
+use scx_num::math::{Affine, square_and_even, square_range};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -120,12 +120,7 @@ const SIMILAR: f64 = 16.0 * f64::EPSILON;
 
 /// Whether the vectors are pairwise square and of one length, to [`SIMILAR`].
 pub(crate) fn similar(vs: &[Vec3]) -> bool {
-    vs.iter().enumerate().all(|(i, a)| {
-        vs.iter().skip(i + 1).all(|b| {
-            let (p, q, r) = (a.dot(*a), b.dot(*b), a.dot(*b));
-            (p - q).abs() <= SIMILAR * (p + q) && r.abs() <= SIMILAR * (p + q)
-        })
-    })
+    square_and_even(vs)
 }
 
 /// How much `a` stretches the unit vector `v`: `|A v| / |v|`, so a stored axis a rounding
@@ -168,7 +163,11 @@ pub(crate) fn length_scale(a: &Affine) -> Option<f64> {
 /// below a rounding.
 fn shared_scale(a: &Affine) -> f64 {
     let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| a.apply_vec(v));
-    stated_scale(&axes).unwrap_or_else(|| scale_of(a, &axes.map(Vec3::length_any_order)))
+    stated_scale(&axes).unwrap_or_else(|| {
+        // the lengths are roots of squares, taken where those fit; no map out of that range keeps sizes
+        let by = square_range(&axes);
+        scale_of(a, &axes.map(|v| (v * by).length_any_order())) / by
+    })
 }
 
 /// The scale a map states: the one length its axes' `images` have along the axes, signed or
@@ -826,6 +825,72 @@ mod tests {
                 }
                 assert_eq!(sizes.len(), 1, "{factor}");
             }
+        }
+    }
+
+    /// Where the squares of a map's entries overflow or vanish, a map that is no similarity is
+    /// still refused, and one that is keeps its scale (t2 1348P: a unit cylinder came out round, of
+    /// radius 1.18e154, under a map that stretches it by 1.5e154 one way and 1e154 the other).
+    #[test]
+    fn a_similarity_is_told_from_other_maps_at_any_size() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let uneven = |k: f64| {
+            Affine::from_axes(
+                Vec3::new(1.5 * k * c, -k * c, 0.0),
+                Vec3::new(1.5 * k * c, k * c, 0.0),
+                Vec3::new(0.0, 0.0, k),
+                Point3::ORIGIN,
+            )
+        };
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X + Vec3::Y).unwrap();
+        let kinds: [Surface; 4] = [
+            Cylinder::new(frame, length(1.0), Sense::Forward)
+                .unwrap()
+                .into(),
+            Cone::new(frame, length(1.0), 0.5, Sense::Forward)
+                .unwrap()
+                .into(),
+            Sphere::new(frame, length(1.0), Sense::Forward)
+                .unwrap()
+                .into(),
+            Torus::new(frame, length(3.0), length(1.0), Sense::Forward)
+                .unwrap()
+                .into(),
+        ];
+        for s in &kinds {
+            for k in [1e-100, 1.0, 1e100, 1e154] {
+                assert_eq!(
+                    s.transformed(&uneven(k)).unwrap_err(),
+                    SurfaceError::NotSimilar
+                );
+            }
+        }
+        // a uniform scale as large, whose squares' sum overflows, is one
+        let big = Affine::uniform_scaling(Point3::ORIGIN, 1e154).unwrap();
+        let Surface::Cylinder(placed) = kinds[0].transformed(&big).unwrap().0 else {
+            panic!("a cylinder");
+        };
+        assert_eq!(placed.radius().mm(), 1e154);
+        // the map's own scale has no frame's test before it, so it is asked past both ends
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74).unwrap();
+        for k in [
+            1e-300, 1e-170, 1e-162, 1e-155, 1e-3, 1e6, 1e153, 1e154, 1e160, 1e300,
+        ] {
+            assert_eq!(length_scale(&uneven(k)), None, "{k:e}");
+            assert_eq!(length_scale_bounds(&uneven(k)), None, "{k:e}");
+            let pair = Affine::from_axes(
+                Vec3::X * k,
+                Vec3::Y * (3.0 * k),
+                Vec3::Z * k,
+                Point3::ORIGIN,
+            );
+            assert_eq!(length_scale(&pair), None, "{k:e}");
+            let even = turn * Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+            let got = length_scale(&even).unwrap();
+            assert!(
+                (got / k - 1.0).abs() <= 8.0 * f64::EPSILON,
+                "{k:e}: {got:e}"
+            );
         }
     }
 
