@@ -13,11 +13,12 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::{Affine, Point3, Vec3};
 use scx_offset::{Join, shell};
@@ -510,4 +511,38 @@ fn a_seam_passed_at_both_its_ends_is_left_alone() {
         bodies.push((format!("both ends down {down}"), b, 1.0, want));
     }
     hold(&bodies, true);
+}
+
+/// The shell of a cylinder with a slot and a window beside its seam, on every short budget tried
+/// and on a set stop: the spent budget or the stop comes back, never a shell or a refusal built
+/// on what was left unread of the window.
+#[test]
+fn a_short_budget_beside_the_window_is_the_answer() {
+    let (sin, cos) = (fmath::sin(SEAM), fmath::cos(SEAM));
+    let f = frame([0.0; 3], [cos, sin, 0.0], [-sin, cos, 0.0]);
+    let outline = polygon(&[[1.5, 15.0], [4.0, 15.0], [4.0, 18.0], [1.5, 18.0]]);
+    let window = extrude_in(&f, outline, Vec::new(), 6.0, 12.0);
+    let b = cut(&slotted([0.5; 3], false), &window);
+    let open = face_at(&b, [0.0, 0.0, 50.0]);
+    let doc = Document::default();
+    let mut whole = PlainCx::new();
+    shell(&b, &[open], mm(-1.0), Join::Extend, &mut whole.cx(&doc)).unwrap();
+    let used = whole.charged();
+    assert!(used > 200, "{used}");
+    for i in 0..200 {
+        let limit = used * i / 200;
+        let mut short = PlainCx::with_budget(limit);
+        let got = shell(&b, &[open], mm(-1.0), Join::Extend, &mut short.cx(&doc));
+        let kind = got.map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(kind, Err(ErrorKind::Exhausted), "{limit} of {used}");
+    }
+    let (settings, stop) = (Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = shell(&b, &[open], mm(-1.0), Join::Extend, &mut cx);
+    assert_eq!(
+        got.map(|_| ()).map_err(|e| e.kind()),
+        Err(ErrorKind::Cancelled)
+    );
 }
