@@ -47,7 +47,10 @@ pub(super) struct Context {
 #[derive(Default)]
 pub(super) struct Contexts {
     paths: OnceCell<Paths>,
-    presentations: BTreeMap<u64, BTreeSet<u64>>,
+    /// The members of each presentation, layer and body asked about.
+    members: BTreeMap<u64, BTreeSet<u64>>,
+    /// The visits made below the bodies asked about, of [`MAX_VISITS`].
+    visited: usize,
 }
 
 impl Contexts {
@@ -71,10 +74,27 @@ impl Contexts {
             .any(|r| r.name.ends_with("PRESENTATION_REPRESENTATION"))
         {
             return self
-                .presentations
+                .members
                 .entry(rep)
                 .or_insert_with(|| refs(representation_params(e).and_then(|p| p.get(1))).collect())
                 .contains(&styled);
+        }
+        // A layer and a body name no placement either: the layer the look is on, and the
+        // body that is the target or holds it.
+        if e.name() == "PRESENTATION_LAYER_ASSIGNMENT" {
+            let on = self
+                .members
+                .entry(rep)
+                .or_insert_with(|| refs(e.params().get(2)).collect());
+            return on.contains(&styled) || on.contains(&item);
+        }
+        if product::body_kind(e.name()).is_some() {
+            let visited = &mut self.visited;
+            return self
+                .members
+                .entry(rep)
+                .or_insert_with(|| within(ex, rep, visited))
+                .contains(&item);
         }
         shape(e)
             && paths.groups.get(&rep).is_some_and(|group| {
@@ -482,6 +502,24 @@ impl Paths {
         let items = self.items.get(&item)?;
         (!seen.contains(&part) && !shapes.is_disjoint(items)).then_some(path)
     }
+}
+
+/// The body `body` and what it holds, as far as `visited` stays under [`MAX_VISITS`].
+fn within(ex: &Exchange, body: u64, visited: &mut usize) -> BTreeSet<u64> {
+    let mut seen = BTreeSet::new();
+    let mut open = vec![body];
+    while let Some(id) = open.pop() {
+        if *visited >= MAX_VISITS {
+            break;
+        }
+        *visited += 1;
+        if seen.insert(id)
+            && let Some(e) = ex.get(id)
+        {
+            open.extend(contents(ex, e));
+        }
+    }
+    seen
 }
 
 /// Follow containment only. In particular a mesh's link to exact geometry

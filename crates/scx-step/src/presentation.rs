@@ -10,7 +10,8 @@
 //!   style's boundary, silhouette, segmentation, control-grid or parameter lines, are not
 //!   the surface's colour and are not followed. The first definition style of an item wins.
 //!   A style in a shape containing the target or in the presentation listing its styled item
-//!   is the definition's, unless that representation identifies a usage.
+//!   is the definition's, unless that representation identifies a usage. So is one in the
+//!   context of a body that is or holds the target, or of a layer it is on.
 //!   A context-dependent override belongs to one path through the assembly, even where
 //!   several placements share the very same styled item. See [`Presentation::occurrences`].
 //!   `SURFACE_STYLE_TRANSPARENT` gives its opacity (`1 - transparency`).

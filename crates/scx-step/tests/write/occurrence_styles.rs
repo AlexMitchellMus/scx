@@ -636,3 +636,51 @@ fn the_lightweight_read_keeps_a_body_override_in_its_nets() {
     assert!(kept.left_out().is_empty());
     assert!(kept.iter().any(|net| net.records().contains(&id)));
 }
+
+/// A body and a layer name no placement. A style in the context of the solid that is the
+/// target or holds it, or of a layer the target or its styled item is on, is the part's own.
+/// A solid the target is no part of, or a layer it is not on, gives nothing.
+#[test]
+fn a_style_in_the_context_of_a_body_or_a_layer_is_the_parts_own() {
+    let body = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let blue = Colour::opaque(BLUE).unwrap();
+    let parts = pair(&body, &blue);
+    let text = save(&parts, 1, &WriteOptions::default().without_validation());
+    let ex = parse(&text).unwrap().exchange;
+    let first = |kind: &str| ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+    let solid = first("MANIFOLD_SOLID_BREP");
+    let face = first("ADVANCED_FACE");
+    let colour = first("SURFACE_STYLE_USAGE");
+    // The base style of the solid goes, so that only #9105 can colour it.
+    let base = first("STYLED_ITEM");
+    let bare = text.replacen(
+        &format!("#{base}=STYLED_ITEM("),
+        &format!("#{base}=GONE("),
+        1,
+    );
+    let look = |item: u64, context: u64, on: u64| {
+        let records = format!(
+            "#9100=PRESENTATION_LAYER_ASSIGNMENT('L','',(#{on}));\n\
+             #9101=CLOSED_SHELL('',());\n\
+             #9102=MANIFOLD_SOLID_BREP('other',#9101);\n\
+             #9104=PRESENTATION_STYLE_BY_CONTEXT((#{colour}),#{context});\n\
+             #9105=STYLED_ITEM('',(#9104),#{item});"
+        );
+        presentation(&with_records(&bare, &records))
+    };
+    for (item, context, on) in [
+        (solid, solid, 9102),
+        (face, solid, 9102),
+        (solid, 9100, 9105),
+        (face, 9100, face),
+    ] {
+        let own = look(item, context, on);
+        assert_eq!(own.styles[&item].colour, BLUE);
+        assert!(own.unresolved.is_empty() && own.occurrences.is_empty());
+    }
+    for (context, on) in [(9102, 9102), (9100, solid)] {
+        let other = look(face, context, on);
+        assert_eq!(other.unresolved[&9105], [context]);
+        assert!(other.styles.is_empty() && other.occurrences.is_empty());
+    }
+}
