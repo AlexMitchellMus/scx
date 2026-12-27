@@ -701,10 +701,21 @@ fn a_lift_of_a_hair_where_the_circles_touch() {
                     continue;
                 }
                 assert!(found.as_solved().is_none(), "{tag}: {found:?}");
-                // nor does the general method look for what it cannot tell
+                // nor does the general method look for what it cannot tell; that nothing of the
+                // section is in the narrow window it can
                 let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
                 let (acc, by) = ([Accuracy::ZERO; 2], res.approx());
                 let told = crate::intersect(&sa, &ea, &sb, &eb, acc, res, by, &mut budget, &stop);
+                if half < 1e-3 {
+                    let Ok(crate::Answer::Traced(t)) = told else {
+                        panic!("{tag}: {told:?}");
+                    };
+                    assert!(
+                        t.branches.is_empty() && t.touches.is_empty(),
+                        "{tag}: {t:?}"
+                    );
+                    continue;
+                }
                 let Err(SsiError::Unresolved { at, .. }) = told else {
                     panic!("{tag}: {told:?}");
                 };
@@ -826,4 +837,64 @@ fn a_place_on_the_sides_of_both() {
     // answered in closed form (module docs, "What the extents keep").
     let ((sa, ea), (sb, eb)) = (past.surface(), b.surface());
     assert!(super::section(&sa, &ea, &sb, &eb, TOL).is_none());
+}
+
+/// The tubes of [`a_lift_of_a_hair_where_the_circles_touch`] over windows that do not hold the gap at the
+/// touch: far from it, on one side of it, within it, or the other tube's off it. Each is answered:
+/// nothing, or the piece it holds. Only where both windows hold the gap, on any copy of the turn, is the
+/// touch unresolved at once. A set stop is seen first in either case.
+#[test]
+fn windows_that_do_not_hold_the_touch() {
+    let ring = |x: f64, lift: f64| Frame::new(Point3::new(x, 0.0, lift), Vec3::Z, Vec3::X).unwrap();
+    let (r, v) = ([10.0, 1.0], [FRAC_PI_2 - 0.01, FRAC_PI_2]);
+    let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+    let (at, full) = ([-0.01, 0.01], [0.0, TAU]);
+    let on = |[lo, hi]: [f64; 2], by: f64| [lo + by, hi + by];
+    // the two windows round the circles, and the branches told: none where the touch is unresolved
+    let cases = [
+        (at, full, None),
+        (on(at, TAU), full, None),
+        (on(at, -TAU), on(at, PI), None),
+        (at, on(at, -PI), None),
+        ([3.1, 3.2], full, Some(0)),
+        ([0.01, 0.02], full, Some(1)),
+        (on([0.01, 0.02], TAU), full, Some(1)),
+        ([-0.02, -0.01], full, Some(1)),
+        ([-1e-4, 1e-4], full, Some(0)),
+        (at, [0.0, 0.1], Some(0)),
+        (at, on([0.002, 0.008], PI), Some(1)),
+        (at, on([-1e-4, 1e-4], PI), Some(0)),
+    ];
+    for lift in [fmath::powi(2.0, -42), -fmath::powi(2.0, -42)] {
+        for (ua, ub, want) in cases {
+            let a = (ring(0.0, 0.0), r, ua, v);
+            let b = (ring(20.0, lift), r, ub, v);
+            for (one, two) in [(&a, &b), (&b, &a)] {
+                let tag = format!("lift {lift:e} {ua:?} {ub:?}");
+                let ((sa, ea), (sb, eb)) = (stored(one), stored(two));
+                let (acc, by) = ([Accuracy::ZERO; 2], res.approx());
+                let ask = |stop: &Stop| {
+                    let mut budget = Budget::new(1_000_000);
+                    let told =
+                        crate::intersect(&sa, &ea, &sb, &eb, acc, res, by, &mut budget, stop);
+                    (told, budget.used())
+                };
+                match (ask(&Stop::new()), want) {
+                    ((Err(SsiError::Unresolved { at, .. }), 0), None) => {
+                        let touch = Point3::new(10.0, 0.0, 1.0);
+                        assert!(at.distance(touch) < 1e-9, "{tag}: {at:?}");
+                    }
+                    ((Ok(crate::Answer::Traced(t)), used), Some(n)) => {
+                        assert_eq!(t.branches.len(), n, "{tag}: {t:?}");
+                        assert!(t.touches.is_empty() && used < 1000, "{tag}: {used}");
+                    }
+                    (got, _) => panic!("{tag}: {got:?}"),
+                }
+                let stop = Stop::new();
+                stop.set();
+                let (told, _) = ask(&stop);
+                assert!(matches!(told, Err(SsiError::Stopped)), "{tag}: {told:?}");
+            }
+        }
+    }
 }

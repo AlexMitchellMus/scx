@@ -65,9 +65,11 @@
 //! cut above joins the sides there, as the angle still ends within the tolerance. So of tubes not
 //! exactly alike and level the middle is answered only where `d_m` is twice that root and the
 //! extents hold it plainly; the rest of them are declined before anything is fitted
-//! ([`Pair::breaks`]). Where `d_m` is under that either way the general method is not asked
-//! either, but answers at once that the touch is not resolved ([`undecided`]): it halved the gap
-//! there for a minute to say so.
+//! ([`Pair::breaks`]). Where `d_m` is under that either way and both extents hold the whole gap
+//! between the two pieces with room, round the circles and over the tubes, the general method is not
+//! asked either, but answers at once that the touch is not resolved ([`undecided`]): it halved the
+//! gap there for a minute to say so. An extent that ends in the gap, or beside it, holds nothing there or
+//! one piece, which the general method tells.
 //!
 //! *The bound.* A point of the stored section is on the first tube, `d_0` past its circle, and `d_1`
 //! past the second's, `|d_0^2 - d_1^2| <= 2 r e + e^2`, so `|d_0 - d_1|` is no more than the root of
@@ -88,7 +90,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface, Torus};
 
-use super::clip::{Axes, Clip, Part};
+use super::clip::{Axes, Clip, FULL_TURN, Part};
 use super::crossing::{
     Cubic, Place, ROUND, Run, TURN, clipped, hermite, norm, sub, times, written,
 };
@@ -202,17 +204,16 @@ pub(super) fn section(
 
 /// The place where two such tubes not exactly alike and level touch by so little that nothing at the
 /// tolerance tells whether they meet there: circles that touch to within twice the root of the
-/// module docs, the extents reaching the touch. The general method halves the gap between them down
-/// to its own limit there and is none the wiser.
+/// module docs, both extents holding the touch and the gap there may be about it, with room
+/// ([`Pair::spans`]). The general method halves that gap down to its own limit and is none the wiser.
 // perf: a few products for a pair of tori that has no closed form.
 pub(super) fn undecided(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> Option<Point3> {
     let (pair, f) = Pair::over(s, e, tol)?;
     if !pair.breaks(f, tol) || pair.past().abs() >= pair.clear() {
         return None;
     }
-    let [low, high] = f;
-    let w = if high >= -low { pair.r } else { -pair.r };
-    let [x, y, z] = pair.space([pair.a, 0.0, w]);
+    let up = pair.spans(s, e, f)?;
+    let [x, y, z] = pair.space([pair.a, 0.0, up * pair.r]);
     Some(Point3::new(x, y, z))
 }
 
@@ -380,6 +381,39 @@ impl Pair {
         [high, -low]
             .into_iter()
             .any(|f| f >= near && !(there && f >= middle + room))
+    }
+
+    /// The side of the tubes, up or down, where both extents hold the whole of the gap there may be
+    /// about the middle, with room: as far round the circles as takes the section
+    /// [`clear`](Self::clear) past both, twice as far as the gap or more, and the tube angles `f`
+    /// from there up to the tops. `None` where one ends short of that.
+    fn spans(&self, s: [&Surface; 2], e: [&Extent2d; 2], [low, high]: [f64; 2]) -> Option<f64> {
+        let clear = self.clear();
+        let deep = fmath::acos((clear / self.r).min(1.0));
+        // over the tops to well within the gap's own depth, half a root or so
+        let top = |f: f64| self.r * fmath::cos(f.min(FRAC_PI_2)) <= 0.25 * self.root();
+        let up = if top(high) && low <= deep {
+            1.0
+        } else if top(-low) && -high <= deep {
+            -1.0
+        } else {
+            return None;
+        };
+        // both circles stand `y^2 / (4 M_0) + y^2 / (4 M_1)` farther out beside the middle
+        let [ma, mb] = self.major;
+        let y = (4.0 * (clear - self.past()).max(0.0) * ma * mb / (ma + mb)).sqrt();
+        let [ex, ..] = self.axes;
+        let round = |s: &Surface, e: &Extent2d, way: Vec3, m: f64| {
+            let Surface::Torus(t) = s else { return false };
+            let (u0, u1) = (t.to_step(e.min()).x, t.to_step(e.max()).x);
+            let [across, along, _] = Axes::new(t.frame(), t.sense()).local_vec(way);
+            let room = y / m;
+            // the copy of the middle next above the extent's start
+            let on = (fmath::atan2(along, across) - u0).rem_euclid(TAU);
+            u1 - u0 >= FULL_TURN || (on >= room && on <= u1 - u0 - room)
+        };
+        let both = round(s[0], e[0], ex, ma) && round(s[1], e[1], -ex, mb);
+        both.then_some(up)
     }
 
     /// `s` in `[0, pi]` at the tube angle `f` on the side `y >= 0`.
