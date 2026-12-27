@@ -118,7 +118,7 @@ fn a_wall_a_hair_short_of_a_bevels_end_on_both_seams_is_trimmed() {
         [0., 40.],
     ];
     for (profile, by, want) in [
-        (&steep[..], 0.199_999, 5312.559_170_796_6),
+        (&steep[..], 0.199_999, 5_312.559_170_796_6),
         (&thin[..], 0.099_991, 31.348_445_616_6),
     ] {
         let b = turned(profile, cx);
@@ -169,7 +169,7 @@ fn the_wall_and_the_bevels_may_each_have_a_seam_of_their_own() {
         no_tool(&out.changes);
         assert_eq!(out.body.faces().len(), 5, "{name}");
         let got = valid(&out.body, cx);
-        assert!((got - 5335.470_878_188_2).abs() < 1e-7, "{name}: {got}");
+        assert!((got - 5_335.470_878_188_2).abs() < 1e-7, "{name}: {got}");
         let home = Motion::Translate(-by);
         let back = direct::move_faces(&out.body, &[wall(&out.body)], home, cx).unwrap();
         assert!((valid(&back.body, cx) - whole).abs() < 1e-7, "{name}");
@@ -188,6 +188,50 @@ fn the_wall_and_the_bevels_may_each_have_a_seam_of_their_own() {
         assert_eq!(back.body.edges().len(), 7 + split, "{name}");
         assert!(split == 0 || (low - high).abs() > 1e-9, "{name}");
     }
+}
+
+/// The wall stops 9e-6 short of a bevel's end. What decides is the bevel left there, measured
+/// along its slope: wider than the resolution, its two rings stay whole and the part has the
+/// edges it was given; no wider, it is cut open there, as at the contact itself.
+#[test]
+fn a_bevel_is_cut_open_where_no_more_than_the_resolution_is_left() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    // The bevels at the bottom and at the top, `[in, up]`; the way; the volume; the edges.
+    let equal = [[0.2, 0.2], [0.2, 0.2]];
+    let (s, c) = scx_num::fmath::sin_cos(0.7);
+    for ([lo, hi], way, by, want, edges) in [
+        // 1.27e-5 left, then 2.0e-5, then nothing.
+        (equal, -Vec3::X, 0.199_991, 5_336.954_499_585_3, 7),
+        (
+            [[0.3, 0.6], [1., 0.4]],
+            Vec3::new(c, s, 0.),
+            0.299_991,
+            5_319.569_175_749_5,
+            7,
+        ),
+        (equal, -Vec3::X, 0.2, 5_336.954_386_496_1, 5),
+    ] {
+        let profile = [
+            [0., 0.],
+            [10. - lo[0], 0.],
+            [10., lo[1]],
+            [10., 17. - hi[1]],
+            [10. - hi[0], 17.],
+            [0., 17.],
+        ];
+        let b = turned(&profile, cx);
+        let out = direct::move_faces(&b, &[wall(&b)], Motion::Translate(way * by), cx).unwrap();
+        assert!((valid(&out.body, cx) - want).abs() < 1e-7, "{by}");
+        assert_eq!(out.body.edges().len(), edges, "{by}");
+    }
+    // 9.04e-6 left of a bevel ten times as wide as it is high.
+    let b = turned(&[[0., 0.], [8., 0.], [10., 0.2], [10., 17.], [0., 17.]], cx);
+    let by = Motion::Translate(Vec3::X * -1.999_991);
+    let out = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    assert!((valid(&out.body, cx) - 5_322.711_530_307_4).abs() < 1e-7);
+    assert_eq!(out.body.edges().len(), 4);
 }
 
 /// A foot flaring out under a neck and a spire on a ledge have one face on each support too, a
