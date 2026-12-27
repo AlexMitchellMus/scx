@@ -115,7 +115,11 @@ Angles increase from +x toward +y. Pass phases in increasing order in
 `[0, 1)`. Include the crests, the joins with the root and any intermediate
 samples needed on a curved flank. Negative pitch reverses the hand.
 
-Each line crossing an end plane adds an angular station. Additional
+Each line crossing an end plane adds an angular station. A crossing at
+the bottom and one at the top that differ only by rounding, as when the
+length is a whole number of turns on paper, share one. Different phases
+keep stations of their own. Where rounding of the ends is too coarse for
+the spacing of the phases, the preview is refused. Additional
 stations limit the angular gap. Each radial bisection uses the field at
 the actual height. An unbracketed intersection refuses the preview.
 The last sector connects directly to the first by shifting the row index

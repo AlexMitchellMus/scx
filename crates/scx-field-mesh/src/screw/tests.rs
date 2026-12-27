@@ -88,6 +88,149 @@ fn partial_and_complete_turns_reuse_the_first_ray() -> Result<(), Error> {
     Ok(())
 }
 
+// Lengths and pitches that divide evenly on paper but not in binary put two
+// cap crossings an ulp or so apart. They are one station, without slivers.
+#[test]
+fn crossings_within_rounding_share_one_station() -> Result<(), Error> {
+    const TENTHS: [f64; 10] = [0., 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+    const THIRDS: [f64; 3] = [0., 1. / 3., 2. / 3.];
+    const EIGHTHS: [f64; 4] = [0.125, 0.375, 0.5, 0.875];
+    for base in [0., 100.1] {
+        for size in [0.1, 0.35, 1.25] {
+            for (phases, parts) in [
+                (&TENTHS[..], 10),
+                (&THIRDS[..], 3),
+                (&EIGHTHS[..], 8),
+                (&[0.][..], 1),
+            ] {
+                for steps in 1..=25_u32 {
+                    for pitch in [size, -size] {
+                        let height = size * f64::from(steps) / f64::from(parts);
+                        let g = Screw {
+                            ends: [base, base + height],
+                            pitch,
+                            phases,
+                            sectors: 12,
+                            width: 1e-3,
+                            ..GRID
+                        };
+                        let m = g.preview(&Rod(g), &mut Budget::unlimited(), &Stop::new())?;
+                        assert!(m.is_closed_preview());
+                        // On paper every station is a multiple of 1/240
+                        // turn. So is each row's height over the pitch,
+                        // measured from either cap.
+                        let [low, high] = g.ends;
+                        for &[x, y, z] in m.vertices.iter().skip(2) {
+                            for end in [low, high] {
+                                let gap = (z - end).abs();
+                                assert!(gap == 0. || gap > size / 241.);
+                            }
+                            let turn = scx_num::fmath::atan2(y, x) / TAU * 240.;
+                            assert!((turn - turn.round()).abs() < 1e-6);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// A narrow tooth on a unit cylinder, its crest at `phase` and its feet
+// `foot` of a turn to each side. Reads the height above the bottom.
+struct Tooth {
+    grid: Screw<'static>,
+    phase: f64,
+    foot: f64,
+}
+
+impl Field for Tooth {
+    fn sample(&self, [x, y, z]: Vec3) -> Result<f64, Error> {
+        let angle = scx_num::fmath::atan2(y, x) / TAU * self.grid.pitch.signum();
+        let turn = (z - self.grid.ends[0]) / self.grid.pitch.abs() - angle - self.phase;
+        let off = (turn - turn.round()).abs();
+        Ok(hypot(x, y) - 1. - (1. - off / self.foot).max(0.))
+    }
+    fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        charge(budget, stop, 1)?;
+        self.sample(p)
+    }
+}
+
+// Far from the origin the stored turn count is coarser than the spacing of
+// the phases. On one cap the count cancels, so the crest must stay on both,
+// away from the first ray and right beside it.
+#[test]
+fn a_far_away_tooth_keeps_its_crest_on_both_caps() -> Result<(), Error> {
+    const D: f64 = 1. / 8_388_608.;
+    let far = 67_108_864.;
+    for (phase, phases) in [
+        (0.25, &[0., 0.25 - D, 0.25, 0.25 + D][..]),
+        (0., &[0., D, 0.5, 1. - D][..]),
+        (1. - 2. * D, &[0.5, 1. - 3. * D, 1. - 2. * D, 1. - D][..]),
+    ] {
+        for bottom in [0., far] {
+            for (height, pitch) in [(1., 1.), (1., -1.), (1.75, 1.), (2.5, -1.)] {
+                let grid = Screw {
+                    ends: [bottom, bottom + height],
+                    pitch,
+                    phases,
+                    sectors: 16,
+                    ..GRID
+                };
+                let field = Tooth {
+                    grid,
+                    phase,
+                    foot: D,
+                };
+                let m = grid.preview(&field, &mut Budget::unlimited(), &Stop::new())?;
+                for end in grid.ends {
+                    let crest = m
+                        .vertices
+                        .iter()
+                        .filter(|p| p[2] == end)
+                        .map(|&[x, y, _]| hypot(x, y))
+                        .fold(0., f64::max);
+                    // The angle is read back from rounded coordinates.
+                    assert!((crest - 2.).abs() < 1e-6, "{crest} at {end}, {grid:?}");
+                }
+            }
+        }
+    }
+    // One spacing of the stored height is an eighth of D: too coarse to tell
+    // whether the caps' crossings coincide.
+    let grid = Screw {
+        ends: [far, (far + 1.).next_up()],
+        pitch: 1.,
+        phases: &[0., 0.25 - D, 0.25, 0.25 + D],
+        ..GRID
+    };
+    let field = Tooth {
+        grid,
+        phase: 0.25,
+        foot: D,
+    };
+    assert_eq!(
+        grid.preview(&field, &mut Budget::unlimited(), &Stop::new())
+            .err(),
+        Some(Error::Unknown)
+    );
+    Ok(())
+}
+
+#[test]
+fn phases_too_close_to_store_are_refused() {
+    let gap = f64::EPSILON;
+    for phases in [&[0.25, 0.25 + gap][..], &[0., 1. - gap][..]] {
+        let g = Screw { phases, ..GRID };
+        assert_eq!(
+            g.preview(&Rod(GRID), &mut Budget::unlimited(), &Stop::new())
+                .err(),
+            Some(Error::Unknown)
+        );
+    }
+}
+
 #[test]
 fn exact_work_replays_and_short_budget_refuses() -> Result<(), Error> {
     let mut budget = Budget::unlimited();

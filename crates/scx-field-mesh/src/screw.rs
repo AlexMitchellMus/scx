@@ -41,6 +41,50 @@ struct Sampler<'a> {
     mesh: Mesh,
 }
 
+// Rounding in a phase or a difference of two, in turns.
+const PHASE_ROUNDING: f64 = 16. * f64::EPSILON;
+// The largest part of the closest phase spacing by which rounding in the
+// turn count may move one cap's crossings against the other's.
+const MAX_SHIFT: f64 = 1e-6;
+
+// The number of turns, `whole + part`. `part` is in [0, 1).
+#[derive(Clone, Copy)]
+struct Turns {
+    whole: i64,
+    part: f64,
+}
+
+// An angle in turns. A line that meets a cap exactly here is named by the
+// index of its phase, so a clamped row never depends on a rounded compare.
+#[derive(Clone, Copy, Default)]
+struct Station {
+    at: f64,
+    bottom: Option<usize>,
+    top: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum Crossing {
+    Cut,
+    Bottom(usize),
+    Top(usize),
+}
+
+impl Station {
+    fn add(&mut self, crossing: Crossing) -> Result<(), Error> {
+        let taken = match crossing {
+            Crossing::Cut => None,
+            Crossing::Bottom(i) => self.bottom.replace(i),
+            Crossing::Top(i) => self.top.replace(i),
+        };
+        // Two lines cannot cross one cap at the same angle.
+        if taken.is_some() {
+            return Err(Error::Unknown);
+        }
+        Ok(())
+    }
+}
+
 struct Column {
     bottom: u32,
     top: u32,
@@ -49,10 +93,13 @@ struct Column {
 }
 
 impl Screw<'_> {
-    // Intersections with the caps split the turn into intervals. Within
-    // each one the set of interior rows stays fixed. Compute crossings
-    // with the same subtraction as in column(), including the last turn.
-    fn events(self, turns: f64, budget: &mut Budget, stop: &Stop) -> Result<Vec<f64>, Error> {
+    // Check the controls and count the turns. A length of 0.3 at pitch 0.1
+    // is three turns, though the quotient falls just short of three. Only a
+    // crossing of one cap against a crossing of the other, or against the
+    // cut at angle zero, depends on this count. On one cap it cancels
+    // between two phases. So take the count at which the nearest such pair
+    // coincides, if that lies within the rounding of the count.
+    fn turns(self, budget: &mut Budget, stop: &Stop) -> Result<Turns, Error> {
         let [a, b] = self.ends;
         let [r, s] = self.radii;
         if !(a.is_finite()
@@ -65,11 +112,14 @@ impl Screw<'_> {
             && s.is_finite()
             && self.width > 0.
             && self.width < s - r
-            && self.sectors >= 3
-            && !self.phases.is_empty())
+            && self.sectors >= 3)
         {
             return Err(Error::Invalid);
         }
+        let (Some(first), Some(last)) = (self.phases.first(), self.phases.last()) else {
+            return Err(Error::Invalid);
+        };
+        let turns = (b - a) / self.pitch.abs();
         let limit = f64::from(self.max_vertices);
         if turns <= 0. {
             return Err(Error::Unknown);
@@ -80,26 +130,107 @@ impl Screw<'_> {
         {
             return Err(Error::Limit);
         }
-        let mut events = vec![0., 1.];
-        let mut last = -1.;
+        let mut spacing = first + (1. - last);
+        let mut previous = -1.;
         for &p in self.phases {
             charge(budget, stop, 1)?;
-            if !(p > last && (0.0..1.0).contains(&p)) {
+            if !(p > previous && (0.0..1.0).contains(&p)) {
                 return Err(Error::Invalid);
             }
-            last = p;
-            events.push(1. - p);
-            let f = turns.fract();
-            events.push(if f >= p { f - p } else { 1. + f - p });
+            spacing = spacing.min(p - previous);
+            previous = p;
+        }
+        if spacing <= 4. * PHASE_ROUNDING {
+            return Err(Error::Unknown);
+        }
+        let mut best = Turns {
+            whole: turns.floor() as i64,
+            part: turns.fract(),
+        };
+        let mut shift = 8. * f64::EPSILON * ((a.abs() + b.abs()) / self.pitch.abs() + 1.);
+        let mut near = false;
+        let search = u64::from(self.phases.len().ilog2() + 1);
+        // The cut counts as a line of phase zero.
+        for &p in [0.].iter().chain(self.phases) {
+            charge(budget, stop, search)?;
+            let line = (turns.fract() + p).fract();
+            let k = self.phases.partition_point(|&q| q < line);
+            let below = k.checked_sub(1).and_then(|k| self.phases.get(k));
+            for &q in [below, self.phases.get(k), Some(first), Some(last)]
+                .into_iter()
+                .flatten()
+            {
+                let part = if q < p { 1. + (q - p) } else { q - p };
+                let whole = (turns - part).round();
+                let off = ((turns - part) - whole).abs();
+                if off < shift || (off == shift && !near) {
+                    best = Turns {
+                        whole: whole as i64,
+                        part,
+                    };
+                    (shift, near) = (off, true);
+                }
+            }
+        }
+        // Rounding this large could take one line's crossing for another's.
+        if (best.whole == 0 && best.part == 0.)
+            || best.whole < 0
+            || (near && shift > MAX_SHIFT * spacing)
+        {
+            return Err(Error::Unknown);
+        }
+        Ok(best)
+    }
+
+    // The cut and every crossing of a line with a cap, in order. Within
+    // each interval between them the set of interior rows stays fixed.
+    fn stations(
+        self,
+        turns: Turns,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Station>, Error> {
+        let mut events = vec![(0., Crossing::Cut), (1., Crossing::Cut)];
+        for (i, &p) in self.phases.iter().enumerate() {
+            charge(budget, stop, 1)?;
+            events.push((1. - p, Crossing::Bottom(i)));
+            let t = turns.part - p;
+            events.push((if t < 0. { 1. + t } else { t }, Crossing::Top(i)));
         }
         charge(
             budget,
             stop,
             events.len() as u64 * u64::from(events.len().ilog2() + 1),
         )?;
-        events.sort_unstable_by(f64::total_cmp);
-        events.dedup();
-        Ok(events)
+        events.sort_unstable_by(|(s, _), (t, _)| s.total_cmp(t));
+        let mut stations: Vec<Station> = Vec::with_capacity(events.len());
+        let mut last = 0.;
+        for (t, crossing) in events {
+            if let Some(station) = stations.last_mut()
+                && t - last <= PHASE_ROUNDING
+            {
+                station.add(crossing)?;
+            } else {
+                let mut station = Station {
+                    at: t,
+                    ..Station::default()
+                };
+                station.add(crossing)?;
+                stations.push(station);
+            }
+            last = t;
+        }
+        // A full turn is the cut again.
+        let (Some(end), Some(cut)) = (stations.pop(), stations.first_mut()) else {
+            return Err(Error::Unknown);
+        };
+        if let Some(i) = end.bottom {
+            cut.add(Crossing::Bottom(i))?;
+        }
+        if let Some(i) = end.top {
+            cut.add(Crossing::Top(i))?;
+        }
+        Ok(stations)
     }
 
     /// Sample a closed preview and orient it outwards.
@@ -111,7 +242,11 @@ impl Screw<'_> {
     /// Between stations the radius may vary. Neither uniqueness nor
     /// geometric fidelity between samples is proved by this operation.
     ///
-    /// Rejects missing brackets and indistinguishable stations. Checks
+    /// Rejects missing brackets and indistinguishable stations. A crossing
+    /// with one cap and a crossing with the other share a station when they
+    /// differ only by rounding of the ends and the pitch. Two phases never
+    /// do. If that rounding is not negligible against the closest phase
+    /// spacing, or two rows get the same height, returns Unknown. Checks
     /// triangle links and closure, not self-contact. There are no octree
     /// cells, so both cell counters in the preview are empty. All
     /// provider calls use the caller's shared work and cancellation.
@@ -123,8 +258,8 @@ impl Screw<'_> {
     ) -> Result<Mesh, Error> {
         charge(budget, stop, 0)?;
         let [a, b] = self.ends;
-        let turns = (b - a) / self.pitch.abs();
-        let events = self.events(turns, budget, stop)?;
+        let turns = self.turns(budget, stop)?;
+        let stations = self.stations(turns, budget, stop)?;
         let mut run = Sampler {
             field,
             budget,
@@ -135,26 +270,23 @@ impl Screw<'_> {
             run.vertex([0., 0., a], self)?,
             run.vertex([0., 0., b], self)?,
         ];
-        let first = run.column(self, turns, 0.)?;
+        let (cut, rest) = stations.split_first().ok_or(Error::Defect)?;
+        let first = run.column(self, turns, *cut)?;
         let mut prev = None;
-        for pair in events.windows(2) {
-            let &[l, h] = pair else {
-                return Err(Error::Defect);
-            };
-            let n = ((h - l) * f64::from(self.sectors)).ceil().max(1.) as u32;
-            for i in 1..=n {
-                let t = if i == n {
-                    h
-                } else {
-                    l + (h - l) * (f64::from(i) / f64::from(n))
-                };
-                if h == 1. && i == n {
-                    break;
-                }
-                let col = run.column(self, turns, t)?;
+        let mut low = cut.at;
+        for next in rest.iter().map(Some).chain([None]) {
+            let high = next.map_or(1., |s| s.at);
+            let n = ((high - low) * f64::from(self.sectors)).ceil().max(1.) as u32;
+            let between = (1..n).map(|i| Station {
+                at: low + (high - low) * (f64::from(i) / f64::from(n)),
+                ..Station::default()
+            });
+            for station in between.chain(next.copied()) {
+                let col = run.column(self, turns, station)?;
                 run.connect(self, caps, prev.as_ref().unwrap_or(&first), &col, 0)?;
                 prev = Some(col);
             }
+            low = high;
         }
         // At one turn, helix k becomes helix k+1 on the first ray.
         run.connect(
@@ -218,30 +350,43 @@ impl Sampler<'_> {
         self.vertex(p, spec)
     }
 
-    fn column(&mut self, spec: Screw<'_>, turns: f64, t: f64) -> Result<Column, Error> {
-        let (s, c) = sin_cos(core::f64::consts::TAU * t);
+    fn column(&mut self, spec: Screw<'_>, turns: Turns, station: Station) -> Result<Column, Error> {
+        let (s, c) = sin_cos(core::f64::consts::TAU * station.at);
         let direction = [c, s * spec.pitch.signum()];
         let [a, b] = spec.ends;
         let bottom = self.root(spec, direction, a, true)?;
         let top = self.root(spec, direction, b, true)?;
         let mut rows = Vec::new();
         let mut previous = a;
-        let whole = turns.floor() as i64;
-        // Include an extra pitch at each end for clamping and the wrap.
-        for k in -2..=whole + 1 {
-            for &p in spec.phases {
+        // Include extra pitches at each end for clamping and the wrap.
+        for k in -2..=turns.whole + 2 {
+            for (i, &p) in spec.phases.iter().enumerate() {
                 charge(self.budget, self.stop, 1)?;
-                let start = -(k as f64) - p;
-                let end = ((whole - k) as f64 + turns.fract()) - p;
-                rows.push(if t <= start {
+                // Turns above the bottom and below the top. A line named by
+                // the station is a whole number of turns from that cap.
+                let rise = station.at + p;
+                let up = k as f64
+                    + if station.bottom == Some(i) {
+                        rise.round()
+                    } else {
+                        rise
+                    };
+                let fall = turns.part - rise;
+                let down = (turns.whole - k) as f64
+                    + if station.top == Some(i) {
+                        fall.round()
+                    } else {
+                        fall
+                    };
+                rows.push(if up <= 0. {
                     bottom
-                } else if t >= end {
+                } else if down <= 0. {
                     top
                 } else {
-                    let z = if t - start < end - t {
-                        a + (t - start) * spec.pitch.abs()
+                    let z = if up < down {
+                        a + up * spec.pitch.abs()
                     } else {
-                        b - (end - t) * spec.pitch.abs()
+                        b - down * spec.pitch.abs()
                     };
                     if !(previous < z && z < b) {
                         return Err(Error::Unknown);
