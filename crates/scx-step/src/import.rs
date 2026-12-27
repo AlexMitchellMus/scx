@@ -1299,6 +1299,12 @@ pub struct Import {
     /// [`raised`](crate::ImportReport::raised) holds every built body's raises in entity
     /// order.
     pub read: Imported,
+    /// The shared styles, layers and visibility, and the changes on each placement.
+    /// The paths use occurrence ids from the product tree. [`crate::nets::read`] keeps
+    /// placement records eligible for preservation, including those on meshes.
+    /// For a body or face, convert the path to child indices for
+    /// [`WriteOptions::occurrence_styles`](crate::write::WriteOptions::occurrence_styles).
+    pub presentation: crate::presentation::Presentation,
     /// The bodies built, in the read's order. Each is built once; the product tree places
     /// it ([`ProductTree::placed`](crate::ProductTree::placed)).
     pub built: Vec<Built>,

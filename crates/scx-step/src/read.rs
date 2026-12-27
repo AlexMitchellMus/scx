@@ -247,12 +247,15 @@ impl Imported {
 
 /// Read the solids and sheets of an exchange.
 ///
+/// This read leaves placement styles in the unused report for [`crate::nets::read`].
+/// [`crate::import()`] returns the resolved assignments in [`crate::Import::presentation`].
+///
 /// A file whose representation context names no length unit or plane angle unit is refused
 /// unless [`ReadOptions::assume_units`] supplies them; the units used are in
 /// [`ImportedBody::context`], and an assumption is in [`ImportReport::assumed`]. A body whose
 /// entities are not what its kind needs is skipped with its reason; the rest are read.
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
-    Ok(read_with(ex, opts, None)?.read)
+    Ok(read_with(ex, opts, None, BTreeSet::new())?.read)
 }
 
 /// What [`read_with`] finds.
@@ -273,6 +276,7 @@ pub(crate) fn read_with(
     ex: &Exchange,
     opts: &ReadOptions,
     reads: Option<&mut Reads<'_>>,
+    looks: BTreeSet<u64>,
 ) -> Result<Whole, StepError> {
     if opts.assume_units.is_some_and(|u| !units::assumable(u)) {
         return Err(StepError::BadAssumedUnits);
@@ -788,6 +792,7 @@ pub(crate) fn read_with(
         layers: without.map_or_default(|w| w.taken),
         listed,
         mapped,
+        looks,
     };
     taken.meshes.extend(marks);
     warnings.extend(unused::warnings(ex, &taken));

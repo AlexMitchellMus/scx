@@ -162,7 +162,7 @@ const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 /// of others too, and the frames of views and symbols: what holds
 /// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
 /// geometry. A point and a direction refer to nothing.
-const THROUGH: [&str; 44] = [
+pub(crate) const THROUGH: [&str; 44] = [
     "AXIS1_PLACEMENT",
     "AXIS2_PLACEMENT_2D",
     "AXIS2_PLACEMENT_3D",
@@ -258,6 +258,8 @@ pub(crate) struct Taken {
     /// The mapped items that construction geometry comes by. What else they place is not used by
     /// that.
     pub mapped: BTreeSet<u64>,
+    /// Placement records delivered to the caller in the full import's presentation.
+    pub looks: BTreeSet<u64>,
 }
 
 /// The warnings of what `ex` holds unused beside `taken`: the named groups in the tables' order,
@@ -392,6 +394,7 @@ impl<'a> Kinds<'a> {
         kinds.read.extend(standard_documents(ex));
         kinds.read.extend(placed_ends(ex));
         kinds.read.extend(&taken.files);
+        kinds.read.extend(&taken.looks);
         kinds.place();
         for line in plane_lines(ex) {
             kinds.placed.remove(&line);
