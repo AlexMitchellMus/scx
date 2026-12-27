@@ -32,6 +32,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
 - [`pin-skewed-corner-thickened-without-the-walls-foot`](#pin-skewed-corner-thickened-without-the-walls-foot): a sheet of a floor and a wall whose seam is not square to the floor's sides, thickened into the corner, lacks a corner of the sheet itself.
 - [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
+- [`pin-long-loft-s-inner-wall-fitted-coarse`](#pin-long-loft-s-inner-wall-fitted-coarse): the shell of a pipe lofted through many circles has an inner wall fitted to a ten-thousandth of the wall instead of the resolution, and too much volume.
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
@@ -559,6 +560,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore (pin d917cbe37f, every fix on, a release probe of `solidcore_ops::offset::shell`): builds 21222.347032 and 36824.265716, `check(All)` valid. The same bodies as made, or with the short wall, the slot's next side or both on nets, are right; so are the whole nets at a wall of 0.1, where the short wall stays. The hole alone on a net was not tried: the record's import reads it back as a cylinder.
 - scx (PF7975, PF8119): right on both, 21318.484139 and 37034.851761, with geometry promotion on; with it off, right or refused by name.
 - Row: none (scx right). Evidence: `a_short_side_all_on_nets_leaves_the_whole_wall` and `a_short_side_among_nets_leaves_the_whole_wall` in crates/scx-offset/tests/shell_short_wall.rs. Seen: pin d917cbe37f.
+
+### `pin-long-loft-s-inner-wall-fitted-coarse`
+
+**The inner wall of a long lofted pipe's shell is off its offset by many times the resolution, because its fit is given up at 256 knots and made again to a coarser tolerance.**
+
+- Input: a loft through 12 circles; circle `i` at `37 i` degrees about z, `47 + 0.4 i` from it and `4 i` up, of radius `7 + 0.3 i`, its plane through the axis; both ends open, shelled 1.7 inward, geometry promotion off.
+- Truth: 29322.586 within 0.002: the volume of a built shell less the integral over its inner wall of that wall's distance from the exact offset point (the outer wall's point, 1.7 along its normal); two shells, one wall fitted 30 times finer than the other, agree to 0.0013.
+- solidcore (pin e5dbdcde30, every fix on, a release probe): builds 29322.636037, 0.05 over; with geometry promotion on 29322.588565. The fit that passes 256 knots is made again within a ten-thousandth of the wall, 1.7e-4 for a resolution of 1e-5 (its #33805).
+- scx (PF10044): 29322.587318, the wall fitted within half the resolution. It takes the coarser fit only past that budget and where the finer net would pass 131,072 points, and on a wall larger than 4e7 times the resolution (400 mm at 1e-5) by the same rule as solidcore (up to 1e-4 of the wall off), and says so on the face.
+- Row: none (scx right). Evidence: `the_inner_wall_of_a_long_pipe_is_within_the_body_s_aim` in crates/scx-offset/tests/long_loft_shell.rs (nine circles). Seen: pin e5dbdcde30.
 
 ### `pin-torus-box-corner-folded-round`
 
