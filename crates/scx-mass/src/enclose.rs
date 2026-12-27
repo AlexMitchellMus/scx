@@ -813,7 +813,7 @@ fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End,
 /// net's cuts are, where a box runs past one by more than a rounding: past it lies the next
 /// copy's first span, not the end span continued (coil-sign-2).
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
-    if patch::net_of(s).is_some() {
+    if s.net().is_some() {
         // A closed net's other copies have the same inner knots, a whole period over
         // (PF826): a box on one is cut there as on the net's own.
         return net_lines(s, dir, (lo, hi), Lines::Inner);
@@ -830,7 +830,7 @@ pub(crate) fn rough_lines(s: &Surface, lo: f64, hi: f64) -> Vec<f64> {
 /// Whether `s` may be discontinuous across a line in `x` (its ends included): a NURBS
 /// knot of full multiplicity inside the knot vector.
 fn torn(s: &Surface, dir: Dir, x: Ivl) -> bool {
-    let Some(n) = patch::net_of(s) else {
+    let Some(n) = s.net() else {
         return false;
     };
     let kv = n.knot_vector(match dir {
@@ -1618,7 +1618,7 @@ impl<'a> Engine<'a, '_> {
     /// `None` off a net, past the knots, or not finite.
     fn column_bound(&mut self, face: usize, piece: usize, t0: f64, t1: f64) -> Option<Ivl> {
         let f = self.set.faces.get(face)?;
-        let net = patch::net_of(f.face.surface())?;
+        let net = f.face.surface().net()?;
         let p = f.pieces.get(piece).copied()?;
         let (base, w, flux) = (f.base, f.weight, self.set.flux);
         let c = self.memo.coeffs(&p, Ivl::new(t0, t1), 1);
@@ -1864,7 +1864,7 @@ impl<'a> Engine<'a, '_> {
             let (ut, vt) = (Ser::<SMALL>::in_t(&cu, 1), Ser::in_t(&cv, 1));
             let vv = Self::span_v(ends, &vt, &Ser::var_s(Ivl::new(s0, s1), 1));
             // `s` held at its middle, and `t`, read only where they decide the split
-            let rational = patch::net_of(surface).is_some_and(|n| n.weights().is_some());
+            let rational = surface.net().is_some_and(|n| n.weights().is_some());
             let by_s = rational && on_u && cuts.is_empty() && s0 < s1;
             let vm = Self::span_v(ends, &vt, &Ser::var_s(Ivl::from(s0 + (s1 - s0) / 2.0), 1));
             let mut range: Option<Ivl> = None;
@@ -1991,7 +1991,7 @@ impl<'a> Engine<'a, '_> {
         if b0.is_none() && b1.is_none() {
             return None;
         }
-        let net = patch::net_of(f.face.surface())?;
+        let net = f.face.surface().net()?;
         let p = f.pieces.get(piece).copied()?;
         let flux = self.set.flux;
         let (mut ta, mut tb) = (t0, t1);
@@ -3402,7 +3402,7 @@ fn merge_close(ends: &[f64]) -> Vec<f64> {
 /// enclosures decide.
 fn piece_ends(s: &Surface, p: &Piece<'_>, prove: bool) -> ColumnEnds {
     // Only a net's cells take a bracket apart ([`Engine::slivers`]).
-    let prove = prove && patch::net_of(s).is_some();
+    let prove = prove && s.net().is_some();
     let pts: Vec<(f64, Point2)> = (0..=SAMPLES)
         .map(|i| {
             let t = p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(SAMPLES);

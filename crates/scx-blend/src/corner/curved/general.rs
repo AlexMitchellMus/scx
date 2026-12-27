@@ -92,7 +92,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::AtLength;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, SurfaceError};
 
 use super::{Along, CurvedEnd, STEPS, ring_bend, ring_parts, sign_of};
@@ -195,15 +195,6 @@ struct Side {
     reach: f64,
 }
 
-/// The net a surface is read from, `None` for a plane, a quadric and a torus.
-fn net_under(surface: &Surface) -> Option<&NurbsSurface<3>> {
-    match surface {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    }
-}
-
 /// The largest coordinate `surface` is read from: its net's, or its frame's origin's (what
 /// is read about it is no farther than the origin and the point together).
 fn reach(surface: &Surface) -> f64 {
@@ -214,7 +205,7 @@ fn reach(surface: &Surface) -> f64 {
         Surface::Sphere(k) => k.frame(),
         Surface::Torus(k) => k.frame(),
         _ => {
-            return net_under(surface).map_or(f64::INFINITY, |n| {
+            return surface.net().map_or(f64::INFINITY, |n| {
                 n.points()
                     .points()
                     .iter()
@@ -341,7 +332,7 @@ impl Side {
     /// finite where the surface is singular there.
     fn strays(&self, uv: Point2, st: &Station) -> [f64; 2] {
         let point = ROUNDING * (self.reach + st.p.length());
-        let Some(net) = net_under(&self.surface) else {
+        let Some(net) = self.surface.net() else {
             return [point, ROUNDING];
         };
         let weights = net.weights().map_or(1.0, |w| {
@@ -409,7 +400,7 @@ impl Side {
             .foot()
             .distance;
         let [point, normal] = self.strays(uv, st);
-        let gap = if net_under(&self.surface).is_some() {
+        let gap = if self.surface.net().is_some() {
             // the net's diagonal is under four times its largest coordinate
             INVERT_GAP * (4.0 * self.reach + near)
         } else {
