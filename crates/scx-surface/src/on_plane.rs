@@ -48,7 +48,7 @@ pub fn net_on_plane(s: &Surface, over: [Ivl; 2], plane: (Point3, Vec3), tol: f64
 }
 
 /// [`net_on_plane`] for a caller that pays: `charge` is told how many control points are read next, a
-/// block at a time and before any room is made for them, 1024 at most or one row or column of the net.
+/// block of 1024 at most at a time, before any room is made for them.
 ///
 /// # Errors
 ///
@@ -76,8 +76,23 @@ fn near(net: &NurbsSurface<3>, parts: [&[Part]; 2], plane: (Point3, Vec3), tol: 
     on
 }
 
-/// The control points read on one charge.
+/// The most control points read on one charge.
 const BLOCK: usize = 1024;
+
+/// The `count` `points` in a list of their own, each block `charge`d before it is read.
+fn gathered<E>(
+    mut points: impl Iterator<Item = [Ivl; 4]>,
+    count: usize,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<[Ivl; 4]>, E> {
+    let mut out = Vec::new();
+    for from in (0..count).step_by(BLOCK) {
+        let block = BLOCK.min(count - from);
+        charge(block as u64)?;
+        out.extend(points.by_ref().take(block));
+    }
+    Ok(out)
+}
 
 /// [`near`], each block of control points `charge`d before it is read.
 // perf: a unit a control point for each pass over the net: one, and one more for each part of `us`, and
@@ -111,14 +126,23 @@ fn near_by<E>(
     }
     let cols = net.knot_vector(ParamAxis::V).point_count();
     let near = |q: &[Ivl; 4]| q[3].lo > 0.0 && (q[0] / q[3]).mag() <= tol;
-    // the parts of `vs` along one row
+    // the parts of `vs` along one row; a piece reads the points of one span
     let row_near = |row: &[[Ivl; 4]], charge: &mut dyn FnMut(u64) -> Result<(), E>| {
         for &v in vs {
-            charge(row.len() as u64)?;
-            let on = match v {
-                None => row.iter().all(near),
-                Some((lo, hi)) => enclosed_piece(net.knot_vector(ParamAxis::V), row, lo, hi)
-                    .is_some_and(|part| part.iter().all(near)),
+            let on = if let Some((lo, hi)) = v {
+                let knots = net.knot_vector(ParamAxis::V);
+                charge(knots.degree() as u64 + 1)?;
+                enclosed_piece(knots, row, lo, hi).is_some_and(|part| part.iter().all(near))
+            } else {
+                let mut on = true;
+                for block in row.chunks(BLOCK) {
+                    charge(block.len() as u64)?;
+                    on = block.iter().all(near);
+                    if !on {
+                        break;
+                    }
+                }
+                on
             };
             if !on {
                 return Ok(false);
@@ -136,17 +160,19 @@ fn near_by<E>(
             }
             continue;
         };
+        let knots = net.knot_vector(ParamAxis::U);
         let mut pieces: Vec<Vec<[Ivl; 4]>> = Vec::new();
         for j in 0..cols {
-            charge(points.len().div_ceil(cols) as u64)?;
-            let column: Vec<_> = points.iter().skip(j).step_by(cols).copied().collect();
-            let Some(piece) = enclosed_piece(net.knot_vector(ParamAxis::U), &column, lo, hi) else {
+            let column = points.iter().skip(j).step_by(cols).copied();
+            let column = gathered(column, points.len().div_ceil(cols), &mut charge)?;
+            let Some(piece) = enclosed_piece(knots, &column, lo, hi) else {
                 return Ok(false);
             };
             pieces.push(piece);
         }
         for i in 0..pieces.first().map_or(0, Vec::len) {
-            let row: Vec<_> = pieces.iter().filter_map(|c| c.get(i).copied()).collect();
+            let row = pieces.iter().filter_map(|c| c.get(i).copied());
+            let row = gathered(row, cols, &mut charge)?;
             if !row_near(&row, &mut charge)? {
                 return Ok(false);
             }
@@ -177,47 +203,55 @@ mod tests {
 
     use super::*;
 
-    /// A flat net of 300 by 20 points, its face one past an open end each way: read whole it pays for
-    /// every pass; a unit short, or stopped at any block, it ends there, and no block is above 1024.
+    /// Flat nets of 300 by 20 points, 3 by 5000 and 5000 by 3, the face one past an open end each way:
+    /// read whole each pays for every pass; a unit short, or stopped at any block, it ends there, and
+    /// no block is above 1024, however long a row or a column.
     #[test]
     fn a_dense_net_is_paid_for_a_block_at_a_time() {
-        let points = (0..300_u32)
-            .flat_map(|i| (0..20_u32).map(move |j| [f64::from(i), f64::from(j), 0.0]))
-            .collect();
-        let points = scx_nurbs_surface::Net::new(300, 20, points).unwrap();
-        let knots = |count: u32| {
-            let inner = (1..count - 1).map(f64::from);
-            let last = f64::from(count - 1);
-            let all = [0.0; 2].into_iter().chain(inner).chain([last; 2]);
-            KnotVector::new(1, all.collect()).unwrap()
-        };
-        let net = NurbsSurface::new(knots(300), knots(20), points, None).unwrap();
-        let s = Surface::Nurbs(net.into());
-        let over = [Ivl::new(-1.0, 299.0), Ivl::new(0.0, 20.0)];
-        let plane = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-        let read = |limit: u64, stop_at: usize| {
-            let (mut budget, stop, mut blocks) = (Budget::new(limit), Stop::new(), Vec::new());
-            let on = net_on_plane_by(&s, over, plane, 1e-6, |n| {
-                blocks.push(n);
-                if blocks.len() == stop_at {
-                    stop.set();
-                }
-                budget.charge(n).map_err(|_| "spent")?;
-                stop.check().map_err(|_| "stopped")
-            });
-            (on, budget.used(), blocks)
-        };
-        let (on, work, blocks) = read(u64::MAX / 2, 0);
-        assert_eq!(on, Ok(true));
-        assert!(net_on_plane(&s, over, plane, 1e-6));
-        assert!(work >= 6000 * 4 && blocks.iter().all(|n| *n <= 1024));
-        assert_eq!(read(work, 0).0, Ok(true));
-        assert_eq!(read(work - 1, 0).0, Err("spent"));
-        // a grant far short ends in the first pass
-        assert_eq!((read(1500, 0).0, read(1500, 0).2.len()), (Err("spent"), 2));
-        for at in [1, 3, blocks.len() / 2, blocks.len()] {
-            let (on, _, asked) = read(u64::MAX / 2, at);
-            assert_eq!((on, asked.len()), (Err("stopped"), at));
+        for [rows, cols] in [[300_u32, 20], [3, 5000], [5000, 3]] {
+            let points = (0..rows)
+                .flat_map(|i| (0..cols).map(move |j| [f64::from(i), f64::from(j), 0.0]))
+                .collect();
+            let points = scx_nurbs_surface::Net::new(rows as usize, cols as usize, points).unwrap();
+            let knots = |count: u32| {
+                let inner = (1..count - 1).map(f64::from);
+                let last = f64::from(count - 1);
+                let all = [0.0; 2].into_iter().chain(inner).chain([last; 2]);
+                KnotVector::new(1, all.collect()).unwrap()
+            };
+            let net = NurbsSurface::new(knots(rows), knots(cols), points, None).unwrap();
+            let s = Surface::Nurbs(net.into());
+            let over = [
+                Ivl::new(-1.0, f64::from(rows - 1)),
+                Ivl::new(0.0, f64::from(cols)),
+            ];
+            let plane = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+            let read = |limit: u64, stop_at: usize| {
+                let (mut budget, stop, mut blocks) = (Budget::new(limit), Stop::new(), Vec::new());
+                let on = net_on_plane_by(&s, over, plane, 1e-6, |n| {
+                    blocks.push(n);
+                    if blocks.len() == stop_at {
+                        stop.set();
+                    }
+                    budget.charge(n).map_err(|_| "spent")?;
+                    stop.check().map_err(|_| "stopped")
+                });
+                (on, budget.used(), blocks)
+            };
+            let (on, work, blocks) = read(u64::MAX / 2, 0);
+            assert_eq!(on, Ok(true));
+            assert!(net_on_plane(&s, over, plane, 1e-6));
+            assert!(work >= u64::from(rows * cols) * 3);
+            assert!(blocks.iter().all(|n| *n <= 1024));
+            assert_eq!(read(work, 0).0, Ok(true));
+            assert_eq!(read(work - 1, 0).0, Err("spent"));
+            // a grant far short ends in the first pass
+            let (on, _, asked) = read(1500, 0);
+            assert_eq!((on, asked.len()), (Err("spent"), 2));
+            for at in [1, 3, blocks.len() / 2, blocks.len()] {
+                let (on, _, asked) = read(u64::MAX / 2, at);
+                assert_eq!((on, asked.len()), (Err("stopped"), at));
+            }
         }
     }
 }

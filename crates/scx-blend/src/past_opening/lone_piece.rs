@@ -1326,11 +1326,15 @@ impl Beyond {
         let from = (self.at - on).dot(self.onward);
         let [lo, hi] = self.run.map(|t| t + from);
         let mut met = Meets::Not;
-        for h in found.hits.iter().filter(|h| lo <= h.t && h.t <= hi) {
+        // a place the face's trim does not tell of may lie in a hole of it: no exit is shown there, nor
+        // that there is none
+        let told = found.hits.iter().map(|h| (h, true));
+        let all = told.chain(found.undecided.iter().map(|h| (h, false)));
+        for (h, told) in all.filter(|(h, _)| lo <= h.t && h.t <= hi) {
             let out = self.outward(body, face, h.point, budget, cx)?;
             let across = out.map(|n| n.dot(self.onward));
             match across {
-                Some(c) if h.contact == scx_surface::Contact::Crossing && c > FIND => {
+                Some(c) if h.contact == scx_surface::Contact::Crossing && c > FIND && told => {
                     return Ok(Meets::Leaves(h.point));
                 }
                 Some(c) if h.contact == scx_surface::Contact::Crossing && c < -FIND => {}
@@ -2397,6 +2401,95 @@ mod tests {
             };
             assert!(matches!(meets(27.0), Meets::Unread));
             assert!(matches!(meets(31.0), Meets::Not));
+        }
+    }
+
+    /// A square plate with a hole of 16 sides, its corners level with one another in pairs, so that the
+    /// trim of the top does not place the hole's middle where the loop starts at some corners: a line
+    /// up through the hole is not told there, and is no exit. Where it is placed, the line misses the
+    /// face; one through the material leaves there, wherever the loop starts.
+    #[test]
+    fn a_line_through_a_hole_the_trim_does_not_place_is_no_exit() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let lines = |points: &[[f64; 2]]| -> Vec<Segment> {
+            let next = points.iter().cycle().skip(1);
+            let ends = points.iter().zip(next);
+            ends.map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+                .collect()
+        };
+        let k = 0.618_033_988_749_894_9;
+        let mut inner = Vec::new();
+        for turns in 0..4 {
+            for [mut x, mut y] in [[1.0, 0.0], [0.9, 0.2], [1.0, k], [0.5, 0.8]] {
+                for _ in 0..turns {
+                    (x, y) = (-y, x);
+                }
+                inner.push([x, y]);
+            }
+        }
+        inner.reverse();
+        for (first, told) in [(0, true), (3, false), (7, false), (11, false), (15, false)] {
+            let mut hole = inner.clone();
+            hole.rotate_left(first);
+            let body = in_cx(|cx| {
+                let outer = lines(&[[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]);
+                let region = Region::new(outer, vec![lines(&hole)], cx.doc.resolution()).unwrap();
+                let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+                scx_make::extrude(&region, &Frame::WORLD, span, cx)
+                    .unwrap()
+                    .body
+            });
+            let top = Point3::new(3.0, 0.0, 10.0);
+            let top = body.faces().map(Face::id).find(|f| {
+                scx_bodyq::face_contains(&body, *f, top, &mut Budget::unlimited(), &Stop::new())
+                    .is_ok_and(|on| on)
+            });
+            let top = top.unwrap();
+            let opening = Beyond {
+                edge: body.edges().map(scx_brep::Edge::id).next().unwrap(),
+                wall: top,
+                sides: [top; 2],
+                section: [Side::Flat(up), Side::Flat(up)],
+                round: false,
+                at: Point3::new(0.0, 0.0, 5.0),
+                onward: up,
+                run: [-10.0, 10.0],
+                near: 1e-5,
+                fine: 1e-5,
+            };
+            let meets = |x: f64| {
+                let on = Point3::new(x, 0.0, 5.0);
+                in_cx(|cx| opening.meets(&body, top, on, &mut Budget::unlimited(), cx)).unwrap()
+            };
+            // the case is what it says: a proved region, a place it does not tell of
+            let face = body.face(top).unwrap();
+            assert!(face.is_region_proved());
+            assert_eq!(
+                face.contains_uv(Point2::new(0.0, 0.0)).is_some(),
+                told,
+                "{first}"
+            );
+            let middle = meets(0.0);
+            let right = if told {
+                matches!(middle, Meets::Not)
+            } else {
+                matches!(middle, Meets::Unread)
+            };
+            assert!(right, "{first}");
+            let Meets::Leaves(p) = meets(3.0) else {
+                panic!("{first}: a line through the material")
+            };
+            assert!(p.distance(Point3::new(3.0, 0.0, 10.0)) < 1e-9);
+            // the plain question keeps such a place
+            let hits = scx_bodyq::face_line_hits(
+                &body,
+                top,
+                opening.at,
+                up,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert_eq!(hits.unwrap().len(), usize::from(!told));
         }
     }
 
