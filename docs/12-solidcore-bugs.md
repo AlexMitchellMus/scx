@@ -355,6 +355,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`interval-overflow-passes-exclusion`](#interval-overflow-passes-exclusion): an interval that overflows becomes NaN, so a test meant to rule something out passes wrongly.
 - [`small-arcs-lose-accuracy`](#small-arcs-lose-accuracy): arcs, fillet centres and unit directions in 2-D are refused or wrong for small or thin input.
 - [`conic-evaluation-through-degrees`](#conic-evaluation-through-degrees): points on circles and ellipses lose digits as the angle grows.
+- [`svd-split-keeps-the-rotated-entry`](#svd-split-keeps-the-rotated-entry): the singular values of a matrix with an exact 0 in its bidiagonal form are wrong.
 - [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
 - [`jacobi-short-tangent-by-size`](#jacobi-short-tangent-by-size): eigenvalues of a symmetric matrix of 4 or more rows can be wrong, or NaN, where a tiny entry stands between equal diagonal ones.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
@@ -3440,7 +3441,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Truth: exact arithmetic.
 - solidcore: 0, NaN or infinity as an answer.
 - scx: right, or refuses.
-- Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_two_planes`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`.
+- Evidence: `pin_defects::gu_line_closest_point`, `gu_line_point_distance`, `gu_point_project_to_plane`, `gu_line_line_closest_point`, `gu_line_plane_intersect`, `gu_line_plane_intersect_uv`, `gu_intersect_two_planes`, `gu_intersect_three_planes`, `gu_segment_point`, `gu_triangle_decomposition`, `gu_parallelogram_cross_vectors`; `tr_inverse` for the inverse of a map scaled by 1e-310; `v3_rotate_vec_about_axis` for a turn about an axis of the length 1e300.
 - Seen: current pin.
 
 ### `axis-lengths-leave-the-range`
@@ -3529,6 +3530,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore: turns the angle into degrees, folds it and turns it back. At t = 1e5 the point is off by about 1e-11 of the radius, and derivatives carry a rounded π/180 for every order.
 - scx: within six roundings.
 - Evidence: `conic_defects!` in `pin_defects.rs` (`curve_circle_point`, `curve_circle_jet`, `curve_ellipse_point`, `curve_ellipse_jet` and the 2-D ones).
+- Seen: current pin.
+
+### `svd-split-keeps-the-rotated-entry`
+
+**The singular value decomposition does not give the matrix back where its bidiagonal form has an exact 0 on the diagonal.**
+
+- Input: rows `(0, 1, 0)`, `(0, 1, 1)`, `(0, 0, 0)`: a zero column.
+- Truth: the product `U W Vᵀ` is the matrix, to some roundings.
+- solidcore: `sv_decompose` turns the entry beside the 0 away with a rotation, but leaves the entry itself in the array. The next steps use it again. The product is wrong by 0.2 for this matrix, and there is no error.
+- scx: right. It writes the turned entry back, and stops the loop when the entry is below the rounding of the largest one.
+- Evidence: `pin_defects::mx_svd`; scx-num `truth_svd_tv4::a_zero_on_the_diagonal_is_split_off`; issue #878.
 - Seen: current pin.
 
 ### `bernstein-roots-inexact-and-repeated`
