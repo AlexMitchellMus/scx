@@ -2,7 +2,8 @@
 //! A cap can carry its round farther than the sharp edge would go.
 #![allow(clippy::unwrap_used)]
 
-use crate::sc_b12::{block, cut, face_at, fillet, mm, sound, sphere, vol, with_cx};
+use crate::sc_b12::{block, cut, face_at, fillet, mm, plane, sound, sphere, vol, with_cx};
+use scx_brep::Brep;
 use scx_local::Motion;
 use scx_num::vector3d::Vec3;
 use scx_offset::direct;
@@ -40,4 +41,87 @@ fn the_recess_still_cuts_the_round_after_it_loses_the_sharp_edge() {
     });
     sound("returned", &back.body);
     assert!((vol(&back.body) - vol(&b)).abs() < 1e-7);
+}
+
+/// A ball of 7 about the origin.
+const R: f64 = 7.;
+/// The wall's distance from the ball's middle.
+const WALL: f64 = 6.9;
+/// The rounds' radius.
+const RHO: f64 = 0.25;
+
+/// A block with its top at 1 and one or both long edges of the top rounded, the ball cut out of
+/// the one at `WALL`: the sharp edge leaves the ball at 1.179, the round at 1.408.
+fn notched(both: bool) -> Brep {
+    let stock = block([-16., -17., -18.], [32., 17. + WALL, 19.]);
+    let edges: &[[f64; 3]] = if both {
+        &[[0., WALL, 1.], [0., -17., 1.]]
+    } else {
+        &[[0., WALL, 1.]]
+    };
+    cut(&fillet(&stock, edges, RHO), &sphere([0.; 3], R))
+}
+
+/// The volume between the heights -1 and `top` of a [`notched`] block with its top there: its
+/// level sections, less the part of the ball's circle inside the walls, summed over the height.
+fn upper(top: f64, both: bool) -> f64 {
+    let section = |z: f64, inset: f64| {
+        let q = (R * R - z * z).sqrt();
+        let y = (WALL - inset).min(q);
+        let ball = y * (q * q - y * y).max(0.).sqrt()
+            + q * q * (scx_num::fmath::asin(y / q) + core::f64::consts::FRAC_PI_2);
+        let far = if both { inset } else { 0. };
+        32. * (17. + WALL - inset - far) - ball
+    };
+    let sum = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
+        let h = (b - a) / 1000.;
+        (0..1000)
+            .map(|i| a + f64::from(i) * h)
+            .map(|t| (f(t) + 4. * f(t + h / 2.) + f(t + h)) * h / 6.)
+            .sum::<f64>()
+    };
+    let round = |t: f64| {
+        let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
+        section(top - RHO + RHO * s, RHO * (1. - c)) * RHO * c
+    };
+    sum(-1., top - RHO, &|z| section(z, 0.)) + sum(0., core::f64::consts::FRAC_PI_2, &round)
+}
+
+/// The volume is that of `from` with its top moved from 1 to `top`.
+fn risen(case: &str, from: &Brep, to: &Brep, top: f64, both: bool) {
+    sound(case, to);
+    let want = vol(from) + upper(top, both) - upper(1., both);
+    assert!((vol(to) - want).abs() < 1e-6, "{case}: {} {want}", vol(to));
+}
+
+/// Moved, dragged and replaced: one body, and the same faces of it.
+#[test]
+fn a_replaced_cap_carries_its_round_as_a_moved_one_does() {
+    let b = notched(false);
+    let cap = face_at(&b, [12., 0., 1.]);
+    let up = Vec3::Z * 0.3;
+    let to = plane([0., 0., 1.3], [0., 0., 1.]);
+    let moved = with_cx(|cx| direct::move_faces(&b, &[cap], Motion::Translate(up), cx)).unwrap();
+    let laid = with_cx(|cx| direct::replace_faces(&b, &[(cap, to)], cx)).unwrap();
+    for (case, done) in [("moved", &moved), ("replaced", &laid)] {
+        risen(case, &b, &done.body, 1.3, false);
+    }
+    for f in b.faces().map(scx_brep::Face::id) {
+        assert_eq!(moved.changes.faces.kept(f), laid.changes.faces.kept(f));
+    }
+}
+
+/// The round of the far edge meets no ball: it goes along, and the near one is still carried.
+#[test]
+fn a_round_away_from_the_recess_goes_along() {
+    let b = notched(true);
+    let cap = face_at(&b, [12., 0., 1.]);
+    let up = with_cx(|cx| direct::move_faces(&b, &[cap], Motion::Offset(mm(0.3)), cx)).unwrap();
+    risen("raised", &b, &up.body, 1.3, true);
+    let picked = face_at(&up.body, [12., 0., 1.3]);
+    let back = with_cx(|cx| {
+        let drag = direct::prepare(&up.body, &[picked], cx).unwrap();
+        drag.apply(Motion::Offset(mm(-0.3)), cx).unwrap()
+    });
+    risen("returned", &b, &back.body, 1., true);
 }
