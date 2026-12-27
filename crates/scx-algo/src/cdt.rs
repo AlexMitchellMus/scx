@@ -88,7 +88,8 @@ pub enum CdtError {
         /// The point's index.
         point: u32,
     },
-    /// The structure lost a triangle it should hold: a bug.
+    /// The structure lost a triangle it should hold: a bug, or points that no enclosing triangle
+    /// of doubles holds.
     Lost,
     /// A triangle is on both sides of the constraints: a bug, or segments that bound no
     /// region.
@@ -212,7 +213,8 @@ impl Tri {
 ///   points at one place; [`CdtError::Crossing`] for two segments that cross.
 /// - [`CdtError::Exhausted`] when the budget runs out.
 /// - [`CdtError::Parity`] for segments that do not bound a region (a triangle on both
-///   sides), and [`CdtError::Lost`] for a bug.
+///   sides), and [`CdtError::Lost`] for a bug, or for points so near the largest `f64`, or so
+///   far from the origin for their spread, that no enclosing triangle of doubles holds them.
 pub fn triangulate(
     points: &[Point2],
     segments: &[[u32; 2]],
@@ -342,6 +344,7 @@ impl Triangulation {
                 });
             }
         }
+        t.check_enclosed()?;
         if let Some(cache) = cache {
             cache.build(&mut t, &order, budget)?;
         } else {
@@ -757,6 +760,41 @@ impl Cdt {
             at,
             last: 0,
         })
+    }
+
+    /// Whether the enclosing triangle holds every point strictly inside. Far from the origin, or
+    /// near the largest `f64`, rounding can move its corners onto the points or past every
+    /// number, and then the walks and the flips need not end.
+    fn check_enclosed(&self) -> Result<(), CdtError> {
+        let [s0, s1, s2, points @ ..] = self.p.as_slice() else {
+            return Err(CdtError::Lost);
+        };
+        let (s0, s1, s2) = (*s0, *s1, *s2);
+        if ![s0, s1, s2]
+            .iter()
+            .all(|s| s.x.is_finite() && s.y.is_finite())
+        {
+            return Err(CdtError::Lost);
+        }
+        // The far corner of the points' box, in one predicate for all of them.
+        let hi = points
+            .iter()
+            .fold(s0, |hi, q| Point2::new(hi.x.max(q.x), hi.y.max(q.y)));
+        if points.iter().all(|q| q.x > s0.x && q.y > s0.y)
+            && orient2d(s1, s2, hi) == Ordering::Greater
+        {
+            return Ok(());
+        }
+        let holds = |&q: &Point2| {
+            [(s0, s1), (s1, s2), (s2, s0)]
+                .iter()
+                .all(|&(a, b)| orient2d(a, b, q) == Ordering::Greater)
+        };
+        if points.iter().all(holds) {
+            Ok(())
+        } else {
+            Err(CdtError::Lost)
+        }
     }
 
     /// Append the new points, not yet inserted.
@@ -1920,6 +1958,38 @@ mod tests {
         let tris = run(&pts, &segs).unwrap();
         check(&pts, &segs, &tris, 2);
         assert!((area(&pts, &tris) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn points_the_enclosing_triangle_cannot_hold_are_refused() {
+        let run = |pts: &[Point2], segs: &[[u32; 2]]| {
+            triangulate_as(pts, segs, Lenient::Yes, &mut Budget::new(20_000))
+        };
+        // The corners are past every number: the segments' walk did not end.
+        let far = [
+            p(1e308, 0.07),
+            p(0.2, 0.14),
+            p(0.1, 0.14),
+            p(0.0, 0.0),
+            p(0.1, 0.07),
+            p(0.2, 0.0),
+            p(0.0, 0.14),
+        ];
+        let segs = [[0, 2], [2, 6], [6, 0], [0, 2], [0, 2]];
+        assert_eq!(run(&far, &segs), Err(CdtError::Lost));
+        // The margin rounds away.
+        assert_eq!(run(&[p(1e16, 0.0)], &[]), Err(CdtError::Lost));
+        let twice = [p(1e17, 0.0); 2];
+        let equal = CdtError::Duplicate {
+            first: 0,
+            second: 1,
+        };
+        assert_eq!(run(&twice, &[]), Err(equal));
+        assert_eq!(run(&[p(1e15, 0.0)], &[]), Ok(Vec::new()));
+        assert_eq!(run(&[], &[]), Ok(Vec::new()));
+        // Large, with room for the corners.
+        let large = [p(0.0, 0.0), p(1e307, 0.0), p(0.0, 1e307)];
+        assert_eq!(run(&large, &[[0, 1], [1, 2], [2, 0]]).unwrap().len(), 1);
     }
 
     #[test]
