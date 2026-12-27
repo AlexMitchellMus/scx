@@ -56,6 +56,7 @@ mod cube_corner_beside_pole;
 mod cusp_fold;
 mod cut_on_a_joint;
 mod cylinder_ball_meshes;
+mod dip_in_a_net_wall;
 mod dipped_ball;
 mod dome_seam_graze;
 mod dome_seam_parallel;

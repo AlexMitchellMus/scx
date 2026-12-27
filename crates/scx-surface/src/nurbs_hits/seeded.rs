@@ -14,14 +14,17 @@
 //!   whose boxes meet the patch's, a conic's whole range), halved while it turns more than
 //!   [`LEAF_TURN_DEG`] or is more than twice the leaf's size, a half whose box misses the
 //!   leaf's dropped, and a pair whose boxes along their own shapes miss: the pin's leaf pairs of
-//!   its curve and surface trees whose boxes meet. A piece past the surface between two ends on
-//!   one side of it is then parted there ([`Search::dip`]), each part solved on its own side of
-//!   the parting: from one start the pin finds one of the two crossings.
+//!   its curve and surface trees whose boxes meet.
 //! - **Guesses** (`LocalSolve`): the leaf's middle and the piece's middle; where the piece's
 //!   box is more than twice the leaf's (`bigger`) the curve's foot of the leaf's middle point
 //!   first. The surface's point is then dropped to the curve's point by one tangent-plane step
 //!   (`tangent_drop`). Where that leaves the patch, the pin's further guesses: for a bigger piece
 //!   the curve's foot of the clamped point; else the piece's ends, then its middle and three more.
+//! - **Sides** ([`Search::crossed`]): from its guesses the pin finds one crossing of a pair, and it
+//!   may be the wrong one. A piece that dips through the surface and comes back has two; one that
+//!   ends past the surface has its own, and its guesses may run to one beyond the piece. Where the
+//!   curve is seen on the two sides of the surface and no root lies between, the crossing is
+//!   closed in on between the two heights ([`Search::closed_in`]) and solved locally from there.
 //! - **Local solve** (`Surface::local_curve_intersect`): Newton on `S(u, v) - C(t) = 0` by the
 //!   pin's `LocalSolveNd`, its steps cut to the patch's clip and the piece and shortened where
 //!   they do not close the gap, at most [`LOCAL_STEPS`] steps. The leaf is only where the solve
@@ -101,6 +104,8 @@ const LEAF_TURN_DEG: f64 = 15.0;
 /// How a curve stands off a surface at one parameter ([`Search::off`]).
 #[derive(Debug, Clone, Copy)]
 struct Off {
+    /// The parameter.
+    t: f64,
     /// The signed distance along the surface's normal at the foot.
     d: f64,
     /// How fast that distance grows with the parameter: the curve's direction along that normal,
@@ -108,6 +113,45 @@ struct Off {
     slope: f64,
     /// The foot.
     foot: Point2,
+}
+
+/// Two parameters a value changes sign between, closed in on by the Illinois rule: the chord's
+/// zero, the value at an end kept twice in a row halved.
+#[derive(Debug, Clone, Copy)]
+struct Closing {
+    /// Each end's parameter, in order, and its value.
+    ends: [[f64; 2]; 2],
+    /// Whether the end moved last was the first.
+    moved_first: Option<bool>,
+}
+
+impl Closing {
+    fn new(lo: [f64; 2], hi: [f64; 2]) -> Self {
+        Self {
+            ends: [lo, hi],
+            moved_first: None,
+        }
+    }
+
+    /// The next parameter to read; `None` where none lies between the ends.
+    fn zero(&self) -> Option<f64> {
+        let [[lo, a], [hi, b]] = self.ends;
+        let m = lo + (hi - lo) * (a / (a - b));
+        (lo < m && m < hi).then_some(m)
+    }
+
+    /// Puts the end of `value`'s sign at `m`, and says whether that is the first.
+    fn take(&mut self, m: f64, value: f64) -> bool {
+        let [lo, hi] = &mut self.ends;
+        let first = (value < 0.0) == (lo[1] < 0.0);
+        let (end, other) = if first { (lo, hi) } else { (hi, lo) };
+        *end = [m, value];
+        if self.moved_first == Some(first) {
+            other[1] *= 0.5;
+        }
+        self.moved_first = Some(first);
+        first
+    }
 }
 
 /// A root the local solves found: the curve's parameter, the surface's, and the distance of
@@ -580,21 +624,19 @@ impl Search<'_> {
                     if leaf.turned.is_some_and(|b| self.passes(t, &b)) {
                         continue;
                     }
-                    if let Some(m) = self.dip(t, Point2::new(u.mid(), v.mid()), budget)? {
-                        let parts = [
-                            (Ivl::new(m, t.hi), Ivl::new(m, whole.hi)),
-                            (Ivl::new(t.lo, m), Ivl::new(whole.lo, m)),
-                        ];
-                        todo.extend(parts.map(|(p, room)| (p, self.span_box(p), room)));
-                        continue;
-                    }
                     let [pu, pv] = job.clip;
                     let room = Cell {
                         u: pu,
                         v: pv,
                         t: whole,
                     };
-                    self.local_pair(&Cell { u, v, t }, &room, bigger, &mut roots, budget)?;
+                    let cell = Cell { u, v, t };
+                    self.local_pair(&cell, &room, bigger, &mut roots, budget)?;
+                    for [from, to] in self.crossed(t, cell.mid(), budget)?.into_iter().flatten() {
+                        if !roots.iter().any(|r| from.t < r.t && r.t < to.t) {
+                            roots.extend(self.closed_in(from, to, budget)?);
+                        }
+                    }
                 }
             }
         }
@@ -993,65 +1035,95 @@ impl Search<'_> {
         (d.is_finite() && d.abs() > ROUNDING * big).then_some(d)
     }
 
-    /// A parameter inside the piece `t` where the curve is more than `tol` past the surface, both
-    /// ends of the piece more than `tol` off it on the other side: the curve crosses on each side
-    /// of it. The distance falls from both ends into the piece, so it turns between them: the
-    /// turn is closed in on by the slope's sign (the Illinois rule) until the curve is seen past
-    /// the surface, or what is left of it is too short to come there.
+    /// The parts of the piece `t` that the curve is seen to cross the surface in: at each part's two
+    /// ends it is more than `tol` off the surface, on the two sides of it. Read where the distance
+    /// falls from the piece's start. Where the piece's two ends are on the two sides, that is the
+    /// piece. Where they are on one side and the distance falls from the end as well, the curve
+    /// turns between them: the turn is closed in on by the slope's sign (the Illinois rule) until
+    /// the curve is seen past the surface, which parts the piece in two, or what is left of it is
+    /// too short to come there.
     ///
-    /// `None` too where the distance does not fall from both ends, and where a foot lies on the
-    /// extent's rim: there the curve may be past the surface's end, and the side says nothing.
+    /// None too where a foot lies on the extent's rim: there the curve may be past the surface's
+    /// end, and the side says nothing.
     // perf: one foot a piece, a second where the distance falls from its start, more only where
     // it falls from its end as well.
-    fn dip(&self, t: Ivl, start: Point2, budget: &mut Budget) -> Result<Option<f64>, Halt> {
+    fn crossed(
+        &self,
+        t: Ivl,
+        start: Point2,
+        budget: &mut Budget,
+    ) -> Result<[Option<[Off; 2]>; 2], Halt> {
         let clear = |o: Option<Off>| o.filter(|o| o.d.abs() > self.tol);
         let Some(a) = clear(self.off(t.lo, Approach::Above, start, budget)?) else {
-            return Ok(None);
+            return Ok([None; 2]);
         };
         let up = a.d.signum();
         if up * a.slope >= 0.0 {
-            return Ok(None);
+            return Ok([None; 2]);
         }
         let Some(b) = clear(self.off(t.hi, Approach::Below, start, budget)?) else {
-            return Ok(None);
+            return Ok([None; 2]);
         };
-        if up * b.d <= 0.0 || up * b.slope <= 0.0 {
-            return Ok(None);
+        if up * b.d < 0.0 {
+            return Ok([Some([a, b]), None]);
         }
-        let (mut lo, mut hi) = ((t.lo, up * a.slope), (t.hi, up * b.slope));
+        if up * b.slope <= 0.0 {
+            return Ok([None; 2]);
+        }
+        let mut turn = Closing::new([a.t, up * a.slope], [b.t, up * b.slope]);
         let (mut foot, mut height) = (a.foot, (up * a.d).max(up * b.d));
-        let mut fell = None;
         loop {
-            let long = self
-                .span_box(Ivl::new(lo.0, hi.0))
-                .map_or(f64::INFINITY, |b| diagonal(&b));
-            let m = lo.0 + (hi.0 - lo.0) * (lo.1 / (lo.1 - hi.1));
-            if height - long > -self.tol || !(lo.0 < m && m < hi.0) {
-                return Ok(None);
+            // No place of the piece left is lower than the last height less the way to it.
+            let Some(m) = turn
+                .zero()
+                .filter(|_| height - self.long(&turn) <= -self.tol)
+            else {
+                return Ok([None; 2]);
+            };
+            let Some(at) = self.off(m, Approach::Above, foot, budget)? else {
+                return Ok([None; 2]);
+            };
+            (foot, height) = (at.foot, up * at.d);
+            if height < -self.tol {
+                return Ok([Some([a, at]), Some([at, b])]);
             }
+            turn.take(m, up * at.slope);
+        }
+    }
+
+    /// The crossing between two places of the curve on the two sides of the surface, each more
+    /// than `tol` off it: closed in on by the height's sign (the Illinois rule) to within `tol`,
+    /// then solved locally from there, between the two. The pin's guesses may miss it, or come to
+    /// another crossing. `None` where a foot lies on the extent's rim, and where the two
+    /// heights are farther apart than the curve between them is long: the foot has gone from one
+    /// part of the surface to another there, and nothing is crossed.
+    fn closed_in(&self, from: Off, to: Off, budget: &mut Budget) -> Result<Option<Root>, Halt> {
+        // The foot may stand on another patch than the pair's.
+        let [u, v] = self.clip;
+        let t = Ivl::new(from.t, to.t);
+        let mut gap = Closing::new([from.t, from.d], [to.t, to.d]);
+        let (mut heights, mut foot) = ([from.d, to.d], from.foot);
+        loop {
+            let apart = (heights[0] - heights[1]).abs();
+            let Some(m) = gap.zero().filter(|_| apart - self.tol <= self.long(&gap)) else {
+                return Ok(None);
+            };
             let Some(at) = self.off(m, Approach::Above, foot, budget)? else {
                 return Ok(None);
             };
-            let (d, slope) = (up * at.d, up * at.slope);
-            if d < -self.tol {
-                return Ok(Some(m));
+            if at.d.abs() < self.tol {
+                return self.local_solve(&Cell { u, v, t }, at.foot, m, budget);
             }
-            (foot, height) = (at.foot, d);
-            let falls = slope < 0.0;
-            let again = fell == Some(falls);
-            if falls {
-                lo = (m, slope);
-                if again {
-                    hi.1 *= 0.5;
-                }
-            } else {
-                hi = (m, slope);
-                if again {
-                    lo.1 *= 0.5;
-                }
-            }
-            fell = Some(falls);
+            foot = at.foot;
+            let [before, after] = &mut heights;
+            *(if gap.take(m, at.d) { before } else { after }) = at.d;
         }
+    }
+
+    /// The most the curve can go between the two parameters `c` holds: its box's diagonal.
+    fn long(&self, c: &Closing) -> f64 {
+        self.span_box(Ivl::new(c.ends[0][0], c.ends[1][0]))
+            .map_or(f64::INFINITY, |b| diagonal(&b))
     }
 
     /// How the curve stands off the surface at `t`, its foot found from `uv`: `None` where the
@@ -1072,7 +1144,7 @@ impl Search<'_> {
             let foot = Point2::new(foot[0], foot[1]);
             let j = self.c.jet::<1>(t, side);
             let (d, slope) = ((j.point - self.surface_point(foot)?).dot(n), j.d[0].dot(n));
-            (d.is_finite() && slope.is_finite()).then_some(Off { d, slope, foot })
+            (d.is_finite() && slope.is_finite()).then_some(Off { t, d, slope, foot })
         })())
     }
 
@@ -2256,6 +2328,62 @@ mod tests {
                 for (g, w) in at.iter().zip(&want) {
                     assert!((g - w).abs() < 1e-6, "{up} {part} {low}: {got:?}");
                 }
+            }
+        }
+    }
+
+    /// Row PF10311: arcs that dip a hair through the wavy sheet off its leaves' middles. The pin's
+    /// guesses find both crossings of each; solved on the two sides of the dip alone, one was lost.
+    #[test]
+    fn a_dip_through_a_wavy_sheet_keeps_both_its_crossings() {
+        let s = wavy();
+        let Surface::Nurbs(n) = &s else {
+            unreachable!()
+        };
+        let se = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        for (v, big, low) in [3.7, 4.7, 5.7]
+            .into_iter()
+            .flat_map(|v| [30.0, 200.0].map(|big| (v, big)))
+            .flat_map(|(v, big)| [1e-3, 1e-2].map(|low| (v, big, low)))
+        {
+            let j = n
+                .jet::<1>([1.4, v], [scx_nurbs::Approach::Above; 2])
+                .unwrap();
+            let at = |i, k| {
+                let q: [f64; 3] = j.get(i, k).unwrap();
+                Vec3::new(q[0], q[1], q[2])
+            };
+            let (p, su) = (at(0, 0), at(1, 0));
+            // from below the sheet, its lowest place `low` past it above `(1.4, v)`
+            let up = *at(0, 1).cross(su).normalized().unwrap();
+            let low_point = Point3::new(p.x, p.y, p.z) - up * low;
+            let frame = Frame::new(low_point + up * big, su.cross(up), up * -1.0).unwrap();
+            let c = Curve::from(Circle::new(frame, Length::from_mm(big), Sense::Forward).unwrap());
+            let turn = 3.0 / big;
+            let cc = (c, Extent1d::new(-0.3 * turn, 0.7 * turn).unwrap());
+            let (want, _) = intersect_curve_ranged(
+                &cc.0,
+                &cc.1,
+                &s,
+                &se,
+                res,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let got = seeded(&cc, &s, &se, res);
+            assert_eq!(want.len(), 2, "{v} {big} {low}: {want:?}");
+            assert_eq!(got.len(), 2, "{v} {big} {low}: {got:?} want {want:?}");
+            for (g, w) in got.iter().zip(&want) {
+                let (
+                    CurveSurfaceHit::Point { point: g, .. },
+                    CurveSurfaceHit::Point { point: w, .. },
+                ) = (g, w)
+                else {
+                    panic!("{v} {big} {low}: {got:?} want {want:?}");
+                };
+                assert!((*g - *w).length() < 1e-6, "{v} {big} {low}: {got:?}");
             }
         }
     }
