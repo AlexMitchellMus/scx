@@ -1216,12 +1216,24 @@ fn point_class(
             // same lens of a coincident copy). It is on the edge's face whose surface the
             // whole piece lies within coincidence of, as for a face below; faces at the
             // edge that place it differently leave it unplaced.
-            return match w {
-                Entity::Edge(e) if faces.len() == 1 => {
-                    on_edge_face(ops, m, side, first, e, budget, stop)
-                }
-                _ => Ok(None),
-            };
+            let Entity::Edge(e) = w else { return Ok(None) };
+            if faces.len() == 1
+                && let Some(placed) = on_edge_face(ops, m, side, first, e, budget, stop)?
+            {
+                return Ok(Some(placed));
+            }
+            // A seam bounds nothing: the inside point is on the seam's face, and where it stands off
+            // that by a proved height it is on that side, as for a face below (PF9413: a rod sunk by
+            // the zone into a ring, the ring's seam through the middle of their lens).
+            let mine = m
+                .pieces
+                .iter()
+                .find_map(|(&(_, mine), ps)| ps.contains(&first).then_some(mine));
+            if let (Some(g), Some(mine)) = (seam_face(other, e), mine) {
+                let side = exact_side(ops, side, q, mine, g, budget, stop)?;
+                return Ok(side.map(|c| (c, None)));
+            }
+            return Ok(None);
         }
         _ => return Ok(None),
     };
