@@ -11035,30 +11035,78 @@ fn meet_edge(
     }))
 }
 
-/// Whether `curve`'s nearest point to `point` is on it within the tolerance and strictly inside
-/// the trim `span`, lifted by whole periods, away from both its ends. [`Work::on_run`] takes a
-/// point past an end by the tolerance over the speed there, which on a flat ellipse is far.
+/// What a reading proves. `Open` is neither: it may not stand for `No`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proved {
+    Yes,
+    No,
+    Open,
+}
+
+/// Whether `curve` passes `point` within the tolerance strictly inside the trim `span`, both the
+/// trim's ends farther than that. Every distance is enclosed with `point` taken off the curve's
+/// origin first, so a body far out is not read to its coordinates' rounding. The foot on the whole
+/// curve, lifted by whole periods, is only the first place tried. [`Work::on_run`] takes a point
+/// past an end by the tolerance over the speed there, which on a flat ellipse is far.
 fn inside_trim(
     work: &mut Work<'_, '_>,
     curve: &Curve,
     span: Extent1d,
     point: Point3,
-) -> Result<bool, LocalError> {
-    let inv = work.foot_on(curve, point)?;
-    let foot = inv.foot();
+) -> Result<Proved, LocalError> {
+    /// Pieces of the trim read before the answer stays open.
+    const PIECES: usize = 256;
+    let tol = work.tol;
     let (lo, hi) = (span.min(), span.max());
-    let at = match curve.domain() {
-        ParamDomain::Periodic { period, .. } if period > 0. => {
-            lo + (foot.at - lo).rem_euclid(period)
+    let gap = |a: f64, b: f64| match curve {
+        Curve::Nurbs(_) if a < b => {
+            let q = curve.enclose_over(a, b);
+            Vec3::new(
+                q.x - Ivl::from(point.x),
+                q.y - Ivl::from(point.y),
+                q.z - Ivl::from(point.z),
+            )
+            .norm()
         }
-        _ => foot.at,
+        _ => curve.point_about(Ivl::new(a, b), point).norm(),
     };
-    Ok(foot.distance <= work.tol
-        && lo < at
-        && at < hi
-        && [lo, hi]
-            .iter()
-            .all(|&t| curve.point(t).distance(point) > work.tol))
+    let ends = [gap(lo, lo), gap(hi, hi)];
+    if ends.iter().any(|d| d.hi <= tol) {
+        return Ok(Proved::No);
+    }
+    if !ends.iter().all(|d| d.lo > tol) {
+        return Ok(Proved::Open);
+    }
+    let at = work.foot_on(curve, point)?.foot().at;
+    let at = match curve.domain() {
+        ParamDomain::Periodic { period, .. } if period > 0. => lo + (at - lo).rem_euclid(period),
+        _ => at,
+    };
+    if lo < at && at < hi && gap(at, at).hi <= tol {
+        return Ok(Proved::Yes);
+    }
+    let mut left = vec![(lo, hi)];
+    for _ in 0..PIECES {
+        let Some((a, b)) = left.pop() else {
+            return Ok(Proved::No);
+        };
+        if gap(a, b).lo > tol {
+            continue;
+        }
+        let m = a.midpoint(b);
+        if !(a < m && m < b) {
+            return Ok(Proved::Open);
+        }
+        if gap(m, m).hi <= tol {
+            return Ok(Proved::Yes);
+        }
+        left.extend([(a, m), (m, b)]);
+    }
+    Ok(if left.is_empty() {
+        Proved::No
+    } else {
+        Proved::Open
+    })
 }
 
 /// A junction of one closure can be strictly inside both of the
@@ -11071,23 +11119,27 @@ fn passes_junction(
     spokes: &[(EdgeId, Curve)],
     candidate: &Candidate,
     other: &Candidate,
-) -> Result<bool, LocalError> {
+) -> Result<Proved, LocalError> {
+    let mut open = false;
     for (&vertex, &point) in &other.places {
-        let mut inside = 0;
+        let (mut inside, mut maybe) = (0, 0);
         for (r, (edge, _)) in runs.iter().zip(spokes) {
             if other.survivor.get(&r.junction) != Some(&vertex) {
                 continue;
             }
             let (curve, span) = candidate.spokes.get(edge).ok_or(LocalDefect::Boundary)?;
-            if inside_trim(work, curve, *span, point)? {
-                inside += 1;
+            match inside_trim(work, curve, *span, point)? {
+                Proved::Yes => inside += 1,
+                Proved::Open => maybe += 1,
+                Proved::No => {}
             }
         }
         if inside == 2 {
-            return Ok(true);
+            return Ok(Proved::Yes);
         }
+        open |= inside + maybe == 2;
     }
-    Ok(false)
+    Ok(if open { Proved::Open } else { Proved::No })
 }
 
 /// Of the two pairs of a four-run collapse that both close ([`meet_edge`] for `t` 0 and 1),
@@ -11099,7 +11151,7 @@ fn passes_junction(
 /// sides meet at the sharp corner, the top and the bottom only far beyond it). `None` where
 /// the spokes disagree, a junction stays put or the two move it opposite ways, or a periodic
 /// spoke leaves the choice ambiguous. For a periodic spoke only an
-/// interior crossing of one candidate rules it out.
+/// interior crossing of one candidate rules it out, and only where the converse is ruled out too.
 fn met_first(
     work: &mut Work<'_, '_>,
     runs: &[Run],
@@ -11121,8 +11173,8 @@ fn met_first(
                 passes_junction(work, runs, spokes, a, b)?,
                 passes_junction(work, runs, spokes, b, a)?,
             ) {
-                (true, false) => Some(1),
-                (false, true) => Some(0),
+                (Proved::Yes, Proved::No) => Some(1),
+                (Proved::No, Proved::Yes) => Some(0),
                 _ => None,
             },
         );

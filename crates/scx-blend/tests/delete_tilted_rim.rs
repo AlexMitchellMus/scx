@@ -188,9 +188,7 @@ fn a_farther_place_does_not_stand_in_for_a_nearest_one_that_is_refused() {
 /// A tilted cone cut by a block, the rim of its top chamfered by 1.5 mm and the chamfer deleted.
 /// In closed form this ends in `Defect(Pcurves(Winds))`. With the cone's faces as nets it was
 /// refused, `NoMeet`, until the choice of the pair found one, and ends in the same defect now.
-#[test]
-#[ignore = "PF10420: the deletion ends in Defect(Pcurves(Winds)), in closed form and on nets"]
-fn a_tilted_cones_top_rim_comes_back() {
+fn tilted_cones_top_rim(on_nets: bool) {
     let (s, c) = scx_num::fmath::sin_cos(0.05_f64);
     let d = Document::default();
     let mut pc = PlainCx::new();
@@ -208,25 +206,40 @@ fn a_tilted_cones_top_rim_comes_back() {
     let exact = boolean(&block, &cone, BooleanOp::Intersect, cx)
         .unwrap()
         .body;
-    let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
-    for (stock, what) in [(&exact, "closed form"), (&nets, "nets")] {
-        let rim: Vec<_> = stock
-            .edges()
-            .filter(|e| e.start().id() == e.end().id() && e.start().point().z > 8.)
-            .map(scx_brep::Edge::id)
-            .collect();
-        assert_eq!(rim.len(), 1, "{what}");
-        let b = blend(stock, &[chamfer_ask(rim, 1.5)], cx)
-            .unwrap()
-            .done
-            .body;
-        let added: Vec<_> = b
-            .faces()
-            .filter(|f| stock.face(f.id()).is_none())
-            .map(scx_brep::Face::id)
-            .collect();
-        let healed = delete_faces(&b, &added, cx).unwrap().body;
-        full_clean(&healed, what);
-        close(vol(&healed), vol(stock), 1e-9, what);
-    }
+    let (stock, what) = if on_nets {
+        (scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body, "nets")
+    } else {
+        (exact, "closed form")
+    };
+    let stock = &stock;
+    let rim: Vec<_> = stock
+        .edges()
+        .filter(|e| e.start().id() == e.end().id() && e.start().point().z > 8.)
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(rim.len(), 1, "{what}");
+    let b = blend(stock, &[chamfer_ask(rim, 1.5)], cx)
+        .unwrap()
+        .done
+        .body;
+    let added: Vec<_> = b
+        .faces()
+        .filter(|f| stock.face(f.id()).is_none())
+        .map(scx_brep::Face::id)
+        .collect();
+    let healed = delete_faces(&b, &added, cx).unwrap().body;
+    full_clean(&healed, what);
+    close(vol(&healed), vol(stock), 1e-9, what);
+}
+
+#[test]
+#[ignore = "PF10420: the deletion ends in Defect(Pcurves(Winds))"]
+fn a_tilted_cones_top_rim_comes_back() {
+    tilted_cones_top_rim(false);
+}
+
+#[test]
+#[ignore = "PF10420: the deletion ends in Defect(Pcurves(Winds)), on nets too"]
+fn a_tilted_cones_top_rim_on_nets_comes_back() {
+    tilted_cones_top_rim(true);
 }

@@ -3059,6 +3059,7 @@ fn rejected_pairs_leave_only_the_nearest_proposal_until_a_spoke_fits() {
 /// is so small that the tolerance in parameters reaches back over it (t2's case).
 #[test]
 fn a_point_past_a_trims_end_is_not_inside_it() {
+    use super::Proved;
     use core::f64::consts::TAU;
     let doc = Document::default();
     let body = block(&upright(), [1.; 3], doc);
@@ -3084,19 +3085,133 @@ fn a_point_past_a_trims_end_is_not_inside_it() {
         ] {
             let past = span(past[0] + turn, past[1] + turn);
             assert!(work.on_run(curve, &past, 0.), "the slack this is about");
-            assert!(!super::inside_trim(&mut work, curve, past, tip).unwrap());
+            assert_eq!(
+                super::inside_trim(&mut work, curve, past, tip).unwrap(),
+                Proved::No
+            );
             let over = span(over[0] + turn, over[1] + turn);
-            assert!(super::inside_trim(&mut work, curve, over, tip).unwrap());
+            assert_eq!(
+                super::inside_trim(&mut work, curve, over, tip).unwrap(),
+                Proved::Yes
+            );
         }
     }
     // The tip on a trim's own end is no crossing, and neither is a point off the curve.
-    assert!(!super::inside_trim(&mut work, &ellipse, span(0., 0.3), tip).unwrap());
+    assert_eq!(
+        super::inside_trim(&mut work, &ellipse, span(0., 0.3), tip).unwrap(),
+        Proved::No
+    );
     let off = Point3::new(10.001, 0., 0.);
-    assert!(!super::inside_trim(&mut work, &ellipse, span(-0.3, 0.3), off).unwrap());
+    assert_eq!(
+        super::inside_trim(&mut work, &ellipse, span(-0.3, 0.3), off).unwrap(),
+        Proved::No
+    );
     // A line through the tip, and the same line stopped short of it.
     let line = scx_curve::Line::through(tip, Point3::new(11., 1., 0.)).unwrap();
     let line = Curve::Line(line);
     let at = work.foot_on(&line, tip).unwrap().foot().at;
-    assert!(super::inside_trim(&mut work, &line, span(at - 1., at + 1.), tip).unwrap());
-    assert!(!super::inside_trim(&mut work, &line, span(at + 1e-4, at + 1.), tip).unwrap());
+    assert_eq!(
+        super::inside_trim(&mut work, &line, span(at - 1., at + 1.), tip).unwrap(),
+        Proved::Yes
+    );
+    assert_eq!(
+        super::inside_trim(&mut work, &line, span(at + 1e-4, at + 1.), tip).unwrap(),
+        Proved::No
+    );
+}
+
+/// Far from the origin the evaluated point rounds by more than what tells a crossing from a miss.
+/// A closure may be ruled out only by a crossing proved inside its trims, the converse ruled out
+/// too, whichever of the two comes first (t2's two controls).
+#[test]
+fn an_unproved_crossing_does_not_choose_a_closure() {
+    use super::{Candidate, Proved, Run};
+    use core::f64::consts::TAU;
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let span = |lo, hi| Extent1d::new(lo, hi).unwrap();
+    let flat = |h: f64, a: f64| {
+        let at = Frame::new(Point3::new(h, 0., 0.), Vec3::Z, Vec3::X).unwrap();
+        Curve::Ellipse(Ellipse::new(at, mm(a), mm(0.001), Sense::Forward).unwrap())
+    };
+    let tip = |h: f64, x: f64| Point3::new(h + x, 0., 0.);
+    let (far24, far26, far) = (16_777_216., 67_108_864., 68_719_476_736.);
+    let line = |h: f64| {
+        let knots = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let ends = vec![[h, -8., 0.], [h, 8., 0.]];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, ends, None).unwrap()))
+    };
+    let whole = [span(-0.3, 0.3), span(TAU - 0.3, TAU + 0.3)];
+    let short = span(TAU - 0.3, 6.285_180_257_179_586_5);
+    let mut cases = vec![
+        // An end 1.99988708e-5 from the point, which the evaluated points put past 2e-5.
+        (flat(far24, 10.), short, tip(far24, 10.), Proved::No),
+        (flat(far24, 10.), whole[1], tip(far24, 10.), Proved::Yes),
+        // A spline's point carries its coordinates' rounding, which near the origin is nothing.
+        (line(far), span(0., 1.), tip(far, 0.), Proved::Open),
+        (line(0.), span(0., 1.), tip(0., 0.), Proved::Yes),
+    ];
+    for on in whole {
+        // The whole ellipse is more than 2.1e-5 from the point, and evaluates to 1.5e-5.
+        let (h, a) = (far, 10. - 6e-6);
+        cases.push((flat(h, a), on, tip(h, 10. + 1. / 65_536.), Proved::No));
+        cases.push((flat(h, a), on, tip(h, 10.), Proved::Yes));
+        let (h, a) = (far26, 10. - 5e-9);
+        let past = tip(h, 10. + 1342. / far26);
+        cases.push((flat(h, a), on, past, Proved::No));
+        cases.push((flat(h, a), on, tip(h, 10.), Proved::Yes));
+    }
+    let edges: Vec<_> = body.edges().take(4).collect();
+    let corner: Vec<_> = body.vertices().take(4).map(scx_brep::Vertex::id).collect();
+    let face = body.faces().next().unwrap().id();
+    let runs: Vec<_> = corner
+        .iter()
+        .map(|&junction| Run {
+            face,
+            bounds: Vec::new(),
+            junction,
+        })
+        .collect();
+    // Every spoke on one curve and trim, both new vertices at one point.
+    let closure = |curve: &Curve, on: Extent1d, place: Point3| Candidate {
+        survivor: corner
+            .iter()
+            .enumerate()
+            .map(|(i, &j)| (j, corner[i / 2 * 2]))
+            .collect(),
+        places: [corner[0], corner[2]].map(|v| (v, place)).into(),
+        spokes: edges
+            .iter()
+            .map(|e| (e.id(), (curve.clone(), on)))
+            .collect(),
+        edges: Vec::new(),
+    };
+    let own = flat(0., 10.);
+    for (i, (curve, on, point, want)) in cases.into_iter().enumerate() {
+        let read = super::inside_trim(&mut work, &curve, on, point).unwrap();
+        assert_eq!(read, want, "case {i}");
+        let spokes: Vec<_> = edges.iter().map(|e| (e.id(), own.clone())).collect();
+        // The other closure's trims miss this one's places, or cross them.
+        let clear = tip(0., 500.);
+        for (place, choice) in [(clear, want == Proved::Yes), (tip(0., 10.), false)] {
+            // Crossed for certain the other way, an answer needs a certain no here.
+            let turned = place != clear && want == Proved::No;
+            let pair = || [closure(&curve, on, place), closure(&own, whole[0], point)];
+            let [a, b] = pair();
+            let got = super::met_first(&mut work, &runs, &spokes, &[a, b]).unwrap();
+            let expect = if choice { Some(1) } else { turned.then_some(0) };
+            assert_eq!(got, expect, "case {i}");
+            let [a, b] = pair();
+            let got = super::met_first(&mut work, &runs, &spokes, &[b, a]).unwrap();
+            assert_eq!(got, expect.map(|k| 1 - k), "case {i} swapped");
+        }
+    }
 }
