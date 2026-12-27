@@ -175,6 +175,7 @@ mod mirrored;
 mod nodal;
 mod oblique;
 mod overlap;
+mod paired;
 mod polygon;
 mod quadric;
 mod sampled;
@@ -1112,8 +1113,18 @@ fn lens_by(
     // Two NURBS patches of one plane, one a rectangle net, as the plane and the other (row
     // PF2277). perf: a degree check per NURBS pair; a plane test of the other net's points where
     // one is such a net.
-    if let Some(x) = flat::coplanar(a, ae, b, be, tol, res) {
-        return Closed::Solved(x);
+    match flat::coplanar(a, ae, b, be, tol, res) {
+        Some(Closed::Solved(x)) => return Closed::Solved(x),
+        // Left undecided there: only an exact certificate may still tell them one surface (row PF9811).
+        Some(_) => {
+            if let (Surface::Nurbs(x), Surface::Nurbs(y)) = (a, b)
+                && let Some(o) = certify(x, ae, y, be)
+            {
+                return Closed::Solved(Intersection::Coincident(o));
+            }
+            return Closed::General;
+        }
+        None => {}
     }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the
