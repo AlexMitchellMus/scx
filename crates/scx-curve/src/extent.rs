@@ -294,8 +294,9 @@ impl Curve {
     /// NURBS) is searched as [`Curve2::extent_over`] searches one coordinate: branch and
     /// bound on [`Curve::enclose_jet_over`], a cell dropped when its derivative along `d`
     /// excludes 0 (its ends are taken) or when its range along `d` reaches no further than
-    /// the best point so far, past rounding; a cell too small to halve gives its ends and
-    /// middle. The pin isolates the roots of the same derivative on Bernstein pieces; both
+    /// the best point so far, past rounding. A cell that is not halved further (no `f64`
+    /// between its ends, or 60 halvings deep) is settled by its ends and middle only where
+    /// the curve moves along `d` inside it by no more than rounding. The pin isolates the roots of the same derivative on Bernstein pieces; both
     /// end at a point within rounding of the stationary point.
     ///
     /// The projection is taken relative to the curve's point at `lo`, as the pin recentres
@@ -303,8 +304,10 @@ impl Curve {
     /// (its coordinates near 2^53 vary by less than their own ulp otherwise).
     ///
     /// `None` when `lo > hi`, a bound or `d` is not finite, `d` is zero, or a search needs
-    /// more than its cell cap or meets an enclosure that is not finite at its smallest cell:
-    /// never a point that is not proved extreme to rounding.
+    /// more than its cell cap or is left with a smallest cell that may reach past the best
+    /// point: never a point that is not proved extreme to rounding. So a curve whose extreme
+    /// lies between two neighbouring `f64` parameters, which a knot span of a few ulps can
+    /// have far from both, has no answer.
     #[must_use]
     pub fn ends_along(&self, lo: f64, hi: f64, d: Vec3) -> Option<[Point3; 2]> {
         self.ends_along_within(lo, hi, d, &mut Budget::unlimited(), &Stop::new())
@@ -376,8 +379,8 @@ impl Curve {
     }
 
     /// The search of [`Curve::ends_along`] for the side `sign` (`-1` least, `1` farthest),
-    /// each point it evaluates taken into `ends`. `false` past the cell cap or where an
-    /// enclosure stays infinite at a cell too small to halve.
+    /// each point it evaluates taken into `ends`. `false` past the cell cap or where a cell
+    /// that is not halved further may hold a point past the best one.
     fn search_along(
         &self,
         lo: f64,
@@ -391,6 +394,8 @@ impl Curve {
         let (r, d) = (ends.from, ends.d);
         let di = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
         let mut cells = 0u32;
+        // the size of the numbers a projection is summed from, the largest of any cell
+        let mut size = 0.0_f64;
         let mut stack = vec![(lo, hi, 0u32)];
         while let Some((a, b, depth)) = stack.pop() {
             cells += 1;
@@ -418,6 +423,7 @@ impl Curve {
                 stack.push((a, m, depth + 1));
                 continue;
             }
+            size = size.max(p.x.mag() * d.x.abs() + p.y.mag() * d.y.abs() + p.z.mag() * d.z.abs());
             let best = sign * ends.value(sign);
             if e.hi <= best + ALONG_ROUNDING * e.lo.abs().max(e.hi.abs()) {
                 continue;
@@ -432,7 +438,14 @@ impl Curve {
             if !can_split {
                 ends.include(self.point(a));
                 ends.include(self.point(b));
-                continue;
+                // no point of the cell is farther from one of these than this
+                let moves = (slope * Ivl::from(b - a)).mag();
+                let rounding = ALONG_ROUNDING * size;
+                let past = e.hi - sign * ends.value(sign);
+                if moves <= rounding || past <= rounding {
+                    continue;
+                }
+                return Ok(false);
             }
             stack.push((m, b, depth + 1));
             stack.push((a, m, depth + 1));
@@ -656,6 +669,81 @@ mod tests {
             let [low, high] = c.ends_along(0.0, 1.0, way).unwrap();
             assert!(
                 low.y.abs() < 1e-12 && (high.y - 0.5).abs() < 1e-12,
+                "{low:?} .. {high:?}"
+            );
+        }
+    }
+
+    /// `y = 19.9 + 10 (u - 1/6)^2` over `x = 10 u`, `u` running from 0 to 1 over the knots.
+    fn dip([a, b]: [f64; 2]) -> Curve {
+        let y = |over: f64| 19.9 + over / 36.0;
+        let n = NurbsCurve::<3>::new(
+            KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap(),
+            vec![
+                [0.0, y(10.0), 0.0],
+                [5.0, y(-50.0), 0.0],
+                [10.0, y(250.0), 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        Curve::from(n)
+    }
+
+    /// The least point lies between two neighbouring `f64` parameters, 0.28 below either: no
+    /// answer, where the ends of the cell between them were given. The farthest is an end, but
+    /// the answer is both or none. Along `x`, where the curve only rises, its ends are proved.
+    #[test]
+    fn an_extreme_between_two_parameters_is_not_answered() {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let far = 34_359_738_368.0; // 2^35
+        for [a, b] in [
+            [1.0, 1.0 + 3.0 * f64::EPSILON],
+            [far, far + 3.0 / 131_072.0],
+        ] {
+            let c = dip([a, b]);
+            assert_eq!(c.ends_along(a, b, y), None, "[{a}, {b}]");
+            let [low, high] = c.ends_along(a, b, x).unwrap();
+            assert!(
+                close(low.x, 0.0) && close(high.x, 10.0),
+                "{low:?} .. {high:?}"
+            );
+        }
+    }
+
+    /// The same curve over knots with room between them, near 0 and far from it.
+    #[test]
+    fn an_extreme_with_parameters_beside_it_is_answered() {
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        for [a, b] in [[0.0, 1.0], [-1.0, 5.0], [1e3, 1e3 + 1.0], [1e6, 1e6 + 1.0]] {
+            let [low, high] = dip([a, b]).ends_along(a, b, y).unwrap();
+            assert!(
+                close(low.y, 19.9) && (low.x - 5.0 / 3.0).abs() < 1e-6,
+                "{low:?}"
+            );
+            assert!(close(high.y, 19.9 + 250.0 / 36.0), "{high:?}");
+        }
+    }
+
+    /// A corner at a knot is the end of the cells on both sides of it, so it is answered
+    /// however few parameters lie beside it.
+    #[test]
+    fn a_corner_at_a_knot_is_answered() {
+        for [a, k, b] in [
+            [0.0, 0.3, 1.0],
+            [1.0, 1.0 + f64::EPSILON, 1.0 + 3.0 * f64::EPSILON],
+        ] {
+            let n = NurbsCurve::<3>::new(
+                KnotVector::new(1, vec![a, a, k, b, b]).unwrap(),
+                vec![[0.0, 5.0, 0.0], [1.0, 2.0, 0.0], [2.0, 7.0, 0.0]],
+                None,
+            )
+            .unwrap();
+            let [low, high] = Curve::from(n)
+                .ends_along(a, b, Vec3::new(0.0, 1.0, 0.0))
+                .unwrap();
+            assert!(
+                close(low.y, 2.0) && close(high.y, 7.0),
                 "{low:?} .. {high:?}"
             );
         }
