@@ -220,12 +220,14 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            analytic::Places::AsStored,
             beyond,
         ))
     }
 
     /// [`Self::closed_form_lens`] under `proofs`: two NURBS nets are certified one surface at
-    /// the decision site `CoincideBudget` ([`analytic::intersect_lens_under`], PF4645).
+    /// the decision site `CoincideBudget` ([`analytic::intersect_lens_under`], PF4645), and walls a
+    /// rounding off touching are read as `places` says ([`analytic::Places`]).
     ///
     /// # Errors
     ///
@@ -242,7 +244,7 @@ impl<'a> Operands<'a> {
         p: Option<Accuracy>,
         q: Option<Accuracy>,
         rims: analytic::Rims,
-        lens: analytic::ThinLens,
+        (lens, places): (analytic::ThinLens, analytic::Places),
         beyond: analytic::Beyond<'_>,
     ) -> Result<scx_num::cert::Decision<Closed<Intersection>>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
@@ -257,6 +259,7 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            places,
             beyond,
         ))
     }
@@ -656,7 +659,8 @@ pub(crate) fn edge_foot(
 /// Whether the curve over `interval` passes within `reach` of `p`, its ends included: the
 /// foot of `p` on that piece ([`Curve::invert_within`], [`Curve::foot_within`]), a NURBS
 /// curve's skipped without a search when its control hull lies farther ([`hull_beyond`]).
-/// Unlike [`edge_foot`], a foot at an end counts.
+/// Unlike [`edge_foot`], a foot at an end counts. One unit, and one a span of the hull test, which
+/// asks `stop` at each: a curve may have any number of knots.
 ///
 /// # Errors
 ///
@@ -672,9 +676,20 @@ pub(crate) fn passes_within(
 ) -> Result<bool, BooleanError> {
     budget.charge(1)?;
     if let Curve::Nurbs(n) = curve
-        && hull_beyond(n, interval, p, reach)
+        && inside_domain(n, interval)
     {
-        return Ok(false);
+        let mut beyond = true;
+        for j in n.degree()..n.points().len() {
+            stop.check()?;
+            budget.charge(1)?;
+            if !span_beyond(n, j, interval, p, reach) {
+                beyond = false;
+                break;
+            }
+        }
+        if beyond {
+            return Ok(false);
+        }
     }
     let inv = curve
         .invert_within(p, Some(&interval), budget, stop)
@@ -691,31 +706,36 @@ pub(crate) fn passes_within(
 /// hull, and the box holds the curve as it is stored too). `false` when `interval` runs past the knots' domain, where the end
 /// pieces continue beyond the hull.
 fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> bool {
+    inside_domain(n, interval)
+        && (n.degree()..n.points().len()).all(|j| span_beyond(n, j, interval, p, reach))
+}
+
+/// Whether `interval` stays within the knots' domain of `n`.
+fn inside_domain(n: &NurbsCurve<3>, interval: Extent1d) -> bool {
     let domain = n.domain();
-    if interval.min() < domain.min() || interval.max() > domain.max() {
+    interval.min() >= domain.min() && interval.max() <= domain.max()
+}
+
+/// [`hull_beyond`] of the span from knot `j` alone: true where it holds nothing of `interval`.
+fn span_beyond(n: &NurbsCurve<3>, j: usize, interval: Extent1d, p: Point3, reach: f64) -> bool {
+    let knots = n.knots();
+    let (Some(&k0), Some(&k1)) = (knots.get(j), knots.get(j + 1)) else {
         return false;
+    };
+    if k1 <= k0 || k1 < interval.min() || k0 > interval.max() {
+        return true;
     }
-    let (deg, knots) = (n.degree(), n.knots());
-    let q = [p.x, p.y, p.z];
-    (deg..n.points().len()).all(|j| {
-        let (Some(&k0), Some(&k1)) = (knots.get(j), knots.get(j + 1)) else {
-            return false;
-        };
-        if k1 <= k0 || k1 < interval.min() || k0 > interval.max() {
-            return true;
-        }
-        // the span as stored as well as its control points (row PF8573)
-        let SpanBox { lo, hi } = span_box(n, j);
-        let gap2: f64 = q
-            .iter()
-            .zip(lo.iter().zip(&hi))
-            .map(|(&x, (&l, &h))| {
-                let g = (l - x).max(x - h).max(0.0);
-                g * g
-            })
-            .sum();
-        gap2 > reach * reach
-    })
+    // the span as stored as well as its control points (row PF8573)
+    let SpanBox { lo, hi } = span_box(n, j);
+    let gap2: f64 = [p.x, p.y, p.z]
+        .iter()
+        .zip(lo.iter().zip(&hi))
+        .map(|(&x, (&l, &h))| {
+            let g = (l - x).max(x - h).max(0.0);
+            g * g
+        })
+        .sum();
+    gap2 > reach * reach
 }
 
 #[cfg(test)]
@@ -726,7 +746,8 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made::block;
 
-    use super::{Operands, hull_beyond};
+    use super::{Operands, hull_beyond, passes_within};
+    use crate::error::BooleanError;
 
     /// A curve whose control points stand `2^-16` off the origin and whose stored numerators
     /// are zero there, at a weight of `2^-1060`: it passes through the origin, and no span of
@@ -741,6 +762,39 @@ mod tests {
         assert_eq!(c.point(0.5, Approach::Above).unwrap(), [0.0; 3]);
         assert!(!hull_beyond(&c, c.domain(), Point3::ORIGIN, y / 4.0));
         assert!(hull_beyond(&c, c.domain(), Point3::new(0.0, 1.0, 0.0), 0.5));
+    }
+
+    /// A line of 1,000 spans: whether it passes near a point far from all of them is charged a
+    /// unit each, and stops when told to.
+    #[test]
+    fn a_long_curve_is_charged_and_stops() {
+        use scx_curve::Curve;
+        use scx_num::budget::{Budget, Stop};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let n = 1000_u32;
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(f64::from));
+        knots.push(f64::from(n));
+        let points = (0..=n).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let (domain, curve) = (line.domain(), Curve::Nurbs(std::sync::Arc::new(line)));
+        let far = Point3::new(0.0, 5.0, 0.0);
+        let ask = |units: u64, stop: &Stop| {
+            passes_within(&curve, domain, far, 1.0, &mut Budget::new(units), stop)
+        };
+        assert!(!ask(1001, &Stop::new()).unwrap());
+        let short = ask(1000, &Stop::new());
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{short:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        let cancelled = ask(1001, &stop);
+        assert!(
+            matches!(cancelled, Err(BooleanError::Cancelled)),
+            "{cancelled:?}"
+        );
     }
 
     /// An axis block of side `s` with its low corner at `(x, 0, 0)`.

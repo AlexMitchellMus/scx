@@ -284,6 +284,12 @@ pub struct IntersectionCurve {
     /// How far the true section may stand from the curve, where a closed form answers a near
     /// pair with the exact one's curve and proves it: a plane nearly touching a ring torus's
     /// inner equator. Zero everywhere else. An edge made of the curve records it.
+    ///
+    /// Where [`on_surfaces`](Self::on_surfaces) is this same distance it is NOT that: it then bounds
+    /// only how far the curve stands from the two surfaces. It says nothing of where a true branch of
+    /// the section runs, nor of a place along a trim: walls that are a rounding of their
+    /// coordinates off a touch are answered with the touch's curve, and their branches may pass each
+    /// other, or cross a seam, much farther off.
     pub near: Length,
     /// How far the curve as written may stand from either surface over its whole length, proved in
     /// intervals, where the closed form reads that apart from [`near`](Self::near): surfaces at a
@@ -432,6 +438,29 @@ pub struct Rim {
 #[must_use]
 pub fn plane_band_angle(a: &Plane, b: &Plane) -> bool {
     band::planes::under_bar(a, b)
+}
+
+/// How two walls are read whose touch the rounding of their places takes away (row PF9843).
+/// A caller says it once, before anything is solved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Places {
+    /// Where the numbers put them: the section is where the curves say, within `near`.
+    #[default]
+    AsStored,
+    /// Where the numbers put them, and a ball and a cylinder whose whole section is proved to stand
+    /// within half the document's tolerance of their touch's curves get those, stating it. The faces'
+    /// recorded accuracy does not widen that: a clean cut whose section opens by more, at a gap the
+    /// stored numbers hold, would be left undecided. For a caller that asks where the walls meet and
+    /// cuts nothing: the check.
+    Stated,
+    /// Touching, where a ball and a cylinder are proved to touch within the tolerance, and where
+    /// two cylinders' gap is no more than the rounding of the numbers at the touch: the touch's
+    /// curve, which states how far it stands from the two walls and not where the section runs
+    /// ([`IntersectionCurve::near`]). For a caller that cuts both walls along one curve and keeps
+    /// no point where the touch parts the body: a common part or a join. Not for a cut, which may
+    /// be clean at a gap the stored numbers hold, nor for one that asks where the walls meet: a
+    /// body cut along the walls' own branches would be told of a crossing beside them.
+    Rounded,
 }
 
 /// How a lens no deeper than the tolerance between two cylinders whose axes lean too far
@@ -944,6 +973,7 @@ pub fn intersect_rims(
         res,
         rims,
         ThinLens::Touch,
+        Places::AsStored,
         Beyond::default(),
     )
 }
@@ -964,6 +994,7 @@ pub fn intersect_lens(
     res: Resolution,
     rims: Rims,
     lens: ThinLens,
+    places: Places,
     beyond: Beyond<'_>,
 ) -> Closed<Intersection> {
     lens_by(
@@ -975,6 +1006,7 @@ pub fn intersect_lens(
         res,
         rims,
         lens,
+        places,
         beyond,
         &mut overlap::certified,
     )
@@ -1000,6 +1032,7 @@ pub fn intersect_lens_under(
     res: Resolution,
     rims: Rims,
     lens: ThinLens,
+    places: Places,
     beyond: Beyond<'_>,
 ) -> Decision<Closed<Intersection>> {
     let mut decided = None;
@@ -1012,6 +1045,7 @@ pub fn intersect_lens_under(
         res,
         rims,
         lens,
+        places,
         beyond,
         &mut |x, xe, y, ye| {
             if !overlap::reads(x, xe, y, ye) {
@@ -1113,6 +1147,45 @@ pub fn near_node(
     nodal::near_sphere_cylinder(on.each_ref(), &clip, tol)
 }
 
+/// What [`near_touch`] answers of a sphere and a cylinder stored a little off their touch.
+#[derive(Clone, Copy, Debug)]
+pub struct NearTouch {
+    /// The touch.
+    pub touch: Point3,
+    /// The most the whole section stands from the curves of the pair that touches: `sqrt(2 R g)`
+    /// and more at a gap `g`, at the touch. `None` where that is no small part of the radii.
+    pub opening: Option<Length>,
+    /// The radius of the ball about the touch past which the section stands within the tolerance of
+    /// those curves ([`NearNode::within`]). `None` where no such ball is proved.
+    pub within: Option<Length>,
+}
+
+/// How a sphere and a cylinder nearly touching inside it at one point stand about the touch, for a
+/// caller that has to say up front whether it may take them as touching ([`Places::Rounded`]).
+/// `None` for any other pair, and for one that touches exactly.
+#[must_use]
+pub fn near_touch(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Option<NearTouch> {
+    if !matches!(
+        (a, b),
+        (Surface::Sphere(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Sphere(_))
+    ) {
+        return None;
+    }
+    let [acc_a, acc_b] = acc;
+    let on = [
+        coaxial::Revolution::of(a, ae)?,
+        coaxial::Revolution::of(b, be)?,
+    ];
+    nodal::near_touch(on.each_ref(), coincident(res, acc_a, acc_b).mm())
+}
+
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.
 type Certify<'c> = dyn FnMut(&NurbsSurface<3>, &Extent2d, &NurbsSurface<3>, &Extent2d) -> Option<Vec<Overlap>>
     + 'c;
@@ -1131,6 +1204,7 @@ fn lens_by(
     res: Resolution,
     rims: Rims,
     lens: ThinLens,
+    places: Places,
     beyond: Beyond<'_>,
     certify: &mut Certify<'_>,
 ) -> Closed<Intersection> {
@@ -1340,9 +1414,17 @@ fn lens_by(
             )
         }
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
-            coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), lens)
+            coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), (lens, places))
         }
-        _ => coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
+        _ => coaxial::coaxial_lens(
+            a,
+            ae,
+            b,
+            be,
+            tol,
+            res.zone().mm(),
+            (ThinLens::Touch, places),
+        ),
     }
 }
 

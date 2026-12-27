@@ -1,0 +1,450 @@
+// Written for solidcorex. Apache-2.0.
+//! Two solids whose walls touch at a point where their section crosses itself, turned in space
+//! and up to 1e5 mm out. Stored there the walls stand a rounding of their coordinates off the
+//! touch, and the body is the one built beside the origin (row PF9843).
+//!
+//! - A ball of radius `R` and a post of `R / 2` through its centre (Viviani): the common part is
+//!   `R^3 (2 pi / 3 - 8 / 9)`. A cut of them builds where they stand off the touch by no more than
+//!   the ball's radius rounds; past that it is refused by name (rows PF10301, PF10309).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Finding, Findings};
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Claim};
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made;
+
+/// A place turned by a 3-4-5 and a 5-12-13 angle, or upright.
+fn place(turned: bool, far: f64) -> Frame {
+    let o = Point3::new(far, -0.7 * far, 0.3 * far);
+    let (x, z) = if turned {
+        (
+            Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0),
+            Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0),
+        )
+    } else {
+        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+    };
+    Frame::from_axes(o, x, z).unwrap()
+}
+
+fn frame(at: &Frame, [ox, oy, oz]: [f64; 3], z: Vec3, x: Vec3) -> Frame {
+    let o = at.to_world(Point3::new(ox, oy, oz));
+    Frame::new(o, at.dir_to_world(z), at.dir_to_world(x)).unwrap()
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// `a op b` at the volume `want`: the body, what the operation says of it and the Full check's
+/// answer.
+fn result(
+    [a, b]: [&Brep; 2],
+    op: BooleanOp,
+    proofs: Proofs,
+    want: f64,
+    what: &str,
+) -> (Brep, Vec<Warning>, Findings) {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let body = done.body;
+    let volume = scx_mass::volume(
+        &body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!(
+        (volume - want).abs() <= 1e-9 * want,
+        "{what}: {volume} for {want}"
+    );
+    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+    (body, done.report.warnings, found)
+}
+
+/// `a op b` at the volume `want`, which the operation does not say touches itself, and what the
+/// Full check leaves of it.
+fn built(pair: [&Brep; 2], op: BooleanOp, proofs: Proofs, want: f64, what: &str) -> String {
+    let (_, said, found) = result(pair, op, proofs, want, what);
+    let touch = |w: &Warning| matches!(w.kind, WarningKind::Pinched { .. });
+    assert!(!said.iter().any(touch), "{what}: {said:?}");
+    let mut left: Vec<String> = found.list.iter().map(|f| format!("{f:?}")).collect();
+    left.extend(found.undecided.iter().map(|f| format!("undecided {f:?}")));
+    left.join("; ")
+}
+
+/// The cut of `a` by `b` at the volume `want` touches itself at `touch`: the operation warns of
+/// that and of nothing else, and the Full check finds it at the same vertex and nothing else.
+fn pinched(pair: [&Brep; 2], proofs: Proofs, want: f64, touch: Point3, what: &str) {
+    let (body, said, found) = result(pair, BooleanOp::Subtract, proofs, want, what);
+    let [
+        Warning {
+            entity: Entity::Vertex(v),
+            kind: WarningKind::Pinched { .. },
+        },
+    ] = said[..]
+    else {
+        panic!("{what}: {said:?}");
+    };
+    let off = (body.vertex(v).unwrap().point() - touch).length();
+    assert!(off <= 1e-5, "{what}: {off} off the touch");
+    let list = &found.list;
+    assert!(
+        matches!(list[..], [Finding::VertexNotManifold { vertex, .. }] if vertex == v),
+        "{what}: {list:?}"
+    );
+    assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+}
+
+/// Whether `a op b` is refused as a pair of walls whose section is not resolved.
+fn unresolved([a, b]: [&Brep; 2], op: BooleanOp, proofs: Proofs) -> bool {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    matches!(
+        boolean(a, b, op, &mut cx),
+        Err(BooleanError::Unsupported(
+            BooleanUnsupported::SsiPair { .. }
+        ))
+    )
+}
+
+/// What the Full check leaves open of a body it has nothing against: each item's kind and faces,
+/// after `what`.
+fn left_open(left: &str, what: &str) -> Vec<String> {
+    left.split("; ")
+        .filter(|f| !f.is_empty())
+        .map(|f| {
+            let item = f.strip_prefix("undecided ");
+            let item = item.unwrap_or_else(|| panic!("{what}: {left}"));
+            let faces: Vec<&str> = item.split(", ").take(2).collect();
+            format!("{what}: {}", faces.join(", "))
+        })
+        .collect()
+}
+
+/// Common parts and joins everywhere, and the cut where the pair as stored stands no farther off
+/// the touch than the ball's radius rounds, 3.6e-14: it stands 3e-16 off beside the origin, 8e-15 at
+/// `1e3` and 3.5e-12 at `1e5`, where the cut is refused.
+#[test]
+fn a_ball_and_a_post_through_its_centre_build_turned_and_far_out() {
+    let doc = Document::default();
+    let common = 1000.0 * (2.0 * PI / 3.0 - 8.0 / 9.0);
+    let (ball_v, post_v) = (4000.0 * PI / 3.0, 750.0 * PI);
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let mut open = Vec::new();
+    for far in [0.0, 1e3, 1e5] {
+        let at = place(true, far);
+        let ball = made::sphere(&frame(&at, [0.0; 3], z, x), mm(10.0), &doc);
+        let post = made::cylinder(
+            &frame(&at, [5.0, 0.0, -15.0], z, x),
+            mm(5.0),
+            mm(30.0),
+            &doc,
+        );
+        let pair = [&ball.unwrap().body, &post.unwrap().body];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (op, want) in [
+                (BooleanOp::Intersect, common),
+                (BooleanOp::Subtract, ball_v - common),
+                (BooleanOp::Union, ball_v + post_v - common),
+            ] {
+                let what = format!("{op:?} {proofs:?} at {far}");
+                if op == BooleanOp::Subtract && far > 1e3 {
+                    assert!(unresolved(pair, op, proofs), "{what}");
+                    continue;
+                }
+                // What is left of the ball touches itself where the post touched it.
+                if op == BooleanOp::Subtract {
+                    let touch = at.to_world(Point3::new(10.0, 0.0, 0.0));
+                    pinched(pair, proofs, want, touch, &what);
+                } else {
+                    open.extend(left_open(&built(pair, op, proofs, want, &what), &what));
+                }
+            }
+        }
+    }
+    // Owed to the check (row PF10309): whether these faces cross beside the touch.
+    let owed = [
+        "Union Prove at 100000: SsiRefused { a: FaceId(4), b: FaceId(5)",
+        "Union Prove at 100000: SsiRefused { a: FaceId(4), b: FaceId(6)",
+    ];
+    assert_eq!(open, owed);
+}
+
+/// A ball of 10 m and one of 10 mm, each with a post of half its radius, made at the origin and
+/// then moved: three turns that round the post's axis off the touch (row PF10216). The ball of 10 m
+/// and its post have their seams on the far side from the touch. With the ball's through it the walls
+/// cross it farther from there than the tolerance, and nothing is built (row PF10462).
+#[test]
+fn a_ball_and_a_post_moved_after_they_are_made_build() {
+    let doc = Document::default();
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let moves = [
+        (
+            "askew",
+            Affine::from_axes(
+                Vec3::new(0.6, 0.8, 0.0),
+                Vec3::new(-0.224, 0.168, 0.96),
+                Vec3::new(0.768, -0.576, 0.28),
+                o,
+            ),
+        ),
+        (
+            "30 degrees",
+            Affine::rotation(o, z, 30f64.to_radians()).unwrap(),
+        ),
+        ("1.7e-9", Affine::rotation(o, z, 1.7e-9).unwrap()),
+    ];
+    let mut open = Vec::new();
+    for big in [1e4, 10.0] {
+        let r = big / 2.0;
+        let seam = if big > 10.0 { -x } else { x };
+        let ball = |seam: Vec3| {
+            let at = Frame::new(o, z, seam).unwrap();
+            made::sphere(&at, mm(big), &doc).unwrap().body
+        };
+        let foot = Frame::new(Point3::new(r, 0.0, -1.5 * big), z, seam).unwrap();
+        let post = made::cylinder(&foot, mm(r), mm(3.0 * big), &doc);
+        let bodies = [ball(seam), post.unwrap().body, ball(x)];
+        let cube = big * big * big;
+        let common = cube * (2.0 * PI / 3.0 - 8.0 / 9.0);
+        let (ball_v, post_v) = (4.0 * PI / 3.0 * cube, 0.75 * PI * cube);
+        for (name, by) in &moves {
+            let [a, b, through] = bodies.each_ref().map(|body| {
+                let mut draft = body.edit();
+                draft.transform(by, &doc).unwrap();
+                draft.finish(&doc).unwrap().0
+            });
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (op, want) in [
+                    (BooleanOp::Intersect, common),
+                    (BooleanOp::Subtract, ball_v - common),
+                    (BooleanOp::Union, ball_v + post_v - common),
+                ] {
+                    let what = format!("{big}, {name}: {op:?} {proofs:?}");
+                    if big > 10.0 {
+                        assert!(unresolved([&through, &b], op, proofs), "{what}");
+                    }
+                    if op == BooleanOp::Subtract && big > 10.0 {
+                        assert!(unresolved([&a, &b], op, proofs), "{what}");
+                        continue;
+                    }
+                    if op == BooleanOp::Subtract {
+                        let touch = by.apply(Point3::new(big, 0.0, 0.0));
+                        pinched([&a, &b], proofs, want, touch, &what);
+                        continue;
+                    }
+                    let left = built([&a, &b], op, proofs, want, &what);
+                    open.extend(left_open(&left, &what));
+                }
+            }
+        }
+    }
+    assert_eq!(open, [""; 0]);
+}
+
+/// A ball and a post `2e-10` off their touch along x, `1e5` up z: within the
+/// coordinates' rounding, so read as touching. The edges of the section say what is proved of
+/// them, that they lie so near both walls, and never that the true section is there.
+#[test]
+fn an_edge_read_as_touching_far_out_claims_the_two_walls_alone() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let at = place(false, 0.0);
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let (gap, high) = (2e-10, 1e5);
+    // The ball's and the post's seams are on the far side from the touch.
+    let ball = made::sphere(&frame(&at, [0.0, 0.0, high], z, -x), mm(10.0), &doc);
+    let foot = frame(&at, [5.0 + gap, 0.0, high - 15.0], z, -x);
+    let post = made::cylinder(&foot, mm(5.0), mm(30.0), &doc);
+    let post = post.unwrap().body;
+    let pairs = [("ball and post", ball.unwrap().body, post)];
+    for (what, a, b) in &pairs {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(a, b, BooleanOp::Intersect, &mut cx).unwrap().body;
+            let mut stated = 0;
+            for e in body.edges() {
+                let Some(record) = e.accuracy() else {
+                    continue;
+                };
+                if let Basis::Certified(c) = &record.basis {
+                    let said = format!("{what} {proofs:?}: {:?} {c:?}", e.id());
+                    assert_ne!(c.claim, Claim::CurveToIntersection, "{said}");
+                    if c.claim == Claim::CurveOnSurfaces {
+                        assert!(c.bound.mm() >= 0.99 * gap, "{said}");
+                        stated += 1;
+                    }
+                }
+            }
+            assert!(stated >= 2, "{what} {proofs:?}: {stated} edges state it");
+        }
+    }
+}
+
+/// A post that comes out through the ball's wall by `1.5e-9`, and one that stays `1.5e-9` inside it,
+/// and so by `4e-12`, whose section opens by 0.9 of the tolerance, beside the origin and `1e5` up
+/// z. The stored numbers hold that gap; the walls are proved to touch within the tolerance, and the
+/// common part is built as touching. By hand, moving the post by `g` changes it by `g` times the
+/// integral of `2 sqrt(R^2 - rho^2) cos psi` round its circle, `-(16 / 3) r sqrt(r (R - r)) g`:
+/// 2.0e-7 of 1205.5. The body is within what its edges state of that: their distance from the
+/// walls times the walls' area.
+#[test]
+fn a_real_gap_read_as_a_touch_is_within_what_the_edges_state() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let gaps = [1.5e-9, -1.5e-9, 4e-12, -4e-12];
+    let mut open = Vec::new();
+    for (up, gap) in [0.0, 1e5].into_iter().flat_map(|up| gaps.map(|g| (up, g))) {
+        let at = Frame::from_axes(Point3::new(0.0, 0.0, up), x, z).unwrap();
+        // The ball's and the post's seams are on the far side from the touch.
+        let ball = made::sphere(&frame(&at, [0.0; 3], z, -x), mm(10.0), &doc);
+        let ball = ball.unwrap().body;
+        let foot = frame(&at, [5.0 + gap, 0.0, -15.0], z, -x);
+        let post = made::cylinder(&foot, mm(5.0), mm(30.0), &doc);
+        let post = post.unwrap().body;
+        let want = 1000.0 * (2.0 * PI / 3.0 - 8.0 / 9.0) - 400.0 / 3.0 * gap;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{gap} at {up} {proofs:?}");
+            let left = built([&ball, &post], BooleanOp::Intersect, proofs, want, &what);
+            open.extend(left_open(&left, &what));
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&ball, &post, BooleanOp::Intersect, &mut cx);
+            let body = body.unwrap().body;
+            let mut stated = 0.0_f64;
+            for e in body.edges() {
+                if let Some(Basis::Certified(c)) = e.accuracy().map(|r| &r.basis)
+                    && c.claim == Claim::CurveOnSurfaces
+                {
+                    assert!(c.bound.mm() >= 0.99 * gap.abs(), "{what}: {c:?}");
+                    stated = stated.max(c.bound.mm());
+                }
+            }
+            assert!(stated > 0.0, "{what}: no edge states it");
+            let volume = scx_mass::volume(
+                &body,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let volume = volume.unwrap().value;
+            // The ball's caps and the post's wall together are under 700; the volume is told to 1e-11.
+            assert!(
+                (volume - want).abs() <= 700.0 * stated + 1e-11 * want,
+                "{what}: {volume} for {want}, {stated} stated"
+            );
+        }
+    }
+    assert_eq!(open, [""; 0]);
+}
+
+/// The same ball and post `5e-10` off their touch beside the origin, far more than the radii round,
+/// each cut down to a block about the touch: what the post's wall leaves of
+/// the ball's comes in two pieces or in one, and either is a clean body. Read as touching, it
+/// would be reported pinched at a point its faces do not share. The volumes are integrated from
+/// the two walls' formulas.
+#[test]
+fn a_cut_does_not_read_a_gap_the_stored_numbers_hold_as_a_touch() {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let at = place(false, 0.0);
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let ball = made::sphere(&frame(&at, [0.0; 3], z, x), mm(10.0), &doc);
+    let block = made::block(
+        &frame(&at, [8.0, -1.0, -1.0], z, x),
+        [4.0, 2.0, 2.0].map(mm),
+        &doc,
+    );
+    let (ball, block) = (ball.unwrap().body, block.unwrap().body);
+    for (gap, want) in [(5e-10, 0.033_854_425_645_6), (-5e-10, 0.033_854_427_650_6)] {
+        let foot = frame(&at, [5.0 + gap, 0.0, -15.0], z, x);
+        let post = made::cylinder(&foot, mm(5.0), mm(30.0), &doc).unwrap().body;
+        let part = |whole: &Brep| {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            boolean(whole, &block, BooleanOp::Intersect, &mut cx)
+                .unwrap()
+                .body
+        };
+        let (one, two) = (part(&ball), part(&post));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{gap} {proofs:?}");
+            let left = built([&one, &two], BooleanOp::Subtract, proofs, want, &what);
+            assert_eq!(left, "", "{what}");
+        }
+    }
+}
+
+/// A ball and a post off their touch, cut to blocks one of whose sides runs through the touch, or
+/// that end above it. Read as touching there the side's edges were cut away from where the walls
+/// cross them, or a touch was told that neither face has: these are asked for as stored, and are
+/// the clean bodies they were (`read_touch`). The volumes are integrated from the walls' formulas.
+#[test]
+fn a_block_with_a_side_through_the_touch_or_clear_of_it_is_cut_as_stored() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let through = [[0.0, 1.0], [-1.0, 1.0]];
+    for (far, gap, [[y0, y1], [z0, z1]], common, join) in [
+        (
+            1e4,
+            -3e-11,
+            through,
+            3.916_249_700_631_4,
+            3.949_854_718_618_7,
+        ),
+        (
+            0.0,
+            1e-11,
+            [[-1.0, 1.0], [2e-4, 8e-4]],
+            0.002_359_756_503_199_9,
+            0.002_379_969_875_512,
+        ),
+    ] {
+        let at = place(true, far);
+        let ball = made::sphere(&frame(&at, [0.0; 3], z, x), mm(10.0), &doc);
+        let ball = ball.unwrap().body;
+        let foot = frame(&at, [5.0 + gap, 0.0, -15.0], z, x);
+        let post = made::cylinder(&foot, mm(5.0), mm(30.0), &doc).unwrap().body;
+        let block = made::block(
+            &frame(&at, [8.0, y0, z0], z, x),
+            [4.0, y1 - y0, z1 - z0].map(mm),
+            &doc,
+        );
+        let block = block.unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let part = |whole: &Brep| {
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(whole, &block, BooleanOp::Intersect, &mut cx);
+                done.unwrap().body
+            };
+            let pair = [&part(&ball), &part(&post)];
+            for (op, want) in [(BooleanOp::Intersect, common), (BooleanOp::Union, join)] {
+                let what = format!("{gap} {op:?} {proofs:?}");
+                assert_eq!(built(pair, op, proofs, want, &what), "", "{what}");
+            }
+        }
+    }
+}

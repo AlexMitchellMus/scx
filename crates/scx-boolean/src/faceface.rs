@@ -9044,6 +9044,19 @@ fn pairs<'o>(
         if lens == analytic::ThinLens::Cross && crate::removed::leaning(sa, sb) {
             out.crossed.insert([fa, fb]);
         }
+        // A ball or a rod that touches a rod as designed is stored a rounding off it. A join and
+        // a common part take the touch's curves. A cut asks for the walls as stored, which gives
+        // the touch only within the radius' own rounding: both its faces lie on one side of the
+        // touch, so past that a gap the stored numbers do hold would be told as a pinch, and no
+        // reading of the numbers tells it from a touch (PF10301, PF10309).
+        let places = if found.pinch.is_some_and(|p| !p.parts()) {
+            let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
+                .ok_or_else(unbounded)?;
+            let res = ops.a.resolution();
+            crate::read_touch::places([face_a, face_b], [&ua, &ub], reach, res, budget, stop)?
+        } else {
+            analytic::Places::AsStored
+        };
         // perf: the pair's class once more, only for a cone and a cylinder.
         let crescent = crate::crescent::touch([face_a, face_b], reach);
         if let Some(SharedCrescent::Along(line)) = crescent {
@@ -9060,7 +9073,7 @@ fn pairs<'o>(
                 pa_acc,
                 pb_acc,
                 touched.rims(ops, Side::A, face_a, face_b),
-                lens,
+                (lens, places),
                 over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));

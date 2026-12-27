@@ -861,6 +861,10 @@ pub(super) struct Clip<'a> {
     tol: f64,
     /// Where each surface goes on over a seam of its face ([`super::Beyond`]).
     beyond: [Over<'a>; 2],
+    /// How walls a rounding off their touch are read.
+    places: super::Places,
+    /// The document's own tolerance, without what the faces' recorded accuracy adds to `tol`.
+    zone: f64,
 }
 
 impl<'a> Clip<'a> {
@@ -870,7 +874,35 @@ impl<'a> Clip<'a> {
             b,
             tol,
             beyond: [Over::of(&()), Over::of(&())],
+            places: super::Places::AsStored,
+            zone: 0.0,
         }
+    }
+
+    /// The same pair, its places read as `places` says in a document of the tolerance `zone`.
+    pub(super) fn placed(self, places: super::Places, zone: f64) -> Self {
+        Self {
+            places,
+            zone,
+            ..self
+        }
+    }
+
+    /// Whether walls no more than their coordinates' rounding off a touch are read as touching.
+    pub(super) fn rounded(&self) -> bool {
+        self.places == super::Places::Rounded
+    }
+
+    /// Whether a section proved near the touch's curves is given as those, past the rounding of the
+    /// ball's radius too.
+    pub(super) fn stated(&self) -> bool {
+        self.places == super::Places::Stated
+    }
+
+    /// The most a caller that does not ask for walls read as touching may be told a section stands
+    /// from the touch's curves: half the document's own tolerance, however coarse the faces' accuracy is.
+    pub(super) fn ceiling(&self) -> f64 {
+        0.5 * self.zone
     }
 
     /// The same pair, each surface going on over `beyond` past the seams of its own extent: read

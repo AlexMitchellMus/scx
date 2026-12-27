@@ -4964,6 +4964,7 @@ impl Work<'_, '_> {
             self.res,
             analytic::Rims::default(),
             analytic::ThinLens::Touch,
+            analytic::Places::AsStored,
             beyond,
         );
         let touch = match &met {
