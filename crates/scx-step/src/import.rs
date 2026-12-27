@@ -604,6 +604,15 @@ pub enum TreeFault {
     /// done, or no work is left for a copy. What its cause names is of the bodies it is done on, not
     /// of the file.
     Boolean(Box<BooleanError>),
+    /// This operation and those of the same kind before it, each done on what the one before gives,
+    /// are done as one, and that is refused or not done. Which of them it is for is not known
+    /// (row PF10454).
+    Joined {
+        /// How many operations, this one the last.
+        operations: usize,
+        /// Why. What it names is of the bodies they are done on, not of the file.
+        cause: Box<BooleanError>,
+    },
     /// The solid by faces is not built.
     Operand(Box<BuildError>),
     /// The solid by faces is built, with this many findings of the import check: no operation is
@@ -626,7 +635,7 @@ impl TreeFault {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Boolean(e) => e.kind(),
+            Self::Boolean(e) | Self::Joined { cause: e, .. } => e.kind(),
             Self::Operand(e) => e.kind(),
             Self::Copy(e) => e.kind(),
             Self::Unfinished(_) | Self::Unsound(_) | Self::Unbounded | Self::Empty => {
@@ -639,7 +648,7 @@ impl TreeFault {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Boolean(e) => e.name(),
+            Self::Boolean(e) | Self::Joined { cause: e, .. } => e.name(),
             Self::Operand(e) => e.name(),
             Self::Copy(e) => e.name(),
             Self::Unfinished(e) => e.name(),
@@ -654,6 +663,10 @@ impl fmt::Display for TreeFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Boolean(e) => write!(f, "{e}"),
+            Self::Joined { operations, cause } => write!(
+                f,
+                "one of the {operations} operations done together up to this one: {cause}"
+            ),
             Self::Operand(e) => write!(f, "{e}"),
             Self::Copy(e) => write!(f, "the copy cannot be moved: {e}"),
             Self::Unfinished(e) => write!(f, "the copy is not valid: {e}"),
@@ -1455,7 +1468,7 @@ impl scx_brep::Located for Apart {
 impl scx_brep::Located for TreeFault {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Boolean(c0) => c0.loci(),
+            Self::Boolean(c0) | Self::Joined { cause: c0, .. } => c0.loci(),
             Self::Operand(c0) => c0.loci(),
             Self::Copy(c0) => c0.loci(),
             Self::Unfinished(c0) => c0.loci(),

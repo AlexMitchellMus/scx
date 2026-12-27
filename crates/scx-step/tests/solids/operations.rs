@@ -5,10 +5,11 @@
 use std::f64::consts::PI;
 use std::fmt::Write;
 
+use scx_brep::op::Removal;
 use scx_num::error::ErrorKind;
 use scx_p21::P21Error;
 use scx_p21::error::Limit;
-use scx_step::{BuildError, MAX_TREE_DEPTH, MAX_TREE_NODES, TreeFault};
+use scx_step::{BuildError, MAX_TREE_DEPTH, MAX_TREE_NODES, Note, TreeFault};
 
 use super::faults::{beside, fault};
 use super::*;
@@ -97,6 +98,12 @@ fn a_block_less_a_cylinder_that_touches_its_sides() {
         assert!(
             b.findings.list.is_empty() && full.list.is_empty(),
             "{full:?}"
+        );
+        // The body says what was left out: a wall along each line, opened.
+        let removed = b.body.removed();
+        assert!(
+            !removed.is_empty() && removed.iter().all(|r| r.how == Removal::Opened),
+            "{removed:?}"
         );
         let mm = unit.mm();
         let volume = (6000.0 - 500.0 * PI) * mm * mm * mm;
@@ -465,8 +472,9 @@ fn a_node_that_is_not_built() {
     }
 }
 
-/// Of several operations of one kind, the one that is refused is named: here the second of three
-/// leaves less of a cube than a body can be.
+/// Several operations of one kind are done as one. Where that is refused, the last of them is named
+/// with how many there are, once, and an operation that is done by itself is named itself: here the
+/// second of three leaves less of a cube than a body can be.
 #[test]
 fn the_operation_that_is_refused() {
     let hole = "=RIGHT_CIRCULAR_CYLINDER('',#48,12.,1.);\n";
@@ -479,11 +487,58 @@ fn the_operation_that_is_refused() {
         block(450, PLAIN, [1e-5, 0.0, 0.0], [10.0; 3]).replace("#450=", "#45=")
     );
     let why = unbuilt(&rooted("BOOLEAN_RESULT('',.DIFFERENCE.,#42,#46)", &more));
-    let BuildError::Tree { entity: 42, cause } = &why else {
+    let BuildError::Tree { entity: 41, cause } = &why else {
+        panic!("{why:?}");
+    };
+    let TreeFault::Joined { operations: 3, .. } = cause else {
+        panic!("{why:?}");
+    };
+    assert_eq!(why.name(), "thinner_than_resolution");
+    assert!(why.to_string().contains("3 operations"), "{why}");
+    let more = format!(
+        "#47=BOOLEAN_RESULT('',.DIFFERENCE.,#51,#45);\n{}\n",
+        block(450, PLAIN, [1e-5, 0.0, 0.0], [10.0; 3]).replace("#450=", "#45=")
+    );
+    let why = unbuilt(&rooted("BOOLEAN_RESULT('',.UNION.,#47,#52)", &more));
+    let BuildError::Tree { entity: 47, cause } = &why else {
         panic!("{why:?}");
     };
     assert!(matches!(cause, TreeFault::Boolean(_)), "{why:?}");
     assert_eq!(why.name(), "thinner_than_resolution");
+}
+
+/// A ring in a tree whose hole its constructor would close is named itself, and so is one that an
+/// area turned about an axis makes. What is noted of such an area names it, not the whole solid.
+#[test]
+fn a_ring_in_a_tree_that_closes() {
+    let turned = |x: f64, radius: f64, angle: f64| {
+        format!(
+            "#42=REVOLVED_AREA_SOLID('',#70,#81,{angle:?});
+#70=CURVE_BOUNDED_SURFACE('',#71,(#72),.F.);\n#71=PLANE('',#30);
+#72=OUTER_BOUNDARY_CURVE('',(#73),.F.);
+#73=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#74);\n#74=CIRCLE('',#75,{radius:?});
+#75=AXIS2_PLACEMENT_3D('',#76,$,$);\n#76=CARTESIAN_POINT('',({x:?},7.,0.));
+#80=DIRECTION('',(0.,1.,0.));\n#81=AXIS1_PLACEMENT('',#32,#80);\n"
+        )
+    };
+    let root = "BOOLEAN_RESULT('',.UNION.,#53,#42)";
+    let torus = "#42=TORUS('',#31,10.,9.9999999);\n".to_owned();
+    for ring in [torus, turned(10.0, 9.9999999, 2.0 * PI)] {
+        let why = unbuilt(&rooted(root, &ring));
+        assert!(
+            matches!(why, BuildError::RingCloses { entity: 42, .. }),
+            "{why:?}"
+        );
+    }
+    // Near enough a whole turn to be one, and noted.
+    let written = 2.0 * PI - 9e-6;
+    let got = read(&rooted(root, &turned(10.0, 2.0, written)));
+    let b = got.built.iter().find(|b| b.entity == 40).unwrap();
+    let [Note::TurnClosed { solid: 42, .. }] = b.notes[..] else {
+        panic!("{:?}", b.notes);
+    };
+    let volume = 1000.0 + 80.0 * PI * PI;
+    near(measure(&b.body).volume, volume, volume, "volume");
 }
 
 /// A build that is stopped or runs out of its budget says so and gives no body, whatever it had

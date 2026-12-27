@@ -456,9 +456,9 @@ impl Space {
 ///
 /// # Errors
 ///
-/// [`BuildError::Tree`] with the operation that refuses, the solid by faces that is not built or
-/// not sound, or an operation that leaves nothing of the whole; the errors of [`super::made`]. Each
-/// names its node. [`BuildError::Cancelled`] once `cx.stop` is set.
+/// [`BuildError::Tree`] with the operation that is refused, the last where several are done as one
+/// ([`TreeFault::Joined`]), the solid by faces that is not built or not sound, or an operation that
+/// leaves nothing of the whole; the errors of [`super::made`]. Each names its node. [`BuildError::Cancelled`] once `cx.stop` is set.
 pub(super) fn build(
     ex: &Exchange,
     body: &ImportedBody,
@@ -612,6 +612,11 @@ fn copy(body: &Brep, by: &Affine, doc: Document) -> Result<Brep, TreeFault> {
 
 /// What `operator` makes of `first` and each of `rest` in turn, these with the entity of the
 /// operation. An operation on nothing is none for `scx-boolean`, and one on a half space a cut.
+///
+/// # Errors
+///
+/// [`BuildError::Tree`] with the operation that is refused; [`TreeFault::Joined`] with the last of
+/// several that are done as one.
 fn operate(
     operator: SolidOperator,
     first: &Space,
@@ -671,31 +676,26 @@ fn operate(
     }
     let bodies = others.iter().filter_map(|(n, of)| Some((*n, of.body()?)));
     let bodies: Vec<(u64, &Brep)> = bodies.collect();
-    // Several of one kind are one operation. Where that is refused, it does not say by which of
-    // them, and may be for what none has alone: each half of them is then done by itself.
-    let mut parts = vec![&bodies[..]];
-    while let Some(part) = parts.pop() {
-        let so_far = made.as_ref().unwrap_or(first);
-        let next = if let [(_, by)] = part {
-            metered(cx, left, |cx| boolean(so_far, by, op, cx).map(done))
-        } else if part.is_empty() {
-            break;
-        } else {
-            let all: Vec<&Brep> = part.iter().map(|(_, b)| *b).collect();
-            metered(cx, left, |cx| boolean_all(so_far, &all, op, cx).map(done))
-        };
-        match (next, part) {
-            (Ok(Some(next)), _) => made = Some(next),
-            (Ok(None), _) => return Ok(Space::Empty),
-            (Err(BooleanError::Cancelled), _) => return Err(BuildError::Cancelled),
-            (Err(why), [(node, _)]) => return Err(of_boolean(*node, why)),
-            (Err(_), _) => {
-                let (before, after) = part.split_at(part.len() / 2);
-                parts.extend([after, before]);
-            }
+    let so_far = made.as_ref().unwrap_or(first);
+    let done = match &bodies[..] {
+        [] => return Ok(Space::Body(made.unwrap_or_else(|| first.clone()))),
+        [(node, by)] => metered(cx, left, |cx| boolean(so_far, by, op, cx).map(done))
+            .map_err(|why| of_boolean(*node, why)),
+        // Several of one kind are one operation, done once. Where that is refused, it does not say
+        // by which of them.
+        [.., (last, _)] => {
+            let all: Vec<&Brep> = bodies.iter().map(|(_, b)| *b).collect();
+            let done = metered(cx, left, |cx| boolean_all(so_far, &all, op, cx).map(done));
+            done.map_err(|why| match why {
+                BooleanError::Cancelled => BuildError::Cancelled,
+                cause => {
+                    let (operations, cause) = (all.len(), Box::new(cause));
+                    BuildError::tree(*last, TreeFault::Joined { operations, cause })
+                }
+            })
         }
-    }
-    Ok(Space::Body(made.unwrap_or_else(|| first.clone())))
+    };
+    Ok(done?.map_or(Space::Empty, Space::Body))
 }
 
 /// What is left by an operation, where that is something, and its work.
