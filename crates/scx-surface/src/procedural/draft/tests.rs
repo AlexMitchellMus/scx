@@ -823,6 +823,52 @@ fn a_closed_walls_far_turns_are_read_as_they_are_enclosed() {
     }
 }
 
+/// Row PF10765 (#1011): from `2^51` turns out on the turns of a parameter cannot be counted, and the
+/// enclosures were read about another place of the wall. `%` is exact, so it says where `u` lies.
+#[test]
+fn a_closed_wall_is_held_however_many_turns_out() {
+    let k = vec![0.0, 0.0, 0.0, 0.275, 0.55, 0.825, 1.1, 1.1, 1.1];
+    let k = KnotVector::new(2, k).unwrap();
+    let pts = [
+        [0.5, 0.5],
+        [0.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, -1.0],
+        [1.0, 0.0],
+        [0.5, 0.5],
+    ];
+    let pts = pts.map(|[x, y]| [x, y, 0.0]).to_vec();
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let holds = |b: Vec3<Ivl>, x: Vec3| {
+        let one = |b: Ivl, x: f64| b.lo - 1e-12 <= x && x <= b.hi + 1e-12;
+        one(b.x, x.x) && one(b.y, x.y) && one(b.z, x.z)
+    };
+    for slope in [0.0, 0.05] {
+        let s = wall(&g, ext(0.0, 1.1), slope, 1.0).unwrap();
+        let surf = crate::Surface::from(s.clone());
+        for far in [1e14_f64, 1e16, 3e17, 1e19, 1e30] {
+            for u in [far, -far] {
+                let place = Point2::new(u.rem_euclid(1.1), 0.5);
+                let e = Extent2d::from_bounds(u, 0.4, u.next_up(), 0.6).unwrap();
+                let at = s.point(place);
+                assert!(surf.box_over(e).unwrap().contains_point(at, 1e-12), "{u}");
+                let jet = s.jet::<1>(place, [Approach::Above; 2]);
+                let [su, sv] = [(1, 0), (0, 1)].map(|(i, j)| jet.get(i, j).unwrap());
+                if let Some(n) = surf.normal_over(e) {
+                    assert!(holds(n, su.cross(sv)), "{u}: {n:?}");
+                }
+                for d in [Vec3::X, Vec3::new(0.6, 0.8, 0.0)] {
+                    let r = surf.along(d, e).unwrap();
+                    for (r, x) in [(r.range, at.to_vec()), (r.du, su), (r.dv, sv)] {
+                        let x = x.dot(d);
+                        assert!(r.lo - 1e-12 <= x && x <= r.hi + 1e-12, "{u}: {r:?} {x}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Row PF8949: past its generator's knots a wall that closes is its own turn again, as its
 /// domain's period says and as the pin's `EvalSurface::wrap` reads a closed spline: the point,
 /// the jet and every enclosure. The closed quadratic's last span runs on through
