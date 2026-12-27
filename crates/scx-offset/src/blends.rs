@@ -579,6 +579,16 @@ fn found_each(
             together.extend([c.face, n.face]);
         }
     }
+    // One that other faces cut along its rails does not go with them: what holds its cuts to the
+    // result ([`cuts::held`]) does not read a linked round (rows `PF9490`, `PF9819`).
+    for c in out.iter().filter(|c| together.contains(&c.face)) {
+        for _ in body.face(c.face).into_iter().flat_map(scx_brep::Face::uses) {
+            step()?;
+        }
+        if !cuts::walls(body, c).is_empty() {
+            return Err(unsupported(c.face, BlendWhy::Chain));
+        }
+    }
     for c in &mut out {
         c.linked |= together.contains(&c.face);
     }
