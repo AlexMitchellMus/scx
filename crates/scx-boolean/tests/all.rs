@@ -89,6 +89,7 @@ mod interference_pin;
 mod intersect;
 mod join;
 mod join_slit;
+mod keyway_and_stops;
 mod leaning_gap;
 mod leaning_rims;
 mod lens_chain;
