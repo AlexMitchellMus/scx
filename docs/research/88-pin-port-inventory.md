@@ -174366,3 +174366,28 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - Work: the spans are read once for all pairs, one unit each, and a pair visits its own edges' only. Every read is charged, and the stop is asked at each.
 - solidcore traces the pair, so the pin method of `SharedCut` is `none`.
 - Tests: scx-make `sweep_opposite_arcs.rs` (the author's, and one for what a sweep owes); scx-boolean `leaning_halves.rs`, `rim_along_wall.rs`. sampled: `SharedCut`. retries: none. slow-downs: up to a few hundred units for a pair of such walls with rims on one plane; no more than 10,000 where the images have to be measured.
+
+## PF9811 as built (12-27): two flat nets on each other
+Faults of nets met while PR #602 (row `PF9581`) was judged and reviewed. All are main's own.
+- **Told apart.** A union of two twins side by side asks how the two walls that lie on each other meet. Far out each block rounds its own corners, and `scx_ssi::analytic::flat::coplanar` read one net as a sweep of its
+  side against the other's plane: it crossed that plane along a line of its rounding alone, and where that line fell past the wall's rim the pair was answered `Empty`, apart, and `lies_on`, with no bound for it, ended
+  in `ThinWall`. Two trims that share a side at `2^40` mm were told apart too, their side rounded four coincidences short of itself. Where either net holds the other within a quarter of the coincidence both are now read
+  as planes, about one of their own corners, and share what the two planes' rectangles do, cut on the plane that holds the other. (A strip narrower than the coincidence lies on any plane through it, so cut on the
+  strip's own plane a wall 100 mm off read as touching it.) Where the two normals part by more than 60 degrees the pair goes on as before.
+- **`Empty` is proved:** by a plane between the two nets, every corner of both trims enclosed on its own side of it (`paired::apart`), whichever route answers. No gap between rounded rectangles says it.
+- **Told to touch past the coincidence.** A rectangle stands off its net by up to a quarter of the coincidence, and a touch was cut with all of it as slack, so a piece could pair points up to 1.15 times the coincidence
+  apart, and more where a net's knots are too coarse to name them. Every piece of two rectangle nets, by either route, is now measured on the nets as stored (`analytic/paired.rs`): the gap over a piece is a mixture of the
+  gaps of the two bilinear maps' polar forms at pairs of its vertices, so the widest of those bounds it.
+- **Where a touch ends.** A touch is taken to twice the coincidence and halved until each part is proved within, or each of its two sides is proved apart from all of the other's. What is proved neither way at a cut is
+  measured on both nets, the rounding of the parameters in it: more than half the coincidence, and no piece is given. This is said of the open parts of a touch taken up here, not that every touch of two nets is found whole. (Knots from `2^40` cut a touch eight coincidences short, from `2^45` five hundred.)
+- What is not proved goes to the general method, past every other closed route but the exact certificate of one surface.
+- **Open knots.** Both readers take a net's corners at the ends of its domain. From the first knot to the last, as main read them, a net on knots `[-1, 0, 1, 2]` was its own middle third, and one that shares its side or a
+  quarter of it was `Empty` with that net first; blocks on such knots that overlap were refused, `ThinWall`.
+- **Not covered** (row `PF10502`): a flat net against any other net is not measured; where the two rectangles share a sliver, more than a thousandth of the coincidence wide, the piece is that sliver, and a touch going on past it is not
+  added.
+- **Tables** (before the open knots, on clamped nets alone) against main c17f2a3c4e with `PF10048`, results by place to 5e6 mm, `Prove` and `Sample` counted apart: of 12,330 results 274 of the 280 refused unions of net twins build, right and clean; nothing else
+  changes, there or in 480 rims at the origin.
+- **Still refused:** 6 of the 280 unions, from 7e5 out, `Unsupported(Nurbs .. EdgeSurface)` (row `PF10049`).
+- Tests, scx-ssi: `rectangle_nets_that_lie_on_each_other_far_out_are_never_apart`, `a_strip_too_narrow_to_have_a_plane_is_not_on_a_wall_far_above_it`,
+  `a_sheared_wall_touches_its_neighbour_only_within_the_coincidence`, `no_piece_of_two_flat_nets_pairs_points_past_the_coincidence`, `two_trims_far_out_that_share_a_side_touch_along_it`,
+  `a_touch_is_not_cut_short_by_coarse_knots`, `nets_on_unclamped_knots_meet_as_on_clamped_ones`. sampled: none new. retries: none. slow-downs: none known (at most 512 parts looked at for one touch).
