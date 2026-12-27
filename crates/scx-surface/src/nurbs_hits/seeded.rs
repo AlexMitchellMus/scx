@@ -74,7 +74,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Halt, Job, Search, TOUCH_REL, a_turn_on, order};
+use super::{Halt, Job, Search, TOUCH_REL, a_turn_on, order, proved_apart};
 use crate::gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
@@ -672,7 +672,7 @@ impl Search<'_> {
     }
 
     /// `roots` without those a stretch of `stretches` holds: inside it (on a closed curve,
-    /// also a turn on, as [`Self::stretches`] joins one across the start), or within `tol` of
+    /// also a turn on, as [`Self::stretches`] joins one across the start), or not [`proved_apart`] from
     /// one of its ends with the curve by the face from there on to it ([`Self::one_visit`]).
     /// `false` where that is proved neither way: the certified search's to answer.
     fn outside(
@@ -689,7 +689,7 @@ impl Search<'_> {
                     continue 'roots;
                 }
                 for e in [t.min(), t.max()] {
-                    if (self.c.point(e) - self.c.point(r.t)).length() > self.tol {
+                    if proved_apart(self.c, [e, r.t], self.tol) {
                         continue;
                     }
                     let near = [(self, r.uv.to_array())];
@@ -1120,12 +1120,12 @@ impl Search<'_> {
     }
 
     /// What the curve does from the root `l` on to the next one, `r`: on a closed curve `across` its
-    /// start, `l` the last and `r` the first of the turn. Two within `tol` of each other
-    /// in space are one place or two by proof alone ([`Self::one_visit`]). Two farther apart are of
-    /// one run where the curve's middle between them lies within `tol` of the surface, the pin's
-    /// sample ([`Self::one_run`], owed with the seeds, `Owed::CurveSurfaceSeeds`); where the
-    /// middle of either half is proved off the surface all the same, that sample is wrong. A way out
-    /// that misses the middle and both of those is not seen.
+    /// start, `l` the last and `r` the first of the turn. Two not proved farther than `tol` from each
+    /// other in space ([`proved_apart`]) are one place or two by proof alone ([`Self::one_visit`]).
+    /// Two proved farther are of one run where the curve's middle between them lies within `tol` of
+    /// the surface, the pin's sample ([`Self::one_run`], owed with the seeds,
+    /// `Owed::CurveSurfaceSeeds`); where the middle of either half is proved off the surface all the
+    /// same, that sample is wrong. A way out that misses the middle and both of those is not seen.
     // perf: two more feet for two roots of one run
     fn between(
         &self,
@@ -1158,9 +1158,9 @@ impl Search<'_> {
         })
     }
 
-    /// Whether two roots are within `tol` of each other in space.
+    /// Whether two roots are not proved farther than `tol` from each other in space.
     fn close(&self, l: &Root, r: &Root) -> bool {
-        (self.c.point(l.t) - self.c.point(r.t)).length() <= self.tol
+        !proved_apart(self.c, [l.t, r.t], self.tol)
     }
 
     /// [`Self::between`] of two groups of roots taken as one each, where they meet: the root `l` that
@@ -1395,7 +1395,7 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
 
-    use super::super::Search;
+    use super::super::{Search, proved_apart};
     use super::{Between, Cell, Local, Reading, Root};
     use crate::intersect::{
         Contact, CurveSurfaceHit, intersect_curve_ranged, intersect_curve_ranged_seeded,
@@ -2426,6 +2426,73 @@ mod tests {
             panic!("{got:?}")
         };
         assert!(((b - a).length() - 1.5 * tol).abs() < 1e-3 * tol, "{got:?}");
+    }
+
+    /// A curve of degree 1 through `(4 + t / 524288, 4, z)` at each `(t, z)`: the places at 0 and at
+    /// [`NEARLY`] lie a hair within 1e-6 of each other, the stored points a rounding farther.
+    fn slow(at: &[(f64, f64)]) -> (Curve, Extent1d) {
+        let (a, b) = (at[0].0, at[at.len() - 1].0);
+        let mut knots = vec![a];
+        knots.extend(at.iter().map(|&(t, _)| t));
+        knots.push(b);
+        let points = at.iter().map(|&(t, z)| [4.0 + t / 524_288.0, 4.0, z]);
+        let k = KnotVector::new(1, knots).unwrap();
+        let c = Curve::from(NurbsCurve::new(k, points.collect(), None).unwrap());
+        let gap = (c.point(NEARLY) - c.point(0.0)).length();
+        assert!(NEARLY / 524_288.0 < 1e-6 && 1e-6 < gap, "{gap:e}");
+        (c, Extent1d::new(a, b).unwrap())
+    }
+
+    const NEARLY: f64 = 0.524_287_999_999_947_6;
+
+    /// t2's review 1344O (PF9667): two roots a hair within the tolerance of each other, their stored
+    /// points a rounding farther, and the curve four tolerances out for a moment between them, where
+    /// no sample falls. Asked by proof, they are two contacts; by the samples they were one overlap.
+    #[test]
+    fn a_way_out_between_roots_a_rounding_past_the_tolerance_is_found() {
+        let c = slow(&[
+            (0.0, 0.0),
+            (1.0 / 32.0, 0.0),
+            (1.0 / 16.0, 4e-6),
+            (3.0 / 32.0, 0.0),
+            (1.0, 0.0),
+        ])
+        .0;
+        let ce = Extent1d::new(0.0, NEARLY).unwrap();
+        let got = places(&(c, ce), &[0.0, NEARLY]).unwrap();
+        assert!(
+            matches!(got[..], [(_, Contact::Crossing), (_, Contact::Crossing)]),
+            "{got:?}"
+        );
+    }
+
+    /// The same two places on a curve that stays on the sheet: a contact told at both is one, and a
+    /// root at the second is of a stretch that ends at the first. Places two tolerances apart are
+    /// proved apart.
+    #[test]
+    fn places_a_rounding_past_the_tolerance_are_one_where_the_curve_stays() {
+        let (c, ce) = slow(&[(-1.0, 0.0), (2.0, 0.0)]);
+        assert!(!proved_apart(&c, [0.0, NEARLY], 1e-6));
+        assert!(proved_apart(&c, [0.0, 2.0 * NEARLY], 1e-6));
+        let s = sheet(0.0);
+        let Surface::Nurbs(n) = &s else { panic!() };
+        let hulls = s.hulls().unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let stop = Stop::new();
+        let search = Search::new(&c, &ce, n, &hulls, clip, 1e-6, &stop).unwrap();
+        let [first, second] = [0.0, NEARLY].map(|t| {
+            let [u, v] = search.float_foot(t, [4.0, 4.0]).unwrap();
+            let uv = Point2::new(u, v);
+            let gap = search.gap(uv, t);
+            Root { t, uv, gap }
+        });
+        let budget = &mut Budget::unlimited();
+        let told = [first, second].map(|r| search.point_hit(r.t, r.uv, Contact::Crossing).unwrap());
+        assert_eq!(search.dedup(told.to_vec(), budget).unwrap().len(), 1);
+        let mut roots = vec![second];
+        let stretch = Extent1d::new(-1.0, 0.0).unwrap();
+        assert!(search.outside(&mut roots, &[stretch], budget).unwrap());
+        assert!(roots.is_empty());
     }
 
     /// t2's review 1342C (PF9667): a thin ellipse through a flat wall at two places 0.77 tolerances

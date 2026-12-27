@@ -480,11 +480,11 @@ fn intersect_core(
         }
     }
     found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
-    // Whether two places of the curve, of two parts, are one contact: within `tol` of one another, and
-    // the curve stays by one part or the other between them (as [`Search::dedup`] asks in one part).
+    // Whether two places of the curve, of two parts, are one contact: not [`proved_apart`], and the curve
+    // stays by one part or the other between them (as [`Search::dedup`] asks in one part).
     let mut near = |at: [f64; 2], ks: [usize; 2], known: &[Point2]| {
         let [x, y] = at;
-        if c.point(x).distance(c.point(y)) > tol {
+        if proved_apart(c, [x, y], tol) {
             return Ok(false);
         }
         let clips = ks
@@ -716,10 +716,10 @@ fn intersect_in(
     let mut apart: Vec<CurveSurfaceHit> = Vec::new();
     for h in hits {
         match h {
-            CurveSurfaceHit::Point { t, uv, point, .. } => {
+            CurveSurfaceHit::Point { t, uv, .. } => {
                 let mut held = along.iter().any(|a| a.min() <= t && t <= a.max());
                 for e in along.iter().flat_map(|a| [a.min(), a.max()]) {
-                    if !held && c.point(e).distance(point) <= tol {
+                    if !held && !proved_apart(c, [e, t], tol) {
                         let at = [e.min(t), e.max(t)];
                         held = one_contact(c, ce, (s, n), [clip], tol, at, &[uv], budget, stop)?;
                     }
@@ -1588,6 +1588,24 @@ const EDGE_PARTS: f64 = 64.0;
 #[must_use]
 pub fn end_reach(tol: f64) -> f64 {
     (Ivl::from(tol) * Ivl::from(1.0 + 1.0 / EDGE_PARTS)).lo
+}
+
+/// Whether the curve's places at `x` and `y` are proved farther than `tol` from one another: the two
+/// stored points, and the true ones they are rounded from. The stored points' distance alone does
+/// not say it: two places a hair within `tol` can be read a rounding past it (PF9667, t2's review
+/// 1344O). Two not proved apart are asked by proof whether they are one contact.
+// perf: the two places' enclosures, only where the stored points are farther than `tol`
+fn proved_apart(c: &Curve, [x, y]: [f64; 2], tol: f64) -> bool {
+    let (p, q) = (c.point(x), c.point(y));
+    if p.distance(q) <= tol {
+        return false;
+    }
+    let held = |t: f64, p: Point3| {
+        let c = c.point_over(Ivl::from(t));
+        [(c.x, p.x), (c.y, p.y), (c.z, p.z)].map(|(c, p)| c.hull(Ivl::from(p)))
+    };
+    let tol = Ivl::from(tol);
+    distance_squared(held(x, p), held(y, q)).lo > (tol * tol).hi
 }
 
 /// `t` a turn on: the sum is rounded, and so is the turn (`TAU` is the number below it).
@@ -4975,7 +4993,7 @@ impl<'a> Search<'a> {
     }
 
     /// The hits in order, a point left out where it is an earlier one's contact told again (a knot
-    /// line's, the seam's, the next patch's grown box's copy of it): within `tol` of it, and the
+    /// line's, the seam's, the next patch's grown box's copy of it): not [`proved_apart`] from it, and the
     /// curve does not leave the face between the two ([`Self::one_visit`]). A tangent wins over a
     /// crossing. The place alone does not say it (PF9667): a curve bent tighter than `tol` comes
     /// back to within `tol` of a contact it has left, and that is a second contact, at its own `t`.
@@ -4990,25 +5008,19 @@ impl<'a> Search<'a> {
     ) -> Result<Vec<CurveSurfaceHit>, Halt> {
         let mut out: Vec<CurveSurfaceHit> = Vec::with_capacity(hits.len());
         'hits: for h in hits {
-            if let CurveSurfaceHit::Point {
-                t,
-                uv,
-                point,
-                contact,
-            } = h
-            {
+            if let CurveSurfaceHit::Point { t, uv, contact, .. } = h {
                 // the last first: the copies of a contact stand together
                 for o in out.iter_mut().rev() {
                     let CurveSurfaceHit::Point {
                         t: s,
                         uv: su,
-                        point: p,
                         contact: c,
+                        ..
                     } = o
                     else {
                         continue;
                     };
-                    if (*p - point).length() > self.tol {
+                    if proved_apart(self.c, [*s, t], self.tol) {
                         continue;
                     }
                     let near = [*su, uv].map(|x| (self, x.to_array()));
