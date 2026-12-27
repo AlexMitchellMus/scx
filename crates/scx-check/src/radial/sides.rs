@@ -234,6 +234,17 @@ impl Form {
         Some([self.yy, self.zz].map(|x| Ivl::from(x.mag()) / twice))
     }
 
+    /// The widest `y` read on a cone's own nappe, `bend` its [`Form::bends`] across the edge:
+    /// each of `ky y` and `kz z`, `z` at most `2 bend y^2`, takes under half of the least radius
+    /// off it ([`Form::sheet`] asks it). It is what bounds `y` where `zz` is 0, on a cone as
+    /// wide at its foot as it is high: its section square to a ruling is a parabola.
+    fn room(&self, bend: Ivl) -> f64 {
+        let Some((low, [ky, kz])) = self.nappe else {
+            return f64::INFINITY;
+        };
+        (0.45 * low / ky).min(sqrt(0.45 * low / (2.0 * kz * bend.hi)))
+    }
+
     /// The face's one root over `|y| <= reach`, bounded. The form reads
     /// `z = -(c0 + 2 cy y + yy y^2 + (2 yz y + zz z) z) / (2 cz)`; with `P(y)` the bound of the
     /// terms without `z` and `Z = 2 P(reach)`, the right side takes `|z| <= Z` into itself and
@@ -363,7 +374,9 @@ fn part(a: &Form, b: &Form) -> Option<Parting> {
     let ([ya, za], [yb, zb]) = (a.bends()?, b.bends()?);
     let rest = iv(8.0) * (za * ya * ya + zb * yb * yb);
     let bend = (za * ya).hi.max((zb * yb).hi);
-    let reach = sqrt(0.5 * least.lo / rest.hi).min(sqrt(0.0625 / bend));
+    let reach = (sqrt(0.5 * least.lo / rest.hi).min(sqrt(0.0625 / bend)))
+        .min(a.room(ya))
+        .min(b.room(yb));
     if !(reach > 0.0 && reach.is_finite()) {
         return None;
     }
@@ -487,7 +500,6 @@ fn supported(
     let Over::Read(angles) = over(w, contact, [mid, mid]) else {
         return None;
     };
-    let faces: Vec<_> = edge.uses().map(scx_brep::Use::face).collect();
     for (q, angle) in w.pairs.iter().zip(&angles).filter(|(q, _)| q.tied()) {
         let (a, b) = (w.legs.get(q.a)?, w.legs.get(q.b)?);
         let (cone, i, plane, turn) = match (a.surface, b.surface) {
@@ -501,7 +513,9 @@ fn supported(
         if first == last {
             return None;
         }
-        let uv = faces.get(i)?.uv_cover()?;
+        let id = w.legs.get(i)?.fin.face;
+        let mut faces = edge.uses().map(scx_brep::Use::face);
+        let uv = faces.find(|f| f.id() == id)?.uv_cover()?;
         let side = support(cone, plane, [uv.y_min(), uv.y_max()], contact)?;
         // From the plane's leaving direction (normal cross tangent times sense),
         // a positive turn about the edge points along its normal times sense.
@@ -858,6 +872,73 @@ mod tests {
             assert_eq!(at(n * -1.), Some(1.));
             assert_eq!(at(n + Vec3::X * 0.1), None);
         }
+    }
+
+    /// The side [`support`] gives holds on every circle of the face, against the circles read
+    /// point by point: steep and flat cones, opening and closing, either sense, their heights
+    /// ending at the tip, a rounding past it and well on the other nappe, the plane turned
+    /// about the ruling and moved off it, near the origin and far from it.
+    #[test]
+    fn a_support_is_given_only_where_every_circle_stands_to_its_side() {
+        let contact = Length::from_mm(1e-5);
+        let (mut given, mut withheld) = (0, 0);
+        for (angle, sense) in [
+            (0.01, Sense::Forward),
+            (-0.5, Sense::Forward),
+            (0.5, Sense::Reversed),
+            (-1.4, Sense::Reversed),
+        ] {
+            for far in [0.0, 1e5] {
+                let f = Frame::new(
+                    Point3::new(far, -far, 0.5 * far),
+                    Vec3::new(1.0, 2.0, 3.0),
+                    Vec3::X,
+                );
+                let c = Cone::new(f.unwrap(), Length::from_mm(2.0), angle, sense).unwrap();
+                let (tip, away) = (c.pole(), angle.signum());
+                let on = |u: f64, v: f64| c.point(scx_num::vector2d::Point2::new(u, v));
+                let wide = tip.v + away * 6.0;
+                let t = (on(0.3, wide) - tip.point).normalized().unwrap().as_vec();
+                let round = on(0.3 + 1e-3, wide) - on(0.3 - 1e-3, wide);
+                let n = t.cross(round).normalized().unwrap().as_vec();
+                for turned in [0.0, 1e-6, -1e-4, 1e-2, -0.3] {
+                    for off in [0.0, 5e-6, -5e-6, 3e-5, -3e-5] {
+                        let m = n * scx_num::fmath::cos(turned)
+                            + t.cross(n) * scx_num::fmath::sin(turned);
+                        let frame = Frame::new(tip.point + m * off, m, t).unwrap();
+                        let plane = scx_surface::Plane::new(frame);
+                        for past in [0.0, 1e-9, 1e-3, 2.0] {
+                            let near = tip.v - away * past;
+                            let heights = [near.min(wide), near.max(wide)];
+                            let got = support(&c, &plane, heights, contact);
+                            let what = format!("{angle} {sense:?} {far} {turned} {off} {past}");
+                            if turned == 0.0 && off == 0.0 && past <= 1e-9 {
+                                assert!(got.is_some(), "{what}");
+                            }
+                            let Some(side) = got else {
+                                withheld += 1;
+                                continue;
+                            };
+                            given += 1;
+                            let mut least = f64::INFINITY;
+                            for i in 0..=24 {
+                                let v = near + (wide - near) * f64::from(i) / 24.0;
+                                for j in 0..=200 {
+                                    // round the ruling, where the plane is nearest, and all round
+                                    let x = f64::from(j - 100) / 100.0;
+                                    for u in [0.3 + 0.5 * x, 0.3 + 0.5 * x * x * x] {
+                                        let p = on(u.rem_euclid(1.0), v);
+                                        least = least.min(side * (p - frame.origin()).dot(m));
+                                    }
+                                }
+                            }
+                            assert!(least >= -contact.mm() - 1e-9, "{what}: {least}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(given > 100 && withheld > 300, "{given} {withheld}");
     }
 
     /// PF3412: a steep cone (radius 1000, slope -1000) read near its apex, where the radius law
