@@ -2802,7 +2802,7 @@ mod nets;
 mod turn;
 pub(crate) use aside::Aside;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
-pub(crate) use turn::{Turn, a_round_stops, heal, heal_picked, prepare_turn};
+pub(crate) use turn::{Recut, Turn, a_round_stops, heal, heal_picked, prepare_turn};
 
 // When two old round faces share an edge they meet directly. A swept
 // turn would put a new face between them. Recover that choice only at

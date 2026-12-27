@@ -1,23 +1,76 @@
 // Written for solidcorex. Apache-2.0.
-//! A bevel on a circular edge can end on a clipping plane. Once
-//! that plane misses the smaller parallel, the old triple point
-//! is gone. Cut the same cone on the moved stock, then put back
-//! the round on the other side of the cap.
-use super::super::{BlendWhy, Route, unsupported};
-use super::{AskSize, Brep, Carried, Cx, Done, FaceId, Length, OffsetError, Section, Surface};
+//! A bevel on a circular edge clipped by a flat runs out on that flat, or, where its small circle
+//! passes inside the flat, stops on a triangle square to it. Which of the two is known before
+//! anything is cut: the wall and the cone stand still, so the circle's radius at the moved cap and
+//! the flat's distance from the axis there are read off the request ([`Recut::plan`]). Where a stop
+//! is lost or gained the bevel comes off, the stock is moved, and the same cone is cut again, with
+//! the round on the other side of the cap put back after it. Every other edit keeps its route.
+use super::super::{BlendWhy, Moves, Picks, Route, found, unsupported};
+use super::{
+    AskSize, Brep, Carried, Cx, Done, FaceId, Length, OffsetError, OwnSurfaces, Section, Surface,
+    Turn,
+};
 use crate::thin::outward_plane;
 use scx_brep::{EdgeShape, Face};
-use scx_curve::Curve;
-use scx_local::{LocalError, LocalRefusal, Moved, ReplaceRefusal};
+use scx_curve::{Circle, Curve};
+use scx_local::Moved;
+use scx_num::error::ErrorKind;
 use scx_num::vector3d::{Point3, Vec3};
 
+/// How far two stored unit directions may part and still be one: the rounding of a turn.
 const EPS: f64 = 128. * f64::EPSILON;
-struct Land {
+
+/// A bevel of equal setbacks between a flat cap and a cylinder, clipped by a flat at each end.
+struct Land<'a> {
     face: FaceId,
     cap: FaceId,
     wall: FaceId,
-    tips: Vec<FaceId>,
-    contact: Option<[FaceId; 2]>,
+    /// The small circle, on the cap.
+    near: &'a Circle,
+    /// The cap's outward normal.
+    axis: Vec3,
+    /// The setback.
+    width: f64,
+    /// The clipping flat of each end, with the triangle the bevel stops on.
+    ends: [(FaceId, Option<FaceId>); 2],
+}
+
+/// How a bevel ends at a clipping flat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The flat cuts the small circle.
+    Through,
+    /// The small circle meets the flat in one point, to the body's zone: no stop is made.
+    Touching,
+    /// The small circle passes inside the flat: the bevel stops on a triangle.
+    Stopped,
+}
+
+impl End {
+    /// The end of a bevel whose small circle, of `radius` about `center`, lies in the plane square
+    /// to `axis`, at the flat through `p` with outward normal `n`. The distance is that of the line
+    /// the flat cuts in that plane: a leaning flat is read at the cap's own height. `None` where
+    /// the flat is parallel to the cap, or leaves the axis no room.
+    fn at(
+        (p, n): (Point3, Vec3),
+        (center, axis, radius): (Point3, Vec3, f64),
+        zone: f64,
+    ) -> Option<Self> {
+        let sine = n.cross(axis).length();
+        if sine <= EPS {
+            return None;
+        }
+        let away = (p - center).dot(n) / sine;
+        (away > zone).then(|| {
+            if (away - radius).abs() <= zone {
+                Self::Touching
+            } else if away > radius {
+                Self::Stopped
+            } else {
+                Self::Through
+            }
+        })
+    }
 }
 
 fn across<'a>(body: &'a Brep, edge: scx_brep::Edge<'a>, id: FaceId) -> Option<Face<'a>> {
@@ -84,48 +137,8 @@ fn stop(body: &Brep, face: Face<'_>, tip: Face<'_>, cap: FaceId) -> Option<FaceI
     foot.then_some(side?)
 }
 
-fn adjacent<'a>(body: &'a Brep, gap: &[FaceId]) -> Option<Face<'a>> {
-    let mut cone = None;
-    for id in gap {
-        let face = body.face(*id)?;
-        if matches!(face.surface(), Surface::Cone(_)) {
-            return Some(face);
-        }
-        if triangle(face) {
-            for u in face.uses() {
-                let other = across(body, u.edge(), *id)?;
-                if matches!(other.surface(), Surface::Cone(_)) {
-                    if cone.is_some_and(|c: Face<'_>| c.id() != other.id()) {
-                        return None;
-                    }
-                    cone = Some(other);
-                }
-            }
-        }
-    }
-    cone
-}
-
-fn read(body: &Brep, err: &OffsetError) -> Option<Land> {
-    let OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(why))) = err else {
-        return None;
-    };
-    let (face, gap) = match why {
-        ReplaceRefusal::GapDoesNotClose { faces, .. } if (2..=3).contains(&faces.len()) => {
-            (adjacent(body, faces)?, faces.as_slice())
-        }
-        // At tangency a vertex can still be placed. The old trim can
-        // then double back on itself. Require a contact on the new
-        // stock before trying a fresh trim of this very cone.
-        ReplaceRefusal::LoopCrossesItself { face } | ReplaceRefusal::LoopsUnchecked { face } => {
-            (body.face(*face)?, &[][..])
-        }
-        _ => return None,
-    };
-    recognize(body, face, gap)
-}
-
-fn recognize(body: &Brep, face: Face<'_>, gap: &[FaceId]) -> Option<Land> {
+/// `face` read as such a bevel.
+fn recognize<'a>(body: &'a Brep, face: Face<'a>) -> Option<Land<'a>> {
     let Surface::Cone(cone) = face.surface() else {
         return None;
     };
@@ -192,328 +205,298 @@ fn recognize(body: &Brep, face: Face<'_>, gap: &[FaceId]) -> Option<Land> {
     if first == second || tips.len() > 2 || tips.iter().any(|(_, s)| !sides.contains(s)) {
         return None;
     }
-    let touches = if gap.is_empty() {
-        tips.is_empty()
-    } else if gap.len() == 2 {
-        tips.iter()
-            .any(|(tip, side)| gap.contains(tip) && (gap.contains(side) || gap.contains(&cap.id())))
-    } else if !gap.contains(&face.id()) {
-        tips.len() == 2 && gap.contains(&cap.id()) && tips.iter().all(|(tip, _)| gap.contains(tip))
-    } else {
-        gap.contains(&cap.id()) && sides.iter().any(|id| gap.contains(id))
+    let tip = |side| {
+        let mut own = tips.iter().filter(|t| t.1 == side).map(|t| t.0);
+        let tip = own.next();
+        own.next().is_none().then_some((side, tip))
     };
-    let (_, n) = outward_plane(cap)?;
-    let width = (near.frame().origin() - far.frame().origin()).dot(n);
+    let (_, axis) = outward_plane(cap)?;
+    let width = (near.frame().origin() - far.frame().origin()).dot(axis);
     let zone = body.resolution().zone().mm();
-    if !touches
-        || cone.radius().mm() <= zone
-        || n.cross(cone.frame().z().as_vec()).length() > EPS
+    if cone.radius().mm() <= zone
+        || axis.cross(cone.frame().z().as_vec()).length() > EPS
         || width <= zone
         || (far.radius().mm() - near.radius().mm() - width).abs() > zone
     {
         return None;
     }
     Some(Land {
-        contact: gap.is_empty().then_some([*first, *second]),
         face: face.id(),
         cap: cap.id(),
         wall: wall.id(),
-        tips: tips.into_iter().map(|(id, _)| id).collect(),
+        near,
+        axis,
+        width,
+        ends: [tip(*first)?, tip(*second)?],
     })
 }
 
-pub(super) fn retry(
-    body: &Brep,
-    carried: &[Carried],
-    error: OffsetError,
-    cx: &mut Cx<'_>,
-    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>,
-) -> Result<Done<Moved>, OffsetError> {
-    let Some(land) = read(body, &error) else {
-        return Err(error);
-    };
-    recut(body, carried, land, error, cx, step)
-}
-
-// In the cap plane, compare the radius with the distance to the
-// line cut by the side. The two planes need not be perpendicular.
-fn touches(side: Face<'_>, shift: f64, center: Point3, axis: Vec3, radius: f64, zone: f64) -> bool {
-    let Some((point, normal)) = outward_plane(side) else {
-        return false;
-    };
-    let sine = normal.cross(axis).length();
-    sine > EPS && (((point - center).dot(normal) + shift).abs() / sine - radius).abs() <= zone
-}
-
-/// A clipping plane tangent to the small circle leaves no transverse
-/// intersection to follow. Recognize this event on the original body
-/// before tracing the old trim into the contact. The distance is
-/// measured again on the edited stock before the bevel is rebuilt.
-fn grazing(body: &Brep, picked: FaceId, distance: impl FnOnce() -> Option<Length>) -> Option<Land> {
-    let source = body.face(picked)?;
-    outward_plane(source)?;
-    let mut cones = source.uses().filter_map(|u| {
-        let f = across(body, u.edge(), picked)?;
-        matches!(f.surface(), Surface::Cone(_)).then_some(f)
-    });
-    let cone = cones.next()?;
-    if cones.any(|other| other.id() != cone.id()) {
-        return None;
-    }
-    let land = recognize(body, cone, &[])?;
-    let sides @ [a, b] = land.contact?;
-    // Where the cuts share a corner, the shrinking parallel can
-    // cross that corner and split before either line is tangent.
-    // The full taper section must decide which arcs survive there.
-    if body
-        .face(a)?
-        .uses()
-        .any(|u| u.edge().fins().any(|f| f.face == b))
-    {
-        return None;
-    }
-    if picked != land.cap && !sides.contains(&picked) {
-        return None;
-    }
-    let delta = distance()?.mm();
-    let zone = body.resolution().zone().mm();
-    if delta <= zone {
-        return None;
-    }
-    let cap = body.face(land.cap)?;
-    let (_, axis) = outward_plane(cap)?;
-    let rim = cone
-        .uses()
-        .find(|u| u.edge().fins().any(|f| f.face == land.cap))?;
-    let EdgeShape::Curve {
-        curve: Curve::Circle(c),
-        ..
-    } = rim.edge().shape()
-    else {
-        return None;
-    };
-    let lift = if picked == land.cap { delta } else { 0. };
-    let center = c.frame().origin() + axis * lift;
-    let radius = c.radius().mm() - lift;
-    if radius <= zone {
-        return None;
-    }
-    for id in sides {
-        if picked != land.cap && id != picked {
-            continue;
+impl Land<'_> {
+    /// Whether `faces`, each going out by its distance in `by`, change how an end of the bevel is
+    /// made. `None` where the bevel or its wall moves too, or is not left as such a bevel: those
+    /// are other edits.
+    fn changes(&self, body: &Brep, by: &[(FaceId, Length)]) -> Option<bool> {
+        let zone = body.resolution().zone().mm();
+        let out = |id| by.iter().find(|m| m.0 == id).map_or(0., |m| m.1.mm());
+        let picked = |id| by.iter().any(|m| m.0 == id);
+        let [(a, _), (b, _)] = self.ends;
+        // Where the two flats share an edge the small circle can pass their corner and part
+        // before it touches either: the section of the whole taper decides which arcs stay.
+        let corner = body
+            .face(a)?
+            .uses()
+            .any(|u| u.edge().fins().any(|f| f.face == b));
+        if corner
+            || picked(self.face)
+            || picked(self.wall)
+            || self.ends.iter().any(|e| e.1.is_some_and(picked))
+        {
+            return None;
         }
-        let shift = if id == picked { delta } else { 0. };
-        if touches(body.face(id)?, shift, center, axis, radius, zone) {
-            return Some(land);
+        let lift = out(self.cap);
+        let center = self.near.frame().origin();
+        let radius = self.near.radius().mm();
+        if radius - lift <= zone || self.width + lift <= zone {
+            return None;
         }
+        let mut changed = false;
+        for (side, tip) in self.ends {
+            let (p, n) = outward_plane(body.face(side)?)?;
+            let was = End::at((p, n), (center, self.axis, radius), zone)?;
+            if (was == End::Stopped) != tip.is_some() {
+                return None;
+            }
+            let small = (center + self.axis * lift, self.axis, radius - lift);
+            changed |= was != End::at((p + n * out(side), n), small, zone)?;
+        }
+        Some(changed)
     }
-    None
 }
 
-impl Land {
-    fn supports(&self, carried: &[Carried]) -> bool {
-        match carried {
+/// An edit that changes how a clipped bevel ends, with what comes off for it.
+pub(crate) struct Recut {
+    face: FaceId,
+    cap: FaceId,
+    wall: FaceId,
+    tips: Vec<FaceId>,
+    /// The round on the other side of the cap, put back after the bevel.
+    round: Vec<Carried>,
+}
+
+impl Recut {
+    /// The recut the move of `faces` by the distances `levels` needs, read on the unchanged body
+    /// before anything is built. `turn` is the blends the move takes off. `None` where no end of a
+    /// bevel changes, or where the cap carries more than one round, or another bevel.
+    pub(crate) fn plan(
+        body: &Brep,
+        faces: &[FaceId],
+        turn: Option<&Turn>,
+        levels: impl FnOnce() -> Option<Vec<(FaceId, Length)>>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Self>, OffsetError> {
+        if turn.is_some_and(|t| t.corner.is_some()) {
+            return Ok(None);
+        }
+        let read = || {
+            let mut cone = None;
+            for &id in faces {
+                let face = body.face(id)?;
+                outward_plane(face)?;
+                for u in face.uses() {
+                    let Some(other) = across(body, u.edge(), id) else {
+                        continue;
+                    };
+                    if matches!(other.surface(), Surface::Cone(_))
+                        && cone.replace(other.id()).is_some_and(|c| c != other.id())
+                    {
+                        return None;
+                    }
+                }
+            }
+            let land = recognize(body, body.face(cone?)?)?;
+            land.changes(body, &levels()?)?.then_some(land)
+        };
+        let Some(land) = read() else {
+            return Ok(None);
+        };
+        // A side that moves along the round need not take it off: it is read on the cap.
+        let round = match turn {
+            Some(turn) => turn.carried.clone(),
+            None if faces.contains(&land.cap) => Vec::new(),
+            None => {
+                let before = cx.scratch.overruns();
+                let read = found(
+                    body,
+                    &OwnSurfaces::new(),
+                    &[(land.cap, Length::ZERO)],
+                    Moves::Turned,
+                    (Picks::Not, &std::collections::BTreeSet::new()),
+                    cx,
+                );
+                match read {
+                    // a reading cut short is no answer about the body
+                    Ok(_) if cx.scratch.overruns() > before => return Err(OffsetError::Exhausted),
+                    Ok(round) => round,
+                    Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        let carries = match round.as_slice() {
             [] => true,
             [round] => {
                 round.section == Section::Circle
                     && matches!(round.size, AskSize::Radius(_))
-                    && round.supports.contains(&self.cap)
-                    && !round.supports.contains(&self.wall)
+                    && round.supports.contains(&land.cap)
+                    && !round.supports.contains(&land.wall)
             }
             _ => false,
-        }
+        };
+        Ok(carries.then(|| Self {
+            face: land.face,
+            cap: land.cap,
+            wall: land.wall,
+            tips: land.ends.iter().filter_map(|e| e.1).collect(),
+            round,
+        }))
     }
-}
 
-impl super::Turn {
-    pub(crate) fn at_contact(
+    /// The edit: the bevel, its stops and the round off `body`, `step` on what is left, and both
+    /// cut again on it. A refusal on the way is the answer.
+    pub(crate) fn build(
+        self,
         body: &Brep,
         faces: &[FaceId],
-        turn: Option<&Self>,
-        distance: impl FnOnce() -> Option<Length>,
         cx: &mut Cx<'_>,
         step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>,
-    ) -> Result<Option<Done<Moved>>, OffsetError> {
-        let [picked] = faces else {
-            return Ok(None);
-        };
-        if turn.is_some_and(|t| t.corner.is_some()) {
-            return Ok(None);
-        }
-        let Some(land) = grazing(body, *picked, distance) else {
-            return Ok(None);
-        };
-        let carried = turn.map_or(&[][..], |t| t.carried.as_slice());
-        if !land.supports(carried) {
-            return Ok(None);
-        }
-        let error = unsupported(land.face, BlendWhy::Supports);
-        recut(body, carried, land, error, cx, step).map(Some)
-    }
-}
-
-fn recut(
-    body: &Brep,
-    carried: &[Carried],
-    land: Land,
-    error: OffsetError,
-    cx: &mut Cx<'_>,
-    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>,
-) -> Result<Done<Moved>, OffsetError> {
-    let mut budget = cx.budget();
-    // A side moving along the round may not have had to carry it.
-    // Read the cap on the original body before stripping both together.
-    let following = if carried.is_empty() {
-        cx.metered(&mut budget, |cx| {
-            super::prepare_turn(body, &[land.cap], &[], cx)
-        })?
-    } else {
-        None
-    };
-    let carried = if let Some(extra) = &following {
-        if extra.corner.is_some() {
-            return Err(error);
-        }
-        extra.carried.as_slice()
-    } else {
-        carried
-    };
-    if !land.supports(carried) {
-        return Err(error);
-    }
-    let bad = || unsupported(land.face, BlendWhy::Supports);
-    // Removing these in sequence can require proving clearance from a
-    // wall which is itself part of the repair. Heal them in one call.
-    let mut gone = land.tips;
-    gone.push(land.face);
-    gone.extend(carried.iter().map(|r| r.face));
-    let mut removed = crate::direct::stage(
-        cx,
-        &mut budget,
-        |cx| scx_local::delete_picks_alone(body, &gone, cx).map_err(OffsetError::Local),
-        |out| Some(&out.report),
-    )?;
-    for id in carried
-        .iter()
-        .flat_map(|r| r.supports)
-        .chain([land.wall, land.cap])
-    {
-        if removed.changes.faces.kept(id) != [id]
-            || removed.body.face(id).map(Face::surface) != body.face(id).map(Face::surface)
-        {
-            return Err(bad());
-        }
-    }
-    cx.metered(&mut budget, |cx| crate::join::gate(&mut removed.body, cx))?;
-    let moved = cx.metered(&mut budget, |cx| step(&removed.body, cx))?;
-    let (p, n) = outward_plane(moved.body.face(land.cap).ok_or_else(bad)?).ok_or_else(bad)?;
-    let (_, before) = outward_plane(body.face(land.cap).ok_or_else(bad)?).ok_or_else(bad)?;
-    if n.cross(before).length() > EPS
-        || n.dot(before) <= 0.
-        || moved.body.face(land.wall).map(Face::surface) != body.face(land.wall).map(Face::surface)
-    {
-        return Err(bad());
-    }
-    // A split or a second rim between these supports would make the
-    // edge to chamfer ambiguous. The wall also has to be unchanged.
-    {
-        let cap = moved.body.face(land.cap).ok_or_else(bad)?;
-        let mut rails = cap
-            .uses()
-            .filter(|u| u.edge().fins().any(|f| f.face == land.wall));
-        if !rails.next().is_some_and(|u| {
-            matches!(
-                u.edge().shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Circle(_),
-                    ..
-                }
-            )
-        }) || rails.next().is_some()
-        {
-            return Err(bad());
-        }
-    }
-    let old = body.face(land.face).ok_or_else(bad)?;
-    let far = old
-        .uses()
-        .find(|u| u.edge().fins().any(|f| f.face == land.wall))
-        .ok_or_else(bad)?;
-    // The old outer rail fixes the cone in space. Copying the
-    // original setback would move the cone along with the cap.
-    let width = (p - far.start().point()).dot(n);
-    if width <= body.resolution().zone().mm() {
-        return Err(bad());
-    }
-    if let Some(sides) = land.contact {
-        let EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            ..
-        } = far.edge().shape()
-        else {
-            return Err(error);
-        };
-        let center = c.frame().origin() + n * width;
-        let radius = c.radius().mm() - width;
-        let zone = body.resolution().zone().mm();
-        if radius <= zone
-            || !sides.into_iter().any(|side| {
-                moved
-                    .body
-                    .face(side)
-                    .is_some_and(|f| touches(f, 0., center, n, radius, zone))
-            })
-        {
-            return Err(error);
-        }
-    }
-    let carry = Carried {
-        face: land.face,
-        supports: [land.wall, land.cap],
-        size: AskSize::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(width))),
-        section: Section::Chord,
-        route: Route::Reblend,
-        linked: false,
-        picked: false,
-        stretches: None,
-    };
-    let stock = removed.kind().then(moved);
-    let cut = cx.metered(&mut budget, |cx| {
-        super::rebuild(
-            body,
-            &super::OwnSurfaces::new(),
-            &[carry],
-            stock,
-            (&[], super::Offsetting::Faces, super::MixedPatch::Current),
+    ) -> Result<Done<Moved>, OffsetError> {
+        let land = self;
+        let carried = land.round.as_slice();
+        let mut budget = cx.budget();
+        let bad = || unsupported(land.face, BlendWhy::Supports);
+        // Removing these in sequence can require proving clearance from a
+        // wall which is itself part of the repair. Heal them in one call.
+        let mut gone = land.tips;
+        gone.push(land.face);
+        gone.extend(carried.iter().map(|r| r.face));
+        super::super::flat_end::include(body, carried, faces, &mut gone, cx)?;
+        let mut removed = crate::direct::stage(
             cx,
-            |_, _| Ok(None),
-        )
-    })?;
-    let out = if carried.is_empty() {
-        cut
-    } else {
-        cx.metered(&mut budget, |cx| {
-            super::apply_turn(
+            &mut budget,
+            |cx| scx_local::delete_picks_alone(body, &gone, cx).map_err(OffsetError::Local),
+            |out| Some(&out.report),
+        )?;
+        for id in carried
+            .iter()
+            .flat_map(|r| r.supports)
+            .chain([land.wall, land.cap])
+            .chain(faces.iter().copied())
+        {
+            if removed.changes.faces.kept(id) != [id]
+                || removed.body.face(id).map(Face::surface) != body.face(id).map(Face::surface)
+            {
+                return Err(bad());
+            }
+        }
+        cx.metered(&mut budget, |cx| crate::join::gate(&mut removed.body, cx))?;
+        let moved = cx.metered(&mut budget, |cx| step(&removed.body, cx))?;
+        let (p, n) = outward_plane(moved.body.face(land.cap).ok_or_else(bad)?).ok_or_else(bad)?;
+        let (_, before) = outward_plane(body.face(land.cap).ok_or_else(bad)?).ok_or_else(bad)?;
+        if n.cross(before).length() > EPS
+            || n.dot(before) <= 0.
+            || moved.body.face(land.wall).map(Face::surface)
+                != body.face(land.wall).map(Face::surface)
+        {
+            return Err(bad());
+        }
+        // A split or a second rim between these supports would make the
+        // edge to chamfer ambiguous. The wall also has to be unchanged.
+        {
+            let cap = moved.body.face(land.cap).ok_or_else(bad)?;
+            let mut rails = cap
+                .uses()
+                .filter(|u| u.edge().fins().any(|f| f.face == land.wall));
+            if !rails.next().is_some_and(|u| {
+                matches!(
+                    u.edge().shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                )
+            }) || rails.next().is_some()
+            {
+                return Err(bad());
+            }
+        }
+        let old = body.face(land.face).ok_or_else(bad)?;
+        // The old outer rail fixes the cone in space: the original setback would move the cone
+        // along with the cap. Its circle is exact, a vertex on it is not.
+        let foot = old
+            .uses()
+            .filter(|u| u.edge().fins().any(|f| f.face == land.wall))
+            .find_map(|u| match u.edge().shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => Some(c.frame().origin()),
+                _ => None,
+            })
+            .ok_or_else(bad)?;
+        let width = (p - foot).dot(n);
+        if width <= body.resolution().zone().mm() {
+            return Err(bad());
+        }
+        let carry = Carried {
+            face: land.face,
+            supports: [land.wall, land.cap],
+            size: AskSize::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(width))),
+            section: Section::Chord,
+            route: Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        let stock = removed.kind().then(moved);
+        let cut = cx.metered(&mut budget, |cx| {
+            super::rebuild(
                 body,
-                carried,
-                cut,
-                (&[], super::MixedPatch::Current),
+                &OwnSurfaces::new(),
+                &[carry],
+                stock,
+                (&[], super::Offsetting::Faces, super::MixedPatch::Current),
                 cx,
                 |_, _| Ok(None),
             )
-        })?
-    };
-    let fresh = out.changes.faces.kept(land.face);
-    let [new] = fresh.as_slice() else {
-        return Err(bad());
-    };
-    let now = out.body.face(*new).ok_or_else(bad)?.surface();
-    let extent = out.body.bounding_box().ok_or_else(bad)?;
-    if !matches!(now, Surface::Cone(_))
-        || !scx_surface::same_surface(old.surface(), now, &extent, body.resolution())
-        || !scx_surface::same_surface(now, old.surface(), &extent, body.resolution())
-    {
-        return Err(bad());
+        })?;
+        let out = if carried.is_empty() {
+            cut
+        } else {
+            cx.metered(&mut budget, |cx| {
+                super::apply_turn(
+                    body,
+                    carried,
+                    cut,
+                    (&[], super::MixedPatch::Current),
+                    cx,
+                    |_, _| Ok(None),
+                )
+            })?
+        };
+        let fresh = out.changes.faces.kept(land.face);
+        let [new] = fresh.as_slice() else {
+            return Err(bad());
+        };
+        let now = out.body.face(*new).ok_or_else(bad)?.surface();
+        let extent = out.body.bounding_box().ok_or_else(bad)?;
+        if !matches!(now, Surface::Cone(_))
+            || !scx_surface::same_surface(old.surface(), now, &extent, body.resolution())
+            || !scx_surface::same_surface(now, old.surface(), &extent, body.resolution())
+        {
+            return Err(bad());
+        }
+        Ok(out)
     }
-    Ok(out)
 }

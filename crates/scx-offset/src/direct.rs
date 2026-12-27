@@ -324,21 +324,14 @@ fn edit(
         let turn = cx.metered(&mut budget, |cx| {
             crate::blends::prepare_turn(body, faces, &[], cx)
         })?;
-        if let Some(done) = cx.metered(&mut budget, |cx| {
-            crate::blends::Turn::at_contact(
-                body,
-                faces,
-                turn.as_ref(),
-                || levels(body, faces, request)?.first().map(|p| p.1),
-                cx,
-                step,
-            )
-        })? {
-            return Ok(done);
-        }
-        cx.metered(&mut budget, |cx| match turn {
-            Some(turn) => turn.once(body, cx, step),
-            None => crate::blends::Turn::without(body, cx, step),
+        let recut = cx.metered(&mut budget, |cx| {
+            let by = || levels(body, faces, request);
+            crate::blends::Recut::plan(body, faces, turn.as_ref(), by, cx)
+        })?;
+        cx.metered(&mut budget, |cx| match (recut, turn) {
+            (Some(recut), _) => recut.build(body, faces, cx, step),
+            (None, Some(turn)) => turn.once(body, cx, step),
+            (None, None) => step(body, cx),
         })
     })
 }
@@ -1037,26 +1030,16 @@ impl Prepared<'_> {
         }
         let turn = self.turn.as_ref().map_err(Clone::clone)?.as_ref();
         if self.chamfers.is_empty()
-            && let Some(done) = cx.metered(&mut budget, |cx| {
-                crate::blends::Turn::at_contact(
-                    body,
-                    &self.faces,
-                    turn,
-                    || {
-                        levels(body, &self.faces, Request::Motion(by))?
-                            .first()
-                            .map(|p| p.1)
-                    },
-                    cx,
-                    step,
-                )
+            && let Some(recut) = cx.metered(&mut budget, |cx| {
+                let by = || levels(body, &self.faces, Request::Motion(by));
+                crate::blends::Recut::plan(body, &self.faces, turn, by, cx)
             })?
         {
-            return Ok(done);
+            return cx.metered(&mut budget, |cx| recut.build(body, &self.faces, cx, step));
         }
         match turn {
             Some(turn) => turn.apply(body, cx, step),
-            None => crate::blends::Turn::without(body, cx, step),
+            None => step(body, cx),
         }
     }
 }
