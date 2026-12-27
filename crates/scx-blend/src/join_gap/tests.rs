@@ -557,6 +557,13 @@ fn a_curvature_over_a_square_is_bounded_from_above() {
         }
     }
     assert_eq!(over_square(1e-320, 1e-160), f64::INFINITY);
+    // a square past the doubles, and a quotient below them, are not 0
+    let two = |e: i32| fmath::powi(2.0, e);
+    assert_eq!(over_square(two(521), two(520)), f64::INFINITY);
+    assert_eq!(over_square(two(-1000), two(100)), f64::INFINITY);
+    assert_eq!(over_square(1.0, 1e-200), f64::INFINITY);
+    assert_eq!(over_square(f64::NAN, 1.0), f64::INFINITY);
+    assert_eq!(over_square(0.0, two(520)), 0.0);
 }
 
 /// A parabola leaving its vertex square to its axis: `(x, y) = (b t, a t^2)` has the curvature

@@ -111,13 +111,19 @@ fn up(x: f64, n: usize) -> f64 {
 /// At least `num / den^2`, for a non-negative `num` and a positive `den` (the pin's
 /// `over_square`): the square, the quotient and the multiplication in [`up`] are three
 /// roundings. The square is never rounded up on its own, as that takes the quotient below the
-/// exact one. Infinite where the square is too small for its rounding to be relative.
+/// exact one. Infinite where the square or the quotient leaves the normal doubles, where a
+/// rounding is not relative; 0 only for `num` 0.
 fn over_square(num: f64, den: f64) -> f64 {
-    let square = den * den;
-    if square < f64::MIN_POSITIVE {
-        return f64::INFINITY;
+    if num == 0.0 && den > 0.0 {
+        return 0.0;
     }
-    up(num / square, 3)
+    let square = den * den;
+    let quotient = num / square;
+    if square.is_normal() && quotient.is_normal() {
+        up(quotient, 3)
+    } else {
+        f64::INFINITY
+    }
 }
 
 /// The angle (radians) below which two blends of offsets up to `size` may share one section
