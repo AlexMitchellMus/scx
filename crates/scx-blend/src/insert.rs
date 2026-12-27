@@ -21422,11 +21422,12 @@ fn joined_on(mut pieces: Vec<FreePiece>) -> Vec<FreePiece> {
     pieces
 }
 
-/// Row `PF5212`: a loop's `uses` moved by whole periods of `domain`, each to start in uv where
+/// Row `PF5212`: a loop's `uses` moved by whole periods of `surface`, each to start in uv where
 /// the one before it ends: uses chained from different sources (a face's own and a rail's
 /// pcurves, each charted alone) may lie on different turns of a periodic surface. `None` where
 /// a pcurve has no exact move ([`scx_brep::pcurve::shifted`]).
-fn in_one_window(mut uses: Vec<EdgeUse>, domain: &UvDomain) -> Option<Vec<EdgeUse>> {
+fn in_one_window(mut uses: Vec<EdgeUse>, surface: &Surface) -> Option<Vec<EdgeUse>> {
+    let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     if periods == [None, None] {
         return Some(uses);
@@ -21448,12 +21449,10 @@ fn in_one_window(mut uses: Vec<EdgeUse>, domain: &UvDomain) -> Option<Vec<EdgeUs
         let w = |g: f64, p: Option<f64>| p.map_or(0.0, |p| (g / p).round());
         let m = [w(gap.x, periods[0]), w(gap.y, periods[1])];
         if m != [0.0, 0.0] {
-            match &mut u.geom {
-                UseGeom::Pcurve { curve, .. } => {
-                    *curve = scx_brep::pcurve::shifted(curve, m, periods)?;
-                }
-                UseGeom::Point(_) => return None,
+            if matches!(u.geom, UseGeom::Point(_)) {
+                return None;
             }
+            scx_brep::pcurve::move_use(surface, u, m)?;
         }
         last = end(u, false)?;
     }
@@ -26329,7 +26328,7 @@ impl Insert<'_> {
                 lp.extend(uses);
             }
             loops.push(LoopRecord::new(
-                in_one_window(lp, &rec.surface.domain()).ok_or_else(|| bad.clone())?,
+                in_one_window(lp, &rec.surface).ok_or_else(|| bad.clone())?,
             ));
         }
         if !free.is_empty() {
@@ -26415,8 +26414,8 @@ impl Insert<'_> {
             return Ok(news);
         }
         for u in &mut news {
-            if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
-                *curve = scx_brep::pcurve::shifted(curve, m, periods).ok_or_else(bad)?;
+            if matches!(u.geom, UseGeom::Pcurve { .. }) {
+                scx_brep::pcurve::move_use(face.surface(), u, m).ok_or_else(bad)?;
             }
         }
         Ok(news)
@@ -27465,7 +27464,7 @@ impl Insert<'_> {
             .and_then(|f| f.get(lr))
             .copied()
             .ok_or_else(|| bad.clone())?;
-        if !fit_loop(&mut uses, 0, &surface.domain()) {
+        if !fit_loop(&mut uses, 0, surface) {
             return Err(face_bad(like_id));
         }
         if cf.pole {
@@ -27645,7 +27644,6 @@ impl Insert<'_> {
         let Some((li, k)) = at else {
             return Ok(());
         };
-        let domain = rec.surface.domain();
         let gone = rec
             .loops
             .get(li)
@@ -27657,7 +27655,7 @@ impl Insert<'_> {
             .edit_face(face, |r| {
                 r.loops
                     .get_mut(li)
-                    .and_then(|l| pole_mend(&mut l.uses, k, &domain))
+                    .and_then(|l| pole_mend(&mut l.uses, k, &r.surface))
             })
             .flatten()
             .ok_or_else(|| bad.clone())?;
@@ -28786,7 +28784,7 @@ impl Insert<'_> {
                 },
             ),
         ];
-        if !fit_loop(&mut uses, 0, &surface.domain()) {
+        if !fit_loop(&mut uses, 0, &surface) {
             return Err(InsertError::Loop { face: l.face });
         }
         turn_outer(&mut uses, &surface, l.face)?;
@@ -32829,7 +32827,7 @@ impl Insert<'_> {
         if let Some(before) = rec.loops.get(li).and_then(|l| l.uses.get(k - 1)) {
             let mut run = vec![before.clone()];
             run.append(&mut news);
-            if !fit_loop(&mut run, 0, &rec.surface.domain()) {
+            if !fit_loop(&mut run, 0, &rec.surface) {
                 return Err(bad);
             }
             news = run.split_off(1);
@@ -33498,9 +33496,9 @@ impl Insert<'_> {
             // the use after it is fitted round, then the pole's segment closes it
             Some(k) => {
                 let at = if k == 0 { 0 } else { uses.len() - 1 - n_start };
-                pole_loop(&mut uses, at, &surface.domain())
+                pole_loop(&mut uses, at, surface)
             }
-            None => fit_loop(&mut uses, 0, &surface.domain()),
+            None => fit_loop(&mut uses, 0, surface),
         };
         if !fitted {
             return Err(InsertError::Loop { face: rail0.face() });
@@ -36433,7 +36431,7 @@ impl Insert<'_> {
                 .filter_map(|k| l.uses.get((anchor + k) % n).cloned())
                 .collect();
             let was = order.clone();
-            if !fit_loop_on(&mut order, &domain, |u| new.contains(&u.edge)) {
+            if !fit_loop_on(&mut order, &rec.surface, |u| new.contains(&u.edge)) {
                 return Err(bad);
             }
             for (u, was) in order.iter_mut().zip(&was) {
@@ -37527,13 +37525,13 @@ fn uv_ends(u: &EdgeUse) -> Option<[Point2; 2]> {
 /// Fits the loop round from the use after `at` (a pole's, row `BL31b`), then makes the
 /// pole's use the segment along the pole line from where the loop arrives to where it
 /// leaves, over `[0, 1]`; `false` where the two meet (no width) or a use cannot be moved.
-pub(crate) fn pole_loop(uses: &mut [EdgeUse], at: usize, domain: &UvDomain) -> bool {
+pub(crate) fn pole_loop(uses: &mut [EdgeUse], at: usize, surface: &Surface) -> bool {
     let n = uses.len();
     if at >= n {
         return false;
     }
     uses.rotate_left(at + 1);
-    let mut ok = fit_loop_on(uses, domain, |_| true);
+    let mut ok = fit_loop_on(uses, surface, |_| true);
     let arrive = n
         .checked_sub(2)
         .and_then(|k| uses.get(k))
@@ -37575,13 +37573,13 @@ enum PoleMend {
 /// `PF974`): the loop fitted round from the use after it, then the use made the segment from
 /// where the loop arrives to where it leaves, or taken out where the two meet. `None` where
 /// a use cannot be moved.
-fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, domain: &UvDomain) -> Option<PoleMend> {
+fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, surface: &Surface) -> Option<PoleMend> {
     let n = uses.len();
     if at >= n || n < 3 {
         return None;
     }
     uses.rotate_left(at + 1);
-    let fitted = fit_loop_on(uses, domain, |_| true);
+    let fitted = fit_loop_on(uses, surface, |_| true);
     let arrive = uses.get(n - 2).and_then(uv_ends).map(|[_, b]| b);
     let leave = uses.first().and_then(uv_ends).map(|[a, _]| a);
     let out = match (fitted, arrive, leave) {
@@ -37636,8 +37634,7 @@ fn whole_turns(body: &Brep, draft: &mut Draft) -> Vec<FaceId> {
             continue;
         }
         let domain = f.record().surface.domain();
-        let periods = [domain.u.period(), domain.v.period()];
-        if periods == [None, None] {
+        if [domain.u.period(), domain.v.period()] == [None, None] {
             continue;
         }
         // a use the body's face had, on the turn the face's other loops lie on
@@ -37648,7 +37645,7 @@ fn whole_turns(body: &Brep, draft: &mut Draft) -> Vec<FaceId> {
             })
         };
         for (k, l) in f.record().loops.iter().enumerate() {
-            match whole_loop(&l.uses, periods, held) {
+            match whole_loop(&l.uses, &f.record().surface, held) {
                 Turned::Whole => {}
                 Turned::Torn => torn.push(f.id()),
                 Turned::Fitted(uses) => {
@@ -37687,7 +37684,7 @@ enum Turned {
     Fitted(Vec<EdgeUse>),
 }
 
-/// The loop `uses` with the pieces between its jumps of whole turns (`periods`) moved onto one.
+/// The loop `uses` with the pieces between its jumps of whole turns of `surface` moved onto one.
 ///
 /// A jump is a gap between a use's end and the next one's start, the last use's and the first's
 /// among them, of a whole number of turns to 1e-9 of one. No other gap is a jump or is
@@ -37698,13 +37695,11 @@ enum Turned {
 /// The pieces go onto the one that holds a use `held` says is the face's own from before, so
 /// that the loop keeps its place among the face's others; a loop with none (a new face's) onto the
 /// first use's. Where two such uses would need different moves, none is right.
-fn whole_loop(
-    uses: &[EdgeUse],
-    periods: [Option<f64>; 2],
-    held: impl Fn(&EdgeUse) -> bool,
-) -> Turned {
+fn whole_loop(uses: &[EdgeUse], surface: &Surface, held: impl Fn(&EdgeUse) -> bool) -> Turned {
     // a jump is a whole number of turns to the rounding of its uses' ends
     const NEAR: f64 = 1e-9;
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
     let jump = |a: Point2, b: Point2| -> [f64; 2] {
         let turns = |p: Option<f64>, d: f64| p.map_or(0.0, |p| d / p);
         let m = [turns(periods[0], a.x - b.x), turns(periods[1], a.y - b.y)];
@@ -37745,21 +37740,20 @@ fn whole_loop(
         if m == [0.0; 2] {
             continue;
         }
-        let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+        // with what the move rounds, on the use's record (row PF6147)
+        if matches!(u.geom, UseGeom::Point(_))
+            || scx_brep::pcurve::move_use(surface, u, m).is_none()
+        {
             return Turned::Torn;
-        };
-        let Some(moved) = scx_brep::pcurve::shifted(curve, m, periods) else {
-            return Turned::Torn;
-        };
-        *curve = moved;
+        }
     }
     Turned::Fitted(out)
 }
 
 /// Fits every use after `anchor` (a loop's first) to the end of the one before it.
-pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
+pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, surface: &Surface) -> bool {
     uses.rotate_left(anchor);
-    let ok = fit_loop_on(uses, domain, |_| true);
+    let ok = fit_loop_on(uses, surface, |_| true);
     uses.rotate_right(anchor);
     ok
 }
@@ -37768,9 +37762,11 @@ pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -
 /// nearest the end of the use before it.
 fn fit_loop_on(
     uses: &mut [EdgeUse],
-    domain: &UvDomain,
+    surface: &Surface,
     movable: impl Fn(&EdgeUse) -> bool,
 ) -> bool {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
     for k in 1..uses.len() {
         let Some(want) = uses.get(k - 1).and_then(uv_ends).map(|[_, b]| b) else {
             continue;
@@ -37782,7 +37778,6 @@ fn fit_loop_on(
         let Some([start, _]) = uv_ends(u) else {
             continue;
         };
-        let periods = [domain.u.period(), domain.v.period()];
         let turns = |period: Option<f64>, d: f64| period.map_or(0.0, |p| (d / p).round());
         let m = [
             turns(periods[0], want.x - start.x),
@@ -37791,13 +37786,11 @@ fn fit_loop_on(
         if m == [0.0, 0.0] {
             continue;
         }
-        let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
-            continue;
-        };
-        let Some(moved) = scx_brep::pcurve::shifted(curve, m, periods) else {
+        if matches!(u.geom, UseGeom::Pcurve { .. })
+            && scx_brep::pcurve::move_use(surface, u, m).is_none()
+        {
             return false;
-        };
-        *curve = moved;
+        }
     }
     true
 }
@@ -39547,6 +39540,13 @@ mod tests {
             .collect()
     }
 
+    /// A rod whose way round is 1 long.
+    fn one_round() -> scx_surface::Surface {
+        let r = Length::from_mm(core::f64::consts::TAU.recip());
+        let rod = scx_surface::Cylinder::new(Frame::WORLD, r, Sense::Forward);
+        scx_surface::Surface::Cylinder(rod.unwrap())
+    }
+
     /// Where each use of a loop starts, in turns.
     fn starts(uses: &[scx_brep::EdgeUse]) -> Vec<f64> {
         uses.iter()
@@ -39558,14 +39558,14 @@ mod tests {
     /// uses the face had, wherever the loop starts, so a hole beside them keeps its place.
     #[test]
     fn a_loop_across_a_seam_goes_back_to_the_uses_it_had() {
-        let periods = [Some(1.0), None];
+        let rod = one_round();
         let own = |ids: &'static [u32]| move |u: &scx_brep::EdgeUse| ids.contains(&u.edge.raw());
         let torn = turned_loop(&[[0.0, 0.4], [1.4, 1.6], [0.6, 0.8]]);
         for k in 0..3 {
             let mut at = torn.clone();
             at.rotate_left(k);
             // open from 0.8 to 0.0, which is no whole turn and is left so
-            let super::Turned::Fitted(got) = super::whole_loop(&at, periods, own(&[0, 2])) else {
+            let super::Turned::Fitted(got) = super::whole_loop(&at, &rod, own(&[0, 2])) else {
                 panic!("rotated {k}");
             };
             let mut want = vec![0.0, 0.4, 0.6];
@@ -39575,12 +39575,12 @@ mod tests {
             }
         }
         // held on the piece that lies a turn on, the others go to it
-        let super::Turned::Fitted(got) = super::whole_loop(&torn, periods, own(&[1])) else {
+        let super::Turned::Fitted(got) = super::whole_loop(&torn, &rod, own(&[1])) else {
             panic!("held a turn on");
         };
         assert!((starts(&got)[0] - 1.0).abs() < 1e-12 && got[1] == torn[1]);
         // held on both, no move is right
-        let both = super::whole_loop(&torn, periods, own(&[0, 1]));
+        let both = super::whole_loop(&torn, &rod, own(&[0, 1]));
         assert_eq!(both, super::Turned::Torn);
     }
 
@@ -39588,17 +39588,14 @@ mod tests {
     /// is moved. Nor is a loop once round the surface, wherever its jump is.
     #[test]
     fn a_gap_of_part_of_a_turn_is_no_jump() {
-        let periods = [Some(1.0), None];
+        let rod = one_round();
         let none = |_: &scx_brep::EdgeUse| false;
         let torn = turned_loop(&[[0.0, 0.4], [1.4, 1.6], [2.2, 2.3]]);
-        assert_eq!(super::whole_loop(&torn, periods, none), super::Turned::Torn);
+        assert_eq!(super::whole_loop(&torn, &rod, none), super::Turned::Torn);
         let round = turned_loop(&[[0.0, 0.4], [0.4, 1.0]]);
-        assert_eq!(
-            super::whole_loop(&round, periods, none),
-            super::Turned::Torn
-        );
+        assert_eq!(super::whole_loop(&round, &rod, none), super::Turned::Torn);
         let gap = turned_loop(&[[0.0, 0.4], [1.0, 1.2]]);
-        assert_eq!(super::whole_loop(&gap, periods, none), super::Turned::Whole);
+        assert_eq!(super::whole_loop(&gap, &rod, none), super::Turned::Whole);
     }
 
     /// Row PF6835 (t2 1222sV): a rail on a plane, run on past both ends of its curve's knots and off

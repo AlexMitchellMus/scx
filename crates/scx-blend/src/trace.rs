@@ -116,10 +116,42 @@ enum Closing {
 /// the face up to the end's tolerance ball ([`Tracer::closing_on_faces`]).
 const CLOSE_DEPTH: u32 = 24;
 
-/// How many times a piece off that end is cut in the proof of the closing piece that stands
-/// for one shorter than the resolution ([`Tracer::close_from_back`]): deeper than
-/// [`CELL_DEPTH`], for this proof is not followed by a march that decides the rest.
+/// How many times a piece off that end is cut in the proof of a closing piece, at either end of a run
+/// ([`Tracer::start_at_tangent_end`], [`Tracer::approach`], [`Tracer::closing`],
+/// [`Tracer::close_from_back`]): deeper than [`CELL_DEPTH`]. A rail that leaves the end 0.01 off the
+/// edge its faces meet in is told from that edge by no shorter piece, only by finer cells: the
+/// halvings' shape is the same at every length (row `PF5973`).
 const BACK_DEPTH: u32 = 10;
+
+/// Whether `read` puts every piece of a closing piece's run `[0, 1]` inside, each it puts near the
+/// boundary cut in halves: [`CLOSE_DEPTH`] times at the run's end, `off` times off it. `false` at
+/// the first piece outside, or still near after its cuts. A piece is charged and the stop polled
+/// before it is read.
+fn pieces_held(
+    off: u32,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut read: impl FnMut([f64; 2], &mut Budget) -> Result<UvSide, TraceError>,
+) -> Result<bool, TraceError> {
+    let mut pieces = vec![(0.0_f64, 1.0_f64, CLOSE_DEPTH)];
+    while let Some((s0, s1, depth)) = pieces.pop() {
+        stop.check()?;
+        budget.charge(1)?;
+        match read([s0, s1], budget)? {
+            UvSide::Inside => {}
+            UvSide::Outside => return Ok(false),
+            UvSide::Near if depth == 0 => return Ok(false),
+            UvSide::Near => {
+                // only the piece at the end is cut deep; one off it is cut as an exit's span
+                // is (`off`)
+                let m = 0.5 * (s0 + s1);
+                pieces.push((m, s1, depth - 1));
+                pieces.push((s0, m, (depth - 1).min(off)));
+            }
+        }
+    }
+    Ok(true)
+}
 
 /// How many stations, and steps that fail, [`Tracer::approach`] tries.
 const APPROACH: u32 = 8;
@@ -11812,6 +11844,13 @@ const CENTRE_HALVINGS: u32 = 8;
 /// method (the corrector starts from the last tangent), not a tolerance.
 const CENTRE_TURN: f64 = 0.5;
 
+/// The cosine of the turn a closed lap's step is halved over while it may be ([`centre_spine`]),
+/// about 14 degrees, and the one under which a halved step grows again, about 7: a choice of
+/// method. A step across a tight bend from one straight reach to the next turns by less than the
+/// bend's own turn, so [`CENTRE_TURN`] alone passes it: round an ellipse's tip, 50 degrees from
+/// 0.3 before it to 0.3 past it, 0.02 off the bend between.
+const CENTRE_STRAIGHT: [f64; 2] = [0.97, 0.9925];
+
 /// A foot of [`centre_on`]: its parameters, its point and its normal toward the ball.
 type Foot = (Point2, Point3, Vec3);
 
@@ -12254,7 +12293,8 @@ fn touching_centre(
 /// centre's `offsets` meet, is marched once round from the centre at the edge's start
 /// `ta` (predictor along its tangent, [`centre_on`] as corrector in the plane normal to it)
 /// and parametrized by its arc length, scaled so one lap spans the edge's period
-/// `[ta, tb]`, closed on its first point: the ring's vertex has one centre at both ends.
+/// `[ta, tb]`, closed on its first point: the ring's vertex has one centre at both ends. It starts
+/// from the feet of that point itself.
 /// Its normal planes are the centre curve's own: they meet the centre curve once each, so
 /// its stations run on. Each station is still the
 /// exact ball in its plane, and the march checks the fold again along it. A foot not
@@ -12298,28 +12338,59 @@ fn centre_spine(
         let t = ta + period * f64::from(i) / 8.0;
         l + curve.jet::<1>(t, Approach::Above).d[0].length() * period / 8.0
     });
-    let h = n / CENTRE_STEPS;
+    let mut h = n / CENTRE_STEPS;
     let scale = n.max(1.0);
+    // the start's own feet, as an open link's: `uv_seed` is the edge's middle's, half a lap away,
+    // and on an even section that is a foot of the start too, the farthest, whose ball is the one
+    // at the far side (row `PF5973`)
+    // perf: one search of each support a lap
     let mut uv = uv_seed;
+    for (s, slot) in supports.iter().zip(&mut uv) {
+        let found = s.surface().invert(mid.point, None, None, budget, stop);
+        *slot = found.map_err(|_| refuse(ta))?.foot().at;
+    }
     let (x0, mut tan) = centre_on(
         supports, &mut uv, offsets, mid.point, mid.point, mid.d[0], scale, aim, budget, stop,
     )
     .ok_or_else(|| refuse(ta))?;
-    if tan.dot(mid.d[0]) < 0.0 {
-        tan = -tan;
-    }
+    // the way along the supports' crossing that is the lap's, kept all round: a tangent read
+    // back to front is a turn, not to be taken for the way on
+    let sense = if tan.dot(mid.d[0]) < 0.0 { -1.0 } else { 1.0 };
+    tan *= sense;
     // one lap: (arc length, centre, unit tangent)
     let mut lap = vec![(0.0, x0, tan)];
     let mut x = x0;
     let mut s = 0.0;
     let most = 4 * CENTRE_STEPS as usize;
+    let mut halved = 0;
     loop {
         let pred = x + tan * h;
-        let (y, t1) = centre_on(
+        let from = uv;
+        // a step too long for the centre curve's own bend is halved, as an open link's is, and
+        // grows again past the bend: a ball a hundredth under an ellipse's tightest radius turns
+        // round a centre curve of that hundredth at each tip (row `PF5973`)
+        let next = centre_on(
             supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
         )
-        .ok_or_else(|| refuse(ta))?;
-        let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
+        .map(|(y, t1)| (y, t1 * sense))
+        .filter(|(_, t1)| {
+            let least = if halved < CENTRE_HALVINGS {
+                CENTRE_STRAIGHT[0]
+            } else {
+                CENTRE_TURN
+            };
+            t1.dot(tan) >= least
+        });
+        let Some((y, t1)) = next else {
+            if halved == CENTRE_HALVINGS {
+                return Err(refuse(ta));
+            }
+            halved += 1;
+            h *= 0.5;
+            uv = from;
+            continue;
+        };
+        let straight = t1.dot(tan) >= CENTRE_STRAIGHT[1];
         s += (y - x).length();
         x = y;
         tan = t1;
@@ -12329,6 +12400,10 @@ fn centre_spine(
             break;
         }
         lap.push((s, x, tan));
+        if halved > 0 && straight {
+            halved -= 1;
+            h *= 2.0;
+        }
         if lap.len() > most {
             return Err(refuse(ta));
         }
@@ -13327,10 +13402,11 @@ fn seam_crossed(body: &Brep, e: &LinkEdge<'_>, faces: [FaceId; 2]) -> Option<Fac
 }
 
 /// The face of `faces` whose own seam meets `e` at a joined end and is crossed by `e`'s rail
-/// before the joint (row PF2742), with the axis that seam cuts its net across: a NURBS face with
-/// no period, whose loop holding `e` holds another edge twice (the face's cut along its closing,
-/// [`cut_by`]), its net closing exactly along that axis ([`unroll::closed_exactly`]; a torus's net
-/// closes along the other too, row PF6337), and that edge ends at one of `e`'s joined vertices
+/// before the joint (row PF2742), with the axis that seam cuts its net across: a NURBS face
+/// whose loop holding `e` holds another edge twice (the face's cut along its closing,
+/// [`cut_by`]), its net closing exactly along that axis ([`unroll::closed_exactly`]) with no period
+/// recorded there (a torus's net closes along the other too, row PF6337, and may record that one
+/// alone, row PF5973), and that edge ends at one of `e`'s joined vertices
 /// leaning back along `e` there ([`leans_toward`] `e`, at the blend's `size`). Then the rail beside
 /// `e` on that face, standing off its edge by about `size`, meets the cut before the joint and runs
 /// on across it to the joint's section (20176's stem foot: links 14 and 22, each on the side
@@ -13354,19 +13430,15 @@ fn seam_at_joint(
 ) -> Option<(FaceId, ParamAxis)> {
     faces.into_iter().find_map(|f| {
         let face = body.face(f)?;
-        let d = face.surface().domain();
         let Surface::Nurbs(n) = face.surface() else {
             return None;
         };
-        if d.u.period().is_some() || d.v.period().is_some() {
-            return None;
-        }
         face.loops()
             .filter(|lp| lp.uses().any(|u| e.covers(u.record().edge)))
             .flat_map(|lp| lp.uses().map(|u| u.record().edge).collect::<Vec<_>>())
             .filter(|&x| !e.covers(x))
             .find_map(|x| {
-                let axis = cut_by(face, n, x)?;
+                let axis = cut_by(face, n, x).filter(|&a| n.period(a).is_none())?;
                 unroll::closed_exactly(n, axis)?;
                 let xe = body.edge(x)?;
                 let crossed = joins.iter().flatten().any(|v| {
@@ -14491,7 +14563,7 @@ impl<'a> Tracer<'a> {
                         if self.closing_on_faces(
                             &c,
                             open,
-                            CELL_DEPTH,
+                            BACK_DEPTH,
                             Some(&own),
                             budget,
                             stop,
@@ -14802,7 +14874,7 @@ impl<'a> Tracer<'a> {
             _ => None,
         };
         if let Some(open) = on_faces
-            && !self.closing_on_faces(&c, open, CELL_DEPTH, own.as_ref(), budget, stop)?
+            && !self.closing_on_faces(&c, open, BACK_DEPTH, own.as_ref(), budget, stop)?
         {
             return Ok(Closing::OffFace(t_end, c));
         }
@@ -15017,9 +15089,7 @@ impl<'a> Tracer<'a> {
             };
             let lerp = |u: f64| c.at_s(u).get(j).copied().unwrap_or(b);
             let end = s.surface().point(b);
-            let mut pieces = vec![(0.0_f64, 1.0_f64, CLOSE_DEPTH)];
-            while let Some((s0, s1, depth)) = pieces.pop() {
-                budget.charge(1)?;
+            let held = pieces_held(off, budget, stop, |[s0, s1], budget| {
                 let p = lerp(s0);
                 // the sub-piece lies in its controls' hull
                 let Some(cell) = c.controls_over(s0, s1).get(j).and_then(|[x, y, z]| {
@@ -15030,7 +15100,7 @@ impl<'a> Tracer<'a> {
                         x.y.max(y.y).max(z.y),
                     )
                 }) else {
-                    return Ok(false);
+                    return Ok(UvSide::Outside);
                 };
                 let side = self.cell_side(j, cell)?;
                 if side != UvSide::Inside {
@@ -15038,26 +15108,21 @@ impl<'a> Tracer<'a> {
                     if let Some(own) = own
                         && own.holds(&on, budget)?
                     {
-                        continue;
+                        return Ok(UvSide::Inside);
                     }
                     if self.on_seam(j, &on, stop, budget)? {
-                        continue;
+                        return Ok(UvSide::Inside);
                     }
                 }
-                match side {
-                    UvSide::Inside => {}
-                    UvSide::Outside => return Ok(false),
+                Ok(match side {
                     UvSide::Near if s1 == 1.0 && s.surface().point(p).distance(end) <= self.tol => {
+                        UvSide::Inside
                     }
-                    UvSide::Near if depth == 0 => return Ok(false),
-                    UvSide::Near => {
-                        // only the piece at the end is cut deep; one off it is cut as an
-                        // exit's span is (`off`)
-                        let m = 0.5 * (s0 + s1);
-                        pieces.push((m, s1, depth - 1));
-                        pieces.push((s0, m, (depth - 1).min(off)));
-                    }
-                }
+                    side => side,
+                })
+            })?;
+            if !held {
+                return Ok(false);
             }
         }
         Ok(true)
@@ -15169,7 +15234,7 @@ impl<'a> Tracer<'a> {
                 if self.short(c.from(), c.to()) {
                     return Ok(None);
                 }
-                if self.closing_on_faces(&c, open, CELL_DEPTH, Some(&own), budget, stop)? {
+                if self.closing_on_faces(&c, open, BACK_DEPTH, Some(&own), budget, stop)? {
                     return Ok(Some((k, c)));
                 }
             }
@@ -18277,6 +18342,33 @@ mod tests {
             );
             assert_eq!(marches, 1, "across seams {across}");
         }
+    }
+
+    /// Review 1320H: the proof of a closing piece on its faces, cut in up to `2^10` pieces off the end,
+    /// ends at the first piece after a stop. Unstopped, a run near the boundary to its end is not held.
+    #[test]
+    fn a_stop_ends_the_cuts_of_a_closing_piece() {
+        let run = |after: usize| {
+            let (mut budget, stop, mut read) = (Budget::unlimited(), Stop::new(), 0_usize);
+            let got = pieces_held(BACK_DEPTH, &mut budget, &stop, |[s0, s1], _| {
+                read += 1;
+                if read == after {
+                    stop.set();
+                }
+                // cut until it is 2^-10 long
+                Ok(if s1 - s0 > 1.0 / 1024.0 {
+                    UvSide::Near
+                } else {
+                    UvSide::Inside
+                })
+            });
+            (got, read)
+        };
+        assert_eq!(run(usize::MAX), (Ok(true), 2047));
+        assert_eq!(run(100), (Err(TraceError::Stopped), 100));
+        let near = |_: [f64; 2], _: &mut Budget| Ok(UvSide::Near);
+        let held = pieces_held(BACK_DEPTH, &mut Budget::unlimited(), &Stop::new(), near);
+        assert_eq!(held, Ok(false));
     }
 
     /// Review 1285B: a link over `[1, 9]` whose start is run on to 0.5 along a link that folds.
@@ -22133,6 +22225,114 @@ mod tests {
             sampled,
             ..bare(body, face, blend)
         }
+    }
+
+    /// Row `PF5973`: the lap of the centre curve round a closed rim starts beside the rim's own
+    /// start and goes once round. An ellipse 40 by 80 rounded 9.99 on its floor, its wall a net
+    /// that repeats, the feet given those of the rim's middle, at the far tip: seen from the start
+    /// they are its farthest foot, and the lap began there, at `(0, -30.01)`. The curve is the
+    /// ellipse's parallel, `P - 2 pi r` long.
+    #[test]
+    fn a_closed_rims_lap_starts_at_the_rims_own_start() {
+        use scx_brep::op::PlainCx;
+        use scx_curve::Line2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        use scx_surface::Plane;
+        let (a, b, r) = (20.0, 40.0, 9.99);
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        // from the tip (0, 40) round by (-20, 0)
+        let square = [
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let points = square
+            .iter()
+            .flat_map(|[x, y]| [0.0, 20.0].map(|z| [a * x, b * y, z]));
+        let weights = (0..9).flat_map(|i| [if i % 2 == 0 { 1.0 } else { w }; 2]);
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let wall = NurbsSurface::new(
+            KnotVector::new(2, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 20.0, 20.0]).unwrap(),
+            Net::new(9, 2, points.collect()).unwrap(),
+            Some(Net::new(9, 2, weights.collect()).unwrap()),
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let rim = Curve::Nurbs(Arc::new(wall.iso(ParamAxis::V, 0.0).unwrap()));
+        let on = |s: Surface, side: Side| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), side, Curve2::Line(rail))
+        };
+        let supports = [
+            on(Surface::Nurbs(Arc::new(wall)), Side::Back),
+            on(Surface::Plane(Plane::new(Frame::WORLD)), Side::Front),
+        ];
+        let doc = scx_brep::Document::default();
+        let mut plain = PlainCx::new();
+        let ten = Length::from_mm(10.0);
+        let body = scx_make::block(&Frame::WORLD, [ten; 3], &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let e = body.edges().next().unwrap().id();
+        let lap = centre_spine(
+            &rim,
+            [0.0, 4.0],
+            true,
+            &supports,
+            [Point2::new(2.0, 0.0), Point2::new(0.0, -b)],
+            [r; 2],
+            None,
+            [None; 2],
+            false,
+            e,
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(lap.lims, [0.0, 4.0]);
+        let at = |t: f64| lap.spine.point(t);
+        for t in [0.0, 4.0] {
+            assert!(
+                (at(t) - Point3::new(0.0, b - r, r)).length() < 1e-9,
+                "{:?}",
+                at(t)
+            );
+        }
+        let n = 4096;
+        // the ball touches the wall all round the far tip too, where its centre turns within 0.01,
+        // but for what the curve is off between two stations: it gives the sections their planes,
+        // and each is solved in its own (a lap of even steps cut the bend off by 0.02)
+        for i in -100..=100 {
+            let c = at(2.0 + 1e-4 * f64::from(i));
+            let off = (0..n).fold(f64::INFINITY, |least: f64, k| {
+                let t = f64::from(k) * core::f64::consts::TAU / f64::from(n);
+                least.min(fmath::hypot(
+                    a * fmath::sin(t) - c.x,
+                    b * fmath::cos(t) - c.y,
+                ))
+            });
+            assert!((off - r).abs() < 2e-3, "{c:?}: {off} from the wall");
+        }
+        let sum = |f: &dyn Fn(f64) -> f64| (0..n).map(|i| f(f64::from(i))).sum::<f64>();
+        let step = 4.0 / f64::from(n);
+        let long = sum(&|i| (at((i + 1.0) * step) - at(i * step)).length());
+        let turn = core::f64::consts::TAU / f64::from(n);
+        let round = sum(&|i| {
+            let t = (i + 0.5) * turn;
+            fmath::hypot(a * fmath::sin(t), b * fmath::cos(t)) * turn
+        });
+        let want = round - core::f64::consts::TAU * r;
+        assert!((long - want).abs() < 0.01 * want, "{long}, not {want}");
     }
 
     /// Row `PF7460`: a run past an edge's end that creeps toward a limit point of the sections

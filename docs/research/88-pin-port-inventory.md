@@ -165022,7 +165022,7 @@ sampled: none. retries: none.
   0.6, 1.2 and 1.5); the other four were only seen to build with it.
 - The proving check leaves the two bevels' pair open on three of the 13, and its sampled arm finds nothing there: tilt 2 at 1.41 and 1.4125, which are
   proved with PF8080's cure (tried on a merge), and tilt 15 at 1.41, which is not (PF8736, the same place as on the torus).
-- Open: tilt 2 at 1.412966, `Unresolved` at 8.4e-6 where the two chamfers have just passed each other (PF8842; an ignored test, no lab point has that
+- Open: tilt 2 at 1.412966, `Unresolved` at 8.4e-6 where the two chamfers have just passed each other (PF8842, builds since, see PF5973's section; no lab point has that
   size). And where the branch's own bound of 2.2e-5 comes from.
 - Test: `a_crossing_past_a_side_is_held_within_the_zone`, just under and just over the bar and the zone.
 - retries: none. perf: at such a span only, seven more readings of both images.
@@ -170281,6 +170281,90 @@ A lip thinner than the wall under an open side: scx kept the lip and left the si
 - Tests: `scx-offset` `lip_under_lean` (9), upright and turned, planes and nets, Prove and Sample; `strip::opening` units `a_strip_is_read_at_its_own_ends_wherever_it_stands`, `a_lip_is_said_where_the_work_runs_out`.
 - retries: none. sampled: none. pin-shape: none. slow-downs: one more pass over the faces of a shell with an open face; closest points only at a thin lip; a strip beside an opening is read in two sections, not one.
 - Old against new: 60 leans past the bound at three walls on a turned body, planes and nets (360 shells), had no wrong body on the base either (0.07 to 0.49, walls 0.3 to 0.5).
+
+## PF5973, PF6060 (step one), PF6147 as built (2026-12-25): a face's net repeats where the face does
+
+- The twin (`scx-bodyq` `twin.rs`): a face whose box is a period or more long is imaged over one whole turn, closed across its ends by `with_period` where the box is not on that turn. No face is kept as it was for running past a turn (`Kept::PastTurn` is gone).
+  The pin's `turn_to_nurbs` takes each surface's net over its natural domain in the same way.
+- What reads such a net:
+  - `nurbs_invert.rs`: a foot search goes on over the line a net repeats at. A foot on that line, no farther over it than the search is out by, stays at the end it was reached from:
+    crossing on the sign of a slope that is only rounding gave the reading a whole turn off, and a revolved cubic lost a silhouette, a moved rod's corner was not found and a round of 9.99 in an ellipse was refused.
+  - `recognize.rs` `within_a_turn`: a box a period or longer asks about the net's turn, so a ball's or a cylinder's net is known for what it is there too.
+  - `trim_image.rs` `pieces_met`: the check's radius of a trim's image is read on the net's own turn where the trim runs on past it. It read such a trim as off the net's knots, and never cleared it.
+    The turn is enclosed: a trim a rounding from a seam is read on both turns it may lie on, and one that spans more than three, or lies past 1024, is not bounded.
+  - `fit_pcurve.rs` `along`: the pieces of a trim that passes a pole keep the edge's direction at the seam of a net with a period as at its knot lines (PF8192 held them at the knot lines only).
+  - `flat.rs` `clipped`: a box as long as the net's turn is put on the turn between its knots.
+  - `past_face.rs` `joined_up`: a knot is taken out only where the period is proved again.
+  - `geom.rs` `held_by_period`: the box of a cut a turn past its face's box stays in the domain along the other direction, instead of running on over a pole.
+  - `scx-boolean` `build.rs` `pole_to_pole`: a net that records its period and is one point at both ends goes a ball's way in a merged group, so the kept seam's pieces are carried on through it (`seam_through`, PF8328).
+    Without it four balls joined with their nets (`pole_nets.rs`, turn 0) were refused `Build`.
+    A seam piece met at a vertex on the group's boundary is left out as a slit where its two uses lie at one place in the chart, or where the seam's run through it, in however many pieces, ends on the boundary both ways; otherwise the seam is carried on through it. Balls go by the same rule.
+  - `scx-surface` `to_nurbs.rs` `across`: the restriction of a net is joined at every copy's end its window crosses, one way or both, each by the closure test. It took one end only, and a ring's face crosses both its seams.
+  - `scx-ssi` `overlap.rs` `one_net`: two patches of one net share every turn both reach. A box wider than a turn was left to the general method, which cannot part a surface from itself.
+    The turns are a checked range of whole numbers, both ends counted: more than 20, or any past 1024 turns, where rounding leaves two of them alike, are left to the general method.
+  - `scx-ssi` `rim_curves.rs` `image`: where a window runs past the net's domain, its sides are read on the net's image there. The net has no line at such a side, so the sides were left undecided and a rim lying on the net was refused.
+  - `scx-blend` `groove_tip/host.rs` `rings`: option F takes a ring whose net records its period. The ring is the same solid whether or not its net says that it repeats.
+  - `scx-blend` `trace.rs` `seam_at_joint`: a rail runs on across a cut in the direction its net records no period in, whatever the other direction records. Where one was recorded the rail stopped at the cut in the other, and option F's second wall was refused `blend_seam_undecided`.
+  - `scx-blend` `ball_seam.rs` `touch_of`: where a round takes a ball's pole and its seam (PF7490's second place), a net proved to be a ball over the whole face by the recognition certificate gives them up too, promotion on or off. The net stays the face's surface.
+    The certificate bounds the net's place and not its normals, so the band is asked by the net's own normals on a line round the pole (`touch_beside`), their spread and the line's distance taken off the clearance; undecided, the seam stays an edge.
+    PF7490's test held the ball as a sphere under the name of its twin, since the twin kept a face past its turn; as a net, a round of 2 was refused `blend_seam_undecided`. No seam is laid again on a net: the other two places still read a sphere only.
+  - `scx-surface` `blend/station/cover.rs` `crossing`: a section's crossing with a net's line is solved. Only where none is found, an end that stands beside the line is taken for it,
+    and only where the surface between the end and the line, over the whole range of the other parameter, is enclosed within 1e-9: the section of a face beside its seam leaves it by 1.7e-11 over its whole length, and Newton on the plane found no crossing.
+    A net's lines are told for eight turns at most and to 2^20 turns out; a list that is not whole proves nothing.
+- A closed rim's centre curve (`trace.rs` `centre_spine`) starts from its own start's feet, where it took the edge's middle's, and shortens its step round a tight bend. A round of 9.99 along an ellipse whose tips have radius 10 ran on the edge's own march, as a retry.
+- PF6147: the check reads a joint's proved strip in the turn it asks of (`cross/band.rs` `turned_into`, one exact period rounded inward), and `cut_across_holes` writes a pcurve that has no exact form by a fit proved with no raise.
+  Without it, on the join with PF7311, five of the cross-cut post's points on nets are refused `blend_seam_across`.
+- The display (scx-tess `curved.rs` `Near`): the lower of two cylinders with tangent walls, its wall a net, has a loop that passes one vertex twice, read 3.4e-16 apart by its two pcurves, so the loop crossed itself and the face was missing from the mesh.
+  Two readings of one vertex are now one point on a net too, where the surface over the box between them is proved within the resolution. PF6325 did this for a cylinder, by its turn.
+- Case lab, on nets: four crossed bores and four cross-cut posts take their truth; four shells of the half torus, one of the drum and two cuts of the cone, where only the pin passed, match it.
+- The march over the cut of a net that repeats is PF9189's (`certify::over_copies`): this set's own form of it was dropped for it when main was merged. Before either, no span past the cut could be proved, a section there was
+  `Uncertified`, and the check left the round and the log of a block and log joined as nets undecided (row PF9712).
+- PF9993, in the same march: a joined net's gap was bounded over the net's own domain and used past an open end of the other direction too, where the two rows part further. On a tube that steps by 1e-7 a chord's stated
+  distance was 1.0000044e-7 at v 1.10 and 1.0000067e-7 at v 1.6, against 1.1952e-7 and 2.1912e-7. `Side::gap_over` now grows the gap by `certify::PastEnd` (the end span's Chebyshev growth, rounded up; the weights' ratio in it is read once for a form, charged and stoppable), and
+  `krawczyk_by` and `crossing_on` prove nothing where the box they end with asks more than they counted. A strip's bound (`certify::Strip`) holds a 64th of the domain past an open end and is without bound further out.
+  The copies of a net are counted along both directions, held to 2^20 points and charged to the budget before any is laid out. More points than that are no form, and the pair is undecided there; a budget or a stop that cuts the copies ends the call with its own error
+  (`March::new`, and so `seam_point`, `reader`, `by_each_arm`, `rounding_floor`).
+- Open: a pipe rounded 3 into a wider one (cov-fillet-tee-pipe-r8-into-pipe-r20-r3), on nets, is right and leaves two of its faces undecided in the check (row PF10065). Its twin had kept one face as it was, more than a turn round, until this set.
+  Seven more form twins that had kept a face are right and leave pairs undecided (row PF10080), and one is refused (row PF10081); on the same nets main refuses five of the seven and that one.
+- Open: a round across the cut of a log whose two end rows are 1e-7 apart states its distance (8.8e-6) on the copy at home and one turn on, and is refused `Uncertified` two turns back (`tests/over_cut.rs`).
+- `scx-blend` `rib_march.rs` `ends_along`: the cut of a net that repeats is no side of its domain, so a rib marched between two points either side of it goes the short way across it.
+- Owed: the round of 1 on two leaning walls written as nets (bore 5.5, turned 45), under Prove, leaves one pair of the check undecided where main leaves none: the crossing of the two walls themselves, under the round and past both trims, is not certified (row PF8686). The body and its volume are right.
+- Refused again: a torus with a slit turned 2 degrees, on nets, both rims chamfered 1.4125, under Sample: `Unresolved`, 8.4e-6, the ring's net against the second bevel.
+  PF7393's change alone built it, with the ring's net cut at its seam into two faces. The ring is one face 0.992 of a turn round now, and the bevel's rail lies at both ends of its window:
+  every side is decided and two stretches are found, and the pair is left unresolved after that. Row PF8842 had it, with 1.412966; both build under Sample on main 12eae4ae33 with this set. Under Prove both build.
+- Not here: a rail that crosses a line of each wall at one station (row PF6964), so under Prove the tangent walls' twin is refused at that knot line, where main refused it at the tangent corner.
+- sampled: no new site. retries: none. splits: none. slow-downs: a fit for each edge the cut face's net has no exact pcurve of; an enclosure for two readings of one vertex a rounding apart.
+## PF9081 as built (2026-12-25): a grooved ring cut in pieces is chamfered as the uncut ring
+
+- Before: a slit torus whose ring face was cut in two and then put on nets had a net a piece, none closing along the ring. Option F asks for a ring, so the rims went to the blend's
+  general answer, valid by the check and the wrong size: 0.38 to 0.50 mm3 too much left at s 1.42, 0.07 to 0.13 at 1.2, up to 0.008 short at 0.6. A cut that runs into the slit was mostly
+  refused, on the torus itself too.
+- Why the general answer is wrong: each bevel follows its wall's rim only as far as the rim goes, and past its end the blend carries the bevel on by its own continuation. On the far side of
+  the tube that is up to 0.31 mm from the chamfer of the wall's whole rim. The rails beside the slit are right to 1e-9. Nothing bounds the part carried on, so nothing said so.
+- Now one rule for the torus and the nets, in three steps, all before the plan is read:
+  - Pieces of one net are put back on that net (`groove_tip/pieces.rs`, `NurbsSurface::run_on`), and each face of the result goes back on its own piece. Proved from the stored control points
+    and knots: equal degrees, equal knots across, the shared line one curve to the closure's rounding scale, the legs beside it in line to 1e-4 rad at every control point; and the joined
+    net within a length, a thousandth of the resolution (1e-8 mm), of each piece at every parameter of that piece, certified (`apart_over`). That covers an overlap (a piece is cut a little
+    past its face) with other inner knots or weights, and a gap in the parameters, however far out the part is. The pieces' parameters stay: a joint within rounding moves the next piece's
+    first knots alone, so the ring's period is the length its ends say. Measured on these rings: 1.1e-11 to 6.8e-11 mm. No piece is read as a torus.
+  - The bound is over the face's region and all of every use, past a closed net's cut and past its ends the other way, where the step at the cut can be wider than on the net's own domain.
+    What a face's uses and its edges state grows by that bound when the face goes to the other net; one that states nothing must be shown to have the room (`OneNet::on`, as PF7670), or the
+    face stays where it is.
+  - A cut of the ring that ends on a rim is taken out, the uncut ring chamfered, and the cut made again in what is left (`host_seam::uncrossed`). It is an edge between two faces of one surface.
+    Only a cut on a circle: on any other curve it is not told which stretch of the old cut a new edge lies along, and the chamfer is refused by name (`GrooveTipError::Seam`).
+  - A groove in a ring whose pieces are not shown to be one net is refused by name (`GrooveTipError::RingParted`): there is no one host to follow a wall's whole rim on.
+    The ring is told by all the faces that run on smoothly from the groove's host: their Euler number and the number of closed lines that bound them, counted, are those of a surface
+    with a handle. A ball with the groove and two bores has a grooved ring's Euler number, and three lines: it is not one. So a host cut both ways, none of whose faces closes, is one too, from whichever edge is picked first.
+- Tilts 0, 2, 5, 15; s 0.1, 0.3, 0.6, 1, 1.2, 1.42; no cut, one at 0, 45, 88, 90, 135 or 180 degrees round the ring, or two at 0 and 40; torus and nets, both modes: 690 of 768 are built,
+  each at the uncut ring's volume to 3e-6 mm3. Refused by name: 48 of 96 cut at 88, which passes beside the slit within the bevels' reach and ends on no rim; 22 of the 48 at 90 on nets; and
+  the untilted torus under Prove at s 1, uncut or cut, and at s 0.1 cut at 135. The full check leaves 28 of those built undecided, all on nets cut at 88 or 90.
+- What is lost: a cut ring on nets built 3e-4 mm3 off, tilt 2, s 0.3 under Sample, cut at 88, is refused. A ring of several analytic surfaces with no net among them is the blend's, as before.
+- pin-shape: none, the pin takes its general blend here and cuts short of option F (pin-groove-rim-chamfer-short-of-option-f).
+- Tests: `pieces_of_a_cylinder_run_on_into_the_cylinder`, `a_crease_or_a_step_is_not_run_over`, `a_ring_in_pieces_of_one_net_is_chamfered_as_the_uncut_ring`,
+  `a_ring_cut_through_its_slit_is_chamfered_as_the_uncut_ring`, `a_ring_in_pieces_not_shown_to_be_one_net_is_refused_by_name`, `a_ring_cut_both_ways_is_refused_from_any_pick`,
+  `a_ring_cut_through_its_slit_on_a_spline_is_refused_by_name`, `an_overlap_with_other_inner_knots_is_another_net`, `a_step_within_the_rounding_scale_is_not_run_over_far_out`,
+  `the_step_at_the_cut_is_bounded_past_the_other_ends`, `a_face_a_little_past_the_cut_is_compared_over_all_its_uses`, `a_handle_is_told_with_any_number_of_holes`,
+  `a_vertex_two_holes_share_is_a_corner_of_each`, `a_grooved_ball_with_two_bores_is_not_taken_for_a_ring`; the lab's `groove_tip_in_sphere` has the option `ring`.
 
 ## PF9463 as built (12-26): the arcs of a ball's or ring's box are worked out once a column and row
 
