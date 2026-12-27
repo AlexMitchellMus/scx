@@ -313,6 +313,7 @@ mod thicken_sphere_rim;
 mod thicken_spline;
 mod thicken_spot_mark;
 mod thicken_tilted_rim;
+mod threaded_bore;
 mod torus_seam_arms;
 mod torus_shell;
 mod touching_hollows;
