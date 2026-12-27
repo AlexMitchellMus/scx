@@ -140,7 +140,7 @@ use scx_surface::{
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
-    box_corners, nth, out_reversed, planned_reach, runs_of,
+    nth, out_reversed, planned_reach, runs_of,
 };
 use crate::error::{LocalCause, LocalDefect, LocalError};
 use crate::replace::{Work, absent};
@@ -1146,7 +1146,7 @@ fn groups(
             }
             let other = body.face(first).ok_or_else(|| absent(first.into()))?;
             let ob = other.bounding_box().ok_or(LocalDefect::NoBox)?;
-            let over = Extent3d::hull(box_corners(&fb).into_iter().chain(box_corners(&ob)))
+            let over = Extent3d::hull(fb.corners().into_iter().chain(ob.corners()))
                 .ok_or(LocalDefect::NoBox)?;
             if same_surface(face.surface(), other.surface(), &over, body.resolution()) {
                 if !same_uv(face.surface(), other.surface(), &over, zone) {
