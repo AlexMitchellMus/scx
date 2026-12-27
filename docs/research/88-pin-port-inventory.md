@@ -172155,7 +172155,8 @@ on its rim, which the kernel's search has already read.
   Rods 0.5e-5 to 1.0001e-5 deep: 864 of 1440 were right, all are. Nine pairs of other shapes, 1.5e-5 to 0.1 mm deep: all 9720 right; of the 5832 asked before, 96 of a torus and a ball were refused.
   Shallower, 1e-6 to 1.1e-5 mm, 10,368 rows: 369 more keep their lens with no finding, and none is lost.
 - **Not changed:** a lens no deeper than the coincidence may be a touch (PF9950); two net tori 1.001e-5 and 1.1e-5 deep still lose theirs in eight rows (PF9951).
-- **Also built now:** the slot loft's shell 2 thick, open at its bottom, under Sample, at the integrated volume; the march stalled there before.
+- **Given up:** with a saddle counted as a reason the slot loft's shell 2 thick, open at its bottom, built under Sample at the integrated volume. Its saddles are touches too (gaps 5e-7 and 1.3e-6 mm), as
+  the spindles' are, so no rule of the place tells the two apart. It is refused there as before (the march stalls), and builds under Prove.
 - **Cost,** eight ordinary cuts of nets, instructions of the operation alone: two balls +1.2 %, a leaning cylinder +1.1 %, ball and rod +0.6 %, the other five within 0.1 %.
 - Tests: scx-boolean `net_lenses.rs`; scx-ssi `a_search_that_finds_one_curve_keeps_the_small_loop_beside_it`, `a_leaning_bump_keeps_its_small_loop_beside_a_long_curve`,
-  `a_ray_from_a_common_normal_stays_on_its_own_piece` and `a_common_normal_is_passed_over_at_a_clear_saddle_only`, each of which fails without its part of the cure; scx-offset `shell_slot_loft.rs`. sampled: none new. retries: none.
+  `a_ray_from_a_common_normal_stays_on_its_own_piece` and `a_common_normal_is_passed_over_at_a_clear_saddle_only`, each of which fails without its part of the cure. sampled: none new. retries: none.
