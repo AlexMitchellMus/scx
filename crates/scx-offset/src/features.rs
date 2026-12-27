@@ -66,7 +66,16 @@
 //! any combination of the normals and may lean far more than each, so the joins are asked too
 //! (`crate::caps`). Any other cap moves, which covers every such point: a wall that leans out
 //! under the cap, with a ramp of `A` rising beside the rim, needs it, and so does a sloping
-//! opening beside a level cap. The cap of an open face moves too, to run past the opening.
+//! opening beside a level cap.
+//!
+//! The cap of an open face moves too, to run past the opening, but for a step's: where the lump
+//! runs on past the plane of the one open face (row `PF10193`), a cap moved out would pass the
+//! tangent edge as above. It stays by the same reading of walls and joins, and only its rim needs
+//! a reason of its own, as the inset is not `t` from an open face. Let a point of the inset be past
+//! the plane and nearer than `t` to the rim. The way from it to the rim meets `A`'s boundary at a
+//! closed face, or ends on an edge the open face shares with a closed one, as the open face has `A`
+//! behind it alone; and the inset is `t` or more from every closed face. With a second open face
+//! the way could leave `A` there, so the cap moves.
 //!
 //! **A side in pieces** (rows `PF10193`, `PF10232`). A pocket that cuts a face in two leaves pieces
 //! that the filling joins again. A face of `A` is open where an open piece went into it, by the
@@ -127,6 +136,7 @@ use scx_planar::Region;
 use scx_surface::Surface;
 
 use crate::caps::{Walls, Work as CapWork};
+use crate::consumed::extent_from;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened, plane_loops_reading};
 use crate::landing::Landed;
@@ -802,7 +812,8 @@ fn piece_wall(
 
 /// The caps of the lump `b` that stay where they are while its other faces move out by the wall
 /// (module docs, **Caps**): each flat face that `made`, the changes of the filled body less the
-/// body, took from the filled body, not from an open face, and that no pocket wall leans past.
+/// body, took from the filled body and that no pocket wall leans past. The cap of an open face
+/// stays only where it is a step, the lump running on past its plane, and no other face is open.
 fn resting(
     b: &Brep,
     made: &Changes,
@@ -810,6 +821,7 @@ fn resting(
     out: Length,
     cx: &Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let zone = b.resolution().zone().mm();
     let from = |f: FaceId| made.faces.origins(f).into_iter().flat_map(|o| o.iter());
     let own = |f: FaceId| from(f).any(|o| matches!(o, Origin::Operand(..)));
     let open = |f: FaceId| {
@@ -821,10 +833,19 @@ fn resting(
         stop: cx.stop,
     };
     let mut stay = BTreeSet::new();
-    for cap in b.faces().filter(|f| !own(f.id()) && !open(f.id())) {
-        if let Some(plane) = outward_plane(cap)
-            && walls.let_stay(plane, out.mm(), &mut work)?
+    for cap in b.faces().filter(|f| !own(f.id())) {
+        let Some(plane) = outward_plane(cap) else {
+            continue;
+        };
+        // An open face's cap: only a step's, the one open face there is.
+        let past =
+            |w: &Face<'_>| extent_from(*w, plane.0, plane.1).is_some_and(|(_, most)| most > zone);
+        if open(cap.id())
+            && (opened.len() > 1 || !b.faces().filter(|f| own(f.id())).any(|w| past(&w)))
         {
+            continue;
+        }
+        if walls.let_stay(plane, out.mm(), &mut work)? {
             stay.insert(cap.id());
         }
     }
@@ -1614,6 +1635,147 @@ mod tests {
                     (got - want).abs() < near,
                     "{name}, slope {fall}, wall {t}: {got}, by hand {want}, short {short}"
                 );
+            }
+        }
+    }
+
+    /// Row PF10193: a slot through a block's top runs on into the pad beside it, a step on the one
+    /// open face. With a square end the top's cap stays. Where the slot's sides lean by 1e-6, less
+    /// than a wall may, and meet in a tip of 1e-5, the edge there leans past the top by a tenth,
+    /// and the cap moves. It moves as well where the pad's side is open too.
+    #[test]
+    fn an_open_step_stays_unless_its_walls_join_in_an_edge_that_leans() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, -15.0, z), Vec3::Z, Vec3::X).unwrap();
+        let blk = scx_make::block(&at(-2010.0, -20.0), [2030.0, 30.0, 20.0].map(mm), cx).unwrap();
+        let pad = scx_make::block(&at(-1000.0, 0.0), [1020.0, 30.0, 10.0].map(mm), cx).unwrap();
+        let whole = boolean(&blk.body, &pad.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let on = |f: Face<'_>, x: f64, z: f64| {
+            outward_plane(f).is_some_and(|(p, n)| {
+                n.dot(Vec3::new(-x, 0.0, z)) > 0.999
+                    && (p - Point3::new(-1000.0, 0.0, 0.0)).dot(n).abs() < 1e-9
+            })
+        };
+        let named = |x: f64, z: f64| whole.faces().find(|f| on(*f, x, z)).unwrap().id();
+        let (top, side) = (named(0.0, 1.0), named(1.0, 0.0));
+        for (acute, only, want) in [
+            (false, true, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            let ring = |z: f64| -> Vec<Point3> {
+                let tip = -0.1 * z;
+                let xy = if acute {
+                    let y = (2000.0 + tip) / 1e5;
+                    vec![(tip, 0.0), (-2000.0, y), (-2000.0, -y)]
+                } else {
+                    vec![(0.0, -5.0), (0.0, 5.0), (-2000.0, 5.0), (-2000.0, -5.0)]
+                };
+                xy.into_iter().map(|(x, y)| Point3::new(x, y, z)).collect()
+            };
+            let (high, low) = (ring(5.0), ring(-10.0));
+            let n = high.len();
+            let corners: Vec<Point3> = high.into_iter().chain(low).collect();
+            let mut rings: Vec<Vec<usize>> = vec![(0..n).collect(), (n..2 * n).rev().collect()];
+            rings.extend((0..n).map(|i| vec![n + i, n + (i + 1) % n, (i + 1) % n, i]));
+            let tool = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+            let body = solid_boolean(&whole, &tool, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let lump = solid_boolean(&whole, &body, BooleanOp::Subtract, cx).unwrap();
+            let opened: BTreeSet<FaceId> = if only {
+                [top].into()
+            } else {
+                [top, side].into()
+            };
+            let stay = resting(&lump.body, &lump.changes, &opened, mm(1.0), cx).unwrap();
+            let got = (lump.body.faces()).any(|f| on(f, 0.0, 1.0) && stay.contains(&f.id()));
+            assert_eq!(got, want, "acute {acute}, only the top open {only}");
+        }
+    }
+
+    /// A step on a sloping opening: the open top is z = h = `fall` (x + 0.05 y) - 0.1 up to y 1.6,
+    /// where the block rises to a closed top at z = 60, and a square notch, `-4 long <= x <= 0`,
+    /// runs through both. Its far side leans past the opening by `fall`: past the angle a wall may
+    /// lean, the step's cap moves, and below it stays. Either way by hand, a sum of heights.
+    #[test]
+    fn a_step_on_a_sloping_opening_keeps_its_wall() {
+        for (long, fall, near) in [
+            (1.0, 1.0, 1e-5),
+            (1000.0, 1e-6, 1e-3),
+            (1000.0, 3e-6, 1e-3),
+            (1000.0, 1e-5, 1e-3),
+        ] {
+            let slope = |x: f64, y: f64| fall * (x + 0.05 * y) - 0.1;
+            let doc = Document::default();
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let block = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+                let at = Point3::new(at[0] * long, at[1], at[2]);
+                let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+                let size = [size[0] * long, size[1], size[2]].map(mm);
+                scx_make::block(&frame, size, cx).unwrap().body
+            };
+            let corners: Vec<Point3> = [0.0, 120.0]
+                .iter()
+                .flat_map(|&up| {
+                    [(-40.0, -90.0), (40.0, -90.0), (40.0, 1.6), (-40.0, 1.6)]
+                        .map(|(x, y)| Point3::new(x * long, y, slope(x * long, y) + up))
+                })
+                .collect();
+            let rings = [
+                [3, 2, 1, 0],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [1, 2, 6, 5],
+                [2, 3, 7, 6],
+                [3, 0, 4, 7],
+            ];
+            let over = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+            let mut body = block([-30.0, -80.0, -50.0], [60.0, 160.0, 110.0], cx);
+            let notch = block([-4.0, -60.0, -12.0], [4.0, 120.0, 80.0], cx);
+            for tool in [over, notch] {
+                body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            // The one face that looks up and leans back.
+            let opened: BTreeSet<FaceId> = (body.faces())
+                .filter(|&f| outward_plane(f).is_some_and(|(_, n)| n.z > 0.5 && n.x < -0.5 * fall))
+                .map(Face::id)
+                .collect();
+            assert_eq!(opened.len(), 1);
+            for t in [0.5, 1.0, 1.4] {
+                // What lies over z = `low` in a box: up to the slope, and past the moved step up
+                // to the moved top.
+                let over = |[x0, x1]: [f64; 2], [y0, y1]: [f64; 2], low: f64| {
+                    let step = 1.6 + t;
+                    let sloped = slope(0.5 * (x0 + x1), 0.5 * (y0 + step)) - low;
+                    (x1 - x0) * ((step - y0) * sloped + (y1 - step) * (60.0 - t - low))
+                };
+                let ends = [t - 30.0 * long, 30.0 * long - t];
+                let want = over(ends, [t - 80.0, 80.0 - t], t - 50.0)
+                    - over([-4.0 * long - t, t], [-60.0 - t, 60.0 + t], -12.0 - t);
+                let split = cavity(&body, &opened, mm(-t), Join::Extend, cx)
+                    .unwrap()
+                    .unwrap();
+                let mut got = vec![("split", sized(&split.body))];
+                let faces: Vec<FaceId> = opened.iter().copied().collect();
+                for (name, proofs) in [("prove", Proofs::Prove), ("sample", Proofs::Sample)] {
+                    let (settings, stop) = (Settings::new().with_proofs(proofs), Stop::new());
+                    let mut scratch = Scratch::new();
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let made = crate::shell(&body, &faces, mm(-t), Join::Extend, cx).unwrap();
+                    got.push((name, sized(&body) - sized(&made.body)));
+                }
+                for (name, got) in got {
+                    assert!(
+                        (got - want).abs() < near,
+                        "{name}, slope {fall}, wall {t}: {got}, by hand {want}"
+                    );
+                }
             }
         }
     }

@@ -442,8 +442,8 @@ impl Sliced {
 }
 
 /// Some pieces of a cut side open and the others closed: one slot, its floor above and below the
-/// wall. A
-/// piece is 1 wide; walls go to 2.4.
+/// wall and its end from deep in the pad to just across the side, and two slots that leave three
+/// pieces. A piece is 1 to 2 wide beside one slot, 1.5 and 3 beside two; walls go to 2.4.
 fn pieces() -> Vec<Case> {
     let mut all = Vec::new();
     let mut add = |s: &Sliced, opens: &[&[usize]], t: f64| {
@@ -463,7 +463,13 @@ fn pieces() -> Vec<Case> {
             });
         }
     };
-    for (d, deep) in [(-2.0, DEEP), (-2.0, 0.5)] {
+    for (d, deep) in [
+        (-2.0, DEEP),
+        (0.0, DEEP),
+        (0.7, DEEP),
+        (0.7, 0.5),
+        (1.4, DEEP),
+    ] {
         let s = Sliced {
             side: [22.5, 27.5],
             front: 22.0,
@@ -472,6 +478,17 @@ fn pieces() -> Vec<Case> {
         };
         for t in [0.3, 0.6, 1.0, 1.5, 2.4] {
             add(&s, &[&[0], &[1], &[1, 0]], t);
+        }
+    }
+    for d in [-1.0, 0.7] {
+        let s = Sliced {
+            side: [19.0, 31.0],
+            front: 22.0,
+            ends: vec![[22.0, 22.0 - d], [28.0, 22.0 - d]],
+            deep: DEEP,
+        };
+        for t in [0.3, 0.6, 1.2] {
+            add(&s, &[&[0], &[1], &[0, 2], &[2, 1], &[0, 1, 2]], t);
         }
     }
     all
