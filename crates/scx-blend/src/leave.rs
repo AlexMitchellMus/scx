@@ -3051,7 +3051,7 @@ mod tests {
             inward: Approach::Above,
             licence: None,
         };
-        let high = fmath::sqrt(100.0 - 0.02 * 0.02) + 9e-6;
+        let high = (100.0_f64 - 0.02 * 0.02).sqrt() + 9e-6;
         let z = Vec3::new(0.0, 0.0, 1.0);
         let at = Frame::new(Point3::new(0.0, 0.0, high), z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
         let circle = Curve::Circle(Circle::new(at, mm(0.02), Sense::Forward).unwrap());
@@ -3067,7 +3067,7 @@ mod tests {
             ends: [(end, circle.point(0.0)); 2],
         };
         assert!(super::fence::fence(&ball, &c, true, None).is_some());
-        let own = fmath::sqrt(100.0 - high * high);
+        let own = (100.0 - high * high).sqrt();
         for (radius, taken) in [(own, false), (0.02, true)] {
             let point = Point3::new(radius * fmath::cos(1.0), radius * fmath::sin(1.0), high);
             let mut best = None;
