@@ -2,14 +2,15 @@
 //! A countersink shifted sideways can run out on one side of the
 //! hole. Its two closed rims then become two arcs meeting at their
 //! ends. The old seam cannot be stretched into that boundary.
-use super::super::flat::support::{add, between, cross, dot, length, mul, plus, scaled, stored};
+use super::super::flat::support::{V, add, cross, dot, length, mul, stored};
 use super::{Brep, EdgeId, FaceId, FaceSide, Surface};
+use scx_num::expansion::Expansion;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cone, Cylinder, Plane};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ring {
     Full,
     Touch,
@@ -111,18 +112,12 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     {
         return None;
     }
+    let meet = Meet::new(w, c, p);
+    let h = meet.height;
+    let radius = add(c.radius().mm().into(), mul(h, k.into()));
     let z = stored(z);
     let m = stored(m);
-    let origin = c.frame().origin();
-    let h = dot(between(origin, p.frame().origin()), m).div_ulp(dot(m, z));
-    let radius = add(c.radius().mm().into(), mul(h, k.into()));
-    // The axes are compared at the cap. Parallel but for the last digits,
-    // they part by it over the way from the bore's stored point.
-    let axis = stored(w.frame().z().as_vec());
-    let way = dot(between(w.frame().origin(), p.frame().origin()), m).div_ulp(dot(axis, m));
-    let part = plus(axis, scaled(z, (-1.).into()));
-    let gap = plus(between(origin, w.frame().origin()), scaled(part, way));
-    let off = length(cross(gap, z)).div_ulp(length(z));
+    let off = length(meet.across).div_ulp(length(z));
     let r = Ivl::from(w.radius().mm());
     if !off.is_finite() || off.hi >= r.lo - zone {
         return None;
@@ -131,7 +126,7 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     let lean = length(cross(m, z)).div_ulp(dot(m, z)).mag();
     let variation = mul(mul(far, lean.into()), k.abs().into());
     let slack =
-        128. * f64::EPSILON * (1. + k.abs()) * (length(gap).hi + h.mag() + far.hi + radius.mag());
+        128. * f64::EPSILON * (1. + k.abs()) * (off.hi + 2. * h.mag() + far.hi + radius.mag());
     let band = add(
         variation,
         (zone * scx_num::vector3d::sqrt(1. + k * k) + slack).into(),
@@ -153,40 +148,83 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     // The projected end is a circle. Do not turn a small overlap
     // into a contact by comparing with the modelling resolution.
     // The rounding of the stored places counts, or far from the origin no
-    // move would ever meet the bore.
-    let stored = rounding(w, c, p);
-    let meets = far.lo <= radius.hi + stored && far.hi >= radius.lo - stored;
-    if lean <= 64. * f64::EPSILON && meets && slack + stored < zone {
+    // move would ever meet the bore. What the two lengths are not known
+    // by must be less than that, or their overlap says nothing.
+    let placed = meet.rounding(w, c, p);
+    let known = (far.hi - far.lo) + (radius.hi - radius.lo) <= placed;
+    let meets = far.lo <= radius.hi + placed && far.hi >= radius.lo - placed;
+    if lean <= 64. * f64::EPSILON && known && meets && slack + placed < zone {
         return Some(Ring::Touch);
     }
     None
 }
 
-/// What the rounding of the stored places may move the contact by.
-/// Each coordinate counts by its part along the cap's normal, which
-/// moves the cone's radius there, or across the axis, which moves the
-/// axes apart. So a cap's point far along the cap adds nothing, nor
-/// does a bore's far along its axis.
-fn rounding(w: &Cylinder, c: &Cone, p: &Plane) -> f64 {
-    let z = c.frame().z().as_vec();
-    let m = p.frame().z().as_vec();
-    let size = |a: Vec3| [a.x.abs(), a.y.abs(), a.z.abs()];
-    let [cone, bore, cap] = [c.frame(), w.frame(), p.frame()].map(|f| {
-        let at = f.origin();
-        size(Vec3::new(at.x, at.y, at.z))
-    });
-    let along = size(m);
-    let [x, y, u] = size(z);
-    let across = [hypot(y, u), hypot(x, u), hypot(x, y)];
-    let sum = |a: [f64; 3], b: [f64; 3], by: [f64; 3]| -> f64 {
-        a.iter()
-            .zip(b)
-            .zip(by)
-            .map(|((a, b), by)| (a + b) * by)
-            .sum()
-    };
-    let height = sum(cone, cap, along) / m.dot(z).abs();
-    4. * f64::EPSILON * (c.slope().abs() * height + sum(cone, bore, across))
+/// Where the bore's axis meets the cap, seen from the cone's stored point.
+/// Worked out exactly from the stored numbers and rounded once at the end:
+/// a cap's point moved along the cap, or a bore's along its axis, drops out.
+struct Meet {
+    /// The height of the cap over the cone's point, along the cone's axis.
+    height: Ivl,
+    /// From the cone's point to the meeting place, crossed with the cone's axis.
+    across: V,
+    /// The meeting place itself.
+    at: [f64; 3],
+}
+
+impl Meet {
+    fn new(w: &Cylinder, c: &Cone, p: &Plane) -> Self {
+        type E3 = [Expansion; 3];
+        let of = |v: Vec3| [v.x, v.y, v.z].map(Expansion::of);
+        let from = |a: Point3, b: Point3| {
+            [(b.x, a.x), (b.y, a.y), (b.z, a.z)].map(|(b, a)| Expansion::difference(b, a))
+        };
+        let dot = |[a, b, c]: &E3, [x, y, z]: &E3| a.mul(x).add(&b.mul(y)).add(&c.mul(z));
+        let (cone, bore, cap) = (c.frame(), w.frame(), p.frame());
+        let [z, axis, m] = [cone, bore, cap].map(|f| of(f.z().as_vec()));
+        let height = dot(&from(cone.origin(), cap.origin()), &m)
+            .enclosure()
+            .div_ulp(dot(&z, &m).enclosure());
+        // Times `by`, or there would be a quotient to round.
+        let by = dot(&axis, &m);
+        let way = dot(&from(bore.origin(), cap.origin()), &m);
+        let [x, y, u] = from(cone.origin(), bore.origin());
+        let [i, j, l] = &axis;
+        let gap = [(x, i), (y, j), (u, l)].map(|(g, a)| g.mul(&by).add(&a.mul(&way)));
+        let [x, y, u] = &gap;
+        let [i, j, l] = &z;
+        let minor =
+            |a: &Expansion, b: &Expansion, c: &Expansion, d: &Expansion| a.mul(b).sub(&c.mul(d));
+        let across = [minor(y, l, u, j), minor(u, i, x, l), minor(x, j, y, i)];
+        let by = by.enclosure();
+        let [x, y, u] = gap.map(|g| g.enclosure().div_ulp(by).mid());
+        let o = cone.origin();
+        Self {
+            height,
+            across: across.map(|g| g.enclosure().div_ulp(by)),
+            at: [o.x + x, o.y + y, o.z + u],
+        }
+    }
+
+    /// What the rounding of stored places may move a contact by. The contact
+    /// lies within the bore's radius of the meeting place. Each coordinate
+    /// there counts by its part along the cap's normal, which moves the cone's
+    /// radius, and across the axis, which moves the axes apart, once for each
+    /// of the two surfaces that meet so.
+    fn rounding(&self, w: &Cylinder, c: &Cone, p: &Plane) -> f64 {
+        let z = c.frame().z().as_vec();
+        let m = p.frame().z().as_vec();
+        let r = w.radius().mm();
+        let across = [hypot(z.y, z.z), hypot(z.x, z.z), hypot(z.x, z.y)];
+        let sum = |by: [f64; 3]| -> f64 {
+            self.at
+                .iter()
+                .zip(by)
+                .map(|(x, by)| (x.abs() + r) * by.abs())
+                .sum()
+        };
+        let height = sum([m.x, m.y, m.z]) / m.dot(z).abs();
+        8. * f64::EPSILON * (c.slope().abs() * height + sum(across))
+    }
 }
 
 pub(super) fn event(
@@ -224,7 +262,6 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_num::vector3d::Point3;
 
     /// A bore of 3 and a 45 degree cone of 3.5 at the cap, `d` off its axis.
     /// The bore stays inside the rim by 1e-6 or 1e-9, or passes it by as much,
@@ -277,5 +314,97 @@ mod tests {
         assert!(told(0.5).is_none());
         assert!(matches!(told(0.5 + step), Some(Ring::Touch)));
         assert!(told(0.5 + 2. * step).is_none());
+    }
+
+    /// The bore of 3 and the cone of 3.5, all along (1, 1, 0). The cap's point
+    /// runs along the cap and the bore's along its axis, both without rounding.
+    #[test]
+    fn a_far_point_on_a_turned_cap_or_axis_makes_no_contact() {
+        let mm = Length::from_mm;
+        let at = |o: Point3| Frame::new(o, Vec3::new(1., 1., 0.), Vec3::Z).unwrap();
+        let told = |d: f64, cap: Point3, bore: Point3| {
+            let w = Cylinder::new(at(bore), mm(3.), Sense::Forward).unwrap();
+            let turn = core::f64::consts::FRAC_PI_4;
+            let c = Cone::new(at(Point3::new(0., 0., d)), mm(3.5), turn, Sense::Forward).unwrap();
+            let p = Plane::new(at(cap));
+            target(&w, &c, &p, p.frame().z().as_vec(), 1e-5)
+        };
+        let o = Point3::ORIGIN;
+        let (a, b) = (1_073_741_824., 1_048_576.);
+        for (step, cap, bore) in [
+            (1. / b, o, o),
+            (1. / b, Point3::new(a, -a, 0.), o),
+            (1. / b, Point3::new(-a, a, 0.), o),
+            (1. / a, o, o),
+            (1. / a, o, Point3::new(b, b, 0.)),
+            (1. / a, o, Point3::new(-b, -b, 0.)),
+        ] {
+            assert_eq!(told(0.5 - step, cap, bore), None, "{cap:?} {bore:?}");
+            assert_eq!(told(0.5, cap, bore), Some(Ring::Touch), "{cap:?} {bore:?}");
+            assert_eq!(told(0.5 + step, cap, bore), None, "{cap:?} {bore:?}");
+        }
+    }
+
+    /// Whichever point of a cap or of an axis is stored, the answer stays. In
+    /// each frame the points moved without rounding give what the near ones
+    /// give. Those that rounding takes off the cap or the axis, by less than
+    /// the step beside the contact, never make one.
+    #[test]
+    fn the_stored_point_of_a_cap_or_an_axis_does_not_matter() {
+        let mm = Length::from_mm;
+        let o = Point3::ORIGIN;
+        for i in 0..240_i32 {
+            let part = |k: i32| f64::from((i * k + 5) % 23 - 11);
+            let dir = Vec3::new(part(7), part(13), part(9) + 0.5);
+            let base = Frame::new(o, dir, Vec3::new(part(3) + 0.25, part(5), part(11))).unwrap();
+            let (z, x) = (base.z().as_vec(), base.x().as_vec());
+            let y = z.cross(x);
+            let flip = |on: bool| if on { -1. } else { 1. };
+            let put = |q: Vec3, s: f64| Frame::new(o + q, z * s, x).unwrap();
+            let told = |d: f64, cap: Vec3, bore: Vec3| {
+                let w = put(bore, flip(i % 2 == 1));
+                let w = Cylinder::new(w, mm(3.), Sense::Forward).unwrap();
+                let turn = core::f64::consts::FRAC_PI_4;
+                let c = Cone::new(put(x * d, 1.), mm(3.5), turn, Sense::Forward).unwrap();
+                let p = Plane::new(put(cap, flip(i % 3 == 1)));
+                target(&w, &c, &p, z, 1e-5)
+            };
+            let near = Vec3::new(0., 0., 0.);
+            // As stored: a frame makes its axis unit again.
+            let n = put(near, flip(i % 3 == 1)).z().as_vec();
+            let axis = put(near, flip(i % 2 == 1)).z().as_vec();
+            let (fine, wide) = (1. / 1_073_741_824., 1. / 1_048_576.);
+            let far = scx_num::fmath::powi(2., 8 + i % 23);
+            for (d, want) in [
+                (0.2, Some(Ring::Full)),
+                (0.5 - wide, None),
+                (0.5 - fine, None),
+                (0.5, Some(Ring::Touch)),
+                (0.5 + fine, None),
+                (0.5 + wide, None),
+                (0.8, Some(Ring::Open)),
+            ] {
+                assert_eq!(told(d, near, near), want, "{i} {d}");
+                // Square to the stored normal, and along the stored axis, to the last digit.
+                for q in [
+                    Vec3::new(n.y, -n.x, 0.),
+                    Vec3::new(0., n.z, -n.y),
+                    Vec3::new(-n.z, 0., n.x),
+                ] {
+                    for by in [far, -far] {
+                        assert_eq!(told(d, q * by, near), want, "{i} {d} cap {by}");
+                        assert_eq!(told(d, near, axis * by), want, "{i} {d} bore {by}");
+                        assert_eq!(told(d, q * by, axis * -by), want, "{i} {d} both {by}");
+                    }
+                }
+            }
+            for (step, far) in [(wide, 1e8), (fine, 1e5)] {
+                let (s, c) = scx_num::fmath::sin_cos(f64::from(i));
+                let (cap, bore) = ((x * c + y * s) * far, z * (far * s));
+                for d in [0.5 - step, 0.5 + step] {
+                    assert_eq!(told(d, cap, bore), None, "{i} {d} {far}");
+                }
+            }
+        }
     }
 }
