@@ -14,6 +14,7 @@ mod circle_hull;
 mod circle_seam;
 mod closed_form;
 mod closed_solids;
+mod cone_on_plane;
 mod cone_slit_edge;
 mod coons_bicubic;
 mod curled_wall_cut_square;

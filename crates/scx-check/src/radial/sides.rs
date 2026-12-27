@@ -47,8 +47,11 @@
 //! round. The two heights are the roots of the forms themselves ([`Form::root`]). A pair
 //! without one is faint, and a fault that rests on it is not decided.
 //!
-//! Faces whose curvatures cannot be told apart, any other surface, an edge through a cone's
-//! apex, or a tie among three or more fins in one direction stay
+//! **An end at the apex** (#656). No bound on the curvature there is needed against a
+//! supporting plane. The whole cone face must stand to the side its regular section gives,
+//! within the same contact tolerance ([`supported`]). A line through the apex, a plane
+//! cutting into the cone beyond that band, other unresolved bends or surfaces, and a
+//! tie among three or more fins in one direction stay
 //! [`crate::findings::Why::Tangent`]. A closed form, no sampling for the order, no tolerance of
 //! its own; a fixed amount of work per tied pair.
 
@@ -417,7 +420,12 @@ pub(super) fn tie_angles(
             .collect()
     };
     let places = STATIONS.map(|share| w.lo + share * (w.hi - w.lo));
-    match over(w, contact, [w.curve.point(w.lo), w.curve.point(w.hi)]) {
+    let ends = [w.curve.point(w.lo), w.curve.point(w.hi)];
+    let order = match over(w, contact, ends) {
+        Over::Open => Over::Read(supported(w, edge, ends, contact)?),
+        other => other,
+    };
+    match order {
         Over::Read(angles) => {
             // one order all along the edge: each pair's witness may stand at its own place
             let mut faint = Vec::new();
@@ -464,6 +472,85 @@ pub(super) fn tie_angles(
             wrong
         }
     }
+}
+
+/// The order at a regular section carried to an apex only when a supporting plane
+/// proves it for the entire face. Keep the same witness requirement for a fault.
+/// perf: on an unresolved line only, one read of the uses and a height range per tie.
+fn supported(
+    w: &Edgewise<'_>,
+    edge: Edge<'_>,
+    ends: [Point3; 2],
+    contact: Length,
+) -> Option<Vec<f64>> {
+    let mid = w.curve.point(0.5 * (w.lo + w.hi));
+    let Over::Read(angles) = over(w, contact, [mid, mid]) else {
+        return None;
+    };
+    let faces: Vec<_> = edge.uses().map(scx_brep::Use::face).collect();
+    for (q, angle) in w.pairs.iter().zip(&angles).filter(|(q, _)| q.tied()) {
+        let (a, b) = (w.legs.get(q.a)?, w.legs.get(q.b)?);
+        let (cone, i, plane, turn) = match (a.surface, b.surface) {
+            (Surface::Plane(p), Surface::Cone(c)) => (c, q.b, p, a.sense.lo),
+            (Surface::Cone(c), Surface::Plane(p)) => (c, q.a, p, -b.sense.lo),
+            _ => return None,
+        };
+        let tip = cone.pole().point;
+        let size = max_dimension(tip).max(max_dimension(mid));
+        let [first, last] = ends.map(|p| within_contact_tol((p - tip).length(), contact, size));
+        if first == last {
+            return None;
+        }
+        let uv = faces.get(i)?.uv_cover()?;
+        let side = support(cone, plane, [uv.y_min(), uv.y_max()], contact)?;
+        // From the plane's leaving direction (normal cross tangent times sense),
+        // a positive turn about the edge points along its normal times sense.
+        if !under(0.0, turn * side * angle) {
+            return None;
+        }
+    }
+    Some(angles)
+}
+
+/// Which side of the plane holds the cone. At height v its centre has signed
+/// height H(v) and its whole circle projects to H(v) ± |r + kv| A, with A the
+/// length of the normal's two radial components. The least height on either
+/// chosen side is concave in v. Its minimum over the face is at an end, even
+/// where one end rounds past the apex. Require contact there at both ends and
+/// a centre distinctly on the chosen side. A secant gives no order.
+fn support(
+    c: &scx_surface::Cone,
+    p: &scx_surface::Plane,
+    heights: [f64; 2],
+    contact: Length,
+) -> Option<f64> {
+    let (f, g) = (c.frame(), p.frame());
+    let iv = |v: Vec3| v.map(Ivl::from);
+    let n = iv(g.z().as_vec());
+    let length = n.dot(n).sqrt();
+    let radial = (n.dot(iv(f.x().as_vec())).square() + n.dot(iv(f.y().as_vec())).square()).sqrt();
+    let origin = n.dot(from_to(g.origin(), f.origin()));
+    let along = n.dot(iv(f.z().as_vec())) * Ivl::from(c.sense().sign());
+    let k = Ivl::from(c.slope());
+    let r = Ivl::from(c.radius().mm());
+    let size = max_dimension(f.origin()).max(max_dimension(g.origin()));
+    let direction = along * k;
+    if !direction.is_finite() || direction.mig() == 0.0 {
+        return None;
+    }
+    let side = direction.lo.signum();
+    let mut distinct = false;
+    for v in heights.map(Ivl::from) {
+        let centre = (origin + along * v) * Ivl::from(side) / length;
+        let radius = r + k * v;
+        let reach = radial * Ivl::new(radius.mig(), radius.mag()) / length;
+        let height = centre - reach;
+        if !height.is_finite() || !within_contact_tol(height.mag(), contact, size) {
+            return None;
+        }
+        distinct |= !within_contact_tol(centre.lo, contact, size);
+    }
+    distinct.then_some(side)
 }
 
 /// Whether the fins `[a, b]` are proved past the contact tolerance apart, in the order their
@@ -751,6 +838,26 @@ mod tests {
             panic!("not ordered");
         };
         assert!(sign == -1.0 && band < 1e-12, "{sign} {band}");
+    }
+
+    #[test]
+    fn both_sides_of_a_groove_support_the_cone_but_a_secant_through_the_ruling_does_not() {
+        let (Surface::Cone(c), ..) = cone() else {
+            panic!("cone")
+        };
+        let contact = Length::from_mm(1e-5);
+        // Radius 4 - v/2. Both planes ±2 y + z = 8 contain a ruling ending at the tip.
+        // Adding x to the normal leaves that ruling fixed but cuts into the cone.
+        for y in [-2., 2.] {
+            let at = |n| {
+                let frame = Frame::new(c.pole().point, n, Vec3::X).unwrap();
+                support(&c, &scx_surface::Plane::new(frame), [0., 8.], contact)
+            };
+            let n = Vec3::new(0., y, 1.);
+            assert_eq!(at(n), Some(-1.));
+            assert_eq!(at(n * -1.), Some(1.));
+            assert_eq!(at(n + Vec3::X * 0.1), None);
+        }
     }
 
     /// PF3412: a steep cone (radius 1000, slope -1000) read near its apex, where the radius law

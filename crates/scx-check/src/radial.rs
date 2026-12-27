@@ -1600,8 +1600,8 @@ fn settle(
     out.unchecked.extend(w.lens_owed().map(|owed| (id, owed)));
     // A tied pair's order holds along the whole line edge: its faces' sections are the same at
     // every point of it ([`sections`]), or the difference of their bends is linear along it and
-    // has one sign at both ends ([`sides`]), or they are a ball and its torus ([`ball`]). The
-    // others are certified.
+    // has one sign at both ends, or the plane supports the whole cone up to its apex
+    // ([`sides`]), or they are a ball and its torus ([`ball`]). The others are certified.
     let ask: Vec<usize> = (0..w.pairs().len())
         .filter(|&k| {
             w.pairs()
