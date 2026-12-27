@@ -481,7 +481,7 @@ impl BlendFace {
             Surface::Procedural(p) => match p.definition() {
                 Definition::Blend(b) => {
                     let size = b.base().blend().size();
-                    matches!(size, scx_surface::blend::Size::Chords(_))
+                    size.from_edge()
                 }
                 _ => false,
             },
@@ -12739,7 +12739,7 @@ impl Ctx<'_> {
         let mut later = Vec::new();
         // the joints no rib is built at: the face must run on across each unturned
         let mut unsplit = Vec::new();
-        if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
+        if self.blend.size().from_edge() {
             let corners = self.run.along(self.body).ok().and_then(|x| {
                 let ([a, b], (_, [ta, tb])) = (x.ends(self.body).ok()?, x.curve(self.body).ok()?);
                 Some([(ta, a), (tb, b)])
@@ -15886,9 +15886,10 @@ mod tests {
             let made = scx_boolean::boolean(a, b, union, &mut PlainCx::new().cx(&doc));
             made.unwrap().body
         };
-        let low = block([0.0; 3], [20.0, 20.0, 11.0]);
-        let step = join(&low, &block([0.0, 9.0, 10.0], [20.0, 11.0, 10.0]));
-        let step = join(&step, &block([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]));
+        // the column 15 by 10: the blend is as wide as one of its faces, not both (row `PF9125`)
+        let low = block([-5.0, 0.0, 0.0], [25.0, 20.0, 11.0]);
+        let step = join(&low, &block([-5.0, 9.0, 10.0], [25.0, 11.0, 10.0]));
+        let step = join(&step, &block([-5.0, 0.0, 10.0], [15.0, 10.0, 20.0]));
         // the wall below the top's front edge, beside the column
         let dead = |b: &Brep| -> Brep {
             let at = |p: Point3| (p.y - 9.0).abs() < 1e-9 && p.x > 9.0 && p.z > 10.0 && p.z < 21.0;

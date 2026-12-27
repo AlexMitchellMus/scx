@@ -15,15 +15,16 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt::Write as _;
 
-use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_check::Undecided;
+use scx_brep::{Brep, Document};
+use scx_check::{Finding, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
-use scx_step::{BuildError, Import, Note, ReadOptions, SolidOrSheet, Waits, import};
+use scx_step::write::{Body as WriteBody, WriteOptions, write_bodies};
+use scx_step::{Blocked, BuildError, Import, Note, ReadOptions, SolidOrSheet, Waits, import};
 
 const FIXTURE: &str = include_str!("data/b19_torus_patch_and_rest.step");
 
@@ -819,6 +820,216 @@ fn a_thin_layer_far_from_the_origin_is_still_two_surfaces() {
                 );
             }
         }
+    }
+}
+
+/// A ring too small for its edges' gap by the body's size (a thousandth of 3.4 mm at most).
+const SMALL: Ring<'static> = Ring {
+    major: 1.0,
+    minor: 0.2,
+    ..RING
+};
+
+/// The one body `text` reads to in `proofs`, with its volume. A full check finds nothing in it but
+/// edges, and vertices off with them, wide against the resolution, which these are.
+fn wide(what: &str, text: &str, proofs: Proofs) -> (Brep, f64) {
+    let mut imp = read(text, proofs);
+    assert!(imp.unbuilt.is_empty(), "{what}: {}", imp.unbuilt[0].why);
+    let body = imp.built.remove(0).body;
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let check = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+    let other = |f: &&Finding| !matches!(f, Finding::WideEdge { .. } | Finding::WideVertex { .. });
+    assert_eq!(check.list.iter().find(other), None, "{what}");
+    let mut budget = cx.budget();
+    let v = volume(
+        &body,
+        RelAccuracy::new(1e-9).unwrap(),
+        cx.scratch,
+        &mut budget,
+        cx.stop,
+    )
+    .unwrap();
+    (body, v.value)
+}
+
+/// PF9173: the faces round these edges are on one ring, so they meet however far the edges lie off
+/// it and whatever the ring's size. It was refused `step_gap_past_body` from 3.4e-3 on; the pin
+/// builds it (0.789568 mm3). Each edge says how far off it is, and the file written of the body
+/// reads back to the same.
+#[test]
+fn a_small_ring_is_the_whole_ring_however_far_its_edges_lie_off_it() {
+    for (starts, off) in [
+        (0.0, 5e-3),
+        (0.0, -5e-3),
+        (50.0, 5e-3),
+        (0.0, 0.05),
+        (0.0, -0.05),
+    ] {
+        let ring = Ring {
+            starts,
+            off,
+            ..SMALL
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{off} off, from {starts}, {proofs:?}");
+            let (body, v) = wide(&what, &ring.text(), proofs);
+            let truth = ring.volume();
+            assert!((v - truth).abs() <= 1e-6 * truth, "{what}: {v}");
+            // The file's four edges; the ring's own seams are exact.
+            let stated: Vec<f64> = body
+                .edges()
+                .filter_map(|e| e.accuracy())
+                .map(|r| r.acc.length().mm())
+                .collect();
+            assert_eq!(stated.len(), 4, "{what}: {stated:?}");
+            let gap = off.abs();
+            for a in stated {
+                assert!((gap..gap + 1e-4).contains(&a), "{what}: {a}");
+            }
+            let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let bodies = [WriteBody::new("ring", &body)];
+            let file = write_bodies("ring", &bodies, &WriteOptions::default(), &mut cx).unwrap();
+            let (_, back) = wide(&what, &file.into_parts().0.text, proofs);
+            assert!((back - truth).abs() <= 1e-6 * truth, "{what}: back {back}");
+        }
+    }
+}
+
+/// `text` is refused for an edge's gap, in either mode.
+fn too_far(what: &str, text: &str) {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let imp = read(text, proofs);
+        assert!(imp.built.is_empty(), "{what} {proofs:?}");
+        let why = &imp.unbuilt[0].why;
+        assert_eq!(why.name(), "step_gap_past_body", "{what} {proofs:?}: {why}");
+    }
+}
+
+/// [`SMALL`]'s patch and rest with the ring they are on written `off` thinner or thicker than the one
+/// the edges and their ends lie on: the file, and the volume of the ring it names.
+fn floating(patches: &[Patch], off: f64) -> (String, f64) {
+    let ring = Ring {
+        patches,
+        off: 0.0,
+        ..SMALL
+    };
+    let minor = ring.minor - off;
+    let text = ring.text();
+    assert_eq!(text.matches(",1.0,0.2)").count(), 2);
+    let on = Ring { minor, ..ring };
+    (
+        text.replace(",1.0,0.2)", &format!(",1.0,{minor:?})")),
+        on.volume(),
+    )
+}
+
+/// Edges off the ring as a whole, their ends with them: the faces meet on the ring all the same.
+#[test]
+fn a_ring_whose_edges_and_corners_lie_off_it_is_the_whole_ring() {
+    let small: &[Patch] = &[[20.0, 23.0, 20.0, 35.0]];
+    for (patches, off) in [(&[CLEAR][..], 5e-3), (&[CLEAR], -5e-3), (small, 0.02)] {
+        let (text, truth) = floating(patches, off);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{off} off {proofs:?}");
+            let (_, v) = wide(&what, &text, proofs);
+            assert!((v - truth).abs() <= 1e-6 * truth, "{what}: {v} for {truth}");
+        }
+    }
+}
+
+/// A ball of radius `r` as a cap and the rest, parted by the circle of radius 0.1 that lies `off`
+/// inside it: the circle's own box is 0.2 mm wide.
+/// The rest is on a ball `apart` thicker, its centre as much higher.
+fn capped_ball(r: f64, off: f64, apart: f64) -> String {
+    let mut file = File::new(1.0);
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let balls = [0.0, apart].map(|d| {
+        let at = file.axes(z * d, z, x);
+        file.add(&format!("SPHERICAL_SURFACE('',#{at},{:?})", r + d))
+    });
+    let inside = r - off;
+    file.shift = z * (inside * inside - 0.01).sqrt();
+    let rim = file.rim(0.1, 0.0);
+    let faces = [(true, balls[0]), (false, balls[1])].map(|(way, ball)| {
+        let bound = file.bound(&[(rim, way)], false);
+        file.face(&[bound], ball, true)
+    });
+    file.solid(&faces)
+}
+
+/// An edge farther off its faces' one surface than its own box says nothing of where they part.
+#[test]
+fn an_edge_farther_off_than_its_own_box_is_refused() {
+    let truth = 500.0 * PI / 3.0;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (_, v) = wide("0.15 off", &capped_ball(5.0, 0.15, 0.0), proofs);
+        assert!((v - truth).abs() <= 1e-6 * truth, "{proofs:?}: {v}");
+    }
+    for off in [0.25, 0.35] {
+        too_far(&format!("{off} off"), &capped_ball(5.0, off, 0.0));
+    }
+}
+
+/// Two rings apart are not one surface, 5e-3 or less than the resolution: their faces leave a band
+/// open at the edge, and the small ring keeps its refusal.
+#[test]
+fn a_patch_on_another_ring_keeps_the_limit_of_the_bodys_size() {
+    let patch = ",1.0,0.2)";
+    let text = Ring { off: 0.0, ..SMALL }.text();
+    assert_eq!(text.matches(patch).count(), 2);
+    too_far("0.005 wider", &text.replacen(patch, ",1.0,0.205)", 1));
+    // Both radii apart by less than the zone, which puts the faces 1.6e-5 apart, over it.
+    let text = Ring { off: 5e-3, ..SMALL }.text();
+    for d in [8e-6, 1.1e-5] {
+        let wider = format!(",{:?},{:?})", 1.0 + d, 0.2 + d);
+        too_far(&format!("{d} wider"), &text.replacen(patch, &wider, 1));
+    }
+}
+
+/// A cap and the rest of a ball on two balls: with the centre and the radius both apart by less than
+/// the zone the faces stand 1.6e-5 apart at the rim, over it, and the limit stays.
+#[test]
+fn a_cap_on_another_ball_keeps_the_limit_of_the_bodys_size() {
+    for d in [8e-6, 1.1e-5] {
+        too_far(&format!("{d} apart"), &capped_ball(5.0, 0.15, d));
+    }
+}
+
+/// Edges so far off that their gaps run into each other: the check finds it, and the file is
+/// refused for it, both edges and their gaps named. The pin's own check refuses its body.
+#[test]
+fn edges_whose_gaps_run_into_each_other_are_refused_with_both_named() {
+    let ring = Ring {
+        patches: &[[20.0, 23.0, 20.0, 35.0]],
+        off: 0.03,
+        ..SMALL
+    };
+    let text = ring.text();
+    too_far("0.03 off", &text);
+    let why = &read(&text, Proofs::Sample).unbuilt[0].why;
+    let BuildError::GapPastBody {
+        entity,
+        gap,
+        blocked:
+            Some(Blocked::RunsInto {
+                entity: other,
+                gap: off,
+            }),
+        ..
+    } = why
+    else {
+        panic!("{why:?}");
+    };
+    assert_ne!(entity, other);
+    for (e, g) in [(entity, gap), (other, off)] {
+        assert!(text.contains(&format!("#{e}=EDGE_CURVE(")), "{why}");
+        assert!((0.03..0.0301).contains(g), "{why}");
     }
 }
 
