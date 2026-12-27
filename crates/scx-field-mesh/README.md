@@ -40,7 +40,8 @@ cargo run --release -p scx-field-mesh --example mesh_bench
 
 Use `panel::preview` when the stock is a rectangular box and each tile in a
 uniform grid contains one straight through-hole. Supply the **unpadded**
-stock, axis and tile counts. Each profile may differ. Every ray from the
+stock, unlike the padded box of the other meshers, with the axis and
+tile counts. Each profile may differ. Every ray from the
 tile centre must leave the void once, before the chosen fraction `reach`
 of the distance to that tile's edge. Material must continue to the edge.
 
@@ -50,7 +51,8 @@ rays per hole (four times `rays_per_quadrant`), a grid of `X` by `Y` tiles
 uses `X*Y*(4*S+8) + 4*(X+Y)` triangles. Set `max_triangles` to bound output
 size and pass a shared work budget and stop flag.
 
-This preview rejects observed section changes and folded cap triangles.
+This preview rejects observed section changes, stock larger than the
+plate, voids that reach a tile's edge and folded cap triangles.
 Sampling can miss extra crossings, small features and changes between slices.
 An empty `unresolved` list here conveys no octree coverage guarantee. Use
 the volumetric mesher if the field does not meet the layout assumptions.

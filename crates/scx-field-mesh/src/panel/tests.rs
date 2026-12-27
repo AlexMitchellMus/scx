@@ -70,9 +70,10 @@ fn charges_each_provider_query_and_stops_at_cutoff() -> Result<(), MeshError> {
     let run = |budget: &mut Budget| preview(&Probe(holes), STOCK, LAYOUT, budget, &Stop::new());
     let mut budget = Budget::unlimited();
     let first = run(&mut budget)?;
-    // Nine grid points. Per tile, five axial samples and sixteen rays.
+    // Nine grid points. Per tile, five axial samples, one at each side
+    // and sixteen rays.
     // Each query charges once here and once in the field.
-    assert_eq!(budget.used(), 9 + 4 * (2 * 5 + 16 * (1 + 2 * 25)));
+    assert_eq!(budget.used(), 9 + 4 * (2 * (5 + 4) + 16 * (1 + 2 * 25)));
     let mut exact = Budget::new(budget.used());
     let second = run(&mut exact)?;
     assert_eq!(first.vertices, second.vertices);
@@ -200,4 +201,114 @@ fn refuses_an_unresolved_radius_and_a_folded_corner_fan() {
         1. - x * x - 100. * d * d
     });
     assert!(matches!(tilted, Err(MeshError::InvalidInput)));
+}
+
+#[test]
+fn refuses_stock_that_is_larger_than_the_plate() {
+    // The other meshers want a padded box. Taken as the stock, it would
+    // give a closed plate of the wrong size.
+    for side in 0..3 {
+        for end in [0, 1] {
+            let mut stock = STOCK;
+            let (corner, sign) = if end == 0 {
+                (&mut stock.min, -1.)
+            } else {
+                (&mut stock.max, 1.)
+            };
+            for (k, x) in corner.iter_mut().enumerate() {
+                if k == side {
+                    *x += sign * 0.1;
+                }
+            }
+            // One tile, so a moved side cannot be refused for its layout.
+            let field = Probe(|[x, y, z]: Vec3| {
+                (1. - x * x - y * y)
+                    .max(x.abs() - 4.)
+                    .max(y.abs() - 3.)
+                    .max(z.abs() - 0.75)
+            });
+            let layout = Layout {
+                tiles: [1, 1],
+                ..LAYOUT
+            };
+            let run = |stock| {
+                preview(
+                    &field,
+                    stock,
+                    layout,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+            };
+            assert!(run(STOCK).is_ok());
+            assert!(
+                matches!(run(stock), Err(MeshError::InvalidInput)),
+                "{side} {end}"
+            );
+        }
+    }
+}
+
+#[test]
+fn refuses_a_countersunk_hole_and_a_slot_across_a_tile_edge() {
+    let run = |f: fn(Vec3) -> f64| {
+        preview(
+            &Probe(f),
+            STOCK,
+            LAYOUT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    // Only the last 0.1 of the depth widens.
+    let sunk = run(|[x, y, z]| {
+        let r = 0.75 + (z - 0.65).max(0.);
+        let (dx, dy) = (x.abs() - 2., y.abs() - 1.5);
+        r * r - dx * dx - dy * dy
+    });
+    assert!(matches!(sunk, Err(MeshError::InvalidInput)));
+    // A gap 0.02 wide between the columns, which no ray reaches.
+    let gap = run(|p| holes(p).max(0.01 - p[0].abs()));
+    assert!(matches!(gap, Err(MeshError::InvalidInput)));
+}
+
+#[test]
+fn a_hole_close_to_its_tile_edge_keeps_a_thin_wall() -> Result<(), MeshError> {
+    // Two square holes 3.998 wide in tiles 4 wide: 0.002 of material
+    // between them and 0.001 at the sides. Two rays a quadrant hit every
+    // corner and side centre, so only the bisection is inexact.
+    let field = Probe(|[x, y, z]: Vec3| {
+        let void = (((x.abs() - 2.).abs()).max(y.abs()) - 1.999).max(z.abs() - 9.);
+        (-void).max(z.abs() - 0.5)
+    });
+    let stock = Aabb {
+        min: [-4., -2., -0.5],
+        max: [4., 2., 0.5],
+    };
+    let layout = |reach| Layout {
+        tiles: [2, 1],
+        rays_per_quadrant: 2,
+        reach,
+        ..LAYOUT
+    };
+    let run = |reach| {
+        preview(
+            &field,
+            stock,
+            layout(reach),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let mesh = run(0.9999)?;
+    assert!(mesh.is_closed_preview());
+    let mut volume = 0.;
+    for &ids in &mesh.triangles {
+        let [[a, b, c], [d, e, f], [g, h, i]] = mesh.triangle(ids)?;
+        volume += (a * (e * i - f * h) + b * (f * g - d * i) + c * (d * h - e * g)) / 6.;
+    }
+    assert!((volume - (32. - 2. * 3.998 * 3.998)).abs() < 1e-4);
+    // A ray that ends inside the hole has no material to find.
+    assert!(matches!(run(0.999), Err(MeshError::InvalidInput)));
+    Ok(())
 }

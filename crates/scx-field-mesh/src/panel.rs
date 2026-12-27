@@ -12,6 +12,11 @@ use scx_num::{
 };
 use std::cmp::Ordering::{Greater, Less};
 
+// Where the faces and the tile edges are probed, as a fraction of the way
+// from there to the middle. Close enough to notice a padded stock box or a
+// countersink, and still a point the field can tell from the face.
+const PROBE: f64 = 1. / 1024.;
+
 /// A uniform rectangular tiling in the plane normal to the holes.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
@@ -35,9 +40,11 @@ pub struct Layout {
 /// to the edges of that tile. The field must be stable.
 ///
 /// Twenty bisections locate each rim point on the middle slice. Checks
-/// at the quarter slices can reject a change of section. Finite samples
-/// cannot rule out other holes, hidden crossings or changes between
-/// slices. A cap fan that folds back is refused. No surface error bound
+/// just inside the two faces can reject a change of section and stock
+/// thicker than the plate. One sample just inside each side of a tile can
+/// reject stock wider than the plate and a void that crosses tiles.
+/// Finite samples cannot rule out other holes, hidden crossings or
+/// changes between slices. A cap fan that folds back is refused. No surface error bound
 /// is claimed. The result counts tiles as visited cells and does not
 /// perform octree uncertainty screening.
 ///
@@ -46,9 +53,12 @@ pub struct Layout {
 ///
 /// # Errors
 ///
-/// Invalid settings or nonfinite samples, size limits, insufficient
-/// coordinate precision, disagreement with the layout, provider errors,
-/// cancellation or exhaustion of the shared budget.
+/// - [`MeshError::InvalidInput`]: bad settings, a sample that is not
+///   finite, or samples that contradict the stock box or the layout.
+/// - [`MeshError::Budget`]: more than `max_triangles`, or than a `u32` counts.
+/// - [`MeshError::Precision`]: the coordinates cannot tell two points apart.
+/// - [`MeshError::Field`]: provider errors, cancellation, or exhaustion of
+///   the shared budget.
 pub fn preview(
     field: &dyn Field,
     stock: Aabb,
@@ -77,7 +87,9 @@ pub fn preview(
     middle(x0, x1)?;
     middle(y0, y1)?;
     let z = middle(z0, z1)?;
-    let depths = [middle(z0, z)?, z, middle(z, z1)?];
+    // Beyond the reach, where the layout promises material.
+    let gap = PROBE.min((1. - layout.reach) / 2.);
+    let depths = [inside(z0, z, PROBE)?, z, inside(z1, z, PROBE)?];
     // 2 caps and 2 wall triangles per ray, 2 cap joins per quadrant,
     // 2 wall triangles along each perimeter segment. More triangles
     // than vertices, so this limit also protects all u32 index arithmetic.
@@ -130,6 +142,16 @@ pub fn preview(
             let c = Point2::new(middle(a.x, b.x)?, middle(a.y, b.y)?);
             for h in [z0, depths[0], z, depths[2], z1] {
                 if trace.sample(c, h)? <= 0. {
+                    return Err(MeshError::InvalidInput);
+                }
+            }
+            for side in [
+                Point2::new(inside(a.x, c.x, gap)?, c.y),
+                Point2::new(inside(b.x, c.x, gap)?, c.y),
+                Point2::new(c.x, inside(a.y, c.y, gap)?),
+                Point2::new(c.x, inside(b.y, c.y, gap)?),
+            ] {
+                if trace.sample(side, z)? >= 0. {
                     return Err(MeshError::InvalidInput);
                 }
             }
@@ -199,6 +221,15 @@ fn middle(a: f64, b: f64) -> Result<f64, MeshError> {
         Ok(m)
     } else {
         Err(MeshError::Precision)
+    }
+}
+// A point just inside an edge, towards the middle.
+fn inside(edge: f64, middle: f64, share: f64) -> Result<f64, MeshError> {
+    let p = edge + (middle - edge) * share;
+    if p == edge || p == middle {
+        Err(MeshError::Precision)
+    } else {
+        Ok(p)
     }
 }
 
