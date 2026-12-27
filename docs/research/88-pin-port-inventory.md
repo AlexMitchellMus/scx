@@ -174253,3 +174253,10 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
 - slow-downs: a negative `x` pays up to 14 cycles, an overflow or an underflow 44; one that the test leaves (1 in 390 for usual arguments) pays for both paths.
 - pin: nothing to port. sampled: none. retries: none new.
+
+### PF10456 as built (12-27): a slot across a cam drawn as one closed curve
+
+**A test, no change of the kernel** (PR #846, issue #845). A slot 6 wide moved along a cam whose outline is one closed cubic clips its tip, parts it in two, then clips its round end. scx-make `cam_slot` holds the six places of the issue: volume, solids, faces, a clean full check and the four edges of each flat the slot leaves, for the wall in one piece and in two, as given and with the flat faces as NURBS, in both proof modes, with geometry promotion on and off.
+
+- The volumes come from an exact integral of the control polygon, a second route beside the issue's formula.
+- Proposed as a case of the case lab. It is a normal test (docs/02 4.1): the list of published cases is full, and `edge_of_one_face`, of the same solid, is about rounds, so a slot would add controls there that mean nothing for them.
