@@ -882,3 +882,37 @@ fn a_pinched_countersink_fills_and_none_is_moved_into_a_step() {
         assert!((valid(&filled.body, cx) - whole).abs() < 1e-6);
     }
 }
+
+/// The mouth stands 1e-5 short of the bore. The last step, at 263 degrees to
+/// the seam, brings the rim onto it but for the last digit stored. The exact
+/// contact is the answer. Before, the input's body came back as made.
+#[test]
+#[ignore = "PF10529: the split of a solid meets a tangency missed by one rounding, Defect(Trace)"]
+fn the_last_step_onto_the_bore_is_made() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = bore(&cube(cx), 0., cx);
+    let e = b
+        .edges()
+        .find(|e| e.start().id() == e.end().id() && e.start().point().z > 9.)
+        .unwrap();
+    let ask = BlendAsk {
+        edges: vec![e.id()],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5))),
+        section: Section::Chord,
+    };
+    let b = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+    let u = Vec3::new(-0.121_869_343_405_147_17, -0.992_546_151_641_322_1, 0.);
+    let by = |b: &Brep, d: f64, cx: &mut Cx<'_>| {
+        direct::move_faces(b, &[rim(b).1], Motion::Translate(u * d), cx)
+            .unwrap()
+            .body
+    };
+    let (near, end) = (0.5 - 1e-5, 0.5);
+    let short = by(&b, near, cx);
+    // What the bevel takes outside the bore, by the angle about its axis.
+    assert!((valid(&short, cx) - 7_430.850_227_957).abs() < 1e-7);
+    let met = by(&short, end - near, cx);
+    assert!((valid(&met, cx) - 7_430.850_180_998).abs() < 1e-7);
+}
