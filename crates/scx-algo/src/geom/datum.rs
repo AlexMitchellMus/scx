@@ -993,6 +993,11 @@ fn first_well_away(vectors: impl Iterator<Item = Vec3> + Clone) -> Option<Vec3> 
 /// turns and moves with the points: `x` runs from the first point towards the first one well away
 /// from it, and the first one well off that line lies to its left as `z` faces the reader.
 ///
+/// A point is well away when it is at least 0.37 times as far as the farthest. Where a small move
+/// takes a point past that share, `x` jumps to another point and `z` can turn over; in another
+/// order the points can give another `x` and the other side. A caller that keeps a frame while
+/// its points move keeps its own `x` and side.
+///
 /// Some sets have no one nearest plane: of a cube's corners, or those of a long square bar, more
 /// than one plane is as near. Where the coordinates cannot tell the planes apart, the order of the
 /// points chooses among them too. A set only near to that has a nearest plane, but points moved a

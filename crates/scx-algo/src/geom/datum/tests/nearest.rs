@@ -534,3 +534,43 @@ fn any_input_gives_a_sound_frame_or_a_refusal() {
     }
     assert!(fits > 1000, "{fits} fits");
 }
+
+/// Where a point passes the share that counts as well away, `x` jumps to it.
+#[test]
+fn x_jumps_where_a_point_passes_the_share() {
+    let x_at = |y: f64| {
+        let set = [ORIGIN, p(0.0, y, 0.0), p(10.0, 0.0, 0.0), p(9.0, 3.0, 0.0)];
+        *plane_nearest_points(&set, &tight())
+            .expect("flat")
+            .frame
+            .x()
+    };
+    assert_close(x_at(3.69), X, 1e-12);
+    assert_close(x_at(3.71), Y, 1e-12);
+}
+
+/// In a mirror the points keep their plane and their `x`, and `z` faces the other way, for sets
+/// with one nearest plane and with many.
+#[test]
+fn a_mirrored_set_has_the_mirrored_plane_facing_the_other_way() {
+    let mirror = Affine::from_axes(-X, Y, Z, ORIGIN);
+    let exchange = Affine::from_axes(Y, X, Z, ORIGIN);
+    let mut rng = Rng::new(11);
+    for half in [v(5.0, 3.5, 1.0), v(1.0, 1.0, 1.0), v(1.0, 1.0, 10.0)] {
+        let set: Vec<Point3> = (0..8)
+            .map(|i| {
+                let side = |bit: i32| if i & bit == 0 { -1.0 } else { 1.0 };
+                p(half.x * side(1), half.y * side(2), half.z * side(4))
+            })
+            .collect();
+        let base = plane_nearest_points(&set, &tight()).expect("a box");
+        for flip in [mirror, exchange] {
+            for _ in 0..20 {
+                let motion = turn_any_way(&mut rng) * flip;
+                let got = plane_nearest_points(&moved_by(&set, &motion), &tight()).expect("moved");
+                assert_close(*got.frame.x(), motion.apply_vec(*base.frame.x()), 1e-11);
+                assert_close(*got.frame.z(), -motion.apply_vec(*base.frame.z()), 1e-11);
+            }
+        }
+    }
+}
