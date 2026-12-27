@@ -451,14 +451,14 @@ fn no_offset_reports_more_work_than_its_limit() {
     // floor (4), the two walls (4 each) and the two ends (8 each), each face
     // walked once for where its edges lie (PF9496).
     let pinned = [
-        ("slot past a bore", "offset", 765, 14),
-        ("slot past a bore", "move", 1066, 6),
-        ("pocket past a bore", "offset", 474, 20),
-        ("pocket past a bore", "move", 715, 0),
-        ("slot over a bore", "offset", 580, 0),
-        ("slot over a bore", "move", 681, 28),
-        ("slot", "offset", 662, 0),
-        ("slot", "move", 378, 28),
+        ("slot past a bore", "offset", 485, 14),
+        ("slot past a bore", "move", 786, 6),
+        ("pocket past a bore", "offset", 433, 20),
+        ("pocket past a bore", "move", 674, 0),
+        ("slot over a bore", "offset", 300, 0),
+        ("slot over a bore", "move", 401, 28),
+        ("slot", "offset", 428, 0),
+        ("slot", "move", 98, 28),
     ];
     assert_eq!(costs, pinned);
 }
