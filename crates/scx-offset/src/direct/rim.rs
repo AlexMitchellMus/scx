@@ -578,12 +578,21 @@ fn close(
         |d| Some(&d.report),
     )?;
     // A private repair must leave the actual selected supports intact.
-    for &id in faces {
-        if healed.changes.faces.kept(id) != [id]
-            || healed.body.face(id).map(Face::surface) != body.face(id).map(Face::surface)
-        {
-            return Err(super::topology(faces));
+    let intact = super::end::scan(cx, budget, |tick| {
+        let mut read = |n| (0..n).try_for_each(|_| tick()).ok_or(());
+        let kept = healed.changes.faces.kept_index(&mut read).ok()?;
+        for &id in faces {
+            read(1).ok()?;
+            if !kept.of(id).eq([id])
+                || healed.body.face(id).map(Face::surface) != body.face(id).map(Face::surface)
+            {
+                return Some(false);
+            }
         }
+        Some(true)
+    })?;
+    if intact != Some(true) {
+        return Err(super::topology(faces));
     }
     cx.metered(budget, |cx| crate::join::gate_moved(&mut healed.body, cx))?;
     let zone = body.resolution().zone().mm();
