@@ -694,10 +694,9 @@ fn a_recess_across_a_rounds_rail_closes_wherever_its_seam_lies() {
     }
 }
 
-/// Row `PF10524`. A side wall 1e5 mm out moves in by 0.02 under a round that a ball pocket cuts.
-/// Under `Prove` the round's new edge on the ball comes in three parts, the outer two under a
-/// thousandth of a millimetre long, where the body built there has one. The body is right all the
-/// same: the volume and the faces of the one built there, no other edge, and clean.
+/// Row `PF10524`. A side wall 1e5 mm out moves in by 0.02 under a round that a ball pocket cuts, and
+/// the body is the one built there: its volume, faces, edges and corners, and clean. Under `Prove`
+/// the round's edge on the ball comes in three parts on both (row `PF10831`).
 #[test]
 fn a_side_far_out_moves_under_a_round_a_ball_cuts() {
     let d = Document::default();
@@ -762,19 +761,8 @@ fn a_side_far_out_moves_under_a_round_a_ball_cuts() {
         .body;
     assert!((valid(&made, cx) - valid(&want, cx)).abs() < 1e-6);
     assert_eq!(made.faces().len(), want.faces().len());
-    let short = (made.edges())
-        .filter(|e| {
-            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
-                return false;
-            };
-            let [a, m, b] =
-                [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-            (m - a).length() + (b - m).length() < 1e-3
-        })
-        .count();
-    assert!(short <= 2, "{short}");
-    assert_eq!(made.edges().len(), want.edges().len() + short);
-    assert_eq!(made.vertices().len(), want.vertices().len() + short);
+    assert_eq!(made.edges().len(), want.edges().len());
+    assert_eq!(made.vertices().len(), want.vertices().len());
 }
 
 /// The round took one pole of a lying ball, 0.2 under the top. The pole
