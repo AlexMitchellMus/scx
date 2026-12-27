@@ -471,7 +471,7 @@ fn bending(up: f64) -> Curve {
         Vec3::new(0.0, 0.0, -up),
     )
     .unwrap();
-    Curve::Circle(scx_curve::Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap())
+    Curve::Circle(Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap())
 }
 
 /// Row `PF3541`: two edges of a face that lie in one plane through the surface's normal and
@@ -732,7 +732,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
             Vec3::new(dx, dy, 0.0),
         )
         .unwrap();
-        let c = scx_curve::Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+        let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
         let curve: &'static Curve = Box::leak(Box::new(Curve::Circle(c)));
         bounds.push(Bound {
             id: e,
@@ -872,10 +872,12 @@ fn the_planes_part_two_turned_rims_only_while_they_are_clear() {
     let o = Point3::new(1e5, -2e5, 5e4);
     let ring = |h: f64, tilt: f64| {
         let f = Placed::new(o + n * h, n + x * tilt, x).unwrap();
-        Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(3e4), Sense::Forward).unwrap())
+        Curve::Circle(Circle::new(f, Length::from_mm(3e4), Sense::Forward).unwrap())
     };
     let a = ring(0.0, 0.0);
-    assert!(circles_apart(&a, &ring(2e-5, 0.0)));
-    assert!(!circles_apart(&a, &ring(2e-5, 1e-9)));
-    assert!(!circles_apart(&a, &a));
+    assert!(planes_part(&a, &ring(2e-5, 0.0)));
+    assert!(!planes_part(&a, &ring(2e-5, 1e-9)));
+    assert!(!planes_part(&a, &a));
+    // two last places of the centre's coordinates: as far as these are written, one circle
+    assert!(!planes_part(&a, &ring(6e-11, 0.0)));
 }

@@ -123,7 +123,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Circle, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -2272,7 +2272,7 @@ fn two<'a>(
         }
         return Ok(());
     }
-    if matches!(lies, Lies::Off) && circles_apart(a.curve, b.curve) {
+    if matches!(lies, Lies::Off) && (nested(a.curve, b.curve) || planes_part(a.curve, b.curve)) {
         return Ok(());
     }
     if budget.charge(2).is_err() {
@@ -2387,7 +2387,7 @@ pub fn loops_crossed(
             let allowed = round_up(a.reach + b.reach);
             if a.ends.iter().any(|v| b.ends.contains(v))
                 || gap(&a.bx, &b.bx) > allowed
-                || circles_apart(a.curve, b.curve)
+                || nested(a.curve, b.curve)
             {
                 continue;
             }
@@ -2405,6 +2405,8 @@ pub fn loops_crossed(
             let mut share = Budget::new(CROSSED.min(budget.remaining()));
             let told = match pair.overlap(&mut share, stop) {
                 Ok(Lies::Along(run)) => !run.joints,
+                // only now: two edges may lie along each other in planes a hair apart
+                Ok(Lies::Off) if planes_part(a.curve, b.curve) => false,
                 Ok(_) => {
                     let (crossings, _) = pair.search(&(a.whole(), b.whole()), &mut share);
                     !crossings.is_empty()
@@ -2426,32 +2428,43 @@ pub fn loops_crossed(
 /// from the first's centre, `d` the centres' distance, and the first's all at `r1`. The rims of a
 /// ring 2e-5 wide at a radius of 12200 (PF7887) are parted so at once, and by no number of
 /// boxes this search takes.
-fn circles_apart(a: &Curve, b: &Curve) -> bool {
+fn nested(a: &Curve, b: &Curve) -> bool {
     let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
         return false;
     };
-    let (p, q) = (a.frame().origin(), b.frame().origin());
-    let (r1, r2) = (a.radius().mm(), b.radius().mm());
-    // a point of either is written within some ulps of its centre's coordinates and radius
-    let far = [p, q].map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
-    let slack = 16.0 * f64::EPSILON * (far[0].max(far[1]) + r1.max(r2));
-    if (r1 - r2).abs() > p.distance(q) + slack {
-        return true;
-    }
-    // Two close parallels seen obliquely can overlap in every coordinate box (#825).
-    // Project the whole circles on a plane normal. Enclose both radial terms, even
-    // the first circle's: a stored frame need not be exactly square.
-    let centres = q.map(Ivl::from) - p.map(Ivl::from);
+    let apart = (a.radius().mm() - b.radius().mm()).abs();
+    apart > a.frame().origin().distance(b.frame().origin()) + written(a, b)
+}
+
+/// How far a point of either circle may be from where its centre's coordinates and radius put it:
+/// some ulps of them.
+fn written(a: &Circle, b: &Circle) -> f64 {
+    let far = [a, b]
+        .map(|c| c.frame().origin())
+        .map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
+    16.0 * f64::EPSILON * (far[0].max(far[1]) + a.radius().mm().max(b.radius().mm()))
+}
+
+/// Whether a plane across the axis of either of two circles has the whole of one on each side, clear by more
+/// than they are [`written`] to: they do not cross. Close parallels seen obliquely overlap in every
+/// coordinate box (#825). They may still lie along each other, which [`Pair::overlap`] tells and is asked first.
+fn planes_part(a: &Curve, b: &Curve) -> bool {
+    let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
+        return false;
+    };
+    let slack = written(a, b);
+    let centres = b.frame().origin().map(Ivl::from) - a.frame().origin().map(Ivl::from);
     let wave = Ivl::new(-1.0, 1.0);
     let apart = |n: Vec3| {
-        let span = |c: &scx_curve::Circle| {
+        // both radial terms, even of the circle whose axis it is: a stored frame need not be exactly square
+        let span = |c: &Circle| {
             let f = c.frame();
             let x = along(n, f.x().as_vec().map(Ivl::from));
             let y = along(n, f.y().as_vec().map(Ivl::from));
             (wave * x + wave * y).times_point(c.radius().mm())
         };
         let gap = along(n, centres) + span(b) - span(a);
-        gap.is_finite() && clear(gap)
+        gap.is_finite() && (gap.lo > slack || gap.hi < -slack)
     };
     apart(*a.frame().z()) || apart(*b.frame().z())
 }
