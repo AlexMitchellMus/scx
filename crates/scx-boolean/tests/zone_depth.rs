@@ -15,7 +15,8 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, BooleanUnsupported, Faces, Membership, Rule, boolean, combine,
+    BooleanDefect, BooleanError, BooleanOp, BooleanUnsupported, Faces, Membership, Rule, boolean,
+    combine,
 };
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
@@ -458,6 +459,53 @@ fn a_boss_over_the_side_by_the_resolution_joins_the_block_however_little_height_
                 assert!(!body.removed().is_empty(), "{what}");
             }
         }
+    }
+}
+
+/// That boss, flush on the top, at the one stored place 7e-14 past the resolution where its depth is the
+/// edges' reach to the last digit, and the places next to it (row PF10330, open): there the block given
+/// first is refused by name, its union, its difference and what the two share, which is nothing. No
+/// body is wrong. A step to either side, and with the boss first, the union is right.
+#[test]
+fn a_boss_at_the_very_reach_past_the_side_is_refused_and_a_step_beside_it_joins() {
+    let doc = Document::default();
+    let (r, h) = (2.4, 4.8);
+    let [area, _, _] = segment(r, ZONE);
+    let want = [
+        BLOCK[0] + PI * r * r * h,
+        BLOCK[1] + 2.0 * PI * r * h + 2.0 * area,
+    ];
+    let block = Place::Home.block(doc);
+    let at: f64 = 20.0 - r + 1.000_000_007e-5;
+    let beside = [at.to_bits() - 1, at.to_bits() + 1].map(f64::from_bits);
+    let boss = |x: f64| {
+        let f = Place::Home.frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        made::cylinder(&f, mm(r), mm(h), &doc).unwrap().body
+    };
+    for x in beside {
+        let b = boss(x);
+        for pair in [[&block, &b], [&b, &block]] {
+            let what = format!("boss at {x:.17}");
+            hold(pair, BooleanOp::Union, 1, want, 1e-5, doc, &what);
+        }
+    }
+    let b = boss(at);
+    hold(
+        [&b, &block],
+        BooleanOp::Union,
+        1,
+        want,
+        1e-5,
+        doc,
+        "boss first",
+    );
+    for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+        let got = boolean(&block, &b, op, &mut PlainCx::new().cx(&doc));
+        assert!(
+            matches!(&got, Err(BooleanError::Defect(BooleanDefect::Trace { .. }))),
+            "{op:?}: {:?}",
+            got.map(|d| d.body.faces().count())
+        );
     }
 }
 
