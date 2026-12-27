@@ -7890,9 +7890,17 @@ impl Pair<'_> {
             let acc = face
                 .uses()
                 .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
-            let need = (Ivl::from(c) + Ivl::from(acc) + Ivl::from(off)).hi;
+            // The foot is worked out in the face's own frame, which may stand far off.
+            let base = match face.surface() {
+                Surface::Plane(s) => s.frame().origin().to_vec().max_dimension(),
+                Surface::Cylinder(s) => s.frame().origin().to_vec().max_dimension(),
+                _ => 0.0,
+            };
+            let round = 16.0 * f64::EPSILON * (base + p.to_vec().max_dimension());
+            let need = (Ivl::from(c) + Ivl::from(acc) + Ivl::from(off) + Ivl::from(round)).hi;
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
+                spend(budget, stop)?;
                 let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
                 least = least.min(l);
                 if least <= need {
@@ -11488,6 +11496,124 @@ mod tests {
         assert!(v < -0.49 * r && v >= -0.5 * r, "{v} for radius {r}");
         let inside = segment(at(-0.1 * r, 0.0), at(0.1 * r, 0.0));
         assert_eq!(bound(&inside), None);
+    }
+
+    /// #655: [`Pair::outside_trim`] for a rim beside a cap in its plane, and for a round section
+    /// past the end of a wall. The bound is under the true distance and close to it, at home,
+    /// turned, and far from the origin. Nothing is told of a circle that is inside, that meets the
+    /// rim, or whose height over the cap is more than its way round it shows.
+    #[test]
+    fn a_circle_all_along_a_rim_is_outside_only_where_it_is() {
+        use scx_num::frame::Sense;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let far = 1_048_576.0;
+        let (lean, across) = (Vec3::new(1., 2., 3.), Vec3::new(3., 0., -1.));
+        for (o, z, x) in [
+            (Point3::ORIGIN, Vec3::Z, Vec3::X),
+            (Point3::new(3., -7., 11.), lean, across),
+            (Point3::new(1e5, -1e5, 1e5), Vec3::Z, Vec3::X),
+            (Point3::new(far, far, -far), lean, across),
+        ] {
+            let frame = Frame::new(o, z, x).unwrap();
+            let made = scx_testkit::bodies::made::cylinder(&frame, mm(10.), mm(10.), &doc);
+            let body = made.unwrap().body;
+            let wall = body
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap();
+            // `up` along the axis from the foot, `aside` across it, of radius `r`
+            let circle = |up: f64, aside: f64, r: f64, sense| {
+                let at = o + frame.z().as_vec() * up + frame.x().as_vec() * aside;
+                let f = Frame::new(at, frame.z().as_vec(), frame.y().as_vec()).unwrap();
+                Curve::Circle(scx_curve::Circle::new(f, mm(r), sense).unwrap())
+            };
+            for cap in body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            {
+                let allowed = 1e-5;
+                // (a section is asked of the wall alone: it lies on no cap)
+                let of = |faces: [Face<'_>; 2], c: &Curve, target, claim, (a, b): (f64, f64)| {
+                    let pair = Pair {
+                        body: &body,
+                        faces,
+                        bounds: faces.map(|face| bounds(face).unwrap()),
+                        caps: faces.map(span_of),
+                        width: NEAR * allowed * 0.25,
+                        allowed,
+                        settles: settles(allowed, 0.0),
+                        offset: 0.0,
+                        kept: Vec::new(),
+                        corners: Vec::new(),
+                        runs: Vec::new(),
+                        trims: band::Trims::default(),
+                        claim: 0.0,
+                        locals: OnceCell::new(),
+                        flat: [None, None],
+                    };
+                    let it = Item {
+                        target,
+                        claim,
+                        ..Item::on(c, a, b)
+                    };
+                    let q = c.enclose_over(a, b);
+                    let mut budget = Budget::unlimited();
+                    let m = c.point(0.5 * (a + b));
+                    pair.outside_trim(&it, (a, b), m, &[q.x, q.y, q.z], &mut budget, &Stop::new())
+                        .unwrap()
+                };
+                let ask = |c: &Curve, span| of([wall, cap], c, Target::Against(1), 0.0, span);
+                let cut = |c: &Curve, claim, span| of([wall, wall], c, Target::Both, claim, span);
+                let Surface::Plane(plane) = cap.surface() else {
+                    unreachable!()
+                };
+                let level = (plane.frame().origin() - o).dot(frame.z().as_vec());
+                let whole = (0.0, core::f64::consts::TAU);
+                // (what placing a circle far out rounds)
+                let slack = 1e-15 * o.to_vec().max_dimension() * 8.0 + 1e-13;
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    for span in [whole, (1.0, 1.5), (3.0, 6.2)] {
+                        for gap in [1e-2, 1e-3, 1e-4, 5e-5, 2e-5] {
+                            let rim = circle(level, 0.0, 10.0 + gap, sense);
+                            let told = -ask(&rim, span).unwrap();
+                            assert!(told <= gap + slack, "{o:?} {gap}: {told}");
+                            assert!(told >= 0.99 * gap - 1e3 * slack, "{o:?} {gap}: {told}");
+                            // The section past the wall's end.
+                            let past = if level > 5.0 {
+                                level + gap
+                            } else {
+                                level - gap
+                            };
+                            let section = circle(past, 0.0, 10.0, sense);
+                            let told = -cut(&section, 0.0, span).unwrap();
+                            assert!(told <= gap + slack, "{o:?} {gap}: {told}");
+                            // A certificate as large as the radius says nothing of the wall.
+                            assert_eq!(cut(&section, 30.0, span), None);
+                            // Inside the cap, by as little.
+                            let inner = circle(level, 0.0, 10.0 - gap, sense);
+                            assert_eq!(ask(&inner, span), None);
+                            // Across the wall, inside its ends.
+                            let within = if level > 5.0 {
+                                level - gap
+                            } else {
+                                level + gap
+                            };
+                            let within = circle(within, 0.0, 10.0, sense);
+                            assert_eq!(cut(&within, 0.0, span), None);
+                            // Higher over the cap than it is outside.
+                            let over = circle(level + 4000.0 * gap, 0.0, 10.0 + gap, sense);
+                            assert_eq!(ask(&over, span), None);
+                        }
+                    }
+                    // Pushed aside across the rim, and the rim itself.
+                    for (gap, aside) in [(1e-3, 2e-3), (1e-4, 1.1e-4), (2e-5, 2e-5), (0.0, 0.0)] {
+                        let rim = circle(level, aside, 10.0 + gap, sense);
+                        assert_eq!(ask(&rim, whole), None);
+                    }
+                }
+            }
+        }
     }
 
     /// The plane pair pays for the search of the wall's charted rims: with nothing left it has no

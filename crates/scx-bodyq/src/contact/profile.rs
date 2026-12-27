@@ -1635,6 +1635,83 @@ mod tests {
         }
     }
 
+    /// #655: two round caps are no farther apart than their points, one cap leaning any way, at
+    /// home and far from the origin, in either order; level with each other the bound is their gap.
+    #[test]
+    fn a_cap_beside_a_cap_is_bounded_by_its_disc() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let (r, s) = (10.0, 3.0);
+        for out in [0.0, 1e5, 1_048_576.0] {
+            let o = Point3::new(out, -out, out);
+            // (what the coordinates round to there)
+            let slack = 1e-13 + 8.0 * f64::EPSILON * out;
+            for gap in [1e-2, 1e-4, 2e-5] {
+                for lean in [0.0, 1e-6, 1e-3, 0.3, 1.5, 3.0] {
+                    for lift in [0.0, 1e-5, 0.7] {
+                        let level = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+                        // turned about the line where the two rims are nearest
+                        let (sin, cos) = (fmath::sin(lean), fmath::cos(lean));
+                        let (x, z) = (Vec3::new(cos, 0.0, sin), Vec3::new(-sin, 0.0, cos));
+                        let c = o + Vec3::new(r + gap, 0.0, lift) + x * s;
+                        let turned = Frame::new(c, z, x).unwrap();
+                        let made = [(level, r), (turned, s)].map(|(f, r)| {
+                            let deep = Frame::new(
+                                f.origin() - f.z().as_vec(),
+                                f.z().as_vec(),
+                                f.x().as_vec(),
+                            );
+                            let b = scx_testkit::bodies::made::cylinder(
+                                &deep.unwrap(),
+                                mm(r),
+                                mm(1.0),
+                                &doc,
+                            );
+                            b.unwrap().body
+                        });
+                        let caps = made.each_ref().map(|b| {
+                            let top = b.faces().find(|f| match (f.surface(), disc(*f)) {
+                                (Surface::Plane(_), Some((at, _))) => [level, turned]
+                                    .iter()
+                                    .any(|t| (at - t.origin()).length() < 0.1),
+                                _ => false,
+                            });
+                            let face = top.unwrap();
+                            let uv = face.uv_box().unwrap();
+                            let bx = face.surface().box_over(uv).unwrap();
+                            let side = UvSide::Near;
+                            Part::Cell(Cell { face, uv, bx, side })
+                        });
+                        let [Some(a), Some(b)] = caps.each_ref().map(|p| turns(p)[0]) else {
+                            unreachable!()
+                        };
+                        // the least distance of the turned rim's points from the level disc
+                        let truth = (0..=360)
+                            .map(|i| f64::from(i) * core::f64::consts::PI / 180.0)
+                            .map(|t| {
+                                let y = turned.y().as_vec() * (s * fmath::sin(t));
+                                let p = (turned.origin() - o) + x * (s * fmath::cos(t)) + y;
+                                let past = (fmath::hypot(p.x, p.y) - r).max(0.0);
+                                fmath::hypot(past, p.z)
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        let what = format!("{out} {gap} {lean} {lift}");
+                        for (p, q) in [(a, b), (b, a)] {
+                            let g = disc_to_flat(p, q).unwrap();
+                            assert!(g <= truth + slack, "{what}: {g} {truth}");
+                            if lean == 0.0 && lift == 0.0 {
+                                assert!(g > gap - 1e3 * slack - 1e-9, "{what}: {g}");
+                            }
+                        }
+                        for (p, q) in [(&caps[0], &caps[1]), (&caps[1], &caps[0])] {
+                            assert!(lower(p, q) <= truth + slack, "{what}: {}", lower(p, q));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn segments_against_circles() {
         let s = [(3.0, -1.0), (3.0, 1.0)];
