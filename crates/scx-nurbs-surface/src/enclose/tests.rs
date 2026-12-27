@@ -577,6 +577,22 @@ fn weights_not_proved_positive() {
         "{e:?}"
     );
     assert_eq!(e.kind(), ErrorKind::Unsupported);
+    // The failed weight interval is identical before and after an expansion
+    // keeps the table at the same middle.
+    let fresh = build(&d);
+    let uv = [Ivl::new(0.0, 1.0); 2];
+    let failed = || {
+        let e = fresh
+            .partials_over_piece::<0>([9, 1], uv, About::Middle)
+            .unwrap_err();
+        let NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { weight }) = e else {
+            panic!("{e:?}");
+        };
+        [weight.lo.to_bits(), weight.hi.to_bits()]
+    };
+    let bits = failed();
+    let _ = fresh.expansion::<1>([9, 1], uv, About::Middle).unwrap();
+    assert_eq!(failed(), bits);
     // a point box proves them
     assert!(
         s.partials_over::<1>([Ivl::from(0.5), Ivl::from(0.5)], 0, About::Origin)
@@ -1586,6 +1602,37 @@ fn the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit() {
                 !held.boxes.is_empty(),
                 "the memo keeps the enclosures it took"
             );
+        }
+    }
+}
+
+/// An order-zero box can use a saved table and saves the box itself. The same
+/// middle at another width can ask for the table again before an expansion keeps it.
+#[test]
+fn a_value_box_and_an_expansion_share_the_same_middle_bits() {
+    for rational in [false, true] {
+        let s = build(&data(rational, false));
+        let uv = [Ivl::new(0.125, 0.375), Ivl::new(0.375, 0.625)];
+        let small = [Ivl::new(0.1875, 0.3125), uv[1]];
+        let value = |b| {
+            jet_bits(
+                &s.partials_over_piece::<0>([2, 4], b, About::Middle)
+                    .unwrap(),
+            )
+        };
+        let first = value(uv);
+        assert_eq!(value(uv), first);
+        let second = value(small);
+        {
+            let held = s.middles().held.lock().unwrap();
+            assert!(held.at.is_empty());
+            assert_eq!(held.boxes.len(), 2);
+        }
+        let expansion = s.expansion::<1>([2, 4], uv, About::Middle).unwrap();
+        assert_eq!(s.middles().held.lock().unwrap().at.len(), 1);
+        for (b, expected) in [(uv, first), (small, second)] {
+            let jet = expansion.partials_over(b).unwrap();
+            assert_eq!(jet_bits(&jet).get(..6), Some(expected.as_slice()));
         }
     }
 }
