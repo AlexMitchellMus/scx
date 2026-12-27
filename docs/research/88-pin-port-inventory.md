@@ -174674,11 +174674,13 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - **How near a side.** The curve is found from 1e-3 mm down to 1e-7 mm inside a side, a hundredth of the tolerance, on both copies. 1e-7 mm outside there is none.
 - **Against the base**, 142 spindle Booleans in each mode (turns, tilts, in place and moved, crossed, half and three-body rows), refusals and invalid results included: none is newly built and none lost. In Prove all 142 end and answer the same to the last bit. In Sample 139 do;
   the other three keep outcome, faces, findings and debts and differ by less than 1e-13 mm³ in volume.
+- **An accepted loss.** A right section may become Unresolved where a foot lies just past an end of the box and its stored parameter rounds onto that end: `u` 0.85..0.875 of the second net, `2^28` turns out, where the curve starts at 0.8750000133. At home the same box
+  holds nothing, and before this row the far one said so too, as it missed the other copy. The stored parameter does not say which side the foot is on. No finished body is known to be lost by it, and none of the 142 above is. To answer such a place, carry the side through the clipping.
 - **Cost**, build and check in Sample, user instructions on one core: twelve of these Booleans take between 0.997 and 1.0002 of the base's.
 - **The check** still passes over `Owed::CornerPass` in silence: a span past a face's corner that is not proved to miss it. The case above does not owe it. Listing both faces, as `BesideTangent` is listed, takes the
   whole proof from two correct bodies (scx-blend `net_slit_chamfer`, a rail leaving past a flat end face beside a net; scx-make `spline_side_flush`, one end, turned). It is not done here.
 - Tests: scx-ssi `general/tests/difference.rs` (`a_box_on_another_copy_of_a_net_keeps_its_curve`: three shares of the turn, four pairs of copies, both orders, a box over the cut against its two parts, every branch on both
   spindles; `a_box_wider_than_a_turn_has_one_copy_of_the_curve`: a jump inside and a true cut, one and two turns wide, 0, +2, -3 and `2^28` turns out, both orders, each image within the bound the branch states;
-  `a_curve_is_found_a_hundredth_of_the_tolerance_inside_a_side`); `general/spindle_arc.rs` (`the_knots_of_many_copies_are_paid_for`: a limit and a stop met among the knots of 1000 copies).
+  `a_foot_that_rounds_onto_a_boxs_end_is_refused`, with the same box at home, one clear of the curve and a whole turn beside it; `a_curve_is_found_a_hundredth_of_the_tolerance_inside_a_side`); `general/spindle_arc.rs` (`the_knots_of_many_copies_are_paid_for`: a limit and a stop met among the knots of 1000 copies).
 - Left: other callers of `Surface::invert` that give a net a box on another copy get such a foot too. They are not looked at here.
 - Sampled: none new. Retries: none. Slow-downs: none.

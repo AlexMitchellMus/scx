@@ -19,7 +19,7 @@ use scx_surface::{Definition, SpindlePart, Surface};
 
 use super::super::{NodeKind, OnSurface, Traced, intersect_spindles};
 use super::*;
-use crate::error::Refusal;
+use crate::error::{Refusal, SsiError};
 
 /// The user's spindle: an arc of radius 109/6 about a centre 91/6 off its chord, 20 long.
 const BIG: f64 = 91.0 / 6.0;
@@ -660,6 +660,44 @@ fn a_box_wider_than_a_turn_has_one_copy_of_the_curve() {
                 // Far out, the parameter's own step is all of it.
                 let off = images_off(&t, [first, second], home);
                 assert!(turns == far || off <= 1e-7, "{at:?}: {off}");
+            }
+        }
+    }
+}
+
+/// A foot a hair past a box's end whose stored parameter rounds onto that end does not say which side
+/// of it the foot is on: the pair is refused, and not read as a crossing in the box or as none. The
+/// curve starts at 0.8750000133 of the turn here, and `2^28` turns out that is stored as the box's
+/// end, 0.875. At home the same box holds nothing; one that ends clear of the curve holds nothing
+/// as far out too, and one of a whole turn holds the curve.
+#[test]
+fn a_foot_that_rounds_onto_a_boxs_end_is_refused() {
+    let [a, b] = hair_apart();
+    let (low, high) = (0.5 - 1.652e-7, 0.5 + 1.8e-7);
+    let x = boxed(&a, [0.0, 0.002_159_6, 0.0, low], 0.0);
+    let far = 268_435_456.0;
+    // Where the box runs, how many turns out, and the branches: none where it is refused.
+    for (from, to, turns, curves) in [
+        (0.85, 0.875, far, None),
+        (0.85, 0.875, 0.0, Some(0)),
+        (0.7, 0.75, far, Some(0)),
+        (0.0, 1.0, 2.0, Some(1)),
+    ] {
+        let y = boxed(&b, [from, to, high, 1.0], turns);
+        for (first, second) in [(&x, &y), (&y, &x)] {
+            let at = (from, to, turns);
+            match (cross(first, second, Proofs::Sample), curves) {
+                (Err(r), None) => {
+                    assert!(matches!(r.error, SsiError::Unresolved { .. }), "{at:?}");
+                }
+                (Ok((t, _)), Some(n)) => {
+                    assert_eq!(t.branches.len(), n, "{at:?}");
+                    assert_eq!(t.debts().count(), 0, "{at:?}");
+                    let l = length_on(&t, [&a.2, &b.2]);
+                    let whole = if n == 0 { 0.0 } else { 0.036_742_132_02 };
+                    assert!((l - whole).abs() <= 1e-10, "{at:?}: {l}");
+                }
+                (got, want) => panic!("{at:?}: {got:?}, not {want:?}"),
             }
         }
     }
