@@ -172980,3 +172980,13 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF10324 as built (12-27): a curve that goes half way round a wall and back has its exact pcurve
+
+- **Before:** `scx_surface::pcurve_of` gives a curve on a cylinder, cone, sphere or torus its exact pcurve through the wall's chart, lifted to the copy nearest one straight line. The samples' filter before the certificate refused a curve whose angle spans half a period or more about that line, and the writer fitted a spline. The section of two equal bars goes exactly half way round one of them and back: a piece of it cut a hair before the bars' node had the exact pcurve, one cut a hair past it a fit.
+- **What the fit cost:** two turned bars of 50, `1e5` out, stand `9e-12` apart as stored, and their section bends to a radius of 3.018e-5 at the node. The fit is within its 5.6e-6 of the edge and does not follow that bend: the check read a radius of 3.931e-5 on it against a limit of 3.926e-5, so the body passed by a thousandth.
+- **Now:** the filter refuses from three quarters of a period. The lift is the curve's own while the curve stays under half a period from the line, and `chart_check::certify` proves that over the whole span; it always did. The samples step by under an eighth of a period, so a sampled band under three eighths each side stays under the half between them too.
+- **Users of the pcurve** that compare two lifts (`OnChart::serves`, `periods_on`, `joined`) prove their own quarter period and answer "not proved" else.
+- Tests: scx-surface `a_curve_there_and_back_past_half_a_turn_has_its_exact_pcurve` (0.49, 0.5, 0.51, 0.74 and 0.76 of a turn, on a cylinder, a cone to 1e-3 of its tip and a ball to 1e-3 of its pole, both ways round, the seam beside the way and amid it; through the tip and the pole), `a_turn_between_the_samples_is_seen_by_the_certificate` (0.49 to 2 turns between two samples); scx-boolean `a_section_that_swings_round_a_wall_and_back_builds`, whose section of 0.68 of a turn was fitted and is exact now, runs with a seam that leaves 0.85 too, which is still fitted.
+- pin-shape: none to follow. The pin's exact writer (`eval/pcurve.rs`) has lines, polylines and splines on a plane, circles about the axis and rulings on the other walls; it refuses a section curve there.
+- sampled, retries, slow-downs, forgone: none.
