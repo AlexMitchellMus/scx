@@ -3258,7 +3258,7 @@ fn a_dense_trim_is_read_on_the_callers_budget_and_stop() {
         let on = Point3::new(0., 0.1, 0.);
         assert_eq!(ask(Budget::unlimited(), &go, on).0.unwrap(), Proved::Yes);
 
-        // The walk alone, stopped at its tenth read.
+        // The walk alone, stopped on the way.
         let mut budget = Budget::unlimited();
         let mut reads = 0;
         let mut walk = |stop_at: u32| {
@@ -3286,5 +3286,292 @@ fn a_dense_trim_is_read_on_the_callers_budget_and_stop() {
         let (read, reads, _) = walk(stop_at);
         assert!(matches!(read, Err(LocalError::Stopped)), "{read:?}");
         assert_eq!(reads, stop_at);
+    }
+}
+
+/// Two pairs of places 0.00016 apart in what they move, just within the tie, on a gap 1024 long:
+/// a plain sum says past it or within it with the end that comes first (t2's numbers).
+#[test]
+fn a_tie_does_not_turn_on_the_end_named_first() {
+    let body = block(&upright(), [1.; 3], Document::default());
+    let (tol, p) = (2e-5, |x, y| Point3::new(x, y, 0.));
+    let a = [p(0., 0.), p(0.000_113_137_085_170_866_94, 1.)];
+    let b = [p(-512., 3.), p(512., 3.)];
+    let (at_a, at_b) = ([p(1., 0.), p(-1., 0.)], [p(0., 3.)]);
+    let plain = |x: Point3, first: [Point3; 2], y: Point3, then: [Point3; 2]| {
+        x.distance(first[0]) + x.distance(first[1]) + y.distance(then[0]) + y.distance(then[1])
+    };
+    let by = |x: f64, y: f64| x - y > 8. * tol;
+    let one = by(plain(at_a[1], a, at_b[0], b), plain(at_a[0], a, at_b[0], b));
+    let two = by(plain(at_b[0], b, at_a[1], a), plain(at_b[0], b, at_a[0], a));
+    assert!(one && !two, "the plain sums this is about");
+    let back = |x: [Point3; 2]| [x[1], x[0]];
+    for (old, places) in [
+        ([a, b], [&at_a[..], &at_b[..]]),
+        ([b, a], [&at_b[..], &at_a[..]]),
+        ([back(a), back(b)], [&back(at_a)[..], &at_b[..]]),
+        ([back(b), a], [&at_b[..], &back(at_a)[..]]),
+    ] {
+        let pairs = in_order(&body, old, places, tol);
+        let (kept, other) = (pairs[0], pairs[1]);
+        assert!([kept.a.x, kept.b.x].contains(&1.), "{kept:?}");
+        assert!(!other.past(&kept, tol), "{other:?}");
+    }
+    // Four tolerances more, and the other is out whichever end comes first.
+    let a = [a[0], p(a[1].x + 4. * tol, 1.)];
+    for (old, places) in [
+        ([a, b], [&at_a[..], &at_b[..]]),
+        ([b, a], [&at_b[..], &at_a[..]]),
+    ] {
+        let pairs = in_order(&body, old, places, tol);
+        assert!(pairs[1].past(&pairs[0], tol));
+    }
+}
+
+/// One spoke whose old end stands half way between the two places it could close at, both on the
+/// section and both leaving it a length: neither is the answer. Moved a little, or with the other
+/// place off the section or past the spoke's far end, there is one.
+#[test]
+fn two_places_that_close_as_well_are_rivals() {
+    use super::{Closing, Ranked, closing};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let edge = body.edges().next().unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        unreachable!()
+    };
+    let spokes = [(edge.id(), curve.clone())];
+    let (a, b) = (edge.start(), edge.end());
+    let along = b.point() - a.point();
+    let aside = Vec3::new(along.y, along.z, along.x);
+    let on = |k: f64| a.point() + along * k;
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    let found = [straight(xyz(on(-4.)), xyz(on(4.)), Contact::Transversal)];
+    let old = [[a.point(); 2], [b.point(); 2]];
+    let ids = [[a.id(); 2], [b.id(); 2]];
+    for (other, rival) in [
+        (on(-0.25), true),
+        (on(-0.25 - 7e-5), true),
+        (on(-0.25 - 9e-5), false),
+        (on(-0.25) + aside * 1e-4, false),
+    ] {
+        for at_a in [[on(0.25), other], [other, on(0.25)]] {
+            for swap in [false, true] {
+                let (mut old, mut ids) = (old, ids);
+                let at_b = [b.point()];
+                let mut places = [&at_a[..], &at_b[..]];
+                if swap {
+                    old.reverse();
+                    ids.reverse();
+                    places.reverse();
+                }
+                let (mut budget, tol) = (Budget::unlimited(), work.tol);
+                let pairs = Ranked::new(&mut budget, &stop, old, ids, places, tol).unwrap();
+                let prior = BTreeMap::new();
+                let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true);
+                match got.unwrap() {
+                    Closing::Tied => assert!(rival, "{other:?}"),
+                    Closing::One(p, _) => {
+                        assert!(!rival && [p.a, p.b].contains(&on(0.25)), "{other:?}");
+                    }
+                    Closing::None => panic!("{other:?}"),
+                }
+            }
+        }
+    }
+    // A place past the far end turns the spoke back: the old end half way from 0.5 to 2.
+    let old = [[on(1.25); 2], [b.point(); 2]];
+    let places = [&[on(0.5), on(2.)][..], &[b.point()]];
+    let mut budget = Budget::unlimited();
+    let pairs = Ranked::new(&mut budget, &stop, old, ids, places, work.tol).unwrap();
+    let prior = BTreeMap::new();
+    let got = closing(&mut work, &found, &spokes, &prior, ids, &pairs, true).unwrap();
+    assert!(
+        matches!(got, Closing::One(p, _) if p.a == on(0.5)),
+        "{got:?}"
+    );
+}
+
+/// Every pair of places in [`super::Ranked`]'s order, the ends' junctions two of `body`'s.
+fn in_order(
+    body: &Brep,
+    old: [[Point3; 2]; 2],
+    places: [&[Point3]; 2],
+    tol: f64,
+) -> Vec<super::Pair> {
+    let v: Vec<_> = body.vertices().take(2).map(scx_brep::Vertex::id).collect();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let ids = [[v[0]; 2], [v[1]; 2]];
+    let pairs = super::Ranked::new(&mut budget, &stop, old, ids, places, tol).unwrap();
+    let mut walk = pairs.walk();
+    core::iter::from_fn(|| walk.next(&mut budget, &stop).unwrap()).collect()
+}
+
+/// A thousand places at each end make a million pairs. They are read one at a time, each on the
+/// caller's budget and stop, and only as many are held as one end has places.
+#[test]
+fn pairs_of_places_are_read_on_the_callers_budget_and_stop() {
+    use super::Ranked;
+    let body = block(&upright(), [1.; 3], Document::default());
+    let v: Vec<_> = body.vertices().take(2).map(scx_brep::Vertex::id).collect();
+    let ids = [[v[0]; 2], [v[1]; 2]];
+    let x = |x: f64| Point3::new(x, 0., 0.);
+    let old = [[x(0.), x(1.)], [x(1.), x(2.)]];
+    let lists = |n: u32| {
+        let at = |by: f64| {
+            (0..n)
+                .map(|i| x(f64::from(i) / 8. + by))
+                .collect::<Vec<_>>()
+        };
+        [at(0.), at(1. / 16.)]
+    };
+    let tol = 2e-5;
+    let spent = |e: &LocalError| e.spent() && !matches!(e, LocalError::Stopped);
+    let n = 1024_u32;
+    let [a, b] = lists(n);
+    let go = Stop::new();
+    let new = |budget: &mut Budget, stop: &Stop| Ranked::new(budget, stop, old, ids, [&a, &b], tol);
+    // Too little for the places, then for ten pairs.
+    let places = u64::from(2 * n);
+    let short = new(&mut Budget::new(places - 1), &go).err().unwrap();
+    assert!(spent(&short), "{short:?}");
+    let mut budget = Budget::new(places + 10);
+    let pairs = new(&mut budget, &go).unwrap();
+    let mut walk = pairs.walk();
+    for _ in 0..10 {
+        assert!(walk.next(&mut budget, &go).unwrap().is_some());
+        assert!(walk.next.len() <= a.len());
+    }
+    let short = walk.next(&mut budget, &go).unwrap_err();
+    assert!(spent(&short), "{short:?}");
+    // Stopped on the way, and before the first place.
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let mut walk = pairs.walk();
+    assert!(walk.next(&mut budget, &stop).unwrap().is_some());
+    stop.set();
+    assert!(matches!(
+        walk.next(&mut budget, &stop),
+        Err(LocalError::Stopped)
+    ));
+    assert_eq!(budget.used(), 1);
+    assert!(matches!(new(&mut budget, &stop), Err(LocalError::Stopped)));
+
+    // Small lists whole: a unit a place and a pair, in the order the pairs' own moves give.
+    let [a, b] = lists(12);
+    let read = |limit: u64| {
+        let mut budget = Budget::new(limit);
+        let pairs = Ranked::new(&mut budget, &go, old, ids, [&a, &b], tol)?;
+        let (mut walk, mut all) = (pairs.walk(), Vec::new());
+        while let Some(p) = walk.next(&mut budget, &go)? {
+            all.push(p);
+        }
+        Ok::<_, LocalError>(all)
+    };
+    let all = read(24 + 144).unwrap();
+    assert_eq!(all.len(), 144);
+    assert!(all.windows(2).all(|w| w[0].moves.lo <= w[1].moves.lo));
+    let seen: BTreeSet<_> = all
+        .iter()
+        .map(|p| [p.a.x.to_bits(), p.b.x.to_bits()])
+        .collect();
+    assert_eq!(seen.len(), 144);
+    assert!(spent(&read(24 + 143).unwrap_err()));
+}
+
+/// Two places that either end could take, the same move both ways round, on an arc whose ends
+/// pass each other one way round (t2's case). The other way is the answer, whatever the order of
+/// the places or the ends. Two places alike that both make the ends pass are refused.
+#[test]
+fn of_two_places_alike_the_one_that_closes_is_taken() {
+    use super::{Closing, Ranked, closing};
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let mut pc = PlainCx::new();
+    let drum = scx_make::cylinder(&upright(), mm(10.), mm(4.), &mut pc.cx(&doc)).unwrap();
+    // Half the drum, y > 0: an arc over it from x = 10 to x = -10.
+    let at = Frame::new(Point3::new(-20., 0., -1.), Vec3::Z, Vec3::X).unwrap();
+    let half = block(&at, [40., 20., 6.], doc);
+    let body = both(&drum.body, &half, scx_boolean::BooleanOp::Intersect, doc);
+    let arc = body
+        .edges()
+        .find(|e| {
+            let curve = matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            );
+            curve && e.start().point().z.abs() < 1e-9 && e.end().point().z.abs() < 1e-9
+        })
+        .unwrap();
+    let EdgeShape::Curve { curve, .. } = arc.shape() else {
+        unreachable!()
+    };
+    let spokes = [(arc.id(), curve.clone())];
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (doc.resolution(), 2e-5),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let (left, right) = (Point3::new(-6., 8., 0.), Point3::new(6., 8., 0.));
+    let low = Point3::new(75_f64.sqrt(), 5., 0.);
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    let found = [(left, right), (left, low), (right, low)]
+        .map(|(p, q)| straight(xyz(p), xyz(q), Contact::Transversal));
+    let old = |y: f64| [Point3::new(0., y, -1.), Point3::new(0., y, 1.)];
+    let prior = BTreeMap::new();
+    let (s, e) = (arc.start().id(), arc.end().id());
+    let both_ways = [left, right];
+    // Which of the arc's ends leaves the end that was at y = 7, and where the other may go.
+    for (ids, other, want) in [
+        ([s, e], &both_ways[..], Some(right)),
+        ([e, s], &both_ways[..], Some(right)),
+        ([s, e], &[low][..], None),
+    ] {
+        let ids = ids.map(|v| [v; 2]);
+        for turned in [false, true] {
+            for (a_back, b_back) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (mut a, mut b) = (both_ways.to_vec(), other.to_vec());
+                if a_back {
+                    a.reverse();
+                }
+                if b_back {
+                    b.reverse();
+                }
+                let (mut old, mut ids) = ([old(7.), old(9.)], ids);
+                let mut places = [&a[..], &b[..]];
+                if turned {
+                    old.reverse();
+                    ids.reverse();
+                    places.reverse();
+                }
+                let mut own = Budget::unlimited();
+                let pairs = Ranked::new(&mut own, &stop, old, ids, places, 2e-5).unwrap();
+                match closing(&mut work, &found, &spokes, &prior, ids, &pairs, true) {
+                    Ok(Closing::One(p, Some(_))) => {
+                        let start = if ids[0][0] == s { p.a } else { p.b };
+                        assert_eq!(Some(start), want);
+                    }
+                    Err(e) => assert!(
+                        want.is_none() && format!("{e:?}").contains("EndsPassed"),
+                        "{e:?}"
+                    ),
+                    got => panic!("{got:?}"),
+                }
+            }
+        }
     }
 }

@@ -91,7 +91,8 @@
 //! edges (`capped`); a face whose box meets a capped piece's is named. The result contract is not run
 //! (research 78 R11). The input is read only.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Raise, Report};
@@ -10839,6 +10840,274 @@ fn try_spokes(
     trial
 }
 
+/// The deleted faces across the gap edges of `runs`, in id order.
+fn across_gap(body: &Brep, runs: &[Run]) -> Result<Vec<FaceId>, LocalError> {
+    let mut gone = BTreeSet::new();
+    for r in runs {
+        let e = gap_edge(body, r)?;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        gone.extend(edge.fins().map(|f| f.face).filter(|f| *f != r.face));
+    }
+    Ok(gone.into_iter().collect())
+}
+
+/// Two places the junctions of a gap could close at, and how far they move the four old ones.
+#[derive(Debug, Clone, Copy)]
+struct Pair {
+    a: Point3,
+    b: Point3,
+    /// The four distances' sum, enclosed: a gap far longer than the tie asked about rounds a
+    /// plain sum either way with the order the four are added in.
+    moves: Ivl,
+}
+
+impl Pair {
+    /// Whether this pair moves the junctions farther than `kept` for certain: by more than each
+    /// pair's four distances, read to the tolerance, can take up.
+    fn past(&self, kept: &Self, tol: f64) -> bool {
+        self.moves.lo > (kept.moves + Ivl::from(8.) * Ivl::from(tol)).hi
+    }
+}
+
+/// A float in its total order.
+#[derive(Debug, Clone, Copy)]
+struct Total(f64);
+
+impl PartialEq for Total {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+
+impl Eq for Total {}
+
+impl PartialOrd for Total {
+    fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Total {
+    fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// A place an end could close at: how far it moves the end's two old junctions, enclosed, then
+/// its coordinates.
+type Place = [Total; 5];
+
+/// The pairs of places, one of each end's, the least move first ([`Ranked::walk`]). A pair's
+/// move is its two places' sum, so the two lists alone are kept, not their product. The order is
+/// the same whichever end, junction or place is given first: of pairs that move the junctions
+/// alike, the places at one end, told by where it was, decide.
+struct Ranked {
+    ends: [Vec<Place>; 2],
+    /// The second end given is `ends[0]`.
+    turned: bool,
+    tol: f64,
+}
+
+impl Ranked {
+    /// `old` are the places each end's junctions `j` had, `places` those it could go to: a unit
+    /// each.
+    fn new(
+        budget: &mut Budget,
+        stop: &Stop,
+        old: [[Point3; 2]; 2],
+        j: [[VertexId; 2]; 2],
+        places: [&[Point3]; 2],
+        tol: f64,
+    ) -> Result<Self, LocalError> {
+        let xyz = |p: Point3| [p.x, p.y, p.z].map(Total);
+        let end = |old: [Point3; 2], [j0, j1]: [VertexId; 2]| {
+            let mut at = old.map(xyz);
+            at.sort_unstable();
+            (at, j0.min(j1))
+        };
+        let far = |p: Point3, q: Point3| {
+            Vec3::new(
+                Ivl::difference(p.x, q.x),
+                Ivl::difference(p.y, q.y),
+                Ivl::difference(p.z, q.z),
+            )
+            .norm()
+        };
+        let mut sorted = |[o0, o1]: [Point3; 2], places: &[Point3]| {
+            let mut heap = BinaryHeap::new();
+            for &p in places {
+                metered(budget, stop, 1)?;
+                let moves = far(p, o0) + far(p, o1);
+                let [x, y, z] = xyz(p);
+                heap.push(Reverse([Total(moves.lo), Total(moves.hi), x, y, z]));
+            }
+            let mut out = Vec::new();
+            while let Some(Reverse(p)) = heap.pop() {
+                metered(budget, stop, 0)?;
+                out.push(p);
+            }
+            Ok::<_, LocalError>(out)
+        };
+        let turned = end(old[1], j[1]) < end(old[0], j[0]);
+        let ends = [sorted(old[0], places[0])?, sorted(old[1], places[1])?];
+        let ends = if turned {
+            let [a, b] = ends;
+            [b, a]
+        } else {
+            ends
+        };
+        Ok(Self { ends, turned, tol })
+    }
+
+    /// The pairs from the first.
+    fn walk(&self) -> Walk<'_> {
+        let mut walk = Walk {
+            of: self,
+            next: BinaryHeap::new(),
+        };
+        walk.add(0, 0);
+        walk
+    }
+
+    fn pair(&self, i: usize, k: usize) -> Option<Pair> {
+        let [p, q] = [self.ends[0].get(i)?, self.ends[1].get(k)?];
+        let at = |p: &Place| Point3::new(p[2].0, p[3].0, p[4].0);
+        let moves = Ivl::new(p[0].0, p[1].0) + Ivl::new(q[0].0, q[1].0);
+        let (a, b) = if self.turned {
+            (at(q), at(p))
+        } else {
+            (at(p), at(q))
+        };
+        Some(Pair { a, b, moves })
+    }
+}
+
+/// [`Ranked`]'s pairs in order. It holds one pair at most for each place of the first end: a
+/// pair's successors, one place on at either end, have no lesser lower end and are later among
+/// equals.
+struct Walk<'a> {
+    of: &'a Ranked,
+    next: BinaryHeap<Reverse<(Total, usize, usize)>>,
+}
+
+impl Walk<'_> {
+    fn add(&mut self, i: usize, k: usize) {
+        if let Some(p) = self.of.pair(i, k) {
+            self.next.push(Reverse((Total(p.moves.lo), i, k)));
+        }
+    }
+
+    /// The next pair whose places stand apart; every pair read costs a unit.
+    fn next(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Option<Pair>, LocalError> {
+        while !self.next.is_empty() {
+            metered(budget, stop, 1)?;
+            let Some(Reverse((_, i, k))) = self.next.pop() else {
+                break;
+            };
+            self.add(i, k + 1);
+            if k == 0 {
+                self.add(i + 1, 0);
+            }
+            if let Some(p) = self.of.pair(i, k)
+                && p.a.distance(p.b) > self.of.tol
+            {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Which pair of places a gap closes at.
+#[derive(Debug)]
+enum Closing {
+    None,
+    /// The one, with its trims where they were asked for.
+    One(Pair, Option<Extended>),
+    /// More than one that move the junctions alike.
+    Tied,
+}
+
+/// Of `pairs`, the junctions `j` for each end, the one that closes the gap on a piece of `found`:
+/// the first, in the order of their moves, that leaves every spoke a length.
+///
+/// Pairs that move the junctions alike ([`Pair::past`]) are asked together. A crossing on the
+/// stretch between an end's two old junctions has the least sum, so none of them lies there, and
+/// nothing but closing tells them apart. More than one that closes is [`Closing::Tied`]. Where
+/// none does, the refusal of one is the answer: past it a farther pair closes round the far side
+/// of a cylinder. A pair refused after one strictly nearer that left no length is passed over.
+/// With `trimmed` false the spokes are trimmed later, with more moved: then a pair they refuse
+/// alone stands unless one alike closes.
+fn closing(
+    work: &mut Work<'_, '_>,
+    found: &[IntersectionCurve],
+    spokes: &[(EdgeId, Curve)],
+    prior: &BTreeMap<VertexId, Point3>,
+    [ja, jb]: [[VertexId; 2]; 2],
+    pairs: &Ranked,
+    trimmed: bool,
+) -> Result<Closing, LocalError> {
+    let tol = work.tol;
+    // Whether a pair is on the section is read to the rounding of its coordinates too: one that
+    // may be is no answer, but where it closes neither is one like it.
+    let reach = |q: Point3| tol + 16.0 * f64::EPSILON * q.x.abs().max(q.y.abs()).max(q.z.abs());
+    let before = work.proposed.as_ref().map_or(0, Vec::len);
+    let mut kept: Option<(Pair, Option<Extended>)> = None;
+    let mut refused: Option<(Pair, Option<LocalError>)> = None;
+    let mut no_length: Option<Pair> = None;
+    let mut maybe = false;
+    let mut walk = pairs.walk();
+    while let Some(pair) = walk.next(work.budget, work.stop)? {
+        let like = kept
+            .as_ref()
+            .map(|k| k.0)
+            .or_else(|| refused.as_ref().map(|r| r.0));
+        // The rest move them no less.
+        if like.is_some_and(|k| pair.past(&k, tol)) {
+            break;
+        }
+        let (pa, pb) = (pair.a, pair.b);
+        if let Some((k, _)) = &kept
+            && pa.distance(k.a) <= tol
+            && pb.distance(k.b) <= tol
+        {
+            continue;
+        }
+        let on = piece_through(work, found, &[(pa, tol), (pb, tol)])?.is_some();
+        if !on && piece_through(work, found, &[(pa, reach(pa)), (pb, reach(pb))])?.is_none() {
+            continue;
+        }
+        let moved = BTreeMap::from([(ja[0], pa), (ja[1], pa), (jb[0], pb), (jb[1], pb)]);
+        let trial = if on && trimmed && kept.is_none() {
+            try_spokes(work, spokes, moved, prior, before)
+        } else {
+            extend(work, spokes, &moved, prior)
+        };
+        match trial {
+            Ok(Some(_)) if kept.is_some() || (on && maybe) => return Ok(Closing::Tied),
+            Ok(Some(_)) if !on => maybe = true,
+            Ok(Some(trims)) => kept = Some((pair, trimmed.then_some(trims))),
+            Ok(None) if trimmed || !on => no_length = no_length.or_else(|| on.then_some(pair)),
+            Ok(None) => refused = refused.or(Some((pair, None))),
+            Err(LocalError::Refused(LocalRefusal::Replace(
+                e @ (ReplaceRefusal::EndsPassed { .. } | ReplaceRefusal::SeamPassed { .. }),
+            ))) => {
+                if on && refused.is_none() && !no_length.is_some_and(|n| pair.past(&n, tol)) {
+                    refused = Some((pair, trimmed.then(|| e.into())));
+                }
+            }
+            Err(e) if trimmed || kept.is_some() || e.spent() => return Err(e),
+            Err(_) => refused = refused.or_else(|| on.then_some((pair, None))),
+        }
+    }
+    Ok(match (kept, refused) {
+        (Some((pair, trims)), _) => Closing::One(pair, trims),
+        (None, Some((_, Some(e)))) => return Err(e),
+        (None, Some((pair, None))) => Closing::One(pair, None),
+        (None, None) => Closing::None,
+    })
+}
+
 /// Four runs closing to an edge between runs `t` and `t + 2`.
 fn meet_edge(
     work: &mut Work<'_, '_>,
@@ -10855,7 +11124,7 @@ fn meet_edge(
     let Some(hits) = pair_places(work, runs, spokes, corners, t)? else {
         return Ok(None);
     };
-    let [(old_a, ref at_a), (old_b, ref at_b)] = hits[..] else {
+    let [(_, ref at_a), (_, ref at_b)] = hits[..] else {
         return Err(LocalDefect::Boundary.into());
     };
     // The new edge on runs t and t+2's surfaces, from B to A.
@@ -10882,51 +11151,29 @@ fn meet_edge(
         let NewCurve::Pieces(found, _) = work.section(gap_edge, ft, fo, corners)? else {
             return Ok(None);
         };
-        let mut pairs: Vec<(f64, Point3, Point3)> = at_a
-            .iter()
-            .flat_map(|&pa| {
-                at_b.iter()
-                    .map(move |&pb| (pa.distance(old_a) + pb.distance(old_b), pa, pb))
-            })
-            .filter(|(_, pa, pb)| pa.distance(*pb) > tol)
-            .collect();
-        pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let before = work.proposed.as_ref().map_or(0, Vec::len);
-        let mut held = None;
-        let mut passed_over = false;
-        for &(_, pa, pb) in &pairs {
-            if piece_through(work, &found, &[(pa, tol), (pb, tol)])?.is_some() {
-                // A section through the two points alone does not close
-                // the gap. A near crossing can be the fixed end of a
-                // spoke, leaving it no length. Try the remaining pairs
-                // in the same order, retaining the first viable trims.
-                if carried.is_empty() {
-                    let moved =
-                        BTreeMap::from([(ja[0], pa), (ja[1], pa), (jb[0], pb), (jb[1], pb)]);
-                    // Ends that passed each other rule out this pair alone. The nearest
-                    // pair's refusal is the answer all the same: past it a farther pair
-                    // closes round the far side of a cylinder.
-                    match try_spokes(work, spokes, moved, prior, before) {
-                        Ok(Some(trimmed)) => prepared = Some(trimmed),
-                        Err(LocalError::Refused(LocalRefusal::Replace(
-                            ReplaceRefusal::EndsPassed { .. } | ReplaceRefusal::SeamPassed { .. },
-                        ))) if passed_over => continue,
-                        Err(e) => return Err(e),
-                        Ok(None) => {
-                            passed_over = true;
-                            continue;
-                        }
-                    }
-                }
-                held = Some((pa, pb));
-                break;
-            }
+        // How far a pair moves all four old junctions. One of each two alone may stand as far
+        // from the wrong crossing as from the right one: the tip of a rim round's flat end lies
+        // in the plane through the cylinder's axis.
+        let mut old = [Point3::ORIGIN; 4];
+        for (p, j) in old.iter_mut().zip(ja.into_iter().chain(jb)) {
+            *p = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
         }
-        let Some((pa, pb)) = held else {
-            return Ok(None);
+        let [a0, a1, b0, b1] = old;
+        let (old, j) = ([[a0, a1], [b0, b1]], [ja, jb]);
+        let pairs = Ranked::new(work.budget, work.stop, old, j, [at_a, at_b], tol)?;
+        let kept = match closing(work, &found, spokes, prior, j, &pairs, carried.is_empty())? {
+            Closing::None => return Ok(None),
+            Closing::Tied => {
+                let faces = across_gap(body, runs)?;
+                return Err(DeleteUnsupported::Ambiguous { faces }.into());
+            }
+            Closing::One(kept, trims) => {
+                prepared = trims;
+                kept
+            }
         };
         pieces = Some(found);
-        (pa, pb)
+        (kept.a, kept.b)
     };
     // The intersection tolerance bounds the surface residual.
     // The length of a straight ridge uses the coincidence zone.
