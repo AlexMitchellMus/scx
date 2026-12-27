@@ -226,12 +226,13 @@ fn hypot_rare(x: f64, y: f64) -> f64 {
 ///   true components are `sign 1 / sqrt(1 + t^2)`, within `2^-121` below 1 (and 1 rounds
 ///   them: the half-gap below 1 is `2^-54`), and `sign t (1 - e)` with `0 <= e <= 2^-121`.
 ///   The second is `t` correctly rounded (one division) unless a midpoint lies in
-///   `(t (1 - e), t]`: for a normal result none can (a quotient of two 53-bit significands
-///   that is not a midpoint lies at least `2^-108` relative from one, and none is one, a
-///   midpoint having 54 significant bits); for a subnormal one, or the least normal, the gap from a midpoint to
-///   any other such quotient is at least `2^-1128`, above `t e < 2^-1143`, so only `t`
-///   equal to a midpoint matters, decided exactly ([`accurate::is_midpoint_ratio`]), and
-///   rounds toward zero (the true value lies just below it).
+///   `(t (1 - e), t]`: for a result above the least normal none can (a quotient of two 53-bit
+///   significands that is not a midpoint lies at least `2^-108` relative from one, and none
+///   is one, a midpoint having 54 significant bits); for a subnormal one, or the least normal,
+///   the gap from a midpoint to any other such quotient is at least `2^-1128`, above
+///   `t e < 2^-1143`, so only a quotient equal to a midpoint matters, decided exactly
+///   ([`accurate::is_midpoint_ratio`]), and rounds toward zero (the true value lies just
+///   below it).
 /// - otherwise, scaled by `2^-exponent(mx)` (exact: both scaled values are normal), the
 ///   double-double root `(h, l)` of the sum of the exact squares (as [`hypot_rare`]), and each
 ///   component `c / (h + l)` in double-double, rounded once when its test ([`UNIT_ERR`])
