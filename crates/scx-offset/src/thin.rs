@@ -681,9 +681,13 @@ pub(crate) fn shell_without_pins(
     };
     // What is left is hollowed as a body of its own: bores whose grown interiors are proved to
     // overlap take the feature split, chosen from the body (row `PF7690`, `crate::features`).
-    let other = if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)?
-        || crate::features::turns_meet(&base.body, opened, thickness.mm(), cx)?
-    {
+    let banded = match crate::features::cavity_in_bands(&base.body, opened, thickness, cx) {
+        Ok(banded) => banded,
+        Err(e) => return kept(e),
+    };
+    let other = if let Some(other) = banded {
+        other
+    } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
         match crate::features::cavity(&base.body, opened, thickness, Join::Extend, cx) {
             Ok(Some(o)) => o,
             Ok(None) => return Ok(None),

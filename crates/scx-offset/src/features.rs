@@ -566,12 +566,18 @@ pub(crate) fn cavity_less(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let pieces = landed.iter().map(|l| l.feature.clone()).collect();
-    split(body, opened, thickness, Join::Extend, pieces, landed, cx).map_err(|e| match e {
+    split(body, opened, thickness, Join::Extend, pieces, landed, cx).map_err(chosen)
+}
+
+/// Why a split chosen from the body made no cavity, as the shell's refusal: there is no other
+/// route after it.
+fn chosen(e: Unsplit) -> OffsetError {
+    match e {
         Unsplit::Step(e) if e.kind() == ErrorKind::Cancelled => OffsetError::Stopped,
         Unsplit::Step(e) => e,
         Unsplit::NoFeature | Unsplit::Empty => OffsetError::NoSolid,
         Unsplit::Named(why) => OffsetError::Unsupported(OffsetUnsupported::Shell(why)),
-    })
+    }
 }
 
 /// [`cavity`] less the features `pieces`; `landed` are those of them chosen up front
@@ -1390,25 +1396,43 @@ pub(crate) fn bores_meet(
     convex_without(body, &of_bores, cx)
 }
 
-/// Whether the turns of a thread in `body` run into each other once its faces not in `opened` have
-/// moved in by `t` (negative), read from the thread's sweeps (`crate::thread_bands`): the split is
-/// then the route of the shell, chosen before any offset, and takes the thread off in bands.
+/// The cavity of `body`'s inward shell by the wall `thickness` (negative), open through `opened`,
+/// where a thread in it is a pocket whose turns run into each other once the faces have moved
+/// (row `PF10713`): read from the thread's sweeps before any offset (`crate::thread_bands`), the
+/// split is then the shell's only route, and takes the thread off in bands. `None` for any other
+/// body, a thread that is no pocket too: its shell goes the way it goes without this.
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`].
-pub(crate) fn turns_meet(
+/// As [`cavity_less`]: what a step refuses is the shell's refusal, by its own name.
+pub(crate) fn cavity_in_bands(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
-    t: f64,
-    cx: &Cx<'_>,
-) -> Result<bool, OffsetError> {
+    thickness: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let t = thickness.mm();
     if t >= 0.0 {
-        return Ok(false);
+        return Ok(None);
     }
     let moved = |f| if opened.contains(&f) { 0.0 } else { t };
-    let read = turns(body, Groove::Space, moved, cx.stop)?;
-    Ok(matches!(read, Some(Turns::Meet { .. })))
+    let Some(Turns::Meet { flanks, .. }) = turns(body, Groove::Space, moved, cx.stop)? else {
+        return Ok(None);
+    };
+    let found = pockets(body, cx);
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    let pieces: Vec<Feature> = (found.into_iter().flatten())
+        .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
+        .collect();
+    let threaded = |p: &Feature| flanks.iter().all(|f| p.faces.contains(f));
+    if !pieces.iter().any(threaded) {
+        return Ok(None);
+    }
+    split(body, opened, thickness, Join::Extend, pieces, &[], cx)
+        .map(Some)
+        .map_err(chosen)
 }
 
 /// Points tried across a face each way by [`breaks_out`], and the halvings of their spacing that

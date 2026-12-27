@@ -684,8 +684,7 @@ pub(crate) fn hollow_dropped(
         // proof takes the feature split, before any offset (rows `PF7690`, `PF7865`). So does a bore
         // that, grown, breaks out through a sunk wall (row `PF7689`).
         None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)?
-            || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)?
-            || crate::features::turns_meet(&source.body, &open, thickness.mm(), cx)? =>
+            || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)? =>
         {
             let made = crate::features::cavity(&source.body, &open, thickness, Join::Extend, cx)?;
             let other = made.ok_or(OffsetError::Unsupported(
@@ -696,9 +695,14 @@ pub(crate) fn hollow_dropped(
             ))?;
             after(source, other)
         }
-        None => {
-            offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
-        }
+        None => match crate::features::cavity_in_bands(&source.body, &open, thickness, cx)
+            .map_err(|e| wall(e, thickness, body))?
+        {
+            Some(other) => after(source, other),
+            None => {
+                offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
+            }
+        },
     };
     // The offset's changes run from the cavity's source; composed after the deletion's they
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
