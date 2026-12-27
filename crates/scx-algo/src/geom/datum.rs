@@ -25,7 +25,7 @@
 //! | [`extent`], [`tilt_within`] | `extent`, `tilt_within` |
 //! | [`unit_or_no_direction`] | `unit_or_no_direction` |
 //! | [`line_through_points`], [`planes_meet`], [`three_planes`], [`line_meets_plane`], [`lines_closest`] | the same names |
-//! | [`plane_through_lines`], [`plane_through_points`], [`plane_through_line_and_point`] | the same names |
+//! | [`plane_through_lines`], [`plane_through_points`], [`plane_nearest_points`], [`plane_through_line_and_point`] | the same names (`plane_nearest_points` is new) |
 //! | [`midplane`], [`plane_perpendicular_through_line`], [`plane_square_to_line`] | the same names |
 //! | [`plane_through_point`], [`plane_at_angle`], [`centroid`], [`nearest_point`] | the same names |
 //! | [`plane_onto_line`], [`PLANE_ONTO_LINE_SQUARE_SIN`] | `math::plane_onto_line`, `math::PLANE_ONTO_LINE_SQUARE_SIN` (#6297) |
@@ -54,7 +54,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Point3;
 use scx_num::rational::scale_by_pow2;
 use scx_num::tol::SmallTopoType;
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::vector3d::{UnitVec3, Vec3, sqrt};
 use scx_num::{Length, Resolution};
 
 use super::line::{line_line_closest_point, line_point_distance};
@@ -135,7 +135,8 @@ pub enum DatumError {
     /// A coordinate, angle, radius, fraction or tolerance that is not finite (or a radius not
     /// positive, a parameter interval not increasing).
     NotFinite,
-    /// Fewer than two points to take the centroid of.
+    /// Fewer points than the construction requires (fewer than two for [`centroid`], fewer
+    /// than three for [`plane_nearest_points`]).
     TooFewPoints,
     /// A datum is given so far from where it is read, or from the others, that the rounding of a
     /// direction moves it by more than the linear tolerance.
@@ -227,7 +228,7 @@ impl fmt::Display for DatumError {
             }
             Self::NoPieces => f.write_str("a chain of no pieces"),
             Self::NotFinite => f.write_str("a number is not finite"),
-            Self::TooFewPoints => f.write_str("fewer than two points"),
+            Self::TooFewPoints => f.write_str("too few points"),
             Self::PlaceLost => f.write_str(
                 "it is given too far from the others: the rounding of a direction hides where it is",
             ),
@@ -858,6 +859,259 @@ pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -
         None => turn(a, b, c).ok_or(DatumError::CollinearPoints)?,
     };
     frame(a, unit_or_no_direction(normal)?, unit_or_no_direction(ab)?)
+}
+
+/// A plane fitted to three or more points, and how far they lie from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FittedPlane {
+    /// The fitted plane's frame: origin on the plane, `x` in the plane, `z` the normal.
+    pub frame: Frame,
+    /// The root mean square of the points' distances from the plane of `frame`.
+    pub rms: f64,
+    /// The largest distance of any point from the plane of `frame`.
+    pub largest: f64,
+}
+
+impl FittedPlane {
+    /// `frame` with the distances of `points` from its own plane, as a caller measures them: the
+    /// origin and the axes are rounded, which far from the world's origin moves the plane.
+    fn measured(frame: Frame, points: &[Point3]) -> Result<Self> {
+        let off = |p: &Point3| frame.z().dot(*p - frame.origin()).abs();
+        let mut largest = 0.0_f64;
+        for d in points.iter().map(off) {
+            if !d.is_finite() {
+                return Err(DatumError::NotFinite);
+            }
+            largest = largest.max(d);
+        }
+        let mut squares = 0.0;
+        if largest > 0.0 {
+            for d in points.iter().map(off) {
+                squares += (d / largest) * (d / largest);
+            }
+        }
+        let rms = largest * sqrt(squares / count_of(points));
+        Ok(Self {
+            frame,
+            rms,
+            largest,
+        })
+    }
+}
+
+/// How many points there are: exact up to 2^53.
+#[allow(clippy::cast_precision_loss)]
+fn count_of<T>(points: &[T]) -> f64 {
+    points.len() as f64
+}
+
+/// One of three square directions, and how far along it each point of a set lies.
+struct Spread {
+    direction: Vec3,
+    along: Vec<f64>,
+}
+
+impl Spread {
+    /// The root of the sum of the squares of `along`.
+    fn size(&self) -> f64 {
+        sqrt(self.along.iter().map(|a| a * a).sum())
+    }
+
+    /// Turns the two directions in their plane until the points' places along them do not go
+    /// together (their products sum to 0 but for rounding). Whether it had to.
+    fn turn_apart(&mut self, other: &mut Self) -> bool {
+        let (mut here, mut there, mut both) = (0.0, 0.0, 0.0);
+        for (a, b) in self.along.iter().zip(&other.along) {
+            here += a * a;
+            there += b * b;
+            both += a * b;
+        }
+        if both.abs() <= 4.0 * f64::EPSILON * sqrt(here) * sqrt(there) {
+            return false;
+        }
+        let half = (there - here) / (2.0 * both);
+        let tan = half.signum() / (half.abs() + sqrt(1.0 + half * half));
+        let cos = 1.0 / sqrt(1.0 + tan * tan);
+        let sin = cos * tan;
+        for (a, b) in self.along.iter_mut().zip(&mut other.along) {
+            (*a, *b) = (cos * *a - sin * *b, sin * *a + cos * *b);
+        }
+        (self.direction, other.direction) = (
+            self.direction * cos - other.direction * sin,
+            self.direction * sin + other.direction * cos,
+        );
+        true
+    }
+}
+
+/// The square directions a set of points about their centroid is spread along, the least first,
+/// each with its [`Spread::size`]: the eigenvectors of the scatter matrix and the roots of its
+/// eigenvalues.
+///
+/// The points themselves are turned (the one-sided Jacobi method), not their scatter matrix.
+/// That matrix holds the squares of the sizes, so of a set 1e8 times as long as it is wide it
+/// holds no width.
+fn spreads(points: &[Vec3]) -> [(f64, Vec3); 3] {
+    /// The turns settle in some six rounds; past this only rounding is left.
+    const ROUNDS_MAX: usize = 30;
+    let spread = |direction: Vec3| Spread {
+        direction,
+        along: points.iter().map(|q| q.dot(direction)).collect(),
+    };
+    let (mut a, mut b, mut c) = (spread(Vec3::X), spread(Vec3::Y), spread(Vec3::Z));
+    for _ in 0..ROUNDS_MAX {
+        let turned = [
+            a.turn_apart(&mut b),
+            a.turn_apart(&mut c),
+            b.turn_apart(&mut c),
+        ];
+        if turned == [false; 3] {
+            break;
+        }
+    }
+    let mut sizes = [a, b, c].map(|s| (s.size(), s.direction));
+    sizes.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    sizes
+}
+
+/// The first of `vectors` that is well away from zero: at least 0.37 of the longest. The share is
+/// away from simple fractions (1/2, 1/3) that grids are full of, so a little noise does not
+/// change which one it is. `None` where all are zero.
+fn first_well_away(vectors: impl Iterator<Item = Vec3> + Clone) -> Option<Vec3> {
+    const WELL_AWAY: f64 = 0.37;
+    let longest = vectors.clone().map(Vec3::length).fold(0.0, f64::max);
+    vectors
+        .into_iter()
+        .find(|v| longest > 0.0 && v.length() >= WELL_AWAY * longest)
+}
+
+/// The plane nearest three or more points, in the world frame, and how far they lie from it.
+///
+/// Three points give the frame of [`plane_through_points`] (origin at the first point). Four or
+/// more give the least-squares plane, with its origin at their centroid. `x` and the side the
+/// normal faces come from the order of the points, each moved square onto the plane, so the frame
+/// turns and moves with the points: `x` runs from the first point towards the first one well away
+/// from it, and the first one well off that line lies to its left as `z` faces the reader.
+///
+/// Some sets have no one nearest plane: of a cube's corners, or those of a long square bar, more
+/// than one plane is as near. Where the coordinates cannot tell the planes apart, the order of the
+/// points chooses among them too. A set only near to that has a nearest plane, but points moved a
+/// little can turn it far.
+///
+/// `rms` and `largest` are distances from the plane of the frame given back. For three points, or
+/// more on one plane, they are 0 but for rounding.
+///
+/// # Errors
+///
+/// [`DatumError::TooFewPoints`] for fewer than three points. [`DatumError::NotFinite`] for a
+/// coordinate or tolerance not finite, a tolerance below zero, or points too far apart for `f64`.
+/// [`DatumError::CoincidentPoints`] when two of three points coincide.
+/// [`DatumError::CollinearPoints`] when three points are refused as [`plane_through_points`]
+/// refuses them, or more all lie within `tol.linear` of the line nearest them. More points are
+/// refused as well when they lie so near that line that no coordinate is off it by some 64 times
+/// its rounding to `f64`: about 1e-8 mm for points 1e6 mm from the world's origin. The side they
+/// lie on would be little more than that rounding.
+pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<FittedPlane> {
+    /// How many times its rounding a coordinate must be off the line for a set to have a plane.
+    const CLEAR_OF_ROUNDING: f64 = 64.0;
+    /// How many times their rounding two sizes of a set may differ and count as one: a set that
+    /// was turned and moved has been rounded more than once.
+    const SAME_SIZE: f64 = 2.0;
+
+    let linear = tol.linear.mm();
+    if !(linear.is_finite() && linear >= 0.0) {
+        return Err(DatumError::NotFinite);
+    }
+    let [first, _, _, ..] = points else {
+        return Err(DatumError::TooFewPoints);
+    };
+    check_finite(points, &[])?;
+    if let [a, b, c] = points {
+        return FittedPlane::measured(plane_through_points(*a, *b, *c, tol)?, points);
+    }
+
+    // All below is from the first point, times the power of two that brings the farthest to about
+    // 1: exact, and no product overflows or is lost.
+    let farthest = |of: &dyn Fn(&Point3) -> Vec3| {
+        let sizes = points.iter().map(|p| of(p).max_dimension());
+        sizes.fold(0.0, f64::max)
+    };
+    let reach = farthest(&|p| *p - *first);
+    if !reach.is_finite() {
+        return Err(DatumError::NotFinite);
+    }
+    if reach == 0.0 {
+        return Err(DatumError::CollinearPoints);
+    }
+    let exponent = i64::from((reach.to_bits() >> 52) as u32) - 1023;
+    let scaled = |c: f64| scale_by_pow2(c, -exponent);
+    let from_first: Vec<Vec3> = points.iter().map(|p| (*p - *first).map(scaled)).collect();
+    let centre = from_first.iter().fold(Vec3::ZERO, |sum, q| sum + *q) * (1.0 / count_of(points));
+    let centred: Vec<Vec3> = from_first.iter().map(|q| *q - centre).collect();
+    // the most that rounding to `f64` moves a coordinate, by axis: a set far off along one axis
+    // is as exact along the others as it was
+    let largest = |of: fn(&Point3) -> f64| points.iter().map(|p| of(p).abs()).fold(0.0, f64::max);
+    let rounding = Vec3::new(largest(|p| p.x), largest(|p| p.y), largest(|p| p.z))
+        .map(|c| (scaled(c) + 1.0) * f64::EPSILON + scaled(f64::from_bits(1)));
+    let rounding_along = |axis: Vec3| axis.map(f64::abs).dot(rounding);
+
+    let [thin, middle, long] = spreads(&centred);
+    // whether rounding may be all that two sizes differ by
+    let same = |a: (f64, Vec3), b: (f64, Vec3)| {
+        let rounding = rounding_along(a.1).max(rounding_along(b.1));
+        (a.0 - b.0).abs() <= SAME_SIZE * rounding * sqrt(count_of(points))
+    };
+    // the part of each point, from the first, square to a direction
+    let square_to = |axis: UnitVec3| {
+        let flat = from_first.iter();
+        flat.map(move |q| *q - *axis * axis.dot(*q))
+    };
+    // a direction is missing only where the points span no plane
+    let unit = |v: Option<Vec3>| {
+        let (_, unit) = v
+            .and_then(Vec3::length_and_unit)
+            .ok_or(DatumError::CollinearPoints)?;
+        Ok(unit)
+    };
+    let (long, normal) = match (same(thin, middle), same(middle, long)) {
+        // no direction is its own: the plane of the first points
+        (true, true) => {
+            let long = unit(first_well_away(from_first.iter().copied()))?;
+            let across = unit(first_well_away(square_to(long)))?;
+            (long, unit(Some(long.cross(*across)))?)
+        }
+        // every plane along the longest direction is as near
+        (true, false) => {
+            let long = unit(Some(long.1))?;
+            let across = unit(first_well_away(square_to(long)))?;
+            (long, unit(Some(long.cross(*across)))?)
+        }
+        // every line in the plane is as near
+        (false, true) => {
+            let normal = unit(Some(thin.1))?;
+            (unit(first_well_away(square_to(normal)))?, normal)
+        }
+        (false, false) => (unit(Some(long.1))?, unit(Some(thin.1))?),
+    };
+
+    let off_line = || centred.iter().map(|q| *q - *long * long.dot(*q));
+    let farthest_off = off_line().map(Vec3::length).fold(0.0, f64::max);
+    // each coordinate of such a part holds its own rounding, and that along the line
+    let clear = (rounding + long.map(f64::abs) * rounding_along(*long)) * CLEAR_OF_ROUNDING;
+    let spans = off_line().any(|q| {
+        let q = q.map(f64::abs);
+        q.x > clear.x || q.y > clear.y || q.z > clear.z
+    });
+    if scale_by_pow2(farthest_off, exponent) <= linear || !spans {
+        return Err(DatumError::CollinearPoints);
+    }
+
+    let x = unit(first_well_away(square_to(normal)))?;
+    let side = first_well_away(square_to(normal).map(|q| x.cross(q)));
+    let facing = normal.dot(side.ok_or(DatumError::CollinearPoints)?);
+    let normal = if facing < 0.0 { -normal } else { normal };
+    let origin = *first + centre.map(|c| scale_by_pow2(c, exponent));
+    FittedPlane::measured(frame(origin, normal, x)?, points)
 }
 
 /// The plane through a line and a point, in the world frame: origin the line's origin, x
