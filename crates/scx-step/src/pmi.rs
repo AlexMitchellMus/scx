@@ -229,8 +229,9 @@ pub enum Skip {
     /// A tolerance with no length magnitude.
     NoMagnitude,
     /// A datum reference this reader does not read: one not on a `DATUM`, a nested common
-    /// datum, a common datum with fewer than two elements, or a datum of another part
-    /// where the tolerance's own has one of the same letters, which they would name.
+    /// datum, a common datum with no elements, or with one and modifiers of the list's own, or a
+    /// datum of another part where the tolerance's own has one of the same letters, which they
+    /// would name.
     DatumReference,
     /// A dimension in an assembly whose ends are not placed by chains that hold together (RP 4.1
     /// §9.3.4): a chain is missing or empty, an occurrence in it is not of a part in the one before
@@ -1606,7 +1607,10 @@ impl<'a> Reader<'a> {
                 let compartment = match reference.first() {
                     Some(Param::Typed { name, value }) if name == "COMMON_DATUM_LIST" => {
                         let elements = value.as_list().ok_or(Skip::DatumReference)?;
-                        if elements.len() < 2 {
+                        // The schema asks for two elements or more. A list of one is its
+                        // datum, unless the list says something of its own.
+                        let own = !losses::members(reference.get(1)).is_empty();
+                        if elements.is_empty() || (elements.len() == 1 && own) {
                             return Err(Skip::DatumReference);
                         }
                         room.take(Self::looked_at(c, ""))?;

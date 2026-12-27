@@ -1094,7 +1094,9 @@ its own modifiers on its `DatumRef` in `Compartment::references`, in list order.
 name, `(A-B)(M)` puts Ⓜ on the common datum and `A-B(M)` puts it on B. A single datum still
 takes its modifiers on its reference alone. For callers, `Compartment::new(references)` replaces
 `Compartment(references)` and `DatumRef::into` still gives one compartment. A modifier of the
-whole list that cannot be kept has empty datum letters in the loss or omission report.
+whole list that cannot be kept has empty datum letters in the loss or omission report. A list of
+one element, which the schema does not allow, still reads as its one datum; with modifiers of the
+list's own beside it, or with no element at all, the tolerance is skipped as `DatumReference`.
 
 The offset of a `PROJECTED_ZONE_DEFINITION_WITH_OFFSET`, runout, directed and oriented zones,
 and cylindrical and spherical unit areas (edition 2) are still named as losses. A tolerance's

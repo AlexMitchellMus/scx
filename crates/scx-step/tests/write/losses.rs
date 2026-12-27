@@ -632,7 +632,7 @@ fn the_common_datum_and_its_elements_keep_their_own_modifiers() {
 }
 
 /// The limit of 64 applies separately to the list and each of its elements. Beyond it
-/// the modifier is a loss of the common datum. A list with one element is malformed.
+/// the modifier is a loss of the common datum.
 #[test]
 fn the_common_datums_own_modifiers_have_the_same_bound_as_an_elements() {
     let old = "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
@@ -657,10 +657,43 @@ fn the_common_datums_own_modifiers_have_the_same_bound_as_an_elements() {
             }
         )]
     );
+}
 
-    let got = changed(old, "COMMON_DATUM_LIST((#60)),$", more);
-    assert_eq!(got.skipped.len(), 1);
-    assert_eq!(got.skipped[0].why, Skip::DatumReference);
+/// The schema asks for two elements. A list of one still says which datum is meant and reads as
+/// that datum with the element's modifiers. Where the list has modifiers of its own beside them,
+/// a single datum has no second place for those: the tolerance is skipped and they are said. An
+/// empty list names no datum.
+#[test]
+fn a_common_datum_list_of_one_is_its_datum() {
+    let old = "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))";
+    let more = "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.FREE_STATE.)));";
+    let a = DatumRef {
+        modifiers: vec![DatumModifier::FreeState],
+        ..one("A", None)
+    };
+    for own in ["$", "()"] {
+        let got = changed(old, &format!("COMMON_DATUM_LIST((#60)),{own}"), more);
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]), "{own}");
+        let datums = &got.parts[0].pmi.tolerances[0].datums;
+        assert_eq!(datums[..], [a.clone().into()], "{own}");
+    }
+    let said = |word: &str, letters: &str| Loss::DatumModifier {
+        letters: letters.into(),
+        word: word.into(),
+        value_mm: None,
+    };
+    let own = "(SIMPLE_DATUM_REFERENCE_MODIFIER(.BASIC.))";
+    for (list, lost) in [
+        ("(#60)", vec![said("BASIC", ""), said("FREE_STATE", "A")]),
+        ("()", vec![said("BASIC", "")]),
+    ] {
+        let got = changed(old, &format!("COMMON_DATUM_LIST({list}),{own}"), more);
+        let [skipped] = &got.skipped[..] else {
+            panic!("{list}: {:?}", got.skipped)
+        };
+        assert_eq!(skipped.why, Skip::DatumReference, "{list}");
+        assert_eq!(skipped.lost, lost, "{list}");
+    }
 }
 
 /// The first element names a feature instead of a datum. The skipped tolerance lists
