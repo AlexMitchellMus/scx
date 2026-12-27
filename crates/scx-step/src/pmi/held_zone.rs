@@ -169,7 +169,7 @@ impl Reader<'_> {
 
     /// The orientation's reference is a relationship, with two distinct roles. Do not
     /// substitute an absolute angle for one whose reference is missing or unreadable, or is of one
-    /// more kind. Its ends are of one part, given with it: the zone's own need not be the part of
+    /// more kind, or an end of which any item is of another part. Its ends are of one part, given with it: the zone's own need not be the part of
     /// each tolerance that shares it.
     fn runout_reference(
         &self,
@@ -188,13 +188,17 @@ impl Reader<'_> {
             Param::Unset => None,
             p => Some(p.as_str()?),
         };
-        let shape = self.shape(from.as_ref_id()?)?;
+        let start = from.as_ref_id()?;
+        let shape = self.shape(start)?;
+        // An end may be of this part and lead to features of another, by the members of a group,
+        // the sources of a centre or the representation a usage names.
+        let part = self.part_of(start)?;
         let mut items = |p: &Param| {
             let aspect = p.as_ref_id()?;
             if self.shape(aspect) != Some(shape) {
                 return None;
             }
-            self.items_within(aspect, left)?.ok()
+            self.items_on_part_within(Some(part), aspect, left)?.ok()
         };
         let relating = items(from)?;
         let related = items(to)?;

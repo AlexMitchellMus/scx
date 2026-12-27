@@ -1444,6 +1444,75 @@ fn a_runouts_reference_is_of_the_tolerances_own_part() {
     }
 }
 
+/// An end is an aspect of the tolerance's part and leads to a face of another: by a member of its
+/// group that is of that part, by a usage in that part's representation, or by what a centre
+/// derives from. Neither half the group nor the angle alone is held, whichever end it is; a group
+/// of the part's own is.
+#[test]
+fn a_runouts_end_with_a_face_of_another_part_is_said() {
+    let group = |member: &str| {
+        format!(
+            "#65=COMPOSITE_GROUP_SHAPE_ASPECT('','multiple elements',#1,.T.);
+#66=SHAPE_ASPECT_RELATIONSHIP('',$,#65,#20);
+#67=SHAPE_ASPECT_RELATIONSHIP('',$,#65,{member});"
+        )
+    };
+    let centre = "#65=CENTRE_OF_SYMMETRY('',$,#1,.F.);
+#66=SHAPE_ASPECT_DERIVING_RELATIONSHIP('',$,#65,#20);
+#67=SHAPE_ASPECT_DERIVING_RELATIONSHIP('',$,#65,#72);";
+    let member = |of: u64| {
+        format!(
+            "#72=SHAPE_ASPECT('',$,#{of},.T.);
+#73=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#72,#71,#78);"
+        )
+    };
+    let read = |ends: &str, feature: &str| {
+        changed(
+            "",
+            "",
+            &format!(
+                "{ANGLE}
+#62=RUNOUT_ZONE_DEFINITION(#45,(),#63);
+#63=RUNOUT_ZONE_ORIENTATION_REFERENCE_DIRECTION(#61,#64);
+#64=SHAPE_ASPECT_RELATIONSHIP('',$,{ends});
+#70=PRODUCT_DEFINITION_SHAPE('','',#9901);
+#9901=PRODUCT_DEFINITION('','',$,$);
+#71=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#78),$);
+#78=ADVANCED_FACE('',(),$,.T.);
+#80=SHAPE_DEFINITION_REPRESENTATION(#1,#10);
+#81=SHAPE_DEFINITION_REPRESENTATION(#70,#71);
+{feature}"
+            ),
+        )
+    };
+    let set = [FileItem::Face(11), FileItem::Face(13)];
+    let one = [FileItem::Face(12)];
+    for (ends, first, second) in [("#65,#22", &set[..], &one[..]), ("#22,#65", &one, &set)] {
+        let got = read(ends, &group("#30"));
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        let reference = got.parts[0].pmi.tolerances[0].runout[0].reference.as_ref();
+        let reference = reference.unwrap();
+        assert_eq!((&*reference.relating, &*reference.related), (first, second));
+        let got = read(ends, &centre.replace("#72", "#30"));
+        assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+        assert_eq!(got.parts[0].pmi.tolerances[0].runout.len(), 1);
+
+        for of in [70, 1] {
+            for feature in [&group("#72"), centre] {
+                let what = format!("{ends}, #72 of #{of}: {feature}");
+                let got = read(ends, &format!("{feature}\n{}", member(of)));
+                assert_eq!(got.skipped, vec![], "{what}");
+                assert!(got.parts[0].pmi.tolerances[0].runout.is_empty(), "{what}");
+                let [p] = &got.partial[..] else {
+                    panic!("{what}: {:?}", got.partial);
+                };
+                assert_eq!(p.entity, 43);
+                assert_eq!(p.lost, Loss::Entity("RUNOUT_ZONE_DEFINITION".into()));
+            }
+        }
+    }
+}
+
 /// The reader takes 64 definitions of a zone, of all kinds together: 63 projections and a runout
 /// come back, one projection more is refused before anything is written, or listed.
 #[test]

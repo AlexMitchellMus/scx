@@ -1112,8 +1112,8 @@ shape tolerance schema (ISO 10303-47, WG12 N10087 and N11259).
   The two ends keep their roles through item mapping. An unreadable reference costs the whole
   definition and is listed. So does one whose relationship is of one more kind. The second end is
   no component of the first, though `composite_shape_aspect` takes every feature it relates to for
-  one: the reader keeps the relationships that orientations name apart. Both ends are of the
-  tolerance's part, whichever the zone says it is of; for another tolerance on the zone the
+  one: the reader keeps the relationships that orientations name apart. Both ends, and every item
+  they lead to through a group, a centre or a representation, are of the tolerance's part, whichever the zone says it is of; for another tolerance on the zone the
   definition is a loss.
 - The reader takes 64 definitions of a zone, all kinds together, and 64 planes it lies by. A
   tolerance with more is not written (`PmiCause::TooManyZoneDefinitions`). Boundaries still give `Loss::ZoneBoundaries`. Reading each end
