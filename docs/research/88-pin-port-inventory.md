@@ -173648,3 +173648,15 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
 - The seam records its certificate's bound (`turn::traced_rounds`), also where `exact_side_turn` calls it.
 - Left: where the axes pass within twice the approximation tolerance the turn is refused by name (`blend_near_straight`), as before. The fitted seam can hold a span as short as that gap, and the full check finds its bend. The pin builds these (row `PF10372`).
 - Against main: 3611 requests (leans, turns, folds, places, sizes, mirrored, NURBS twins), volumes from an integral of their own, the full check on each. No body of main's is lost or changed, none has a finding, and an end has one answer whatever stands at the far end.
+
+## PF10403 as built (12-27, PR #833): the crest of a round on a tilted rim
+
+- **Before:** where the plane-side rail of a constant round on a cylinder leaning to its base comes nearest the stop's edge and still falls short of it, the round was refused (`PastSideEdge`). A circular rim had the crest's cap (row `NG4`); a tilted rim's round is a fitted net and had none.
+- **Now** the round ends on the ball's own section there, runs on along the stop, and a flat cap closes it, for a convex rim between a plane and a cylinder and a planar stop (`rim_section`).
+- **Where the crest is** (`rim_crest`): the ball's centre runs on the ellipse where the cylinder offset by the radius meets the plane offset by it, and the crest is that ellipse's extremum along the stop's normal, in closed form. The traced rail can't give the place: its distance to the stop is stationary there, so its own nearest point can stand far more along the rim than the rail is off. One Newton step on it left the cap up to 5e-5 mm away, depending on the wall's seam.
+- **Guard** (`Ctx::net_crest`): the net's whole section by its control hull, the rail's end and the stop's crossing are each held to that section within the tolerance, else the end is refused. This holds also where the rail's station could not be moved to the crest.
+- A leaning stop cuts the round in a closed loop. `D` lies on no rail, so `crest_box` picks the arc the round's face keeps.
+- Both ends of one rim that crest facing each other share one section, as on an exact round (row `PF1992`). There is then no corner on the flat.
+- A rail that stops within the rib reach is refused as too large. The radius named allows for the wall's lean (`CrestAt::fits`).
+- pin: refuses 35 of 36 such rounds asked. Four of its own test's calls (a boss under a sloped top beside a slot) are refused there as too large and build here; they are held to their exact volumes.
+- Left: a NURBS twin of the cylinder and a pick of both arcs of one rim that meet run out by name, the latter without a size that fits. So does a rail a thousandth of the radius short at a slight lean.
