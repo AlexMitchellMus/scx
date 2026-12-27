@@ -44,7 +44,7 @@
 //! left as it is, and refused as it was.
 
 use core::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::{Curve, CurveError};
@@ -569,7 +569,7 @@ fn rim_on_line(
     let Curve::Line(line) = on.curve else {
         return Ok(None);
     };
-    if on.ring == rim.ring || rim.straight() {
+    if on.line == rim.line || rim.straight() {
         return Ok(None);
     }
     // Visit each vertex once in loop order even when the two incident
@@ -613,8 +613,53 @@ fn rim_on_line(
     else {
         return Ok(None);
     };
-    let edges = ring.uses().map(|u| u.edge().shape());
+    let uses: Vec<_> = ring.uses().collect();
+    let part = if on.ring == rim.ring {
+        budget.charge(uses.len() as u64)?;
+        let place = |s: &Side<'_>| {
+            let edge = wire.edges.get(s.line)?.edge.index();
+            uses.iter()
+                .position(|u| u.edge().id().index() == edge && u.sense() == s.sense)
+        };
+        let (Some(at), Some(line)) = (place(rim), place(on)) else {
+            return Ok(None);
+        };
+        let starts: Vec<_> = uses.iter().map(|u| u.start().id()).collect();
+        match round_from(&starts, at, line) {
+            Some(part) => part,
+            None => return Ok(None),
+        }
+    } else {
+        (0..uses.len()).collect()
+    };
+    let edges = part
+        .iter()
+        .filter_map(|&k| uses.get(k))
+        .map(|u| u.edge().shape());
     Ok(supported(edges, from, axis, zone, budget, stop)?.then_some(cut))
+}
+
+/// The part of a loop that starts and ends at one vertex, runs through its use `at` and not
+/// through `line`: the loop's uses there, `starts` the vertex each starts from. A rim that
+/// touches a line at a vertex of both is one loop with it (a pinch), and its own seam, beside
+/// that vertex, is still a vertex off the line (#644: a foot round 1e-4 mm from its contact).
+/// `None` where the loop passes no vertex twice about `at`.
+fn round_from<V: Ord + Copy>(starts: &[V], at: usize, line: usize) -> Option<Vec<usize>> {
+    let n = starts.len();
+    if at >= n || line >= n || at == line {
+        return None;
+    }
+    // Every start after `at` up to the line's, by how far on it first comes.
+    let ahead = (line + n - at) % n;
+    let mut next = BTreeMap::new();
+    for k in 1..=ahead {
+        next.entry(*starts.get((at + k) % n)?).or_insert(k);
+    }
+    (0..n - ahead).find_map(|back| {
+        let from = (at + n - back) % n;
+        let on = next.get(starts.get(from)?)?;
+        Some((0..back + on).map(|k| (from + k) % n).collect())
+    })
 }
 
 /// Whether the rim of `edges` stays on one side of the line through `from` square to `axis`,
@@ -1062,6 +1107,22 @@ mod tests {
                 assert_eq!(at(6.0, x, &mut Budget::new(2)).is_ok(), !spline);
             }
         }
+    }
+
+    /// The part of a loop a pinch closes, whichever way round the line and the rim come.
+    #[test]
+    fn a_pinched_loops_part_is_the_one_without_the_line() {
+        // a square 0 1 2 3 whose side from 1 is met at 7 by a rim 7 8 9
+        let starts = [0, 1, 7, 8, 9, 7, 2, 3];
+        for (at, line) in [(3, 5), (3, 1), (4, 5), (2, 1)] {
+            assert_eq!(round_from(&starts, at, line), Some(vec![2, 3, 4]));
+        }
+        // the loop told from another start
+        let starts = [9, 7, 2, 3, 0, 1, 7, 8];
+        assert_eq!(round_from(&starts, 7, 1), Some(vec![6, 7, 0]));
+        assert_eq!(round_from(&starts, 0, 5), Some(vec![6, 7, 0]));
+        assert_eq!(round_from(&[0, 1, 2, 3], 1, 3), None);
+        assert_eq!(round_from(&starts, 1, 1), None);
     }
 
     /// A rim of arcs and straight sides, as a rounded slot's: the line its end arcs touch
