@@ -800,6 +800,145 @@ fn a_corner_beside_its_axis_anywhere() {
     }
 }
 
+/// What the solid #40 of `text` is: built and said to touch itself, or refused with its hole (mm).
+fn touch(text: &str) -> Result<(), Option<f64>> {
+    let got = read(text);
+    if let [b] = &got.built[..] {
+        let notes = &b.notes[..];
+        assert!(
+            matches!(notes, [Note::PinchedOnAxis { solid: 40, .. }]),
+            "{notes:?}"
+        );
+        return Ok(());
+    }
+    match got.unbuilt[0].why {
+        BuildError::RingCloses { hole, .. } => Err(hole),
+        ref why => panic!("{why}"),
+    }
+}
+
+/// The area `of` of `d` turned whole about y, alone in a file.
+fn turned_whole(place: Place, unit: Unit, d: Draft, of: u64) -> String {
+    part(
+        unit,
+        "#40",
+        &(place.records() + &d.revolved(REVOLVED, of, Y, TAU)),
+    )
+}
+
+/// The same outline by sides trimmed at points, by a polyline and, a disc, by its circle, each `gap`
+/// beside its axis.
+fn outlines(place: Place, unit: Unit, gap: f64) -> [String; 3] {
+    let corners = [[gap, 0.0], [4.0 + gap, -3.0], [4.0 + gap, 3.0]];
+    let mut d = Draft::new(place);
+    let sides = [0, 1, 2].map(|k| (d.side(corners[k], corners[(k + 1) % 3]), true));
+    let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+    let of = d.area(&[outer]);
+    let trimmed = turned_whole(place, unit, d, of);
+    let mut d = Draft::new(place);
+    let curve = d.polyline(&[corners[0], corners[1], corners[2], corners[0]]);
+    let of = d.in_curve(curve);
+    let polyline = turned_whole(place, unit, d, of);
+    let mut d = Draft::new(place);
+    let curve = d.circle([10.0, 7.0], 10.0 - gap);
+    let of = d.in_curve(curve);
+    [trimmed, polyline, turned_whole(place, unit, d, of)]
+}
+
+/// A hole is one wherever the part stands and however its outline is written, down to a few of the
+/// last digits of its numbers; and none is a touch while those digits are fine enough to say so.
+#[test]
+fn one_answer_for_one_outline() {
+    const FAR: f64 = 16_777_216.0;
+    let (all, points) = ([true; 3], [true, true, false]);
+    let none = [false; 3];
+    let straight = |at| Place { at, ..PLAIN };
+    let turned = |at| Place { at, ..TURNED };
+    // With what of the three is known to touch its axis where it does.
+    for (place, unit, known) in [
+        (PLAIN, Unit::Mm, all),
+        (straight([0.0, 0.0, FAR]), Unit::Mm, all),
+        (straight([0.0, FAR, 0.0]), Unit::Mm, all),
+        (straight([FAR, 0.0, 0.0]), Unit::Mm, all),
+        (TURNED, Unit::Mm, all),
+        (turned([1e3, 700.0, 400.0]), Unit::Mm, all),
+        // The corner is the axis's own point there.
+        (turned([1e5, 7e4, 4e4]), Unit::Mm, points),
+        (turned([FAR, 0.0, 0.0]), Unit::Mm, points),
+        (PLAIN, Unit::Inch, all),
+        (straight([0.0, 0.0, FAR]), Unit::Inch, all),
+        (straight([0.0, FAR, 0.0]), Unit::Inch, all),
+        (straight([FAR, 0.0, 0.0]), Unit::Inch, none),
+        (TURNED, Unit::Inch, all),
+        (turned([4e3, 2.8e3, 1.6e3]), Unit::Inch, none),
+    ] {
+        for (text, known) in outlines(place, unit, 0.0).iter().zip(known) {
+            let want = if known { Ok(()) } else { Err(None) };
+            assert_eq!(touch(text), want, "{place:?}, {unit:?}");
+        }
+        for gap in [powi(2.0, -27), powi(2.0, -26), 1e-7] {
+            let size = gap * unit.mm();
+            for (k, text) in outlines(place, unit, gap).iter().enumerate() {
+                let Err(Some(hole)) = touch(text) else {
+                    panic!("{place:?}, {unit:?}, {gap:e}: {k}");
+                };
+                assert!((hole - size).abs() < 0.2 * size, "{k}: {hole:e}");
+            }
+        }
+    }
+}
+
+/// Two sides whose ends are written apart by less than the zone are joined, as ever. Their corner is a
+/// touch where both ends are on the axis; with one beside it the file says both, and it is refused.
+#[test]
+fn ends_written_apart() {
+    let corner = |first: [f64; 2], last: [f64; 2]| {
+        let mut d = Draft::new(PLAIN);
+        let (low, high) = ([5.0, -3.0], [5.0, 3.0]);
+        let sides = [(first, low), (low, high), (high, last)];
+        let sides = sides.map(|(a, b)| (d.side(a, b), true));
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+        let of = d.area(&[outer]);
+        turned_whole(PLAIN, Unit::Mm, d, of)
+    };
+    let on = [0.0, 0.0];
+    assert_eq!(touch(&corner(on, on)), Ok(()));
+    assert_eq!(touch(&corner(on, [0.0, 1e-7])), Ok(()));
+    assert_eq!(touch(&corner(on, [1e-7, 0.0])), Err(Some(1e-7)));
+    assert_eq!(touch(&corner([1e-7, 0.0], on)), Err(Some(1e-7)));
+    assert_eq!(touch(&corner([1e-7, 0.0], [1e-7, 1e-7])), Err(Some(1e-7)));
+    let open = read(&corner(on, [0.0, 1e-4]));
+    assert_eq!(open.unbuilt[0].why.name(), "curve_regions_open");
+}
+
+/// What is computed proves nothing: the corner of sides trimmed by their parameters alone, and that of a
+/// polyline that a replica moves to the axis.
+#[test]
+fn a_computed_corner_is_no_witness() {
+    let mut d = Draft::new(PLAIN);
+    let corners = [[0.0, 0.0], [5.0, -3.0], [5.0, 3.0]];
+    let sides = [0, 1, 2].map(|k| {
+        let (a, b): ([f64; 2], [f64; 2]) = (corners[k], corners[(k + 1) % 3]);
+        let line = d.line(a, b);
+        let long = hypot(b[0] - a[0], b[1] - a[1]);
+        let trims = format!("(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({long:?}))");
+        let side = format!("TRIMMED_CURVE('',#{line},{trims},.T.,.PARAMETER.)");
+        (d.add(&side), true)
+    });
+    let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+    let of = d.area(&[outer]);
+    assert_eq!(touch(&turned_whole(PLAIN, Unit::Mm, d, of)), Err(None));
+
+    let mut d = Draft::new(PLAIN);
+    let away = [[-7.0, 0.0], [-2.0, -3.0], [-2.0, 3.0], [-7.0, 0.0]];
+    let (parent, to) = (d.polyline(&away), d.point([7.0, 0.0]));
+    let by = format!("CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#{to},1.,$)");
+    let by = d.add(&by);
+    let moved = d.add(&format!("CURVE_REPLICA('',#{parent},#{by})"));
+    let of = d.in_curve(moved);
+    assert_eq!(touch(&turned_whole(PLAIN, Unit::Mm, d, of)), Err(None));
+}
+
 /// A circle drawn as a rational spline that touches the axis: at a point the file gives it is said
 /// to, and where it does so between two of them, and nothing the file has is known to be on the
 /// axis, it is refused.

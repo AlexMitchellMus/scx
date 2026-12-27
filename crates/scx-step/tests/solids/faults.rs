@@ -197,7 +197,9 @@ fn a_ring_that_closes_anywhere() {
             )
         };
         let torus = |radius: f64| format!("TORUS('',#31,10.,{radius:?})");
-        for record in [torus(9.999995), turned(9.999995)] {
+        // The least of these is two to the power of -27.
+        let holes = [5e-6, 1e-7, 7.450580596923828e-9].map(|by| 10.0 - by);
+        for record in holes.iter().flat_map(|r| [torus(*r), turned(*r)]) {
             let name = unbuilt(&beside_at(place, &record));
             assert_eq!(name, "step_ring_closes", "{place:?}: {record}");
         }

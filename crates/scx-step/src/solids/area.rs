@@ -14,7 +14,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{Counted, EntityCause, InvalidValue, Limit};
 use scx_p21::part42::geom::{Axis1, Surface, Swept};
 use scx_p21::part42::read::Reader;
@@ -22,7 +22,7 @@ use scx_p21::{Exchange, P21Error, Param};
 use scx_planar::{CurveRegion, Segment, regions_in_frame};
 
 use crate::build::MAX_BOUNDS;
-use crate::curves::{self, Bound, MAX_CURVES};
+use crate::curves::{self, Bound, CurvePiece, MAX_CURVES};
 use crate::geom::{frame, point, vec};
 use crate::import::{AreaFault, BuildError};
 use crate::skeleton::{boolean, fail, get, reference, refs, wrong};
@@ -56,6 +56,8 @@ pub(crate) struct Area {
     /// the axis's point was (mm), and the sine of the angle between the two. Both zero for an area
     /// that is not turned.
     off: [f64; 2],
+    /// The axis's point as the file has it; the frame's origin is moved into the plane.
+    pub axis: Point3,
 }
 
 /// How far an area reaches from the axis it is turned about.
@@ -108,6 +110,7 @@ pub(super) fn read(ex: &Exchange, swept: Swept, reader: &mut Reader) -> Result<A
         frame,
         bounds,
         off: [0.0; 2],
+        axis: frame.origin(),
     })
 }
 
@@ -220,7 +223,12 @@ impl Area {
         let along = along - n * lean;
         let frame = Frame::new(at - n * off, n, along.cross(n))?;
         let off = [off.abs(), lean.abs()];
-        Some(Self { frame, off, ..self })
+        Some(Self {
+            frame,
+            off,
+            axis: at,
+            ..self
+        })
     }
 
     /// How far `region`, the area's, reaches from the axis it is turned about, on what is left of
@@ -275,7 +283,7 @@ impl Area {
         context: &Resolved,
         cx: &mut Cx<'_>,
         work: &mut Budget,
-    ) -> Result<(CurveRegion, Vec<(Curve, Extent1d)>), BuildError> {
+    ) -> Result<(CurveRegion, Vec<CurvePiece>), BuildError> {
         let pieces = curves::pieces(ex, context, &self.bounds, cx, work)?;
         let zone = cx.doc.resolution().zone().mm();
         // As the regions join them: in whatever order they stand. No more loops than pieces.
@@ -285,15 +293,15 @@ impl Area {
                 return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
             }
         }
-        let pieces: Vec<(Curve, Extent1d)> =
-            pieces.into_iter().map(|p| (p.curve, p.range)).collect();
+        let drawn: Vec<(Curve, Extent1d)> =
+            pieces.iter().map(|p| (p.curve.clone(), p.range)).collect();
         let fault = |cause| BuildError::Area {
             entity: self.entity,
             cause,
         };
         let res = cx.doc.resolution();
         let mut found =
-            regions_in_frame(&pieces, &self.frame, res, work, cx.stop).map_err(|cause| {
+            regions_in_frame(&drawn, &self.frame, res, work, cx.stop).map_err(|cause| {
                 if cause.kind() == ErrorKind::Cancelled {
                     return BuildError::Cancelled;
                 }

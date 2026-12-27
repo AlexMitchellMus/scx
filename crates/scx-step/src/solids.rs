@@ -19,14 +19,12 @@ use std::f64::consts::TAU;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Pinch, pinched};
-use scx_curve::Curve;
 use scx_make::{
     MakeError, Orientation, Path, PathFrame, Piece, Shape, Span, Turn, block, cone, cylinder,
     extrude_arcs_joined, revolve_arcs_joined, sphere, sweep_joined, torus, wedge,
 };
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
-use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -38,13 +36,13 @@ use scx_p21::product::{BodyKind, body_kind};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::CurveRegion;
 
-use crate::curves::near;
+use crate::curves::{CurvePiece, near};
 use crate::geom::{default_ref, frame};
 use crate::import::{BuildError, Note};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
-use touch::{Near, Touch};
+use touch::{Axis, Near, Touch};
 
 /// Whether the body `#id` is given by its construction.
 pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
@@ -240,12 +238,14 @@ pub(crate) fn build(
             }
             let made = cx.metered(work, |cx| revolved(&region, &area.frame, angle, cx));
             if let Ok(made) = &made {
+                let round = (&region, &pieces[..]);
                 notes.extend(pinched_on_axis(
                     made,
                     solid,
                     &area,
-                    (&region, &pieces),
+                    round,
                     (work, cx),
+                    context,
                 )?);
             }
             made
@@ -272,8 +272,9 @@ fn pinched_on_axis(
     made: &Brep,
     solid: u64,
     area: &Area,
-    (region, pieces): (&CurveRegion, &[(Curve, Extent1d)]),
+    (region, pieces): (&CurveRegion, &[CurvePiece]),
     (work, cx): (&mut Budget, &Cx<'_>),
+    context: &Resolved,
 ) -> Result<Vec<Note>, BuildError> {
     let at = |of: Pinch| Some(made.vertex(of.vertex)?.point());
     let points: Vec<Point3> = pinched(made).into_iter().filter_map(at).collect();
@@ -281,9 +282,14 @@ fn pinched_on_axis(
         return Ok(Vec::new());
     }
     let (frame, zone) = (&area.frame, cx.doc.resolution().zone().mm());
-    let near = Near::of(pieces, region, frame, zone, (work, cx.stop))?;
+    let scaled = context.units.len != 1.0;
+    let near = Near::of(
+        pieces,
+        &Axis::new(area, region, scaled, zone),
+        (work, cx.stop),
+    )?;
     let note = |at: Point3| {
-        let height = (at - frame.origin()).dot(frame.y().as_vec());
+        let height = (at - area.axis).dot(frame.y().as_vec());
         match near.at(height, work)? {
             Touch::Proved => Ok(Note::PinchedOnAxis { solid, at }),
             Touch::Open(hole) => Err(BuildError::RingCloses {
