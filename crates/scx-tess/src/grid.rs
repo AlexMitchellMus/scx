@@ -3703,7 +3703,7 @@ impl Grid {
             };
             // The boundary segments that reach this band of rows, for its rows' crossings.
             near.clear();
-            for &[a, b] in &s.segments {
+            for [a, b] in s.clearance_sides() {
                 let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
                     continue;
                 };
@@ -3815,7 +3815,7 @@ impl Grid {
         let (gu, gv) = (gaps(us), gaps(vs));
         let mut known = crate::curved::Samples::new(s, surface);
         let mut near: Vec<[u32; 2]> = Vec::new();
-        for &[a, b] in &s.segments {
+        for [a, b] in s.clearance_sides() {
             let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
                 continue;
             };

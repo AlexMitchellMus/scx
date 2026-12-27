@@ -1991,8 +1991,10 @@ pub(crate) struct Points {
     pub(crate) xy: Vec<Point2>,
     /// Each loop's points in loop order, `[from, to)` of [`Points::order`] per loop.
     rings: Vec<(usize, usize)>,
-    /// Isolated boundary vertices have no side to keep a lattice point away.
-    point_loops: Vec<u32>,
+    /// The point of each loop of one point (a body touching another at a vertex): it has no
+    /// side, so what reads the boundary's sides to keep clear of it reads these too
+    /// ([`Points::clearance_sides`]).
+    pub(crate) point_loops: Vec<u32>,
     /// The loops' points in loop order: a point two loops touch at, or one a loop passes twice
     /// (a slit's), is one point named in each place ([`Points::weld`]).
     order: Vec<u32>,
@@ -2255,6 +2257,13 @@ impl Points {
             .map(|&(from, to)| self.order.get(from..to).unwrap_or_default())
     }
 
+    /// The sides a lattice point keeps clear of ([`clear_of`]): the boundary's segments, and
+    /// each loop of one point as a side of no length, which no line crosses.
+    pub(crate) fn clearance_sides(&self) -> impl Iterator<Item = [u32; 2]> {
+        let points = self.point_loops.iter().map(|&i| [i, i]);
+        self.segments.iter().copied().chain(points)
+    }
+
     /// Sets the loops to the runs `[from, to)` of the points.
     #[cfg(test)]
     pub(crate) fn set_rings(&mut self, rings: &[(usize, usize)]) {
@@ -2275,9 +2284,12 @@ impl Points {
     /// copy with the most of its points inside the outer loop ([`copy_inside`]), the pin's
     /// own reason for its rule (the copy inside the face). Decided once, from the loops; a
     /// hole with no copy inside keeps the nearest one.
+    ///
+    /// A loop of one point (a contact) is moved as a hole is, unless it lies in the outer
+    /// loop's box already: on a seam both copies are half a period from the middle.
     /// Called once the loops are gathered, before [`Points::weld`].
     fn holes_beside_outer(&mut self, periods: [Option<f64>; 2]) {
-        if self.rings.len() < 2 {
+        if self.rings.len() < 2 && self.point_loops.is_empty() {
             return;
         }
         // Each loop's points: a run of them, as gathered (before any weld).
@@ -2327,6 +2339,7 @@ impl Points {
             return;
         };
         let mut shifts: Vec<(usize, usize, f64)> = Vec::new();
+        let mut contacts: Vec<(usize, usize, f64)> = Vec::new();
         for (d, per) in periods.into_iter().enumerate() {
             let Some(per) = per.filter(|p| p.is_finite() && *p > 0.0) else {
                 continue;
@@ -2348,6 +2361,34 @@ impl Points {
                 };
                 if k.is_finite() && k != 0.0 {
                     shifts.push((i, d, k * per));
+                }
+            }
+            for &i in &self.point_loops {
+                let Some(q) = uv.get(i as usize) else {
+                    continue;
+                };
+                let x = if d == 0 { q.x } else { q.y };
+                let nearest = if (lo..=hi).contains(&x) {
+                    0.0
+                } else {
+                    ((x - centre) / per).round()
+                };
+                let k = if wide {
+                    copy_inside(outer_ring, &[*q], d, per, (lo, hi)).unwrap_or(nearest)
+                } else {
+                    nearest
+                };
+                if k.is_finite() && k != 0.0 {
+                    contacts.push((i as usize, d, k * per));
+                }
+            }
+        }
+        for (i, d, by) in contacts {
+            if let Some(q) = self.uv.get_mut(i) {
+                if d == 0 {
+                    q.x -= by;
+                } else {
+                    q.y -= by;
                 }
             }
         }
@@ -5266,7 +5307,8 @@ fn opposed(normals: &[Vec3]) -> bool {
     ends.any(|(lo, hi)| (*hi >= ONE && *lo <= -OTHER) || (*lo <= -ONE && *hi >= OTHER))
 }
 
-/// Takes the corners of the `folded` of `leaning` that are on no segment out of `s`. Returns
+/// Takes the corners of the `folded` of `leaning` that are on no segment, and no loop of one
+/// point, out of `s`. Returns
 /// whether there were any; `None` for an index out of range.
 fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<bool> {
     let mut gone = vec![false; s.uv.len()];
@@ -5275,7 +5317,8 @@ fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<
             *gone.get_mut(i as usize)? = true;
         }
     }
-    for &i in s.segments.iter().flatten().chain(s.fans.iter().flatten()) {
+    let kept = s.segments.iter().flatten().chain(s.fans.iter().flatten());
+    for &i in kept.chain(&s.point_loops) {
         *gone.get_mut(i as usize)? = false;
     }
     if !gone.contains(&true) {
@@ -5603,8 +5646,6 @@ fn lattice(
     if rules.most.is_finite()
         && !rules.shaped
         && !rules.ask.is_set()
-        // The rectangular grid has no clearance check for a contact inside the box.
-        && s.point_loops.is_empty()
         && let Some(points) = structured(rules, surface, lo, hi, s)
     {
         for uv in points {
@@ -6010,7 +6051,47 @@ fn structured(
             out.push(Point2::new(u, v));
         }
     }
+    clear_of_contacts(s, [(&lu, boxes[0]), (&lv, boxes[1])], &mut out);
     Some(out)
+}
+
+/// Takes out of `grid`, the crossings of the inner `lines` (each direction's, ascending, with
+/// its box) in rows of the first, those nearer a loop of one point than [`CLEAR`] of the
+/// gaps beside them each way: [`quad`] asks the face's one loop with sides to be its box, so
+/// a contact is all there can be inside.
+fn clear_of_contacts(s: &Points, lines: [(&[f64], (f64, f64)); 2], grid: &mut Vec<Point2>) {
+    if s.point_loops.is_empty() {
+        return;
+    }
+    // The lines whose clearance holds `x`, as a range of their places.
+    let near = |(xs, (a, b)): (&[f64], (f64, f64)), x: f64| {
+        let at = |i: usize| xs.get(i).copied();
+        let holds = |i: usize| {
+            at(i).is_some_and(|y| {
+                let before = i.checked_sub(1).and_then(at).unwrap_or(a);
+                let after = at(i + 1).unwrap_or(b);
+                (x - y).abs() < CLEAR * (y - before).min(after - y)
+            })
+        };
+        // A clearance is under half the gap to the next line: only the two about `x` can.
+        let i = xs.partition_point(|&y| y < x);
+        i.checked_sub(1).into_iter().chain([i]).find(|&i| holds(i))
+    };
+    let across = lines[0].0.len();
+    let mut taken: Vec<usize> = s
+        .point_loops
+        .iter()
+        .filter_map(|&i| {
+            let q = s.uv.get(i as usize)?;
+            Some(near(lines[1], q.y)? * across + near(lines[0], q.x)?)
+        })
+        .collect();
+    taken.sort_unstable();
+    let mut k = 0;
+    grid.retain(|_| {
+        k += 1;
+        taken.binary_search(&(k - 1)).is_err()
+    });
 }
 
 // The division lines depend on the surface and its exact parameter
@@ -6325,18 +6406,11 @@ pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
         .any(|&[a, b]| a + clear <= x && x <= b - clear)
 }
 
-/// The boundary segments of `s` whose `v` extent meets `[y0, y1]`, into `near` (cleared
-/// first): those [`clear_of`] reads for a row of lattice points `y1 - y0` tall.
+/// The sides of `s` ([`Points::clearance_sides`]) whose `v` extent meets `[y0, y1]`, into
+/// `near` (cleared first): those [`clear_of`] reads for a row of lattice points `y1 - y0` tall.
 pub(crate) fn near_row(s: &Points, y0: f64, y1: f64, near: &mut Vec<[u32; 2]>) {
     near.clear();
-    // Only the clearance query sees a zero-length side. A point contact
-    // neither crosses the row nor constrains a side of the triangulation.
-    for &i in &s.point_loops {
-        if s.uv.get(i as usize).is_some_and(|p| y0 <= p.y && p.y <= y1) {
-            near.push([i, i]);
-        }
-    }
-    for &[a, b] in &s.segments {
+    for [a, b] in s.clearance_sides() {
         let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
             continue;
         };
@@ -8685,6 +8759,75 @@ mod tests {
             (holed - (whole - 1.5)).abs() < 1e-9,
             "area {holed} of {whole}"
         );
+    }
+
+    /// A contact, a loop of one point, is moved into the outer loop's window as a hole is, to
+    /// the copy inside a loop wider than a period, and stays where it lies in the window
+    /// already, on its very end too (a seam).
+    #[test]
+    fn a_contact_a_period_past_the_outer_loop_is_moved_inside_it() {
+        let moved = |outer: &[[f64; 2]], q: [f64; 2]| {
+            let mut s = gathered(&[outer.to_vec()]);
+            let i = s.uv.len();
+            s.push(Point2::new(q[0], q[1]), Point3::ORIGIN, Some(99), false);
+            s.point_loops.push(i as u32);
+            s.holes_beside_outer([Some(10.0), None]);
+            s.uv[i]
+        };
+        let round = [[10.0, 0.0], [20.0, 0.0], [20.0, 4.0], [10.0, 4.0]];
+        assert_eq!(moved(&round, [23.0, 1.0]), Point2::new(13.0, 1.0));
+        assert_eq!(moved(&round, [3.0, 1.0]), Point2::new(13.0, 1.0));
+        for x in [10.0, 12.0, 20.0] {
+            assert_eq!(moved(&round, [x, 1.0]), Point2::new(x, 1.0));
+        }
+        let strip = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [40.0, 16.0],
+            [40.0, 19.0],
+            [0.0, 3.0],
+        ];
+        assert_eq!(moved(&strip, [22.0, 1.0]), Point2::new(2.0, 1.0));
+    }
+
+    /// The mend of folds takes a face's inner points out and lays them anew: a contact is no
+    /// inner point, and is named by its new number after.
+    #[test]
+    fn a_contact_is_not_taken_out_with_the_inner_points() {
+        let mut s = gathered(&[vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]]);
+        s.push(Point2::new(1.0, 1.0), Point3::ORIGIN, None, false);
+        s.push(Point2::new(2.0, 2.0), Point3::ORIGIN, Some(99), false);
+        s.point_loops.push(5);
+        assert_eq!(drop_inner(&mut s, &[[0, 4, 5]], &[0]), Some(true));
+        assert_eq!((s.uv.len(), s.point_loops.as_slice()), (5, &[4][..]));
+        assert_eq!(s.uv[4], Point2::new(2.0, 2.0));
+    }
+
+    /// The crossing of a structured grid nearest a contact gives way to it within the
+    /// clearance of both its lines, and no other does.
+    #[test]
+    fn a_grid_gives_way_to_a_contact() {
+        let taken = |x: f64, y: f64| {
+            let mut s = Points::default();
+            s.push(Point2::new(x, y), Point3::ORIGIN, Some(0), false);
+            s.point_loops.push(0);
+            let (us, vs) = ([1.0, 2.0, 3.0], [1.0, 3.0]);
+            let all: Vec<Point2> = (vs.iter())
+                .flat_map(|&v| us.iter().map(move |&u| Point2::new(u, v)))
+                .collect();
+            let mut kept = all.clone();
+            clear_of_contacts(&s, [(&us, (0.0, 4.0)), (&vs, (0.0, 4.0))], &mut kept);
+            all.into_iter()
+                .filter(|p| !kept.contains(p))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(taken(2.0, 1.0), [Point2::new(2.0, 1.0)]);
+        assert_eq!(taken(2.3, 2.7), [Point2::new(2.0, 3.0)]);
+        assert_eq!(taken(0.7, 1.3), [Point2::new(1.0, 1.0)]);
+        for (x, y) in [(2.5, 1.0), (2.0, 2.0), (0.2, 1.0), (3.9, 3.9)] {
+            assert!(taken(x, y).is_empty(), "{x} {y}");
+        }
     }
 
     /// PF3880: a display lattice crowds no row between close nodes. A quarter round of a unit

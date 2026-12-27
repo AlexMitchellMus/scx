@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, UseGeom};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -35,8 +35,10 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_tess::{MeshTolerance, display_plan, tessellate};
-use scx_testkit::bodies::made::{Region, Segment, Span, block, cone, extrude, sphere};
+use scx_tess::{MeshTolerance, display_mesh, display_plan, face_id, tessellate};
+use scx_testkit::bodies::made::{
+    Region, Segment, Span, block, cone, cylinder, extrude, sphere, torus,
+};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -322,4 +324,160 @@ fn the_ball_resting_on_a_plate_keeps_its_point_of_contact() {
         check(x, 0., scale, 0.);
     }
     check(x, 45., 1., 1e6);
+}
+
+fn joined(a: &Brep, b: &Brep) -> Brep {
+    let doc = Document::default();
+    boolean(a, b, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body
+}
+
+fn ball_at(p: [f64; 3], r: f64, axis: [f64; 3], seam: [f64; 3]) -> Brep {
+    sphere(&at(p, axis, seam), mm(r), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn box_at(lo: [f64; 3], size: [f64; 3]) -> Brep {
+    let frame = at(lo, [0., 0., 1.], [1., 0., 0.]);
+    block(&frame, size.map(mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// The display of `b` at `chord`: how many triangles it has. Every loop of one point (there are
+/// `contacts`) is a corner of a triangle of its own face, no triangle faces away from the
+/// surface at a corner, and the triangles enclose the body's volume to `chord` over its area.
+fn contacts_shown(b: &Brep, chord: f64, contacts: usize, what: &str) -> usize {
+    let spec = MeshTolerance::chord(chord)
+        .spec(size(b), b.resolution())
+        .unwrap();
+    let (mesh, _) = display_mesh(b, &spec, &mut Budget::unlimited(), &Stop::new())
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let place = |i: u32| mesh.positions()[i as usize];
+    let mut seen = 0;
+    for f in b.faces() {
+        for l in f.loops() {
+            let mut uses = l.uses();
+            let (Some(only), None) = (uses.next(), uses.next()) else {
+                continue;
+            };
+            let UseGeom::Point(uv) = only.geom() else {
+                continue;
+            };
+            seen += 1;
+            let touch = f.surface().point(*uv);
+            let corner = mesh.triangles().iter().zip(mesh.face_of()).any(|(t, g)| {
+                face_id(*g) == f.id() && t.iter().any(|&i| (place(i) - touch).length() < 1e-8)
+            });
+            assert!(corner, "{what}: no corner of {:?} at {touch:?}", f.id());
+        }
+    }
+    assert_eq!(seen, contacts, "{what}: loops of one point");
+    let (mut signed, mut area) = (0.0, 0.0);
+    for (t, normals) in mesh.triangles().iter().zip(mesh.normals()) {
+        let [p, q, r] = t.map(place);
+        let across = (q - p).cross(r - p);
+        assert!(
+            normals.iter().all(|&n| across.dot(n) > 0.0),
+            "{what}: a triangle at {p:?} faces away"
+        );
+        let from = p - Point3::ORIGIN;
+        signed += from.dot(across) / 6.0;
+        area += across.length() / 2.0;
+    }
+    let v = volume(
+        b,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!(
+        (signed - v).abs() < chord * area,
+        "{what}: the display encloses {signed}, the body {v}"
+    );
+    mesh.triangles().len()
+}
+
+const X: [f64; 3] = [1., 0., 0.];
+const Y: [f64; 3] = [0., 1., 0.];
+const Z: [f64; 3] = [0., 0., 1.];
+
+/// #643 on screen: with a crossing of the display's grid on the contact the ball was left out of
+/// the display with no word (its seam a quarter turn from the plate at chord 0.03: 14 triangles,
+/// the plate's). The contact takes that crossing's place, so the ball keeps the grid it has
+/// alone: every seam's display is within four triangles of every other's. As a net too.
+#[test]
+fn a_resting_balls_display_does_not_depend_on_its_seam() {
+    let plate = box_at([-10., -10., 0.], [20.; 3]);
+    let [mut counts, mut nets] = [vec![], vec![]];
+    for degrees in [0_i32, 30, 45, 90, 180] {
+        let (sin, cos) = match degrees {
+            90 => (1., 0.),
+            180 => (0., -1.),
+            d => scx_num::fmath::sin_cos(f64::from(d).to_radians()),
+        };
+        let ball = ball_at([0., 0., 25.], 5., X, [0., cos, sin]);
+        let what = format!("seam {degrees}");
+        counts.push(contacts_shown(&joined(&plate, &ball), 0.03, 2, &what));
+        let net = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
+        nets.push(contacts_shown(&joined(&plate, &net), 0.03, 2, &what));
+    }
+    let spread = |n: &[usize]| n.iter().max().unwrap() - n.iter().min().unwrap();
+    assert!(spread(&counts) <= 4, "{counts:?}");
+    assert!(*nets.iter().min().unwrap() > 1000, "{nets:?}");
+}
+
+/// Balls against a face of each kind, each contact where a line of the face's grid runs, and
+/// one ball in a corner of three faces (one of them at its pole): proved and on screen, analytic and as nets, the mesh is
+/// closed with the contact a corner on both sides.
+#[test]
+fn a_contact_on_any_kind_of_face_is_a_corner_of_the_mesh() {
+    let doc = Document::default();
+    let up = at([0.; 3], Z, X);
+    let rod = cylinder(&up, mm(5.), mm(20.), &doc).unwrap().body;
+    let ring = torus(&up, mm(10.), mm(3.), &doc).unwrap().body;
+    let half = box_at([-20., -21., -20.], [40., 20., 80.]);
+    let tip = cone(&at([0., 0., 5.], Z, X), [mm(0.), mm(2.)], mm(8.), &doc);
+    let big = ball_at([0.; 3], 5., Z, X);
+    let corner = cut(&box_at([-10.; 3], [30.; 3]), &box_at([0.; 3], [40.; 3]));
+    let bodies = [
+        ("rod", 2, joined(&rod, &ball_at([-8., 0., 10.], 3., Z, Y))),
+        ("ring", 2, joined(&ring, &ball_at([-10., 0., 5.], 2., X, Y))),
+        (
+            "two balls",
+            2,
+            joined(&big, &ball_at([-8., 0., 0.], 3., Z, Y)),
+        ),
+        (
+            "tip",
+            1,
+            joined(&ball_at([0.; 3], 5., X, Y), &tip.unwrap().body),
+        ),
+        ("corner", 5, joined(&corner, &ball_at([5.; 3], 5., Y, Z))),
+        (
+            "half ball",
+            2,
+            joined(&cut(&big, &half), &ball_at([0., 8., 0.], 3., X, Y)),
+        ),
+        (
+            "half ring",
+            2,
+            joined(&cut(&ring, &half), &ball_at([0., 10., 5.], 2., X, Y)),
+        ),
+    ];
+    for (what, contacts, body) in &bodies {
+        let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+        for (b, what) in [
+            (body, (*what).to_owned()),
+            (&net, format!("{what} as nets")),
+        ] {
+            closed_outward(b, 0.03);
+            contacts_shown(b, 0.03, *contacts, &what);
+        }
+    }
 }
