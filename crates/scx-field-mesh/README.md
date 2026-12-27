@@ -17,6 +17,7 @@ mesh does and does not show.
 - `mesh_with_budget` and the other `_with_budget` forms, for a shared work limit.
 - `panel::preview` for a known grid of straight through-holes.
 - `sections::preview` for a tube along a known open path.
+- `branch::mesh_with_budget` and `branch::fitted_with_budget`, for Boolean creases on shared vertices.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
@@ -129,6 +130,49 @@ Failure discards all triangles. These checks can miss extra crossings,
 hidden components and self-intersections. No
 octree cells are visited, so an empty `unresolved` list says nothing
 about field coverage. Audit the resulting mesh independently.
+
+## Boolean creases
+
+With `branch::fitted_with_budget`, three sweeps redistribute vertices along
+their patches or creases and project onto up to three active zero surfaces.
+Each move stays within 0.45 cell diagonals of the original vertex and
+preserves the local orientation relative to the original triangles. A
+singular solve or unavailable gradient skips that move. The mesh keeps its
+connectivity and unresolved cells. This does not exclude self-intersection
+or guarantee error bounds or survival under coordinate rounding. Walls much
+thinner than a cell are where the fit can make two surfaces cross. Check
+`Mesh::self_contact`, and use `branch::mesh_with_budget` there: it cuts both
+walls from the same simplices, which leaves them apart until the gap is near
+the rounding of the coordinates.
+
+Use `branch::mesh_with_budget` when the separate scalar fields are available.
+Pass the fields in order, plus a postfix program of `branch::Op`. For example,
+`[Field(0), Field(1), Difference]` removes the negative part of field 1
+from the negative part of field 0. Use the same index each time a field
+recurs. The limits are 64 fields and 255 instructions.
+
+Each finest cell uses six tetrahedra. Inside one tetrahedron each field
+interpolates linearly. The other fields split its zero polygon into patches.
+Only patches across which the Boolean result changes contribute triangles.
+The grid corners and vanishing fields identify shared vertices. No distance
+threshold merges nearby creases. Exact copies and negations at all four
+tetrahedron corners switch sides together when both cross. Other coincident
+patches or crossings that round onto endpoints can force a refusal.
+Two solids that meet in a plane of the grid are such a case.
+
+Choose the query box with that in mind. With round dimensions and a round,
+symmetric box, a crease often runs through a point where the grid already
+cuts another surface, equal but for rounding, and the call is refused with
+`MeshError::Precision`. Uneven clearances, such as 0.0137 and 0.0219 added to
+the two ends, avoid most of these. They do not help where the surfaces
+themselves meet in one point or line, such as a cut exactly through an edge.
+
+This path charges for program validation, visits, provider calls, tetrahedra,
+cuts, polygon vertices and the indexed link audit. Fields charge their own
+queries too. The audit rejects broken fans and open edges. It cannot certify
+the interpolant against the original fields. Cells that could not be pruned
+but produced no triangles remain unresolved. Inspect those and check
+self-contact separately before using the preview.
 
 ## Shared work limits
 
