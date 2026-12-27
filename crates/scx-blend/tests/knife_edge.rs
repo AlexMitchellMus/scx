@@ -9,9 +9,8 @@
 //! top's arc edge has its cylinder rail at height `10 - r`, which starts on the knife edge's
 //! line `x = L, y = 0`: there the front plane's form has a double root along the rail (no sign
 //! change), and only the knife edge's fence (the plane through the axis and the ruling) shows
-//! the crossing. [`plan`] leaves that run unsettled; [`plan_across_seams`] reads the crossing
-//! at the closed-form point `(L, 0, 10 - r)`, and the blend takes that plan and builds the
-//! round as one checked solid, the same bytes twice. (With the top's front edge asked too,
+//! the crossing. The plan reads it at the closed-form point `(L, 0, 10 - r)`, and the blend
+//! builds the round as one checked solid of the right volume, the same bytes twice. (With the top's front edge asked too,
 //! the turn at the knife's top vertex is refused `Rib`, an Open of the row.)
 
 #![allow(
@@ -21,7 +20,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, InsertError, Overflow, Size, blend, plan, plan_across_seams};
+use scx_blend::{BlendAsk, Blended, InsertError, Overflow, Size, blend, plan_across_seams};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -89,21 +88,14 @@ fn a_rail_reaching_a_knife_edge_crosses_it_at_its_ruling() {
     let s = core::f64::consts::FRAC_1_SQRT_2 * R;
     let arc = edge_at(&body, Point3::new(L - s, -R + s, H));
     let tol = Document::default().resolution().approx();
-    for r in [1.0, 2.0] {
+    // the volumes: the block's less an integral of the round's depth over the ring at the arc,
+    // cut off at the front plane
+    for (r, volume) in [(1.0, 5_349.837_898_900), (2.0, 5_330.887_549_548)] {
         let asks = [BlendAsk {
             edges: vec![arc],
             size: Size::Radius(mm(r)),
             section: Section::Circle,
         }];
-        let first = plan(&body, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        assert!(
-            first
-                .overflows()
-                .iter()
-                .any(|o| matches!(o, Overflow::Unsettled { .. })),
-            "r {r}: {:?}",
-            first.overflows()
-        );
         let across =
             plan_across_seams(&body, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert!(!across.on_neighbours());
@@ -133,6 +125,8 @@ fn a_rail_reaching_a_knife_edge_crosses_it_at_its_ruling() {
         let report = scx_check::check(&a, &mut cx, Scope::Import).unwrap();
         assert_eq!(report.class, Class::Solid, "r {r}: {report:?}");
         scx_check::contract(&a, &mut cx, Contacts::Refused).unwrap();
+        let got = crate::sc::vol(&a);
+        assert!((got - volume).abs() < 1e-6, "r {r}: {got} for {volume}");
         assert_eq!(
             scx_record::encode(&a).unwrap(),
             scx_record::encode(&b).unwrap()

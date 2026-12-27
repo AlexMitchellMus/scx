@@ -100,10 +100,18 @@ fn a_round_on_a_groove_floors_end_runs_out_on_the_ramp_at_every_size() {
 
 /// The floor's end and the ramp's edge run straight on where the sine between them is within 1e-9. Just
 /// inside that, either way, the round comes out on the ramp as at a smooth joint, which the turn
-/// changes by less than 1e-7 of the volume (5.66168, by midpoint sums good to 2e-4). Just outside it may be refused, and is never cut short.
+/// changes by less than 1e-7 of the volume (5.66168, by midpoint sums good to 2e-4). Outside, just or by a hundred
+/// times, it may be refused, and is never cut short (row `PF9482` read the rail's end at the joint there: 2.0762).
 #[test]
 fn a_ramp_turned_a_hair_from_its_groove_floor_never_cuts_the_round_short() {
-    for (kink, inside) in [(5e-10, true), (-5e-10, true), (2e-9, false), (-2e-9, false)] {
+    for (kink, inside) in [
+        (5e-10, true),
+        (-5e-10, true),
+        (2e-9, false),
+        (-2e-9, false),
+        (1e-7, false),
+        (-1e-7, false),
+    ] {
         let (body, edge) = grooved(60.0, kink);
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let case = format!("kink {kink}, {proofs:?}");

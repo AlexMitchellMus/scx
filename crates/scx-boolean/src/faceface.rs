@@ -87,6 +87,7 @@ use crate::ball_ring::{SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_sur
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
+use crate::enclosed;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
@@ -16828,6 +16829,74 @@ fn within_end_vertex(
         })
 }
 
+/// The piece of `ed`'s curve over `t` with each open end carried on to the edge's own end there, where
+/// the merged point at that end vertex holds the whole stretch between them: the stored curve, enclosed
+/// over the stretch with every rounding counted ([`enclosed::stays`]), stays within the gap the point records already, less how far
+/// the images of the curve on the edge's own faces may stand off it (the edge's record and its uses'). A
+/// stretch that leaves that ball anywhere, though it comes back, is not held. `None` where an end is held
+/// by no such point, and where both ends come to one point: no piece is left.
+///
+/// PF10170: a trim's flat side `1e-5` over a box's bottom, its corner `9.6e-6` past the box's side. The
+/// curve along that side leaves the bottom at the box's edge, `8.6e-6` from the box's corner, and
+/// stage 3 holds that crossing at the corner. The two corners are then one point ([`pole_join`]), which
+/// names the edge by its end vertex alone, `1.29e-5` along from where the span ends: past the
+/// coincidence, and within the `2.0e-5` the point records for that very crossing.
+fn to_own_end(
+    ops: Operands<'_>,
+    ix: &Index,
+    side: Side,
+    ed: Edge<'_>,
+    (curve, interval): (&Curve, Extent1d),
+    (t, ends): (Extent1d, [Option<usize>; 2]),
+    points: [&[Point]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Extent1d, [usize; 2])>, BooleanError> {
+    let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+    let body = ops.of(side);
+    let off = ed
+        .fins()
+        .filter_map(|f| body.face(f.face))
+        .flat_map(Face::uses)
+        .filter(|u| u.record().edge == ed.id())
+        .map(|u| mm(u.record().bound.as_deref()))
+        .fold(mm(ed.accuracy()), f64::max);
+    let Some(held) = ix.vertices.get(usize::from(side == Side::B)) else {
+        return Ok(None);
+    };
+    let [v0, v1] = ed.ends();
+    let mut carried =
+        |open: f64, end: f64, v: VertexId| -> Result<Option<(f64, usize)>, BooleanError> {
+            let Some((&i, p)) = held.get(&v).and_then(|i| Some((i, merged(points, *i)?))) else {
+                return Ok(None);
+            };
+            // what the record leaves, rounded down
+            let left = Ivl::difference(p.gap, off).lo;
+            let stays = enclosed::stays(curve, (open, end), p.at, left, budget, stop)?;
+            Ok(stays.then_some((end, i)))
+        };
+    let low = match ends[0] {
+        Some(i) => Some((t.min(), i)),
+        None if interval.min() <= t.min() => carried(t.min(), interval.min(), v0)?,
+        None => None,
+    };
+    let Some((lo, i)) = low else {
+        return Ok(None);
+    };
+    let high = match ends[1] {
+        Some(j) => Some((t.max(), j)),
+        None if interval.max() >= t.max() => carried(t.max(), interval.max(), v1)?,
+        None => None,
+    };
+    let Some((hi, j)) = high else {
+        return Ok(None);
+    };
+    if i == j || lo >= hi {
+        return Ok(None);
+    }
+    Ok(Extent1d::new(lo, hi).map(|t| (t, [i, j])))
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -17062,6 +17131,29 @@ fn lying(
             // A piece from the edge's own end vertex within that vertex's coincidence: the
             // merged point is the whole piece (PF4244, [`within_end_vertex`]).
             if within_end_vertex(ops, side, ed, (curve, t), ends, points) {
+                continue;
+            }
+            // An open end the point of the edge's own end vertex holds (PF10170,
+            // [`to_own_end`]).
+            if let Some((t, ends)) = to_own_end(
+                ops,
+                ix,
+                side,
+                ed,
+                (curve, *interval),
+                (t, ends),
+                points,
+                budget,
+                stop,
+            )? {
+                out.push(Lying {
+                    side,
+                    edge: span.edge,
+                    face: span.face,
+                    t,
+                    along,
+                    ends,
+                });
                 continue;
             }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {
