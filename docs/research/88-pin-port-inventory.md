@@ -172980,3 +172980,14 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+### PF10238 as built (12-27)
+
+**Rounds that turn between walls leaning by unlike angles, and rounds that end on a wall folded within their depth** (PR #792). The axes of two such rounds pass each other at the turn, and no plane holds the seam. `corner::crossed_skew` takes it as the section of the two cylinders, which are of one radius, by the general intersector. `plan::cut_in_turn` lets the two faces of a folded end cut the round in turn where the crease trim does not take some corner of the request (`crease::takes_corner`, one reading for the trim and the rule).
+
+- A lower end face that comes further forward does not cut: the round stops at the upper face's plane, as in a request the crease trim takes, so a corner elsewhere does not change an end.
+- Main's default on some hollow folds, to run on (an upper face that leans out, a very slight fold), is kept as it was, also where only this change builds the body. It is not what an asked-for stop means; the one hollow fold where main does neither is row `PF10373`.
+- The four walls pair across the edges that end at the corner (`corner/across.rs`), one to one, before a rail is trimmed; where that is not clear the turn is refused as before. Two of them may meet again further off.
+- The seam records its certificate's bound (`turn::traced_rounds`), also where `exact_side_turn` calls it.
+- Left: where the axes pass within twice the approximation tolerance the turn is refused by name (`blend_near_straight`), as before. The fitted seam can hold a span as short as that gap, and the full check finds its bend. The pin builds these (row `PF10372`).
+- Against main: 3611 requests (leans, turns, folds, places, sizes, mirrored, NURBS twins), volumes from an integral of their own, the full check on each. No body of main's is lost or changed, none has a finding, and an end has one answer whatever stands at the far end.
