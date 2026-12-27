@@ -429,7 +429,7 @@ fn a_conics_series_holds_the_conic_and_its_centre_exactly() {
     let flat = Frame2::new(Point2::new(-7.0, 1e6), Vec2::new(0.6, 0.7)).unwrap();
     let meets = |a: Ivl, b: Ivl| a.lo <= b.hi && b.lo <= a.hi;
     for i in -3..=10 {
-        let (a, b) = (10_f64.powi(i), 0.37 * 10_f64.powi(7 - i));
+        let (a, b) = (fmath::powi(10.0, i), 0.37 * fmath::powi(10.0, 7 - i));
         for sense in [Sense::Forward, Sense::Reversed] {
             let space = [
                 Curve::Circle(Circle::new(far, mm(a), sense).unwrap()),
@@ -454,6 +454,60 @@ fn a_conics_series_holds_the_conic_and_its_centre_exactly() {
                     let q = p.point_over(t);
                     let on = [uv[0].jet(t).f, uv[1].jet(t).f];
                     assert!(meets(on[0], q.x) && meets(on[1], q.y), "{p:?} at {t:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A short arc of a circle from 10 m to 10 km, along a cylinder, a sphere and a torus of 1000 mm,
+/// touching at its middle and bowing out by a third of the allowance: within it, and moved off by
+/// twice the allowance past it, at every end of the circle's axes and either way round. Its series
+/// keeps more than half its digits up to some 1e6 mm and still reads 1000 mm no finer than 7e-6, so
+/// the jet must be asked by what the aim needs (row PF10536).
+#[test]
+fn a_short_arc_of_a_large_circle_along_a_wide_wall_is_decided() {
+    let f = tilted();
+    let r = 1000.0;
+    let walls = [
+        cylinder(f, r),
+        Surface::Sphere(Sphere::new(f, mm(r), Sense::Forward).unwrap()),
+        Surface::Torus(Torus::new(f, mm(0.8 * r), mm(0.2 * r), Sense::Forward).unwrap()),
+    ];
+    let allowance = 1e-6;
+    let (n, t) = (f.x().as_vec(), f.z().as_vec());
+    for i in 0..=12 {
+        let big = 1e4 * fmath::powf(10.0, 0.25 * f64::from(i));
+        for off in [0.0, 2.0 * allowance, -2.0 * allowance] {
+            for quarter in 0..4 {
+                // The point of the circle at `quarter` of a turn is the touch, its tangent `t`.
+                let (x, y) = match quarter {
+                    0 => (-n, t),
+                    1 => (-t, -n),
+                    2 => (n, -t),
+                    _ => (t, n),
+                };
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let o = at(&f, r + big + off, 0.0, 0.0);
+                    let c = Circle::new(frame_at(o, x.cross(y) * sense.sign(), x), mm(big), sense);
+                    let c = Curve::Circle(c.unwrap());
+                    // The gap to the wall grows as `s^2 (1/big + 1/tight) / 2`, `tight` the
+                    // smallest radius of the walls along `t`.
+                    let arc = (0.6 * allowance / (1.0 / big + 1.0 / (0.2 * r))).sqrt() / big;
+                    let mid = FRAC_PI_2 * f64::from(quarter);
+                    for wall in &walls {
+                        let mut budget = Budget::new(2000);
+                        let b = curve_surface_gap(
+                            &c,
+                            &over(mid - arc, mid + arc),
+                            wall,
+                            Aim::near(allowance),
+                            &mut budget,
+                            &Stop::new(),
+                        );
+                        let past = b.map(|b| b.exceeds(allowance));
+                        assert_eq!(past, Ok(Some(off != 0.0)), "{wall:?}, {c:?}");
+                    }
                 }
             }
         }
