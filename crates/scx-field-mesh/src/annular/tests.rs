@@ -107,6 +107,22 @@ fn tightest_rim_and_requested_sag_both_limit_spacing() -> Result<(), MeshError> 
 }
 
 #[test]
+fn only_a_shared_apex_can_close_the_bore() -> Result<(), MeshError> {
+    // At height 10 the outer radius is 2.5. An inner cone of height 10
+    // closes the bore there. A slightly taller cone leaves a positive radius.
+    let run = |inner_apex| {
+        let graph = taper(20., inner_apex).map_err(MeshError::Field)?;
+        preview(&graph, 1., 1000, &mut Budget::unlimited(), &Stop::new())
+    };
+    assert!(matches!(
+        run(10.),
+        Err(MeshError::Field(Error::Unsupported))
+    ));
+    assert!(!run(10.000001)?.pinched);
+    Ok(())
+}
+
+#[test]
 fn common_apex_reports_contact_and_skips_the_zero_area_cap() -> Result<(), MeshError> {
     let g = taper(10., 10.).map_err(MeshError::Field)?;
     let p = preview(&g, 1., 1000, &mut Budget::unlimited(), &Stop::new())?;
