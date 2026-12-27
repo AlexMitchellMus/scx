@@ -15,6 +15,7 @@ mesh does and does not show.
 
 - `mesh`, `mesh_refined`, `mesh_adaptive`, `mesh_with_bounds`.
 - `mesh_with_budget` and the other `_with_budget` forms, for a shared work limit.
+- `panel::preview` for a known grid of straight through-holes.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
@@ -33,6 +34,25 @@ cargo run --release -p scx-field-mesh --example mesh_bench
 
 - Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
 - Used by [scx-hybrid](../scx-hybrid/README.md).
+
+## Panels with a known layout
+
+Use `panel::preview` when the stock is a rectangular box and each tile in a
+uniform grid contains one straight through-hole. Supply the **unpadded**
+stock, axis and tile counts. Each profile may differ. Every ray from the
+tile centre must leave the void once, before the chosen fraction `reach`
+of the distance to that tile's edge. Material must continue to the edge.
+
+The sampler bisects each ray on the middle slice. Neighbouring tiles share
+corner indices and each rim joins both caps to the bore wall. With `S`
+rays per hole (four times `rays_per_quadrant`), a grid of `X` by `Y` tiles
+uses `X*Y*(4*S+8) + 4*(X+Y)` triangles. Set `max_triangles` to bound output
+size and pass a shared work budget and stop flag.
+
+This preview rejects observed section changes and folded cap triangles.
+Sampling can miss extra crossings, small features and changes between slices.
+An empty `unresolved` list here conveys no octree coverage guarantee. Use
+the volumetric mesher if the field does not meet the layout assumptions.
 
 ## How a mesh is made
 
