@@ -817,3 +817,68 @@ fn sideways_countersink() {
         }
     }
 }
+
+/// The wall's seam lies in turn on the contact, across it and beside it, so
+/// at the contact it is the bore's seam that starts there, the bevel's, or
+/// neither; far from the origin the contact is met as at home. The pinched
+/// bevel fills whichever of its two rims is read first,
+/// and beside a step, which the bevel's cone would cut, the move is refused.
+#[test]
+fn a_pinched_countersink_fills_and_none_is_moved_into_a_step() {
+    use scx_boolean::BooleanOp::{Subtract, Union};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = |o: Vec3, z: f64, up: f64, deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Frame::new(
+            Point3::new(0., 0., z) + o,
+            Vec3::Z * up,
+            Vec3::new(c, s, 0.),
+        )
+        .unwrap()
+    };
+    // 20 by 20 by 20 less a bore of 3.
+    let whole = 8_000. - core::f64::consts::PI * 180.;
+    let far = Vec3::new(812.3, -4431.7, 2207.1);
+    for (o, seams, step) in [
+        (Vec3::ZERO, [0., 200.], false),
+        (Vec3::ZERO, [200., 0.], false),
+        (Vec3::ZERO, [0., 0.], false),
+        (Vec3::ZERO, [90., 200.], false),
+        (far, [37., 200.], false),
+        (Vec3::ZERO, [0., 0.], true),
+    ] {
+        let plate = Frame::new(Point3::new(-10., -10., -10.) + o, Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&plate, [mm(20.); 3], cx).unwrap().body;
+        let hole = scx_make::cylinder(&at(o, -20., 1., seams[0]), mm(3.), mm(40.), cx)
+            .unwrap()
+            .body;
+        let mut b = scx_boolean::boolean(&plate, &hole, Subtract, cx)
+            .unwrap()
+            .body;
+        if step {
+            let up = scx_make::block(&frame(6., -10., 10.), [mm(4.), mm(20.), mm(6.)], cx)
+                .unwrap()
+                .body;
+            b = scx_boolean::boolean(&b, &up, Union, cx).unwrap().body;
+        }
+        let sink = scx_make::cone(&at(o, 10., -1., seams[1]), [mm(3.5), mm(2.5)], mm(1.), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&b, &sink, Subtract, cx).unwrap().body;
+        let cone = rim(&b).1;
+        let made = direct::move_faces(&b, &[cone], Motion::Translate(Vec3::X * 0.5), cx);
+        if step {
+            let err = format!("{:?}", made.unwrap_err());
+            assert!(err.contains("TopologyChanges"), "{err}");
+            continue;
+        }
+        let made = made.unwrap_or_else(|e| panic!("{seams:?}: {e:?}")).body;
+        // By slices: the bevel's circle less the bore's, over its depth.
+        assert!((valid(&made, cx) - 7_430.850_180_998).abs() < 1e-6);
+        let filled = scx_local::delete_faces(&made, &[rim(&made).1], cx)
+            .unwrap_or_else(|e| panic!("{seams:?}: {e:?}"));
+        assert!((valid(&filled.body, cx) - whole).abs() < 1e-6);
+    }
+}
