@@ -12,8 +12,8 @@ use std::sync::OnceLock;
 /// The largest row in the common cached table (`2 * 128`).
 pub const COMMON_MAX_ROW: usize = 256;
 
-/// The largest row in the wide cached table (`2 * 512`): the largest even row whose middle
-/// binomial is finite in `f64`.
+/// The largest row in the wide cached table (`2 * 512`). Its middle binomial is finite in `f64`,
+/// as every row's is up to 1029.
 pub const MAX_ROW: usize = 1024;
 
 /// The first rows of Pascal's triangle (`n <= 9`), zero past `k = n`.

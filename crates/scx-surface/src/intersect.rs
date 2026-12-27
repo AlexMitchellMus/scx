@@ -79,6 +79,7 @@ use core::f64::consts::{PI, TAU};
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::Curve;
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Proofs, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -3225,8 +3226,6 @@ fn wrap(x: f64, period: Option<f64>, lo: f64, hi: f64) -> Option<f64> {
 /// 8, its turning points 9.
 const MAX: usize = 9;
 
-use scx_num::binomial::binomial;
-
 /// A polynomial of degree `n <= 9` on `[0, 1]` in Bernstein form.
 #[derive(Clone, Copy, Debug)]
 struct Bern {
@@ -3253,6 +3252,7 @@ impl Bern {
 
     fn mul(&self, o: &Self) -> Self {
         let n = self.n + o.n;
+        debug_assert!(n <= MAX, "a product of degree {n}");
         let mut c = [0.0; MAX + 1];
         for (i, a) in self.coefficients().iter().enumerate() {
             for (j, b) in o.coefficients().iter().enumerate() {

@@ -174762,3 +174762,10 @@ Each repair is the author's commit, with ours after it where named.
 - 60,000 lines on 400 tubes with one to three bent joins (1e-3 to 2 degrees) within 2,000 tolerances of the seam on each side: 1,433 from undecided to right, none to wrong; units 49.7 M and 53.2 M. With the proof switched off 74 of them turn wrong.
 - Not taken: leaving the check out. It keeps back wrong answers of the search beside creases, poles and on tori: 56 undecided lines of the table turned wrong without it in every certified call, 20 of 8,000 more over a seam without it over parts, 8 of those with the feet held on every net.
 - Tests: scx-surface `over_seam_runs.rs`. sampled: none new. retries: none. slow-downs: a second check and the proof of its run, only for a curve that was refused before.
+
+## PF10783 and PF10785 as built (12-27): `Recorded::measured`, and one table of binomials in scx-num (PRs #1013 and #1015)
+- **`Recorded::measured(Length)`** replaces the private helpers of scx-boolean, scx-import-sc, scx-repair and scx-stitch, and the same lines in scx-mesh and scx-brep. A NaN, negative or infinite length gives `None` as before, and each caller keeps its own refusal; zero is a record. The four places of scx-boolean that join an older record's basis make one `Arc` in place of two, with the same basis.
+- **`scx_num::binomial`** holds the triangle that was scx-algo's (`scx_algo::bernstein::binomial` is still there, the same function) and serves six places that had their own. Their old formulas give the table's doubles bit for bit up to row 54 (the multiplicative ones round first at row 55, Pascal's sums at 57); the largest rows the places reach are 3 (mass), 9 (curve and torus), 17 (a flat outline's Bezier), 30 (Simpson lengths), 34 (deviation from a circle) and 52 (a span's certificate).
+- The exact integer copies and the enclosures of scx-nurbs, scx-make, scx-forms and scx-sheetmetal's `spline_flat` keep their own: past row 56 the table is rounded.
+- Fifteen rows of the function ledger name the new place.
+- sampled: none. retries: none. slow-downs: SLOWDOWNS

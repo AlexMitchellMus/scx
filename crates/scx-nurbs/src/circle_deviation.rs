@@ -72,6 +72,7 @@
 
 use core::fmt;
 
+use scx_num::binomial::binomials;
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -603,10 +604,7 @@ fn f_bounds(pieces: &[Vec<[f64; 4]>], r: f64) -> Result<Option<(f64, f64)>> {
     for pts in pieces.iter().rev() {
         let p = pts.len().saturating_sub(1);
         let deg = 2 * p;
-        let (bp, b2p) = (
-            scx_num::binomial::binomials(p),
-            scx_num::binomial::binomials(deg),
-        );
+        let (bp, b2p) = (binomials(p), binomials(deg));
         let mut n = vec![0.0_f64; deg + 1];
         let mut v = vec![0.0_f64; deg + 1];
         let mut mag = vec![0.0_f64; deg + 1];
