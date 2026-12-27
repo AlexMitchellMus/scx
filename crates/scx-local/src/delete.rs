@@ -11940,6 +11940,7 @@ fn continued_to_uses(
         return Ok(Some(kept));
     }
     let of = [d.min().x, d.min().y, d.max().x, d.max().y];
+    let own_net: &NurbsSurface<3> = n;
     let mut wide = to;
     for (side, (to, own)) in to.into_iter().zip(of).enumerate() {
         let alone = |run: f64| {
@@ -11954,7 +11955,7 @@ fn continued_to_uses(
         }
         if let Some(run) = wide_enough(to - own, |run| {
             budget.charge(read).map_err(CurveError::Exhausted)?;
-            Ok(grown(alone(run)).map(|s| pole(&s)))
+            Ok(grown(alone(run)).map(|s| point_wide(&s, own_net, side)))
         })? && let Some(x) = wide.get_mut(side)
         {
             *x = own + run;
@@ -11963,11 +11964,55 @@ fn continued_to_uses(
     Ok(Some(grown(wide).unwrap_or(kept)))
 }
 
-/// How far past its end a net goes on where a use asks for `run` more of it, `pole` telling whether the net
-/// continued so far has a pole ([`scx_surface::internal_pole_of`]): `run` itself, but where that strip is
-/// one, twice the first of its doublings that is none. Read on the continuation's own control points, weights
-/// and all, so it is as wide as the check needs and no wider than four times that, whatever the spans of the
-/// net. `None` where twenty doublings don't reach that, or the net is not continued so far.
+/// Whether the strip that `s` has beside `own`, the net it continues past `side` (the least u and v, then the
+/// greatest), is a point at one of its lines across: all the control points of its span there within
+/// [`scx_surface::NET_TOL`] of the first, as the check of a net reads a pole. A line on which the net is a point
+/// already is not asked.
+fn point_wide(s: &Surface, own: &NurbsSurface<3>, side: usize) -> bool {
+    let Surface::Nurbs(s) = s else {
+        return false;
+    };
+    let axis = if side % 2 == 0 {
+        ParamAxis::U
+    } else {
+        ParamAxis::V
+    };
+    let span = |net: &NurbsSurface<3>, line: usize| -> Option<bool> {
+        let points = net.points();
+        let along = match axis {
+            ParamAxis::U => points.nrows(),
+            ParamAxis::V => points.ncols(),
+        };
+        let at = |k: usize| {
+            let k = if side < 2 {
+                k
+            } else {
+                along.checked_sub(k + 1)?
+            };
+            let (i, j) = match axis {
+                ParamAxis::U => (k, line),
+                ParamAxis::V => (line, k),
+            };
+            points.get(i, j).map(|&p| Point3::from_array(p))
+        };
+        let first = at(0)?;
+        Some(
+            (1..=net.degree(axis))
+                .all(|k| at(k).is_some_and(|p| p.distance(first) <= scx_surface::NET_TOL)),
+        )
+    };
+    let lines = match axis {
+        ParamAxis::U => s.points().ncols(),
+        ParamAxis::V => s.points().nrows(),
+    };
+    (0..lines).any(|l| span(s, l) == Some(true) && span(own, l) != Some(true))
+}
+
+/// How far past its end a net goes on where a use asks for `run` more of it, `pole` telling whether the strip
+/// that is so wide is a point somewhere across ([`point_wide`]): `run` itself, but where it is one, twice the
+/// first of its doublings that is none. Read on the continuation's own control points, weights and all, so it is
+/// as wide as the check needs and no wider than four times that, whatever the spans of the net. `None` where
+/// twenty doublings don't reach that, or the net is not continued so far.
 fn wide_enough(
     run: f64,
     mut pole: impl FnMut(f64) -> Result<Option<bool>, LocalError>,
