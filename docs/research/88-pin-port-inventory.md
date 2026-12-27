@@ -174658,3 +174658,23 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
 - The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
 - Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
+
+### PF10533 as built (12-27, PR #872, issue #871): a round that leaves a closed side and comes back
+
+- **The fault.** `Insert::reloop` joins what is left of a face to the rails that cross off it and back, by their vertices. At a closed face's seam two uses start at one vertex, and the first in the list was taken. On the wrong one the loop did not close, and the round was refused as `TooLarge`, naming the largest size and a point of the search that follows, on the far side of the body.
+- **The author's cure:** the walk goes on where the stored loop does.
+- **Ours on it** (`insert/chained.rs`): the stored loops are cut into runs, only where a use is gone, and only the runs' ends and the rails are joined. Where exactly one thing can go on from an end the join is forced; where two could it is refused (`InsertError::Loop`) and not chosen by its place in the list. So a torus's one vertex, a pole's use of no length, two loops that touch and a rail that comes in at a seam's vertex need no case of their own. The work is linear, charged and polled; the search in the list was quadratic and neither.
+- **One side, no seam.** Where the round crosses the whole side, what is left goes round no more. The two pieces that met at the old seam are merged by `Draft::merge_faces_across`, the one route the crate has for it; a merge that is refused leaves the two, a sound body. The pin keeps two faces there (13 for our 12). A side only notched keeps its seam.
+- **Table:** a drum of radius 50 and height 40, rims rounded 6, a pipe of radius 12 out of its side at heights 20, 21.5 and 18.5 (over both rims, the upper, the lower); foot rounds 1 to 5, chamfers 1 to 4 and two varying rounds, Prove and Sample. The seam at 24 places round the drum, and at 8 on the drum bored, mirrored, and 27,000 mm from the origin. Truth is the same blend on the drum with its far part cut away, which has no seam, and that part; the pin gives the same volumes for the rounds (its chamfers follow another law, D59).
+
+| main | here | rows |
+|---|---|---|
+| refused | right, Full clean | 1665 |
+| refused | right volume, one finding | 1 |
+| built | the same volume and findings | 444 |
+| refused | refused | 816 |
+
+  These are the 2,926 rows run on both of 3,164. No body lost, none with a wrong volume. Rounds of 6 to 15 build too, at the volumes of the cut-away drum; at 15 the pin's is the same, 337479.744662.
+- **Still refused, before this step, on main too:** the seam through the foot itself, where the blend leaves the side (`TraceError::NoCrossing`; the pin builds most of these), and every varying round of the table, on the cut-away drum as well.
+- Tests: scx-blend `foot_off_a_closed_side`, `insert::chained::tests`. sampled: none. retries: none. slow-downs: none.
+- Solidcore bug: `foot-chamfer-over-rim-rounds-lost-at-the-seam` (docs/12).
