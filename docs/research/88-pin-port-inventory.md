@@ -174722,3 +174722,13 @@ Each repair is the author's commit, with ours after it where named.
 - **Two readings of a normal at an edge**: at the stored pcurve's place it is off by up to the use's bound over the radius, at the refined foot it is not. A round's rails (`rail_normal`, two degrees) take the first, so a record wide for its radius, about a thirtieth of it, can
   move that verdict; `thicken` (1e-8) takes the second.
 - Tests: scx-brep `bodies.rs` (1); scx-local `delete.rs` (2), `blend/nurbs.rs` (1), `split_joint.rs` (1); scx-offset `turned_back_wall.rs` (7), `thicken.rs` (1); scx-surface `part_foot.rs` (11). sampled: none new. retries: a step not proved is halved, 64 times at most; a pcurve's step with no foot on its part is halved, 10 times at most, then refused. pin: not asked.
+
+## PF10604 as built (12-27, PR #924): a refused split leaves the draft as it was, and a wire's pieces stay in its shell
+
+- **`Draft::split_edge_into`** took an empty piece, cut the edge at the pieces after it and then refused, the draft changed. It took one piece on an edge whose curve is still to come. Both are refused before the first write now: `NotInside` at the empty piece's parameter, `NoCurve`.
+- **`Draft::split_edge`** left a wire's new piece in no shell, and `finish` refused the body. The piece now follows the old one in its shell's list, as solidcore's `split_edges` puts it. An edge with fins is in no such list (`finish` allows none), so the shells are read only for an edge without.
+- **Full tables:** a cut asks for its vertex's and its edge's id before it writes, and `split_edge_into` for all its pieces' (`Table::room`). A table that filled half way left a vertex, or some of the pieces, behind.
+- After those checks no cut can refuse: every later piece starts strictly inside the edge, and the curves and pcurves are cut before the first write.
+- **Callers:** no caller put a wire's piece into a shell itself. The two of `split_edge_into` (a rib's bends, a crease ring's turns) leave out empty pieces themselves. `scx_local::split_edge` on a wire, a defect before, builds.
+- A piece shorter than the resolution is still made: the callers hold the least length, and the check names such an edge.
+- Tests: scx-brep `heal.rs`, the author's three and `wires_cut_again_stay_in_order_in_their_own_shells`, `a_refused_split_into_pieces_changes_nothing`; `table.rs`, `room_is_what_the_ids_leave`. A draft with a full table holds 2^32 records and is not tested. sampled: none. retries: none. slow-downs: a cut of an edge without fins reads the shells' wire lists once, as a cut of a used edge reads its loops.
