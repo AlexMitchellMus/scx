@@ -170791,9 +170791,11 @@ where the wall's directions are far from square the box never closed. The step s
   passages, each told as a point.
 - **Two contacts within the tolerance of each other in space are one only where the curve stays by the face between them** (PF9667, `Search::dedup`, `one_visit`). They were one by their place alone, so a curve bent tighter than the
   tolerance lost the contact it came back to, and a caller that cuts by `t` never heard of it. Proved to stay (its pieces' boxes within the tolerance of a point of the face): one. A place between proved farther than the tolerance from the
-  surface: two. Neither: undecided, in one run too, as a run only says where the curve may be near. Two parameters are one without that only when they are the same number, or its copy a turn on. The same is asked wherever a contact was dropped
+  surface: two. Neither: undecided, in one run too, as a run only says where the curve may be near. Two parameters are one without that only when they are the same number. The same is asked wherever a contact was dropped
   for its place (`one_contact`): beside the end of a stretch along a straight side, and across the parts of a box that runs past a seam. The sampled arm (`seeded`, `between`) carries a proved way out through its grouping, a closed curve's start
-  included, and leaves doubt to the certified search. Two of its roots farther apart are one run by the pin's sample of the middle, as before, unless the middle of either half is proved off the face: then the certified search answers.
+  included, and leaves doubt to the certified search. Two of its roots farther apart are one run by the pin's sample of the middle, as before, unless the middle of either half is proved off the face: then the certified search answers. A way out that misses the middle and both quarters is not seen.
+  Each root is asked with the one before it, also where that one was left out for a nearer. Two parameters are one only when they are the same number: `t` a turn on is an interval, the turn's and the sum's rounding in it, and the curve is proved over all of it or
+  the call is undecided.
 - Added at landing: **a face that ends at its surface's seam has a side there** (`joined_seams`). It was read as if the surface went on, so a contact within the tolerance of that side was dropped unread and an overlap along another side ran on past
   it. A box cut at the seam keeps it as a seam. A curve leaves by the side it crosses, not by one it runs along. A crossing told by the sign of the distance alone is kept only where the
   curve is proved near the surface (2e4 from the origin some stood 30 tolerances off).

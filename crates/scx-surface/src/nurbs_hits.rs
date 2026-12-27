@@ -1590,6 +1590,11 @@ pub fn end_reach(tol: f64) -> f64 {
     (Ivl::from(tol) * Ivl::from(1.0 + 1.0 / EDGE_PARTS)).lo
 }
 
+/// `t` a turn on: the sum is rounded, and so is the turn (`TAU` is the number below it).
+fn a_turn_on(t: f64) -> Ivl {
+    Ivl::from(t) + Ivl::new(TAU, TAU.next_up())
+}
+
 /// Where the crossing at `t` lies in a run over `(lo, hi)`: `t`, or, only in a run read across
 /// the start of a closed curve's turn (`wraps`), `t` a turn on. `None` where it is not of the run.
 fn place_in((lo, hi): (f64, f64), wraps: bool, t: f64) -> Option<f64> {
@@ -5023,31 +5028,67 @@ impl<'a> Search<'a> {
         Ok(out)
     }
 
-    /// Whether the curve stays within `tol` of the face from `a` on to `b` (either way round a closed
-    /// curve), its feet sought from `near`, each in the extent of its search: `Some(true)` where it
-    /// is proved to, or where the two are one parameter (or its copy a turn on, to the bit: any
-    /// width between them is travel, and is read), `Some(false)` where a place between them (each
-    /// way round) is proved farther than `tol` from the surface, `None` where neither is proved.
+    /// Whether the curve stays within `tol` of the face from `a` on to `b`, `a <= b` (either way round
+    /// a closed curve), its feet sought from `near`, each in the extent of its search: `Some(true)`
+    /// where it is proved to, or where the two are the same number, `Some(false)` where a place
+    /// between them (each way round) is proved farther than `tol` from the surface, `None` where
+    /// neither is proved. The other way round goes on to `a` a turn on, which no number is: `a + TAU`
+    /// is rounded, and far out a step of `t` is a way of many tolerances ([`a_turn_on`]).
     fn one_visit(
         &self,
         [a, b]: [f64; 2],
         near: &[(&Search<'_>, [f64; 2])],
         budget: &mut Budget,
     ) -> Result<Option<bool>, Halt> {
-        let turned = a + TAU;
-        if a.total_cmp(&b).is_eq() || (self.closed && turned.total_cmp(&b).is_eq()) {
+        if a.total_cmp(&b).is_eq() {
             return Ok(Some(true));
         }
-        let one = self.stays_between(Ivl::new(a, b), near, VISIT_PIECES, budget)?;
-        if !self.closed || one == Some(true) {
-            return Ok(one);
+        if !self.closed {
+            return self.stays_between(Ivl::new(a, b), near, VISIT_PIECES, budget);
         }
-        let other = self.stays_between(Ivl::new(b, turned), near, VISIT_PIECES, budget)?;
+        // the short way first: a copy of the start a turn on is a step or two from it
+        let other = self.stays_on_to(b, a_turn_on(a), near, budget)?;
+        if other == Some(true) {
+            return Ok(other);
+        }
+        let one = self.stays_between(Ivl::new(a, b), near, VISIT_PIECES, budget)?;
         Ok(match (one, other) {
-            (_, Some(true)) => Some(true),
+            (Some(true), _) => Some(true),
             (Some(false), Some(false)) => Some(false),
             _ => None,
         })
+    }
+
+    /// [`Self::stays_between`] from `b` on to a place somewhere in `to`: `Some(true)` where the curve
+    /// is proved to stay all over the two, `Some(false)` where it is proved to leave before `to`
+    /// begins (a place in `to` may be past the end of the way).
+    fn stays_on_to(
+        &self,
+        b: f64,
+        to: Ivl,
+        near: &[(&Search<'_>, [f64; 2])],
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, Halt> {
+        let sure = if b < to.lo {
+            Some(Ivl::new(b, to.lo))
+        } else if to.hi < b {
+            Some(Ivl::new(to.hi, b))
+        } else {
+            None
+        };
+        if let Some(sure) = sure {
+            let stays = self.stays_between(sure, near, VISIT_PIECES, budget)?;
+            if stays != Some(true) {
+                return Ok(stays);
+            }
+        }
+        let rest = if sure.is_some() {
+            to
+        } else {
+            to.hull(Ivl::from(b))
+        };
+        let stays = self.stays_between(rest, near, VISIT_PIECES, budget)?;
+        Ok(stays.filter(|stays| *stays))
     }
 
     /// Whether the curve over `over` stays within `tol` of the face, its feet sought from `near`:

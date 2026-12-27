@@ -74,7 +74,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Halt, Job, Search, TOUCH_REL, order};
+use super::{Halt, Job, Search, TOUCH_REL, a_turn_on, order};
 use crate::gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
@@ -681,26 +681,17 @@ impl Search<'_> {
         stretches: &[Extent1d],
         budget: &mut Budget,
     ) -> Result<bool, Halt> {
-        let turns: &[f64] = if self.closed { &[0.0, TAU] } else { &[0.0] };
         let mut kept = Vec::with_capacity(roots.len());
         'roots: for r in roots.drain(..) {
             for t in stretches {
-                if turns
-                    .iter()
-                    .any(|k| t.min() <= r.t + k && r.t + k <= t.max())
-                {
+                let holds = |at: Ivl| t.min() <= at.lo && at.hi <= t.max();
+                if holds(Ivl::from(r.t)) || (self.closed && holds(a_turn_on(r.t))) {
                     continue 'roots;
                 }
                 for e in [t.min(), t.max()] {
                     if (self.c.point(e) - self.c.point(r.t)).length() > self.tol {
                         continue;
                     }
-                    // a stretch joined across the start ends a turn on
-                    let e = if self.closed && e > r.t + TAU {
-                        e - TAU
-                    } else {
-                        e
-                    };
                     let near = [(self, r.uv.to_array())];
                     match self.one_visit([e.min(r.t), e.max(r.t)], &near, budget)? {
                         Some(true) => continue 'roots,
@@ -1088,11 +1079,13 @@ impl Search<'_> {
     /// Joins a closed curve's last run to its first where they are one across its start, as
     /// [`Search::answer`] joins its runs there: the last run's roots, a turn back, before the
     /// first's, the start itself (read at both ends of the turn) once. A way out proved between the
-    /// two keeps them two runs; `false` where [`Self::between`] is in doubt.
+    /// two keeps them two runs; `false` where [`Self::joins`] is in doubt. `first_raw` and `last_raw`
+    /// are the roots nearest the start either side, whichever root stands for each.
     // perf: one foot more a closed curve whose roots are two runs or more, two more where they join
     fn join_across_start(
         &self,
         runs: &mut Vec<Vec<Root>>,
+        [first_raw, last_raw]: [&Root; 2],
         budget: &mut Budget,
     ) -> Result<bool, Halt> {
         let (Some(last), [head, .., tail]) = (runs.len().checked_sub(1), runs.as_slice()) else {
@@ -1101,8 +1094,7 @@ impl Search<'_> {
         let (Some(h), Some(l)) = (head.first().copied(), tail.last().copied()) else {
             return Ok(true);
         };
-        let l = Root { t: l.t - TAU, ..l };
-        let same = match self.between(&l, &h, budget)? {
+        let same = match self.joins([&l, last_raw], [first_raw, &h], true, budget)? {
             Between::Same => true,
             Between::Run => false,
             Between::Parted => return Ok(true),
@@ -1127,30 +1119,68 @@ impl Search<'_> {
         Ok(true)
     }
 
-    /// What the curve does from the root `l` on to the next one, `r`. Two within `tol` of each other
+    /// What the curve does from the root `l` on to the next one, `r`: on a closed curve `across` its
+    /// start, `l` the last and `r` the first of the turn. Two within `tol` of each other
     /// in space are one place or two by proof alone ([`Self::one_visit`]). Two farther apart are of
     /// one run where the curve's middle between them lies within `tol` of the surface, the pin's
     /// sample ([`Self::one_run`], owed with the seeds, `Owed::CurveSurfaceSeeds`); where the
-    /// middle of either half is proved off the surface all the same, that sample is wrong.
+    /// middle of either half is proved off the surface all the same, that sample is wrong. A way out
+    /// that misses the middle and both of those is not seen.
     // perf: two more feet for two roots of one run
-    fn between(&self, l: &Root, r: &Root, budget: &mut Budget) -> Result<Between, Halt> {
+    fn between(
+        &self,
+        l: &Root,
+        r: &Root,
+        across: bool,
+        budget: &mut Budget,
+    ) -> Result<Between, Halt> {
         /// The way between the two and its two halves.
         const HALVES: usize = 3;
         let near = [l.uv, r.uv].map(|uv| (self, uv.to_array()));
-        if (self.c.point(l.t) - self.c.point(r.t)).length() <= self.tol {
-            return Ok(match self.one_visit([l.t, r.t], &near, budget)? {
+        if self.close(l, r) {
+            // both ways round, each at its own number: no turn is taken off
+            let at = if across { [r.t, l.t] } else { [l.t, r.t] };
+            return Ok(match self.one_visit(at, &near, budget)? {
                 Some(true) => Between::Same,
                 Some(false) => Between::Parted,
                 None => Between::Doubt,
             });
         }
-        if !self.one_run(l.t, l.uv, r.t, r.uv, budget)? {
+        // Samples: a turn off by a rounding moves them by it.
+        let from = if across { l.t - TAU } else { l.t };
+        if !self.one_run(from, l.uv, r.t, r.uv, budget)? {
             return Ok(Between::Parted);
         }
-        let over = Ivl::new(l.t, r.t);
+        let over = Ivl::new(from, r.t);
         Ok(match self.stays_between(over, &near, HALVES, budget)? {
             Some(false) => Between::Doubt,
             _ => Between::Run,
+        })
+    }
+
+    /// Whether two roots are within `tol` of each other in space.
+    fn close(&self, l: &Root, r: &Root) -> bool {
+        (self.c.point(l.t) - self.c.point(r.t)).length() <= self.tol
+    }
+
+    /// [`Self::between`] of two groups of roots taken as one each, where they meet: the root `l` that
+    /// stands for the first and its last one `last`, the second's first one `first` and the root `r`
+    /// that stands for it. The way is asked from `last` on to `first`: one left out of a group for
+    /// a nearer one still ends the way there, and the pair beside it is asked by proof where it is
+    /// close, however far apart the two that stand are. `Same` is of those two: close, and one place.
+    fn joins(
+        &self,
+        [l, last]: [&Root; 2],
+        [first, r]: [&Root; 2],
+        across: bool,
+        budget: &mut Budget,
+    ) -> Result<Between, Halt> {
+        let way = self.between(last, first, across, budget)?;
+        Ok(match way {
+            Between::Same if !self.close(l, r) => Between::Run,
+            // close, though the curve goes farther off between them: by proof
+            Between::Run if self.close(l, r) => self.between(l, r, across, budget)?,
+            way => way,
         })
     }
 
@@ -1162,15 +1192,18 @@ impl Search<'_> {
         // Roots the curve does not leave the surface between, within `tol` of each other in space, are
         // one, the nearer kept; neighbours whose middle lies within `tol` of it are one run. One
         // answer for both, so that a way out proved between two (PF9667: two passages of a tightly
-        // bent curve) is not lost to the middle's.
+        // bent curve) is not lost to the middle's. Each root is asked with the one before it, also
+        // where that one was left out for a nearer.
         let mut runs: Vec<Vec<Root>> = Vec::new();
+        let ends = roots.first().copied().zip(roots.last().copied());
+        let mut before: Option<Root> = None;
         for r in roots {
             let last = runs.last_mut().and_then(|run| Some((*run.last()?, run)));
-            let Some((l, run)) = last else {
+            let (Some((l, run)), Some(raw)) = (last, before.replace(r)) else {
                 runs.push(vec![r]);
                 continue;
             };
-            match self.between(&l, &r, budget)? {
+            match self.joins([&l, &raw], [&r, &r], false, budget)? {
                 Between::Same if r.gap < l.gap => {
                     run.pop();
                     run.push(r);
@@ -1181,7 +1214,10 @@ impl Search<'_> {
                 Between::Doubt => return Ok(Reading::Undecided),
             }
         }
-        if self.closed && !self.join_across_start(&mut runs, budget)? {
+        if self.closed
+            && let Some((first, last)) = &ends
+            && !self.join_across_start(&mut runs, [first, last], budget)?
+        {
             return Ok(Reading::Undecided);
         }
         let (lo_end, hi_end) = (self.ce.min(), self.ce.max());
@@ -2290,7 +2326,7 @@ mod tests {
         let mut budget = Budget::unlimited();
         let near = [l.uv, r.uv].map(|uv| (&search, uv.to_array()));
         let visit = search.one_visit(ts, &near, &mut budget).unwrap();
-        (search.between(&l, &r, &mut budget).unwrap(), visit)
+        (search.between(&l, &r, false, &mut budget).unwrap(), visit)
     }
 
     /// t2's review 1326Z (PF9667): a way out of four tolerances in the first quarter between two
@@ -2360,5 +2396,114 @@ mod tests {
         );
         let res = Resolution::new(Length::from_mm(tol)).unwrap();
         assert_eq!(seeded(&(c, ce), &sheet(0.0), &se, res).len(), 2);
+    }
+
+    /// t2's review 1342C (PF9667): three roots 0.75 tolerances apart, the curve on the sheet up to the
+    /// second (a tenth off it there) and four tolerances out for a moment after it, where neither the middle nor a quarter
+    /// of the way from the first to the third falls. The second is left out for the first, and the
+    /// way out beside it is found all the same: two contacts at the curve's ends, no overlap.
+    #[test]
+    fn a_way_out_beside_a_root_left_out_is_found() {
+        let tol = 1e-6;
+        let at = [0.0, 0.5, 0.55, 0.62, 0.69, 1.0];
+        let mut knots = vec![0.0];
+        knots.extend(at);
+        knots.push(1.0);
+        let points = [
+            [0.0, 0.0],
+            [0.75, 0.1],
+            [0.8, 0.0],
+            [0.9, 4.0],
+            [1.0, 0.0],
+            [1.5, 0.0],
+        ]
+        .map(|[x, z]| [4.0 + x * tol, 4.0, z * tol]);
+        let k = KnotVector::new(1, knots).unwrap();
+        let c = Curve::from(NurbsCurve::new(k, points.to_vec(), None).unwrap());
+        let ce = Extent1d::new(0.0, 1.0).unwrap();
+        let got = places(&(c, ce), &[0.0, 0.5, 1.0]).unwrap();
+        let [(a, _), (b, _)] = got[..] else {
+            panic!("{got:?}")
+        };
+        assert!(((b - a).length() - 1.5 * tol).abs() < 1e-3 * tol, "{got:?}");
+    }
+
+    /// t2's review 1342C (PF9667): a thin ellipse through a flat wall at two places 0.77 tolerances
+    /// apart either side of its tip, the tip 3.5 tolerances off the wall. At home the way across the
+    /// tip is proved out, as the long way is: two contacts. A turn from `2^44` on is rounded by more
+    /// than the way across the tip, and `a + TAU` is the second place to the bit: undecided, never
+    /// one.
+    #[test]
+    fn a_turn_rounded_onto_another_place_is_not_the_same_place() {
+        let tol = 1e-5;
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let [long, short] = [100.0, 0.003].map(Length::from_mm);
+        let c =
+            Curve::Ellipse(scx_curve::Ellipse::new(frame, long, short, Sense::Forward).unwrap());
+        // the wall through the ellipse's points at `a` and `b`, square to its plane
+        let ask = |a: f64, b: f64| {
+            let (p, q) = (c.point(a), c.point(b));
+            let k = (p.x - q.x) / (p.y - q.y);
+            let at = |y: f64, z: f64| [p.x + k * (y - p.y), y, z];
+            let net = vec![at(-1.0, -1.0), at(-1.0, 1.0), at(1.0, -1.0), at(1.0, 1.0)];
+            let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(2, 2, net).unwrap();
+            let s = Surface::from(NurbsSurface::new(line.clone(), line, net, None).unwrap());
+            let Surface::Nurbs(n) = &s else { panic!() };
+            let hulls = s.hulls().unwrap();
+            let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let ce = Extent1d::new(a, a + 7.0).unwrap();
+            let stop = Stop::new();
+            let search = Search::new(&c, &ce, n, &hulls, clip, tol, &stop).unwrap();
+            assert!(search.closed);
+            assert!((p - q).length() < 0.8 * tol, "{:?}", (p - q).length());
+            let [l, h] = [b, a].map(|t| {
+                let [u, v] = search.float_foot(t, [0.5, 0.5]).unwrap();
+                let uv = Point2::new(u, v);
+                let gap = search.gap(uv, t);
+                assert!(gap < 1e-3 * tol, "{t}: {gap}");
+                Root { t, uv, gap }
+            });
+            let mut budget = Budget::unlimited();
+            let near = [l.uv, h.uv].map(|uv| (&search, uv.to_array()));
+            let visit = search.one_visit([a, b], &near, &mut budget).unwrap();
+            let across = search.between(&l, &h, true, &mut budget).unwrap();
+            (visit, across)
+        };
+        let far = 17_592_186_044_416.0 + 181.8125;
+        assert!((far + TAU).total_cmp(&(far + 6.28125)).is_eq());
+        assert!(matches!(ask(far, far + TAU), (None, Between::Doubt)));
+        // the same two places at home, by their heights over the ellipse's long axis
+        let [up, down] = [far, far + TAU].map(|t| fmath::asin(c.point(t).y / 0.003));
+        assert!(up * down < 0.0, "{up} {down}");
+        let (lo, hi) = (up.max(down), up.min(down) + TAU);
+        assert!(matches!(ask(lo, hi), (Some(false), Between::Parted)));
+    }
+
+    /// The start of a closed curve on the sheet, told at both ends of its turn, is one place.
+    #[test]
+    fn a_start_told_a_turn_on_is_the_same_place() {
+        let (c, ce) = circle(
+            Point3::new(4.0, 4.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let s = sheet(0.0);
+        let Surface::Nurbs(n) = &s else { panic!() };
+        let hulls = s.hulls().unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let stop = Stop::new();
+        let search = Search::new(&c, &ce, n, &hulls, clip, 1e-6, &stop).unwrap();
+        let near = [(&search, search.float_foot(0.0, [4.0, 4.0]).unwrap())];
+        let mut budget = Budget::unlimited();
+        assert_eq!(
+            search.one_visit([0.0, TAU], &near, &mut budget).unwrap(),
+            Some(true)
+        );
     }
 }
