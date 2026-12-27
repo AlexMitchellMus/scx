@@ -730,7 +730,9 @@ impl fmt::Display for MoveRefusal {
             ),
             Self::WebOver { .. } => f.write_str(
                 "two walls beside the moved face meet before they reach it, past the face they \
-                 end on; move it less far, or fill the openings first",
+                 end on, and the piece of that face between them is not shown to be more than two \
+                 resolutions wide and clear of the faces near it; move it less far, or fill the \
+                 openings first",
             ),
             Self::SweepsOverlap { .. } => f.write_str(
                 "one moved face adds material where another cuts it away, past other faces of \

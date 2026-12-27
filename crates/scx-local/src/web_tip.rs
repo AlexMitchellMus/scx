@@ -19,27 +19,38 @@
 //! faces moved. Not where one of the three lies in the fourth's plane: a piece of a split flat, moved off
 //! the rest of it, leaves a step.
 //!
-//! **How.** By a block that stands on the plane over the tip and a little way round it. A tip that
-//! runs on into another wall, or a block that meets anything but the walls of the tip, is refused
-//! by name ([`MoveRefusal::WebOver`]). So is a higher tip whose piece of the face would be no wider
-//! than two zones: the crossings on its two sides, each known to the zone, are not told apart.
+//! Where a face lies is read from its whole outline, each edge's lowest and highest point enclosed
+//! ([`Curve::heights_over`](scx_curve::Curve::heights_over)). That holds the inside too on a plane and
+//! on a cylinder, whose rulings end on the outline, and wherever the surface is shown to have no level
+//! point ([`Surface::along`]). On any other the range of the whole surface piece is taken, and where
+//! that leaves the side open there is no tip as far as this goes: the edit stays as it is.
 //!
-//! A tip no higher than the zone is left: the plane holds it at the resolution. A later move that
-//! brings it out farther cuts it.
+//! **How.** By a block that stands on the plane over the tip and a little way round it. Refused by
+//! name ([`MoveRefusal::WebOver`]) are a tip that runs on into another wall, a block that changes any
+//! face but the walls of the tip and the face it stands on, and a tip whose piece of the face is not
+//! shown to be more than two zones wide: the crossings on its two sides, each known to the zone, are
+//! then not told apart. That width is judged by points of the tip near a plane beside it. Few enough
+//! of them is no proof that a wider piece is wide everywhere.
 //!
-//! perf: every edit reads its corners that moved against the planes beside them; one Boolean of the
-//! whole body for each tip.
+//! A tip that rises no more than the zone, every corner and edge of it, is left: the plane holds it at
+//! the resolution. A later move that brings it out farther cuts it.
+//!
+//! perf: every edit reads its corners that moved against the planes beside them, each face once for
+//! each plane, charged and stopped; one Boolean of the whole body for each tip.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Origin, Vertex, VertexId};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, Face, FaceId, Origin, Vertex, VertexId};
+use scx_curve::{CurveError, HeightReach};
 use scx_make::Span;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
@@ -58,8 +69,11 @@ const STEPS: u8 = 8;
 /// radius 100; from 1000 on it did not.
 const ROOM: f64 = 1024.0;
 
+/// How finely the heights of an edge are read, in zones.
+const FINE: f64 = 1.0 / 64.0;
+
 /// A plane: a point of it and its natural normal.
-type Flat = (Point3, Vec3);
+type Flat = (Point3, UnitVec3);
 
 /// A tip in the moved body.
 struct Tip {
@@ -70,18 +84,23 @@ struct Tip {
     /// The faces it may be of, in the body as it was.
     walls: BTreeSet<FaceId>,
     /// The way it stands off the plane.
-    way: Vec3,
+    way: UnitVec3,
 }
 
 /// The plane `f` lies on: its own, or the one that holds a net's points to within the zone. The net
 /// is only read here, never written as the plane.
 fn flat(f: Face<'_>, zone: f64) -> Option<Flat> {
     match f.surface() {
-        Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
+        Surface::Plane(p) => Some((p.frame().origin(), p.frame().z())),
         Surface::Nurbs(net) => {
             let n = net.domain();
+            // The points hold the net between its ends only.
+            let uv = f.uv_box()?;
+            if !(n.contains_point(uv.min(), 0.0) && n.contains_point(uv.max(), 0.0)) {
+                return None;
+            }
             let mid = Point2::new(0.5 * (n.min().x + n.max().x), 0.5 * (n.min().y + n.max().y));
-            let z = f.surface().normal(mid, [Approach::Below; 2])?.as_vec();
+            let z = f.surface().normal(mid, [Approach::Below; 2])?;
             let on = (f.surface().point(mid), z);
             let held = |p: &[f64; 3]| height(Point3::new(p[0], p[1], p[2]), on).abs() <= zone;
             net.points().points().iter().all(held).then_some(on)
@@ -91,7 +110,7 @@ fn flat(f: Face<'_>, zone: f64) -> Option<Flat> {
 }
 
 fn height(p: Point3, (o, z): Flat) -> f64 {
-    (p - o).dot(z)
+    (p - o).dot(z.as_vec())
 }
 
 /// The faces round a vertex.
@@ -123,32 +142,263 @@ fn between(f: Face<'_>, past: FaceId) -> BTreeSet<FaceId> {
     out
 }
 
-/// The side of the plane `on` that `f` lies on, by its corners; `None` where they are on both, or
-/// all in the plane.
-fn side(f: Face<'_>, on: Flat, zone: f64) -> Option<f64> {
-    let heights = f.uses().map(|u| height(u.edge().start().point(), on));
-    let (least, most) = heights.fold((0.0_f64, 0.0_f64), |(a, b), h| (a.min(h), b.max(h)));
-    match (least < -zone, most > zone) {
-        (true, false) => Some(-1.0),
-        (false, true) => Some(1.0),
-        _ => None,
+/// Where a face lies about a plane, the zone to either side of it none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    /// All of it on the plane or on the normal's side, and some of it off the plane.
+    Over,
+    /// The same on the other side.
+    Under,
+    /// On both sides, or all of it in the plane.
+    Neither,
+    /// Not told.
+    Open,
+}
+
+/// The side of a plane that heights from it say, and whether they are all within the zone of it.
+fn told(h: HeightReach, zone: f64) -> (Side, bool) {
+    let (under, over) = (h.least.hi < -zone, h.most.lo > zone);
+    let (no_under, no_over) = (h.least.lo >= -zone, h.most.hi <= zone);
+    let side = match (under, over) {
+        (true, true) => Side::Neither,
+        (true, false) if no_over => Side::Under,
+        (false, true) if no_under => Side::Over,
+        (false, false) if no_under && no_over => Side::Neither,
+        _ => Side::Open,
+    };
+    (side, no_under && no_over)
+}
+
+/// The faces and planes of one body, each read once, charged and stopped.
+struct Reads<'a> {
+    body: &'a Brep,
+    zone: f64,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    flats: BTreeMap<FaceId, Option<Flat>>,
+    beside: BTreeMap<FaceId, BTreeSet<FaceId>>,
+    /// By the face read and the face whose plane it is read against.
+    sides: BTreeMap<(FaceId, FaceId), (Side, bool)>,
+    ends: BTreeMap<(FaceId, FaceId), bool>,
+    between: BTreeMap<(FaceId, FaceId), BTreeSet<FaceId>>,
+}
+
+impl<'a> Reads<'a> {
+    const fn new(body: &'a Brep, zone: f64, budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            body,
+            zone,
+            budget,
+            stop,
+            flats: BTreeMap::new(),
+            beside: BTreeMap::new(),
+            sides: BTreeMap::new(),
+            ends: BTreeMap::new(),
+            between: BTreeMap::new(),
+        }
+    }
+
+    fn spend(&mut self, n: usize) -> Result<(), CurveError> {
+        self.stop.check().map_err(|_| CurveError::Stopped)?;
+        Ok(self.budget.charge(n as u64)?)
+    }
+
+    /// The plane of `f` ([`flat`]).
+    fn flat(&mut self, f: FaceId) -> Result<Option<Flat>, CurveError> {
+        if let Some(on) = self.flats.get(&f) {
+            return Ok(*on);
+        }
+        let face = self.body.face(f);
+        self.spend(match face.map(Face::surface) {
+            Some(Surface::Nurbs(net)) => net.points().points().len(),
+            _ => 1,
+        })?;
+        let on = face.and_then(|f| flat(f, self.zone));
+        self.flats.insert(f, on);
+        Ok(on)
+    }
+
+    /// The faces across the edges of `f` ([`beside`]).
+    fn beside(&mut self, f: FaceId) -> Result<&BTreeSet<FaceId>, CurveError> {
+        if !self.beside.contains_key(&f) {
+            self.spend(self.body.face(f).map_or(1, |f| f.uses().count()))?;
+        }
+        let body = self.body;
+        Ok(self.beside.entry(f).or_insert_with(|| beside(body, f)))
+    }
+
+    /// Whether `g` ends on `past`, or a wall that an opening cuts in two does with its other piece.
+    fn ends(&mut self, g: FaceId, past: FaceId) -> Result<bool, CurveError> {
+        if let Some(&is) = self.ends.get(&(g, past)) {
+            return Ok(is);
+        }
+        let body = self.body;
+        let across = self.beside(past)?;
+        let n = across.len();
+        let on = body.face(g).map(Face::surface);
+        let is = across.contains(&g)
+            || across
+                .iter()
+                .any(|h| body.face(*h).map(Face::surface) == on);
+        self.spend(n)?;
+        self.ends.insert((g, past), is);
+        Ok(is)
+    }
+
+    /// [`between`].
+    fn between(&mut self, f: FaceId, past: FaceId) -> Result<&BTreeSet<FaceId>, CurveError> {
+        if !self.between.contains_key(&(f, past)) {
+            self.spend(self.body.face(f).map_or(1, |f| f.uses().count()))?;
+        }
+        let face = self.body.face(f);
+        Ok(self
+            .between
+            .entry((f, past))
+            .or_insert_with(|| face.map_or_else(BTreeSet::new, |f| between(f, past))))
+    }
+
+    /// The lowest and the highest height of `f` over the plane `on`, each enclosed (module docs,
+    /// "Which"). `None` where the outline or the surface has no enclosure.
+    fn heights(&mut self, f: Face<'_>, on: Flat) -> Result<Option<HeightReach>, CurveError> {
+        let mut outline: Option<HeightReach> = None;
+        for u in f.uses() {
+            self.spend(1)?;
+            let e = u.edge();
+            let part = match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let fine = FINE * self.zone;
+                    curve.heights_over(*interval, on.0, on.1, fine, self.budget, self.stop)?
+                }
+                EdgeShape::Collapsed => {
+                    let h = Ivl::from(height(u.start().point(), on));
+                    Some(HeightReach { least: h, most: h })
+                }
+            };
+            let Some(part) = part else { return Ok(None) };
+            outline = Some(outline.map_or(part, |o| o.hull(part)));
+        }
+        if matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)) && outline.is_some() {
+            return Ok(outline);
+        }
+        if let Surface::Nurbs(net) = f.surface() {
+            self.spend(net.points().points().len())?;
+        }
+        let Some(all) = f
+            .uv_box()
+            .and_then(|uv| f.surface().along(on.1.as_vec(), uv))
+        else {
+            return Ok(None);
+        };
+        let level = |d: Ivl| d.lo <= 0.0 && d.hi >= 0.0;
+        if outline.is_some() && !(level(all.du) && level(all.dv)) {
+            return Ok(outline);
+        }
+        let from = Ivl::from(on.0.to_vec().dot(on.1.as_vec()));
+        let all = all.range - from;
+        let ends = outline.unwrap_or(HeightReach {
+            least: all,
+            most: all,
+        });
+        Ok(Some(HeightReach {
+            least: Ivl::new(all.lo.min(ends.least.lo), ends.least.hi),
+            most: Ivl::new(ends.most.lo, all.hi.max(ends.most.hi)),
+        }))
+    }
+
+    /// Where `f` lies about the plane of `past`, and whether it is a flat face that lies in it, the
+    /// whole of it.
+    fn side(&mut self, f: FaceId, past: FaceId) -> Result<(Side, bool), CurveError> {
+        if let Some(&s) = self.sides.get(&(f, past)) {
+            return Ok(s);
+        }
+        let mut read = (Side::Open, false);
+        if let (Some(face), Some(on)) = (self.body.face(f), self.flat(past)?)
+            && let Some(h) = self.heights(face, on)?
+        {
+            let (side, level) = told(h, self.zone);
+            read = (side, level && self.flat(f)?.is_some());
+        }
+        self.sides.insert((f, past), read);
+        Ok(read)
+    }
+
+    /// The tip that stands at the corner `at` over the plane `on`, whose normal is the way it stands:
+    /// its corners over the plane by more than the zone, `at` with them.
+    fn reach(&mut self, at: VertexId, on: Flat) -> Result<Reach, CurveError> {
+        let mut out = Reach {
+            corners: BTreeSet::from([at]),
+            points: Vec::new(),
+            most: f64::NEG_INFINITY,
+        };
+        let mut next = vec![at];
+        while let Some(v) = next.pop().and_then(|v| self.body.vertex(v)) {
+            for e in v.edges() {
+                self.spend(1)?;
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                let fine = FINE * self.zone;
+                let read =
+                    curve.heights_over(*interval, on.0, on.1, fine, self.budget, self.stop)?;
+                out.most = out.most.max(read.map_or(f64::NEG_INFINITY, |h| h.most.lo));
+                let first = e.start().id() == v.id();
+                let far = if first { e.end() } else { e.start() };
+                let (from, mut to) = if first {
+                    (interval.min(), interval.max())
+                } else {
+                    (interval.max(), interval.min())
+                };
+                if height(far.point(), on) > self.zone {
+                    if out.corners.insert(far.id()) {
+                        next.push(far.id());
+                    }
+                } else {
+                    // Only the room to cut in: what is left standing is read after.
+                    let mut over = from;
+                    for _ in 0..f64::MANTISSA_DIGITS {
+                        let mid = 0.5 * (over + to);
+                        if height(curve.point(mid), on) > 0.0 {
+                            over = mid;
+                        } else {
+                            to = mid;
+                        }
+                    }
+                }
+                out.points.extend((0..=STEPS).map(|i| {
+                    let s = f64::from(i) / f64::from(STEPS);
+                    curve.point(from + (to - from) * s)
+                }));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether an edge of the tip at `at` is shown to rise by more than the zone over `on`.
+    fn rises(&mut self, at: VertexId, on: Flat) -> Result<bool, CurveError> {
+        Ok(self.reach(at, on)?.most > self.zone)
     }
 }
 
-/// Whether `f` is a flat face in the plane `on`.
-fn lies_in(f: Face<'_>, on: Flat, zone: f64) -> bool {
-    flat(f, zone).is_some()
-        && f.uses()
-            .all(|u| height(u.edge().start().point(), on).abs() <= zone)
+/// A tip as [`Reads::reach`] finds it.
+struct Reach {
+    corners: BTreeSet<VertexId>,
+    /// Points of its edges down to the plane.
+    points: Vec<Point3>,
+    /// Some point of its edges is shown to be as high.
+    most: f64,
 }
 
-/// The corners of `done` that came out over a face beside them (module docs, "Which").
-fn tips<K>(body: &Brep, done: &Done<K>, zone: f64) -> Vec<Tip> {
-    let mut near: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+/// The corners of `now` that came out over a face beside them (module docs, "Which").
+fn tips(
+    was: &mut Reads<'_>,
+    now: &mut Reads<'_>,
+    changes: &Changes,
+) -> Result<Vec<Tip>, CurveError> {
+    let (body, zone) = (was.body, was.zone);
     let mut out = Vec::new();
     // A corner that stays passes only a plane that moved.
     let moved = |f: &Face<'_>| {
-        let to = done.body.face(f.id());
+        let to = now.body.face(f.id());
         to.is_none_or(|g| g.surface() != f.surface())
     };
     let by_moved: BTreeSet<FaceId> = body
@@ -156,8 +406,10 @@ fn tips<K>(body: &Brep, done: &Done<K>, zone: f64) -> Vec<Tip> {
         .filter(moved)
         .flat_map(|f| beside(body, f.id()))
         .collect();
+    // The flat faces beside a face, with their planes before and after.
+    let mut near: BTreeMap<FaceId, Vec<(FaceId, Flat, Flat)>> = BTreeMap::new();
     for v in body.vertices() {
-        let Some(to) = done.body.vertex(v.id()) else {
+        let Some(to) = now.body.vertex(v.id()) else {
             continue;
         };
         let faces = round(v);
@@ -165,124 +417,135 @@ fn tips<K>(body: &Brep, done: &Done<K>, zone: f64) -> Vec<Tip> {
         if stays || faces.len() != 3 || round(to).len() != 3 {
             continue;
         }
+        let mut next = BTreeMap::new();
         for f in &faces {
-            near.entry(*f).or_insert_with(|| beside(body, *f));
+            if !near.contains_key(f) {
+                let mut flats = Vec::new();
+                for g in was.beside(*f)?.clone() {
+                    let Some(old) = was.flat(g)? else { continue };
+                    let Some(to) = carried(now.body, changes, g) else {
+                        continue;
+                    };
+                    // One plane has one normal before and after, or the heights say nothing.
+                    if let Some(new) = now.flat(to)?
+                        && old.1.dot(new.1.as_vec()) > 0.0
+                    {
+                        flats.push((g, old, new));
+                    }
+                }
+                near.insert(*f, flats);
+            }
+            let flats = near.get(f).into_iter().flatten();
+            next.extend(flats.map(|&(g, old, new)| (g, (old, new))));
         }
-        let next: BTreeSet<FaceId> = faces
-            .iter()
-            .filter_map(|f| near.get(f))
-            .flatten()
-            .copied()
-            .filter(|g| !faces.contains(g))
-            .collect();
-        for past in next {
-            let now = carried(&done.body, &done.changes, past).and_then(|g| done.body.face(g));
-            let (Some(old), Some(new)) = (
-                body.face(past).and_then(|f| flat(f, zone)),
-                now.and_then(|f| flat(f, zone)),
-            ) else {
-                continue;
-            };
+        for f in &faces {
+            next.remove(f);
+        }
+        was.spend(next.len())?;
+        for (past, (old, new)) in next {
             let (h0, h1) = (height(v.point(), old), height(to.point(), new));
-            // One plane has one normal before and after, or the heights say nothing.
-            if h1.abs() <= zone || old.1.dot(new.1) <= 0.0 {
+            // Not through the plane: it stays on its side of it.
+            if h0.abs() > zone && h1.abs() > zone && h0 * h1 > 0.0 {
                 continue;
             }
             // A piece of the same flat, moved off the rest of it, leaves a step and no tip.
-            let level = |f: &FaceId| body.face(*f).is_some_and(|f| lies_in(f, old, zone));
-            if faces.iter().any(level) {
+            let mut level = false;
+            for f in &faces {
+                level = level || was.flat(*f)?.is_some() && was.side(*f, past)?.1;
+            }
+            if level {
                 continue;
             }
-            // Already over the plane before.
-            if h0 * h1 > 0.0 && h0.abs() > zone {
-                continue;
-            }
-            // A wall that an opening cuts in two ends there with its other piece.
-            let across = near.entry(past).or_insert_with(|| beside(body, past));
-            let ends = |g: &FaceId| {
-                let on = body.face(*g).map(Face::surface);
-                across.contains(g)
-                    || across
-                        .iter()
-                        .any(|h| body.face(*h).map(Face::surface) == on)
-            };
             let mut walls = BTreeSet::new();
-            for f in faces.iter().filter(|f| ends(f)) {
-                let Some(face) = body.face(*f) else {
+            let mut found = None;
+            for f in &faces {
+                if !was.ends(*f, past)? {
                     continue;
+                }
+                let (side, _) = was.side(*f, past)?;
+                let way = match side {
+                    Side::Under => new.1,
+                    Side::Over => -new.1,
+                    Side::Open | Side::Neither => continue,
                 };
-                if side(face, old, zone).is_none_or(|s| s * h1 > 0.0) {
+                let up = |h: f64, z: UnitVec3| h * z.dot(way.as_vec()).signum();
+                if up(h1, new.1) < -zone {
                     continue;
                 }
-                let run = between(face, past);
-                if faces.iter().all(|g| g == f || ends(g) || run.contains(g)) {
-                    walls.extend(run);
-                    walls.extend(&faces);
+                let run = was.between(*f, past)?.clone();
+                let mut all = true;
+                for g in &faces {
+                    all = all && (g == f || run.contains(g) || was.ends(*g, past)?);
                 }
+                if !all {
+                    continue;
+                }
+                // The corner is in the plane: a tip where an edge or another corner rises, that did
+                // not before.
+                if up(h1, new.1) <= zone {
+                    let from = if old.1.dot(way.as_vec()) > 0.0 {
+                        old.1
+                    } else {
+                        -old.1
+                    };
+                    if was.rises(v.id(), (old.0, from))? || !now.rises(v.id(), (new.0, way))? {
+                        continue;
+                    }
+                }
+                walls.extend(run);
+                walls.extend(&faces);
+                found = Some(way);
             }
-            if !walls.is_empty() {
+            if let Some(way) = found {
                 out.push(Tip {
                     at: v.id(),
                     past,
                     walls,
-                    way: new.1 * h1.signum(),
+                    way,
                 });
             }
         }
     }
-    out
-}
-
-/// The corners of the tip from `at` over the plane `on` (its normal the way the tip stands) and
-/// points on its edges down to the plane.
-fn reach(body: &Brep, at: VertexId, on: Flat, zone: f64) -> (BTreeSet<VertexId>, Vec<Point3>) {
-    let mut seen = BTreeSet::from([at]);
-    let mut points = Vec::new();
-    let mut next = vec![at];
-    while let Some(v) = next.pop().and_then(|v| body.vertex(v)) {
-        for e in v.edges() {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                continue;
-            };
-            let first = e.start().id() == v.id();
-            let far = if first { e.end() } else { e.start() };
-            let (from, mut to) = if first {
-                (interval.min(), interval.max())
-            } else {
-                (interval.max(), interval.min())
-            };
-            if height(far.point(), on) > zone {
-                if seen.insert(far.id()) {
-                    next.push(far.id());
-                }
-            } else {
-                // Only the room to cut in: what is left standing is read after.
-                let mut over = from;
-                for _ in 0..f64::MANTISSA_DIGITS {
-                    let mid = 0.5 * (over + to);
-                    if height(curve.point(mid), on) > 0.0 {
-                        over = mid;
-                    } else {
-                        to = mid;
-                    }
-                }
-            }
-            points.extend((0..=STEPS).map(|i| {
-                let s = f64::from(i) / f64::from(STEPS);
-                curve.point(from + (to - from) * s)
-            }));
-        }
-    }
-    (seen, points)
+    Ok(out)
 }
 
 /// Whether `points`, a tip's, all lie within two zones of the plane of one of `own`, the faces at its
-/// corners. The piece of the face that it would leave is then no wider than that (module docs, "How").
-fn within(body: &Brep, own: &BTreeSet<FaceId>, points: &[Point3], zone: f64) -> bool {
-    let mut planes = own
-        .iter()
-        .filter_map(|&f| body.face(f).and_then(|f| flat(f, zone)));
-    planes.any(|p| points.iter().all(|&q| height(q, p).abs() <= 2.0 * zone))
+/// corners: the piece of the face that it would leave is then not shown to be wider (module docs, "How").
+fn within(
+    now: &mut Reads<'_>,
+    own: &BTreeSet<FaceId>,
+    points: &[Point3],
+) -> Result<bool, CurveError> {
+    for &f in own {
+        now.spend(points.len())?;
+        if let Some(p) = now.flat(f)?
+            && points.iter().all(|&q| height(q, p).abs() <= 2.0 * now.zone)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether an edit by a block that made `now` of `was` changed a face that `mine` does not name:
+/// removed, trimmed, split or merged it. A face with the edges it had, between the same corners, is
+/// not changed: the Boolean may write a net anew as the plane it is.
+fn strays(was: &Brep, now: &Brep, changes: &Changes, mine: impl Fn(&FaceId) -> bool) -> bool {
+    let c = &changes.faces;
+    let outline = |b: &Brep, f: FaceId| -> BTreeSet<_> {
+        let uses = b.face(f).into_iter().flat_map(Face::uses);
+        uses.map(|u| (u.edge().id(), u.edge().ends())).collect()
+    };
+    let of = |o: &Origin| matches!(o, Origin::Face(f) if !mine(f));
+    c.removed.iter().any(|f| !mine(f))
+        || c.replaced
+            .iter()
+            .any(|&(f, _)| !mine(&f) && outline(was, f) != outline(now, f))
+        || c.split.iter().any(|x| !mine(&x.from))
+        || c.created.iter().any(|x| x.1.iter().any(of))
+        || c.merged.iter().any(|m| {
+            !mine(&m.survivor) || m.absorbed.iter().any(|f| !mine(f)) || m.taken.iter().any(of)
+        })
 }
 
 /// What one block takes off, or fills: a tip, or a row of them, each with a wall in common with
@@ -308,7 +571,7 @@ fn block(cut: &Cut, rail: Vec3, cx: &mut Cx<'_>) -> Result<Option<(Brep, FaceId)
     let Some(&at) = cut.points.first() else {
         return Ok(None);
     };
-    let Some(frame) = Frame::new(at - on.1 * height(at, on), on.1, rail) else {
+    let Some(frame) = Frame::new(at - on.1 * height(at, on), on.1.as_vec(), rail) else {
         return Ok(None);
     };
     let range = |axis: Vec3| {
@@ -316,7 +579,7 @@ fn block(cut: &Cut, rail: Vec3, cx: &mut Cx<'_>) -> Result<Option<(Brep, FaceId)
         along.fold((0.0_f64, 0.0_f64), |(a, b), t| (a.min(t), b.max(t)))
     };
     let (x, y) = (range(frame.x().as_vec()), range(frame.y().as_vec()));
-    let top = range(on.1).1;
+    let top = range(on.1.as_vec()).1;
     let corners = [
         Point2::new(x.0 - room, y.0 - room),
         Point2::new(x.1 + room, y.0 - room),
@@ -339,8 +602,9 @@ fn block(cut: &Cut, rail: Vec3, cx: &mut Cx<'_>) -> Result<Option<(Brep, FaceId)
 /// # Errors
 ///
 /// [`MoveRefusal::WebOver`] where the tip is not made to end on that face, or its piece of the face
-/// is too narrow to be told;
-/// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] with the Boolean's
+/// is not shown to be wide enough;
+/// [`LocalError::Stopped`] when the stop flag was set, a [`CurveError::Exhausted`] where the budget ran
+/// out, [`LocalError::Boolean`] with the Boolean's
 /// refusal, and the defects of the bodies read.
 pub fn without_web_tips<K>(
     body: &Brep,
@@ -350,7 +614,15 @@ pub fn without_web_tips<K>(
     let zone = cx.doc.resolution().zone().mm();
     let mut met: BTreeSet<(VertexId, FaceId)> = BTreeSet::new();
     let mut cuts: Vec<Cut> = Vec::new();
-    for tip in tips(body, &done, zone) {
+    let mut spent = cx.budget();
+    let found = {
+        let mut own = cx.budget();
+        let mut was = Reads::new(body, zone, &mut own, cx.stop);
+        let mut now = Reads::new(&done.body, zone, &mut spent, cx.stop);
+        tips(&mut was, &mut now, &done.changes)?
+    };
+    let mut now = Reads::new(&done.body, zone, &mut spent, cx.stop);
+    for tip in found {
         if met.contains(&(tip.at, tip.past)) {
             continue;
         }
@@ -365,13 +637,15 @@ pub fn without_web_tips<K>(
             return Err(refusal.into());
         };
         let on = (o, tip.way);
-        let (corners, points) = reach(&done.body, tip.at, on, zone);
+        let Reach {
+            corners, points, ..
+        } = now.reach(tip.at, on)?;
         let kept = tip.walls.iter().flat_map(|&f| done.changes.faces.kept(f));
         let walls: BTreeSet<FaceId> = kept.collect();
         let vertices = corners.iter().filter_map(|&v| done.body.vertex(v));
         let own: BTreeSet<FaceId> = vertices.flat_map(round).collect();
         met.extend(corners.into_iter().map(|v| (v, tip.past)));
-        if within(&done.body, &own, &points, zone) || !own.is_subset(&walls) {
+        if within(&mut now, &own, &points)? || !own.is_subset(&walls) {
             return Err(refusal.into());
         }
         // An arc between two of the points bulges by less than half their distance.
@@ -380,7 +654,9 @@ pub fn without_web_tips<K>(
             .map(|&p| points.first().map_or(0.0, |&q| p.distance(q)));
         let room = far.fold(ROOM * zone, f64::max);
         let row = cuts.iter_mut().find(|c| {
-            c.onto == onto && c.on.1.dot(on.1) > 0.0 && c.own.intersection(&own).count() >= 2
+            c.onto == onto
+                && c.on.1.dot(on.1.as_vec()) > 0.0
+                && c.own.intersection(&own).count() >= 2
         });
         if let Some(c) = row {
             c.points.extend(points);
@@ -405,7 +681,7 @@ pub fn without_web_tips<K>(
             .own
             .iter()
             .filter_map(|&f| done.body.face(f).and_then(|f| flat(f, zone)))
-            .map(|(_, n)| cut.on.1.cross(n))
+            .map(|(_, n)| cut.on.1.cross(n.as_vec()))
             .find(|r| r.length() > 0.1)
             .unwrap_or_else(|| cut.on.1.any_perp().as_vec());
         let face = done.body.face(cut.onto).and_then(|f| flat(f, zone));
@@ -416,7 +692,7 @@ pub fn without_web_tips<K>(
         ) else {
             return Err(cut.refusal.into());
         };
-        let op = if z.dot(cut.on.1) * out > 0.0 {
+        let op = if z.dot(cut.on.1.as_vec()) * out > 0.0 {
             BooleanOp::Subtract
         } else {
             BooleanOp::Union
@@ -424,13 +700,14 @@ pub fn without_web_tips<K>(
         tools.push((tool, op, cut));
     }
     for ((tool, foot), op, cut) in tools {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
         let step = both(&done.body, &tool, op, cx)?;
         let mut changes = step.changes;
         // A side of the block that leaves a trace met something else, or fell short of the tip.
         let strange = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(g)) if *g != foot);
         let mine = |f: &FaceId| *f == cut.onto || cut.walls.contains(f);
         let faces = &changes.faces;
-        if !faces.removed.iter().all(mine)
+        if strays(&done.body, &step.body, &changes, mine)
             || faces.created.iter().any(|c| c.1.iter().any(strange))
             || faces.merged.iter().any(|m| m.taken.iter().any(strange))
         {
@@ -440,4 +717,148 @@ pub fn without_web_tips<K>(
         done = done.then(Done::new(step.body, changes, step.report.kind()));
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::f64::consts::{FRAC_PI_2, PI};
+
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, EdgeId};
+    use scx_num::fmath;
+    use scx_num::frame::Sense;
+
+    use super::*;
+
+    const ZONE: f64 = 1e-5;
+
+    /// The prism of height 1 over `outline`, drawn in the plane of `x` and `y`.
+    fn prism(outline: Vec<Segment>, x: Vec3, y: Vec3) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, x.cross(y), x).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let made = scx_make::extrude(&region, &frame, span, cx).unwrap();
+        (made.body, made.faces.start)
+    }
+
+    /// `body` with the edges `turn` stored the other way.
+    fn stored(body: &Brep, turn: &[EdgeId]) -> Brep {
+        let mut d = body.edit();
+        for &e in turn {
+            d.turn_edge(e);
+        }
+        d.finish(&Document::default()).unwrap().0
+    }
+
+    /// Where the face `f` lies about the plane through the origin across `z`, with its edges stored
+    /// in every way.
+    fn read(body: &Brep, f: FaceId, z: UnitVec3) -> (Side, bool) {
+        let ids: Vec<EdgeId> = body
+            .face(f)
+            .unwrap()
+            .uses()
+            .map(|u| u.edge().id())
+            .collect();
+        let mut all = BTreeSet::new();
+        let mut one = None;
+        for bits in 0..1_u32 << ids.len() {
+            let turn: Vec<EdgeId> = (0..ids.len())
+                .filter(|i| bits >> i & 1 == 1)
+                .map(|i| ids[i])
+                .collect();
+            let b = stored(body, &turn);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut reads = Reads::new(&b, ZONE, &mut budget, &stop);
+            let on = (Point3::ORIGIN, z);
+            let h = reads.heights(b.face(f).unwrap(), on).unwrap().unwrap();
+            let got = told(h, ZONE);
+            all.insert(format!("{got:?}"));
+            one = Some(got);
+        }
+        assert_eq!(all.len(), 1, "{all:?}");
+        one.unwrap()
+    }
+
+    /// The triangle (0, 0, 0), (1, 0, 1), (2, 0, z) over z = 0: a corner is read once, whichever way
+    /// its edges are stored.
+    #[test]
+    fn a_triangles_side_does_not_go_by_how_its_edges_are_stored() {
+        for (z, want) in [(0.0, Side::Over), (-1.0, Side::Neither)] {
+            let p = [
+                Point2::new(0.0, 0.0),
+                Point2::new(1.0, 1.0),
+                Point2::new(2.0, z),
+            ];
+            let outline = (0..3).map(|i| Segment::line(p[i], p[(i + 1) % 3]));
+            let (b, f) = prism(outline.collect(), Vec3::X, Vec3::Z);
+            assert_eq!(read(&b, f, UnitVec3::Z), (want, false), "{z}");
+        }
+    }
+
+    /// The arc of radius `r` about (0, `y`) from the angle `a` to `b`.
+    fn arc(y: f64, r: f64, a: f64, b: f64) -> Segment {
+        let at = |t: f64| Point2::new(r * fmath::cos(t), y + r * fmath::sin(t));
+        Segment::arc(Point2::new(0.0, y), at(a), at(b), Sense::Forward)
+    }
+
+    /// Half a disc over its diameter's line: its corners are both on it, and the arc is not, in one
+    /// piece or in two.
+    #[test]
+    fn a_half_disc_stands_off_the_line_of_its_diameter() {
+        let base = Segment::line(Point2::new(-1.0, 0.0), Point2::new(1.0, 0.0));
+        let whole = vec![arc(0.0, 1.0, 0.0, PI), base];
+        let split = vec![
+            arc(0.0, 1.0, 0.0, FRAC_PI_2),
+            arc(0.0, 1.0, FRAC_PI_2, PI),
+            base,
+        ];
+        for outline in [whole, split] {
+            let (b, f) = prism(outline, Vec3::X, Vec3::Y);
+            assert_eq!(read(&b, f, UnitVec3::Y), (Side::Over, false));
+        }
+    }
+
+    /// Corners in the plane do not make a tip one that is within the zone: its arc rises 0.5 zones
+    /// or 3 over them.
+    #[test]
+    fn a_tip_is_within_the_zone_by_its_edges_too() {
+        for (rise, want) in [(0.5 * ZONE, false), (3.0 * ZONE, true)] {
+            // the circle through (-1, 0), (0, rise) and (1, 0)
+            let below = Point2::new(0.0, 0.5 * (rise - 1.0 / rise));
+            let ends = [Point2::new(1.0, 0.0), Point2::new(-1.0, 0.0)];
+            let outline = vec![
+                Segment::arc(below, ends[0], ends[1], Sense::Forward),
+                Segment::line(ends[1], Point2::new(0.0, -1.0)),
+                Segment::line(Point2::new(0.0, -1.0), ends[0]),
+            ];
+            let (b, f) = prism(outline, Vec3::X, Vec3::Y);
+            let mut corners = b.face(f).unwrap().uses().map(scx_brep::Use::start);
+            let corner = corners.find(|v| v.point().x > 0.5).unwrap().id();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut reads = Reads::new(&b, ZONE, &mut budget, &stop);
+            let on = (Point3::ORIGIN, UnitVec3::Y);
+            assert_eq!(reads.rises(corner, on).unwrap(), want, "{rise}");
+        }
+    }
+
+    /// A spent budget and a stop come out of the reading.
+    #[test]
+    fn the_reading_is_charged_and_stopped() {
+        let base = Segment::line(Point2::new(-1.0, 0.0), Point2::new(1.0, 0.0));
+        let (b, f) = prism(vec![arc(0.0, 1.0, 0.0, PI), base], Vec3::X, Vec3::Y);
+        let on = (Point3::ORIGIN, UnitVec3::Y);
+        let (mut none, mut all) = (Budget::new(1), Budget::unlimited());
+        let (go, stop) = (Stop::new(), Stop::new());
+        let face = b.face(f).unwrap();
+        let spent = Reads::new(&b, ZONE, &mut none, &go).heights(face, on);
+        assert!(matches!(spent, Err(CurveError::Exhausted(_))), "{spent:?}");
+        stop.set();
+        let stopped = Reads::new(&b, ZONE, &mut all, &stop).heights(face, on);
+        assert!(matches!(stopped, Err(CurveError::Stopped)), "{stopped:?}");
+    }
 }

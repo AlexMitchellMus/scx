@@ -1117,6 +1117,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
     let mut told = 0.0_f64;
     let mut far_edges = Vec::new();
     let mut rounded = Vec::new();
+    let mut far_corners = BTreeSet::new();
     let mut tolerance = 0.0_f64;
     let mut on_p = false;
     for u in face.uses() {
@@ -1132,9 +1133,8 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
             } if arc => {}
             EdgeShape::Curve { curve, interval } if !arc => {
                 let (o, n) = (p.origin, p.normal);
-                rounded.push(scx_curve::circle_gap::distance_range(
-                    curve, *interval, o, n,
-                )?);
+                let held = scx_curve::circle_gap::conic_range(curve, *interval, o, n)?.holds;
+                rounded.push((held.lo, held.hi));
             }
             _ => return None,
         }
@@ -1144,6 +1144,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
             tolerance = tolerance.max(acc(v));
             if h.abs() > slack {
                 ends_far += 1;
+                far_corners.insert(v.id());
                 far.push((h, slack));
                 // The vertex and the plane are rounded copies of their places: two
                 // constructions of one height differ by that much too.
@@ -1170,11 +1171,11 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
     if !on_p || !far.iter().all(|&x| at_top(x)) {
         return None;
     }
-    // A bent side runs from the moved plane to the far corner and no farther.
+    // A bent side runs from the moved plane to the far corner and no farther. No face between the
+    // planes should have two far corners there, each alone; the count guards the claim of one.
     let (low, high) = (top.min(0.0) - top_slack, top.max(0.0) + top_slack);
-    if !rounded.iter().all(|r| low <= r.0 && r.1 <= high)
-        || !rounded.is_empty() && !far_edges.is_empty()
-    {
+    let one_corner = far_edges.is_empty() && far_corners.len() == 1;
+    if !rounded.is_empty() && !one_corner || !rounded.iter().all(|r| low <= r.0 && r.1 <= high) {
         return None;
     }
     let mut staying = Vec::new();

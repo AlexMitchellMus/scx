@@ -100,15 +100,20 @@ impl Beside {
     }
 }
 
-/// `b` with the bevel of width `w` put on its edge at x = 10, z = 4, and the bevel.
-fn beveled(b: &Brep, w: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+/// The edge of `b` at x = 10, z = 4.
+fn far_edge(b: &Brep) -> EdgeId {
     let on = |v: scx_brep::Vertex<'_>| {
         let p = v.point();
         (p.x - 10.).abs() < 1e-8 && (p.z - 4.).abs() < 1e-8
     };
-    let edge = b.edges().find(|e| on(e.start()) && on(e.end())).unwrap();
+    let mut edges = b.edges();
+    edges.find(|e| on(e.start()) && on(e.end())).unwrap().id()
+}
+
+/// `b` with the bevel of width `w` put on that edge, and the bevel.
+fn beveled(b: &Brep, w: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let ask = BlendAsk {
-        edges: vec![edge.id()],
+        edges: vec![far_edge(b)],
         size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(w))),
         section: Section::Chord,
     };
@@ -123,7 +128,8 @@ fn slope(b: &Brep) -> FaceId {
             return false;
         };
         let z = p.frame().z().as_vec();
-        z.x.abs() > 0.1 && z.z.abs() > 0.1
+        let end = |u: scx_brep::Use<'_>| (u.start().point().x - 10.).abs() < 1e-7;
+        z.x.abs() > 0.1 && z.z.abs() > 0.1 && f.uses().any(end)
     });
     let id = at.next().unwrap().id();
     assert!(at.next().is_none());
@@ -135,6 +141,18 @@ fn from_to(a: f64, b: f64) -> Motion {
     Motion::Offset(mm((a - b) * core::f64::consts::FRAC_1_SQRT_2))
 }
 
+/// `b` with its edges stored the other way: none, all or every second one.
+fn stored(b: Brep, turn: Option<usize>) -> Brep {
+    let Some(step) = turn else { return b };
+    let mut d = b.edit();
+    for e in b.edges().step_by(step) {
+        d.turn_edge(e.id());
+    }
+    d.finish(&Document::default()).unwrap().0
+}
+
+const STORED: [Option<usize>; 3] = [None, Some(1), Some(2)];
+
 /// From 0.25 the bevel goes past the tip, on, and back over it, and is the bevel made at each
 /// width at once: with a piece of the top on the web while the tip stands clear of the bevel.
 /// Past it by less than the zone there is no such piece yet, and there is by the next move. Past it
@@ -144,10 +162,12 @@ fn a_webs_tip_ends_on_the_top_where_a_bevel_moves_past_it() {
     let doc = Document::default();
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&doc);
-    for beside in [Beside::Bore, Beside::Slot, Beside::End] {
+    let all = [Beside::Bore, Beside::Slot, Beside::End];
+    for (beside, turn) in all.into_iter().flat_map(|b| STORED.map(|t| (b, t))) {
         let stock = beside.cut(cx);
         let whole = valid(&stock, cx);
-        let (mut b, mut id) = beveled(&stock, 0.25, cx);
+        let (b, mut id) = beveled(&stock, 0.25, cx);
+        let mut b = stored(b, turn);
         let few = b.faces().len();
         let mut at = 0.25;
         let clear = 10. - beside.tip();
@@ -168,7 +188,7 @@ fn a_webs_tip_ends_on_the_top_where_a_bevel_moves_past_it() {
             let past = usize::from(w < bare);
             assert_eq!(made.body.faces().len(), few + past, "{beside:?} {w}");
             assert_eq!(made.changes.faces.kept(id), [slope(&made.body)]);
-            (id, b, at) = (slope(&made.body), made.body, w);
+            (id, b, at) = (slope(&made.body), stored(made.body, turn), w);
         }
     }
 }
@@ -195,14 +215,71 @@ fn a_groove_between_bosses_ends_on_the_floor_where_a_bevel_moves_past_it() {
         stock = scx_boolean::boolean(&stock, &t, union, cx).unwrap().body;
     }
     let whole = valid(&stock, cx);
-    let (b, id) = beveled(&stock, 0.25, cx);
-    let made = direct::move_faces(&b, &[id], from_to(0.11, 0.25), cx).unwrap();
-    no_tool(&made.changes);
-    let want = |w: f64| whole + 5. * w * w - Beside::Bore.open(10. - w);
-    assert!((valid(&made.body, cx) - want(0.11)).abs() < 2e-9);
-    assert_eq!(made.body.faces().len(), b.faces().len() + 1);
-    let to = slope(&made.body);
-    let back = direct::move_faces(&made.body, &[to], from_to(0.25, 0.11), cx).unwrap();
-    assert!((valid(&back.body, cx) - want(0.25)).abs() < 2e-9);
-    assert_eq!(back.body.faces().len(), b.faces().len());
+    let (first, id) = beveled(&stock, 0.25, cx);
+    for turn in STORED {
+        let b = stored(first.clone(), turn);
+        let made = direct::move_faces(&b, &[id], from_to(0.11, 0.25), cx).unwrap();
+        no_tool(&made.changes);
+        let want = |w: f64| whole + 5. * w * w - Beside::Bore.open(10. - w);
+        assert!((valid(&made.body, cx) - want(0.11)).abs() < 2e-9);
+        assert_eq!(made.body.faces().len(), b.faces().len() + 1);
+        let to = slope(&made.body);
+        let filled = stored(made.body, turn);
+        let back = direct::move_faces(&filled, &[to], from_to(0.25, 0.11), cx).unwrap();
+        assert!((valid(&back.body, cx) - want(0.25)).abs() < 2e-9);
+        assert_eq!(back.body.faces().len(), b.faces().len());
+    }
+}
+
+/// A ridge on the floor of the bores, its roof through the level of the top. Beside the tip the
+/// block that cuts the tip off would trim it, and the move is refused; 1 mm off it is left whole.
+#[test]
+fn a_tip_is_not_cut_off_with_a_piece_of_another_face_beside_it() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (x, clear) in [(9.845, false), (8.845, true)] {
+        let mut stock = scx_make::block(&frame(0., 0., 0.), [mm(10.), mm(10.), mm(4.)], cx)
+            .unwrap()
+            .body;
+        for y in [5., 5.5] {
+            let bore = scx_make::cylinder(&frame(8.9, y, 1.), mm(1.), mm(6.), cx).unwrap();
+            let cut = scx_boolean::BooleanOp::Subtract;
+            stock = scx_boolean::boolean(&stock, &bore.body, cut, cx)
+                .unwrap()
+                .body;
+        }
+        let at = |u: f64, v: f64| scx_num::vector2d::Point2::new(u, v);
+        let gable = [
+            at(0., 0.),
+            at(0.015, 0.),
+            at(0.015, 3.49),
+            at(0.0075, 3.51),
+            at(0., 3.49),
+        ];
+        let sides = (0..5).map(|i| scx_planar::Segment::line(gable[i], gable[(i + 1) % 5]));
+        let gable = scx_planar::Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let on = Frame::new(Point3::new(x, 5.26, 0.5), -Vec3::Y, Vec3::X).unwrap();
+        let long = scx_make::Span::new(mm(0.), mm(0.02));
+        let ridge = scx_make::extrude(&gable, &on, long, cx).unwrap().body;
+        let union = scx_boolean::BooleanOp::Union;
+        stock = scx_boolean::boolean(&stock, &ridge, union, cx)
+            .unwrap()
+            .body;
+        let whole = valid(&stock, cx);
+        let of = |b: &Brep| b.faces().len();
+        // the bevel's foot at x = 9.865, short of the tip and clear of the ridge
+        let from = 0.135;
+        let (b, id) = beveled(&stock, from, cx);
+        let made = direct::move_faces(&b, &[id], from_to(from, 0.11), cx);
+        if clear {
+            let made = made.unwrap().body;
+            let want = whole - 5. * 0.11 * 0.11 + Beside::Bore.open(9.89);
+            assert!((valid(&made, cx) - want).abs() < 2e-9);
+            assert_eq!(of(&made), of(&b) + 1);
+        } else {
+            let e = format!("{:?}", made.unwrap_err());
+            assert!(e.contains("WebOver"), "{e}");
+        }
+    }
 }
