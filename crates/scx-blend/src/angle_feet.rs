@@ -205,8 +205,9 @@ impl Sides {
     }
 
     /// Whether the section is the same at every station of edge `e` as far as the pieces `upto` of the
-    /// two sides: each smooth edge crossed before them runs under the motion as far as `e` does, and
-    /// no other smooth edge of the faces crossed comes between the edge's ends.
+    /// two sides: each smooth edge crossed before them runs under the motion as far as `e` does, or as
+    /// far as the faces `e` itself ends at ([`ends_at_caps`]), and no other smooth edge of the faces
+    /// crossed comes between the edge's ends.
     fn steady(
         &self,
         body: &Brep,
@@ -248,7 +249,10 @@ impl Sides {
                                 && matches!(plane.motion, SectionMotion::About(..))
                                 || a <= lo + slack && b >= hi - slack
                         });
-                        if whole || i == last && run.is_some() {
+                        if whole
+                            || i == last && run.is_some()
+                            || run.is_some() && ends_at_caps(body, e, x, crossed.face)
+                        {
                             continue;
                         }
                         if i < last {
@@ -362,16 +366,33 @@ impl Settled {
             }
             _ => fits,
         };
+        // no smaller size was found: the angle itself is what fails
+        if fits <= 0.0 {
+            return not_held(edge);
+        }
         InsertError::too_large_at(edge, fits, site)
     }
 }
 
+/// The refusal of an angle at `edge` that nothing holds.
+fn not_held(edge: EdgeId) -> InsertError {
+    let cause = SizeError::AngleNotHeld { edge };
+    InsertError::Plan(PlanError::Read {
+        edge,
+        cause: TraceError::Size { edge, cause },
+    })
+}
+
 /// The refusal of a chamfer at `angle` too large at `edge` where one of `fits` fits: by the angle
-/// where none smaller fits because the line runs clear of the other face at the edge.
+/// where none smaller fits because the line runs clear of the other face at the edge, and without a size
+/// where none is found for another reason.
 fn refusal(edge: EdgeId, angle: f64, fits: f64, wedge: f64) -> InsertError {
     let room = PI - wedge;
-    if fits > 0.0 || angle < room {
+    if fits > 0.0 {
         return InsertError::too_large(edge, fits);
+    }
+    if angle < room {
+        return not_held(edge);
     }
     let cause = SizeError::AngleTooLarge { edge, angle, room };
     InsertError::Plan(PlanError::Read {
@@ -633,15 +654,6 @@ fn read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, InsertError> {
-    let not_held = || {
-        InsertError::Plan(PlanError::Read {
-            edge: e,
-            cause: TraceError::Size {
-                edge: e,
-                cause: SizeError::AngleNotHeld { edge: e },
-            },
-        })
-    };
     // the feet on the edge's own surfaces, run on: right all along a line or an arc where no smooth edge
     // onto another comes between it and them, whatever is known of the section past them; any other edge
     // is asked at its middle alone
@@ -657,23 +669,15 @@ fn read(
     // a net has no section to hold it by past a smooth edge: the trace holds the distance and the angle
     // at every station of what it rolls on (row PF9077), and feet it puts past such an edge are refused
     // where they are read (`crate::cone_wall`, row PF10343)
-    let net = on_a_net(body, e);
-    if net && past {
+    if past && on_a_net(body, e) {
         return Ok(Found::Keep(None));
     }
     let Some(sides) = section(body, e, Some(along), d, promotes, budget, stop)? else {
-        if net {
-            return Ok(Found::Keep(None));
-        }
-        // the offsets it is built by are read on the faces' circles at the edge
-        let size = [d, angle];
-        let fits =
-            crate::chamfer_section::angle_folds(body, e, size, along, promotes, budget, stop)?;
-        return match fits {
-            None if past => Err(not_held()),
-            None => Ok(Found::Keep(None)),
-            Some(fits) if fits > 0.0 => Err(InsertError::too_large(e, fits)),
-            Some(_) => Err(not_held()),
+        // offsets that fold there are no matter: the trace holds the angle at every station
+        return if past {
+            Err(not_held(e))
+        } else {
+            Ok(Found::Keep(None))
         };
     };
     let own_holds = second.is_some() && sides.offsets_hold(d, angle);
@@ -703,8 +707,38 @@ fn read(
             Err(refusal(e, angle, fits, sides.wedge))
         }
         // a foot past the edge's own surfaces, or none on them, and what holds it there is not known
-        _ => Err(not_held()),
+        _ => Err(not_held(e)),
     }
+}
+
+/// Whether smooth edge `x` of `face` runs from one face edge `e` ends at to one at its other end: a cap
+/// that leans cuts it shorter or longer than `e`, and past its end the part ends at the cap, not at a
+/// wall that goes on.
+fn ends_at_caps(body: &Brep, e: EdgeId, x: EdgeId, face: FaceId) -> bool {
+    let (Some(e), Some(x)) = (body.edge(e), body.edge(x)) else {
+        return false;
+    };
+    // main's trace builds nets there that the two distances do not
+    if on_a_net(body, e.id()) {
+        return false;
+    }
+    let beside: Vec<FaceId> = (e.fins().chain(x.fins()))
+        .map(|fin| fin.face)
+        .chain([face])
+        .collect();
+    let caps = |v: scx_brep::VertexId| -> Vec<FaceId> {
+        body.vertex(v).map_or_else(Vec::new, |v| {
+            v.edges()
+                .flat_map(scx_brep::Edge::fins)
+                .map(|fin| fin.face)
+                .filter(|f| !beside.contains(f))
+                .collect()
+        })
+    };
+    let [a, b] = [e.start().id(), e.end().id()].map(caps);
+    let [p, q] = [x.start().id(), x.end().id()].map(caps);
+    let meet = |s: &[FaceId], t: &[FaceId]| s.iter().any(|f| t.contains(f));
+    meet(&a, &p) && meet(&b, &q) || meet(&a, &q) && meet(&b, &p)
 }
 
 /// Whether a face of edge `e` is a net.

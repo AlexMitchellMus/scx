@@ -174107,6 +174107,7 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   edge's two faces onto themselves and every face after them, not merely some family with one of the two. A cylinder that touches a plane
   has exact sections with it whatever way its axis lies in it. The smooth edges crossed run under that motion as far as the edge does, and
   no other smooth edge of the faces crossed comes between its ends (`Sides::steady`): a round that ends half way leaves a wall that goes on up.
+  One cut short by the cap the edge itself ends at counts as whole: past it there is no more part (a top that leans; main holds those by PF9077).
   Where a side's section leaves a face is solved on every edge of it (`Curve::property_zeros`); a touch, or an edge that ends on the plane,
   leaves the side unknown. On any doubt the ask stays an angle, and where a side would roll it is refused (`AngleNotHeld`): nothing holds it
   there (row PF5618).
@@ -174124,8 +174125,7 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - **Also at feet on the edge's own faces** where those bend so that no pair of offsets is the chamfer asked (`offsets_hold_angle`): the straight
   section was built there, at another size, with a warning.
 - **Offsets that fold on nets**: 1 at 20 degrees between two walls that bend one way, r 2, took 3.236598 for 0.886938 before PF9077, with no word.
-  It is held at every station now and right. Other faces without an exact section are refused there, with a smaller size
-  (`chamfer_section::angle_folds`).
+  It is held at every station now and right.
 - **PF9531.** `tangent_roll::decide` tried a chamfer of distances on the faces beyond by offsets read on the edge's own circles unless they belong to
   nearer feet. It now tries it by its distances wherever the exact section says a foot is past its face (`angle_feet::past_faces`).
 - **Two distances past an arc** were refused `NotAlong` when the first distance's face rolled over: `trace::run` renames the reading's faces to those
