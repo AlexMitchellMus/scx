@@ -1936,6 +1936,44 @@ fn samples_rounded_onto_the_next_piece_are_read_again() {
     assert!(previous.get(&fit, over).is_none());
 }
 
+/// A piece reads `p` knots on each side of it. One of those moved gives it other samples though its
+/// ends and its controls stand; a knot or a control past them does not.
+#[test]
+fn a_moved_knot_beside_a_piece_has_it_read_again() {
+    let fit = |k: f64, l: f64, y: f64| {
+        let knots = vec![0.0, 0.0, 0.0, 0.25, k, l, 1.0, 1.0, 1.0];
+        let points = vec![
+            [0.0, 0.0],
+            [0.1, 1.0],
+            [0.3, 0.0],
+            [0.5, 1.0],
+            [0.8, 0.0],
+            [1.0, y],
+        ];
+        NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap()
+    };
+    let over = span(0.0, 0.25);
+    let seen = Seen {
+        reach: 0.0,
+        at: 0.0,
+        rank: 0.0,
+    };
+    let previous = PreviousSamples {
+        fit: Arc::new(fit(0.5, 0.75, 1.0)),
+        spans: vec![(over, seen)],
+    };
+    let at = |c: &NurbsCurve<2>| c.point(0.2, Approach::Above).unwrap();
+    for (k, l, y, same) in [
+        (0.5, 0.75, 1.0, true),
+        (0.5, 0.7, 2.0, true),
+        (0.6, 0.75, 1.0, false),
+    ] {
+        let next = fit(k, l, y);
+        assert_eq!(at(&next) == at(&previous.fit), same, "{k} {l} {y}");
+        assert_eq!(previous.get(&next, over).is_some(), same, "{k} {l} {y}");
+    }
+}
+
 /// Row PF8096: a face's own knot lines are met the same way as the edge's knots. The line's image
 /// is held to the line itself at every parameter (a straight line, `(100 t, 5 + 40 t, 10)`).
 #[test]
