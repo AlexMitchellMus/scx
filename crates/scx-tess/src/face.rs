@@ -137,7 +137,7 @@ pub fn tessellate_faces(
         on.0.chord_bound.clear();
         on
     };
-    match mend_edges(body, spec, &ids, faulty(&first), on, stop)? {
+    match mend_edges(body, spec, &ids, faulty(&first), on, budget, stop)? {
         Some(mut on) => mesh_all(body, spec, &ids, &jobs, &mut on, budget, stop),
         None => Err(first),
     }
@@ -214,6 +214,7 @@ fn mend_edges(
     ids: &[FaceId],
     must: Option<FaceId>,
     mut on: Wire,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Wire>, TessError> {
     let line_of = lines_of(body, &on.0);
@@ -227,6 +228,7 @@ fn mend_edges(
         &mut on,
         &line_of,
         put,
+        budget,
         stop,
     )?
     .then_some(on))
@@ -457,12 +459,13 @@ pub(crate) fn plan_run(
                     refused.map(|r| face_id(r.face)),
                     &on_again,
                     &line_of,
+                    budget,
                     stop,
                 )?
             }
             Err(_) => true,
         };
-        if hope && let Some(mended) = mend_edges(body, spec, &ids, None, on_again, stop)? {
+        if hope && let Some(mended) = mend_edges(body, spec, &ids, None, on_again, budget, stop)? {
             on = mended;
             made = plan_all(
                 body,

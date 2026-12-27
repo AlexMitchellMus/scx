@@ -26,6 +26,9 @@
 //!   part of its loop inside out by more than the chord is not put in, so edges that cross at
 //!   an angle stay refused. A curved face has no pinch: its node, off the surface, would have
 //!   the faces on that edge meet otherwise than along it.
+//! - **A curved rim tangent to a line.** A vertex of another loop can lie inside a
+//!   straight side. Where the whole rim stays on one side of the line within the zone,
+//!   put the vertex into the shared polyline, charging its distance as for a spike.
 //! - **A touch at a node.** On a planar face, a sample of one curve (not a vertex) lies within
 //!   the zone, in space, of a node of another: one point of the body, as where two loops touch
 //!   at one's seam vertex and the other is sampled there too. Two points a rounding apart, their
@@ -43,15 +46,15 @@ use core::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId, UseGeom};
-use scx_curve::Curve;
-use scx_num::budget::Stop;
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::predicates::orient2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Surface};
 
@@ -223,6 +226,7 @@ pub(crate) fn repair(
     on: &mut (Mesh, Vec<Vec<f64>>),
     line_of: &[usize],
     mut put: impl FnMut(&mut (Mesh, Vec<Vec<f64>>), &[Cut]) -> Result<bool, TessError>,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TessError> {
     let mut look: BTreeSet<FaceId> = ids.iter().copied().collect();
@@ -239,7 +243,7 @@ pub(crate) fn repair(
         let rest = look.iter().copied().filter(|f| Some(*f) != first);
         for id in first.into_iter().chain(rest) {
             stop.check()?;
-            match found(body, reach, id, on, line_of, place, stop)? {
+            match found(body, reach, id, on, line_of, place, budget, stop)? {
                 // The refused face's fault is not one of these.
                 Some(found) if round == 0 && must == Some(id) && found.is_empty() => {
                     return Ok(false);
@@ -280,6 +284,7 @@ pub(crate) fn hopeful(
     mut faces: impl Iterator<Item = FaceId>,
     on: &(Mesh, Vec<Vec<f64>>),
     line_of: &[usize],
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TessError> {
     faces.try_fold(false, |any, id| {
@@ -287,7 +292,7 @@ pub(crate) fn hopeful(
             return Ok(true);
         }
         stop.check()?;
-        let found = found(body, reach, id, on, line_of, Place::Crossing, stop)?;
+        let found = found(body, reach, id, on, line_of, Place::Crossing, budget, stop)?;
         Ok(found.is_some_and(|cuts| !cuts.is_empty()))
     })
 }
@@ -301,6 +306,7 @@ fn found(
     on: &(Mesh, Vec<Vec<f64>>),
     line_of: &[usize],
     place: Place,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Cut>>, TessError> {
     let Some(face) = body.face(id) else {
@@ -308,7 +314,17 @@ fn found(
     };
     let reach = reach.on(face);
     segments(body, on, line_of, face).map_or(Ok(None), |(s, rings)| {
-        faults(&s, &rings, &on.0, body.vertices().len(), reach, place, stop)
+        faults(
+            &s,
+            &rings,
+            &on.0,
+            body.vertices().len(),
+            face,
+            reach,
+            place,
+            budget,
+            stop,
+        )
     })
 }
 
@@ -398,8 +414,10 @@ fn faults(
     rings: &[Ring],
     wire: &Mesh,
     vertices: usize,
+    face: Face<'_>,
     reach: Reach,
     place: Place,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Cut>>, TessError> {
     let zone = reach.zone;
@@ -424,9 +442,10 @@ fn faults(
         let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
             continue;
         };
-        if reach.chord.is_some() {
+        if let Some(chord) = reach.chord {
             for (x, y) in [(a, b), (b, a)] {
                 cuts.extend(same_node(x, y, wire, vertices, zone));
+                cuts.extend(rim_on_line(x, y, wire, face, zone, chord, budget, stop)?);
             }
         }
         // A run along each other first: rounding may have its two sides cross.
@@ -530,6 +549,97 @@ fn nodes_on(a: &Side<'_>, b: &Side<'_>, wire: &Mesh, vertices: usize, zone: Leng
         }
     }
     out
+}
+
+/// A rim on a plane can be traced as a spline or split across edges. A seam
+/// a little round from the contact is still within the zone of the line (#644).
+/// Check the projected vertex first, then bound the whole rim: the two chords
+/// at the vertex alone cannot rule out a secant between samples.
+fn rim_on_line(
+    on: &Side<'_>,
+    rim: &Side<'_>,
+    wire: &Mesh,
+    face: Face<'_>,
+    zone: Length,
+    chord: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cut>, TessError> {
+    let Curve::Line(line) = on.curve else {
+        return Ok(None);
+    };
+    if on.ring == rim.ring || rim.straight() {
+        return Ok(None);
+    }
+    // Visit each vertex once in loop order even when the two incident
+    // edges both end there. Interior samples use nodes_on.
+    let vertex = match rim.sense {
+        Sense::Forward if rim.segment == 0 => rim.ends[0],
+        Sense::Reversed
+            if wire
+                .edges
+                .get(rim.line)
+                .is_some_and(|e| rim.segment + 2 == e.points.len()) =>
+        {
+            rim.ends[1]
+        }
+        _ => return Ok(None),
+    };
+    let Some(cut) = vertex_on(on, vertex, wire, zone) else {
+        return Ok(None);
+    };
+    if cut.vertex.is_none_or(|(_, off)| off > chord) {
+        return Ok(None);
+    }
+    let Some(plane) = plane_of(face) else {
+        return Ok(None);
+    };
+    let Some(axis) = line
+        .direction()
+        .cross(plane.frame().z().as_vec())
+        .normalized()
+    else {
+        return Ok(None);
+    };
+    let Some(ring) = face.loops().nth(rim.ring) else {
+        return Ok(None);
+    };
+    let edges = ring.uses().map(|u| u.edge().shape());
+    Ok(supported(edges, line.origin(), axis, zone, budget, stop)?.then_some(cut))
+}
+
+/// The extreme heights of the rim measured from the line along the in-plane
+/// perpendicular. The bound covers all the trims even when the seam is off
+/// the extremum. An undecided bound leaves the original refusal in place.
+fn supported<'a>(
+    edges: impl Iterator<Item = &'a EdgeShape>,
+    from: Point3,
+    axis: UnitVec3,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    let z = zone.mm();
+    let mut support = None;
+    for edge in edges {
+        let EdgeShape::Curve { curve, interval } = edge else {
+            return Ok(false);
+        };
+        if matches!(curve, Curve::Line(_)) {
+            return Ok(false);
+        }
+        let h = match curve.heights_over(*interval, from, axis, z / 4.0, budget, stop) {
+            Ok(Some(h)) => h,
+            Err(CurveError::Exhausted(x)) => return Err(x.into()),
+            Err(CurveError::Stopped) => return Err(TessError::Cancelled),
+            _ => return Ok(false),
+        };
+        support = Some(support.map_or(h, |a: scx_curve::HeightReach| a.hull(h)));
+    }
+    let touches = |h: Ivl| h.lo >= -z && h.hi <= z;
+    Ok(support.is_some_and(|h| {
+        (touches(h.least) && h.most.lo > z) || (touches(h.most) && h.least.hi < -z)
+    }))
 }
 
 /// The cut making the sample `y` ends at (not a vertex) the node of `x`, another polyline,
@@ -862,7 +972,6 @@ fn inside_out(ring: &Ring, wire: &Mesh, at: usize, k: usize, tol: f64) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use scx_brep::Document;
-    use scx_num::budget::Budget;
     use scx_record::{Limits, read_text};
 
     use super::*;
@@ -870,6 +979,57 @@ mod tests {
     use crate::grid::Grids;
     use crate::spec::TessSpec;
     use crate::wire::wire;
+
+    /// The same rim as a circle and a rational spline. Its seam at the line
+    /// does not by itself prove a touch: a secant can pass through it too.
+    #[test]
+    fn a_supporting_line_is_decided_over_the_whole_rim() {
+        use scx_curve::Circle;
+        use scx_num::frame::Frame;
+
+        let zone = Length::from_mm(1e-5);
+        let interval = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        let circle =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(6.0), Sense::Forward).unwrap());
+        let spline = Curve::Nurbs(std::sync::Arc::new(circle.nurbs_over(interval).unwrap()));
+        for curve in [circle, spline] {
+            let spline = matches!(curve, Curve::Nurbs(_));
+            let pi = core::f64::consts::PI;
+            let halves = [(0.0, pi), (pi, 2.0 * pi)].map(|(a, b)| EdgeShape::Curve {
+                curve: curve.clone(),
+                interval: Extent1d::new(a, b).unwrap(),
+            });
+            let at = |x, axis, budget: &mut Budget| {
+                supported(
+                    halves.iter(),
+                    Point3::new(x, 0.0, 0.0),
+                    axis,
+                    zone,
+                    budget,
+                    &Stop::new(),
+                )
+            };
+            for sign in [-1.0, 1.0] {
+                let x = Vec3::new(sign, 0.0, 0.0).normalized().unwrap();
+                let mut b = Budget::unlimited();
+                assert!(at(6.0, x, &mut b).unwrap());
+                assert!(!at(6.0001, x, &mut b).unwrap());
+                assert!(!at(5.9999, x, &mut b).unwrap());
+                let tilted = Vec3::new(sign, 0.01, 0.0).normalized().unwrap();
+                assert!(!at(6.0, tilted, &mut b).unwrap());
+                // Keep the seam at (6, 0) and turn the tangent instead.
+                let (s, c) = scx_num::fmath::sin_cos(0.001_f64.to_radians());
+                let axis = Vec3::new(sign * c, s, 0.0).normalized().unwrap();
+                assert!(at(6.0 / c, axis, &mut b).unwrap());
+                if spline {
+                    assert!(matches!(
+                        at(6.0, x, &mut Budget::new(0)),
+                        Err(TessError::Exhausted { .. })
+                    ));
+                }
+            }
+        }
+    }
 
     /// `on` with the middle sample of its last edge with samples inside it dropped. On
     /// `rounds_nearer_than_their_chords` that is a rail of the second round, whose chord across
@@ -926,8 +1086,10 @@ mod tests {
                         &r,
                         &on.0,
                         b.vertices().len(),
+                        face,
                         reach,
                         Place::Crossing,
+                        &mut Budget::unlimited(),
                         &Stop::new(),
                     )
                     .unwrap()
@@ -936,7 +1098,20 @@ mod tests {
         });
         assert!(must.is_some());
         let (on, l) = (&mut on, &line_of);
-        assert!(!repair(&b, reach, &ids, must, on, l, idle, &Stop::new()).unwrap());
+        assert!(
+            !repair(
+                &b,
+                reach,
+                &ids,
+                must,
+                on,
+                l,
+                idle,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .unwrap()
+        );
         assert_eq!(rounds, MEND_ROUNDS);
     }
 
@@ -1009,8 +1184,18 @@ mod tests {
                         let n = b.vertices().len();
                         for place in [Place::Crossing, Place::Middle] {
                             let reach = reach.on(face);
-                            let cuts =
-                                faults(&s, &rings, &on.0, n, reach, place, &Stop::new()).unwrap();
+                            let cuts = faults(
+                                &s,
+                                &rings,
+                                &on.0,
+                                n,
+                                face,
+                                reach,
+                                place,
+                                &mut Budget::unlimited(),
+                                &Stop::new(),
+                            )
+                            .unwrap();
                             assert_eq!(cuts.is_none(), cross);
                             // A chord that crosses again is halved.
                             let halved = cuts.is_some_and(|c| c.iter().all(|c| c.at == 0.5));
