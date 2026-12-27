@@ -107,7 +107,8 @@ pub enum BetweenError {
         fits: Option<Length>,
     },
     /// The ball is too large for these walls at the body's resolution: its round is flat to
-    /// the zone, or the rounds in front and behind meet again beyond the smaller wall.
+    /// the zone, the rounds in front and behind meet again beyond the smaller wall, or
+    /// the round of a ball larger than both walls is not fitted within what its proof allows.
     TooLarge {
         /// The ask.
         ask: usize,

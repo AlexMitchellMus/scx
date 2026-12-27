@@ -1196,6 +1196,65 @@ fn what_is_not_built_is_named() {
     assert!(matches!(e, BetweenError::Wall { .. }), "{e:?}");
 }
 
+/// Balls several times larger than both walls, beside a steep thin one, whose rounds are not
+/// fitted or not proved: the refusal says that the ball is too large, not that a net was not made.
+#[test]
+fn a_ball_too_large_to_fit_is_named() {
+    for (radius, fall, apart, high, r) in [
+        (
+            [24.4352, 4.2298],
+            [-0.073_365, 1.075_609],
+            62.8788,
+            0.6282,
+            111.2409,
+        ),
+        (
+            [5.4032, 35.1860],
+            [1.031_036, 0.077_449],
+            80.5415,
+            3.9715,
+            98.6811,
+        ),
+        (
+            [7.0741, 14.8105],
+            [1.070_357, 0.106_783],
+            58.6794,
+            5.4210,
+            134.4465,
+        ),
+        (
+            [16.7205, 27.5900],
+            [1.014_673, 0.085_001],
+            88.7282,
+            13.2373,
+            154.5369,
+        ),
+        (
+            [7.9029, 21.6685],
+            [0.830_100, -0.120_137],
+            53.8841,
+            7.3704,
+            80.2680,
+        ),
+        (
+            [9.0089, 25.7269],
+            [1.122_617, -0.074_880],
+            74.5653,
+            5.8623,
+            110.7225,
+        ),
+    ] {
+        let pair = Pair {
+            radius,
+            fall,
+            apart,
+        };
+        let b = pair.body([high; 2], true);
+        let e = refused(&b, &[ask(&pair.sides(&b), r)]);
+        assert_eq!(e, BetweenError::TooLarge { ask: 0 }, "{pair:?} {r}");
+    }
+}
+
 #[test]
 fn two_solids_one_round_alone_and_a_ball_past_a_tip() {
     // two bosses in one body, but of two solids

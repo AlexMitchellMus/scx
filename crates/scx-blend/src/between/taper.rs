@@ -565,6 +565,32 @@ fn smaller_of(asks: [usize; 2], sizes: [f64; 2]) -> usize {
 const SMALLER: [f64; 5] = [0.95, 0.9, 0.8, 0.7, 0.5];
 const SPARE: f64 = 0.02;
 
+/// `e`, met in making the filling of balls of `sizes` in front and behind. A ball larger than both
+/// walls at the height `low` whose round is not fitted or not proved is too large for them;
+/// beside a smaller one it stays the fault it is.
+fn unmade(
+    e: BetweenError,
+    gap: &Gap,
+    (sizes, asks): ([f64; 2], [usize; 2]),
+    low: f64,
+) -> BetweenError {
+    let [front, behind] = sizes;
+    let larger = usize::from(behind > front);
+    let past = gap.flanks.iter().all(|f| f.at(low) < front.max(behind));
+    let unfit = match &e {
+        BetweenError::Definition => true,
+        BetweenError::Net(e) => !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted),
+        _ => false,
+    };
+    if past && unfit {
+        BetweenError::TooLarge {
+            ask: *one(&asks, larger),
+        }
+    } else {
+        e
+    }
+}
+
 /// What the balls of `gap` close between the heights `levels`, or why they close nothing.
 /// Two rounds are proved to stay apart ([`apart::meet`]).
 fn rounds(
@@ -816,6 +842,7 @@ pub(super) fn fill(
         (Rounds::Two(_), halves) => halves?.to_vec(),
         (Rounds::One { .. }, halves) => vec![halves.map_or(first, |h| h[0])],
     };
+    let asks_of = [halves.first(), halves.last()].map(|h| h.copied().unwrap_or(first));
     let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
         let mut end = End::Cap;
         for (i, r) in reads.iter().enumerate() {
@@ -861,7 +888,8 @@ pub(super) fn fill(
         budget,
         stop: cx.stop,
     };
-    let made = filling(&mut shop, &rounds, levels)?;
+    let made = filling(&mut shop, &rounds, levels)
+        .map_err(|e| unmade(e, &gap, (sizes, asks_of), levels[0]))?;
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
     let united = united(body, &made.body, budget, cx)?;
