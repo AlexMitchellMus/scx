@@ -1372,6 +1372,76 @@ fn a_wall_a_hair_short_of_a_turn_is_read_over_all_of_it() {
     }
 }
 
+/// Where a clip ends is read from the two axes, not through places in space (review 1348H): two rods three
+/// zones off, the second cut where the first crescent just opens past two zones, have no band, at home and
+/// 2^34 up along y, where a place is rounded by 2e-6; cut shorter they have one. The same with the
+/// second rod stored from an origin 1e6 along its axis. Stored from 1e9 along it the offset is known to a
+/// fifth of the zone only: a clip a hair under two zones is no band, and one of a single zone is; from 1e10
+/// none is.
+#[test]
+fn a_clips_end_is_read_from_the_axes_wherever_the_rods_are() {
+    let (tol, d) = (1e-5, 3e-5_f64);
+    let len = Length::from_mm(tol);
+    let x = v(1.0, 0.0, 0.0);
+    // The crescent past the crossing is open by `3 cos` of the angle's place on the first rod, in zones: 2
+    // at 0.8411, and by 0.03 at 1.56.
+    let open = [0.841_079_750_628_307_9, 2.7];
+    let near_two = [0.841_079_750_628_307_9 + 1e-3, 2.7];
+    let short = [1.56, 2.7];
+    let one = [1.231, 2.7];
+    for (y, far, k, turn, band) in [
+        (0.0, 0.0, 0.0, open, false),
+        (0.0, 0.0, 1e-10, open, false),
+        (0.0, 0.0, 0.0, near_two, true),
+        (0.0, 0.0, 1e-10, near_two, true),
+        (0.0, 0.0, 0.0, short, true),
+        (0.0, 0.0, 1e-10, short, true),
+        (17_179_869_184.0, 0.0, 0.0, open, false),
+        (17_179_869_184.0, 0.0, 1e-10, open, false),
+        (17_179_869_184.0, 0.0, 0.0, short, true),
+        (17_179_869_184.0, 0.0, 1e-10, short, true),
+        (0.0, 1e6, 0.0, open, false),
+        (0.0, 1e6, 0.0, near_two, true),
+        (0.0, 1e6, 0.0, one, true),
+        (0.0, 1e9, 0.0, open, false),
+        (0.0, 1e9, 0.0, near_two, false),
+        (0.0, 1e9, 0.0, one, true),
+        (0.0, 1e10, 0.0, one, false),
+    ] {
+        let half = if k == 0.0 { 10.0 } else { 0.1 };
+        let n = f64::sqrt(1.0 + k * k);
+        let a = cylinder(
+            frame(p(0.0, y, 0.0), v(0.0, 0.0, 1.0), x),
+            1.0,
+            Sense::Forward,
+            TURN,
+            [-half, half],
+        );
+        let b = cylinder(
+            frame(p(d, y, -far), v(0.0, k / n, 1.0 / n), x),
+            1.0,
+            Sense::Forward,
+            turn,
+            [far - half, far + half],
+        );
+        let q = p(0.5 * d, y + (1.0 - 0.25 * d * d).sqrt(), 0.0);
+        for (order, s, t) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+            let name = format!("{y:e} up, stored {far:e} off, lean {k:e}, {turn:?}, {order}");
+            let on = analytic::in_band(
+                (&s.surface, &s.extent),
+                (&t.surface, &t.extent),
+                q,
+                len,
+                len,
+                Rims::default(),
+            );
+            let ans = solve_at(s, t, tol);
+            let mixed = matches!(ans, Closed::Solved(Intersection::Mixed { .. }));
+            assert_eq!([mixed, on], [band; 2], "{name}: {ans:?}");
+        }
+    }
+}
+
 /// Two walls a hair off one another all along are one band (PF670), a lean in the offset's direction or
 /// across it: its bounds stand off neither wall by more than they record.
 #[test]

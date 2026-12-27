@@ -653,7 +653,7 @@ pub fn in_band(
     let [x, y, _] = ra.axes.local(p);
     band::holds(
         (&ra, pair.r[0]),
-        (&rb, pair.r[1], pair.up[1]),
+        (&rb, pair.r[1]),
         pair.sections(),
         &crossings,
         tol,

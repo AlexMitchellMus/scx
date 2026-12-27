@@ -146,8 +146,10 @@ pub(super) struct Parallel {
     /// share none, or the axes are one direction): the one section every reading of the two walls is
     /// off, wherever along its axis either wall is stored from.
     pub(super) c: Point2,
-    /// How far up each axis from its origin that section is (0 where the axes are one direction: any is).
-    pub(super) up: [f64; 2],
+    /// How far rounding may have put `c`, and the centres at the shared heights' ends, off: the
+    /// projections' share of the distance between the stored origins, and of the heights where the
+    /// axes lean.
+    off: f64,
     /// How the two circles meet.
     pub(super) meet: Option<Meet>,
     /// How deep a lens between them may be and still read as one touch: the document's
@@ -174,8 +176,6 @@ struct Shared {
     heights: [f64; 2],
     /// The centre at each.
     ends: [Point2; 2],
-    /// How far up the second's axis from its origin halfway between is.
-    up: f64,
     /// How much wider than its radius the second is in the first's sections.
     wider: f64,
 }
@@ -207,7 +207,6 @@ impl Shared {
         (low <= high).then(|| Self {
             heights: [low, high],
             ends: [low, high].map(centre),
-            up: (0.5 * (low + high) - hb) / cos,
             wider: r2 * sin * sin / (cos.abs() * (1.0 + cos.abs())),
         })
     }
@@ -234,9 +233,9 @@ impl Parallel {
         // axis by the lean over its radius.
         let delta = shared.as_ref().map_or(whole, |s| s.reach().max(lean * r2));
         let [x, y, _] = ra.axes.local(rb.axes.o);
-        let (c, up) = match &shared {
-            Some(s) if !one => (s.middle(), [0.5 * (s.heights[0] + s.heights[1]), s.up]),
-            _ => (Point2::new(x, y), [0.0; 2]),
+        let c = match &shared {
+            Some(s) if !one => s.middle(),
+            _ => Point2::new(x, y),
         };
         // `c` is `b`'s origin less `a`'s (each coordinate rounded by a unit in the last place
         // of the difference `v`) dotted with `a`'s x and y (three more units of `|v|`), axes
@@ -248,6 +247,14 @@ impl Parallel {
         // of 1e-6 under a 3e-6 lens as crossing).
         let moved = gamma(8) * (rb.axes.o - ra.axes.o).length();
         let depth = Depth::walls(zone, [ra, rb], moved);
+        // Up a leaning axis a centre is the origin's and the lean's part of the height, each axis's
+        // coordinates rounded and its frame square to a few units besides: of the origins' distance and
+        // of the height.
+        let up_to = match &shared {
+            Some(s) if !one => s.heights[0].abs().max(s.heights[1].abs()),
+            _ => 0.0,
+        };
+        let off = 2.0 * moved + gamma(16) * up_to;
         let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta, depth);
         // Two crossings only of a lens deeper than `c` was read to: else its lines may be one, and it is
         // neither a touch nor a crossing here.
@@ -260,7 +267,7 @@ impl Parallel {
             r: [r1, r2],
             delta,
             c,
-            up,
+            off,
             meet,
             depth,
             shared,
@@ -293,14 +300,7 @@ impl Parallel {
                     return Some(true);
                 }
                 band.get_or_insert_with(|| {
-                    super::band::banded(
-                        (ra, r1),
-                        (rb, r2, self.up[1]),
-                        self.sections(),
-                        at,
-                        tol,
-                        self.delta,
-                    )
+                    super::band::banded((ra, r1), (rb, r2), self.sections(), at, tol, self.delta)
                 })
                 .contains(&x)
                 .then_some(false)
@@ -322,6 +322,7 @@ impl Parallel {
             ends,
             bow,
             heights: self.shared.filter(|_| !self.one).map(|s| s.heights),
+            off: self.off,
         }
     }
 
@@ -455,7 +456,6 @@ fn parallel(
         r: [r1, r2],
         delta,
         c,
-        up: [ha, hb],
         meet,
         depth,
         shared,
@@ -477,8 +477,8 @@ fn parallel(
         None
     } else {
         super::band::bands(
-            (a, ra, r1, ha),
-            (b, rb, r2, hb),
+            (a, ra, r1),
+            (b, rb, r2),
             sections,
             &crossings,
             clip,
