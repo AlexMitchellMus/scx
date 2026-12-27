@@ -276,21 +276,39 @@ fn a_spent_budget_gives_what_was_found() {
 }
 
 /// Wherever the budget runs out, also while a search still queues its rims, the answer is what was
-/// found and that the budget ran out, never a body without a boundary.
+/// found and that the budget ran out, never a body without a boundary. Among the ten faces' boxes
+/// there is no pair to name yet.
 #[test]
 fn any_budget_too_small_is_a_short_answer() {
     let s = slotted();
     let mut full = budget();
     let all = thin_places(&s.body, mm(5.0), &mut full, &Stop::new()).unwrap();
+    let mut paired = false;
     for units in 0..full.used() {
         match thin_places(&s.body, mm(5.0), &mut Budget::new(units), &Stop::new()) {
             Err(ThinError::Short(cut)) => {
                 assert!(matches!(cut.why, Short::Exhausted(_)), "{units}: {cut:?}");
                 assert_eq!(cut.found[..], all[..cut.found.len()], "{units}");
+                paired = true;
+            }
+            Err(ThinError::Query(BodyqError::Exhausted { .. })) => {
+                assert!(!paired && units < 20, "{units}");
             }
             r => panic!("{units} of {}: {r:?}", full.used()),
         }
     }
+}
+
+/// A stopped search is cancelled with nothing charged.
+#[test]
+fn a_stopped_search_is_cancelled() {
+    let (mut budget, stop) = (budget(), Stop::new());
+    stop.set();
+    assert_eq!(
+        thin_places(&slotted().body, mm(5.0), &mut budget, &stop),
+        Err(ThinError::Query(BodyqError::Cancelled))
+    );
+    assert_eq!(budget.used(), 0);
 }
 
 #[test]

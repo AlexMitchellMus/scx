@@ -12,9 +12,10 @@
 //! bracketed by [`faces_contact`], the contact search over the two faces, their edges and
 //! their vertices, with the aim [`Aim::Decide`]: until the bracket is above `below`, at or
 //! under it, or within the body's coincidence of it. A pair whose boxes are farther apart
-//! than `below` cannot be thin and is passed over; a tree of the boxes names the others, so a
-//! body of many faces does not look at every pair. Pairs are visited in face id order under
-//! one budget, so the same body gives the same places and the same work.
+//! than `below` cannot be thin and is passed over. A tree of the boxes names the others before
+//! the first search, so a body of many faces does not look at every pair; each box is a unit of
+//! work, and so are 16 steps in the tree. Pairs are visited in face id order under one budget,
+//! so the same body gives the same places and the same work.
 //!
 //! **Which side.** The witness joins a point of each face. The region its midpoint lies in
 //! ([`classify_point`]) says whether the place is across material (a thin wall) or across
@@ -25,7 +26,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_algo::box_tree::{BoxTree, Overlaps};
+use scx_algo::box_tree::BoxTree;
 use scx_brep::{Brep, Face, FaceId, VertexId};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent3d::Extent3d;
@@ -41,6 +42,9 @@ use crate::reads::face_contains;
 
 /// The relative rounding allowed on a box distance before a pair is passed over.
 const ROUND: f64 = 8.0 * f64::EPSILON;
+
+/// Steps in the tree of the faces' boxes to a unit of work.
+const STEPS_PER_UNIT: u32 = 16;
 
 /// How a thin place's gap stands against `below`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,9 +134,10 @@ impl core::error::Error for ThinError {}
 /// # Errors
 ///
 /// [`ThinError::Short`] when a pair's search ends before it decides, with the places found
-/// before it; [`ThinError::Query`] with [`BodyqRefusal::Tolerance`] for a `below` that is
-/// not finite and above zero, [`BodyqRefusal::EmptyBody`] for a body with no face, and the
-/// searches' and the classification's own errors.
+/// before it; [`ThinError::Query`] with [`BodyqError::Exhausted`] or [`BodyqError::Cancelled`]
+/// when it ends among the boxes, before the first pair, with [`BodyqRefusal::Tolerance`] for a
+/// `below` that is not finite and above zero, [`BodyqRefusal::EmptyBody`] for a body with no
+/// face, and the searches' and the classification's own errors.
 pub fn thin_places(
     body: &Brep,
     below: Length,
@@ -154,46 +159,44 @@ pub fn thin_places(
         width: coincidence(body, None),
     };
     let mut found = Vec::new();
-    let near = Near::new(&faces, below);
-    let mut space = Overlaps::new();
-    for (i, (a, ca)) in faces.iter().zip(&corners).enumerate() {
-        for j in near.after(i, &mut space) {
-            let (Some(b), Some(cb)) = (faces.get(j), corners.get(j)) else {
-                continue;
-            };
-            if !ca.is_disjoint(cb) || boxes_apart(*a, *b, below) {
-                continue;
-            }
-            let pair = [a.id(), b.id()];
-            let closest = match faces_contact(body, &[pair[0]], body, &[pair[1]], aim, budget, stop)
-            {
-                Ok(c) => c,
-                Err(ContactError::Query(e)) => return Err(e.into()),
-                Err(ContactError::Short { reached, why }) => {
-                    return Err(ThinError::Short(Box::new(Cut {
-                        faces: pair,
-                        reached,
-                        why,
-                        found,
-                    })));
-                }
-            };
-            let under = match closest.gap.exceeds(below) {
-                Some(true) => continue,
-                Some(false) => Under::Proved,
-                None => Under::Level,
-            };
-            let across = match across(body, pair, &closest, budget, stop) {
-                Ok(a) => a,
-                Err(e) => return Err(cut(e, pair, closest, found)),
-            };
-            found.push(ThinPlace {
-                faces: pair,
-                closest,
-                under,
-                across,
-            });
+    for (i, j) in near_pairs(&faces, below, budget, stop)? {
+        let (Some((a, ca)), Some((b, cb))) = (
+            faces.get(i).zip(corners.get(i)),
+            faces.get(j).zip(corners.get(j)),
+        ) else {
+            continue;
+        };
+        if !ca.is_disjoint(cb) {
+            continue;
         }
+        let pair = [a.id(), b.id()];
+        let closest = match faces_contact(body, &[pair[0]], body, &[pair[1]], aim, budget, stop) {
+            Ok(c) => c,
+            Err(ContactError::Query(e)) => return Err(e.into()),
+            Err(ContactError::Short { reached, why }) => {
+                return Err(ThinError::Short(Box::new(Cut {
+                    faces: pair,
+                    reached,
+                    why,
+                    found,
+                })));
+            }
+        };
+        let under = match closest.gap.exceeds(below) {
+            Some(true) => continue,
+            Some(false) => Under::Proved,
+            None => Under::Level,
+        };
+        let across = match across(body, pair, &closest, budget, stop) {
+            Ok(a) => a,
+            Err(e) => return Err(cut(e, pair, closest, found)),
+        };
+        found.push(ThinPlace {
+            faces: pair,
+            closest,
+            under,
+            across,
+        });
     }
     Ok(found)
 }
@@ -222,58 +225,83 @@ fn corners_of(face: Face<'_>) -> BTreeSet<VertexId> {
         .collect()
 }
 
-/// Which faces may come within a length of one another, by their boxes.
-struct Near {
-    /// How many faces there are.
-    count: usize,
-    /// The faces' boxes, their tree and the tolerance it is asked with; `None` where a face has
-    /// no box, as nothing tells that one apart from any other.
-    boxed: Option<(Vec<Extent3d>, BoxTree<Extent3d>, f64)>,
+/// The pairs of `faces` (by their places in it, the lower first, ascending) that may come within
+/// `below` of each other by their boxes. A unit for each face's box, and those of the tree.
+fn near_pairs(
+    faces: &[Face<'_>],
+    below: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, BodyqError> {
+    let mut boxes = Vec::with_capacity(faces.len());
+    for f in faces {
+        stop.check()?;
+        budget.charge(1)?;
+        boxes.push(f.bounding_box());
+    }
+    pairs_within(&boxes, below, budget, stop)
 }
 
-impl Near {
-    fn new(faces: &[Face<'_>], below: f64) -> Self {
-        let boxes: Option<Vec<Extent3d>> = faces.iter().map(|f| f.bounding_box()).collect();
-        let boxed = boxes.map(|boxes| {
-            let tree = BoxTree::new(&boxes);
-            // The tree adds the tolerance to a coordinate, which rounds by the coordinate's
-            // size, where [`boxes_apart`] takes the difference of the two: wide enough that
-            // it keeps every pair that one keeps.
-            let size = tree.bounds().map_or(0.0, |b| {
-                let (lo, hi) = (b.min(), b.max());
-                [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
-                    .into_iter()
-                    .fold(0.0, |m: f64, x| m.max(x.abs()))
-            });
-            let tolerance = below * (1.0 + 2.0 * ROUND) + size * ROUND;
-            (boxes, tree, tolerance)
-        });
-        Self {
-            count: faces.len(),
-            boxed,
+/// The pairs of `boxes` that are not [`apart`] by `below`, ascending; one that is `None` is near
+/// every other. A unit, and a look at the stop, every [`STEPS_PER_UNIT`] steps of the tree and
+/// pairs of a face with no box.
+fn pairs_within(
+    boxes: &[Option<Extent3d>],
+    below: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, BodyqError> {
+    let mut steps = 0_u32;
+    let mut step = || -> Result<(), BodyqError> {
+        if steps.is_multiple_of(STEPS_PER_UNIT) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        steps = steps.wrapping_add(1);
+        Ok(())
+    };
+    let (at, boxed): (Vec<usize>, Vec<Extent3d>) = boxes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.map(|b| (i, b)))
+        .unzip();
+    let tree = BoxTree::new(&boxed);
+    // The tree adds the tolerance to a coordinate, which rounds by the coordinate's size, where
+    // [`apart`] takes the difference of the two: wide enough that it keeps every pair that one
+    // keeps.
+    let size = tree.bounds().map_or(0.0, |b| {
+        let (lo, hi) = (b.min(), b.max());
+        [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+            .into_iter()
+            .fold(0.0, |m: f64, x| m.max(x.abs()))
+    });
+    let tolerance = below * (1.0 + 2.0 * ROUND) + size * ROUND;
+    let mut pairs = Vec::new();
+    for (p, q) in tree.self_pairs_until(tolerance, &mut step)? {
+        if let (Some(&i), Some(&j), Some(a), Some(b)) =
+            (at.get(p), at.get(q), boxed.get(p), boxed.get(q))
+            && !apart(a, b, below)
+        {
+            pairs.push((i, j));
         }
     }
-
-    /// The faces after face `i` that may be near it, ascending: every one [`boxes_apart`] does
-    /// not tell apart, and at most a few it does.
-    fn after(&self, i: usize, space: &mut Overlaps) -> Vec<usize> {
-        match &self.boxed {
-            Some((boxes, tree, tolerance)) => boxes.get(i).map_or_else(Vec::new, |own| {
-                let found = tree.overlapping_in(own, *tolerance, space);
-                found.iter().copied().filter(|&j| j > i).collect()
-            }),
-            None => (i + 1..self.count).collect(),
+    if at.len() < boxes.len() {
+        for (i, _) in boxes.iter().enumerate().filter(|(_, b)| b.is_none()) {
+            for j in (0..boxes.len()).filter(|&j| j != i) {
+                step()?;
+                pairs.push((i.min(j), i.max(j)));
+            }
         }
+        pairs.sort_unstable();
+        pairs.dedup();
     }
+    Ok(pairs)
 }
 
-/// Whether `a`'s and `b`'s certified boxes are farther apart than `below`, so that no
-/// point of one comes within `below` of the other. A face with no box is never apart.
-fn boxes_apart(a: Face<'_>, b: Face<'_>, below: f64) -> bool {
-    match (a.bounding_box(), b.bounding_box()) {
-        (Some(x), Some(y)) => x.min_distance(&y) * (1.0 - ROUND) > below,
-        _ => false,
-    }
+/// Whether two boxes are farther apart than `below`, so that no point of one comes within
+/// `below` of the other.
+fn apart(a: &Extent3d, b: &Extent3d, below: f64) -> bool {
+    a.min_distance(b) * (1.0 - ROUND) > below
 }
 
 /// What lies between the pair's faces at `closest`'s witness: the region of the witness's
@@ -359,7 +387,7 @@ impl scx_brep::Located for ThinPlace {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
     use scx_brep::Document;
@@ -388,9 +416,25 @@ mod tests {
         .body
     }
 
-    /// The tree names every pair of faces whose boxes are not apart, at lengths equal to a gap
-    /// between boxes (1 to the plate's side, 2 between holes) and far from the origin too, where
-    /// a coordinate rounds.
+    /// Every pair of `boxes` that is not apart, by the scan of them all.
+    fn scan(boxes: &[Option<Extent3d>], below: f64) -> Vec<(usize, usize)> {
+        let near = |a: &Option<Extent3d>, b: &Option<Extent3d>| {
+            a.zip(*b).is_none_or(|(a, b)| !apart(&a, &b, below))
+        };
+        let mut out = Vec::new();
+        for (i, a) in boxes.iter().enumerate() {
+            for (j, b) in boxes.iter().enumerate().skip(i + 1) {
+                if near(a, b) {
+                    out.push((i, j));
+                }
+            }
+        }
+        out
+    }
+
+    /// The tree names the pairs of faces whose boxes are not apart, all of them in order, at
+    /// lengths equal to a gap between boxes (1 to the plate's side, 2 between holes) and far
+    /// from the origin too, where a coordinate rounds.
     #[test]
     fn the_tree_keeps_every_pair_whose_boxes_are_near() {
         for at in [
@@ -399,36 +443,62 @@ mod tests {
         ] {
             let body = holed(5, at);
             let faces: Vec<Face<'_>> = body.faces().collect();
+            let boxes: Vec<_> = faces.iter().map(|f| f.bounding_box()).collect();
             for below in [1e-3, 0.5, 1.0, 1.0 + 1e-12, 2.0, 2.5, 100.0] {
-                let near = Near::new(&faces, below);
-                let mut space = Overlaps::new();
-                for (i, a) in faces.iter().enumerate() {
-                    let named = near.after(i, &mut space);
-                    assert!(named.is_sorted() && named.iter().all(|&j| j > i));
-                    for (j, b) in faces.iter().enumerate().skip(i + 1) {
-                        assert!(
-                            named.contains(&j) || boxes_apart(*a, *b, below),
-                            "{below}: {i} {j}"
-                        );
+                let got = near_pairs(&faces, below, &mut Budget::unlimited(), &Stop::new());
+                assert_eq!(got.unwrap(), scan(&boxes, below), "{below}");
+            }
+        }
+    }
+
+    /// As much for boxes anywhere, some of them missing, at lengths equal to the distance of two
+    /// of them and one step either side of it, out to where a coordinate rounds by more than a
+    /// box is wide.
+    #[test]
+    fn a_length_equal_to_a_distance_keeps_the_pair_at_any_size() {
+        let mut rng = scx_num::hash::Rng::new(822);
+        for shift in [0.0, 1.0e3 / 3.0, 1.0e9 / 3.0, 1.0e17 / 3.0] {
+            for missing in [0, 7] {
+                let boxes: Vec<Option<Extent3d>> = (0..40)
+                    .map(|i| {
+                        let mut to = |s: f64| [0; 3].map(|_| s * rng.next_signed_unit());
+                        let (c, d) = (to(10.0), to(1.0));
+                        let p = Point3::new(shift + c[0], c[1] - shift, c[2]);
+                        let q = p + Vec3::new(d[0], d[1], d[2]);
+                        let [a, b] = [p, q].map(|p| Extent3d::from_point(p).unwrap());
+                        let b = a.union(b);
+                        (missing == 0 || i % missing != 3).then_some(b)
+                    })
+                    .collect();
+                for k in 1..boxes.len() {
+                    let Some((a, b)) = boxes[k - 1].zip(boxes[k]) else {
+                        continue;
+                    };
+                    let gap = a.min_distance(&b);
+                    for below in [gap.next_down(), gap, gap.next_up()] {
+                        if below <= 0.0 {
+                            continue;
+                        }
+                        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                        let got = pairs_within(&boxes, below, &mut budget, &stop).unwrap();
+                        assert_eq!(got, scan(&boxes, below), "{shift} {missing} {below}");
                     }
                 }
             }
         }
     }
 
-    /// Four times the holes name about four times the pairs, not sixteen times.
+    /// Four times the holes take about four times the work to name the pairs, not sixteen times.
     #[test]
-    fn the_pairs_named_grow_with_the_faces() {
-        let named = |n: u32| {
+    fn the_work_of_the_boxes_grows_with_the_faces() {
+        let work = |n: u32| {
             let body = holed(n, Point3::new(0.0, 0.0, 0.0));
             let faces: Vec<Face<'_>> = body.faces().collect();
-            let near = Near::new(&faces, 0.5);
-            let mut space = Overlaps::new();
-            (0..faces.len())
-                .map(|i| near.after(i, &mut space).len())
-                .sum::<usize>()
+            let mut budget = Budget::unlimited();
+            near_pairs(&faces, 0.5, &mut budget, &Stop::new()).unwrap();
+            budget.used()
         };
-        let (few, many) = (named(6), named(12));
+        let (few, many) = (work(6), work(12));
         assert!(many <= 5 * few, "{few} {many}");
     }
 }
