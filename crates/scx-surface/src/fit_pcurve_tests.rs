@@ -2408,9 +2408,10 @@ fn a_turn_by_an_edges_end_is_read_inside_the_edge() {
                     let (edge, t) = edge_over_the_crease(d, turned, to);
                     let budget = Budget::unlimited();
                     let source = InverseSource::new(
-                        (&edge, over, None),
+                        &edge,
                         &face,
                         &net,
+                        (over, None),
                         (1e-9, 1e-9),
                         &budget,
                         &stop,

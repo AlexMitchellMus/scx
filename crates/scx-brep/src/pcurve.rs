@@ -5416,8 +5416,8 @@ struct Fitter<'a> {
     /// ([`PcurveAim::with_proofs`]).
     proofs: Proofs,
     given: &'a [Given],
-    /// Where uses are known to run on the surface.
-    starts: &'a [Start],
+    /// Where uses are known to run on the surface, by edge and whether the use is forward.
+    starts: BTreeMap<(EdgeId, bool), PcurveStart>,
     /// The place the use being written is followed from: its own known one, or where the use
     /// before it in the loop ends ([`Draft::loop_uses`]).
     from: Option<PcurveStart>,
@@ -5453,10 +5453,7 @@ struct Target {
 impl Fitter<'_> {
     /// The known place of the use `(edge, sense)`.
     fn known(&self, (edge, sense): (EdgeId, Sense)) -> Option<PcurveStart> {
-        self.starts
-            .iter()
-            .find(|s| s.edge == edge && s.sense == sense)
-            .map(|s| s.from)
+        self.starts.get(&(edge, sense == Sense::Forward)).copied()
     }
 
     /// `curve`'s pcurve on `surface` over `interval` as the exact form of its nearest-point
@@ -6216,7 +6213,10 @@ impl Draft {
             stop,
             proofs,
             given,
-            starts,
+            starts: starts
+                .iter()
+                .map(|s| ((s.edge, s.sense == Sense::Forward), s.from))
+                .collect(),
             from: None,
             face,
             near,

@@ -151,7 +151,8 @@ use std::sync::Arc;
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_brep::op::{Cx, Done, Mm, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
+    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FirstUses, UseGeom, VertexId,
+    VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
@@ -1011,6 +1012,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 owed: Vec::new(),
                 traced: Vec::new(),
                 feet: crate::feet::Feet::default(),
+                first: FirstUses::default(),
                 sampled: None,
                 fits: BTreeMap::new(),
                 definitions: Vec::new(),
@@ -1492,7 +1494,7 @@ impl Grow<'_, '_> {
     /// The middle of edge `e` of `face`, the unit direction out of the face across it there,
     /// square to the edge in the face's surface (`o = t x N`), the surface's normal there and
     /// the edge's sense in the face.
-    fn outward(&self, e: EdgeId, face: FaceId) -> Result<Outward, LocalError> {
+    fn outward(&mut self, e: EdgeId, face: FaceId) -> Result<Outward, LocalError> {
         let body = self.work.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
@@ -1507,9 +1509,13 @@ impl Grow<'_, '_> {
         let t = interval.mid();
         let p = curve.point(t);
         let along = curve.jet::<1>(t, Approach::Above).d[0] * sense.sign();
-        let n = f
-            .surface()
-            .normal(used.uv_at(t), [Approach::Above; 2])
+        let s = f.surface().clone();
+        let uv = self
+            .work
+            .foot_by(&s, p, used.uv_at(t))?
+            .ok_or(ExtendUnsupported::Curve(e))?;
+        let n = s
+            .normal(uv, [Approach::Above; 2])
             .ok_or(ExtendUnsupported::Curve(e))?;
         let o = along
             .cross(n.as_vec())

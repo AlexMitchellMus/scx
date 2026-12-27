@@ -96,8 +96,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, Given,
-    LoopRecord, ShellId, Start, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, FirstUses,
+    Given, LoopRecord, ShellId, Start, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported};
@@ -929,6 +929,7 @@ fn planning<'a, 'b>(
         owed: Vec::new(),
         traced: Vec::new(),
         feet: crate::feet::Feet::default(),
+        first: FirstUses::default(),
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),
@@ -12355,10 +12356,12 @@ pub(crate) fn known_starts(body: &Brep, draft: &Draft, f: FaceId) -> Vec<Start> 
     let (Some(old), Some(new)) = (body.face(f), draft.face(f)) else {
         return Vec::new();
     };
+    let had: BTreeMap<_, _> = old
+        .uses()
+        .map(|w| ((w.record().edge, w.sense() == Sense::Forward), w))
+        .collect();
     let start = |u: &EdgeUse| {
-        let was = old
-            .uses()
-            .find(|w| w.record().edge == u.edge && w.sense() == u.sense)?;
+        let was = had.get(&(u.edge, u.sense == Sense::Forward))?;
         let edge = draft.edge(u.edge)?;
         let was_edge = was.edge();
         let (EdgeShape::Curve { curve, interval }, EdgeShape::Curve { curve: own, .. }) =

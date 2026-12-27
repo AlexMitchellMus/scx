@@ -166,8 +166,8 @@ impl Work<'_, '_> {
     /// The foot of `x` on `on` and its unit normal there: Gauss-Newton on the surface's
     /// first jet from the last foot, the parameter held inside a bounded domain (so past
     /// the patch the foot stays on its edge and the tangent plane there continues it to
-    /// first order); one certified inversion starts it, and again where the local steps
-    /// do not settle in [`FOOT_STEPS`].
+    /// first order); the caller's place starts it, else one certified inversion, and one again
+    /// where the local steps do not settle in [`FOOT_STEPS`].
     fn foot_normal(
         &mut self,
         on: &mut On<'_>,
@@ -492,7 +492,7 @@ impl Work<'_, '_> {
                 let near = if moved {
                     None
                 } else {
-                    body.face(g).and_then(|x| x.uv_at_corner(v))
+                    self.uv_at_corner(g, v)?
                 };
                 surfaces.push((moved, s, near));
             }
@@ -521,7 +521,7 @@ impl Work<'_, '_> {
             }
             let mut mine = On {
                 surface: &own,
-                near: if kept { face.uv_at_corner(v) } else { None },
+                near: if kept { self.uv_at_corner(f, v)? } else { None },
             };
             // the vertex's parameters on the kept net, Newton's start for the corners
             let own_net = net::Net::of(&own);

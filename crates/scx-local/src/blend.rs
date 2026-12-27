@@ -499,6 +499,7 @@ fn with_reader<T>(
         cx,
         local: BTreeMap::new(),
         tangent: BTreeMap::new(),
+        sides: nurbs::Sides::default(),
     };
     let result = read(&mut r, face);
     // Charge proofs even if the chain is incomplete or a proof stopped.
@@ -611,10 +612,11 @@ pub fn smooth_between(
 ) -> Result<bool, LocalError> {
     let face = body.face(a).ok_or(LocalRefusal::NoFace(a))?;
     let mut budget = cx.budget();
+    let mut sides = nurbs::Sides::default();
     let mut smooth = Ok(false);
     for e in face.uses().map(scx_brep::Use::edge) {
         if a != b && e.fins().any(|x| x.face == b) {
-            smooth = nurbs::tangent(body, e.id(), &mut budget, cx.stop);
+            smooth = nurbs::tangent(body, e.id(), &mut sides, &mut budget, cx.stop);
             if !matches!(smooth, Ok(false)) {
                 break;
             }
@@ -727,13 +729,16 @@ struct Reader<'b, 'c, 'd> {
     cx: &'c mut Cx<'d>,
     local: BTreeMap<FaceId, Local>,
     tangent: BTreeMap<EdgeId, Result<(), NotAFillet>>,
+    /// The faces beside the edges asked, each walked once.
+    sides: nurbs::Sides,
 }
 
 impl Reader<'_, '_, '_> {
     /// Whether the faces across `e` are tangent all along it: `Ok(())`, or the reason not.
     fn tangent(&mut self, e: EdgeId) -> Result<Result<(), NotAFillet>, LocalError> {
         let stop = self.cx.stop;
-        tangent_of(self.body, &mut self.tangent, e, (&mut self.budget, stop))
+        let memo = (&mut self.tangent, &mut self.sides);
+        tangent_of(self.body, memo, e, (&mut self.budget, stop))
     }
 
     /// A NURBS face read the pin's way (module `nurbs`): a round of [`RoundKind::Nurbs`],
@@ -741,8 +746,9 @@ impl Reader<'_, '_, '_> {
     /// both sides.
     fn nurbs(&mut self, f: FaceId, s: &NurbsSurface<3>) -> Result<Local, LocalError> {
         let (body, stop) = (self.body, self.cx.stop);
+        let sides = &mut self.sides;
         let mut proves = |e: EdgeId, budget: &mut Budget| -> Result<bool, LocalError> {
-            nurbs::tangent(body, e, budget, stop)
+            nurbs::tangent(body, e, sides, budget, stop)
         };
         let read = nurbs::read(body, f, s, self.zone, &mut proves, (&mut self.budget, stop))?;
         let Some(round) = read else {
@@ -1189,10 +1195,13 @@ enum Join {
     Undecided(EdgeId),
 }
 /// Whether the faces across `e` are tangent all along it (`Ok(())`, or the reason not),
-/// memoised in `memo`; the proof charges `budget`.
+/// memoised in `memo`, `sides` the request's reads of the faces; the proof charges `budget`.
 fn tangent_of(
     body: &Brep,
-    memo: &mut BTreeMap<EdgeId, Result<(), NotAFillet>>,
+    (memo, sides): (
+        &mut BTreeMap<EdgeId, Result<(), NotAFillet>>,
+        &mut nurbs::Sides,
+    ),
     e: EdgeId,
     (budget, stop): (&mut Budget, &scx_num::budget::Stop),
 ) -> Result<Result<(), NotAFillet>, LocalError> {
@@ -1210,7 +1219,7 @@ fn tangent_of(
     if nurbs_side {
         // not proved is not tangent: the pin skips an edge its test rejects (row PF1097: so
         // it is never undecided, which would refuse the chain); out of budget is an error
-        let t = if nurbs::tangent(body, e, budget, stop)? {
+        let t = if nurbs::tangent(body, e, sides, budget, stop)? {
             Ok(())
         } else {
             Err(NotAFillet::NotTangent { edge: e })
