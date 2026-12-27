@@ -2,6 +2,7 @@
 //! Whether a pcurve is a line of its net, over the whole of its run (row PF9549).
 
 use scx_curve::{AngleAxis, Curve2};
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -21,7 +22,15 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 /// may stand whole periods off them, the strip is moved as an enclosure too: a seam of no width stands on the cut
 /// or a rounding to either side of it, and the net reads the two sides on two rows. Where the
 /// strip reaches the cut, the piece on each side of it and the step between the two rows count
-/// together, and the line is the row at the domain's start. `None` where any of it is not known.
+/// together, and the line is the row at the domain's start.
+///
+/// **As far as the net goes.** The line ends where the net does. A pcurve that runs on past its own
+/// knots is not taken ([`places`]), nor one whose running coordinate is past an end of the net in a
+/// direction that does not repeat. Where only the rounding leaves that open, the end itself counts:
+/// what the net, gone on, may move in so much of the running coordinate is added, and the point is
+/// measured to the line's end.
+///
+/// `None` where any of it is not known.
 pub(super) fn on(
     n: &NurbsSurface<3>,
     c: &Curve2,
@@ -41,25 +50,44 @@ pub(super) fn on(
     } else {
         (ParamAxis::V, v, whole.y_interval())
     };
+    let (runs, free, all) = match axis {
+        ParamAxis::U => (ParamAxis::V, 1, whole.y_interval()),
+        ParamAxis::V => (ParamAxis::U, 0, whole.x_interval()),
+    };
+    // the running coordinate: how far it may be past an end of the net, and the net that far on
+    let (past, all) = if n.period(runs).is_some() {
+        (Ivl::from(0.0), all)
+    } else {
+        let mut places = places.iter().filter_map(|(_, held)| held.get(free));
+        if places.any(|x| x.lo > all.max() || x.hi < all.min()) {
+            return None;
+        }
+        let run = if free == 0 { u } else { v };
+        let on = Extent1d::new(all.min().min(run.lo), all.max().max(run.hi))?;
+        let below = Ivl::from(all.min()) - Ivl::from(on.min());
+        let above = Ivl::from(on.max()) - Ivl::from(all.max());
+        (Ivl::from(below.hi.max(above.hi)), on)
+    };
     // only the height of a line in angle and height is held by its ends
     if let Curve2::AngleLine(l) = c
         && (l.axis() == AngleAxis::U) == (axis == ParamAxis::U)
     {
         return None;
     }
-    // the farthest a parameter from `from` to `to` moves a point
+    // the farthest a parameter from `from` to `to` moves a point, and the end of the run past the net
     let across = |from: f64, to: f64| -> Option<Ivl> {
         let strip = Extent1d::new(from, to)?;
         let over = match axis {
-            ParamAxis::U => Extent2d::from_intervals(strip, whole.y_interval()),
-            ParamAxis::V => Extent2d::from_intervals(whole.x_interval(), strip),
+            ParamAxis::U => Extent2d::from_intervals(strip, all),
+            ParamAxis::V => Extent2d::from_intervals(all, strip),
         };
         let ([su, sv], _) = scx_surface::no_width::partial_bounds_continued(n, &over)?;
-        let speed = match axis {
-            ParamAxis::U => su,
-            ParamAxis::V => sv,
+        let (speed, along) = match axis {
+            ParamAxis::U => (su, sv),
+            ParamAxis::V => (sv, su),
         };
-        Some(Ivl::from(speed) * (Ivl::from(to) - Ivl::from(from)))
+        let width = Ivl::from(to) - Ivl::from(from);
+        Some(Ivl::from(speed) * width + Ivl::from(along) * past)
     };
     let (start, end) = (own.min(), own.max());
     let period = n.period(axis);
@@ -106,13 +134,17 @@ pub(super) fn on(
     (off.hi <= tol).then_some((axis, line))
 }
 
-/// Places of `c` that hold all of its run between them, each as it is read and as an enclosure of
-/// what it is stored as: a line's ends from its origin, rate and parameter, a net curve's control
-/// points from the homogeneous ones, whose quotients its own points are, rounded. The angle of a
-/// line in angle and height is given as read: nothing is held by it.
+/// Places of `c` that hold all of `run` between them, each as it is read and as an enclosure of
+/// both that and what is stored:
+/// - a line's ends, from its origin, rate and parameter ([`along`]);
+/// - the ends of a line in angle and height: the height the same way, the angle's coordinate from
+///   the angle, with which it rises (on part of a turn no more than 3 radians either way of its
+///   middle);
+/// - a net curve's control points from the homogeneous ones, whose quotients its own points are,
+///   rounded, each by as much more as evaluating the curve may round. They hold the curve between
+///   its first and last knot. `None` where `run` goes on past those.
 fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
     let ends = [run.min(), run.max()];
-    let along = |at: f64, rate: f64, t: f64| Ivl::from(at) + Ivl::from(rate) * Ivl::from(t);
     let read = |t: f64| {
         let p = c.point(t);
         [p.x, p.y]
@@ -120,29 +152,64 @@ fn places(c: &Curve2, run: &Extent1d) -> Option<Vec<([f64; 2], [Ivl; 2])>> {
     Some(match c {
         Curve2::Line(l) => {
             let (o, d) = (l.origin(), l.direction());
-            ends.map(|t| (read(t), [along(o.x, d.x, t), along(o.y, d.y, t)]))
-                .to_vec()
+            ends.map(|t| {
+                let p = read(t);
+                let held = [along(o.x, d.x, t, p[0]), along(o.y, d.y, t, p[1])];
+                (p, held)
+            })
+            .to_vec()
         }
-        Curve2::AngleLine(l) => ends
-            .map(|t| {
-                let (p, height) = (read(t), along(l.other(), l.rate(), t));
+        Curve2::AngleLine(l) => {
+            if !l.arcs().is_turn() && ends.iter().any(|&t| l.angle(t).abs() > 3.0) {
+                return None;
+            }
+            ends.map(|t| {
+                let (p, q) = (read(t), l.point_over(Ivl::from(t)));
                 let held = match l.axis() {
-                    AngleAxis::U => [Ivl::from(p[0]), height],
-                    AngleAxis::V => [height, Ivl::from(p[1])],
+                    AngleAxis::U => [
+                        q.x.hull(Ivl::from(p[0])),
+                        along(l.other(), l.rate(), t, p[1]),
+                    ],
+                    AngleAxis::V => [
+                        along(l.other(), l.rate(), t, p[0]),
+                        q.y.hull(Ivl::from(p[1])),
+                    ],
                 };
                 (p, held)
             })
-            .to_vec(),
-        Curve2::Nurbs(c) => match (c.weighted_points(), c.weights()) {
-            (Some(weighted), Some(weights)) => (c.points().iter().zip(weighted).zip(weights))
-                .map(|((p, h), w)| (*p, h.map(|x| Ivl::from(x).div_ulp(Ivl::from(*w)))))
-                .collect(),
-            _ => (c.points().iter())
-                .map(|p| (*p, p.map(Ivl::from)))
-                .collect(),
-        },
+            .to_vec()
+        }
+        Curve2::Nurbs(c) => {
+            let knots = c.domain();
+            if run.min() < knots.min() || knots.max() < run.max() {
+                return None;
+            }
+            let largest = (c.points().iter().flatten()).fold(0.0_f64, |m, x| x.abs().max(m));
+            // a mean of the points, its shares each off by a few units for each degree
+            let read = 16.0 * f64::EPSILON * (c.degree() + 1) as f64 * largest;
+            let read = Ivl::new(-read, read);
+            match (c.weighted_points(), c.weights()) {
+                (Some(weighted), Some(weights)) => (c.points().iter().zip(weighted).zip(weights))
+                    .map(|((p, h), w)| {
+                        let held = h.map(|x| Ivl::from(x).div_ulp(Ivl::from(*w)) + read);
+                        (*p, held)
+                    })
+                    .collect(),
+                _ => (c.points().iter())
+                    .map(|p| (*p, p.map(|x| Ivl::from(x) + read)))
+                    .collect(),
+            }
+        }
         _ => return None,
     })
+}
+
+/// `at + rate t`, with what rounding its product and its sum leaves out put back, and `read`, the
+/// value an evaluation gave for it.
+fn along(at: f64, rate: f64, t: f64, read: f64) -> Ivl {
+    let (way, left) = two_prod(rate, t);
+    let (sum, more) = two_sum(at, way);
+    (Ivl::from(sum) + (Ivl::from(more) + Ivl::from(left))).hull(Ivl::from(read))
 }
 
 /// How far `line`, a line of `n` across `axis`, may stand off the net for the rounding of the knots
@@ -355,7 +422,7 @@ mod tests {
         let height = AngleLine2::new(
             Arcs::turn(4.0),
             AngleAxis::V,
-            -1.0e6,
+            1.0 - 1.0e6,
             Sense::Forward,
             -1.0e5,
             0.1,
@@ -425,5 +492,119 @@ mod tests {
         assert!(1.0e-3 < off && off <= bound, "{off} {bound}");
         let (off, bound) = read(1.0);
         assert!(off <= bound && bound < 1.0e-13, "{off} {bound}");
+    }
+
+    /// A net of degree one both ways, round in the first direction with the knots of
+    /// [`round_with_a_step`] at 0.25, whose first and last rows part by 8e-6 at the end of the
+    /// second alone, on a last piece 1e-6 long (at its start where `flipped`). The two directions
+    /// change places where `swapped`.
+    fn parting_at_an_end(flipped: bool, swapped: bool) -> NurbsSurface<3> {
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+        let mut rows: Vec<[[f64; 3]; 3]> = (corners.into_iter().zip([0.0, 0.0, 0.0, 0.0, 8.0e-6]))
+            .map(|((x, y), d)| {
+                [
+                    [x + 0.125, y, 1.0e5],
+                    [x, y, 1.0e5 + 0.999_999],
+                    [x + d, y, 1.0e5 + 1.0],
+                ]
+            })
+            .collect();
+        let near = if flipped { 0.000_001 } else { 0.999_999 };
+        if flipped {
+            rows.iter_mut().for_each(|r| r.reverse());
+        }
+        let round = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let along = KnotVector::new(1, vec![0.0, 0.0, near, 1.0, 1.0]).unwrap();
+        let (axis, n) = if swapped {
+            let points = (0..3)
+                .flat_map(|j| rows.iter().map(move |r| r[j]))
+                .collect();
+            let net = Net::new(3, 5, points).unwrap();
+            (ParamAxis::V, NurbsSurface::new(along, round, net, None))
+        } else {
+            let net = Net::new(5, 3, rows.concat()).unwrap();
+            (ParamAxis::U, NurbsSurface::new(round, along, net, None))
+        };
+        n.unwrap().with_period(axis).unwrap()
+    }
+
+    /// Whether the line is taken over `run`, at 1e-5.
+    fn taken(n: &NurbsSurface<3>, c: &Curve2, run: [f64; 2]) -> bool {
+        on(n, c, &Extent1d::new(run[0], run[1]).unwrap(), 1.0e-5).is_some()
+    }
+
+    /// A pcurve goes on past its last knot as its last piece does, here off the line at twice the
+    /// parameter: its control points say nothing of it there.
+    #[test]
+    fn a_pcurve_run_on_past_its_knots_is_not_held_by_its_points() {
+        let n = round_with_a_step(0.25, 0.0);
+        for flipped in [false, true] {
+            let (knots, points, on, past) = if flipped {
+                let points = vec![[2.0e-6, 0.000_001], [0.0, 0.000_002], [0.0, 1.0]];
+                (
+                    vec![0.0, 0.0, 0.000_001, 1.0, 1.0],
+                    points,
+                    [0.0, 1.0],
+                    [-5.0e-7, 1.0],
+                )
+            } else {
+                let points = vec![[0.0, 0.0], [0.0, 0.999_998], [2.0e-6, 0.999_999]];
+                (
+                    vec![0.0, 0.0, 0.999_999, 1.0, 1.0],
+                    points,
+                    [0.0, 1.0],
+                    [0.0, 1.000_000_5],
+                )
+            };
+            for weights in [None, Some(vec![3.0; 3])] {
+                let knots = KnotVector::new(1, knots.clone()).unwrap();
+                let c = NurbsCurve::new(knots, points.clone(), weights).unwrap();
+                let c = Curve2::Nurbs(Arc::new(c));
+                assert!(taken(&n, &c, on), "{c:?}");
+                assert!(!taken(&n, &c, past), "{c:?}");
+            }
+        }
+    }
+
+    /// Past the net's end the two rows part farther than they do on it, and the line has no more
+    /// of itself to give. On it they are 8e-6 apart.
+    #[test]
+    fn a_run_past_the_end_of_the_net_takes_no_line() {
+        for (flipped, swapped) in [(false, false), (true, false), (false, true), (true, true)] {
+            let n = parting_at_an_end(flipped, swapped);
+            let past = if flipped {
+                [-5.0e-7, 1.0]
+            } else {
+                [0.0, 1.000_000_5]
+            };
+            for start in [1.0, 1.0 + 1.0e-10] {
+                let (o, d) = (Point2::new(start, 0.0), Vec2::new(-2.0e-10, 1.0));
+                let line = if swapped {
+                    Line2::new(Point2::new(o.y, o.x), Vec2::new(d.y, d.x))
+                } else {
+                    Line2::new(o, d)
+                };
+                let c = Curve2::Line(line.unwrap());
+                assert!(taken(&n, &c, [0.0, 1.0]), "{flipped} {swapped} {start}");
+                assert!(!taken(&n, &c, past), "{flipped} {swapped} {start}");
+            }
+        }
+    }
+
+    /// A run that ends on the net's end is known to be there only to a rounding: that much counts,
+    /// and the line is taken.
+    #[test]
+    fn a_run_to_the_end_of_the_net_itself_takes_its_line() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let meridian =
+            AngleLine2::new(Arcs::turn(4.0), AngleAxis::V, 0.0, Sense::Forward, 0.5, 0.0).unwrap();
+        let c = Curve2::AngleLine(meridian);
+        // the angle's coordinate is 1, the net's end, at a quarter turn
+        assert!((c.point(quarter).y - 1.0).abs() < 1.0e-15);
+        assert!(taken(&flat(1.0), &c, [0.0, quarter]));
+        assert!(!taken(&flat(1.0), &c, [0.0, quarter + 1.0e-6]));
+        // from 0.1 a tenth at a time: 1 only to a rounding
+        let line = Line2::new(Point2::new(0.5, 0.1), Vec2::new(0.0, 0.1)).unwrap();
+        assert!(taken(&flat(1.0), &Curve2::Line(line), [0.0, 9.0]));
     }
 }
