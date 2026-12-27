@@ -429,8 +429,8 @@ impl Aim {
 }
 
 /// The width under which an inner search (a point's distance to a curve or surface) at
-/// `scale`, the largest coordinate it reads, usually stops: rounding at that scale.
-/// A curve pair can continue below this on a close decision (see [`Ask::nested`]).
+/// `scale`, the largest coordinate it reads, is not asked to narrow: rounding at that scale.
+/// Only a point that holds up a curve pair's decision is read finer ([`Field::refined`]).
 fn point_floor(scale: f64) -> f64 {
     1e-12 * (1.0 + scale)
 }
@@ -648,6 +648,22 @@ trait Field {
     ) -> Result<Option<(Bracket, Self::Mark)>, Short> {
         Ok(None)
     }
+    /// Whether a point's bracket leaves the aim open and could be read finer than
+    /// [`Field::at`] reads it ([`Field::refined`]).
+    fn open(&self, _: Bracket) -> bool {
+        false
+    }
+    /// The bracket at the [`Field::open`] point `t` read finer from its mark, or `None` where
+    /// rounding keeps it open.
+    fn refined(
+        &self,
+        _t: f64,
+        _mark: Self::Mark,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Option<Bracket>, Short> {
+        Ok(None)
+    }
 }
 
 /// A field searched through a borrow ([`search_from`]'s callers keep theirs).
@@ -685,6 +701,18 @@ impl<F: Field> Field for &F {
         stop: &Stop,
     ) -> Result<Option<(Bracket, Self::Mark)>, Short> {
         (**self).under(t, a, b, floor, budget, stop)
+    }
+    fn open(&self, b: Bracket) -> bool {
+        (**self).open(b)
+    }
+    fn refined(
+        &self,
+        t: f64,
+        mark: Self::Mark,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Bracket>, Short> {
+        (**self).refined(t, mark, budget, stop)
     }
 }
 
@@ -752,8 +780,10 @@ struct Search<F: Field> {
     field: F,
     /// The largest lower end at a point, and its parameter.
     lower: (f64, f64),
-    /// The largest upper end at a point.
+    /// The largest upper end at a point, but for those in `open`.
     upper_pts: f64,
+    /// The points that may still be read finer.
+    open: Open<F::Mark>,
     /// The largest bound of a piece too narrow to cut.
     stuck: f64,
     heap: BinaryHeap<Piece<F::Mark>>,
@@ -769,6 +799,78 @@ struct Search<F: Field> {
     /// Once the bracket's upper end is held ([`Search::run`]), the check that the search
     /// still closes on its allowance ([`Held`]).
     held: Option<Held>,
+}
+
+/// The points of a search whose own brackets leave its aim open ([`Field::open`], row
+/// PF10652). A point's upper end stays in the search's bracket however the pieces are cut. Far
+/// from the origin a point is read only to rounding there ([`point_floor`]), which can be wider
+/// than the width asked, and then no cut decides the gap: a spline half a zone off an arc at
+/// z 10,000 ran to its budget on the bracket it had after 2,000 units. So such a point is read
+/// finer, but only once it alone holds the bracket's upper end: most searches end first, on a
+/// lower end past the allowance.
+struct Open<M> {
+    /// Each a piece of no length, bounded by the point's upper end.
+    points: BinaryHeap<Piece<M>>,
+    /// Whether points are still kept here: until rounding or the work held one.
+    kept: bool,
+    /// The largest upper end, as first read, of a point read finer.
+    first: f64,
+    /// The units spent on reading points finer.
+    spent: u64,
+}
+
+/// The work [`Open`]'s points may take in a search that has done less itself, in budget units;
+/// past it they take no more than the rest of the search has, so they at most double it.
+const REFINE: u64 = 1 << 8;
+
+impl<M: Copy> Open<M> {
+    const fn new() -> Self {
+        Self {
+            points: BinaryHeap::new(),
+            kept: true,
+            first: f64::NEG_INFINITY,
+            spent: 0,
+        }
+    }
+
+    /// Takes the point `t` of mark `m` with the upper end `upper`.
+    fn push(&mut self, t: f64, m: M, upper: f64) {
+        self.points.push(Piece {
+            upper,
+            a: (t, m),
+            b: (t, m),
+        });
+    }
+
+    /// The largest upper end of a point here.
+    fn upper(&self) -> f64 {
+        self.points.peek().map_or(f64::NEG_INFINITY, |p| p.upper)
+    }
+
+    /// The bracket at `p` read finer by `field`, within the work these points may take in a
+    /// search that has used `used` units; `None` where it stays open.
+    fn read<F: Field<Mark = M>>(
+        &mut self,
+        field: &F,
+        p: &Piece<M>,
+        used: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Bracket>, Short> {
+        self.first = self.first.max(p.upper);
+        let most = used.saturating_sub(self.spent).max(REFINE);
+        let left = most.saturating_sub(self.spent).min(budget.remaining());
+        let mut own = Budget::new(left);
+        let got = field.refined(p.a.0, p.a.1, &mut own, stop);
+        let took = own.used().min(left);
+        self.spent = self.spent.saturating_add(took);
+        budget.record(took);
+        match got {
+            Ok(b) => Ok(b.filter(|&b| !field.open(b))),
+            Err(Short::Exhausted(_)) => Ok(None),
+            Err(why) => Err(why),
+        }
+    }
 }
 
 /// The work past which a search for [`Aim::Against`] is asked, each time its work has doubled,
@@ -787,9 +889,10 @@ const WITNESS: u64 = 1 << 12;
 /// further however its pieces are cut: a rational quarter cylinder the zone off a line held
 /// its bracket at 2.82e-11 against an asked 2.8e-11 through 5e7 units. A bracket that is
 /// narrowing does so as its top pieces are cut, which costs no more than the work that
-/// made them, so a doubling of the work narrows it. The guard applies to a run carried to
-/// [`Aim::Bound`] and to extra refinement of a nearest-point search
-/// below the working floor ([`nearest_from`]).
+/// made them, so a doubling of the work narrows it. Only a run carried to an
+/// [`Aim::Bound`] is guarded: that aim's width is the search's own resolution, where a
+/// bracket may stop; a run carried to [`Aim::Against`] or [`Aim::Width`] ends as before (on
+/// its aim, the budget or [`Short::Precision`]), so its callers' answers do not move.
 #[derive(Clone, Copy)]
 struct Narrowing {
     /// The budget's units used when the search began.
@@ -847,6 +950,7 @@ impl<F: Field> Search<F> {
         let began = budget.used();
         let stuck = f64::NEG_INFINITY;
         let mut heap = BinaryHeap::new();
+        let mut open = Open::new();
         for cuts in runs {
             let cuts = cuts.as_ref();
             let mut marks = Vec::with_capacity(cuts.len());
@@ -873,7 +977,11 @@ impl<F: Field> Search<F> {
                 if b.lower > lower.0 {
                     lower = (b.lower, t);
                 }
-                upper_pts = upper_pts.max(b.upper);
+                if field.open(b) {
+                    open.push(t, m, b.upper);
+                } else {
+                    upper_pts = upper_pts.max(b.upper);
+                }
                 marks.push((t, m));
             }
             for (&a, &b) in marks.iter().zip(marks.iter().skip(1)) {
@@ -893,6 +1001,7 @@ impl<F: Field> Search<F> {
             field,
             lower,
             upper_pts,
+            open,
             stuck,
             heap,
             watch: None,
@@ -910,10 +1019,33 @@ impl<F: Field> Search<F> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Bracket, f64), GapError> {
+        let mut met = None;
+        match (self.run_on(aim, &mut met, budget, stop), met) {
+            (
+                Err(GapError::Undecided {
+                    why: Short::Precision | Short::Exhausted(_),
+                    ..
+                }),
+                Some(met),
+            ) => Ok(met),
+            (r, _) => r,
+        }
+    }
+
+    /// [`Search::run`]; `met` is set to a bracket that meets [`Aim::Decide`] by its width
+    /// alone where a lower end past the allowance is still looked for.
+    fn run_on(
+        &mut self,
+        aim: Aim,
+        met: &mut Option<(Bracket, f64)>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, f64), GapError> {
         let Self {
             field,
             lower,
-            upper_pts,
+            upper_pts: firm,
+            open,
             stuck,
             heap,
             watch,
@@ -926,13 +1058,11 @@ impl<F: Field> Search<F> {
         let mut by_point: Option<Held> = None;
         let mut long = LONG;
         let mut last = f64::INFINITY;
+        let mut witness: Option<Held> = None;
         loop {
-            let top = heap
-                .peek()
-                .map_or(f64::NEG_INFINITY, |p| p.upper)
-                .max(*upper_pts)
-                .max(*stuck)
-                .max(lower.0);
+            let largest = heap.peek().map_or(f64::NEG_INFINITY, |p| p.upper);
+            let upper_pts = firm.max(open.upper());
+            let top = largest.max(upper_pts).max(*stuck).max(lower.0);
             let now = Bracket {
                 lower: lower.0,
                 upper: top,
@@ -943,7 +1073,36 @@ impl<F: Field> Search<F> {
                 *seen = Some((now, lower.1));
             }
             if aim.met(now) {
-                return Ok((now, lower.1));
+                // The width alone meets the aim, and only because a point was read finer: as
+                // first read, that point kept the search looking for a lower end past the
+                // allowance, which says more than a straddling bracket. It is looked for as
+                // long as the pieces close on the allowance ([`Held`]).
+                let over = match aim {
+                    Aim::Decide { allowance, width }
+                        if now.exceeds(allowance).is_none()
+                            && round_down(open.first - lower.0) > width =>
+                    {
+                        largest - allowance
+                    }
+                    _ => 0.0,
+                };
+                let used = budget.used();
+                let ends = match witness {
+                    _ if over <= 0.0 => true,
+                    Some(h) => used >= h.next && !(over.is_finite() && over <= 0.5 * h.over),
+                    None => false,
+                };
+                if ends {
+                    return Ok((now, lower.1));
+                }
+                if witness.is_none_or(|h| used >= h.next) {
+                    let more = used.saturating_sub(*began).max(WITNESS);
+                    witness = Some(Held {
+                        next: used.saturating_add(more),
+                        over,
+                    });
+                }
+                *met = Some((now, lower.1));
             }
             let undecided = |why| GapError::Undecided { reached: now, why };
             // A point whose bracket has no finite upper end, or a piece too narrow to cut
@@ -958,7 +1117,6 @@ impl<F: Field> Search<F> {
             // may differ; SD157's rule, 12-07 (2)).
             // perf: row PF5558 (a screw blade's round rail on its flank spent the check's
             // whole budget, 9.7M units, ~235 s, on one use before this).
-            let largest = heap.peek().map_or(f64::NEG_INFINITY, |p| p.upper);
             if upper_pts.max(*stuck) == f64::INFINITY {
                 let futile = match aim.unbounded_meets_past() {
                     None => true,
@@ -967,6 +1125,28 @@ impl<F: Field> Search<F> {
                 if futile {
                     return Err(undecided(Short::Precision));
                 }
+            }
+            // An open point holds the bracket's upper end ([`Open`]). Where one stays open, the
+            // others are left as they are: the bracket straddles the allowance for good.
+            // perf: row PF10652, at most the work of the search so far, or `REFINE`.
+            if open.upper() >= largest.max(*stuck).max(*firm)
+                && let Some(p) = open.points.pop()
+            {
+                let used = budget.used().saturating_sub(*began);
+                if let Some(b) = open
+                    .read(field, &p, used, budget, stop)
+                    .map_err(undecided)?
+                {
+                    if b.lower > lower.0 {
+                        *lower = (b.lower, p.a.0);
+                    }
+                    *firm = firm.max(b.upper.min(p.upper));
+                } else {
+                    *firm = p.upper;
+                    open.points.clear();
+                    open.kept = false;
+                }
+                continue;
             }
             if let Some(n) = narrowing
                 && budget.used() >= n.next
@@ -997,7 +1177,7 @@ impl<F: Field> Search<F> {
             let past = match aim {
                 Aim::Against(a) => Some(a),
                 Aim::Decide { allowance, width } => {
-                    let near = round_down(*upper_pts - width);
+                    let near = round_down(upper_pts - width);
                     (lower.0 < near).then(|| allowance.min(near))
                 }
                 Aim::Width(_) | Aim::Bound { .. } => None,
@@ -1005,8 +1185,8 @@ impl<F: Field> Search<F> {
             if let Some(a) = past {
                 let used = budget.used();
                 let held = match aim {
-                    Aim::Decide { allowance, .. } => *upper_pts > allowance,
-                    _ => *upper_pts > a,
+                    Aim::Decide { allowance, .. } => upper_pts > allowance,
+                    _ => upper_pts > a,
                 };
                 if held {
                     let over = largest - a;
@@ -1095,7 +1275,11 @@ impl<F: Field> Search<F> {
             if bm.lower > lower.0 {
                 *lower = (bm.lower, m);
             }
-            *upper_pts = upper_pts.max(bm.upper);
+            if open.kept && field.open(bm) {
+                open.push(m, mark, bm.upper);
+            } else {
+                *firm = firm.max(bm.upper);
+            }
             for (x, y) in [(p.a, (m, mark)), ((m, mark), p.b)] {
                 let upper = field.over(x, y, budget, stop).map_err(undecided)?;
                 if upper > lower.0 {
@@ -4225,8 +4409,6 @@ struct Ask {
     width: f64,
     allowance: Option<f64>,
     enough: Option<f64>,
-    /// Outer allowance and inner target for a decision held up by a point.
-    refine: Option<(f64, f64)>,
 }
 
 impl Ask {
@@ -4237,31 +4419,27 @@ impl Ask {
             width,
             allowance: None,
             enough,
-            refine: None,
         }
     }
 
-    /// The point precision is normally sufficient. But far from the
-    /// origin the working floor can exceed the width the caller needs.
-    fn nested(aim: Aim, scale: f64) -> Self {
-        let width = aim.inner(scale);
-        let refine = match aim {
-            Aim::Decide {
-                allowance,
-                width: outer,
-            } if outer * 0.25 > 0.0 && width > outer * 0.25 => Some((allowance, outer * 0.25)),
-            _ => None,
+    /// What a point of a curve pair is read to where it holds up [`Aim::Decide`]: a side of
+    /// the allowance, else a quarter of the width, which its rounding at `scale` kept
+    /// [`Aim::inner`] from asking. `None` where a point is read as narrow already.
+    fn finer(aim: Aim, scale: f64) -> Option<Self> {
+        let Aim::Decide { allowance, width } = aim else {
+            return None;
         };
-        Self {
-            refine,
-            ..Self::enough(width, aim.point_enough())
-        }
+        let target = width / 4.0;
+        (target > 0.0 && aim.inner(scale) > target).then(|| Self {
+            allowance: Some(allowance),
+            ..Self::enough(target, aim.point_enough())
+        })
     }
 
     /// Whether the bracket `[0, reached]` (the distance at one point of the curve) is
     /// already the answer: as narrow as asked, within the allowance, or at most `enough`.
     fn settled(self, reached: f64) -> bool {
-        reached <= self.refine.map_or(self.width, |(_, target)| target)
+        reached <= self.width
             || self.allowance.is_some_and(|a| reached <= a)
             || self.enough.is_some_and(|e| reached <= e)
     }
@@ -4459,34 +4637,7 @@ fn nearest_from<C: AsRef<[f64]>>(
         lower: (-b.upper).max(0.0),
         upper: -b.lower,
     };
-    let mut run = || {
-        let mut s = Search::start(field, runs, given, budget, stop)?;
-        let (b, t) = s.run(ask.aim(), budget, stop)?;
-        // A point's upper end stays in the outer bracket forever.
-        // Splitting the outer curve cannot repair an inner bracket
-        // straddling its allowance. Continue the same nearest search
-        // only where the point can still hold up that decision.
-        if let Some((allowance, target)) = ask.refine
-            && -b.upper <= allowance
-            && !ask.settled(-b.lower)
-            && b.width() > target
-        {
-            s.narrowing = Some(Narrowing {
-                began: s.began,
-                next: budget.used(),
-                width: f64::INFINITY,
-            });
-            return match s.run(Aim::Width(target), budget, stop) {
-                Err(GapError::Undecided {
-                    why: Short::Precision,
-                    ..
-                }) => Ok((b, t)),
-                other => other,
-            };
-        }
-        Ok((b, t))
-    };
-    match run() {
+    match search_from(field, runs, given, ask.aim(), budget, stop) {
         Ok((b, t)) => Ok((flip(b), t)),
         Err(GapError::Undecided {
             reached,
@@ -4674,7 +4825,6 @@ pub fn point_curve_gap(
         width: search,
         allowance,
         enough: None,
-        refine: None,
     };
     let (b, _) = nearest(p, curve, r, ask, None, budget, stop).map_err(|why| {
         undecided(
@@ -4787,7 +4937,12 @@ struct CurveCurve<'a> {
     a: &'a Curve,
     b: &'a Curve,
     b_range: (f64, f64),
-    ask: Ask,
+    width: f64,
+    /// A point's distance at or under this needs no lower end ([`Aim::point_enough`]).
+    enough: Option<f64>,
+    /// Where a point is read only to a rounding wider than [`Aim::Decide`]'s width needs: the
+    /// ask a point that holds up the decision is read by ([`Field::refined`]).
+    finer: Option<Ask>,
     /// A piece bound at or under this is never cut: the aim is met below it.
     fine: f64,
 }
@@ -4806,7 +4961,15 @@ impl Field for CurveCurve<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
-        nearest(p, self.b, self.b_range, self.ask, None, budget, stop)
+        nearest(
+            p,
+            self.b,
+            self.b_range,
+            Ask::enough(self.width, self.enough),
+            None,
+            budget,
+            stop,
+        )
     }
 
     /// The inner search seeded with the nearest parameter of `a(t)` guessed from the
@@ -4823,7 +4986,47 @@ impl Field for CurveCurve<'_> {
     ) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
         let seed = self.foot(t, sa + (sb - sa) * ((t - ta) / (tb - ta)));
-        nearest(p, self.b, self.b_range, self.ask, seed, budget, stop)
+        nearest(
+            p,
+            self.b,
+            self.b_range,
+            Ask::enough(self.width, self.enough),
+            seed,
+            budget,
+            stop,
+        )
+    }
+
+    fn open(&self, b: Bracket) -> bool {
+        self.finer.is_some_and(|k| {
+            b.width() > k.width && k.allowance.is_some_and(|a| b.exceeds(a).is_none())
+        })
+    }
+
+    /// The distance read at the mark `s`, the point's nearest so far, shows the rounding any
+    /// reading has here: where that alone straddles the allowance, wider than the width
+    /// needed, no search of `b` closes it, and none is made.
+    fn refined(
+        &self,
+        t: f64,
+        s: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Bracket>, Short> {
+        let Some(ask) = self.finer else {
+            return Ok(None);
+        };
+        budget.charge(1).map_err(Short::Exhausted)?;
+        let g = self.gap(t, s);
+        let here = Bracket {
+            lower: g.lo.max(0.0),
+            upper: g.hi,
+        };
+        if self.open(here) {
+            return Ok(None);
+        }
+        let p = ivl3(self.a.point_over(Ivl::from(t)));
+        nearest(p, self.b, self.b_range, ask, Some(s), budget, stop).map(|(b, _)| Some(b))
     }
 
     /// The smallest of three correspondences' bounds: `s` linear between the ends'
@@ -5160,7 +5363,9 @@ pub fn curve_curve_gap(
         a,
         b,
         b_range,
-        ask: Ask::nested(aim, scale),
+        width: aim.inner(scale),
+        enough: aim.point_enough(),
+        finer: Ask::finer(aim, scale),
         fine: aim.fine(),
     };
     distance(search(&field, &curve_cuts(a, lo, hi), aim, budget, stop))
