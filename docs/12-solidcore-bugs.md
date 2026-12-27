@@ -3265,7 +3265,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore: `(3, 3, 2)`, from a negative number cast to an unsigned one. Grids near the limit of `f64` also get infinite cell ends.
 - scx: right.
 - Evidence: `pin_defects::ht_voxels`; `truth_tv14.rs` in `scx-algo`, `a_point_before_the_box_is_in_the_first_voxel`; research 83 §9.
-- Seen: pin 22d4cd3e4c and earlier. Fixed in the pin at #33810 (pin 0c0da31e54): a point before the grid goes to its first cell. The infinite cell ends near the limit of `f64` remain.
+- Seen: pin 22d4cd3e4c and earlier. Fixed in the pin at #33810 (pin 0c0da31e54): a point before the grid goes to its first cell. The infinite cell ends near the limit of `f64` remain, and so does the cast on the other side (run at pin 58b1877ee3): in a box 1e-161 wide with two voxels, the point 2e-7, more than 2^64 voxels past it, goes to the first one; scx puts it in the last.
 
 ### `voxel-corner-pair-lost`
 
@@ -3273,7 +3273,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 - Input: a grid of 2 by 2 by 2 voxels over `[0, 2]^3`; the points `(1 - 1e-7)(1, 1, 1)` and `(1 + 1e-7)(1, 1, 1)`, each with the tolerance 1e-6. Also 3 by 1 by 1 voxels over `[0, 3] x [0, 1] x [0, 1]`; `x = 1.5` with the tolerance 0.6 and `x = 2.125` with 0.1.
 - Truth: one pair in each. The gaps are 3.5e-7 and 0.625; the sums of the tolerances are 2e-6 and 0.7.
-- solidcore: no pair, by reading `geom/hash_table.rs` at ddccd4cd3 (not run); scx's port of the same code gave none before the repair. `ObjsInVoxels::add` enters a point across at most one face on each axis, and never across an edge or a corner.
+- solidcore: no pair in either (run at pin 58b1877ee3): the two points of the first are in the voxels 0, 1, 2, 4 and 7, 6, 5, 3, those of the second in 1, 0 and 2. `ObjsInVoxels::add` (`geom/hash_table.rs`) enters a point across at most one face on each axis, and never across an edge or a corner.
 - scx: right. It enters a point in every voxel that its tolerance reaches, so its lists of voxels, items and capacities are longer.
 - Evidence: `hash_table.rs` in `scx-algo`, `a_pair_across_a_voxel_corner_is_found` and `the_pairs_are_those_of_every_comparison`; `pin_defects::ht_voxels`.
 
