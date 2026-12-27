@@ -48,7 +48,7 @@ use scx_bodyq::face_surface;
 use scx_brep::op::{Removal, Removed, Warning, WarningKind, carry_debts, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
-    FaceSide, FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
+    FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
     ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, CurveError, ParamShift};
@@ -81,6 +81,7 @@ use crate::covered::Outline;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, accuracy_near, recorded};
+use crate::own_crossing::OwnCrossings;
 use crate::standing;
 use pole_pass::Poles;
 use scx_curve::circle_gap::distance_range;
@@ -173,10 +174,6 @@ pub(crate) struct Imprint {
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]): a piece
     /// of one between the mouth's edges lies within the zone of the other (PF2786).
     pub(crate) opened: BTreeSet<[FaceId; 2]>,
-    /// The pieces of each operand edge one face of that operand meets on two fins
-    /// ([`own_contacts`], PF4675), ascending: the result's faces on such a piece stay one
-    /// shell across it.
-    pub(crate) own_contacts: Vec<EdgeId>,
 }
 
 /// The faces of `pieces` whose uv box holds one of `uvs`, in their order; every one where some
@@ -490,6 +487,7 @@ pub(crate) fn imprint(
     b.opened.clone_from(&ff.opened);
     b.crossed.clone_from(&ff.crossed);
     b.far_sides.clone_from(&ff.far_sides);
+    b.walls = Some(&ff.crossings);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
     b.split(found)?;
@@ -513,7 +511,6 @@ pub(crate) fn imprint(
     }
     b.none_lost()?;
     b.past_rims(ff, stop)?;
-    let own_contacts = own_contacts(ops, &b.edges);
     let mut pairs: Vec<(Owed, Vec<EdgeId>)> = ff
         .sampled
         .iter()
@@ -598,7 +595,6 @@ pub(crate) fn imprint(
         spliced_late: Vec::new(),
         proofs: b.proofs,
         opened: ff.opened.clone(),
-        own_contacts,
         draft: b.draft,
         pieces: b.pieces,
         cuts,
@@ -606,63 +602,6 @@ pub(crate) fn imprint(
         points: b.at,
         lying: b.lying,
         folded: b.folded,
-    })
-}
-
-/// The draft pieces of each operand edge that one face of that operand meets on two of its
-/// fins, every face on the edge bounding one solid region of that operand (PF4675): the
-/// face crosses the edge, other faces of its region touching it there (a cradle whose
-/// trough touches its floor along a line, the floor one face across the line through the
-/// plate that joins the two sides).
-///
-/// Ported from the pin's shells: its shell traversal (`split_disconnected_shells`,
-/// `topology/brep/p3.rs`, `tt::shell_traversal`) keeps the pieces of one face in one shell,
-/// so where the operation cuts such a face into pieces that touch only along the edge they
-/// stay one region in one shell. Pieces of distinct faces touching along an edge of four
-/// fins (two pillars once bridged, or a contact the operation made, D5) are two regions, as
-/// the pin writes them. [`crate::build`]'s shells join the faces across these pieces only.
-///
-/// Its work: one pass over each operand's edges; the faces of an edge of four fins or more
-/// compared only there.
-fn own_contacts(ops: Operands<'_>, edges: &BTreeMap<(Side, EdgeId), Vec<Piece>>) -> Vec<EdgeId> {
-    let mut out = Vec::new();
-    for side in Side::BOTH {
-        let body = ops.of(side);
-        for e in body.edges() {
-            if e.fins().len() < 4 {
-                continue;
-            }
-            let mut faces: Vec<FaceId> = e.fins().map(|fin| fin.face).collect();
-            faces.sort_unstable();
-            if faces.windows(2).any(|w| matches!(w, [a, b] if a == b)) && one_region(body, &faces) {
-                let pieces = edges.get(&(side, e.id())).into_iter().flatten();
-                out.extend(pieces.map(|p| p.edge));
-            }
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
-/// Whether every face of `faces` bounds one and the same solid region of `body` on exactly
-/// one side ([`own_contacts`]): a face crossing a line other solids touch it along (a pin
-/// lying on a block) parts regions there, and stays out.
-fn one_region(body: &scx_brep::Brep, faces: &[FaceId]) -> bool {
-    let mut region: Option<RegionId> = None;
-    faces.iter().all(|&f| {
-        let Some(face) = body.face(f) else {
-            return false;
-        };
-        let mut solid = [FaceSide::Front, FaceSide::Back]
-            .into_iter()
-            .map(|s| face.shell(s).region())
-            .filter(|r| r.is_solid() && !r.is_outside())
-            .map(scx_brep::Region::id);
-        match (solid.next(), solid.next()) {
-            (Some(r), None) => *region.get_or_insert(r) == r,
-            _ => false,
-        }
     })
 }
 
@@ -868,6 +807,8 @@ struct Build<'a> {
     /// The pairs a side of one stands for the section of past half the coincidence off the
     /// other ([`FaceFace::far_sides`]), `a`'s face first: [`Build::fit_proofs`] reads them.
     far_sides: Vec<[FaceId; 2]>,
+    /// The walls decided to cross in two lines: [`Build::lens_apart`] reads the curves they close on.
+    walls: Option<&'a OwnCrossings>,
     /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
     /// basis and the kept edges, for [`Imprint::decided`].
     decided: Vec<(Basis, Vec<EdgeId>)>,
@@ -902,6 +843,7 @@ impl<'a> Build<'a> {
             opened: BTreeSet::new(),
             crossed: BTreeSet::new(),
             far_sides: Vec::new(),
+            walls: None,
             decided: Vec::new(),
         }
     }
@@ -3819,7 +3761,12 @@ impl Build<'_> {
                             apart.contains(&if p < q { [p, q] } else { [q, p] })
                                 || self.crevice_walls(p, q)
                         },
-                        &|x, r| self.lens_apart(x, r, flat, zone),
+                        &|x, r, tied| {
+                            let closing = self.closing_side(x, r);
+                            let apart = || self.lens_apart(x, r, flat, zone);
+                            closing.or_else(|| tied.then(apart).flatten())
+                        },
+                        &|x, r| !plane && self.crosses_once(x, r, zone),
                         &|x, r, n| {
                             if plane {
                                 self.lines_lens(x, r, n)
@@ -4030,6 +3977,77 @@ impl Build<'_> {
         })
     }
 
+    /// Whether the edges of `x` and `r`, leaving or reaching one vertex, are proved to share no point
+    /// but that one: one is a conic and the other runs straight across the conic's plane, meets it within
+    /// `zone` of the vertex and ends more than `zone` off it. It meets the plane once, so between the
+    /// two there is no lens for [`lens_touch`] to read, whatever the conic's curvature: their
+    /// directions order them (PF9275: a cone's seam and the ellipse a plane cuts beside the apex,
+    /// whose radius is about the zone; the point where the curvatures have them meet again is on the
+    /// cone's far side). `false` where rounding leaves it open. Asked on a curved face only: on a plane
+    /// one a conic in another plane is no section of the face but lies near it, as a ball's seam along
+    /// a wall does (PF8331), and meets the line again as the face sees them.
+    ///
+    /// The straight edge is read as it is stored, from its end at the vertex and by its own first
+    /// derivative enclosed over all of it. A net is not read as a line: that is a promotion an
+    /// operation may have turned off (docs/research/112), and the line's origin, at parameter zero, may be
+    /// too far out to carry a height of the zone's size.
+    // perf: one derivative enclosure and two points, where the curvatures alone read a touch.
+    fn crosses_once(&self, x: &Half, r: &Half, zone: f64) -> bool {
+        // the vertex itself: each curve's own point there may stand its own way off it
+        let Some(at) = self.draft.vertex(x.from).map(scx_brep::Vertex::point) else {
+            return false;
+        };
+        let once = |line: &EdgeGeom, conic: &EdgeGeom| {
+            let EdgeShape::Curve { curve, interval } = &line.shape else {
+                return None;
+            };
+            let EdgeShape::Curve { curve: conic, .. } = &conic.shape else {
+                return None;
+            };
+            if !matches!(curve, Curve::Line(_) | Curve::Nurbs(_)) {
+                return None;
+            }
+            let frame = match conic {
+                Curve::Circle(c) => c.frame(),
+                Curve::Ellipse(c) => c.frame(),
+                Curve::Hyperbola(c) => c.frame(),
+                Curve::Parabola(c) => c.frame(),
+                _ => return None,
+            };
+            let over = |p: Point3| p.map(Ivl::from);
+            let (o, n) = (over(frame.origin()), frame.z().as_vec().map(Ivl::from));
+            // the conic's own points stand off its plane by their rounding
+            let slack = crate::guard::coordinate_rounding(at.distance(frame.origin()));
+            let height = |p: Point3<Ivl>| (p - o).dot(n) + Ivl::new(-slack, slack);
+
+            let [lo, hi] = [interval.min(), interval.max()];
+            let off = |t: f64| curve.point(t).distance(at);
+            let (near, far) = if off(lo) <= off(hi) {
+                (lo, hi)
+            } else {
+                (hi, lo)
+            };
+            let [first] = curve.enclose_derivs_over::<1>(Ivl::new(lo, hi)).d;
+            let rate = first.dot(n);
+            // no farther than this off the straight line it starts along
+            let wide = first.map(|c| (Ivl::from(c.hi) - Ivl::from(c.lo)).mag());
+            let long = Ivl::from(hi) - Ivl::from(lo);
+            let bent = (wide.map(Ivl::from).norm() * long).hi;
+            if rate.mig() <= 0.0 || bent > 0.5 * zone {
+                return None;
+            }
+
+            let from = curve.point_over(Ivl::from(near));
+            let hit = from + first * (-height(from) / rate);
+            let past = height(curve.point_over(Ivl::from(far))).mig() > zone;
+            Some(past && (hit - over(at)).norm().hi <= zone)
+        };
+        let Some((gx, gr)) = self.geometry(x.edge).zip(self.geometry(r.edge)) else {
+            return false;
+        };
+        once(gx, gr).or_else(|| once(gr, gx)).unwrap_or(false)
+    }
+
     /// Where the half-edges `x` and `r` join the same two vertices along two edges (the two
     /// bound a lens) and one of the two is proved wholly off the plane the other lies in,
     /// reaching past the zone there, so that they cannot meet between their ends (a rim past
@@ -4152,6 +4170,47 @@ impl Build<'_> {
                 )
             })
         })
+    }
+
+    /// Where the half-edges `x`, leaving a vertex, and `r`, leaving it or arriving, are pieces of a rim
+    /// and of the curve a lens closes on past it ([`Self::closes_past`]): `x`'s point and `r`'s at one
+    /// distance from their own ends there, from `r`'s end, a quarter as far as the shorter reaches. The curve
+    /// is on one side of the rim between the lens's two corners, so the side read anywhere is its side
+    /// all along. The directions at the vertex do not say it: the merge put on one point a corner of the
+    /// rim and the curve's crossing beside it, up to the resolution apart, and from there on to the
+    /// lens's corner the two draw together.
+    fn closing_side(&self, x: &Half, r: &Half) -> Middles {
+        if x.edge == r.edge || !self.closes_past(x.edge, r.edge) {
+            return None;
+        }
+        let d = 0.25 * (x.end - x.start).length().min((r.end - r.start).length());
+        let (xe, xc) = self.chord_at(x, true, d, REACH)?;
+        let (re, rc) = self.chord_at(r, r.from == x.from, d, REACH)?;
+        let xs = (xe + xc) - re;
+        // Running opposite ways from the vertex, they are told apart by their directions.
+        (xs.dot(rc) > 0.0).then_some((xs, rc))
+    }
+
+    /// Whether one of the draft edges `p` and `q` is a piece of a wall's rim and the other a piece of
+    /// the curve the lens of that wall and another closes on past the rim, proved to stand on its far
+    /// side all along ([`OwnCrossings::closes_past`], PF7022).
+    // perf: only where two walls cross in two lines with something past a rim; a scan of the face cuts and
+    // operand pieces for each two edges at a traced vertex.
+    fn closes_past(&self, p: EdgeId, q: EdgeId) -> bool {
+        let Some(walls) = self.walls.filter(|w| w.closes()) else {
+            return false;
+        };
+        let past = |rim: EdgeId, curve: EdgeId| {
+            let on = self.lies_on(curve);
+            let of = |side: Side| on.iter().filter(move |x| x.0 == side).map(|x| x.1);
+            self.edges
+                .iter()
+                .filter(|(_, ps)| ps.iter().any(|p| p.edge == rim))
+                .any(|(&(side, e), _)| {
+                    of(Side::A).any(|f| of(Side::B).any(|g| walls.closes_past(side, e, [f, g])))
+                })
+        };
+        past(p, q) || past(q, p)
     }
 
     /// Whether a line and a circle joining the same two vertices (`x`'s, the edges `gx` and
@@ -4653,7 +4712,11 @@ fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanErr
 ///
 /// The budget's exhaustion, a stop's cancel, and the search's own fault as
 /// [`BooleanDefect::EdgeGap`]: none of them is a measurement.
-const fn reached_by(edge: EdgeId, reached: Bracket, why: Short) -> Result<Bracket, BooleanError> {
+pub(crate) const fn reached_by(
+    edge: EdgeId,
+    reached: Bracket,
+    why: Short,
+) -> Result<Bracket, BooleanError> {
     match why {
         Short::Precision => Ok(reached),
         Short::Exhausted(e) => Err(BooleanError::of_budget(e)),
@@ -5067,6 +5130,9 @@ type Best = (usize, f64, Option<f64>, Option<f64>, f64);
 /// refuse built cases whose two curves cross close to the vertex, where the directions are
 /// right (a box face beside a sphere's poles, a hole's rim a hair inside a top rim, a drill
 /// grazing a cut ball's seam vertex: six tests of the scx-boolean program).
+///
+/// A touch is read from the curvatures only where the two may meet again: not where
+/// `crosses_once` ([`Build::crosses_once`]).
 fn next(
     halves: &[Half],
     h: usize,
@@ -5075,7 +5141,8 @@ fn next(
     zone: f64,
     chord_at: &dyn Fn(&Half, bool, f64, f64) -> Chord,
     crevice_walls: &dyn Fn(EdgeId, EdgeId) -> bool,
-    lens_apart: &dyn Fn(&Half, &Half) -> Middles,
+    lens_apart: &dyn Fn(&Half, &Half, bool) -> Middles,
+    crosses_once: &dyn Fn(&Half, &Half) -> bool,
     lines_lens: &dyn Fn(&Half, &Half, Vec3) -> Option<bool>,
 ) -> Option<usize> {
     let at = halves.get(h)?;
@@ -5155,11 +5222,13 @@ fn next(
         // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
         // (else the chord) says on which side of it the candidate leaves.
         let along = tan < tie || tan > TAU - tie;
-        let tied = along || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone);
+        let tied = along
+            || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone) && !crosses_once(x, at);
         // A lens whose curves are proved apart between its ends (PF3331): its side is the
         // one its middles stand on, not the end jets' (whose curvatures read it as a touch
         // that crosses back, putting the trace outside its rim).
-        let apart = if tied { lens_apart(x, at) } else { None };
+        // A rim and the curve a lens closes on past it are read there tied or not (PF7022).
+        let apart = lens_apart(x, at, tied);
         // Directions apart but read as a touch by the curvatures alone (`lens_touch`): the
         // touch is that the curves cross again within the zone, which only the curvatures
         // being constant that far makes so. Where they part past the zone, they are read
@@ -5216,18 +5285,26 @@ fn next(
         };
         // Among tied directions, the more a candidate turns counter-clockwise, the smaller
         // its clockwise angle.
+        let closing = best
+            .and_then(|(bi, ..)| lens_apart(x, halves.get(bi)?, false))
+            .map(|(xs, bs)| {
+                let r = way_back();
+                clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
+            });
         let better = match best {
+            _ if closing.is_some() => closing == Some(true),
             None => true,
             Some((bi, bt, bo, bc, bs))
                 if (tan - bt).abs() < TIE + x.out_slack + bs
-                    || lens_touch(tan - bt, out_turn, bo, zone) =>
+                    || lens_touch(tan - bt, out_turn, bo, zone)
+                        && !halves.get(bi).is_some_and(|b| crosses_once(x, b)) =>
             {
                 let b = halves.get(bi)?;
                 let along = (tan - bt).abs() < TIE + x.out_slack + bs;
                 // Two candidates bounding a lens proved apart (PF3331): by their middles.
                 // Where the two are read as a touch by their curvatures alone, by where they
                 // part past the zone first, as against the way back above (PF3393).
-                let sides = lens_apart(x, b)
+                let sides = lens_apart(x, b, true)
                     .or_else(|| (!along).then(|| parted((x, true), (b, true))).flatten());
                 if let Some((xs, bs)) = sides {
                     let r = way_back();

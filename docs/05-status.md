@@ -1045,7 +1045,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a whole-edge enclosure of the two faces' normals and normal curvatures along the edge (for a procedural face, of its normal along its use, so `tangent_all_along` proves these edges as it does analytic and NURBS ones). No Prove arm yet: pending.
 - Pin method: `crates/kernel-solidcore/src/smooth_edges.rs::join` (application code)
-- Sites: 1: `scx-bodyq/src/hidden_join.rs (smooth)`
+- Sites: 2: `scx-bodyq/src/hidden_join.rs (smooth)`, `scx-local/src/swept.rs (is_rail)`
 - Cases: none
 
 ### `InradiusGrid`
@@ -1479,7 +1479,7 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 ### `LeaveCross`
 
 - Class: `decision`
-- Proof deferred: each crossing of an analytic face, a fence or an iso line narrowed by a proved slope and interval Newton on certified stations, and each NURBS crossing's Newton on certified stations, which scx has under Prove; a re-run under `Proofs::Prove` replaces the leave.
+- Proof deferred: each crossing of an analytic face, a fence or an iso line narrowed by a proved slope and interval Newton on certified stations, and each NURBS crossing's Newton on certified stations, which scx has under Prove; a re-run under `Proofs::Prove` replaces the leave. For a crossing read by its side of the edge: its sides proved, and that no excursion between two stations goes over it, which Prove does not have yet (it refuses there).
 - Sites: 1: `scx-blend/src/leave.rs (leave_fenced)`
 
 ### `JoinedGap`

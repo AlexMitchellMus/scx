@@ -312,10 +312,18 @@ fn on_net(net: &NurbsSurface<3>, axis: ParamAxis, [from, to]: [f64; 2]) -> Optio
     let (a, b) = (from.max(lo), to.min(hi));
     let first = knots.iter().find(|&&k| k > lo)?.min(b) - lo;
     let last = hi - knots.iter().rev().find(|&&k| k < hi)?.max(a);
-    if !(first > 0.0 && last > 0.0) {
-        return None;
-    }
-    let t = ((lo - from).max(0.0) / first).max((to - hi).max(0.0) / last);
+    // Finite knots can lie further apart than the number range. Over such a span any share would
+    // read as nothing, so it is declined.
+    let share = |over: f64, span: f64| {
+        let over = over.max(0.0);
+        let share = over / span;
+        (span > 0.0 && span.is_finite() && over.is_finite() && share.is_finite()).then_some(share)
+    };
+    // It runs past, so this is over 0: a share that rounds to nothing or to a subnormal is
+    // raised to the least normal number, which is over it.
+    let t = share(lo - from, first)?
+        .max(share(to - hi, last)?)
+        .max(f64::MIN_POSITIVE);
     // the mean value of the power's slope, at most its last: no digits lost for a small `t`
     let p = net.degree(axis);
     #[allow(clippy::cast_precision_loss)]
@@ -338,7 +346,8 @@ impl Face<'_> {
 
     /// [`Face::net_cover`], cut to the net's domain where the face runs on past an open end, and
     /// how far the face is then from the net over it at most, as a share of the diameter of the
-    /// control points there: 0 where it does not run past.
+    /// control points there: 0 only where it does not run past, or past the cut of a direction with
+    /// a period.
     ///
     /// The uv box and [`Face::uv_cover`] do not tell: both are cut to the domain's open ends. A
     /// loop written on an end passes it by a rounding, and a finished body may run on past one by
@@ -374,7 +383,9 @@ impl Face<'_> {
                 let w = w.points().iter();
                 let (least, most) =
                     w.fold((f64::INFINITY, 0.0_f64), |(a, b), &w| (a.min(w), b.max(w)));
-                let share = size * most / least;
+                // The ratio first: it is 1 or more, whatever the weights' common scale. `size` times
+                // a small weight can round to nothing.
+                let share = size * ((most / least) * (1.0 + 1e-12));
                 if !(least > 0.0 && share <= 0.5) {
                     return None;
                 }
@@ -382,35 +393,6 @@ impl Face<'_> {
             }
         };
         past.is_finite().then_some((uv, past * (1.0 + 1e-12)))
-    }
-
-    /// [`Face::uv_cover`] of a face on a net, not cut where the face runs on past an open end: a
-    /// box holding all of the face, for a caller that reads the net's continuation there. `None`
-    /// for a face on no net.
-    ///
-    /// perf: the loops' stored numbers read once for a side cut to an open end.
-    #[must_use]
-    pub fn net_reach(self) -> Option<Extent2d> {
-        let Surface::Nurbs(net) = self.surface() else {
-            return None;
-        };
-        let (c, whole) = (
-            self.uv_cover()?,
-            Boundary::of(self.rec).uncut_box(self.rec)?,
-        );
-        let side = |axis, cut: f64, whole: f64, above| {
-            let kept = cut == whole
-                || net.period(axis).is_some()
-                || self.uses().all(|u| u.geom().stays(axis, cut, above));
-            if kept { cut } else { whole }
-        };
-        let (u, v) = (ParamAxis::U, ParamAxis::V);
-        Extent2d::from_bounds(
-            side(u, c.x_min(), whole.x_min(), true),
-            side(v, c.y_min(), whole.y_min(), true),
-            side(u, c.x_max(), whole.x_max(), false),
-            side(v, c.y_max(), whole.y_max(), false),
-        )
     }
 
     /// The plane the face lies in, by a point of it and its unit normal out of the solid: its
@@ -459,6 +441,35 @@ impl Face<'_> {
 }
 
 impl<S: Stage> Face<'_, S> {
+    /// [`Face::uv_cover`] of a face on a net, not cut where the face runs on past an open end: a
+    /// box holding all of the face, for a caller that reads the net's continuation there. `None`
+    /// for a face on no net.
+    ///
+    /// perf: the loops' stored numbers read once for a side cut to an open end.
+    #[must_use]
+    pub fn net_reach(self) -> Option<Extent2d> {
+        let Surface::Nurbs(net) = self.surface() else {
+            return None;
+        };
+        let (c, whole) = (
+            self.uv_cover()?,
+            Boundary::of(self.rec).uncut_box(self.rec)?,
+        );
+        let side = |axis, cut: f64, whole: f64, above| {
+            let kept = cut == whole
+                || net.period(axis).is_some()
+                || self.uses().all(|u| u.geom().stays(axis, cut, above));
+            if kept { cut } else { whole }
+        };
+        let (u, v) = (ParamAxis::U, ParamAxis::V);
+        Extent2d::from_bounds(
+            side(u, c.x_min(), whole.x_min(), true),
+            side(v, c.y_min(), whole.y_min(), true),
+            side(u, c.x_max(), whole.x_max(), false),
+            side(v, c.y_max(), whole.y_max(), false),
+        )
+    }
+
     /// A box holding the face's region in uv: the hull of its loops when it has an outer
     /// loop, one window of its surface's domain when it is holes in the whole domain, and
     /// `None` when that is unbounded or a pcurve cannot be enclosed. Filled on first read.
@@ -470,7 +481,7 @@ impl<S: Stage> Face<'_, S> {
     /// [`Face::uv_box`] for a caller that proves something of the whole face from it: nothing
     /// of the face is left out at the cut of a closed net. The uv box takes off what passes the
     /// cut by a rounding's bar, and that bar grows with the parameters: on a net of period 1
-    /// whose knots start at `2^34` it is 0.017, and a face that really runs that far past the
+    /// whose knots stand about `2^45` it is 1/32, and a face that really runs that far past the
     /// cut lost its end there (row `PF7782`). Here a side is put on the cut only where every use
     /// is proved on the near side of it ([`UseGeom::stays`]; the joins between uses are then
     /// too), and is the loops' own enclosure otherwise.
@@ -505,6 +516,52 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_uncut(self) -> Option<Extent2d> {
         Boundary::of(self.rec).uncut_box(self.rec)
+    }
+
+    /// [`Face::uv_cover`] with nothing of the face left out past an open end of its surface
+    /// either, where the surface runs on by its end piece: every other box of a face is cut to
+    /// its surface's domain. A side is on an end only where every use is proved on the near side
+    /// of it ([`UseGeom::stays`]; the face lies within its loops), and is the loops' own
+    /// enclosure otherwise, so a box that passes an end is a face that may (rows `PF7720`,
+    /// `PF8713`). `None` where there is no box or a loop is not enclosed.
+    ///
+    /// perf: at a face that reaches an open end its loops' stored numbers read once, and their
+    /// enclosures once more where one is not proved to stay; nothing for any other face.
+    #[must_use]
+    pub fn uv_whole(self) -> Option<Extent2d> {
+        let over = self.uv_cover()?;
+        let domain = self.rec.surface.domain();
+        let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
+            let ParamDomain::Bounded(d) = d else {
+                return Some((lo, hi));
+            };
+            let on = |k: f64, above: bool| self.uses().all(|u| u.geom().stays(axis, k, above));
+            let below = lo <= d.min() && !on(d.min(), true);
+            let above = hi >= d.max() && !on(d.max(), false);
+            if !below && !above {
+                return Some((lo, hi));
+            }
+            let reach = self.uses().try_fold(Ivl::new(lo, hi), |all, u| {
+                let p = match u.geom() {
+                    UseGeom::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
+                    UseGeom::Pcurve { curve, interval } => {
+                        curve.enclose_over(interval.min(), interval.max())
+                    }
+                };
+                let x = match axis {
+                    ParamAxis::U => p.x,
+                    ParamAxis::V => p.y,
+                };
+                (x.lo.is_finite() && x.hi.is_finite()).then(|| all.hull(x))
+            })?;
+            Some((
+                if below { reach.lo } else { lo },
+                if above { reach.hi } else { hi },
+            ))
+        };
+        let (u0, u1) = side(ParamAxis::U, domain.u, over.x_min(), over.x_max())?;
+        let (v0, v1) = side(ParamAxis::V, domain.v, over.y_min(), over.y_max())?;
+        Extent2d::from_bounds(u0, v0, u1, v1)
     }
 
     /// The extent the face's region actually reaches in uv: [`FaceRecord::uv_extent`].
@@ -765,7 +822,52 @@ pub(crate) fn vertex_box(v: &VertexRecord, resolution: Resolution) -> Option<Ext
 mod tests {
     use super::*;
     use scx_curve::{AngleLine2, arcs::Arcs};
-    use scx_num::{extent1d::Extent1d, frame::Sense};
+    use scx_num::{extent1d::Extent1d, frame::Sense, rational::scale_by_pow2};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    /// A flat net 16 by 1 whose first direction has the knots `[lo, lo, hi, hi]`.
+    fn flat_net(lo: f64, hi: f64) -> NurbsSurface<3> {
+        let points = vec![[0., 0., 0.], [0., 1., 0.], [16., 0., 0.], [16., 1., 0.]];
+        NurbsSurface::new(
+            KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap(),
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+            Net::new(2, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// An eighth of the span past either end, over the widest span whose length is a number and
+    /// over one twice as wide, whose length is not.
+    #[test]
+    fn a_span_longer_than_the_number_range_is_declined() {
+        for (exp, answered) in [(1022, true), (1023, false)] {
+            let h = scale_by_pow2(1., exp);
+            let net = flat_net(-h, h);
+            for asked in [[-1.25 * h, h], [-h, 1.25 * h]] {
+                let got = on_net(&net, ParamAxis::U, asked);
+                assert_eq!(got.is_some(), answered, "2^{exp}, {asked:?}");
+                if let Some((kept, size)) = got {
+                    assert_eq!(kept, [-h, h]);
+                    assert!((0.25..=0.25 * (1. + 1e-11)).contains(&size), "{size:e}");
+                }
+            }
+        }
+    }
+
+    /// The least number past either end of a span of 16: the share rounds to nothing, and what is
+    /// told is still over it.
+    #[test]
+    fn a_share_that_rounds_to_nothing_is_told_as_a_positive_number() {
+        let least = f64::from_bits(1);
+        assert_eq!(least / 16., 0.);
+        for (lo, hi, asked) in [(0., 16., [-least, 16.]), (-16., 0., [-16., least])] {
+            let (kept, size) = on_net(&flat_net(lo, hi), ParamAxis::U, asked).unwrap();
+            assert_eq!(kept, [lo, hi]);
+            assert!((f64::MIN_POSITIVE..1e-300).contains(&size), "{size:e}");
+        }
+    }
 
     #[test]
     fn a_single_arc_inside_its_patch_and_one_reaching_beyond_it() {

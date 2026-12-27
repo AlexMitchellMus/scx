@@ -14,12 +14,13 @@ use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_bodyq::{nurbs_twin, nurbs_twin_of};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::Scope;
 use scx_make::loft::{Loft, Section as Profile, loft};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -220,11 +221,10 @@ fn both_rims_are_chamfered_onto_a_hollow_end() {
 }
 
 /// The slit's far wall bends in the section (a cylinder of radius 20 along `x` through its rim
-/// and its foot). The fixed offsets the trace takes there put the feet short of the 3 asked
-/// along the faces, 46 mm3 too little taken off: refused until such a chamfer is held from its
-/// edge (row `PF5465`).
+/// and its foot): the foot there stands the 3 asked along the wall's arc (row `PF9050`). Refused
+/// before, when the trace took one ball's feet, 46 mm3 too little off.
 #[test]
-fn a_chamfer_whose_net_wall_bends_across_the_rim_is_refused() {
+fn a_chamfer_whose_net_wall_bends_across_the_rim_keeps_its_distances() {
     let (rho, chord) = (20.0_f64, 2.0_f64);
     // the wall's axis, level with the slit's middle
     let yc = 5.0 - (rho * rho - chord * chord).sqrt();
@@ -234,14 +234,22 @@ fn a_chamfer_whose_net_wall_bends_across_the_rim_is_refused() {
         BooleanOp::Intersect,
     );
     let body = hollow_ended(&pocket);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = chamfered(&body, &RIMS, 3.0, proofs);
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {:?}",
-            got.map(|b| b.done.body.faces().count())
-        );
-    }
+    let end = |z: f64| 159.5 - (1e4 - z * z).sqrt();
+    let wall = |z: f64| yc + (rho * rho - (z - 8.0) * (z - 8.0)).sqrt();
+    // 3 down the wall's arc from the rim, and the line from there to 3 along the top
+    let turn = fmath::atan2(chord, 5.0 - yc) - 3.0 / rho;
+    let foot = [yc + rho * fmath::cos(turn), 8.0 + rho * fmath::sin(turn)];
+    let cut = |z: f64| foot[0] + (8.0 - foot[0]) * (z - foot[1]) / (HIGH - foot[1]);
+    let lip = |z: f64| (2.0 - (z - 7.0).max(0.0)).max(0.0);
+    let far = |z: f64| 20.0 - if z < foot[1] { wall(z) } else { cut(z) };
+    let mut levels = [6.0, 7.0, foot[1], 9.0, HIGH];
+    levels.sort_by(f64::total_cmp);
+    let want = simpson(0.0, 6.0, |z| 20.0 * end(z))
+        + levels
+            .windows(2)
+            .map(|k| simpson(k[0], k[1], |z| end(z) * (lip(z) + far(z))))
+            .sum::<f64>();
+    chamfers_to(&body, &RIMS, 3.0, 11, want);
 }
 
 /// What stands on the end face where a region runs on past it is not cut: the region is cut back
@@ -457,7 +465,7 @@ fn an_edge_chamfered_by_an_angle_beside_a_net_rim_keeps_its_angle_in_either_orde
         }),
         section: Section::Chord,
     };
-    let up = scx_num::fmath::tan(angle);
+    let up = fmath::tan(angle);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for (name, asks) in [
             ("rim first", [near.clone(), angled.clone()]),
@@ -482,29 +490,69 @@ fn an_edge_chamfered_by_an_angle_beside_a_net_rim_keeps_its_angle_in_either_orde
     }
 }
 
-/// A net rim asked by a distance and an angle is not proved to keep any distances: refused.
+/// A net rim asked by a distance and an angle, on either of its faces: refused before, as no distance
+/// was proved to be kept, and held at every station since row `PF9077`. Off the far rim, and off the
+/// near one with the distance down the slit, a right triangle of legs 3 and `3 tan 0.5` goes; with the
+/// distance over the thin wall's top, 2 wide, the same less the like one of leg 1 past the side face.
 #[test]
-fn a_net_rim_chamfered_by_an_angle_is_refused() {
+fn a_net_rim_is_chamfered_by_a_distance_and_an_angle() {
     let body = all_nets(&slit());
-    let edge = rim(&body, RIMS[0]);
-    let along = body.edge(edge).unwrap().fins().next().unwrap().face;
-    let ask = BlendAsk {
-        edges: vec![edge],
-        size: Size::Chamfer(Chamfer::DistanceAngle {
-            distance: mm(3.0),
-            angle: 0.5,
-            along,
-        }),
-        section: Section::Chord,
-    };
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = within(proofs, |cx| blend(&body, core::slice::from_ref(&ask), cx));
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {:?}",
-            got.map(|b| b.done.body.faces().count())
-        );
+    let tan = fmath::sin(0.5) / fmath::cos(0.5);
+    let mut tops = 0;
+    for y in RIMS {
+        let edge = rim(&body, y);
+        for along in body.edge(edge).unwrap().fins().map(|f| f.face) {
+            let flat = body.face(along).unwrap().bounding_box().unwrap();
+            let on_top = flat.z_max() - flat.z_min() < 1.0;
+            let past = on_top && y < 3.0;
+            tops += u32::from(on_top);
+            let (faces, area) = if past {
+                (10, 4.0 * tan)
+            } else {
+                (11, 4.5 * tan)
+            };
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::DistanceAngle {
+                    distance: mm(3.0),
+                    angle: 0.5,
+                    along,
+                }),
+                section: Section::Chord,
+            };
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let name = format!("{y} top {on_top} {proofs:?}");
+                let got = within(proofs, |cx| blend(&body, core::slice::from_ref(&ask), cx))
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                let want = LONG * (20.0 * HIGH - 12.0 - area);
+                holds(&got.done.body, faces, want, proofs, &name);
+                // the whole chamfer lies on the line asked, from end to end of the rim
+                let made: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+                assert_eq!(made.len(), 1, "{name}");
+                let face = got.done.body.face(made[0]).unwrap();
+                let mut seen = [LONG, 0.0];
+                for u in face.uses() {
+                    let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                        panic!("{name}: a collapsed edge");
+                    };
+                    for k in 0..=16 {
+                        let t = interval.min() + interval.length() * f64::from(k) / 16.0;
+                        let q = curve.point(t);
+                        let (over, down) = ((q.y - y).abs(), HIGH - q.z);
+                        let (near, far) = if on_top { (over, down) } else { (down, over) };
+                        let off = far - (3.0 - near) * tan;
+                        assert!(off.abs() < 1e-9, "{name}: {off} off at {q:?}");
+                        seen = [seen[0].min(q.x), seen[1].max(q.x)];
+                    }
+                }
+                assert!(
+                    seen[0].abs() < 1e-9 && (seen[1] - LONG).abs() < 1e-9,
+                    "{name}: {seen:?}"
+                );
+            }
+        }
     }
+    assert_eq!(tops, 2, "each rim by its top and by the slit's wall");
 }
 
 /// A wall ruled from one end to the other, its section straight at every station and turning 11

@@ -17,8 +17,8 @@
 //! one-sided slopes of `g / H^d` have opposite signs (a turning point no derivative's root
 //! shows). Runs of near events are read by the analytic arms' [`classify`]: one tangent at
 //! the nearest turning point, else a crossing at the one root, else a crossing at a lone end.
-//! A run that holds an end, one root and no turn is placed at the end, and also crosses at
-//! its root where that lies farther than `tol` from the end (a grazing crossing, PF1085).
+//! A run placed at an end also crosses at its roots where they lie farther than `tol` from the
+//! end (grazing crossings, PF1085, PF9899).
 //! On a plane, a span whose Bézier points all lie beyond twice `tol` on one side is far
 //! throughout (the hull): its equation is not built, and a knot between two such spans
 //! gives no probe, as every event there would be far and part nothing (74 §55g).
@@ -59,8 +59,8 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use super::strays::{Bends, Motion, Strip, part_strays};
 use super::{
-    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, ROUNDING, Shape, SidePlane, Target,
-    Unresolved, classify, in_order,
+    Beside, Contact, CurveSurfaceHit, Event, Kind, Map, OffSide, OnSurface, ROUNDING, Shape,
+    SidePlane, Target, Turned, Unresolved, classify, in_order, pole_first,
 };
 use crate::certificate::{
     curve_spans, curve_spans_at, curve_spans_sharp, level, max_ratio, ordinary,
@@ -390,7 +390,7 @@ pub(super) fn isolate(
             se,
             (ce.min(), ce.max()),
             tol,
-        )));
+        )?));
     }
     let mut hits = Vec::new();
     for run in events.split(|e| !e.near) {
@@ -398,26 +398,41 @@ pub(super) fn isolate(
             continue;
         };
         if flats.iter().any(|&(a, b)| first.t <= a && b <= last.t) {
-            for t in clip(c, &spans, target, se, (first.t, last.t), tol) {
+            for t in clip(c, &spans, target, se, (first.t, last.t), tol)? {
                 hits.push(CurveSurfaceHit::Overlap { t });
             }
         } else if let Some((t, contact)) = classify(run, false) {
-            let point = c.point(t);
-            if let Some(uv) = uv_near(target, point, t, se, tol)? {
+            let pole = target.pole_beside(
+                c,
+                run,
+                (t, contact),
+                &Beside {
+                    placed: &|t| placed(target, &spans, c.point(t), t),
+                    place: &|t| (ce.min()..=ce.max()).contains(&t).then_some(t),
+                    period: None,
+                    stays: &|a, b| {
+                        let over = (a.min(b), a.max(b));
+                        hull(&spans, over, |_, p| {
+                            p.is_some_and(|p| target.at_pole(p, 0.0, tol))
+                        })
+                    },
+                },
+                tol,
+            );
+            let read = pole_first(pole, t, |t| uv_near(target, &spans, c.point(t), t, se, tol))?;
+            if let Some((t, uv)) = read {
                 hits.push(CurveSurfaceHit::Point {
                     t,
                     uv,
-                    point,
+                    point: c.point(t),
                     contact,
                 });
             }
-            // The run's one sign change, where the end stood for it but lies farther than
-            // `tol` from it: a grazing crossing of its own (PF1085).
-            if let Some(r) = passed_crossing(c, target, run).filter(|&r| r != t) {
+            // The run's sign changes, where the end stood for them but they lie farther than `tol`
+            // from it: grazing crossings of their own (PF1085, PF9899).
+            for r in passed_crossings(c, target, run, t, tol) {
                 let at = c.point(r);
-                if (at - point).length() > tol
-                    && let Some(uv) = uv_near(target, at, r, se, tol)?
-                {
+                if let Some(uv) = uv_near(target, &spans, at, r, se, tol)? {
                     hits.push(CurveSurfaceHit::Point {
                         t: r,
                         uv,
@@ -445,34 +460,71 @@ pub(super) fn isolate(
     Ok(OnSurface::Leaves(hits))
 }
 
-/// The lone root of a run that holds an end of the extent and no turning point: `g` changes
-/// sign there once (a simple root, no turn beside it), so the curve passes through the
-/// surface. [`classify`] places the run's hit at the end (an arc that starts a hair inside
-/// a circle meets it at its start); where the root lies farther than the tolerance from
-/// that end, the curve crosses the surface there too, and the caller keeps both (PF1085: a
-/// rim edge that starts within reach of a face it grazes and crosses it 3.5e-3 on).
+/// The roots of a run whose hit [`classify`] placed at the end `t` of the extent, where they lie
+/// farther than `tol` from it: `g` changes sign at each, so the curve passes through the surface
+/// there. The end stands for the run no farther than the tolerance (an arc that starts a hair
+/// inside a circle meets it at its start); past that the curve crosses the surface at a place of
+/// its own, and the caller keeps both (PF1085: a rim edge that starts within reach of a face it
+/// grazes and crosses it 3.5e-3 on). So too where the curve turns farther on and comes back, all
+/// within the tolerance (PF9899: a crease of two rounds that ends 8e-10 off a third, crosses it
+/// 3.5e-5 on, dips 2.2e-9 and leaves it 4e-4 on): the touch is at the end, which says nothing of
+/// the crossings.
 ///
-/// The sign change is the curve's only where the end's distance from the surface is beyond
-/// the rounding of an event's distance ([`distance_rounding`]): with no turn in the run, `g`
-/// is monotone from the end to the root, so the curve between them stays within the tolerance
-/// (module `strays`) and keeps to one side. An end on the surface to rounding is where the curve meets it,
-/// and a root farther on is that rounding, not a crossing (PF3516: a round's rim tangent to a
-/// plane at its start vertex, 1e5 from the origin, read a root 1.17e-5 on, a hair past the
-/// reach, where the rim's height above the plane, 1.1e-11, meets the rounding of its
-/// coordinates).
-fn passed_crossing(c: &Curve, target: &Target, run: &[Event]) -> Option<f64> {
-    if run.iter().any(|e| e.kind == Kind::Turn) {
-        return None;
+/// Each root is asked beside its neighbours along the curve alone:
+/// - a neighbour root within the tolerance makes the two one place, a touch, which the run's own hit
+///   stands for; a root farther along is another place, and stays;
+/// - an end or a turn next to it no farther from the surface than the rounding of an event's distance
+///   ([`distance_rounding`]) says nothing of the side the curve is on there. Elsewhere `g` is monotone
+///   from it to the root, so the curve between keeps to one side. Two roots with no turn between them
+///   are rounding too.
+///
+/// The way from the end to the nearest root holds no turn. An end where the curve turns, or a turn
+/// between, is a touch of its own, which the end stands for with the root past it: the foot of a rim
+/// tangent to a wall 9e-7 off it crosses the wall 3e-3 on, and a cylinder's side edge 7e-11 off its
+/// touch 2.8e-5 on (PF1731).
+///
+/// An end `t` on the surface to rounding is where the curve meets it, and a root farther on is that
+/// rounding, not a crossing (PF3516: a round's rim tangent to a plane at its start vertex, 1e5 from the
+/// origin, read a root 1.17e-5 on, a hair past the reach, where the rim's height above the plane,
+/// 1.1e-11, meets the rounding of its coordinates).
+// perf: one point of the curve per root and one per turn or end beside it, in the run's order
+fn passed_crossings(c: &Curve, target: &Target, run: &[Event], t: f64, tol: f64) -> Vec<f64> {
+    let told = |e: &Event| e.distance > distance_rounding(c, target, e.t);
+    if !run
+        .iter()
+        .any(|e| e.kind == Kind::End && e.t == t && told(e))
+    {
+        return Vec::new();
     }
-    let end = run.iter().find(|e| e.kind == Kind::End)?;
-    if end.distance <= distance_rounding(c, target, end.t) {
-        return None;
+    let way = |e: &Event| (e.t - t).abs();
+    let nearest = |kind: Kind| {
+        let of = run.iter().filter(|e| e.kind == kind).map(way);
+        of.fold(f64::INFINITY, f64::min)
+    };
+    if nearest(Kind::Turn) <= nearest(Kind::Root) {
+        return Vec::new();
     }
-    let mut roots = run.iter().filter(|e| e.kind == Kind::Root);
-    match (roots.next(), roots.next()) {
-        (Some(r), None) => Some(r.t),
-        _ => None,
+    let start = c.point(t);
+    // a knot's probe says nothing of where the curve turns or crosses
+    let run: Vec<&Event> = run.iter().filter(|e| e.kind != Kind::Probe).collect();
+    let roots: Vec<(usize, f64, Point3)> = run
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == Kind::Root && e.t != t)
+        .map(|(i, e)| (i, e.t, c.point(e.t)))
+        .collect();
+    let mut own = Vec::new();
+    for (k, &(i, r, at)) in roots.iter().enumerate() {
+        let beside = [k.checked_sub(1), k.checked_add(1)];
+        let mut beside = beside.into_iter().flatten().filter_map(|k| roots.get(k));
+        let alone = beside.all(|n| n.2.distance(at) > tol);
+        let events = [i.checked_sub(1), i.checked_add(1)];
+        let mut events = events.into_iter().flatten().filter_map(|i| run.get(i));
+        if alone && at.distance(start) > tol && events.all(|e| e.kind != Kind::Root && told(e)) {
+            own.push(r);
+        }
     }
+    own
 }
 
 /// On a plane, a bound on the curve's height above it over `ce` and the rounding of an
@@ -527,7 +579,7 @@ pub(super) fn clip_whole(
     target: &Target,
     se: &Extent2d,
     tol: f64,
-) -> Vec<Extent1d> {
+) -> Result<Vec<Extent1d>, SurfaceError> {
     clip(
         c,
         &spans_over(n, ce, target),
@@ -1044,20 +1096,45 @@ fn merge_ends(hits: &mut Vec<CurveSurfaceHit>, ce: &Extent1d) {
     }
 }
 
-/// [`Target::uv_near`] of the curve's point `p` at `t`, whose own rounding goes with its place in
-/// the model.
+/// The curve's point `p` at `t` in the target's axes, each coordinate with a bound of its error:
+/// its own rounding goes with its place in the model, the size of its span's Bezier points and how
+/// finely `t` is told on it.
+fn placed(target: &Target, spans: &[Span], p: Point3, t: f64) -> ([f64; 3], [f64; 3]) {
+    let (l, err) = target.axes.local_within(p);
+    let span = spans.partition_point(|span| span.hi < t);
+    let reach = spans.get(span).map_or(0.0, |span| {
+        let points =
+            || (span.net.iter()).map(|([x, y, z, h], _)| (Vec3::new(x / h, y / h, z / h), *h));
+        let first = points().next().map_or(Vec3::new(0.0, 0.0, 0.0), |(p, _)| p);
+        let (mut most, mut spread) = (0.0_f64, 0.0_f64);
+        let (mut light, mut heavy) = (f64::INFINITY, 0.0_f64);
+        for (p, h) in points() {
+            most = most.max(p.length());
+            spread = spread.max((p - first).length());
+            (light, heavy) = (light.min(h), heavy.max(h));
+        }
+        // No less than the speed in the span's own parameter, which `t` tells within two ulps of
+        // the larger end.
+        let weights = heavy / light;
+        #[expect(clippy::cast_precision_loss, reason = "a degree")]
+        let speed = 2.0 * span.net.len() as f64 * weights * weights * spread;
+        let told = 2.0 * EPS * span.lo.abs().max(span.hi.abs()) / (span.hi - span.lo);
+        8.0 * EPS * most + speed * told
+    });
+    let own = ROUNDING * (p.x.abs() + p.y.abs() + p.z.abs()) + reach;
+    (l, err.map(|e| e + own))
+}
+
+/// [`Target::uv_near`] of the curve's point `p` at `t`.
 fn uv_near(
     target: &Target,
+    spans: &[Span],
     p: Point3,
     t: f64,
     se: &Extent2d,
     tol: f64,
 ) -> Result<Option<Point2>, SurfaceError> {
-    let placed = || {
-        let (l, err) = target.axes.local_within(p);
-        let own = ROUNDING * (p.x.abs() + p.y.abs() + p.z.abs());
-        (l, err.map(|e| e + own))
-    };
+    let placed = || placed(target, spans, p, t);
     target
         .uv_near(p, &placed, se, tol, tol)
         .map_err(|Unresolved| SurfaceError::Undecided { t })
@@ -1076,7 +1153,7 @@ fn clip(
     se: &Extent2d,
     (a, b): (f64, f64),
     tol: f64,
-) -> Vec<Extent1d> {
+) -> Result<Vec<Extent1d>, SurfaceError> {
     let mut cuts = vec![a, b];
     let over: Vec<&Span> = spans.iter().filter(|s| s.hi > a && s.lo < b).collect();
     let height = |h: &[f64; 4], side: &SidePlane| {
@@ -1111,11 +1188,19 @@ fn clip(
     let mut pieces: Vec<(f64, f64)> = Vec::new();
     for w in cuts.windows(2) {
         let &[x, y] = w else { continue };
-        let mid = c.point(0.5 * (x + y));
-        let inside = if along.is_empty() {
-            target.uv_in(mid, se).is_some()
-        } else {
+        let t = 0.5 * (x + y);
+        let mid = c.point(t);
+        let inside = if !along.is_empty() {
             target.in_along(mid, se, &along, tol)
+        } else if matches!(target.shape, Shape::Hyperboloid { .. }) && target.has_angle_side(se) {
+            let placed = || placed(target, spans, mid, t);
+            let over = |side: &OffSide| off_ruling(&over, target, se, (x, y), side);
+            target
+                .uv_near_over(mid, &placed, &over, se, 0.0, tol)
+                .map_err(|Unresolved| SurfaceError::Undecided { t })?
+                .is_some()
+        } else {
+            target.uv_in(mid, se).is_some()
         };
         if !inside {
             continue;
@@ -1125,10 +1210,71 @@ fn clip(
             _ => pieces.push((x, y)),
         }
     }
-    pieces
+    Ok(pieces
         .into_iter()
         .filter_map(|(x, y)| Extent1d::new(x, y))
-        .collect()
+        .collect())
+}
+
+/// The least and the most distance from a hyperboloid's angle side over the curve's piece `[x, y]`,
+/// whose middle is past that side. The side is a stretch of a line, so no point is farther from it
+/// than the farthest of the Bezier points over the piece. Infinite where an end is past the side by
+/// more than the rounding, as [`super::Path::off_side`] has it.
+fn off_ruling(
+    spans: &[&Span],
+    target: &Target,
+    se: &Extent2d,
+    (x, y): (f64, f64),
+    side: &OffSide,
+) -> [f64; 2] {
+    let (mut far, mut past) = (side.at, false);
+    let within = hull(spans.iter().copied(), (x, y), |end, p| {
+        let Some((l, err)) = p else {
+            return false;
+        };
+        let rounding = side.rounding.max(target.place_error(l, err));
+        if end && matches!(target.angle_side(l, se, rounding), Some(Turned::Past)) {
+            past = true;
+            return false;
+        }
+        let (at, error) = target.away((l, err), target.on_side(l, side.to, se));
+        far = far.max(at + error);
+        true
+    });
+    match (within, past) {
+        (true, _) => [0.0, far],
+        (false, true) => [f64::INFINITY, f64::INFINITY],
+        (false, false) => [0.0, f64::INFINITY],
+    }
+}
+
+/// Whether `each` holds for every Bezier point of the curve's piece `[x, y]`, in the order of the
+/// spans: the curve lies in their hull. It is given whether the point is an end of the piece and the
+/// point in the axes with its errors, `None` where its weight may be nothing.
+fn hull<'a>(
+    spans: impl IntoIterator<Item = &'a Span>,
+    (x, y): (f64, f64),
+    mut each: impl FnMut(bool, Option<([f64; 3], [f64; 3])>) -> bool,
+) -> bool {
+    let over = |span: &&Span| span.hi > x && span.lo < y;
+    spans.into_iter().filter(over).all(|span| {
+        let u = |t: f64| ((t - span.lo) / (span.hi - span.lo)).clamp(0.0, 1.0);
+        let (from, to) = (u(x), u(y));
+        let last = span.net.len().saturating_sub(1);
+        (0..=last).all(|i| {
+            let (h, e) = blossom(&span.net, |r| if r <= i { to } else { from });
+            let [px, py, pz, w] = h;
+            let [ex, ey, ez, ew] = e;
+            let end = (i == 0 && span.lo <= x) || (i == last && span.hi >= y);
+            if w <= ew {
+                return each(end, None);
+            }
+            let (l, sure) = ([px / w, py / w, pz / w], w - ew);
+            let err = [(px, ex), (py, ey), (pz, ez)]
+                .map(|(p, e)| (e + ew * (p / w).abs()) / sure + EPS * (p / w).abs());
+            each(end, Some((l, err)))
+        })
+    })
 }
 
 fn defect<T, E>(r: Result<T, E>) -> Result<T, SurfaceError> {

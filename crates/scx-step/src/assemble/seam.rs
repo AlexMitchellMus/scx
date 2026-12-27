@@ -29,6 +29,8 @@
 //!   ([`Assembler::through_pole`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use std::collections::BTreeMap;
+
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
 use scx_curve::arcs::Arcs;
 use scx_curve::{ChartKind, Circle, Curve, Curve2, Ellipse, Line, OnChart};
@@ -56,20 +58,26 @@ use about::{
 };
 
 use outside::Outside;
+use spline_outside::OnSpline;
 
 pub(super) use beside::Neighbours;
 
 mod about;
+pub(crate) mod apple;
 mod bands;
 mod beside;
+mod borne;
+mod folded;
 mod inside_out;
 mod joined;
+mod looks_in;
 mod lunes;
 mod near;
 mod outside;
 mod round_slit;
 mod slit;
 mod sphere_run;
+mod spline_outside;
 mod tips;
 mod told;
 
@@ -313,6 +321,17 @@ struct SidePole {
     owed: Option<Owed>,
 }
 
+/// The iso-line `side` is: a point of it, and the parameters it runs over.
+fn side_line(n: &NurbsSurface<3>, side: Boundary) -> ([f64; 2], [f64; 2]) {
+    let (lo, hi) = (n.domain().min(), n.domain().max());
+    match side {
+        Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
+        Boundary::UMax => ([hi.x, lo.y], [lo.y, hi.y]),
+        Boundary::VMin => ([lo.x, lo.y], [lo.x, hi.x]),
+        Boundary::VMax => ([lo.x, hi.y], [lo.x, hi.x]),
+    }
+}
+
 /// The point the natural boundary `side` of a NURBS surface closes to, when it is a pole as
 /// the pin's `spline_axis_in` reads one (#26121): `p`, the side's point at the start of its
 /// own parameter, with the whole side within `1e-9 (1 + |p|)` mm of it (the pin's reach, a
@@ -327,13 +346,7 @@ struct SidePole {
 /// is a pole owing [`Owed::SplinePoleSampled`] (not a retry: the certified read did not
 /// decide, so it is the read).
 fn pole_of_side(n: &NurbsSurface<3>, side: Boundary) -> Option<SidePole> {
-    let (lo, hi) = (n.domain().min(), n.domain().max());
-    let (uv, range) = match side {
-        Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
-        Boundary::UMax => ([hi.x, lo.y], [lo.y, hi.y]),
-        Boundary::VMin => ([lo.x, lo.y], [lo.x, hi.x]),
-        Boundary::VMax => ([lo.x, hi.y], [lo.x, hi.x]),
-    };
+    let (uv, range) = side_line(n, side);
     let p = n.point(uv, [Approach::Above; 2]).ok()?;
     let point = Point3::from(p);
     // The pin's `1e-9 (1 + |p|)` (`assembly::seams::spline_axis_in`).
@@ -495,9 +508,28 @@ fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Exten
 pub(super) struct Work<'w> {
     budget: &'w mut Budget,
     stop: &'w Stop,
+    /// What [`Assembler::crossing`] found of the pairs of faces it was asked about.
+    crossed: BTreeMap<(usize, usize), [bool; 2]>,
+    /// What [`Assembler::all_right`] found of the faces it was asked about.
+    right: BTreeMap<usize, bool>,
 }
 
-impl Work<'_> {
+impl<'w> Work<'w> {
+    fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            crossed: BTreeMap::new(),
+            right: BTreeMap::new(),
+        }
+    }
+
+    /// Forgets what was found of the faces, whose rims have changed.
+    fn forget(&mut self) {
+        self.crossed.clear();
+        self.right.clear();
+    }
+
     /// Charge `n` units to the budget, after a check of the stop: [`BuildError::Cancelled`]
     /// where it is set, [`BuildError::Exhausted`] where the budget runs out.
     fn charge(&mut self, n: usize) -> Result<()> {
@@ -1413,7 +1445,7 @@ impl Assembler<'_> {
     /// Gives each face on a periodic surface the file leaves without a seam its seam, and
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
-        let mut work = Work { budget, stop };
+        let mut work = Work::new(budget, stop);
         let bands = self.turn_band_rims(&mut work)?;
         self.read_neighbours(bands, &mut work)?;
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
@@ -1638,10 +1670,35 @@ impl Assembler<'_> {
                     };
                     return self.add_seam(fi, entity, seam);
                 }
+                // One on a spline closed at two poles: the spline's own seam, clear of the loops.
+                match self.closed_spline_outside(&surface, fi, &nat, &lifted, work)? {
+                    OnSpline::Outside(outside) => {
+                        let (started, seam) = *outside;
+                        if let Some(f) = self.faces.get_mut(fi) {
+                            f.surface = started;
+                            f.given.clear();
+                        }
+                        return self.add_seam(fi, entity, seam);
+                    }
+                    OnSpline::NoRoom => return wait(Waits::Seamless),
+                    OnSpline::AsRead => {}
+                }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
-                if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
+                let said = self.rim_said(fi, work)?;
+                if let Some(gi) = said.refused {
+                    return Err(self.contradicted(fi, gi));
+                }
+                if said.wrong == Some(true) && self.turn_rim(fi) {
+                    self.doubt(fi, &said.doubts, work)?;
                     return self.seam_face(fi, work);
+                }
+                // A face on a spindle torus's part that is the outside of its loops.
+                if let Some(u) = self.spline_outside(fi, &surface, &nat, &lifted, work)? {
+                    let Some(seam) = self.whole_meridian(&surface, &mut points, u)? else {
+                        return wait(Waits::Seamless);
+                    };
+                    return self.add_seam(fi, entity, seam);
                 }
                 // A torus face that is the outside of its loops: the torus less what they
                 // enclose, its two seams round the rest as its outer bound.

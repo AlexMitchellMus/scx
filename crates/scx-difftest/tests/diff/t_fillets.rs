@@ -150,7 +150,12 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 58] = [
+const DIFFERS: [(&str, &str); 59] = [
+    // the rim is kept (Brett D134, a round wider than the side beside it): its truth is in [`TRUTHS`]
+    (
+        "1080-fillet-sloped-basin-1-mm-rim-r4#3",
+        "bug:keep-edges-narrowing-plate-rolls-past",
+    ),
     // 5e-6 past the rim, less than the resolution: scx keeps the rim, 7139.876979156 (closed form)
     (
         "5158-fillet-round-just-past-a-10mm-face#3",
@@ -404,8 +409,9 @@ const DIFFERS: [(&str, &str); 58] = [
 /// `pt-a02defbcc61e60d8#0` (the pin's
 /// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, row `PF2798`,
 /// `bug:overflowed-round-drops-an-asked-edge`): the 20 mm cube's corner R21 on x with R5 on
-/// the y and z uprights, beside a notched boss rounded 0.3. The pin drops both uprights; the
-/// truth carries them, the intersection of the single rounds: the R21's 6107.529369550 less
+/// the y and z uprights, beside a notched boss rounded 0.3. The pin dropped both uprights
+/// until e5dbdcde30, which builds the truth. It carries them, the intersection of the single
+/// rounds: the R21's 6107.529369550 less
 /// twice `int xb(z) (sqrt(441 - (21 - z)^2) - 1) dz` (scx-blend's `consumed.rs` `carried`,
 /// Simpson at 4e5 steps), 6053.122711734, plus what the boss adds with its rounds on the
 /// plain cube by the pin's own build, 149.545854747 (the two blends are disjoint, as the pin
@@ -597,9 +603,23 @@ const DIFFERS: [(&str, &str); 58] = [
 ///   1282.194671058, less what the rolling ball takes off by `rollover.rs`'s integral, 1.100133998
 ///   (the pin refuses it, bug:roll-over-across-end-face-refused).
 ///
+/// `1080-fillet-sloped-basin-1-mm-rim-r4` #3 (row `PF9311`, Brett D134: a round wider than the side beside
+/// it keeps that side's far edge): the ball of 4 is tangent
+/// to the front wall and passes through the rim's front edge `y = 0`, `z = 30`, its centre at `(-0.792591582, 26.079311466)`,
+/// and what lies over its section between the end walls, `30 + z` long at `z`, is 16.939741210 of the
+/// 144533.333333333. The case's own figure, 144511.514675570, is
+/// the round rolled past the rim, the pin's (docs/12 `keep-edges-narrowing-plate-rolls-past`); scx-blend
+/// `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past` holds both.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 135] = [
+const TRUTHS: [(&str, usize, f64, f64); 136] = [
+    (
+        "1080-fillet-sloped-basin-1-mm-rim-r4",
+        3,
+        144_516.393_592_123,
+        1e-10,
+    ),
     ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
     ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
     ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
@@ -4825,8 +4845,8 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
 /// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
 /// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
-/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
-/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// its feet on the groove and on the slope, too much for one face to bend over no tighter than its
+/// edge does (row PF7141): two more faces. The turns are of the feet alone, each 0.4 along its face
 /// in the plane square to the edge, by an integrator with no kernel. The volume is that
 /// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
 /// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).

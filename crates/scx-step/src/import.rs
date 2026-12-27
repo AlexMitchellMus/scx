@@ -49,10 +49,11 @@ pub enum Waits {
     /// A face with a loop that winds round its surface and no seam edge (the writer
     /// needs a seam; adding one is a change to the file's topology).
     Seamless,
-    /// A face whose loops and a neighbour's contradict each other, or some further on, with no
-    /// plane, cylinder or cone to say which are written the wrong way round.
+    /// A face whose loops and another's contradict each other, beside it or further on, with no
+    /// plane, cylinder or cone to settle which are written the wrong way round.
     Contradicted {
-        /// The face beside it that runs an edge of theirs the same way, where one does.
+        /// A face that says otherwise of the first one's side: beside it, running an edge of theirs
+        /// the same way, or further on across other faces. `None` where none was found to name.
         beside: Option<u64>,
     },
     /// A `VERTEX_LOOP` bound.
@@ -105,6 +106,50 @@ pub enum GeomCause {
     /// A curve the file draws by itself, whole, that has no ends (a line, a parabola, a
     /// hyperbola), or two ends at one place of a curve that does not close.
     Unbounded,
+}
+
+/// Why a body whose edge is farther off its faces' one surface than the body's size allows is not
+/// built all the same ([`BuildError::GapPastBody`], PF9173). Entities are the file's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Blocked {
+    /// The check finds the edge, that far off, in contact with another entity.
+    RunsInto {
+        /// The other entity.
+        entity: u64,
+        /// How far off that lies itself, in millimetres.
+        gap: f64,
+    },
+    /// The check finds a fault in the body that is no contact of this edge.
+    Fault {
+        /// An entity it is at, this edge apart.
+        at: Option<u64>,
+    },
+    /// The check finds no fault and leaves a question open, so the edge is not known to be clear of
+    /// the rest of the body.
+    Unsettled {
+        /// An entity it is at, this edge apart.
+        at: Option<u64>,
+    },
+}
+
+impl fmt::Display for Blocked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (what, at) = match self {
+            Self::RunsInto { entity, gap } => {
+                write!(f, "and that runs into #{entity}")?;
+                return if *gap > 0.0 {
+                    write!(f, ", itself up to {gap} mm off")
+                } else {
+                    Ok(())
+                };
+            }
+            Self::Fault { at } => ("and apart from that the body's check finds a fault", at),
+            Self::Unsettled { at } => ("and the body's check is left undecided", at),
+        };
+        f.write_str(what)?;
+        at.map_or(Ok(()), |at| write!(f, " at #{at}"))
+    }
 }
 
 /// Why a body is not built. Nothing of it is kept.
@@ -170,7 +215,10 @@ pub enum BuildError {
     /// how it is measured (PF1659: a can whose lid is 1.5 mm off its rim reads 250 pi or
     /// 287.5 pi). Vertices are not held to it: a vertex's raise opens no band. Nor is a gap
     /// within the file's stated uncertainty (PF2029): that is no raise, but the accuracy the
-    /// file states for all its entities.
+    /// file states for all its entities. Nor is the gap of an edge all of whose faces, two uses at
+    /// least, are on one surface (PF9173: a patch of a ring and the rest round it): they meet on it
+    /// wherever the edge lies. Such an edge is refused only where the gap is no less than its own box's
+    /// longest side, or where the import's check of the body is then not clean ([`Blocked`]).
     GapPastBody {
         /// The `EDGE_CURVE`.
         entity: u64,
@@ -178,6 +226,8 @@ pub enum BuildError {
         gap: f64,
         /// The body's box diagonal, in millimetres.
         size: f64,
+        /// Where the edge's faces are on one surface (PF9173), what in the body's check refuses it.
+        blocked: Option<Blocked>,
     },
     /// An edge of a spline face that runs past the patch's end farther than the patch is
     /// continued (10% of its end span, the pin's `MAX_EXTENSION`): the pin's record refuses
@@ -225,9 +275,9 @@ pub enum BuildError {
         /// The face.
         face: u64,
     },
-    /// Two faces on one sphere lie on the same side of an edge they alone share: the shell is
-    /// folded back on itself there, for one of them has its loops the wrong way round and
-    /// nothing says which (row PF8246).
+    /// Two faces on one closed surface lie on the same side of an edge they alone share: the
+    /// shell is folded back on itself there, for one of them has its loops the wrong way round and
+    /// nothing says which (rows PF8246, PF9043).
     Folded {
         /// The first face.
         face: u64,
@@ -340,13 +390,13 @@ impl fmt::Display for BuildError {
             } => {
                 write!(f, "the loops of face #{entity} contradict those of ")?;
                 match beside {
-                    Some(beside) => write!(f, "face #{beside} beside it")?,
+                    Some(beside) => write!(f, "face #{beside}, beside it or further on")?,
                     None => f.write_str("the faces round it")?,
                 }
                 let name = waits.name();
                 write!(
                     f,
-                    ", and no flat, cylinder or cone tells which are wrong ({name})"
+                    ", and no flat, cylinder or cone settles which are wrong ({name})"
                 )
             }
             Self::Pending { entity, waits } => {
@@ -377,7 +427,18 @@ impl fmt::Display for BuildError {
                 reached.upper()
             ),
             Self::Gap { entity, cause } => write!(f, "the gap of #{entity}: {cause}"),
-            Self::GapPastBody { entity, gap, size } => write!(
+            Self::GapPastBody {
+                entity,
+                gap,
+                size,
+                blocked: Some(why),
+            } => write!(
+                f,
+                "edge #{entity} lies up to {gap} mm off its faces, in a body {size} mm across, {why}"
+            ),
+            Self::GapPastBody {
+                entity, gap, size, ..
+            } => write!(
                 f,
                 "edge #{entity} lies up to {gap} mm off its face, past what a body {size} mm \
                  across carries as accuracy"
@@ -398,7 +459,7 @@ impl fmt::Display for BuildError {
             ),
             Self::Folded { face, beside } => write!(
                 f,
-                "faces #{face} and #{beside} lie on one side of an edge they share on one sphere"
+                "faces #{face} and #{beside} lie on one side of an edge they share on one closed surface"
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
@@ -594,6 +655,31 @@ pub enum Note {
     FaceAndShellTurned {
         /// The face.
         face: u64,
+    },
+    /// The face, on a spindle torus, is by its one loop and its `same_sense` all the rest of its
+    /// surface. With its `same_sense` turned it would be the patch in the loop, and nothing in the
+    /// shell was found to tell which: another face may reach out of the surface where it cannot be
+    /// seen past. It is read as written, and that is possibly a wrong body: closed and sound, so no
+    /// check finds it (row PF10023). A face the file does settle has no note, or is a
+    /// [`Note::TurnedFace`].
+    RestUnsettled {
+        /// The face.
+        face: u64,
+    },
+    /// The file gives conflicting indications of the side of this rim. The imported face may put
+    /// material on the opposite side from the one intended.
+    ///
+    /// The face is on a ball or a torus, where a rim bounds a face on either side. The faces beside it
+    /// or further on in its shell do not agree on which is meant, and one side was taken: by how many
+    /// of them say so, by whether the body would cross itself, or as the file writes it. None of that
+    /// is proof. The other side was not built or checked, and no check of this body tells which was
+    /// meant. Where nothing settles it the file is refused ([`Waits::Contradicted`]).
+    SideInDoubt {
+        /// The face.
+        face: u64,
+        /// A flat, cylinder or cone the doubt comes from: one beside the face that others
+        /// contradict, or one that supports the other side, anywhere in the face's shell.
+        beside: u64,
     },
     /// Loops of the face that touch at one vertex, written as bounds of their own, are one
     /// loop through the vertex twice (ISO 10303-42's form of such a face, and the kernel's).
@@ -1009,6 +1095,9 @@ pub struct Built {
     pub findings: Findings,
     /// Each face entity and its face, in the file's order.
     pub faces: Vec<(u64, FaceId)>,
+    /// Each source edge copy considered for sewing, then changes to edges in accepted
+    /// repairs, in step order. A split has one entry for each piece.
+    pub edge_repairs: Vec<crate::EdgeRepair>,
     /// Each `EDGE_CURVE` and its edge, in the order first used.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each `VERTEX_POINT` and its vertex, in the order first used.

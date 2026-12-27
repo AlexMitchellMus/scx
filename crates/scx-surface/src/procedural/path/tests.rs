@@ -5,8 +5,11 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_curve::{Circle, Curve};
+use std::sync::Arc;
+
+use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -15,13 +18,13 @@ use scx_num::rational::scale_by_pow2;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
 use super::{Carry, PathMotion};
 use crate::frames::{Path, Piece, Rotation, Stop, frames};
 use crate::procedural::{Definition, Motion, NetProof, Procedural, ProceduralError, Sweep};
-use crate::{SurfaceError, approximate::Ended};
+use crate::{Surface, SurfaceError, approximate::Ended, one_sweep};
 
 const RADIUS: f64 = 0.75;
 
@@ -341,8 +344,7 @@ fn a_net_is_cut_at_a_joint_and_a_line_is_one_span_of_degree_one() {
     ];
     let pa = path(&pieces);
     let m = PathMotion::new(pa, 0.0, 1.5, res()).unwrap();
-    let g =
-        Curve::Line(scx_curve::Line::new(p(-1.0, 0.0, -1.0), Vec3::new(2.0, 0.0, 2.0)).unwrap());
+    let g = Curve::Line(Line::new(p(-1.0, 0.0, -1.0), Vec3::new(2.0, 0.0, 2.0)).unwrap());
     let s = Procedural::new(Sweep::new(&g, Extent1d::new(0.0, 1.0).unwrap(), m).unwrap()).unwrap();
     assert!(
         matches!(s.proof(), NetProof::Certified { .. }),
@@ -1050,7 +1052,7 @@ fn a_known_rebuild_answers_as_a_fresh_build() {
 /// `s` carried over `[u0, u1]` in `u` (its profile within its own range, a whole turn), by
 /// [`Procedural::extended`].
 fn carried(s: &Procedural, u0: f64, u1: f64) -> Result<Procedural, SurfaceError> {
-    let to = scx_num::extent2d::Extent2d::from_bounds(u0, 1.0, u1, 2.0).unwrap();
+    let to = Extent2d::from_bounds(u0, 1.0, u1, 2.0).unwrap();
     s.extended(to).map(|x| x.unwrap().0)
 }
 
@@ -1126,4 +1128,90 @@ fn a_carry_past_its_ends_is_refused_where_its_laws_do_not_run_on() {
         carried(&s, 0.0, l + 1.0).unwrap_err(),
         SurfaceError::Procedural(ProceduralError::Law)
     );
+}
+
+/// A net stated under what its proof comes to goes to the larger bound and is certified with it:
+/// it is within the sweep's aim, which is all a certificate says.
+#[test]
+fn a_net_stated_under_its_proof_is_read_certified_within_its_aim() {
+    // a flat wall: a line 12 long, square to the plane of the arc it is carried along
+    let fine = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let (c, a) = (p(40.0, 0.0, 0.0), p(0.0, 0.0, 0.0));
+    let (sin, cos) = scx_num::fmath::sin_cos(0.7);
+    let b = p(40.0 - 40.0 * cos, 0.0, 40.0 * sin);
+    let along = Path::new(&[arc(c, a, b)], fine).unwrap();
+    let m = PathMotion::new(along, 0.0, 1.0, fine).unwrap();
+    let edge = Curve::Line(Line::new(p(5.0, -6.0, 0.0), Vec3::new(0.0, 12.0, 0.0)).unwrap());
+    let sweep = Sweep::new(&edge, Extent1d::new(0.0, 1.0).unwrap(), m).unwrap();
+    let s = Procedural::new(sweep.clone()).unwrap();
+    let proved = |within: f64| {
+        super::net_bound(&sweep.profile, &sweep.motion, motion(&s), s.net(), within)
+            .unwrap()
+            .bound
+    };
+    // the proof cuts finer for a smaller stated bound: down to one it cannot come within
+    let mut stated = s.bound();
+    while proved(stated) <= stated {
+        stated *= 0.95;
+    }
+    let (bound, aim) = (proved(stated), motion(&s).aim());
+    assert!(
+        stated < bound && bound <= aim,
+        "{stated:e} {bound:e} {aim:e}"
+    );
+    let net = s.net().clone();
+    let read =
+        Procedural::path_written(&sweep, Affine::IDENTITY, net, stated, Ended::Within).unwrap();
+    assert_eq!(read.proof(), NetProof::Certified { bound });
+}
+
+/// A path sweep run on over a wider range, either way round, is one sweep with it, whatever its
+/// generator; the sweep of another generator or by another motion is not.
+#[test]
+fn a_sweep_run_on_is_one_sweep_with_itself() {
+    let bent = path(&[arc(
+        p(0.0, -9.0, 0.0),
+        Point3::ORIGIN,
+        p(0.0, -3.0, 45.0_f64.sqrt()),
+    )]);
+    let moved = |twist: f64| PathMotion::new(bent.clone(), twist, 1.0, res()).unwrap();
+    let wall = |c: &Curve, over: [f64; 2], twist: f64| {
+        let over = Extent1d::new(over[0], over[1]).unwrap();
+        let s = Sweep::new(c, over, moved(twist)).unwrap();
+        Surface::from(Procedural::new(Definition::Sweep(s)).unwrap())
+    };
+    let straight = Curve::Line(Line::through(p(1.0, -1.0, 0.0), p(1.0, 1.0, 0.0)).unwrap());
+    let round = ring(&bent);
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 2.0, 0.0]];
+    let free = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()));
+    for (c, over) in [
+        (&straight, [0.0, 2.0]),
+        (&round, [0.3, 1.1]),
+        (&free, [0.0, 1.0]),
+    ] {
+        let own = wall(c, over, 0.0);
+        let Surface::Procedural(s) = &own else {
+            panic!()
+        };
+        let d = s.net().domain();
+        let on = |past: [f64; 4]| {
+            let to = Extent2d::from_bounds(
+                d.x_min() - past[0],
+                d.y_min() - past[1],
+                d.x_max() + past[2],
+                d.y_max() + past[3],
+            )
+            .unwrap();
+            crate::extend(&own, to).unwrap().surface
+        };
+        let (low, high) = (on([0.5, 0.05, 0.0, 0.0]), on([0.0, 0.0, 0.5, 0.05]));
+        assert!(low != own && high != own && low != high);
+        assert!(one_sweep(&own, &low) && one_sweep(&high, &own));
+        assert!(!one_sweep(&own, &wall(c, over, 0.25)));
+    }
+    assert!(!one_sweep(
+        &wall(&straight, [0.0, 2.0], 0.0),
+        &wall(&round, [0.3, 1.1], 0.0)
+    ));
 }

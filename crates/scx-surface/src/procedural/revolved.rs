@@ -57,7 +57,8 @@
 //!   not of one meridian, [`RevolvedError::OffPlane`];
 //! - an end on the axis (a pole) meets it square, or is an apex whose offset crosses the axis
 //!   (below): an apex whose offset leaves the axis is offset by a cap of a ball, not by a
-//!   meridian, [`RevolvedError::Apex`];
+//!   meridian, [`RevolvedError::Apex`], unless the caller takes the surface with its rim there
+//!   ([`offset_revolved_rimmed`]);
 //! - `g~' = λ g'` with `λ = 1 + d t.(g'' x g') / |g'|^3` (`1 - d k`, `k` the curvature
 //!   towards `n`): the meridian offset is regular and keeps its sense exactly where `λ > 0`,
 //!   enclosed in intervals over pieces between the generator's breaks and bisected,
@@ -82,6 +83,12 @@
 //! to the axis at an apex (one face from a nose to a tip) has its offset on the axis at the
 //! nose and crossing it once more short of the tip: the walk stops short of the nose, so it
 //! is cut there and keeps the stretch from the nose (the pin past #28697).
+//!
+//! **A rim** ([`offset_revolved_rimmed`]). An apex whose offset leaves the axis has its
+//! meridian's offset end off the axis, on the circle its normals sweep: the revolution is
+//! regular there, an end as any other off the axis, and stops at that rim (the pin's
+//! `create_offset_surface`, which offsets the whole generator). What closes the rim, the ball
+//! about the apex, is the caller's face to make.
 //!
 //! **An end off the axis** whose offset lies past it (`ρ~ < 0` there: a barrel's meridian
 //! moved in so far that its rim's offset passes the axis) is cut the same way, where the
@@ -133,7 +140,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Proofs};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -148,7 +155,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::dual::D1;
 use super::{Definition, FRAC_1_SQRT_2, Procedural, ProceduralError, Profile, Revolution};
-use crate::{SideMargins, Surface, Torus, extend_by_side_margins};
+use crate::{SideMargins, Surface, Torus, extend_ruled_past};
 
 /// The halvings the regularity checks may make, past one for each piece between the generator's
 /// own breaks, before the offset is [`RevolvedError::Undecided`] ([`most_halvings`]).
@@ -391,16 +398,46 @@ pub fn offset_revolved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RevolvedOffset>, RevolvedError> {
+    offset_ending(surface, d, (within, None), proofs, budget, stop)
+}
+
+/// [`offset_revolved`], an apex whose offset ends more than `least` mm off the axis kept as an
+/// end on a rim there (module docs, "A rim"): the surface is open at the apex, and the caller
+/// closes the rim or leaves it. One that ends nearer the axis is [`RevolvedError::Apex`].
+///
+/// # Errors
+///
+/// As [`offset_revolved`].
+pub fn offset_revolved_rimmed(
+    surface: &Surface,
+    d: f64,
+    (within, least): (f64, f64),
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RevolvedOffset>, RevolvedError> {
+    offset_ending(surface, d, (within, Some(least)), proofs, budget, stop)
+}
+
+/// [`offset_revolved`] where `rim` is `None`, else [`offset_revolved_rimmed`].
+fn offset_ending(
+    surface: &Surface,
+    d: f64,
+    (within, rim): (f64, Option<f64>),
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RevolvedOffset>, RevolvedError> {
     match surface {
         Surface::Procedural(p) => match p.definition() {
             Definition::Revolution(r) => {
-                revolution_offset(r, d, within, proofs, budget, stop).map(Some)
+                revolution_offset(r, d, (within, rim), proofs, budget, stop).map(Some)
             }
             _ => Ok(None),
         },
         Surface::Nurbs(n) => {
             if let Some(r) = NurbsRevolution::of(n) {
-                return r.offset(n, d, within, proofs, budget, stop);
+                return r.offset(n, d, (within, rim), proofs, budget, stop);
             }
             // A net whose turn runs along `v` (the pin's `swap_uv`; `derive_revolution` reads
             // `u`, then `v`): read swapped, whose normal is the other way, so offset by `-d`,
@@ -408,17 +445,19 @@ pub fn offset_revolved(
             // loosened or asked again.
             let t = n.swapped();
             match NurbsRevolution::of(&t) {
-                Some(r) => r.offset(&t, -d, within, proofs, budget, stop).map(|o| {
-                    o.map(|o| RevolvedOffset {
-                        surface: match o.surface {
-                            Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
-                            other => other,
-                        },
-                        // the swapped reading's normal is the other way: the source's sense
-                        torus: o.torus.map(|t| t.placed(*t.frame(), t.sense().reversed())),
-                        ..o
-                    })
-                }),
+                Some(r) => r
+                    .offset(&t, -d, (within, rim), proofs, budget, stop)
+                    .map(|o| {
+                        o.map(|o| RevolvedOffset {
+                            surface: match o.surface {
+                                Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
+                                other => other,
+                            },
+                            // the swapped reading's normal is the other way: the source's sense
+                            torus: o.torus.map(|t| t.placed(*t.frame(), t.sense().reversed())),
+                            ..o
+                        })
+                    }),
                 None => Ok(None),
             }
         }
@@ -427,10 +466,15 @@ pub fn offset_revolved(
 }
 
 /// `n`, a net [`offset_revolved`] reads as a revolution, continued along its meridian past the
-/// face's box `fb` by `margins` ([`extend_by_side_margins`]), for the offset by `d` to be made
+/// face's box `fb` by `margins` ([`extend_ruled_past`]), for the offset by `d` to be made
 /// of (row PF5863); with it the margins left, those past the sides its turn ends at, for the
 /// offset itself: its rows are circular arcs, whose own continuation is the circle. `None`
 /// where `n` is read as no revolution.
+///
+/// Past the sides `ruled` holds (in the box sides' order `u` low, high, `v` low, high; read at
+/// the meridian's ends only) the meridian goes on straight along its end tangent, past the others
+/// by its own polynomial ([`extend_ruled_past`], row PF9013); third, what the straight growth owes.
+/// The offset of the straight part is the offset meridian's own end tangent.
 ///
 /// The offset meridian is a fit, and a fit says nothing past the range it was made over:
 /// continued there by its own polynomial it left the exact offset by up to eight times the
@@ -451,11 +495,11 @@ pub fn offset_revolved(
 pub fn continued_along_meridian(
     n: &Arc<NurbsSurface<3>>,
     fb: Extent2d,
-    margins: SideMargins,
+    (margins, ruled): (SideMargins, [bool; 4]),
     d: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Surface, SideMargins)>, RevolvedError> {
+) -> Result<Option<(Surface, SideMargins, Vec<Owed>)>, RevolvedError> {
     let none = SideMargins::default();
     let along_v = SideMargins {
         v_min: margins.v_min,
@@ -482,9 +526,15 @@ pub fn continued_along_meridian(
         (along_v, along_u)
     };
     let source = Surface::Nurbs(Arc::clone(n));
-    let (grown, _) = extend_by_side_margins(&source, fb, meridian);
+    let [u_low, u_high, v_low, v_high] = ruled;
+    let straight = if turns_v {
+        [u_low, u_high, false, false]
+    } else {
+        [false, false, v_low, v_high]
+    };
+    let (grown, _, owed) = extend_ruled_past(&source, fb, meridian, straight, budget, stop);
     let Surface::Nurbs(g) = &grown else {
-        return Ok(Some((source, turn)));
+        return Ok(Some((source, turn, owed)));
     };
     let of = |e: Extent2d| {
         if turns_v {
@@ -502,7 +552,7 @@ pub fn continued_along_meridian(
         }
     };
     let Some(profile) = as_read(g).filter(|_| to != have) else {
-        return Ok(Some((source, turn)));
+        return Ok(Some((source, turn, owed)));
     };
     let r = profile.revolution()?;
     let along = [if turns_v { -d } else { d }, 0.0].map(|d| Meridian::bare(&r, &read, d));
@@ -512,7 +562,7 @@ pub fn continued_along_meridian(
         reach(clear, have.max(), to.max(), budget, stop)?,
     );
     let Some(kept) = kept.filter(|k| *k != have) else {
-        return Ok(Some((source, turn)));
+        return Ok(Some((source, turn, owed)));
     };
     let made = if kept == to {
         Arc::clone(g)
@@ -524,7 +574,7 @@ pub fn continued_along_meridian(
             Extent2d::from_bounds(whole.x_min(), kept.min(), whole.x_max(), kept.max())
         };
         let Some(cut) = cut else {
-            return Ok(Some((source, turn)));
+            return Ok(Some((source, turn, owed)));
         };
         Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
     };
@@ -537,7 +587,7 @@ pub fn continued_along_meridian(
             .all(|p| (Point3::from_array(*p) - read.centre).dot(read.x) >= 0.0)
     });
     let base = if clear { Surface::Nurbs(made) } else { source };
-    Ok(Some((base, turn)))
+    Ok(Some((base, turn, owed)))
 }
 
 /// Why [`reach`] ended before it was done.
@@ -741,7 +791,7 @@ pub fn collapses_everywhere(
         },
         _ => return Ok(None),
     };
-    match Meridian::new(r, widened) {
+    match Meridian::new(r, widened, None) {
         // A net whose own offset may be past `tol` from the revolution's is not decided by the
         // revolution.
         Ok(m)
@@ -764,16 +814,17 @@ pub fn collapses_everywhere(
     }
 }
 
-/// A procedural revolution's offset: the revolution of the fitted meridian.
+/// A procedural revolution's offset: the revolution of the fitted meridian; `rim` as
+/// [`Meridian::new`]'s.
 pub(crate) fn revolution_offset(
     r: &Revolution,
     d: f64,
-    within: f64,
+    (within, rim): (f64, Option<f64>),
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<RevolvedOffset, RevolvedError> {
-    let meridian = Meridian::new(r, d)?;
+    let meridian = Meridian::new(r, d, rim)?;
     let (curve, bound, deferred, circle) = meridian.fitted(within, proofs, budget, stop)?;
     let bound = held(bound, within)?;
     let torus = circle.and_then(|c| c.torus(r.origin, r.axis.as_vec()));
@@ -851,8 +902,10 @@ impl<'a> Meridian<'a> {
         }
     }
 
-    /// The source for `r`'s offset by `d`, its half-plane and poles checked.
-    fn new(r: &'a Revolution, d: f64) -> Result<Self, RevolvedError> {
+    /// The source for `r`'s offset by `d`, its half-plane and poles checked. An apex whose
+    /// offset leaves the axis is refused, or, ending more than `rim` off it, is an end off the
+    /// axis (module docs, "A rim").
+    fn new(r: &'a Revolution, d: f64, rim: Option<f64>) -> Result<Self, RevolvedError> {
         let profile = &r.profile;
         if matches!(
             profile.domain(),
@@ -923,7 +976,11 @@ impl<'a> Meridian<'a> {
                 // is cut where it crosses, the part on the generator's side kept (the pin's
                 // `SurfOfRevolution::create_offset_surface`, WR-343); one whose offset leaves
                 // the axis is a ball's cap, not a meridian's revolution.
-                if (x.dot(t.cross(dg)) * d).partial_cmp(&0.0) != Some(std::cmp::Ordering::Less) {
+                let off = x.dot(t.cross(dg)) * d / len;
+                if off.partial_cmp(&0.0) != Some(std::cmp::Ordering::Less) {
+                    if rim.is_some_and(|least| off > least) {
+                        continue;
+                    }
                     return Err(RevolvedError::Apex { at: end });
                 }
                 m.cut_at_axis(k == 1)?;
@@ -1520,13 +1577,13 @@ impl NurbsRevolution {
         &self,
         n: &NurbsSurface<3>,
         d: f64,
-        within: f64,
+        (within, rim): (f64, Option<f64>),
         proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<RevolvedOffset>, RevolvedError> {
         let r = self.revolution()?;
-        let meridian = Meridian::new(&r, d)?;
+        let meridian = Meridian::new(&r, d, rim)?;
         let read = match self.normals_off(n, &meridian) {
             Some(off) if off.at(d) <= within * TURNED => off.at(d),
             _ => return Ok(None),

@@ -236,7 +236,7 @@ fn wound(
     let picks: Vec<FaceId> = asked.iter().copied().collect();
     // A pocket its neighbours cannot close over has no filled body to cut.
     // A deletion the budget or the stop ended says nothing of the pocket.
-    let filled = match scx_local::delete_faces(body, &picks, cx) {
+    let filled = match scx_local::delete_picks_alone(body, &picks, cx) {
         Ok(filled) => filled,
         Err(e) => {
             return match e.kind() {
@@ -366,10 +366,13 @@ mod tests {
                     (f.id(), Length::from_mm(-5.7))
                 })
                 .collect();
-            let made = crate::join::extend(&b.body, &asks, cx).unwrap();
+            let mut made = crate::join::extend(&b.body, &asks, cx).unwrap();
             let placed = cavities_stand(&made.body, cx).unwrap();
             assert!(matches!(placed, Placed::Wrong(_)), "{corner}: {placed:?}");
-            assert!(crate::join::gate_moved(&made.body, cx).is_err(), "{corner}");
+            assert!(
+                crate::join::gate_moved(&mut made.body, cx).is_err(),
+                "{corner}"
+            );
         }
     }
 }

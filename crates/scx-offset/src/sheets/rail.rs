@@ -101,8 +101,6 @@ struct OnOffset<'a> {
     /// The surface's bounded `u` and `v` ranges, the uv held in (`None` along a period or an
     /// open end).
     held: [Option<(f64, f64)>; 2],
-    /// Whether the pcurve is an iso line: its uv over a piece is a box of no width across it.
-    iso: bool,
     /// The lines across which the offset is not once continuously differentiable, along the rail.
     corners: Smoothness,
 }
@@ -206,12 +204,10 @@ impl CurveFn<3> for OnOffset<'_> {
         }
     }
 
-    // perf: an iso rail on a net's offset is read by the net's Taylor form, whose excess falls
-    // as a piece is halved: the basis form's halved 8 mm rims for seconds (row PF7151).
+    // perf: a rail on a net's offset is read by the net's Taylor form, whose excess falls as a
+    // piece is halved: the basis form's halved 8 mm rims for seconds (row PF7151), and an edge
+    // aslant on a thickened loft's net took it twenty times as long (row PF9436).
     fn jet(&self, a: f64, b: f64) -> Option<[Jet2; 3]> {
-        if !self.iso {
-            return None;
-        }
         let [u, v] = self.uv(Jet2::variable(Ivl::new(a, b)));
         let uv = Extent2d::from_bounds(u.f.lo, v.f.lo, u.f.hi, v.f.hi)?;
         let s = self.surface.offset_jet_over(uv)?;
@@ -287,7 +283,6 @@ pub(super) fn image(
         over,
         breaks: Vec::new(),
         corners: Smoothness::default(),
-        iso: matches!(&moved, Curve2::Line(l) if l.direction().x == 0.0 || l.direction().y == 0.0),
         held: {
             let d = surface.domain();
             [d.u, d.v].map(|p| match p {
@@ -461,12 +456,12 @@ mod tests {
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Definition, Offset, Plane, Revolution};
 
-    /// The iso rail `v = 1/4` on a bent biquadratic patch's offset by 1/2, 2000 mm out: over
+    /// The iso rail `v = 1/4`, and one aslant, on a bent biquadratic patch's offset by 1/2, 2000 mm out: over
     /// each piece the Taylor jet holds the curve's points, and the slopes and second differences
     /// of its chords, which are values of its derivatives in the piece. Halving a piece halves
     /// its second derivative's width at least nearly, which the basis form's does not.
     #[test]
-    fn an_iso_rail_s_jet_holds_the_curve_and_narrows_with_the_piece() {
+    fn a_rail_s_jet_holds_the_curve_and_narrows_with_the_piece() {
         let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let mut pts = Vec::new();
         for (i, x) in [0.0, 5.0, 11.0].into_iter().enumerate() {
@@ -486,7 +481,78 @@ mod tests {
         )
         .unwrap();
         let surface = Procedural::new(o).unwrap();
-        let pcurve = Curve2::Line(Line2::new(Point2::new(0.0, 0.25), Vec2::new(1.0, 0.0)).unwrap());
+        let map = UvMap::IDENTITY;
+        for (from, along) in [((0.0, 0.25), (1.0, 0.0)), ((0.0, 0.1), (1.0, 0.7))] {
+            let (o, d) = (Point2::new(from.0, from.1), Vec2::new(along.0, along.1));
+            let pcurve = Curve2::Line(Line2::new(o, d).unwrap());
+            let rail = OnOffset {
+                surface: &surface,
+                pcurve: &pcurve,
+                map: map.matrix(),
+                shift: map.offset(),
+                over: unit(),
+                breaks: Vec::new(),
+                held: [Some((0.0, 1.0)); 2],
+                corners: Smoothness::default(),
+            };
+            let widest = |j: [Jet2; 3]| j.iter().fold(0.0_f64, |m, x| m.max(x.d2.hi - x.d2.lo));
+            let mut last = None;
+            for h in [0.125, 0.0625, 0.03125, 0.015_625] {
+                let (a, b) = (0.375, 0.375 + h);
+                let j = rail.jet(a, b).unwrap();
+                let at = |t: f64| rail.eval(t);
+                let near = 1e-6;
+                for i in 0..8_u8 {
+                    let t = a + h * f64::from(i) / 8.0;
+                    let s = h / 16.0;
+                    let (p, q, r) = (at(t), at(t + s), at(t + 2.0 * s));
+                    for c in 0..3 {
+                        let holds = |i: Ivl, x: f64| i.lo - near <= x && x <= i.hi + near;
+                        assert!(holds(j[c].f, p[c]), "{t}");
+                        assert!(holds(j[c].d1, (q[c] - p[c]) / s), "{t}");
+                        assert!(holds(j[c].d2, (r[c] - 2.0 * q[c] + p[c]) / (s * s)), "{t}");
+                    }
+                }
+                let (own, basis) = (widest(j), widest(rail.eval(Jet2::variable(Ivl::new(a, b)))));
+                assert!(own < basis, "{h}: {own} against {basis}");
+                if let Some(last) = last {
+                    assert!(own < 0.75 * last, "{h}: {own} after {last}");
+                }
+                last = Some(own);
+            }
+        }
+    }
+
+    /// A quadratic pcurve with an acceleration of its own, across an inner knot line of a bicubic net each
+    /// way (`u = 1/2`, then `v = 1/2`), offset by 1/2: a piece that holds a crossing, or none, holds the
+    /// curve's points and its chords' slopes and second differences. The second derivative needs the
+    /// pcurve's acceleration: without `S_u u'' + S_v v''` it leaves the jet of a short piece.
+    #[test]
+    fn a_curved_rail_s_jet_holds_the_curve_across_an_inner_knot() {
+        let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for (i, x) in [0.0, 2.0, 5.0, 9.0, 11.0].into_iter().enumerate() {
+            for (j, y) in [0.0, 1.5, 4.0, 7.0, 9.0].into_iter().enumerate() {
+                let bump = [0.0, 0.5, 2.0, 1.0, 0.0];
+                pts.push([x, y, bump[i] + 0.7 * bump[j]]);
+            }
+        }
+        let n = NurbsSurface::new(k(), k(), Net::new(5, 5, pts).unwrap(), None).unwrap();
+        let o = Offset::new(
+            Surface::Nurbs(Arc::new(n)),
+            Length::from_mm(0.5),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            1e-3,
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let surface = Procedural::new(o).unwrap();
+        // u = 0.1 + 1.2 t - 0.4 t^2, v = 0.2 + 0.3 t + 0.45 t^2
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = vec![[0.1, 0.2], [0.7, 0.35], [0.9, 0.95]];
+        let pcurve = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, poles, None).unwrap()));
+        let (accel_u, accel_v) = (-0.8, 0.9);
         let map = UvMap::IDENTITY;
         let rail = OnOffset {
             surface: &surface,
@@ -496,36 +562,54 @@ mod tests {
             over: unit(),
             breaks: Vec::new(),
             held: [Some((0.0, 1.0)); 2],
-            iso: true,
             corners: Smoothness::default(),
         };
-        let widest = |j: [Jet2; 3]| j.iter().fold(0.0_f64, |m, x| m.max(x.d2.hi - x.d2.lo));
-        let mut last = None;
-        for h in [0.125, 0.0625, 0.03125, 0.015_625] {
-            let (a, b) = (0.375, 0.375 + h);
-            let j = rail.jet(a, b).unwrap();
-            let at = |t: f64| rail.eval(t);
-            let near = 1e-6;
-            for i in 0..8_u8 {
-                let t = a + h * f64::from(i) / 8.0;
+        let at = |t: f64| rail.eval(t);
+        let on = |u: f64, v: f64| {
+            let q = surface.eval(u, v, Point2::new(u, v));
+            [q.x, q.y, q.z]
+        };
+        let u_knot = (1.2 - (1.44_f64 - 1.6 * 0.4).sqrt()) / 0.8;
+        let v_knot = (-0.3 + (0.09_f64 + 1.8 * 0.3).sqrt()) / 0.9;
+        assert!((pcurve.point(u_knot).x - 0.5).abs() < 1e-12);
+        assert!((pcurve.point(v_knot).y - 0.5).abs() < 1e-12);
+        let near = 1e-6;
+        let holds = |i: Ivl, x: f64| i.lo - near <= x && x <= i.hi + near;
+        for (mid, crossed) in [(u_knot, true), (v_knot, true), (0.2, false), (0.8, false)] {
+            for h in [0.06, 0.03, 0.015, 0.0075] {
+                // the crossing inside, off the middle
+                let (a, b) = (mid - 0.4 * h, mid + 0.6 * h);
+                let j = rail.jet(a, b).unwrap();
                 let s = h / 16.0;
-                let (p, q, r) = (at(t), at(t + s), at(t + 2.0 * s));
-                for c in 0..3 {
-                    let holds = |i: Ivl, x: f64| i.lo - near <= x && x <= i.hi + near;
-                    assert!(holds(j[c].f, p[c]), "{t}");
-                    assert!(holds(j[c].d1, (q[c] - p[c]) / s), "{t}");
-                    assert!(holds(j[c].d2, (r[c] - 2.0 * q[c] + p[c]) / (s * s)), "{t}");
+                for i in 0..=14_u8 {
+                    let t = a + s * f64::from(i);
+                    let (p, q, r) = (at(t), at(t + s), at(t + 2.0 * s));
+                    for c in 0..3 {
+                        assert!(holds(j[c].f, p[c]), "{mid} {h} {t}");
+                        assert!(holds(j[c].d1, (q[c] - p[c]) / s), "{mid} {h} {t}");
+                        let bend = (r[c] - 2.0 * q[c] + p[c]) / (s * s);
+                        assert!(holds(j[c].d2, bend), "{mid} {h} {t}: {bend}");
+                    }
                 }
+                if crossed || h > 0.01 {
+                    continue;
+                }
+                let (p, q, r) = (at(mid - s), at(mid), at(mid + s));
+                let (w, e) = (pcurve.point(mid), 1e-5);
+                let [u0, u1, v0, v1] = [
+                    on(w.x - e, w.y),
+                    on(w.x + e, w.y),
+                    on(w.x, w.y - e),
+                    on(w.x, w.y + e),
+                ];
+                let out = (0..3).any(|c| {
+                    let bend = (r[c] - 2.0 * q[c] + p[c]) / (s * s);
+                    let own = (u1[c] - u0[c]) * accel_u + (v1[c] - v0[c]) * accel_v;
+                    !holds(j[c].d2, bend - own / (2.0 * e))
+                });
+                assert!(out, "{mid} {h}");
             }
-            let (own, basis) = (widest(j), widest(rail.eval(Jet2::variable(Ivl::new(a, b)))));
-            assert!(own < basis, "{h}: {own} against {basis}");
-            if let Some(last) = last {
-                assert!(own < 0.75 * last, "{h}: {own} after {last}");
-            }
-            last = Some(own);
         }
-        // not an iso line: read as before
-        assert!(OnOffset { iso: false, ..rail }.jet(0.375, 0.5).is_none());
     }
 
     /// The sheet `(l u, l v, c max(0, u - k)^2)`, whose curvature jumps at `u = k`, offset by
@@ -756,7 +840,6 @@ mod tests {
             over: unit(),
             breaks: Vec::new(),
             held: [None, Some((0.0, 1.0))],
-            iso: false,
             corners: Smoothness::default(),
         };
         let mut budget = Budget::new(200);

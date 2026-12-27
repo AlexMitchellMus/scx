@@ -536,17 +536,19 @@ impl Meridian {
         Point2::new((d - self.a * h).length(), h)
     }
 
-    /// The meridian components of the direction `v` at `p`.
+    /// The meridian components of `v`, a normal at `p` of a surface about the axis: `v` lies in
+    /// the half-plane of `p`, so its part square to the axis is all radial, and `p` tells only
+    /// which way that part points. The way from the axis to `p` is no direction to measure along
+    /// where `p` is on the axis to rounding, as the foot of a ball as wide as the post it rounds
+    /// is: there it is the rounding of `p`, and leans along the axis by as much as `p`'s own
+    /// rounding is of it. 1e5 from the origin that leant a plane's normal by 1.4e-4, and moved the
+    /// ball's centre 5e-8 (row `PF9844`).
     fn dir2(&self, p: Point3, v: Vec3) -> Vec2 {
         let d = p - self.o;
-        let radial = d - self.a * d.dot(self.a);
         let along = v.dot(self.a);
-        match radial.normalized() {
-            Some(u) => Vec2::new(v.dot(*u), along),
-            // On the axis the radial direction is any square to it: the part of `v` square
-            // to the axis, which the line-type supports there do not have.
-            None => Vec2::new((v - self.a * along).length(), along),
-        }
+        let out = v - self.a * along;
+        let radial = d - self.a * d.dot(self.a);
+        Vec2::new(out.length().copysign(out.dot(radial)), along)
     }
 
     fn at(&self, h: f64) -> Point3 {
@@ -762,7 +764,9 @@ fn kind(s: &Surface) -> Option<(Kind, f64)> {
     })
 }
 
-/// The spine parameter the supports are read at: the domain's middle, or its one end.
+/// The spine parameter the supports are read at: the spine's own middle, or its one end, where
+/// both rails run there and each claim ([`Support::standing_for`]) was proved there; else a
+/// station that is so ([`common_station`]).
 fn seed_param(blend: &Blend) -> f64 {
     // a joined spine (row `PF2406`): the middle of its run from end to end
     let seed = match (blend.spine.single(), blend.spine.ends()) {
@@ -770,24 +774,65 @@ fn seed_param(blend: &Blend) -> f64 {
         (None, [Some(a), Some(b)]) => (a + b) / 2.0,
         (None, _) => spine_seed(blend.spine.own()),
     };
-    // a line's or a circle's own middle may be far from the run traced along it. An analytic
-    // support has a class anywhere; one standing for it ([`Support::standing_for`]) is only
-    // near it where its rail runs, so the class is read there (row `PF6347`). A wall read as a
-    // spindle torus ([`Support::on_spindle`]) too: past its run the rail may leave the wall's
-    // arc, and the centre nearest that point is the circles' other crossing (row `PF7124`)
-    let run = blend
-        .supports
-        .iter()
-        .filter(|s| s.stand_in().is_some() || s.spindle().is_some())
+    // a line's or a circle's own middle may be far from the run traced along it. Two supports
+    // are near their class only where their own rail runs: one standing for another surface
+    // ([`Support::standing_for`], row `PF6347`), and a wall read as a spindle torus
+    // ([`Support::on_spindle`]), whose rail may leave the wall's arc past its run, where the
+    // centre nearest is the circles' other crossing (row `PF7124`)
+    let near = |s: &&Support| s.stand_in().is_some() || s.spindle().is_some();
+    let own = match shared_run(blend.supports.iter().filter(near)) {
+        Some((a, b)) if !(a <= seed && seed <= b) => f64::midpoint(a, b),
+        _ => seed,
+    };
+    // past its ends any rail is its end span continued, which may lie anywhere: on a cone's other
+    // sheet, or far along a cylinder. The class is read where both rails run, if anywhere
+    shared_run(blend.supports.iter()).map_or(own, |run| common_station(blend, own, run))
+}
+
+/// The station of the `run` both rails share that the class is read at: `own` if it lies there,
+/// else the run's middle, else its quarters and so on to its 64ths and its ends: the first of
+/// these where every claim holds. Where none does, `own` if every claim
+/// holds there, though a rail does not run there (row `PF9288`: a record made with it reads
+/// on); else, no claim being proved at any of them, the first (a net's claims are then proved
+/// again to hold it, [`Blend::stood_over`]).
+fn common_station(blend: &Blend, own: f64, (a, b): (f64, f64)) -> f64 {
+    let first = if a <= own && own <= b {
+        own
+    } else {
+        f64::midpoint(a, b)
+    };
+    let parts = (1..=6).flat_map(|k| {
+        let n = f64::from(1_u32 << k);
+        (1..1_u32 << k)
+            .step_by(2)
+            .map(move |i| a + (b - a) * (f64::from(i) / n))
+    });
+    std::iter::once(first)
+        .chain(parts)
+        .chain([a, b, own])
+        .find(|&t| claims_hold_over(blend, [t; 2]))
+        .unwrap_or(first)
+}
+
+/// Whether each support's claim was proved over all of its rail over the spine range `r`.
+fn claims_hold_over(blend: &Blend, r: [f64; 2]) -> bool {
+    blend.supports.iter().all(|s| {
+        s.stand_in().is_none_or(|claim| {
+            let slack = claim_rounding(s);
+            rail_box(s, r, slack).is_some_and(|e| claim.holds(s.surface(), &e, slack))
+        })
+    })
+}
+
+/// The run the rails of `supports` share; `None` where they share none or no rail ends.
+fn shared_run<'a>(supports: impl Iterator<Item = &'a Support>) -> Option<(f64, f64)> {
+    supports
         .filter_map(|s| match s.rail().domain() {
             ParamDomain::Bounded(e) => Some((e.min(), e.max())),
             _ => None,
         })
-        .reduce(|(a, b), (c, d)| (a.max(c), b.min(d)));
-    match run {
-        Some((a, b)) if a <= b && !(a <= seed && seed <= b) => f64::midpoint(a, b),
-        _ => seed,
-    }
+        .reduce(|(a, b), (c, d)| (a.max(c), b.min(d)))
+        .filter(|(a, b)| a <= b)
 }
 
 impl Blend {
@@ -838,16 +883,14 @@ impl Blend {
     ///
     /// [`StandInError::OffScope`].
     pub fn stand_ins_hold(&self, range: Option<Extent1d>) -> Result<(), StandInError> {
-        let seed = seed_param(self);
-        for s in &self.supports {
-            let Some(claim) = s.stand_in() else { continue };
-            let slack = claim_rounding(s);
-            let used = |r: [f64; 2]| {
-                rail_box(s, r, slack).is_some_and(|e| claim.holds(s.surface(), &e, slack))
-            };
-            if !used([seed; 2]) || range.is_some_and(|r| !used([r.min(), r.max()])) {
-                return Err(StandInError::OffScope);
-            }
+        let over = range.map(|r| [r.min(), r.max()]);
+        let used = [Some([seed_param(self); 2]), over];
+        if used
+            .into_iter()
+            .flatten()
+            .any(|r| !claims_hold_over(self, r))
+        {
+            return Err(StandInError::OffScope);
         }
         Ok(())
     }
@@ -1143,7 +1186,8 @@ fn radii(size: &Size, traces: [Trace; 2], sides: [Side; 2], held: Held) -> Optio
         // setbacks are built on their net, no class here. Chords stay built as the class.
         Size::Setbacks(d) if held == Held::Kept => held_on_lines(d, traces, sides),
         Size::Chords(d) => held_on_lines(d, traces, sides),
-        Size::Law(_) | Size::Setbacks(_) => None,
+        // held where its sections vary: a link of one section all along takes constant offsets
+        Size::Law(_) | Size::Setbacks(_) | Size::Angled { .. } => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
                 return None;

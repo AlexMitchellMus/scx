@@ -545,7 +545,17 @@ fn a_round_across_a_torus_s_seams_is_right() {
 /// touch is two.
 #[test]
 fn a_rail_that_touches_a_torus_s_equator_is_joined_to_it() {
-    for (main, r) in [((12.0, 1.0), 1.0), ((12.0, 1.5), 0.5)] {
+    // the equator is at 10, the rail's lowest at `bore + r` under the bore's axis; the last four were
+    // refused or not by the last digits of the rail's fit (row PF9561)
+    for (bore, r) in [
+        (1.0, 1.0),
+        (1.5, 0.5),
+        (1.0, 0.6),
+        (1.0, 1.1),
+        (1.2, 0.7),
+        (1.2, 0.9),
+    ] {
+        let main = (10.0 + bore + r, bore);
         let (case, b) = torus_case(180.0, main, &[]);
         let out = case.round(&b, r);
         case.assert_right(&out, case.truth(r));
@@ -853,24 +863,33 @@ fn a_vertex_the_seam_left_on_the_cut_is_no_corner() {
     }
 }
 
-/// The same post's cut chamfered 2.76, the seam 13 degrees from the cut's corner: right in both modes.
-/// Its two pieces share one net (row `PF7705`), and Prove joins them. Still open (row `PF9123`): the
-/// true chamfer is smooth across the seam, but the sampled net turns there by a few 1e-5 radians, so
-/// under Sample they stay two faces. The truth is the integral of row `PF8804`, the chamfer 2.76 along
-/// each face at every station.
+/// The same post's cut chamfered 2.76, the seam 13 degrees from the cut's corner: one chamfer across the
+/// seam in both modes, on the post and on its exact net (row `PF9123`). The two pieces of the blended
+/// edge are fits of one curve, 7e-5 per mm apart in their curvature at the seam, and the chamfer is not
+/// parted for that. The truth is the integral of row `PF8804`, the chamfer 2.76 along each face at every
+/// station.
 #[test]
-fn a_chamfer_the_seam_meets_beside_its_corner_is_right() {
-    for (proofs, count) in [
-        (Proofs::Prove, (18, 39, 26)),
-        (Proofs::Sample, (19, 42, 28)),
+fn a_chamfer_the_seam_meets_beside_its_corner_is_one() {
+    for (net, proofs) in [
+        (false, Proofs::Prove),
+        (false, Proofs::Sample),
+        (true, Proofs::Prove),
+        (true, Proofs::Sample),
     ] {
         let doc = Document::default();
-        let settings = Settings::new().with_proofs(proofs);
+        let mut settings = Settings::new().with_proofs(proofs);
+        settings.disable_geometry_promotion = net;
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let b = cut_post(&RING, 68.87, cx);
+        let edges = cut_edges(&b);
+        let b = if net {
+            scx_bodyq::nurbs_twin(&b, &[]).unwrap().body
+        } else {
+            b
+        };
         let ask = BlendAsk {
-            edges: cut_edges(&b),
+            edges,
             size: Size::Chamfer(Chamfer::Equal(mm(2.76))),
             section: Section::Chord,
         };
@@ -878,16 +897,125 @@ fn a_chamfer_the_seam_meets_beside_its_corner_is_right() {
             .unwrap()
             .done
             .body;
+        let how = format!("net {net}, {proofs:?}");
         let full = scx_check::check(&out, cx, Scope::Full).unwrap();
-        assert!(full.is_clean(), "{proofs:?}: {full:?}");
+        assert!(full.is_clean(), "{how}: {full:?}");
         let v = vol(&out);
-        assert!((v - 4_054.805_118).abs() < 1e-4, "{proofs:?}: {v}");
+        assert!((v - 4_054.805_118).abs() < 1e-4, "{how}: {v}");
         let got = (
             out.faces().count(),
             out.edges().count(),
             out.vertices().count(),
         );
-        assert_eq!(got, count, "{proofs:?}");
+        // on the net each of the chamfer's rails keeps a vertex where the two pieces met, as a round's do
+        // there: the net's exact pcurves are not joined
+        let want = if net { (18, 41, 28) } else { (18, 39, 26) };
+        assert_eq!(got, want, "{how}");
+    }
+}
+
+/// A post of radius 5, or the block about that hole, its wall's seam `seam` degrees round, cut by a wide
+/// trough along Y and a step over x 3 to 23, made under Sample; with the trough's edges on the wall.
+fn troughed(hole: bool, seam: f64) -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+    let mut b = scx_make::cylinder(&at, mm(5.0), mm(12.0), cx).unwrap().body;
+    if hole {
+        let at = Frame::new(Point3::new(-10.0, -10.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&at, [20.0, 20.0, 12.0].map(mm), cx).unwrap();
+        b = boolean(&block.body, &b, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    let at = Frame::new(Point3::new(4.0, -30.0, 20.0), Vec3::Y, Vec3::X).unwrap();
+    let trough = scx_make::cylinder(&at, mm(12.5), mm(60.0), cx)
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(3.0, -20.0, 4.0), Vec3::Z, Vec3::X).unwrap();
+    let step = scx_make::block(&at, [20.0, 40.0, 20.0].map(mm), cx)
+        .unwrap()
+        .body;
+    for tool in [&trough, &step] {
+        b = boolean(&b, tool, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    let axis = |f: scx_brep::FaceId| match b.face(f).unwrap().surface() {
+        Surface::Cylinder(c) => Some(c.frame().z().as_vec().dot(Vec3::Y).abs() > 0.5),
+        _ => None,
+    };
+    let edges = b
+        .edges()
+        .filter(|e| {
+            let on: Vec<_> = e.fins().map(|f| axis(f.face)).collect();
+            on.contains(&Some(true)) && on.contains(&Some(false))
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    (b, edges)
+}
+
+/// A blend whose edge the wall's seam parts, both its ends on plane faces, is the blend of the edge the seam
+/// is not on: the same faces and solid, in every mode it is asked in (row `PF9123`). The post's
+/// chamfer goes on past its last edge along that edge's own curve; the hole's round has its two rails end
+/// apart on one plane, each read by its own ball.
+#[test]
+fn a_blend_a_seam_parts_between_flat_ends_is_the_unparted_one() {
+    let chamfer = (Size::Chamfer(Chamfer::Equal(mm(0.5))), Section::Chord);
+    let round = (Size::Radius(mm(0.5)), Section::Circle);
+    for (hole, seam, (size, section), runs) in [
+        (
+            false,
+            100.0,
+            chamfer,
+            vec![(true, Proofs::Prove), (true, Proofs::Sample)],
+        ),
+        (
+            true,
+            60.0,
+            round,
+            vec![
+                (false, Proofs::Prove),
+                (true, Proofs::Prove),
+                (true, Proofs::Defer),
+                (true, Proofs::Sample),
+            ],
+        ),
+    ] {
+        for (net, proofs) in runs {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let how = format!("hole {hole}, net {net}, {proofs:?}");
+            let mut of = |seam: f64, parts: usize| {
+                // the part is one for both modes, so that the blend alone differs
+                let (b, edges) = troughed(hole, seam);
+                assert_eq!(edges.len(), parts, "{how}, seam {seam}");
+                let b = if net {
+                    scx_bodyq::nurbs_twin(&b, &[]).unwrap().body
+                } else {
+                    b
+                };
+                let ask = BlendAsk {
+                    edges,
+                    size: size.clone(),
+                    section,
+                };
+                let out = blend_with(&b, &[ask], &BlendOptions::default(), cx)
+                    .unwrap_or_else(|e| panic!("{how}, seam {seam}: {e:?}"))
+                    .done
+                    .body;
+                let full = scx_check::check(&out, cx, Scope::Full).unwrap();
+                assert!(full.is_clean(), "{how}, seam {seam}: {full:?}");
+                (out.faces().count(), vol(&out))
+            };
+            let ((faces, v), (whole, want)) = (of(seam, 2), of(0.0, 1));
+            assert_eq!(faces, whole, "{how}");
+            assert!((v - want).abs() < 4e-6, "{how}: {v} against {want}");
+        }
     }
 }
 
@@ -1076,8 +1204,7 @@ fn a_seam_of_a_plain_post_keeps_its_place() {
 /// The seam on the ruling the round's rail only touches, where it turns back (row `PF7082`): it ends at
 /// the touch, half way up the cut, as from there to the rim it would have a loop on each side. 1e-8
 /// degrees from that ruling on the round's side the rail crosses it twice, closer than 1e-3 to the touch.
-/// Within 1e-10 degrees, 2e-11 on the post, the rail may be read as passing it by, and then the seam runs
-/// the post's height; on the ruling itself at r 2 it is read as a touch.
+/// Within 1e-10 degrees, 2e-11 on the post, it is one with the ruling: a touch (row PF9561).
 #[test]
 fn a_seam_the_round_s_rail_only_touches_ends_there() {
     for (cross, count) in [(&PLAIN, (6, 12, 8)), (&RING, (18, 39, 26))] {
@@ -1102,11 +1229,7 @@ fn a_seam_the_round_s_rail_only_touches_ends_there() {
                 assert_eq!(got, count, "{r}, {seam}");
                 let heights = heights_of(&out);
                 let top = heights.last().unwrap()[1];
-                let passed = off <= 1e-10 && (top - cross.height).abs() < 1e-9;
-                assert!(
-                    (top - 15.0).abs() < 1e-3 || (passed && !(r == 2.0 && off == 0.0)),
-                    "{r}, {seam}: {heights:?}"
-                );
+                assert!((top - 15.0).abs() < 1e-3, "{r}, {seam}: {heights:?}");
             }
         }
     }

@@ -73,6 +73,7 @@ use scx_surface::blend::{Blend, ExactRound, Section, Size, Support};
 use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
+use crate::flat::Halt;
 use crate::{
     BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
     Leave, Overflow, Plan, PlanError, Rib,
@@ -188,7 +189,7 @@ fn merges_globally(
         .chain()
         .links()
         .iter()
-        .map(crate::chain::Link::sole)
+        .flat_map(|l| l.pieces().iter())
         .collect();
     for &e in &edges {
         let Some(edge) = body.edge(e) else {
@@ -330,9 +331,10 @@ pub enum RollWhy {
         edge: EdgeId,
     },
     /// The blend is wider than the end face its edge ends on (a bevel), and its cap at that
-    /// face's foot is not built with the request's other corners (row `PF8578`): only the crease
-    /// trim makes that cap, of convex chains alone. Cut on the face's plane carried on, the
-    /// blend would take too much.
+    /// face's foot is not built with the request's other corners (row `PF8578`): the crease
+    /// trim makes that cap for convex chains alone, and the blend on the part filled to the foot
+    /// (row `PF8811`) did not build. Cut on the face's plane carried on, the blend would take
+    /// too much.
     NarrowEnd {
         /// The end face.
         face: FaceId,
@@ -373,6 +375,13 @@ pub enum RollWhy {
     WallFoot {
         /// The wall's foot.
         edge: EdgeId,
+    },
+    /// The rounds of a closed ring of edges about `face`, a net, leave it across its rim (row
+    /// `PF7501`): the crease trim of their sheet, its corners made on the net traced past the
+    /// rim (`crease_sheet`'s ring), is not built.
+    NetRing {
+        /// The face the edges ring.
+        face: FaceId,
     },
     /// The rails of a closed chain leave `face`, a face of every link (a hole's wall under
     /// a rim chamfered past the wall's foot), partway round the chain at `at` onto `onto`,
@@ -545,15 +554,41 @@ pub enum RollWhy {
         /// Where the circles touch.
         vertex: VertexId,
     },
-    /// The rounds of two circles of one ball only just cross: the lens between them is no deeper
-    /// than two zones, so the sharp line they meet in is not told from a touch (row `PF7547`). A
-    /// smaller round keeps them apart.
+    /// The blends of two circles of one ball only just cross, and the sharp line they meet in is
+    /// not told from a touch: the lens between two rounds is no deeper than two zones (row
+    /// `PF7547`) and they are not cut in closed form, or the rims pass each other by an edge's
+    /// width (row `PF8508`). A smaller size keeps them apart.
     LensUnresolved {
         /// An arc of the one circle.
         edge: EdgeId,
         /// An arc of the other.
         other: EdgeId,
     },
+}
+
+impl RollWhy {
+    /// The same reason with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        if let Self::FarEdge { edge, .. }
+        | Self::WallFoot { edge, .. }
+        | Self::NotLine { edge, .. }
+        | Self::Short { edge, .. }
+        | Self::Rollover { edge, .. }
+        | Self::Loose { edge, .. }
+        | Self::StripBelowResolution { edge, .. }
+        | Self::KeepsNothing { edge, .. }
+        | Self::RunsInto { edge, .. }
+        | Self::ReachUndecided { edge, .. }
+        | Self::BesideUndecided { edge, .. }
+        | Self::PastAxis { edge, .. }
+        | Self::LensUnresolved { edge, .. } = &mut self
+        {
+            *edge = to(*edge);
+        }
+        self
+    }
 }
 
 impl RollWhy {
@@ -626,6 +661,12 @@ impl fmt::Display for RollWhy {
             }
             Self::TracedWall { .. } => {
                 write!(f, "the round on the wall along the edge is not built")
+            }
+            Self::NetRing { .. } => {
+                write!(
+                    f,
+                    "the rounds round the face leave it across its rim, and the trim there is not built"
+                )
             }
             Self::RunsOff { at: Some(at), .. } => write!(
                 f,
@@ -725,8 +766,8 @@ impl fmt::Display for RollWhy {
             ),
             Self::LensUnresolved { .. } => write!(
                 f,
-                "the rounds of two circles only just cross, less deep than the part resolves, so \
-                 the sharp line they meet in is not made; a smaller round keeps them apart"
+                "the blends of two circles only just cross, by less than the part resolves, so \
+                 the sharp line they meet in is not made; a smaller size keeps them apart"
             ),
             Self::ReachUndecided { .. } => write!(
                 f,
@@ -902,6 +943,10 @@ pub struct OverflowPlan {
 /// leaves both its faces), the rails rolled on are spliced into the face rolled onto between
 /// the notch's ends, and the face rolled off, which the region now crosses from `far` to the
 /// rounded edge, falls into its two sides ([`crate::insert`]'s `notched_slivers`).
+///
+/// Ended on an end face ([`SliverEnds::Strip`]): one end is a strip's, where the side edge and
+/// its far vertex go and the end face's edge on the face rolled onto is re-ended at the rail,
+/// and at the other the next link rolls on over `far`, which is re-ended at the crossing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Sliver {
     edge: EdgeId,
@@ -920,6 +965,23 @@ enum SliverEnds {
     /// Row `PF2361`: the far edge runs from neither end; at both the next link rolls on over
     /// it.
     Both,
+    /// The rounded edge ends on an end face as a strip's does, the far edge running from the
+    /// side edge's far vertex; at its other end `v` the next link rolls on over it.
+    Strip { v: VertexId, end: StripEnd },
+}
+
+/// A strip's end on an end face ([`At::strip_end`]): the rounded edge's vertex `v`, the side
+/// edge `s` and its far vertex `w`, the end face `g`, its edge `t` on the kept face and its
+/// edge `u` on the face across, and whether the rail turns back at `w` ([`Roll::turned`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StripEnd {
+    v: VertexId,
+    s: EdgeId,
+    w: VertexId,
+    g: FaceId,
+    t: EdgeId,
+    u: EdgeId,
+    turned: bool,
 }
 
 /// A two-ended sliver's edges and faces (row `PF2361`, [`SliverEnds::Both`]), for the
@@ -931,6 +993,16 @@ pub(crate) struct Notched {
     pub(crate) off: FaceId,
     pub(crate) onto: FaceId,
     pub(crate) far: EdgeId,
+}
+
+impl Sliver {
+    /// The strip's end on an end face, where the sliver has one.
+    const fn strip_end(&self) -> Option<StripEnd> {
+        match self.ends {
+            SliverEnds::Strip { end, .. } => Some(end),
+            SliverEnds::One { .. } | SliverEnds::Both => None,
+        }
+    }
 }
 
 impl OverflowPlan {
@@ -1012,6 +1084,9 @@ impl OverflowPlan {
         self.rolls
             .iter()
             .any(|r| r.edge == edge && r.ends.contains(&(face, side)))
+            || self.slivers.iter().any(|s| {
+                s.edge == edge && s.strip_end().is_some_and(|x| (x.g, x.s) == (face, side))
+            })
     }
 
     /// Whether a roll removes `edge` with the face it rolled off.
@@ -1019,12 +1094,26 @@ impl OverflowPlan {
         self.rolls
             .iter()
             .any(|r| r.sides.contains(&edge) || r.far == edge)
+            || self
+                .slivers
+                .iter()
+                .any(|s| s.strip_end().is_some_and(|x| x.s == edge))
     }
 
     /// Each re-end a roll adds: the face across's edge at a far vertex, that vertex, and the
-    /// old vertex of the rounded edge its new end is made at.
+    /// old vertex of the rounded edge its new end is made at. A sliver ended on an end face
+    /// adds its far edge too, re-ended where the next link's piece crosses it.
     pub(crate) fn reends(&self) -> Vec<(EdgeId, VertexId, VertexId)> {
-        let mut out = Vec::with_capacity(2 * self.rolls.len());
+        let mut out = Vec::with_capacity(2 * (self.rolls.len() + self.slivers.len()));
+        for s in &self.slivers {
+            let SliverEnds::Strip { v, end } = s.ends else {
+                continue;
+            };
+            out.push((s.far, end.w, v));
+            if !end.turned {
+                out.push((end.u, end.w, end.v));
+            }
+        }
         for r in &self.rolls {
             // the trims and far vertices are the full ends', in end order (an open end has
             // neither, row PF1871)
@@ -1050,15 +1139,20 @@ impl OverflowPlan {
     /// consumed piece; what it cut is returned.
     pub(crate) fn clear(&self, draft: &mut Draft) -> Result<Cleared, InsertError> {
         let mut cleared = Cleared::default();
-        // a sliver's face rolled off stays, letting go of the rounded edge (row PF1495)
+        // a sliver's face rolled off stays, letting go of the rounded edge (row PF1495), and
+        // at a strip's end of the side edge, as the end face there does
         for s in &self.slivers {
-            draft
-                .edit_face(s.off, |rec| {
-                    for l in &mut rec.loops {
-                        l.uses.retain(|u| u.edge != s.edge);
-                    }
-                })
-                .ok_or(InsertError::Loop { face: s.off })?;
+            let end = s.strip_end();
+            let side = end.map(|x| x.s);
+            for face in core::iter::once(s.off).chain(end.map(|x| x.g)) {
+                draft
+                    .edit_face(face, |rec| {
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| u.edge != s.edge && Some(u.edge) != side);
+                        }
+                    })
+                    .ok_or(InsertError::Loop { face })?;
+            }
         }
         for r in &self.rolls {
             if r.removes_off() {
@@ -1097,7 +1191,8 @@ impl OverflowPlan {
         Ok(cleared)
     }
 
-    /// Removes what the rolls leave unused: the strips' far and side edges and far vertices.
+    /// Removes what the rolls leave unused: the strips' far and side edges and far vertices
+    /// (a sliver's far edge stays).
     pub(crate) fn sweep(&self, draft: &mut Draft, cleared: &Cleared) {
         // two strips joined share a side edge and a far vertex, removed once
         let mut edges = Vec::new();
@@ -1121,6 +1216,12 @@ impl OverflowPlan {
                     vertices.push(w);
                     draft.remove_vertex(w);
                 }
+            }
+        }
+        for end in self.slivers.iter().filter_map(Sliver::strip_end) {
+            draft.remove_edge(end.s);
+            if !end.turned {
+                draft.remove_vertex(end.w);
             }
         }
     }
@@ -1205,25 +1306,43 @@ fn open_cut(draft: &mut Draft, r: &Roll, cleared: &mut Cleared) -> Result<EdgeId
 /// Whether `leave` of the chain's run `run` is at a smooth vertex's cap ([`EndKind::AtSmooth`],
 /// row `BL10`) or a set-back join of unequal rounds (row `BL14e`), and past it: its window
 /// starts at or beyond the vertex's spine parameter.
-pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn past_cap(
+    body: &Brep,
+    plan: &Plan,
+    (chain, run, leave): (usize, usize, &Leave),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some((v, edge, _)) = run_end(body, plan, chain, run, leave) else {
+        return Ok(false);
+    };
+    let ends = matches!(
+        plan.corner(v).map(crate::Corner::kind),
+        Some(CornerKind::End(EndKind::OnEndFace))
+    );
+    let cap = if ends {
+        crate::free_cap::free_cap(body, plan, (v, edge), budget, stop)?.unwrap_or(None)
+    } else {
+        None
+    };
     // a free cap's chained spoke (row PF4356): the rail ends on the edge the spoke runs on
     // along, where it leaves its support onto the face the cap is built into, so a leave on
     // that edge whose window reaches the end is the cap's
-    let chained = |v: VertexId, edge: EdgeId| {
-        matches!(
-            plan.corner(v).map(crate::Corner::kind),
-            Some(CornerKind::End(EndKind::OnEndFace))
-        ) && matches!(
-            crate::free_cap::free_cap(body, plan, v, edge),
-            Ok(Some(cap)) if cap.spokes.get(leave.rail).is_some_and(|s| {
+    let chained = |_, _| {
+        cap.as_ref()
+            .and_then(|cap| cap.spokes.get(leave.rail))
+            .is_some_and(|s| {
                 matches!(s.kind, crate::corner::SpokeKind::Chain { on, .. } if on == leave.edge)
             })
-        )
     };
     if reaches_end(body, plan, chain, run, leave, chained) {
-        return true;
+        return Ok(true);
     }
-    past(body, plan, chain, run, leave, |v, edge| {
+    Ok(past(body, plan, chain, run, leave, |v, _| {
         // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
         // round is cut away, as at a cap
         match plan.corner(v).map(crate::Corner::kind) {
@@ -1235,14 +1354,14 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
             ) => true,
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                matches!(crate::free_cap::free_cap(body, plan, v, edge), Ok(Some(_)))
+                cap.is_some()
                     // the rail on the support that runs on, clipped by the one curved end
                     // face's surface (row PF6777): that rail's leave alone
                     || clipped(plan, chain, run, leave, v)
             }
             _ => false,
         }
-    })
+    }))
 }
 
 /// Whether `leave` of the chain's run `run`, at the end `v`, is the running rail's that the
@@ -1347,16 +1466,10 @@ fn run_end(
         .get(chain)
         .and_then(crate::Planned::trace)
         .and_then(|t| t.runs().get(run))?;
-    let edge = body.edge(r.sole())?;
-    let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return None;
-    };
-    let v = if leave.end() == 0 {
-        edge.start().id()
-    } else {
-        edge.end().id()
-    };
-    Some((v, r.sole(), *interval))
+    let along = r.along(body).ok()?;
+    let ([start, end], (_, [t0, t1])) = (along.ends(body).ok()?, along.curve(body).ok()?);
+    let v = if leave.end() == 0 { start } else { end };
+    Some((v, r.at_vertex(body, v), Extent1d::new(t0, t1)?))
 }
 
 /// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
@@ -1388,7 +1501,8 @@ pub fn plan_overflow(
         match *o {
             Overflow::Unsettled { .. } => {}
             // a rail leaving past a smooth vertex's cap is cut off by the cap (row BL10)
-            Overflow::Leaves { chain, run, leave } if past_cap(body, plan, chain, run, &leave) => {}
+            Overflow::Leaves { chain, run, leave }
+                if past_cap(body, plan, (chain, run, &leave), budget, stop)? => {}
             // a rail leaving past a concave N x N corner is cut off by its face (row PT67h)
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}
@@ -1496,8 +1610,8 @@ pub fn plan_overflow(
         if let Some(ends) = match (far_ends.contains(&e0), far_ends.contains(&e1)) {
             (true, false) => Some(SliverEnds::One { v: e1, w: e0 }),
             (false, true) => Some(SliverEnds::One { v: e0, w: e1 }),
-            (false, false) if at.joins_on(e0) && at.joins_on(e1) => Some(SliverEnds::Both),
-            _ => None,
+            (false, false) => at.sliver_ends([e0, e1], r).map_err(refuse)?,
+            (true, true) => None,
         } {
             slivers.push(Sliver {
                 edge: r.edge,
@@ -1848,51 +1962,11 @@ impl At<'_> {
                 }
                 (*uk, None, None)
             } else {
-                // a run-out end cut by its one end face, the face beyond the strip's side
-                // (row PF1186, the pin's #18411 pocket rims)
-                let runs_out = |c: &crate::Corner| {
-                    c.kind() == CornerKind::End(EndKind::RunsOut)
-                        && crate::runout::plain_end_face(self.body, self.plan, v, e) == Some(next)
-                };
-                let ok = c.is_some_and(|c| {
-                    (c.kind() == CornerKind::End(EndKind::OnEndFace) || runs_out(c))
-                        && c.others().len() == 2
-                        && c.others().contains(&s)
-                });
-                let tk = c.and_then(|c| c.others().iter().copied().find(|x| *x != s));
-                let (true, Some(tk)) = (ok, tk) else {
-                    return Ok(Err(RollWhy::Crowded { vertex: v }));
-                };
-                // a rail rolled onto the face across that turns back at `w` (the pin's
-                // `rolled_rail_turns_back`): `u` is the end face's edge `N` there, and `w`
-                // may hold the face across's own seam too, which stays with it
-                let back = crate::turned_back::rolled_turns_back(
-                    self.body,
-                    self.plan.rolled_over(),
-                    e,
-                    onto,
-                    v,
-                )
-                .filter(|b| b.side == s && b.far == w);
-                let uk = if let Some(b) = back {
-                    let es = why!(self.edges_at(w));
-                    let own_seam = |x: EdgeId| self.faces_of(x).iter().all(|f| *f == onto);
-                    if es.iter().filter(|&&x| !own_seam(x)).count() != 3 {
-                        return Ok(Err(RollWhy::Crowded { vertex: w }));
-                    }
-                    if let Some(slot) = turned.get_mut(k) {
-                        *slot = true;
-                    }
-                    b.along
-                } else {
-                    let es = why!(self.three(w));
-                    why!(self.at(&es, &[s, far], w))
-                };
-                let bounds = |x: EdgeId| self.faces_of(x).contains(&next);
-                if !(bounds(tk) && bounds(uk)) {
-                    return Ok(Err(RollWhy::NotStrip { face: off }));
+                let end = why!(self.strip_end(v, s, w, far, onto));
+                if let Some(slot) = turned.get_mut(k) {
+                    *slot = end.turned;
                 }
-                (uk, Some(tk), Some(next))
+                (end.u, Some(end.t), Some(end.g))
             };
             if let (Some(us), Some(ts), Some(gs)) = (u.get_mut(k), t.get_mut(k), g.get_mut(k)) {
                 *us = uk;
@@ -1900,24 +1974,7 @@ impl At<'_> {
                 *gs = gk;
             }
         }
-        // another chain changing these faces comes first or after: not settled
-        for (c, other) in self.plan.chains().iter().enumerate() {
-            if c == self.chain {
-                continue;
-            }
-            for link in other.chain().links() {
-                let x = link.sole();
-                let fs = self.faces_of(x);
-                let ends = self.ends(x).unwrap_or([v0, v0]);
-                let touches = fs
-                    .iter()
-                    .any(|f| [off, onto].contains(f) || g.contains(&Some(*f)))
-                    || ends.iter().any(|v| [w0, w1].contains(v));
-                if touches {
-                    return Ok(Err(RollWhy::Interacts { chain: c }));
-                }
-            }
-        }
+        why!(self.apart([v0, v1], &[off, onto], g, [w0, w1]));
         Ok(Ok(StripAt {
             v: [v0, v1],
             s: [s0, s1],
@@ -1931,6 +1988,130 @@ impl At<'_> {
             turned,
             open,
         }))
+    }
+
+    /// Refused where another chain changes `faces`, an end face of `ends` or a far vertex of
+    /// `ws` too: it comes first or after, which is not settled. `own` is the edge's ends.
+    fn apart(
+        &self,
+        own: [VertexId; 2],
+        faces: &[FaceId],
+        ends: [Option<FaceId>; 2],
+        ws: [VertexId; 2],
+    ) -> Result<(), RollWhy> {
+        for (c, other) in self.plan.chains().iter().enumerate() {
+            if c == self.chain {
+                continue;
+            }
+            for x in other.chain().links().iter().flat_map(|l| l.pieces().iter()) {
+                let touches = self
+                    .faces_of(x)
+                    .iter()
+                    .any(|f| faces.contains(f) || ends.contains(&Some(*f)))
+                    || self.ends(x).unwrap_or(own).iter().any(|v| ws.contains(v));
+                if touches {
+                    return Err(RollWhy::Interacts { chain: c });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The strip's end at the rounded edge's vertex `v` on the end face across the side edge
+    /// `s`, whose far vertex `w` the far edge `far` onto face `onto` ends at.
+    fn strip_end(
+        &self,
+        v: VertexId,
+        s: EdgeId,
+        w: VertexId,
+        far: EdgeId,
+        onto: FaceId,
+    ) -> Result<StripEnd, RollWhy> {
+        let not = RollWhy::NotStrip { face: self.off };
+        let crowded = RollWhy::Crowded { vertex: v };
+        let c = self.plan.corner(v).ok_or(crowded)?;
+        let g = self
+            .faces_of(s)
+            .into_iter()
+            .find(|f| *f != self.off)
+            .ok_or(not)?;
+        // on its end face, or a run-out end cut by that one face, the face beyond the strip's
+        // side (row PF1186, the pin's #18411 pocket rims)
+        let on_end = c.kind() == CornerKind::End(EndKind::OnEndFace)
+            || (c.kind() == CornerKind::End(EndKind::RunsOut)
+                && crate::runout::plain_end_face(self.body, self.plan, v, self.edge) == Some(g));
+        if !(on_end && c.others().len() == 2 && c.others().contains(&s)) {
+            return Err(crowded);
+        }
+        let t = c
+            .others()
+            .iter()
+            .copied()
+            .find(|x| *x != s)
+            .ok_or(crowded)?;
+        // a rail rolled onto the face across that turns back at `w` (the pin's
+        // `rolled_rail_turns_back`): `u` is the end face's edge `N` there, and `w` may hold the
+        // face across's own seam too, which stays with it
+        let back = crate::turned_back::rolled_turns_back(
+            self.body,
+            self.plan.rolled_over(),
+            self.edge,
+            onto,
+            v,
+        )
+        .filter(|b| b.side == s && b.far == w);
+        let turned = back.is_some();
+        let u = if let Some(b) = back {
+            let own_seam = |x: EdgeId| self.faces_of(x).iter().all(|f| *f == onto);
+            if self.edges_at(w)?.iter().filter(|&&x| !own_seam(x)).count() != 3 {
+                return Err(RollWhy::Crowded { vertex: w });
+            }
+            b.along
+        } else {
+            self.at(&self.three(w)?, &[s, far], w)?
+        };
+        if ![t, u].iter().all(|x| self.faces_of(*x).contains(&g)) {
+            return Err(not);
+        }
+        Ok(StripEnd {
+            v,
+            s,
+            w,
+            g,
+            t,
+            u,
+            turned,
+        })
+    }
+
+    /// How the sliver of side `r` ends, its far edge from neither of the rounded edge's `ends`:
+    /// the next link rolls on over it at both, or at one with a strip's end on an end face at
+    /// the other. `None` where the next link rolls on over it at neither, or the far edge runs
+    /// on past the end face: a strip's, whole or part of the way ([`At::strip`]).
+    fn sliver_ends(
+        &self,
+        ends: [VertexId; 2],
+        r: &crate::tangent_roll::RolledOver,
+    ) -> Result<Option<SliverEnds>, RollWhy> {
+        let [e0, e1] = ends;
+        let (v, base) = match ends.map(|v| self.joins_on(v)) {
+            [true, true] => return Ok(Some(SliverEnds::Both)),
+            [true, false] => (e0, e1),
+            [false, true] => (e1, e0),
+            [false, false] => return Ok(None),
+        };
+        self.three(base)?;
+        let s = self.at(&self.face_edges(self.off), &[self.edge], base)?;
+        let w = match self.ends(s)? {
+            [a, b] if a == base => b,
+            [a, _] => a,
+        };
+        if !self.ends(r.far)?.contains(&w) {
+            return Ok(None);
+        }
+        let end = self.strip_end(base, s, w, r.far, r.onto)?;
+        self.apart(ends, &[self.off, r.onto], [Some(end.g), None], [w, w])?;
+        Ok(Some(SliverEnds::Strip { v, end }))
     }
 
     /// The open end at the rounded edge's vertex `v` (row `PF1871`, [`Open`]; the pin's
@@ -2367,7 +2548,7 @@ impl At<'_> {
                 continue;
             }
             for link in other.chain().links() {
-                let fs = self.faces_of(link.sole());
+                let fs = self.faces_of(link.lead());
                 if fs
                     .iter()
                     .any(|f| *f == off || *f == onto || Some(*f) == on_face)
@@ -3088,6 +3269,7 @@ impl scx_brep::Located for RollWhy {
                 held: SeamsHeld::Meets { face, .. } | SeamsHeld::Off { face },
             }
             | Self::TracedWall { face }
+            | Self::NetRing { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
             | Self::Level { face }

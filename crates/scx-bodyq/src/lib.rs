@@ -91,7 +91,17 @@
 //! [`faces_contact`] brackets it over chosen faces, and [`curve_contact`] the gap from a
 //! curve to chosen faces and edges (the pin's curve probe of `closest_to_members`). One
 //! best-first search over pairs of face tree nodes, uv cells and edge or curve pieces,
-//! under a budget.
+//! under a budget. [`nearest_places`] lists every place where chosen faces of two bodies are nearest,
+//! proved complete within a reach, and [`NearestPlaces::rate`] how fast the gap changes when one of the
+//! bodies moves a little.
+//!
+//! **First contact.** [`first_contact`] finds where a body that is shifted, turned or driven as a
+//! screw first comes within a clearance of another one, or proves the whole way clear: over spans of
+//! the way and not at positions, so no thin obstacle is jumped.
+//!
+//! **First contact.** [`first_contact`] finds where a body that is shifted, turned or driven as a
+//! screw first comes within a clearance of another one, or proves the whole way clear: over spans of
+//! the way and not at positions, so no thin obstacle is jumped.
 //!
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
@@ -180,6 +190,7 @@ mod sheet_seam;
 mod shell_side;
 mod side;
 mod spacing;
+mod stationary;
 mod still;
 mod straight;
 mod tangent;
@@ -199,6 +210,7 @@ mod walls;
 
 pub use across_opening::{
     EdgeOpenings, EndOpening, NoOpenEnds, NotAcross, OpeningWall, PastEnd, edges_across_openings,
+    edges_across_openings_as_stored,
 };
 pub use betti::{Betti, betti};
 pub use boundary_ends::{cylinder_generator_meets_faces, face_boundary_ends};
@@ -216,9 +228,12 @@ pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb}
 #[doc(hidden)]
 pub use contact::faces_nearest_by_rounds;
 pub use contact::{
-    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
-    Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
+    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, GapRate, Interiors, NearSeed,
+    NearestPlaces, Place, RateBracket, Reached, Run, RunSide, Seeds, SmallMotion, SomePlaces,
+    Spread, Witness, contact, curve_contact, faces_contact, faces_nearest, nearest_places,
 };
+// (a search of its own, over a whole motion)
+pub use contact::{FirstContact, Passing, Travel, first_contact};
 pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,
     continuity, join, seam_stations,
@@ -232,7 +247,7 @@ pub use cylinder_wall::{
     line_along_axis, wall_frame,
 };
 pub use edge_beside::{EdgeBeside, edge_beside};
-pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
+pub use edge_chain::{ChainAngles, ChainWalk, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     ContactKind, EdgeContact, EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, RunArc,
     SideArc, SideEdge, contacts, edges_on_faces, flush_arcs, flush_edges, open_stretches,
@@ -244,7 +259,9 @@ pub use edge_projection::{
     end_tangent_circle_projection, project_edges, projected_edge,
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
-pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
+pub use error::{
+    BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,
+};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_gap::{FaceGap, face_surface_gap};
@@ -325,6 +342,10 @@ pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use shell_side::{Outside, ShellSide, beyond_shell, outside_of_shell, shell_box, shell_side};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use spacing::{MAX_ITEMS, Pattern, PitchCircle, Spacing, spacing};
+pub use stationary::{
+    SplineDistanceTermination, TrimmedSplineDistance, excludes_interior_minimum,
+    trimmed_spline_distance,
+};
 pub use still::{Standing, Step, Stored, descendants, still_names};
 pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,

@@ -127,6 +127,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
@@ -867,6 +868,8 @@ fn half_ulp(x: f64) -> f64 {
 /// - A line's is its origin's, and the parameter times its direction's.
 /// - A circle's or an ellipse's is its centre's, its radii's, and the radii times the axes',
 ///   which are unit and square to each other to a few units in the last place: 8 are taken.
+/// - A hyperbola's and a parabola's are an ellipse's, each size and axis times what its parameter makes
+///   of it, at most, over the edge: `cosh t`, over `sinh t`; `t^2` and `2t`.
 fn stored(e: &Bound<'_>, n: Vec3) -> Option<f64> {
     let across = |x: f64, y: f64, z: f64| {
         let part = |n: f64, v: f64| round_up(n.abs() * v);
@@ -878,7 +881,12 @@ fn stored(e: &Bound<'_>, n: Vec3) -> Option<f64> {
         let axes = round_up(8.0 * f64::EPSILON * r);
         round_up(of(c.x, c.y, c.z) + round_up(2.0 * round_up(half_ulp(r) + axes)))
     };
-    Some(match e.curve {
+    let open = |c: Point3, [a, b]: [f64; 2], most: f64| {
+        let sizes = round_up(half_ulp(a) + half_ulp(b));
+        let axes = round_up(8.0 * f64::EPSILON * round_up(a + b));
+        round_up(of(c.x, c.y, c.z) + round_up(most * round_up(sizes + axes)))
+    };
+    let by = match e.curve {
         Curve::Nurbs(c) => {
             let m = c.points().iter().fold([0.0_f64; 3], |m, p| {
                 let [x, y, z] = *p;
@@ -900,8 +908,19 @@ fn stored(e: &Bound<'_>, n: Vec3) -> Option<f64> {
         }
         Curve::Circle(c) => round(c.frame().origin(), c.radius().mm(), 0.0),
         Curve::Ellipse(c) => round(c.frame().origin(), c.semi_x().mm(), c.semi_y().mm()),
+        Curve::Hyperbola(c) => {
+            // the hyperbolic cosine's own rounding is a few units in the last place
+            let most = fmath::sinh_cosh(e.lo.abs().max(e.hi.abs())).1 * (1.0 + 8.0 * f64::EPSILON);
+            open(c.frame().origin(), [c.semi_x().mm(), c.semi_y().mm()], most)
+        }
+        Curve::Parabola(c) => {
+            let t = e.lo.abs().max(e.hi.abs());
+            let most = round_up(round_up(t * t) + 2.0 * t);
+            open(c.frame().origin(), [c.focal().mm(); 2], most)
+        }
         _ => return None,
-    })
+    };
+    by.is_finite().then_some(by)
 }
 
 /// How the gap between two edges changes over a run ([`Pair::changes`]).
@@ -2274,6 +2293,140 @@ fn two<'a>(
     };
     report(f, &pair, (crossings, open), out);
     Ok(())
+}
+
+/// The work [`loops_crossed`] gives one pair of edges: two edges that cross at an angle are told in
+/// some tens of units, and a pair not told in this many is left to the check.
+const CROSSED: u64 = 1 << 10;
+
+/// The sine of the turn between the normals on a closed face's two sides past which they are read as a sharp edge
+/// ([`chart_seam`]).
+const SHARP: f64 = 1e-3;
+
+/// Whether the edge `e` of `face` is only where the face's chart closes: used twice by it, at two places of its chart,
+/// and at no place read is the surface shown to turn there. It bounds nothing. A closed spline whose two sides
+/// meet at an angle has a real edge there, and so has a slit, both of whose sides lie at one place of the chart.
+///
+/// Only a turn is a proof, one place being enough. A face taken for smooth is left to [`check`](crate::check).
+fn chart_seam(e: scx_brep::Edge<'_>, face: Face<'_>) -> bool {
+    let EdgeShape::Curve { interval, .. } = e.shape() else {
+        return false;
+    };
+    if e.fins().len() < 2 {
+        return false;
+    }
+    let sides: Vec<&Curve2> = e
+        .uses()
+        .filter(|u| u.face().id() == face.id())
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some(curve),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    let [one, other] = sides[..] else {
+        return false;
+    };
+    let surface = face.surface();
+    let normal = |uv, from| surface.normal(uv, [from; 2]).map(UnitVec3::as_vec);
+    [0.5, 0.25, 0.75, 0.0625, 0.9375].iter().all(|k| {
+        let t = interval.min() + k * (interval.max() - interval.min());
+        let [p, q] = [one, other].map(|c| c.point(t));
+        if p == q {
+            return false;
+        }
+        // at a side of the chart both limits are the one there is; at a knot within it the two are read apart
+        let ways = [Approach::Below, Approach::Above];
+        let turns = |a, b| match (normal(p, a), normal(q, b)) {
+            (Some(m), Some(n)) => m.cross(n).length() > SHARP || m.dot(n) < 0.,
+            _ => false,
+        };
+        !ways.iter().all(|&a| ways.iter().all(|&b| turns(a, b)))
+    })
+}
+
+/// Two edges of `face` with no vertex in common that are proved to cross or to lie along each other
+/// ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`]), the lower first: its loops, or one loop and
+/// itself, bound no region of the surface, whatever its kind. `None` proves nothing. Neighbours are left
+/// to [`check`](crate::check), and so is an edge where the face's chart closes smoothly ([`chart_seam`]): it bounds
+/// nothing, so a loop across it leaves the region what it is, cut open in a bad place.
+///
+/// Every edge of the face, and every pair met on the way, one passed over too, takes a unit of `budget` and
+/// polls `stop`; a pair searched takes its search as well, [`CROSSED`] units at most, and one not told in
+/// those is left to the check.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `stop` is set, [`CheckError::Exhausted`] when `budget` runs out.
+pub fn loops_crossed(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[EdgeId; 2]>, CheckError> {
+    let step = |budget: &mut Budget, work: u64| {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        (budget.charge(work)).map_err(|e| CheckError::Exhausted { limit: e.limit })
+    };
+    for _ in face.uses() {
+        step(budget, 1)?;
+    }
+    let mut read = Read::new();
+    let Ok(edges) = bounds(body, face, &mut read) else {
+        return Ok(None);
+    };
+    // in the order they come to along x, so that an edge is met only by those that begin before it ends
+    let mut order: Vec<&Bound<'_>> = edges.iter().collect();
+    order.retain(|b| !(body.edge(b.id)).is_some_and(|e| chart_seam(e, face)));
+    order.sort_by(|a, b| a.bx.x.lo.total_cmp(&b.bx.x.lo).then(a.id.cmp(&b.id)));
+    let widest = order.iter().map(|b| b.reach).fold(0., f64::max);
+    for (i, &one) in order.iter().enumerate() {
+        let past = round_up(one.bx.x.hi + round_up(one.reach + widest));
+        for &other in order.iter().skip(i + 1) {
+            step(budget, 1)?;
+            if other.bx.x.lo > past {
+                break;
+            }
+            let (a, b) = if one.id < other.id {
+                (one, other)
+            } else {
+                (other, one)
+            };
+            let allowed = round_up(a.reach + b.reach);
+            if a.ends.iter().any(|v| b.ends.contains(v))
+                || gap(&a.bx, &b.bx) > allowed
+                || nested(a.curve, b.curve)
+            {
+                continue;
+            }
+            let pair = Pair {
+                surface: face.surface(),
+                edges: &edges,
+                a,
+                b,
+                joint: [[false; 2]; 2],
+                allowed,
+                same: a.reach.max(b.reach),
+                end: allowed,
+                slack: Some(round_up(a.stated + b.stated)),
+            };
+            let mut share = Budget::new(CROSSED.min(budget.remaining()));
+            let told = match pair.overlap(&mut share, stop) {
+                Ok(Lies::Along(run)) => !run.joints,
+                Ok(_) => {
+                    let (crossings, _) = pair.search(&(a.whole(), b.whole()), &mut share);
+                    !crossings.is_empty()
+                }
+                Err(CheckError::Cancelled) => return Err(CheckError::Cancelled),
+                Err(_) => false,
+            };
+            // a share cut short by the caller's own limit ends here
+            step(budget, share.used())?;
+            if told {
+                return Ok(Some([a.id, b.id]));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Whether two circles do not meet: the points of the second are between `r2 - d` and `r2 + d`

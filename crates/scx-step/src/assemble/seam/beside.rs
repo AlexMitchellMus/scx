@@ -14,12 +14,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, VertexId};
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, Torus};
 
+use super::apple::Spindle;
+use super::borne::{Doubt, Trust};
+use super::folded::rounding;
 use super::outside::same_sphere;
+use super::spline_outside::{ball_like, closed_spline};
 use super::told::Told;
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
@@ -31,6 +36,8 @@ pub(super) struct Seen {
     pub(super) shell: usize,
     pub(super) surface: Surface,
     pub(super) loops: Vec<Vec<(EdgeId, Sense)>>,
+    /// The part of a spindle torus its spline is.
+    spindle: Option<Spindle>,
 }
 
 /// The faces before the seam pass, by their index in the assembly's, and the faces each edge
@@ -44,12 +51,17 @@ pub(in crate::assemble) struct Neighbours {
     agree: BTreeMap<usize, bool>,
     /// The faces on spheres whose loops are right, settled by the run of faces on their sphere
     /// ([`Assembler::settle_sphere_runs`]) or by a face beside them on another surface
-    /// ([`Assembler::rim_contradicted`]).
+    /// ([`Assembler::rim_said`]).
     settled: BTreeSet<usize>,
     /// The walls whose two rims are proved right ([`Assembler::turn_band_rims`]).
     bands: Bands,
     /// The faces whose side the file contradicts itself about ([`Assembler::told_from_afar`]).
     open: BTreeSet<usize>,
+    /// The faces whose side only a spline ball bears on, which tells nothing
+    /// ([`Assembler::untold`]).
+    untold: BTreeSet<usize>,
+    /// What the faces beside them say of those that tell others ([`Assembler::standings`]).
+    pub(super) trust: Trust,
 }
 
 /// Faces by index, each with the edges of the two rims round it that are proved to run the right
@@ -59,7 +71,12 @@ pub(super) type Bands = BTreeMap<usize, BTreeSet<EdgeId>>;
 impl Neighbours {
     /// The neighbours of `faces`, two spheres being one within `reach`, the walls `bands` among
     /// them.
-    fn of(faces: &[FaceIn], reach: f64, bands: Bands) -> Self {
+    pub(super) fn of(
+        faces: &[FaceIn],
+        spindles: &BTreeMap<u64, Spindle>,
+        reach: f64,
+        bands: Bands,
+    ) -> Self {
         let mut users: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
         for (fi, f) in faces.iter().enumerate() {
             for &(e, s) in f.loops.iter().flatten() {
@@ -73,6 +90,7 @@ impl Neighbours {
                 shell: f.shell,
                 surface: f.surface.clone(),
                 loops: f.loops.clone(),
+                spindle: spindles.get(&f.entity).copied(),
             })
             .collect();
         let mut out = Self {
@@ -82,9 +100,36 @@ impl Neighbours {
             settled: BTreeSet::new(),
             bands,
             open: BTreeSet::new(),
+            untold: BTreeSet::new(),
+            trust: Trust::default(),
         };
         out.agree = out.runs_of_kin(reach);
         out
+    }
+
+    /// The faces of the plan's `k`th shell.
+    pub(super) fn of_shell(&self, k: usize) -> impl Iterator<Item = &Seen> {
+        self.faces.iter().filter(move |f| f.shell == k)
+    }
+
+    /// How many edges the faces have.
+    pub(super) fn edges(&self) -> usize {
+        self.users.len()
+    }
+
+    /// The faces that run an edge the same way as another of their shell.
+    pub(super) fn contradicted(&self, work: &mut Work<'_>) -> Result<BTreeSet<usize>> {
+        work.charge(self.edges())?;
+        let shell = |k: usize| self.faces.get(k).map(|f| f.shell);
+        Ok(self
+            .users
+            .values()
+            .filter_map(|u| match u[..] {
+                [(f, a), (g, b)] if f != g && a == b && shell(f) == shell(g) => Some([f, g]),
+                _ => None,
+            })
+            .flatten()
+            .collect())
     }
 
     pub(super) fn face(&self, fi: usize) -> Option<&Seen> {
@@ -101,6 +146,12 @@ impl Neighbours {
     /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
     pub(in crate::assemble) fn settled(&self, fi: usize) -> bool {
         self.settled.contains(&fi)
+    }
+
+    /// Whether face `fi` may be the outside of its loops though nothing proves it
+    /// ([`Assembler::untold`]): it is not to be turned over.
+    pub(in crate::assemble) fn is_untold(&self, fi: usize) -> bool {
+        self.untold.contains(&fi)
     }
 
     /// Whether every edge of `rim` that bounds face `gi` is one of two rims of it proved right.
@@ -177,7 +228,7 @@ impl Neighbours {
             .faces
             .iter()
             .enumerate()
-            .filter(|(_, f)| whole(&f.surface))
+            .filter(|(_, f)| whole(&f.surface, f.spindle.as_ref(), reach))
         {
             if agree.contains_key(&start) {
                 continue;
@@ -258,14 +309,18 @@ impl<'a> Rounded<'a> {
     }
 }
 
-/// Whether `surface` is closed all round or may be: a sphere, a torus or a revolution.
-fn whole(surface: &Surface) -> bool {
-    matches!(surface, Surface::Sphere(_) | Surface::Torus(_)) || revolution(surface).is_some()
+/// Whether `surface` is closed all round or may be: a sphere, a torus, a revolution, a
+/// spline with two poles, or the part `spindle` of a spindle torus ([`Spindle::closed`]).
+fn whole(surface: &Surface, spindle: Option<&Spindle>, reach: f64) -> bool {
+    matches!(surface, Surface::Torus(_))
+        || ball_like(surface)
+        || revolution(surface).is_some()
+        || spindle.is_some_and(|s| s.closed(reach))
 }
 
-/// Whether two faces are of one kind, on one sphere (within `reach`) or on tori, this one or
-/// another (two rings joined are each the torus less the disc inside the other), and look the
-/// same way. The way a face looks is its surface's normal and its flag together: one surface may
+/// Whether two faces are of one kind, on one sphere (within `reach`), on one part of
+/// one spindle torus ([`one_part`]), or on tori, this one or another (two rings joined are each the
+/// torus less the disc inside the other), and look the same way. The way a face looks is its surface's normal and its flag together: one surface may
 /// be written twice with its normal turned, and the flag with it (the pin compares the flags
 /// alone).
 fn is_kin(a: &Seen, b: &Seen, reach: f64) -> bool {
@@ -274,9 +329,18 @@ fn is_kin(a: &Seen, b: &Seen, reach: f64) -> bool {
             s.sense() == o.sense()
         }
         (Surface::Torus(t), Surface::Torus(o)) => t.sense() == o.sense(),
+        _ if one_part(a, b, reach) => true,
         _ => return false,
     };
     normals == (a.natural == b.natural)
+}
+
+/// Whether two faces are on the same closed part of one spindle torus as numbers.
+fn one_part(a: &Seen, b: &Seen, reach: f64) -> bool {
+    let (Some(p), Some(q)) = (&a.spindle, &b.spindle) else {
+        return false;
+    };
+    p.closed(reach) && p.is(q, rounding(p.minor.mm().min(q.minor.mm())))
 }
 
 /// Whether one of `loops` runs an edge twice, a seam. A slit among other loops (PF3202: a bore
@@ -299,14 +363,26 @@ pub(super) fn one_surface(a: &Surface, b: &Surface, reach: f64) -> bool {
     let (Surface::Torus(a), Surface::Torus(b)) = (a, b) else {
         return true;
     };
-    let radii = |t: &Torus| [t.major(), t.minor()].map(|r| Ivl::from(r.mm()));
-    let ([major_a, minor_a], [major_b, minor_b]) = (radii(a), radii(b));
-    let centre = |t: &Torus| t.frame().origin().to_vec().map(Ivl::from);
-    let axis = |t: &Torus| t.frame().z().as_vec().map(Ivl::from);
-    let (za, zb) = (axis(a), axis(b));
+    let ring = |t: &Torus| (*t.frame(), t.major(), t.minor());
+    one_ring(ring(a), ring(b), reach)
+}
+
+/// [`one_surface`] for two tori by their frames, major and minor radii, whatever part of either a
+/// face is on.
+pub(super) fn one_ring(
+    (a, major_a, minor_a): (Frame, Length, Length),
+    (b, major_b, minor_b): (Frame, Length, Length),
+    reach: f64,
+) -> bool {
+    let [major_a, minor_a, major_b, minor_b] =
+        [major_a, minor_a, major_b, minor_b].map(|r| Ivl::from(r.mm()));
+    let centre = |f: &Frame| f.origin().to_vec().map(Ivl::from);
+    let axis = |f: &Frame| f.z().as_vec().map(Ivl::from);
+    let (za, zb) = (axis(&a), axis(&b));
     let chord = (za - zb).norm().hi.min((za + zb).norm().hi);
-    let size = (major_a + minor_a).hi.max((major_b + minor_b).hi);
-    let off = (centre(a) - centre(b)).norm()
+    let wide = |major: Ivl, minor: Ivl| major.mag() + minor.hi;
+    let size = wide(major_a, minor_a).max(wide(major_b, minor_b)).next_up();
+    let off = (centre(&a) - centre(&b)).norm()
         + Ivl::from(chord) * Ivl::from(size)
         + Ivl::from((major_a - major_b).mag())
         + Ivl::from((minor_a - minor_b).mag());
@@ -334,44 +410,126 @@ impl Assembler<'_> {
         }
         let reach = self.allowance();
         let mut settled = self.part_joined_rims(work)?;
-        self.neighbours = Neighbours::of(&self.faces, reach, bands);
+        self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
         let runs = self.settle_sphere_runs();
         if !runs.is_empty() {
             let bands = core::mem::take(&mut self.neighbours.bands);
-            self.neighbours = Neighbours::of(&self.faces, reach, bands);
+            self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
         }
         settled.extend(runs);
         self.neighbours.settled.clone_from(&settled);
+        self.neighbours.trust = self.standings(work)?;
         // Whether a rim is turned is told by planes, cylinders and cones alone, and only rims on
         // other surfaces are: no turn bears on another. Those the faces beside them do not tell
         // are told by the next ones that do, as the file has them all.
         let Told {
             wrong: mut told,
+            by: teller,
             mut open,
+            mut resting,
         } = self.told_from_afar(work)?;
         for fi in 0..self.faces.len() {
-            if let Some(wrong) = self.rim_contradicted(fi, work)? {
-                told.insert(fi, wrong);
+            work.charge(1)?;
+            let said = self.rim_said(fi, work)?;
+            if let Some(gi) = said.refused {
+                return Err(self.contradicted(fi, gi));
+            }
+            if let Some(wrong) = said.wrong {
+                let ball = self.faces.get(fi).is_some_and(|f| ball_like(&f.surface));
+                // Whether it rests on what the faces beside it say alone.
+                let mut alone = true;
+                match (told.insert(fi, wrong), said.by) {
+                    // Those further off read the rim against the face beside it.
+                    (Some(afar), Some(gi)) if ball && afar != wrong => {
+                        let gi = teller.get(&fi).copied().unwrap_or(gi);
+                        return Err(self.contradicted(fi, gi));
+                    }
+                    // They bear out a flat that contradicts itself, as far as they are sure.
+                    (Some(_), _) => alone = said.doubts.iter().all(|d| d.turned.is_some()),
+                    _ => {}
+                }
+                if alone {
+                    resting.own(fi, said.doubts);
+                }
                 open.remove(&fi);
+            }
+        }
+        let witnesses = self.witnesses(work)?;
+        work.charge(self.faces.len())?;
+        for (fi, f) in self.faces.iter().enumerate() {
+            // One nothing tells is as written.
+            let wrong = told.get(&fi).copied();
+            if wrong.is_none() && !self.capped(fi, f) {
+                continue;
+            }
+            if let Some(beside) = witnesses.against(fi, wrong.unwrap_or(false)) {
+                let turned = None;
+                resting.or_on(fi, Doubt { beside, turned });
             }
         }
         let mut turned = false;
         for (fi, wrong) in told {
             turned |= wrong && self.turn_rim(fi);
-            if matches!(
-                self.faces.get(fi).map(|f| &f.surface),
-                Some(Surface::Sphere(_))
-            ) {
+            if self.faces.get(fi).is_some_and(|f| ball_like(&f.surface)) {
                 settled.insert(fi);
             }
         }
+        self.bear(resting, work)?;
         if turned {
             let bands = core::mem::take(&mut self.neighbours.bands);
-            self.neighbours = Neighbours::of(&self.faces, reach, bands);
+            let trust = core::mem::take(&mut self.neighbours.trust);
+            self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
+            self.neighbours.trust = trust;
+            // Read of the rims as the file has them.
+            work.forget();
         }
         self.neighbours.settled = settled;
+        self.neighbours.untold = self.untold(work)?;
         self.neighbours.open = open;
         Ok(())
+    }
+
+    /// [`whole`] for the surface of `f`.
+    fn may_be_whole(&self, f: &FaceIn) -> bool {
+        let spindle = self.spindles.get(&f.entity);
+        whole(&f.surface, spindle, self.allowance())
+    }
+
+    /// The faces on balls, one of the two at a rim on a spline, that every face beside them agrees
+    /// with and none proves right or wrong. Two exact balls that meet are proved to cross
+    /// ([`Self::cross_soundly`]); a spline's normals are not asked. Turned over for running
+    /// clockwise, such a face came in as the cap in its rim: two balls joined read as one scooped
+    /// out by the other, or as the lens in both.
+    fn untold(&self, work: &mut Work<'_>) -> Result<BTreeSet<usize>> {
+        let mut out = BTreeSet::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            if !ball_like(&f.surface) || self.neighbours.settled(fi) {
+                continue;
+            }
+            let mut beside = BTreeMap::new();
+            for l in &f.loops {
+                beside.extend(self.neighbours.beside(fi, l));
+            }
+            let on_spline = |gi: &usize| {
+                let g = self.neighbours.face(*gi);
+                g.is_some_and(|g| closed_spline(&g.surface))
+            };
+            if beside.is_empty()
+                || beside.values().any(|&against| !against)
+                || !(closed_spline(&f.surface) || beside.keys().any(on_spline))
+            {
+                continue;
+            }
+            let rim: BTreeSet<EdgeId> = f.loops.iter().flatten().map(|&(e, _)| e).collect();
+            let mut told = false;
+            for &gi in beside.keys() {
+                told = told || self.runs_right(gi, &rim, work)?.is_some();
+            }
+            if !told {
+                out.insert(fi);
+            }
+        }
+        Ok(out)
     }
 
     /// Whether a face of the body may ask the faces beside it for its side: one on a surface that
@@ -379,7 +537,7 @@ impl Assembler<'_> {
     fn may_ask(&self) -> bool {
         self.faces
             .iter()
-            .any(|f| !f.loops.is_empty() && whole(&f.surface))
+            .any(|f| !f.loops.is_empty() && self.may_be_whole(f))
     }
 
     /// [`Self::turn_band_rim`] on every face of two rims or more with no seam, on a surface that
@@ -401,7 +559,7 @@ impl Assembler<'_> {
         let asking: BTreeSet<EdgeId> = self
             .faces
             .iter()
-            .filter(|f| whole(&f.surface))
+            .filter(|f| self.may_be_whole(f))
             .flat_map(|f| f.loops.iter().flatten().map(|&(e, _)| e))
             .collect();
         for fi in 0..self.faces.len() {
@@ -623,6 +781,7 @@ impl Assembler<'_> {
                 natural: true,
                 shell: g.shell,
                 surface: g.surface.clone(),
+                spindle: g.spindle,
                 loops: if g.natural {
                     g.loops.clone()
                 } else {

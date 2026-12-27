@@ -147,7 +147,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
     let radius = r.mm();
     let asked: BTreeSet<EdgeId> = chains
         .iter()
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
+        .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
         .collect();
     let edge = *asked.first()?;
     // the plane and the cylinder of the first edge; every asked edge between the same two
@@ -399,7 +399,7 @@ pub(crate) fn concave(
     };
     let blend = runs()
         .find(|run| run.covers(c.edge))
-        .or_else(|| runs().find(|run| c.sides.contains(&run.sole())))
+        .or_else(|| runs().find(|run| c.sides.iter().any(|&e| run.covers(e))))
         .map(|run| run.blend().clone());
     // no run kept (a chain run on across the seam vertex): the round of the edge alone, as
     // crease reads an off-face round's
@@ -442,8 +442,12 @@ pub(crate) fn concave(
         return Ok(None);
     };
     budget.charge(1)?;
-    let Ok(w) = revolve(&section, &frame, Turn::Full, cx) else {
-        return Ok(None);
+    let w = match revolve(&section, &frame, Turn::Full, cx) {
+        Ok(w) => w,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     // P: E's face extruded along the axis past the round
     let Some(flat) = Frame::new(c.centre, c.up, c.seam) else {
@@ -453,14 +457,21 @@ pub(crate) fn concave(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(-r), Length::from_mm(2.0 * r));
-    let Ok(prism) = extrude(&face, &flat, span, cx) else {
-        return Ok(None);
+    let prism = match extrude(&face, &flat, span, cx) {
+        Ok(prism) => prism,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let Ok(cut) = boolean(&w.body, &prism.body, BooleanOp::Intersect, cx) else {
-        cx.stop.check()?;
-        return Ok(None);
+    let cut = match boolean(&w.body, &prism.body, BooleanOp::Intersect, cx) {
+        Ok(cut) => cut,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     let round = cut
         .body
@@ -471,9 +482,12 @@ pub(crate) fn concave(
         return Ok(None);
     };
     budget.charge(1)?;
-    let Ok(done) = boolean(body, &cut.body, BooleanOp::Union, cx) else {
-        cx.stop.check()?;
-        return Ok(None);
+    let done = match boolean(body, &cut.body, BooleanOp::Union, cx) {
+        Ok(done) => done,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     // the union reaches only E, C and the rims
     let mut kept: BTreeSet<FaceId> = rims.into_iter().collect();

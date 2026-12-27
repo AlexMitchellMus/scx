@@ -133,6 +133,10 @@ pub(crate) fn crease_trim(
         return Ok(None);
     }
     let chain = planned.chain();
+    // each link's one edge, where its end planes are read (row PF7118)
+    if chain.one_edge_each().is_err() {
+        return Ok(None);
+    }
     let Some((runs, stations, corners)) = started(body, chain, trace, tol, budget, cx)? else {
         return Ok(None);
     };
@@ -152,14 +156,14 @@ pub(crate) fn crease_trim(
         })
     };
     let (Some(v0), Some(v1)) = (
-        end_of(first.sole(), true, first.is_forward()),
-        end_of(last.sole(), false, last.is_forward()),
+        end_of(first.lead(), true, first.is_forward()),
+        end_of(last.lead(), false, last.is_forward()),
     ) else {
         return Ok(None);
     };
     let mut chain_faces: Vec<FaceId> = Vec::new();
     for l in links {
-        if let Some(x) = body.edge(l.sole()) {
+        if let Some(x) = body.edge(l.lead()) {
             chain_faces.extend(x.fins().map(|f| f.face));
         }
     }
@@ -177,7 +181,7 @@ pub(crate) fn crease_trim(
     {
         return match other {
             Some(other) => Err(InsertError::BandsCross {
-                edges: [first.sole(), other],
+                edges: [first.lead(), other],
                 face,
                 at,
                 past_ends: Vec::new(),
@@ -198,12 +202,23 @@ pub(crate) fn crease_trim(
     };
 
     // the slab between the end planes, about the loft
-    let Some(slab) = slab(&all, p0, p1, cx) else {
+    let Some((at, rings)) = slab(&all, p0, p1) else {
         return Ok(None);
     };
+    let slab = match polyhedron(&at, &rings, cx) {
+        Ok(made) => made.body,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
+    };
     budget.charge(1)?;
-    let Ok(w) = boolean(&lofted.body, &slab, BooleanOp::Intersect, cx) else {
-        return Ok(None);
+    let w = match boolean(&lofted.body, &slab, BooleanOp::Intersect, cx) {
+        Ok(w) => w,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     let w = w.body;
     let probe = middle;
@@ -229,10 +244,15 @@ pub(crate) fn crease_trim(
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let Ok(done) = boolean(body, &w, BooleanOp::Subtract, cx) else {
-        return Ok(None);
+    let done = match crate::set_aside::cut(body, first.lead(), &w, cx) {
+        Ok(done) => done,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
-    let (changes, rounds) = own(done.changes, &[(round, first.sole())]);
+    let done = done.ok_or_else(|| InsertError::InTheWay { edge: first.lead() })?;
+    let (changes, rounds) = own(done.changes, &[(round, first.lead())]);
     let made_faces: Vec<FaceId> = changes
         .faces
         .created
@@ -297,7 +317,7 @@ pub(crate) fn crease_trim(
         .into_iter()
         .map(|face| MadeFace {
             face,
-            edge: first.sole(),
+            edge: first.lead(),
             chain: 0,
             ask: planned.ask(),
             blend: crate::MadeBlend::Rolled(blend.clone()),
@@ -1072,8 +1092,12 @@ fn lofted(
     }
     cx.stop.check()?;
     budget.charge(1)?;
-    let Ok(lofted) = loft(&sections, &Loft::new().with_corners(corners.to_vec()), cx) else {
-        return Ok(None);
+    let lofted = match loft(&sections, &Loft::new().with_corners(corners.to_vec()), cx) {
+        Ok(lofted) => lofted,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
     };
     Ok(Some((lofted, all, middle)))
 }
@@ -1159,9 +1183,12 @@ pub(crate) fn end_face(body: &Brep, v: VertexId, chain_faces: &[FaceId]) -> Opti
     }
 }
 
+/// The corners and faces of a polyhedron, as its maker takes them.
+type Corners = (Vec<Point3>, Vec<Vec<usize>>);
+
 /// The slab kept by both cuts about the points `all`: a hexahedron whose four sides run
 /// along the line between the cuts' sides, padded past the points.
-pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
+fn slab(all: &[Point3], c0: Cut, c1: Cut) -> Option<Corners> {
     let n = all.len().max(1) as f64;
     let centre = Point3::ORIGIN
         + all.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, p| {
@@ -1236,7 +1263,7 @@ pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<
             return None;
         };
         if (*b - *a).dot(z) <= 0.0 {
-            return wedge(all, c0, c1, cx);
+            return wedge(all, c0, c1);
         }
     }
     let rings = oriented(
@@ -1250,7 +1277,7 @@ pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<
             vec![3, 0, 4, 7],
         ],
     );
-    polyhedron(&corners, &rings, cx).ok().map(|m| m.body)
+    Some((corners, rings))
 }
 
 /// The wedge kept by both cuts about the points `all`, where the cuts' planes meet in a line
@@ -1258,7 +1285,7 @@ pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<
 /// turn at right angles, a round reaching round past where they meet): a prism on that line,
 /// its two sides on the cuts, its far side and ends padded past the points. `None` where the
 /// cuts are parallel.
-fn wedge(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
+fn wedge(all: &[Point3], c0: Cut, c1: Cut) -> Option<Corners> {
     let (n0, n1) = (c0.normal, c1.normal);
     let m = n0.cross(n1);
     let below = m.dot(m);
@@ -1317,7 +1344,7 @@ fn wedge(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
             vec![2, 0, 3, 5],
         ],
     );
-    polyhedron(&corners, &rings, cx).ok().map(|m| m.body)
+    Some((corners, rings))
 }
 
 #[cfg(test)]

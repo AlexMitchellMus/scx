@@ -2653,7 +2653,7 @@ fn picks(asks: &[BlendAsk]) -> Option<Vec<Pick>> {
 }
 
 /// The vertex of `body` at `p`, within `tol`: the nearest.
-fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> {
+pub(crate) fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> {
     body.vertices()
         .map(|v| (v.id(), (v.point() - p).length()))
         .filter(|&(_, d)| d <= tol)
@@ -2661,13 +2661,15 @@ fn vertex_near(body: &Brep, p: Point3, tol: f64) -> Option<VertexId> {
         .map(|(v, _)| v)
 }
 
-/// The asks and options of [`blend_into_walls`] carried onto the part `without` the walls
+/// The asks and options of [`blend_into_walls`], and of the blend beside an opening (row PF7443),
+/// carried onto the part `without` the walls, or with the opening filled
 /// (row PF5612, t2's 1218zz91): each ask keeps its own section and size, its edges the edges
 /// found again through its own picks' middles (`found`, by pick), a chamfer's first face the
 /// piece of it the edit `before` kept beside the ask's edges, a law's first vertex the vertex
 /// at its place and its placed edges their images; each setback and corner style on the
-/// vertex at its place and the edges found again. `None` where any of them has no image.
-fn carried(
+/// vertex at its place and the edges found again, once where two picks ask the same of one
+/// edge. `None` where any of them has no image.
+pub(crate) fn carried(
     body: &Brep,
     without: &Brep,
     before: &Changes,
@@ -2752,11 +2754,39 @@ fn carried(
             let ends = without.edge(e)?.ends();
             if at.is_none_or(|v| ends.contains(&v)) {
                 any = true;
-                setbacks.push(SetBack {
+                let back = SetBack {
                     edge: e,
                     vertex: at,
                     distance: s.distance,
-                });
+                };
+                if !setbacks.contains(&back) {
+                    setbacks.push(back);
+                }
+            }
+        }
+        if !any {
+            return None;
+        }
+    }
+    let mut edge_turns = Vec::with_capacity(opts.edge_turns.len());
+    for t in &opts.edge_turns {
+        let at = match t.vertex {
+            Some(v) => Some(vertex(v)?),
+            None => None,
+        };
+        let mut any = false;
+        for e in images(t.edge) {
+            let ends = without.edge(e)?.ends();
+            if at.is_none_or(|v| ends.contains(&v)) {
+                any = true;
+                let turn = crate::EdgeTurn {
+                    edge: e,
+                    vertex: at,
+                    ..*t
+                };
+                if !edge_turns.contains(&turn) {
+                    edge_turns.push(turn);
+                }
             }
         }
         if !any {
@@ -2777,6 +2807,7 @@ fn carried(
         .flat_map(|e| images(e).into_iter().map(move |p| (p, e)));
     let opts = BlendOptions {
         setbacks,
+        edge_turns,
         corner_at,
         edge_extensions: opts.extensions_on(body, without, now),
         ..opts.clone()
@@ -4027,6 +4058,27 @@ fn all_into_walls(
     // (a pick that stands is blended first, by the routes a blend of its own takes)
     if !judged.iter().filter(|r| !stood.contains(&r.pick)).all(made) {
         return Ok(None);
+    }
+    // another solid in a column is cut out with the wall and joined back with it, made anew: set
+    // aside instead (row PF9243)
+    let boxes: Vec<Option<Extent3d>> = columns
+        .iter()
+        .flat_map(|c| {
+            [
+                (&c.outer, [-c.above, c.below]),
+                (&c.below_outline, [0.0, c.below]),
+            ]
+            .map(|(outline, span)| {
+                let at = Boxed::of_outline(&c.frame, outline, span)?;
+                Extent3d::hull(at.corners())
+            })
+        })
+        .collect();
+    let set_aside = crate::set_aside::around(body, &picked, &boxes, false, cx, |part, cx| {
+        all_into_walls(part, asks, opts, (route, at_end), stand, cx)
+    })?;
+    if let Some(made) = set_aside {
+        return Ok(made);
     }
     // the standing picks' blend, by every route a blend of its own takes (a low step's top
     // chamfer reaches the slab before it and stops on that), and what is left to blend into the

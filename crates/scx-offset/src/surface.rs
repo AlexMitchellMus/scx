@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Basis;
-use scx_num::domain::{Clamp, ParamDomain, UvDomain};
+use scx_num::cert::{Basis, Owed};
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -34,8 +34,8 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{NetError, NetFit, OffsetBlendError, StationCache};
 use scx_surface::{
     BlendSurface, Collapse, Cone, Definition, FaceRegion, Generator, Offset, OffsetError,
-    Procedural, ProceduralError, RevolvedError, ScrewedError, Surface, Torus, UvMap, WholeBox,
-    offset_revolved, offset_screwed,
+    Procedural, ProceduralError, RevolvedError, RevolvedOffset, ScrewedError, Surface, Torus,
+    UvMap, WholeBox, offset_revolved, offset_revolved_rimmed, offset_screwed,
 };
 
 use crate::error::{OffsetSurfaceError, Part};
@@ -126,6 +126,10 @@ impl SurfaceOffset {
 /// certificates; a [`Definition::Offset`](scx_surface::Definition::Offset) charges its fold
 /// check and fit, within `aim` over `over` clamped to the surface's domain.
 ///
+/// Each proof is of the offset as defined. What the definition rests on without proof is said by
+/// [`Surface::offset_rests_on`] of `surface`, whatever is made of the result, and by
+/// [`Surface::rests_on`] of the result while it is that offset.
+///
 /// # Errors
 ///
 /// - [`OffsetSurfaceError::NotFinite`] for `d`;
@@ -179,12 +183,16 @@ pub(crate) struct Regular<'a> {
     pub(crate) region: &'a dyn FaceRegion,
 }
 
-/// What a cone face's offset assumes of the face's edges (research 80 `OF10`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the offset of a face to an apex assumes of the face's edges (research 80 `OF10`).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Apex {
     /// The face's own region is carried along the normals: a face whose least radius goes
     /// past the new apex is refused ([`Part::Apex`]).
     Carried,
+    /// As [`Apex::Carried`], and the caller makes the edge an apex moved off the axis leaves: a
+    /// revolution whose apex's offset ends more than this many mm off its axis ends on a rim
+    /// there ([`offset_revolved_rimmed`]), refused under the others.
+    Rim(f64),
     /// The face's edges are made again by its neighbours (the join's replacement): the cone
     /// is the closed form whatever the face's old radii, and the replacement refuses a
     /// vertex at or past the new apex by name (`ReplaceRefusal::ConePastApex`).
@@ -242,6 +250,7 @@ pub(crate) fn offset_with(
                 surface,
                 d,
                 (over(), regular),
+                apex,
                 (aim, zone, proofs),
                 budget,
                 stop,
@@ -251,6 +260,7 @@ pub(crate) fn offset_with(
             surface,
             d,
             (over(), regular),
+            apex,
             (aim, zone, proofs),
             budget,
             stop,
@@ -360,7 +370,7 @@ fn cone(
     let moved = least + s * d * cos;
     // A face that reaches its apex has none of its radii to lose: the offset is the cone
     // whose apex has moved along the axis, and the face runs to the new apex.
-    if apex == Apex::Carried && moved < 0.0 && least > 0.0 {
+    if apex != Apex::Remade && moved < 0.0 && least > 0.0 {
         return Err(OffsetSurfaceError::Collapses {
             part: Part::Apex,
             radius: moved,
@@ -512,6 +522,7 @@ fn defined(
     surface: &Surface,
     d: Length,
     (over, regular): (Option<Extent2d>, Option<Regular<'_>>),
+    apex: Apex,
     (aim, zone, proofs): (f64, Option<f64>, Proofs),
     budget: &mut Budget,
     stop: &Stop,
@@ -527,11 +538,16 @@ fn defined(
             None => None,
         };
         let surface = spanned.as_ref().unwrap_or(surface);
-        let whole = surface.domain().working(Clamp::Sample, Clamp::Sample);
-        let (made, map) = surface
-            .offset(d, whole, aim, budget, stop)
-            .map_err(|e| from_surface(e, d.mm()))?;
-        return Ok(SurfaceOffset::new(made, map, Route::Revolved));
+        // [`Surface::offset`]'s own call for the kind, with the apex's rule
+        if let Some(made) = turned(surface, d, apex, (aim, Proofs::Prove), budget, stop)
+            .map_err(|e| refused(e, d.mm()))?
+        {
+            return Ok(SurfaceOffset::new(
+                made.surface,
+                UvMap::IDENTITY,
+                Route::Revolved,
+            ));
+        }
     }
     let over = over
         .and_then(|b| clamped(b, &surface.domain()))
@@ -543,7 +559,8 @@ fn defined(
     // that is no revolution) it is refused by name.
     // The public offset holds no record for the fit's distance from the exact offset: only
     // the join's caller reads it ([`crate::meets::meet_surface`], row PF2849).
-    if let Some((made, ..)) = revolved(surface, d, (aim, Proofs::Prove), budget, stop)? {
+    let read = turned(surface, d, apex, (aim, Proofs::Prove), budget, stop);
+    if let Some((made, ..)) = as_route(read, d)? {
         return Ok(made);
     }
     fitted(
@@ -725,7 +742,18 @@ pub(crate) fn revolved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(SurfaceOffset, f64, Option<Torus>)>, OffsetSurfaceError> {
-    match offset_revolved(surface, d.mm(), aim, proofs, budget, stop) {
+    as_route(
+        offset_revolved(surface, d.mm(), aim, proofs, budget, stop),
+        d,
+    )
+}
+
+/// A revolution's offset by `d` as [`revolved`] gives it.
+fn as_route(
+    read: Result<Option<RevolvedOffset>, RevolvedError>,
+    d: Length,
+) -> Result<Option<(SurfaceOffset, f64, Option<Torus>)>, OffsetSurfaceError> {
+    match read {
         Ok(Some(o)) => Ok(Some((
             SurfaceOffset {
                 deferred: o.deferred,
@@ -739,9 +767,27 @@ pub(crate) fn revolved(
     }
 }
 
+/// [`offset_revolved`], or under [`Apex::Rim`] [`offset_revolved_rimmed`].
+fn turned(
+    surface: &Surface,
+    d: Length,
+    apex: Apex,
+    (aim, proofs): (f64, Proofs),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RevolvedOffset>, RevolvedError> {
+    match apex {
+        Apex::Rim(least) => {
+            offset_revolved_rimmed(surface, d.mm(), (aim, least), proofs, budget, stop)
+        }
+        Apex::Carried | Apex::Remade => offset_revolved(surface, d.mm(), aim, proofs, budget, stop),
+    }
+}
+
 /// A net read as a revolution, continued along its meridian for its offset to be made of, with
-/// the margins left for the offset itself ([`scx_surface::continued_along_meridian`], row
-/// PF5863); `None` for any other net.
+/// the margins left for the offset itself and what the continuation owes
+/// ([`scx_surface::continued_along_meridian`], row PF5863), straight past the meridian's sides
+/// `ruled` holds (row PF9013); `None` for any other net.
 ///
 /// # Errors
 ///
@@ -750,18 +796,19 @@ pub(crate) fn revolved(
 pub(crate) fn continued(
     n: &Arc<scx_nurbs_surface::NurbsSurface<3>>,
     d: Length,
-    (fb, margins): (Extent2d, scx_surface::SideMargins),
+    (fb, margins, ruled): (Extent2d, scx_surface::SideMargins, [bool; 4]),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Surface, scx_surface::SideMargins)>, OffsetSurfaceError> {
-    match scx_surface::continued_along_meridian(n, fb, margins, d.mm(), budget, stop) {
+) -> Result<Option<(Surface, scx_surface::SideMargins, Vec<Owed>)>, OffsetSurfaceError> {
+    match scx_surface::continued_along_meridian(n, fb, (margins, ruled), d.mm(), budget, stop) {
         Ok(made) => Ok(made),
         Err(e) => Err(refused(e, d.mm())),
     }
 }
 
 /// A screw sweep continued along its profile for its offset to be made of, with the margins
-/// left for the offset itself ([`scx_surface::continued_along_profile`], row PF6863); `None`
+/// left for the offset itself ([`scx_surface::continued_along_profile`], row PF6863), straight
+/// past the profile's ends (low, high) `ruled` holds (row PF9013); `None`
 /// for any other surface.
 ///
 /// # Errors
@@ -770,11 +817,11 @@ pub(crate) fn continued(
 pub(crate) fn continued_screw(
     surface: &Surface,
     d: Length,
-    (fb, margins): (Extent2d, scx_surface::SideMargins),
+    (fb, margins, ruled): (Extent2d, scx_surface::SideMargins, [bool; 2]),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Surface, scx_surface::SideMargins)>, OffsetSurfaceError> {
-    scx_surface::continued_along_profile(surface, fb, margins, d.mm(), budget, stop)
+    scx_surface::continued_along_profile(surface, fb, (margins, ruled), d.mm(), budget, stop)
         .map_err(screw_refused)
 }
 
@@ -880,9 +927,15 @@ mod tests {
         let n = Arc::new(wall.to_nurbs(&quarter).unwrap());
         let run = |budget: &mut Budget, stop: &Stop| {
             let over = (n.domain(), SideMargins::all(1.0));
-            continued(&n, Length::from_mm(-1.0), over, budget, stop)
+            continued(
+                &n,
+                Length::from_mm(-1.0),
+                (over.0, over.1, [false; 4]),
+                budget,
+                stop,
+            )
         };
-        let (_, rest) = run(&mut Budget::unlimited(), &Stop::new())
+        let (_, rest, _) = run(&mut Budget::unlimited(), &Stop::new())
             .unwrap()
             .unwrap();
         assert_eq!((rest.v_min, rest.v_max), (0.0, 0.0));

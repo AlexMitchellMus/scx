@@ -44,9 +44,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Face, FaceId, Stage};
+use scx_brep::{Brep, Changes, Document, Edge, EdgeId, EdgeShape, Face, FaceId, Stage};
 use scx_curve::Curve;
 use scx_num::cert::{Basis, Cert, Recorded};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -71,6 +72,11 @@ const TURN: f64 = 0.5;
 
 /// Relative room for the rounding of a handful of products of bounds.
 const ROOM: f64 = 1e-12;
+
+/// How far past the zone a restated distance may stand in all, as a part of the zone, on an edge the Boolean ended
+/// at a merged point the zone off its curve ([`restated`], row `PF9311`): 1e-9 at a zone of 1e-5. A cap on what
+/// passes, whatever it comes from: it does not show that the excess is rounding alone.
+const MERGED_PAST: f64 = 1e-4;
 
 /// The directions in the section the region is bounded along.
 const WAYS: [[f64; 2]; 16] = {
@@ -138,8 +144,13 @@ impl Swath {
     /// [`Swath::along`] of the region `w`, which leans off the edge: how far, and where it
     /// reaches, read from its own faces and edges but its `caps` and what bounds them. `None`
     /// where one is not enclosed, or runs back or across.
-    // perf: per end net, 64 enclosures of each edge of the region, 64 boxes of each curved face and its normal over parts
-    // quartered until none leans more than the rails do
+    ///
+    /// Each piece is read along the swath's own axes, never in a box on the world's (row
+    /// `PF9155`): a side 4 long that leans from the world's axes fills a box as wide as it is
+    /// long, and the region then seemed to reach the end sheet where it does not.
+    // perf: per end net, 64 enclosures of each edge of the region and of its derivative, 64 of each
+    // curved face and its partials, and its normal over parts quartered until none leans more than
+    // the rails do
     pub(crate) fn of(&self, w: &Brep, caps: &[FaceId], near: f64) -> Option<Self> {
         let capped: Vec<EdgeId> = caps
             .iter()
@@ -149,9 +160,11 @@ impl Swath {
         let mut reach: Vec<(f64, [f64; 16])> = Vec::new();
         let mut lean: f64 = 0.0;
         let mut slack: f64 = 0.0;
+        let mut far: f64 = 0.0;
         let mut held = |[x, y, z]: [Ivl; 3]| {
             let to = WAYS.map(|[a, b]| (x * Ivl::from(a) + y * Ivl::from(b)).hi);
             let whole = z.is_finite() && to.iter().all(|r| r.is_finite());
+            far = far.max((x.square() + y.square()).sqrt().hi);
             reach.push((z.lo, to));
             whole.then_some(())
         };
@@ -160,8 +173,7 @@ impl Swath {
                 return None;
             };
             for (a, b) in fine(*interval) {
-                let p = curve.enclose_over(a, b);
-                held(self.local([p.x, p.y, p.z]))?;
+                held(self.run(curve, a, b))?;
             }
             if !capped.contains(&e.id()) {
                 lean = lean.max(leans(curve, *interval, &self.axes)?);
@@ -181,9 +193,12 @@ impl Swath {
                 continue;
             }
             for c in cells(uv)? {
-                let p = s.box_over(c)?;
-                let (l, h) = (p.min(), p.max());
-                held(self.local([Ivl::new(l.x, h.x), Ivl::new(l.y, h.y), Ivl::new(l.z, h.z)]))?;
+                let form = s.along_form(c)?;
+                let [x, y, z] = self.axes.map(|a| {
+                    let foot = dot([self.foot.x, self.foot.y, self.foot.z].map(Ivl::from), a);
+                    form.range_along(a).map(|r| r - foot)
+                });
+                held([x?, y?, z?])?;
             }
         }
         // what the region reaches up to a height only grows with it
@@ -195,15 +210,42 @@ impl Swath {
                 *r = *m;
             }
         }
+        // (a plane's points are no farther off than its edges', a thin side's by its thickness)
+        let radius = self.radius.min((far + slack) * (1.0 + ROOM));
         lean.is_finite().then_some(Self {
             lean,
             reach,
             slack,
             foot: self.foot,
             axes: self.axes,
-            radius: self.radius,
+            radius,
             back: self.back,
         })
+    }
+
+    /// The points of `c` over `[a, b]` from the foot along the axes: from its middle by its
+    /// derivative there, met with its box.
+    fn run(&self, c: &Curve, a: f64, b: f64) -> [Ivl; 3] {
+        let t = Ivl::new(a, b);
+        let mid = Ivl::from(t.mid());
+        let (p, m) = (c.enclose_over(a, b), c.point_over(mid));
+        let [d] = c.enclose_derivs_over::<1>(t).d;
+        let boxed = self.local([p.x, p.y, p.z]);
+        let from = self.local([m.x, m.y, m.z]);
+        let along = self.axes.map(|x| dot([d.x, d.y, d.z], x));
+        let [i, j, k] = from;
+        let [di, dj, dk] = along.map(|d| d * (t - mid));
+        let [bi, bj, bk] = boxed;
+        // (a derivative that is not enclosed leaves the box)
+        let met = |b: Ivl, near: Ivl| {
+            let (lo, hi) = (b.lo.max(near.lo), b.hi.min(near.hi));
+            if near.is_finite() && lo <= hi {
+                Ivl::new(lo, hi)
+            } else {
+                b
+            }
+        };
+        [met(bi, i + di), met(bj, j + dj), met(bk, k + dk)]
     }
 
     /// A point's place from the foot along the axes.
@@ -436,7 +478,10 @@ pub(crate) fn end_sheet(cut: &EndCut, s: &Swath, left: f64) -> Option<(Surface, 
 /// sampled, never as a certificate. A use's bound is of the edge on the face's own surface, which the body
 /// kept, and stands as it is.
 ///
-/// Each sum must stay within the body's resolution, not within the half of it a fitted surface
+/// Each sum must stay within the body's resolution, but for an edge the Boolean ended at a merged point that
+/// stands off its curve past that ([`ends_off`], row `PF9311`). The whole sum may then stand past the resolution by
+/// [`MERGED_PAST`] and no more, whatever share of it is the end's and whatever is carried. That caps the excess and
+/// proves nothing of where it comes from: far from the origin a small distance carried can pass under it. The sum is recorded whole, with its basis, as every other. Not within the half of it a fitted surface
 /// or curve is held to: the Boolean's own march may use all of that half, on any body. An edge
 /// that states nothing ([`Recorded::stated`]) still states nothing. `None` where a sum does not stay within, or the body does not
 /// finish.
@@ -459,7 +504,9 @@ pub(crate) fn restated(
         };
         let sum = (acc.length().mm() + carried) * (1.0 + ROOM);
         // (a NaN is refused too)
-        if !(sum <= zone) {
+        let own = acc.length().mm();
+        let by_its_end = own > zone && own <= ends_off(e) && sum - zone <= zone * MERGED_PAST;
+        if !(sum <= zone || by_its_end) {
             return None;
         }
         let acc = Accuracy::new(Length::from_mm(sum))?;
@@ -490,6 +537,22 @@ pub(crate) fn restated(
     draft.finish(&doc).ok().map(|(b, _)| b)
 }
 
+/// The farthest an end of `e`'s curve stands off its vertex, with the rounding the Boolean adds where it records
+/// that distance on an edge ended at a merged point past the zone.
+fn ends_off(e: Edge<'_>) -> f64 {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return 0.0;
+    };
+    [(e.start(), interval.min()), (e.end(), interval.max())]
+        .into_iter()
+        .map(|(v, t)| {
+            let p = v.point();
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+            p.distance(curve.point(t)) + gamma(64) * size
+        })
+        .fold(0.0, f64::max)
+}
+
 /// The first partials of `n` over the box `uv`, continued past its domain, each by its
 /// components along `axes`.
 fn first(n: &NurbsSurface<3>, uv: [Ivl; 2], axes: &[Vec3; 3]) -> Option<[[Ivl; 3]; 2]> {
@@ -501,18 +564,42 @@ fn first(n: &NurbsSurface<3>, uv: [Ivl; 2], axes: &[Vec3; 3]) -> Option<[[Ivl; 3
 /// How far the net of `face` is, at most, from the plane through `p` square to the unit `n`, over
 /// all of the face ([`crate::flat::whole`], the box [`crate::own_plane::of_net`] reads, on both sides
 /// of a closed net's cut and past an open end): `0` for a surface that is no net, `None` where the net is not enclosed.
-// perf: 64 enclosures of a net along `n`
+///
+/// The lesser of two bounds: by pieces of the box, near on a curved net, and by the control points as
+/// [`crate::own_plane::of_net`] reads them, near on a flat one. The pieces hold each partial as a box of its own, so on a
+/// flat patch that is no parallelogram and lies askew to the axes they leave 0.2 mm where nothing departs
+/// (row `PF9311`, a sloped basin's walls, turned).
+// perf: 64 enclosures of a net along `n`, and one pass over its control points
 pub(crate) fn departs<S: Stage>(face: Face<'_, S>, p: Point3, n: Vec3) -> Option<f64> {
     let s = face.surface();
-    if !matches!(s, Surface::Nurbs(_)) {
+    let Surface::Nurbs(net) = s else {
         return Some(0.0);
-    }
+    };
     let at = dot([p.x, p.y, p.z].map(Ivl::from), n);
-    let mut most: f64 = 0.0;
-    for c in cells(crate::flat::whole(face)?)? {
-        most = most.max((s.range_along(n, c)? - at).mag());
-    }
-    most.is_finite().then_some(most * (1.0 + ROOM))
+    let off = |h: Ivl| Some((h - at).mag()).filter(|x| x.is_finite());
+    let by_pieces = |d: Extent2d| {
+        (cells(d)?.into_iter()).try_fold(0.0_f64, |most, c| {
+            Some(most.max(off(s.range_along(n, c)?)?))
+        })
+    };
+    let whole = crate::flat::whole(face)?;
+    let by_points = || {
+        let inside = crate::flat::clipped(s, whole);
+        let mut most = 0.0_f64;
+        if let Some(i) = &inside {
+            net.visit_hulls_over(i, |h| {
+                most = most.max(off(h.range_along(n))?);
+                Some(())
+            })?;
+        }
+        (crate::own_plane::past_ends(&whole, inside.as_ref()).into_iter())
+            .try_fold(most, |most, part| Some(most.max(by_pieces(part)?)))
+    };
+    let most = match (by_pieces(whole), by_points()) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b)?,
+    };
+    Some(most * (1.0 + ROOM))
 }
 
 /// How much the projection of the sheet `n` turns over its whole domain from the map whose
@@ -588,6 +675,69 @@ mod tests {
 
     use super::*;
     use crate::on_edge::Reach;
+
+    /// A block 30 wide from `(x, 0, 0)` whose edge along y at `x + 30`, `z = 0` runs `off` above its two vertices and
+    /// states `own`, then [`restated`] with `carried`: what the edge records after, `None` where it is refused.
+    fn restating(x: f64, off: f64, own: f64, carried: f64) -> Option<Recorded> {
+        use scx_testkit::bodies::made;
+        let doc = Document::default();
+        let frame = Frame::from_axes(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+        let block = made::block(&frame, [30.0; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let id = (block.edges())
+            .find(|e| {
+                (e.ends().into_iter().filter_map(|v| block.vertex(v)))
+                    .all(|v| v.point().x == x + 30.0 && v.point().z == 0.0)
+            })
+            .unwrap()
+            .id();
+        let mut d = block.edit();
+        let g = d.edge_mut(id).unwrap();
+        let EdgeShape::Curve { curve, .. } = &mut g.shape else {
+            panic!("a block's edge");
+        };
+        let line = curve.as_line().unwrap();
+        let line = scx_curve::Line::new(line.origin() + Vec3::Z * off, line.direction());
+        *curve = Curve::Line(line.unwrap());
+        g.accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(own)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let (body, _) = d.finish(&doc).unwrap();
+        let e = body.edge(id).unwrap();
+        assert!(
+            own <= ends_off(e),
+            "{own}: past the end's own {}",
+            ends_off(e)
+        );
+        let changes = Changes::made(&body);
+        let out = restated(body, &changes, carried, None, doc)?;
+        out.edge(id).unwrap().accuracy().copied()
+    }
+
+    /// Row `PF9311` (t2 1322S): an edge that states its merged end's distance, the zone and 2e-13 of rounding, takes the
+    /// 3.5e-13 a flat net's plane carries, and records the whole sum, measured. It takes no real distance: 4e-6
+    /// is refused, though the end is as far off.
+    #[test]
+    fn an_end_the_zone_off_its_edge_takes_a_rounding_and_no_more() {
+        let own = 1e-5 + 2e-13;
+        let r = restating(0.0, 1e-5, own, 3.5e-13).unwrap();
+        let sum = r.acc.length().mm();
+        assert!(sum >= own + 3.5e-13 && sum - own < 3.6e-13, "{sum:e}");
+        assert_eq!(r.basis, Basis::Measured);
+        for carried in [4e-6, 1e-8] {
+            assert_eq!(restating(0.0, 1e-5, own, carried), None, "{carried:e}");
+        }
+    }
+
+    /// At 2^31 the rounding of the coordinates alone reads an end that stands on its edge as 1.5e-5 off
+    /// (t2 1322S). It excuses no record of 1.2e-5 the edge has of something else.
+    #[test]
+    fn an_end_on_its_edge_far_out_excuses_nothing() {
+        let far = scx_num::fmath::powi(2.0, 31);
+        assert_eq!(restating(far, 0.0, 1.2e-5, 3.5e-13), None);
+    }
 
     /// A net held to its plane past the cut of a closed net is read there by [`departs`] too, however far
     /// the knots are (t2 1254T): bowed by 1e-6 in the first span past the cut, its poles 4e-6 off, and

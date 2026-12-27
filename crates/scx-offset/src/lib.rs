@@ -31,10 +31,12 @@ mod convex_round;
 pub mod direct;
 mod draft;
 mod drop;
+mod edges_meet;
 mod error;
 mod extinct;
 mod faces;
 mod features;
+mod gone;
 mod holes;
 mod join;
 mod landing;
@@ -71,6 +73,8 @@ mod seams;
 mod sharpen;
 mod sheets;
 mod shell;
+mod shells_meet;
+mod skins;
 mod smooth;
 mod spline_rim;
 mod spline_seams;
@@ -81,6 +85,7 @@ mod surface;
 mod sweep;
 mod terms;
 mod thick_section;
+mod thick_tip;
 mod thicken;
 mod thin;
 mod thread_separator;
@@ -91,7 +96,7 @@ mod used_up;
 
 pub use draft::draft_faces;
 pub use error::{
-    BlendWhy, HoleWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError,
+    BlendWhy, HoleWhy, JoinWhy, KindWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError,
     OffsetSurfaceError, OffsetUnsupported, Part, SheetWhy, ShellWhy, TopologyCause, WallContact,
     WallLimit,
 };

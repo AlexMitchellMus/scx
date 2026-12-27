@@ -31,14 +31,13 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, FeetNear, Size as DefSize, Station, Support};
+use scx_surface::blend::{Blend, FeetNear, Station, Support};
 
 use super::neighbour::{led_across, side_across, smooth_neighbours, smooth_seams};
-use super::{Run, TraceEnd, Tracer, placeholder};
+use super::{AfterExit, Run, TraceEnd, Tracer, placeholder};
 use crate::TraceError;
 use crate::chain::{accuracy, curve_of};
 
@@ -578,6 +577,7 @@ impl Rolling<'_> {
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
             settles: false,
+            passes_side: [false; 2],
             past: self.run.past(),
             unrolled: [None, None],
             swapped: [None, None],
@@ -592,11 +592,12 @@ impl Rolling<'_> {
             on_meeting: self.run.on_meeting,
             proofs: self.run.proofs(),
             grown: None,
+            stretch: super::Stretch::Edge,
             flat_past: [[None; 2]; 2],
             ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: AfterExit::RollsOn,
             creased: None,
         };
         let face = pick(self.faces, first);
@@ -625,11 +626,11 @@ impl Rolling<'_> {
             // the side kept over the faces it was led over, as the runs' own pieces do
             // (also where the run kept constant offsets between straight sections, which end
             // at the seam: [`super::neighbour::Start::held`])
-            let size = self.run.held_at().map_or_else(
-                || self.blend.size().clone(),
-                |h| DefSize::Chords(h.distances.map(Length::from_mm)),
-            );
-            let moved = if matches!(size, DefSize::Chords(_)) {
+            let size = self
+                .run
+                .held_at()
+                .map_or_else(|| self.blend.size().clone(), |h| h.law.size());
+            let moved = if size.from_edge() {
                 led_across(
                     self.body,
                     &edge,

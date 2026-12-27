@@ -65,7 +65,7 @@ use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -116,12 +116,14 @@ mod sampled {
     /// The Sample arm of the decision site `SolidFacesOut` ([`super::Assembler::finish_draft`],
     /// row PF4357), for a shell whose faces parity left as read: the pin's `solid_faces_out`.
     /// The shell keeps its sides (`Positive`) when its estimated volume is positive by
-    /// [`ESTIMATE_SHARE`] of its flux; otherwise its certified sign within [`SIGN_WORK`]
-    /// decides, and a sign left undecided (or past that work) keeps the sides as read.
+    /// [`ESTIMATE_SHARE`] of its flux, and is more than [`super::thinnest`]; otherwise its
+    /// certified sign within [`SIGN_WORK`] decides, and a sign left undecided (or past that work) keeps the sides as read, but for
+    /// a shell proved to bound less than any solid `zone` across does for its area
+    /// ([`scx_mass::solid_sign`]): that one is refused, its sign undecided, as under Prove.
     pub(super) fn faces_out(
         lic: &Licence<'_>,
         body: &scx_brep::Brep,
-        shell: scx_brep::ShellId,
+        (shell, zone): (scx_brep::ShellId, f64),
         budget: &mut scx_num::budget::Budget,
         stop: &scx_num::budget::Stop,
     ) -> Result<Unproved<scx_mass::Sign>, scx_mass::MassError> {
@@ -129,7 +131,10 @@ mod sampled {
         use scx_mass::{MassError, MassUnsupported, RelAccuracy, Sign};
         let accuracy = RelAccuracy::new(ESTIMATE_ACCURACY)?;
         match scx_mass::shell_estimate(body, shell, accuracy, &mut Scratch::new(), budget, stop) {
-            Ok((volume, flux)) if volume > ESTIMATE_SHARE * flux => {
+            Ok((volume, flux))
+                if volume > ESTIMATE_SHARE * flux
+                    && volume > super::thinnest(body, shell, zone) =>
+            {
                 return Ok(lic.unproved(Sign::Positive));
             }
             Err(e @ (MassError::Exhausted { .. } | MassError::Cancelled)) => return Err(e),
@@ -137,27 +142,38 @@ mod sampled {
             Ok(_) | Err(_) => {}
         }
         let room = budget.remaining();
-        let mut capped = scx_num::budget::Budget::new(room.min(SIGN_WORK));
-        let sign = scx_mass::volume_sign(body, shell, &mut Scratch::new(), &mut capped, stop);
-        budget
-            .charge(capped.used())
-            .map_err(|_| MassError::Exhausted {
-                limit: budget.limit(),
-            })?;
+        let sign = super::capped(budget, SIGN_WORK, |own| {
+            scx_mass::volume_sign(body, shell, &mut Scratch::new(), own, stop)
+        })?;
         match sign {
+            Ok(s) => return Ok(lic.unproved(s)),
+            Err(MassError::Unsupported(MassUnsupported::SignUndecided { .. })) => {}
+            Err(MassError::Exhausted { .. }) if room > SIGN_WORK => {}
+            Err(e) => return Err(e),
+        }
+        // No sign to be had. A shell proved thinner than the zone for its area has none to keep
+        // sides by: two sheets laid on one another (row PF9165). The pin keeps those too, a solid
+        // of no volume. That the area setting the limit is an estimate only moves the limit.
+        // perf: a second enclosure, within the same work, for a shell left without a sign.
+        let thin = super::capped(budget, SIGN_WORK, |own| {
+            scx_mass::solid_sign(body, shell, zone, &mut Scratch::new(), own, stop)
+        })?;
+        match thin {
+            Err(MassError::Unsupported(MassUnsupported::NoVolume { .. })) => {
+                Err(MassError::Unsupported(MassUnsupported::SignUndecided {
+                    shell,
+                }))
+            }
+            Err(MassError::Cancelled) => Err(MassError::Cancelled),
+            // Asked with the zone, the search told the sides after all.
             Ok(s) => Ok(lic.unproved(s)),
-            Err(MassError::Unsupported(MassUnsupported::SignUndecided { .. })) => {
-                Ok(lic.unproved(Sign::Positive))
-            }
-            Err(MassError::Exhausted { .. }) if room > SIGN_WORK => {
-                Ok(lic.unproved(Sign::Positive))
-            }
-            Err(e) => Err(e),
+            // None: the file's sides are kept, as the pin keeps them.
+            Err(_) => Ok(lic.unproved(Sign::Positive)),
         }
     }
 }
 pub(crate) use reach::{Reach, feature_reach};
-mod seam;
+pub(crate) mod seam;
 pub(crate) use seam::{one_ball, pole_points, seam_has_room};
 #[cfg(test)]
 mod tests;
@@ -165,6 +181,48 @@ mod touching;
 mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
+
+/// About the least volume a solid `zone` across everywhere bounds for the area of `shell`:
+/// a sixth of `zone` times that area (a ball's), with twice each face's box for its area. That
+/// area is a scale to screen the estimate by and guarantees nothing: a folded surface can have
+/// more than its box. It decides only whether the sign is asked for. An estimate no larger may be the rounding of two sheets laid on one another (row PF9165: 2.7e-14
+/// mm3, and as much flux, for a 10 mm square in a tilted plane), so it keeps no side. Zero where
+/// a face has no box: the estimate is taken as it was.
+fn thinnest(body: &Brep, shell: ShellId, zone: f64) -> f64 {
+    let Some(shell) = body.shell(shell) else {
+        return 0.0;
+    };
+    let boxes: Option<f64> = shell
+        .faces()
+        .map(|(f, _)| {
+            let b = f.bounding_box()?;
+            let [x, y, z] = [
+                b.x_max() - b.x_min(),
+                b.y_max() - b.y_min(),
+                b.z_max() - b.z_min(),
+            ];
+            Some(2.0 * (x * y + y * z + z * x))
+        })
+        .sum();
+    boxes.map_or(0.0, |area| zone * area / 6.0)
+}
+
+/// `ask` on a budget of its own, at most `most` of what `budget` has left, its work charged to
+/// `budget`.
+fn capped<T>(
+    budget: &mut Budget,
+    most: u64,
+    ask: impl FnOnce(&mut Budget) -> T,
+) -> core::result::Result<T, scx_mass::MassError> {
+    let mut own = Budget::new(budget.remaining().min(most));
+    let got = ask(&mut own);
+    budget
+        .charge(own.used())
+        .map_err(|_| scx_mass::MassError::Exhausted {
+            limit: budget.limit(),
+        })?;
+    Ok(got)
+}
 
 /// Whether a face on `surface` has an inner loop written the way its outer one runs turned
 /// round (the pin's `face_pcurves` `can_turn`: a plane, a cylinder, a cone, a spline, and a
@@ -394,6 +452,8 @@ pub struct Assembled {
     /// Each face key and whether the face's normal is its surface's natural one, as its loops
     /// run (a turned face's as turned), before its shell was turned if it was.
     pub natural: Vec<(u64, bool)>,
+    /// The input and result of sewing each source edge copy, in source order.
+    pub edge_repairs: Vec<crate::EdgeRepair>,
     /// Each edge key and its edge, in the order first given.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each vertex key and its vertex, in the order first given.
@@ -401,11 +461,14 @@ pub struct Assembled {
     /// What the pcurve writer proved of the uses it wrote ([`UseProof`]), for the body's
     /// check ([`scx_check::check_proved`]).
     pub proofs: Vec<UseProof>,
-    /// The first edge kept within the file's stated uncertainty though its gap is past the
-    /// body's size ([`BuildError::GapPastBody`]'s rule, row PF2029): the body's refusal if
+    /// The first edge kept though its gap is past the body's size ([`BuildError::GapPastBody`]'s
+    /// rule), within the file's stated uncertainty (row PF2029): the body's refusal if
     /// its check finds two of its edges or vertices within coincidence, its edges no longer
     /// apart at the accuracies its gaps give them (row PF2063).
     pub kept_past: Option<BuildError>,
+    /// Each edge kept though its gap is past the body's size and the file's uncertainty, its
+    /// faces being on one surface (row PF9173): the body's refusal if its check is not clean.
+    pub kept_on_one: Vec<BuildError>,
     /// Each solid shell of the source written in pieces that touch along a line and built as
     /// a lump each (row PF2514): its key and a face of each piece. The build joins the
     /// pieces' copies of the line and refuses the shell (`ShellNotConnected`) unless that
@@ -471,6 +534,8 @@ pub struct Assembler<'a> {
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
     reoriented: BTreeSet<usize>,
+    /// The faces turned against the first of their shell ([`Self::orient`]).
+    against: BTreeSet<usize>,
     /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
     turned_over: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
@@ -489,6 +554,8 @@ pub struct Assembler<'a> {
     by_ends: BTreeMap<[VertexId; 2], Vec<usize>>,
     faces: Vec<FaceIn>,
     recognized: Vec<Recognition>,
+    /// The part of a spindle torus each such face is on, by the face's entity.
+    spindles: BTreeMap<u64, seam::apple::Spindle>,
     notes: Vec<Note>,
     raised: Vec<Raise>,
     /// Face by face (74 §68): the distance within which a face's own vertices are one, and
@@ -503,9 +570,11 @@ pub struct Assembler<'a> {
     /// body's size ([`BuildError::GapPastBody`]): the body's refusal once its records
     /// finish, so a record that does not finish (the pin's first refusal) is named first.
     held: Option<BuildError>,
-    /// The first edge kept within the allowance though past the body's size
+    /// The first edge kept though past the body's size
     /// ([`Assembled::kept_past`]).
     kept_past: Option<BuildError>,
+    /// The edges kept as their faces are on one surface ([`Assembled::kept_on_one`]).
+    kept_on_one: Vec<BuildError>,
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
@@ -588,6 +657,7 @@ impl<'a> Assembler<'a> {
             mode: Proofs::Prove,
             left_to_fit: false,
             reoriented: BTreeSet::new(),
+            against: BTreeSet::new(),
             turned_over: BTreeSet::new(),
             shells,
             draft: Draft::new(),
@@ -600,6 +670,7 @@ impl<'a> Assembler<'a> {
             copy_uses: Vec::new(),
             faces: Vec::new(),
             recognized: Vec::new(),
+            spindles: BTreeMap::new(),
             notes: Vec::new(),
             raised: Vec::new(),
             join,
@@ -612,6 +683,7 @@ impl<'a> Assembler<'a> {
             neighbours: seam::Neighbours::default(),
             turned_rims: BTreeSet::new(),
             kept_past: None,
+            kept_on_one: Vec::new(),
             split: Vec::new(),
             body: None,
         }
@@ -1218,7 +1290,7 @@ impl<'a> Assembler<'a> {
         if !coaxial {
             return None;
         }
-        let frame = scx_num::frame::Frame::from_axes(o, *rim.x(), *z).ok()?;
+        let frame = Frame::from_axes(o, *rim.x(), *z).ok()?;
         scx_surface::Sphere::new(frame, sphere.radius(), sphere.sense())
             .ok()
             .map(Surface::Sphere)
@@ -1227,6 +1299,11 @@ impl<'a> Assembler<'a> {
     /// Records what the source's reading changed, in order with the assembly's own notes.
     pub fn note(&mut self, note: Note) {
         self.notes.push(note);
+    }
+
+    /// Records which part of which spindle torus the spline of face `face` is.
+    pub(crate) fn on_spindle(&mut self, face: u64, spindle: seam::apple::Spindle) {
+        self.spindles.insert(face, spindle);
     }
 
     /// Records a face built on a quadric its source wrote as another kind.
@@ -1280,7 +1357,7 @@ impl<'a> Assembler<'a> {
                 proofs: self.mode,
             },
         )?;
-        self.unfolded_spheres()?;
+        self.unfolded()?;
         self.orient(&shells)?;
         self.wedges(&shells)?;
         let body = self.finish_draft(&shells, budget, cx)?;
@@ -1291,6 +1368,7 @@ impl<'a> Assembler<'a> {
             recognized: self.recognized,
             raised: self.raised,
             notes: self.notes,
+            edge_repairs: Vec::new(),
             faces: self
                 .faces
                 .iter()
@@ -1309,6 +1387,7 @@ impl<'a> Assembler<'a> {
             vertices: self.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
             proofs: self.proofs,
             kept_past: self.kept_past,
+            kept_on_one: self.kept_on_one,
             pieces: self
                 .split
                 .iter()
@@ -1453,6 +1532,28 @@ impl<'a> Assembler<'a> {
         })
     }
 
+    /// Whether the faces `on`, those an edge is used by, are all on one surface ([`one_surface`]:
+    /// no distance at all between any two of them, so none adds up over many) and its gap is less
+    /// than the longest side of the box of its curve over `interval` (row PF9173). They meet on
+    /// that surface wherever the edge lies, so no band is open between them for its gap to cover.
+    /// The box encloses the edge and so is no narrower than it: a gap past it is past the edge's
+    /// own width, and says nothing of where the faces part.
+    fn meet_on_one_surface(
+        &self,
+        on: &[usize],
+        (curve, interval): (&Curve, Extent1d),
+        gap: f64,
+    ) -> bool {
+        let mut on = on.iter().map(|&fi| self.faces.get(fi).map(|f| &f.surface));
+        let Some(Some(first)) = on.next() else {
+            return false;
+        };
+        box_over(curve, interval)
+            .map(|b| b.size())
+            .is_some_and(|s| gap < s.x.max(s.y).max(s.z))
+            && on.all(|s| s.is_some_and(|s| one_surface(first, s)))
+    }
+
     /// Each edge against each face that uses it, each vertex against each edge end.
     fn gaps(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let zone = self.doc.resolution().zone().mm();
@@ -1466,9 +1567,14 @@ impl<'a> Assembler<'a> {
         }
         let allowance = self.allowance();
         let mut on: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
+        // The edges used twice at least, by two faces or by one.
+        let mut twice: BTreeSet<EdgeId> = BTreeSet::new();
         for (fi, f) in self.faces.iter().enumerate() {
             for &(e, _) in f.loops.iter().flatten() {
                 let faces = on.entry(e).or_default();
+                if !faces.is_empty() {
+                    twice.insert(e);
+                }
                 if !faces.contains(&fi) {
                     faces.push(fi);
                 }
@@ -1589,19 +1695,33 @@ impl<'a> Assembler<'a> {
         let size = self.size();
         // Each edge whose gap past the zone is now its accuracy, with that accuracy.
         let mut recorded: Vec<(EdgeId, f64)> = Vec::new();
-        for (((entity, id, _, _, owed), per), owe) in edges.into_iter().zip(found).zip(owes) {
+        for (((entity, id, curve, interval, owed), per), owe) in
+            edges.into_iter().zip(found).zip(owes)
+        {
             let worst = per
                 .iter()
                 .filter_map(|x| x.1)
                 .fold(None, |w: Option<f64>, g| Some(w.map_or(g, |w| w.max(g))));
             // Only a raise: a gap within the file's stated uncertainty is the accuracy the file
             // asserts of every entity, not a hidden one (row PF2029). Such a gap is kept, and
-            // refuses the body only if its edges then coincide (row PF2063).
+            // refuses the body only if its edges then coincide (row PF2063). So is a raise between
+            // faces on one surface, which covers no band (row PF9173).
             if let (Some(gap), Some(size)) = (worst, size)
                 && gap * MAX_ACCURACY_RATIO > size
             {
-                let past = BuildError::GapPastBody { entity, gap, size };
-                if gap > allowance {
+                let past = BuildError::GapPastBody {
+                    entity,
+                    gap,
+                    size,
+                    blocked: None,
+                };
+                let faces = on.get(&id).map_or(&[][..], Vec::as_slice);
+                if gap > allowance
+                    && twice.contains(&id)
+                    && self.meet_on_one_surface(faces, (&curve, interval), gap)
+                {
+                    self.kept_on_one.push(past);
+                } else if gap > allowance {
                     self.held.get_or_insert(past);
                 } else {
                     self.kept_past.get_or_insert(past);
@@ -2405,8 +2525,12 @@ impl<'a> Assembler<'a> {
             {
                 // A sphere's face whose side is settled has its loops right: it is the outside of
                 // them, and no seam was found for it. Turned over it would be laid over the faces
-                // beside it. One the seam pass turned over contradicts itself.
-                if self.neighbours.settled(fi) || self.turned_over.contains(&fi) {
+                // beside it. So it might where nothing proves the side. One the seam pass turned
+                // over contradicts itself.
+                if self.neighbours.settled(fi)
+                    || self.neighbours.is_untold(fi)
+                    || self.turned_over.contains(&fi)
+                {
                     return Err(BuildError::Pending {
                         entity: f.entity,
                         waits: Waits::Seamless,
@@ -2839,6 +2963,7 @@ impl<'a> Assembler<'a> {
             }
         }
         for (&fi, _) in turned.iter().filter(|&(_, &t)| t) {
+            self.against.insert(fi);
             if let Some(&k) = shell_of.get(fi) {
                 self.reoriented.insert(k);
             }
@@ -2963,9 +3088,15 @@ impl<'a> Assembler<'a> {
             .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
+        let premised: BTreeSet<usize> = self
+            .neighbours
+            .premises()
+            .filter_map(|fi| self.faces.get(fi).map(|f| f.shell))
+            .collect();
         let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
+            let held = (shell, zone);
             let entity = self.shell_entity(k);
             // The sign is the build's last step and may be long: a stop set before it ends
             // the build here (the pin's check on entering `shell_volume_positive`, #25377).
@@ -2974,7 +3105,8 @@ impl<'a> Assembler<'a> {
             // as the file wrote it keeps its sides as the pin's `solid_faces_out` keeps them
             // (an estimate, then a capped sign, and a sign left undecided keeps the sides);
             // a turned shell, and every shell under Prove and Defer, is certified.
-            let read = !self.reoriented.contains(&k);
+            // So is one that must bear out how a file that contradicts itself was read.
+            let read = !(self.reoriented.contains(&k) || premised.contains(&k));
             let at = body
                 .shell(shell)
                 .and_then(|s| s.faces().next())
@@ -2989,7 +3121,7 @@ impl<'a> Assembler<'a> {
                         // nothing, and the enclosure would close in on zero to its cell cap.
                         resolved_sign(&body, shell, zone, &mut Scratch::new(), budget, cx.stop)
                     },
-                    |cx, lic, budget| sampled::faces_out(lic, &body, shell, budget, cx.stop),
+                    |cx, lic, budget| sampled::faces_out(lic, &body, held, budget, cx.stop),
                 )
                 .map(|d| cx.settle(d, at));
             match sign {
@@ -3003,6 +3135,16 @@ impl<'a> Assembler<'a> {
                     });
                 }
             }
+        }
+        // Which of two faces that contradict each other is wrong was told by the faces beside
+        // them: a shell that comes out the other way round, or has no sign, does not bear it out.
+        let unsettled = self.neighbours.unsettled(|fi| {
+            let shell = self.faces.get(fi)?.shell;
+            shells.get(shell)?.signed?;
+            Some(self.against.contains(&fi) != turn.contains(&shell))
+        });
+        if let Some((rim, beside)) = unsettled {
+            return Err(self.contradicted(rim, beside));
         }
         if turn.is_empty() {
             return Ok(body);
@@ -3433,11 +3575,19 @@ pub fn sew_on(
         &sewn.done.changes.edges,
         sewn.done.body.edges().map(scx_brep::Edge::id),
         &parts.edges,
+        crate::repair::record(
+            exploded,
+            &sewn.done.body,
+            crate::RepairStage::Sew,
+            Some(&sewn),
+            &mut parts.edge_repairs,
+        ),
     );
     parts.vertices = through(
         &sewn.done.changes.vertices,
         sewn.done.body.vertices().map(scx_brep::Vertex::id),
         &parts.vertices,
+        |_, _, _| {},
     );
     Ok((sewn.done.body, parts, sewn.report))
 }
@@ -3456,6 +3606,7 @@ fn through<I: Tracked>(
     changes: &EntityChanges<I>,
     result: impl Iterator<Item = I>,
     sheet: &[(u64, I)],
+    mut record: impl FnMut(u64, I, &[I]),
 ) -> Vec<(u64, I)> {
     let from = |o: &Origin| -> Option<I> {
         match *o {
@@ -3493,10 +3644,9 @@ fn through<I: Tracked>(
     sheet
         .iter()
         .flat_map(|&(entity, s)| {
-            into.get(&s)
-                .into_iter()
-                .flatten()
-                .map(move |&r| (entity, r))
+            let targets = into.get(&s).map_or(&[][..], Vec::as_slice);
+            record(entity, s, targets);
+            targets.iter().map(move |&r| (entity, r))
         })
         .collect()
 }
@@ -3504,11 +3654,43 @@ fn through<I: Tracked>(
 /// A box certified to hold every point of `e`: its curve's enclosure over its interval
 /// ([`Curve::enclose_over`]); `None` for a box that is not finite.
 fn edge_in_box(e: &EdgeIn) -> Option<Extent3d> {
-    let (a, b) = (e.interval.min(), e.interval.max());
-    if a >= b {
-        return Extent3d::from_point(e.curve.point(a));
+    box_over(&e.curve, e.interval)
+}
+
+/// Whether `a` and `b` are the same points exactly: equal records, or analytic ones equal in
+/// everything but the angle their turn starts at and the side they face. Unlike
+/// [`scx_surface::same_surface`] it allows no distance (row PF9173): a zone on the centre and one
+/// on each radius put two faces more than a zone apart.
+fn one_surface(a: &Surface, b: &Surface) -> bool {
+    let axis = |f: &Frame, g: &Frame| f.origin() == g.origin() && f.z() == g.z();
+    match (a, b) {
+        (Surface::Plane(p), Surface::Plane(q)) => axis(p.frame(), q.frame()),
+        (Surface::Cylinder(p), Surface::Cylinder(q)) => {
+            axis(p.frame(), q.frame()) && p.radius() == q.radius()
+        }
+        (Surface::Cone(p), Surface::Cone(q)) => {
+            axis(p.frame(), q.frame())
+                && p.radius() == q.radius()
+                && p.half_angle() == q.half_angle()
+                && p.sense() == q.sense()
+        }
+        (Surface::Sphere(p), Surface::Sphere(q)) => {
+            p.frame().origin() == q.frame().origin() && p.radius() == q.radius()
+        }
+        (Surface::Torus(p), Surface::Torus(q)) => {
+            axis(p.frame(), q.frame()) && p.major() == q.major() && p.minor() == q.minor()
+        }
+        _ => a == b,
     }
-    let p = e.curve.enclose_over(a, b);
+}
+
+/// A box certified to hold `curve` over `interval`. `None` for one that is not finite.
+fn box_over(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
+    let (a, b) = (interval.min(), interval.max());
+    if a >= b {
+        return Extent3d::from_point(curve.point(a));
+    }
+    let p = curve.enclose_over(a, b);
     Extent3d::from_corners(
         Point3::new(p.x.lo, p.y.lo, p.z.lo),
         Point3::new(p.x.hi, p.y.hi, p.z.hi),

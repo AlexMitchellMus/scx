@@ -347,7 +347,7 @@ fn on_tangent(
     };
     let n = tangent_outward_by(body, f, v, None, budget, stop)?;
     Ok(n.is_some_and(|n| {
-        crate::free_cap::net_on_plane(now.surface(), over, (at.point(), n), tolerance(body))
+        scx_surface::net_on_plane(now.surface(), over, (at.point(), n), tolerance(body))
     }))
 }
 
@@ -452,7 +452,8 @@ fn products_formed(net: &NurbsSurface<3>, allow: f64) -> Option<NurbsSurface<3>>
         return None;
     }
     let [u, v] = [ParamAxis::U, ParamAxis::V].map(|x| net.knot_vector(x).clone());
-    NurbsSurface::new(u, v, net.points().clone(), Some(w.clone())).ok()
+    let sides = *net.side_origins();
+    NurbsSurface::remade(u, v, net.points().clone(), Some(w.clone()), sides).ok()
 }
 
 /// Where the curve `rib` over `over`, in the parameters of the face `was`, lies against that face.
@@ -721,7 +722,7 @@ mod tests {
             let mid = s.normal(uv.mid(), [scx_nurbs::Approach::Above; 2]).unwrap();
             let middle = (s.point(uv.mid()), mid.as_vec());
             assert!(
-                crate::free_cap::net_on_plane(s, trims(now).unwrap(), middle, tol),
+                scx_surface::net_on_plane(s, trims(now).unwrap(), middle, tol),
                 "{k}"
             );
             let ends = |x: f64| {
@@ -836,7 +837,20 @@ mod tests {
         ] {
             let along = Frame::new(origin, Vec3::X, seam).unwrap();
             let log = cylinder(&along, mm(20.0), mm(100.0), &mut cx).unwrap().body;
-            let [a, c] = [&block, &log].map(|b| nurbs_twin(b, &[]).unwrap().body);
+            // nets that do not say they repeat, so that the log keeps its seam in the joined part
+            let [a, c] = [&block, &log].map(|b| {
+                let twin = nurbs_twin(b, &[]).unwrap().body;
+                let mut d = twin.edit();
+                for f in twin.faces() {
+                    let Surface::Nurbs(n) = f.surface() else {
+                        panic!("a face of a twin is a net");
+                    };
+                    let [us, vs] = [ParamAxis::U, ParamAxis::V].map(|a| n.knot_vector(a).clone());
+                    let open = NurbsSurface::new(us, vs, n.points().clone(), n.weights().cloned());
+                    d.face_mut(f.id()).unwrap().surface = open.unwrap().into();
+                }
+                d.finish(&doc).unwrap().0
+            });
             let b = boolean(&a, &c, BooleanOp::Union, &mut cx).unwrap().body;
             let near = |v: VertexId, q: [f64; 3]| {
                 let q = Point3::new(q[0], q[1], q[2]);

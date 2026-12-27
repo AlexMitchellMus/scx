@@ -195,6 +195,34 @@ fn cone_apex_whose_offset_leaves_the_axis_is_refused() {
     assert_eq!(e.kind(), ErrorKind::Unsupported);
 }
 
+/// The same offset taken with its rim (row PF7215): the whole generator's, its end where the
+/// tip's normal goes, `d cos` off the axis and `d sin` along it, for a rim wider than the least
+/// asked and no other.
+#[test]
+fn a_cones_offset_is_taken_with_its_rim() {
+    let (cos, sin) = (2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt());
+    let taken = |least: f64| {
+        let s = revolution(&cone_generator());
+        let mut budget = Budget::unlimited();
+        offset_revolved_rimmed(
+            &s,
+            -0.5,
+            (AIM, least),
+            Proofs::Prove,
+            &mut budget,
+            &Stop::new(),
+        )
+    };
+    let made = taken(1e-6).unwrap().unwrap();
+    let ends = made.meridian.domain();
+    assert_eq!((ends.min(), ends.max()), (0.0, 1.0));
+    let tip = Point3::from_array(made.meridian.point_over(0.0, Approach::Above));
+    let (off, along) = (hypot(tip.x, tip.y), tip.z - 2.0);
+    assert!((off - 0.5 * cos).abs() <= made.bound + 1e-12, "{off}");
+    assert!((along - 0.5 * sin).abs() <= made.bound + 1e-12, "{along}");
+    assert_eq!(taken(0.5).unwrap_err(), RevolvedError::Apex { at: 0.0 });
+}
+
 /// Inward the apex's offset meridian crosses the axis: cut there (the pin's WR-343 trim), the
 /// pole is the offset cone's apex `d / sin α` below the old one along the axis, at the
 /// generator's parameter `s = 2 d sin α` (closed form: the offset line is
@@ -761,7 +789,7 @@ fn a_deferred_meridian_fit_is_marked_and_stays_on_the_exact_offset() {
         assert_eq!(
             fast.deferred,
             Some(Basis::Deferred {
-                owed: scx_num::cert::Owed::FitWithin
+                owed: Owed::FitWithin
             })
         );
         assert!(fast.bound <= AIM / 10.0, "d {d}: estimate {}", fast.bound);
@@ -1074,10 +1102,10 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
     let m = 2.0;
     let run = |n: NurbsSurface<3>, d: f64| {
         let n = Arc::new(n);
-        let (base, rest) = continued_along_meridian(
+        let (base, rest, _) = continued_along_meridian(
             &n,
             n.domain(),
-            SideMargins::all(m),
+            (SideMargins::all(m), [false; 4]),
             d,
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -1747,7 +1775,7 @@ fn a_span_one_float_wide_is_not_judged_by_its_neighbour() {
             Vec3::Z,
         )
         .unwrap();
-        let m = Meridian::new(&r, d).unwrap();
+        let m = Meridian::new(&r, d, None).unwrap();
         assert!(!m.clear(short.0, short.1), "{short:?}");
         // across the knot between them: neither span's
         assert!(!m.clear(from, to), "{from} to {to}");

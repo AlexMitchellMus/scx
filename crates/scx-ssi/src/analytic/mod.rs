@@ -323,6 +323,15 @@ pub struct IntersectionPoint {
     /// cross, the surfaces tangent), `Transversal` for a crossing curve whose piece inside
     /// the extents is no longer than the tolerance.
     pub contact: Contact,
+    /// Whether the point stands for a plane's section round a cone's apex that no edge of the
+    /// tolerance can carry, though the plane is farther than the tolerance from the apex, so
+    /// that the tip past it is real. Either every point of the section lies within the
+    /// tolerance of an edge the cone's face has there: it is given by points alone, several
+    /// along a longer one. Or it is an ellipse that passes the cone's axis within half the
+    /// tolerance, where it has no pcurve on the cone: its curve is given, and this point is its
+    /// nearest to the axis. The rest of such an ellipse may lie far from every edge of the face,
+    /// and a face that leaves the point out may hold a piece that an edge can carry.
+    pub narrow: bool,
 }
 
 /// One piece of two coincident patches' overlap: the same region on both, a convex polygon
@@ -426,7 +435,7 @@ pub enum ThinLens {
     /// it (the 12-14 ruling on sub-resolution lenses by operation: removing the lens there
     /// breaks the union into two solids at the line).
     Cross,
-    /// A cone and a cylinder on parallel axes that the caller has decided to cross: the
+    /// A cone and a cone or cylinder on parallel axes that the caller has decided to cross: the
     /// lens of two crossing walls closes on them past a rim, where it is as deep as the walls'.
     /// Read alone they touch there by the depth rule ([`quadric`]'s parallel walls, against the
     /// reach); told so, their section, never a touch. As [`Self::Cross`] for any other pair.
@@ -1234,8 +1243,7 @@ fn lens_by(
                 Closed::Solved,
             )
         }
-        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_))
-        | (Surface::Cylinder(_), Surface::Cone(_)) => {
+        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), lens)
         }
         _ => coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),

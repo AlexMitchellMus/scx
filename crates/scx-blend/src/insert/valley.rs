@@ -272,7 +272,7 @@ pub(super) fn owners(all: &[Vec<BlendFace>]) -> Vec<(EdgeId, f64, Rib, Surface)>
         .flatten()
         .filter_map(|f| match f.ends().get(1) {
             Some(FaceEnd::Valley { t, rib, .. }) => {
-                Some((f.sole(), *t, rib.clone(), f.surface().clone()))
+                Some((f.lead(), *t, rib.clone(), f.surface().clone()))
             }
             _ => None,
         })
@@ -489,7 +489,7 @@ impl Insert<'_> {
     /// time.
     fn valley_made(&mut self, f: &BlendFace, k: usize) -> Result<usize, InsertError> {
         let (t, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
-        let edge = f.sole();
+        let edge = f.lead();
         if let Some(k) = self
             .valleys
             .iter()
@@ -1978,7 +1978,7 @@ impl Insert<'_> {
                 .edge(near)
                 .and_then(|e| e.fins().next().map(|f| f.face))
                 .ok_or_else(|| bad.clone())?;
-            if !fit_loop(&mut uses, 0, &sphere.domain()) {
+            if !fit_loop(&mut uses, 0, &sphere) {
                 return Err(InsertError::Loop { face: near_face });
             }
             turn_outer(&mut uses, &sphere, near_face)?;
@@ -2147,7 +2147,7 @@ impl Insert<'_> {
                 pieces.push((id, ends, geom, bound));
             }
             let mut uses = walk(pieces, from).ok_or_else(|| bad.clone())?;
-            if !fit_loop(&mut uses, 0, &on.domain()) {
+            if !fit_loop(&mut uses, 0, &on) {
                 return Err(InsertError::Loop { face: kept_face });
             }
             turn_outer(&mut uses, &on, kept_face)?;

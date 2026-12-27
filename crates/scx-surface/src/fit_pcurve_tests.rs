@@ -938,6 +938,60 @@ fn a_circle_on_a_nurbs_cylinder_fits_within_each_aim() {
     }
 }
 
+/// Row `PF7972`: three quarters of a unit cylinder as rational arcs, each end arc run on by a
+/// whole span, go 57.4 degrees past each end, 384.7 in all, so the places from -57.4 to -32.7
+/// degrees are on the net twice. A quarter arc run on reaches 45 degrees past its end at the span
+/// `sqrt(1/2)`. An arc there is fitted on the sheet its known uv is on, whichever that is.
+#[test]
+fn a_curve_where_the_net_passes_twice_is_fitted_on_the_sheet_it_is_known_on() {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+    ];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (i, [x, y]) in ring.into_iter().enumerate() {
+        for z in [0.0, 1.0] {
+            points.push([x, y, z]);
+            weights.push(if i % 2 == 1 { half } else { 1.0 });
+        }
+    }
+    let arcs = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+    let n = NurbsSurface::new(
+        KnotVector::new(2, arcs).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, points).unwrap(),
+        Some(Net::new(7, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let to = Extent2d::from_bounds(-1.0, 0.0, 4.0, 1.0).unwrap();
+    let face = Surface::Nurbs(Arc::new(n.extended(to).unwrap()));
+    let at = Point3::new(0.0, 0.0, 0.5);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(at, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let circle = Curve::Circle(Circle::new(frame, mm(1.0), Sense::Forward).unwrap());
+    let deg = |x: f64| x * TAU / 360.0;
+    let over = span(deg(-50.0), deg(-40.0));
+    for (u, on) in [(-half, span(-1.0, 0.0)), (3.0 + half, span(3.0, 4.0))] {
+        let known = Point2::new(u, 0.5);
+        assert!((face.point(known) - circle.point(deg(-45.0))).length() < 1e-14);
+        let aim = PcurveAim::within(1e-7).from_known(deg(-45.0), known);
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let fit = spline_pcurve(&circle, &face, over, aim, res(1e-9), budget, stop).unwrap();
+        assert!(fit.bound <= 1e-7, "{}", fit.bound);
+        for x in [-50.0, -47.0, -43.0, -40.0] {
+            let (p, q) = (fit.curve().point(deg(x)), circle.point(deg(x)));
+            assert!(on.contains_value(p.x, 0.0), "{u}: {p:?} at {x}");
+            assert!((face.point(p) - q).length() <= 1e-7, "{u}: {p:?} at {x}");
+        }
+    }
+}
+
 /// A meridian of a sphere written as NURBS, from the equator to the pole, where the net's
 /// `u` edge is degenerate: the pole end takes the meridian's own `u`, the fit is within the
 /// aim, and its uv is the analytic sphere's (the same uv) along it.
@@ -2046,12 +2100,20 @@ fn a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds() {
 /// The flat face `(x(u), y(v))` over `[-1, 1]^2`, each coordinate straight either side of zero, at
 /// the speeds `x` and `y` (before, after).
 fn creased_plane(x: [f64; 2], y: [f64; 2]) -> NurbsSurface<3> {
+    creased_plane_at(x, y, |p| p)
+}
+
+/// [`creased_plane`] moved by `to`.
+fn creased_plane_at(x: [f64; 2], y: [f64; 2], to: impl Fn(Point3) -> Point3) -> NurbsSurface<3> {
     let knots = || KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
-    let at = |s: [f64; 2]| [-s[0], 0.0, s[1]];
-    let points = at(x)
-        .iter()
-        .flat_map(|&x| at(y).map(|y| [x, y, 0.0]))
-        .collect();
+    let along = |s: [f64; 2]| [-s[0], 0.0, s[1]];
+    let mut points = Vec::new();
+    for x in along(x) {
+        for y in along(y) {
+            let p = to(Point3::new(x, y, 0.0));
+            points.push([p.x, p.y, p.z]);
+        }
+    }
     NurbsSurface::new(knots(), knots(), Net::new(3, 3, points).unwrap(), None).unwrap()
 }
 
@@ -2065,10 +2127,9 @@ fn held_direction(
     let face = Surface::Nurbs(Arc::new(net.clone()));
     let stop = Stop::new();
     let source = InverseSource::new(
-        curve,
+        (curve, over, None),
         &face,
         net,
-        over,
         (1e-9, 1e-9),
         &Budget::unlimited(),
         &stop,
@@ -2122,6 +2183,133 @@ fn a_corner_beside_a_close_knot_is_not_held_to_one_direction() {
             assert_eq!(held(1.0), None, "leg {leg} at {t}");
             let [u, v] = held(0.0).unwrap_or_else(|| panic!("straight on, leg {leg} at {t}"));
             assert!((u - 1.0).abs() < 1e-12 && v.abs() < 1e-12, "{u} {v}");
+        }
+    }
+}
+
+/// An edge 48 long that crosses the crease `y = 0` at (3, 0) `d` before its end, or `d` after its
+/// start, moved by `to`, and where it crosses.
+fn edge_over_the_crease(d: f64, turned: bool, to: impl Fn(Point3) -> Point3) -> (Curve, f64) {
+    let way = Vec3::new(0.8, 0.6, 0.0);
+    let (from, end) = (
+        Point3::new(3.0, 0.0, 0.0) + way * (d - 48.0),
+        Point3::new(3.0, 0.0, 0.0) + way * d,
+    );
+    let (a, b) = if turned { (end, from) } else { (from, end) };
+    let (a, b) = (to(a), to(b));
+    let line = Line::new(a, (b - a) / (b - a).length()).unwrap();
+    (Curve::Line(line), if turned { d } else { 48.0 - d })
+}
+
+/// Off the axes and far from the origin.
+fn tilted(p: Point3) -> Point3 {
+    let x = Vec3::new(2.0, 1.0, 2.0) / 3.0;
+    let y = Vec3::new(-2.0, 2.0, 1.0) / 3.0;
+    Point3::new(310.7, -205.3, 97.1) + x * p.x + y * p.y + x.cross(y) * p.z
+}
+
+/// An edge 48 long that crosses a crease of a flat face `d` before its end (PF9122), the least of
+/// them under a millionth of its length: its uv turns a corner there, the speed across the crease
+/// ten times higher past it. The trim is cut there into two straight pieces, each image straight as
+/// the edge is; or it is one straight line, where that is within the aim. Rounding the corner off
+/// over spans as short bent its image at a radius of 5e-5.
+#[test]
+fn a_corner_just_before_a_long_edges_end_is_cut_and_not_rounded() {
+    let stop = Stop::new();
+    let speeds = [
+        ([60.0, 60.0], [30.0, 300.0]),
+        ([60.0, 120.0], [30.0, 300.0]),
+    ];
+    let places: [fn(Point3) -> Point3; 2] = [|p| p, tilted];
+    let ds = [
+        1e-10, 1.2e-9, 1.3e-9, 3e-9, 1e-6, 3e-6, 1e-5, 4e-5, 1e-4, 1e-2,
+    ];
+    for ((x, y), to, d, turned) in speeds.into_iter().flat_map(|(x, y)| {
+        places.into_iter().flat_map(move |to| {
+            ds.into_iter()
+                .flat_map(move |d| [false, true].map(|turned| ((x, y), to, d, turned)))
+        })
+    }) {
+        let at = format!("{x:?} {:?} {d:e} {turned}", to(Point3::new(0.0, 0.0, 0.0)));
+        let face = Surface::Nurbs(Arc::new(creased_plane_at(x, y, to)));
+        let (edge, corner) = edge_over_the_crease(d, turned, to);
+        let fit = spline_pcurve(
+            &edge,
+            &face,
+            span(0.0, 48.0),
+            PcurveAim::within(5e-6),
+            res(1e-9),
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert!(fit.bound <= 5e-6, "{at}: {}", fit.bound);
+        // each span is straight, and past the aim the spans part at the corner
+        for s in &fit.spans {
+            let p = |f: f64| {
+                fit.curve()
+                    .point(s.span.min() + f * (s.span.max() - s.span.min()))
+            };
+            let (a, m, b) = (p(0.0), p(0.5), p(1.0));
+            let (whole, half) = (b - a, m - a);
+            let off = (whole.x * half.y - whole.y * half.x).abs();
+            assert!(off <= 1e-3 * whole.dot(whole), "{at}: {off:e}");
+        }
+        let cut = |s: &SpanBound| (s.span.max() - corner).abs() < 1e-9;
+        assert!(
+            d < 5e-6 || fit.spans.iter().any(cut),
+            "{at}: {:?}",
+            fit.spans
+        );
+    }
+}
+
+/// The turn at a crease by an edge's end is read inside the edge (PF9122), however near the end is,
+/// and only there: none is read where no end stands apart from the crease. Read near the least
+/// distance, off the axes and far from the origin, a turn is told from a crease the uv runs
+/// straight on over.
+#[test]
+fn a_turn_by_an_edges_end_is_read_inside_the_edge() {
+    let (over, within, stop) = (span(0.0, 48.0), 5e-6, Stop::new());
+    let places: [fn(Point3) -> Point3; 2] = [|p| p, tilted];
+    for to in places {
+        for (x, y, turns) in [
+            ([60.0, 60.0], [30.0, 300.0], true),
+            ([60.0, 120.0], [30.0, 300.0], true),
+            ([60.0, 60.0], [30.0, 30.0], false),
+        ] {
+            let net = creased_plane_at(x, y, to);
+            let face = Surface::Nurbs(Arc::new(net.clone()));
+            for d in [1e-15, 1e-13, 1e-10, 1.2e-9, 1.3e-9, 2e-9, 1e-8, 1e-6, 1e-3] {
+                for turned in [false, true] {
+                    let at = format!(
+                        "{:?} {x:?} {y:?} {d:e} {turned}",
+                        to(Point3::new(0.0, 0.0, 0.0))
+                    );
+                    let (edge, t) = edge_over_the_crease(d, turned, to);
+                    let budget = Budget::unlimited();
+                    let source = InverseSource::new(
+                        (&edge, over, None),
+                        &face,
+                        &net,
+                        (1e-9, 1e-9),
+                        &budget,
+                        &stop,
+                    )
+                    .unwrap();
+                    // a stop far off on the other side of the crease, as another crease of the face
+                    let far = if turned { 4.0 } else { 44.0 };
+                    let mut stops = Stops::of([0.0, t, far, 48.0].into_iter());
+                    let h = source.beside(&mut stops, t, f64::INFINITY, within).unwrap();
+                    assert_eq!(h.is_some(), d > 1.25e-9, "{at}: {h:?}");
+                    let Some(h) = h else { continue };
+                    assert!(
+                        0.0 <= t - h && t - h < t && t < t + h && t + h <= 48.0,
+                        "{at}: {h:e}"
+                    );
+                    assert_eq!(source.turned(t, h).unwrap(), turns, "{at}: {h:e}");
+                }
+            }
         }
     }
 }

@@ -86,6 +86,7 @@ pub(super) fn parts(
         .map(|point| IntersectionPoint {
             point,
             contact: Contact::Tangent,
+            narrow: false,
         })
         .collect();
     Some(Intersection::pieces(Vec::new(), points))
@@ -528,7 +529,11 @@ pub(super) fn coaxial_parts(
         tb.small,
         tol,
         tol + moved,
-        Depth::Zone { zone, moved },
+        Depth::Zone {
+            zone,
+            moved,
+            copies: 0.0,
+        },
     )?
     else {
         return None;

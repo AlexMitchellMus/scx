@@ -321,7 +321,7 @@ pub(super) fn heal(
         cx,
         budget,
         |cx| {
-            scx_local::delete_faces(body, &ids, cx).map_err(|e| match e {
+            scx_local::delete_picks_alone(body, &ids, cx).map_err(|e| match e {
                 scx_local::LocalError::Stopped => OffsetError::Stopped,
                 other => OffsetError::Local(other),
             })
@@ -336,7 +336,7 @@ pub(super) fn heal(
             return Err(super::topology(faces));
         }
     }
-    cx.metered(budget, |cx| crate::join::gate_moved(&healed.body, cx))?;
+    cx.metered(budget, |cx| crate::join::gate_moved(&mut healed.body, cx))?;
     let zone = body.resolution().zone().mm();
     healed.report.closed = Closure::events(body, gone.into_values().collect(), zone);
     Ok(Some(healed.kind()))

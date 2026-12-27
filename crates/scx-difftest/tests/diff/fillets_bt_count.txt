@@ -67,7 +67,7 @@
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#8 built truth pin=built -
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#5 built - pin=built -
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#8 built truth pin=refused -
-18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1#5 built - pin=built -
+18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1#5 built sampled pin=built owed=TraceAtSeam
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47#9 built truth pin=built -
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 built truth pin=built -
 18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6 built sampled pin=built owed=SideFaceTurn
@@ -77,13 +77,13 @@
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 built sampled pin=built owed=TraceAtSeam
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 built - pin=built -
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 built sampled pin=built owed=TraceAtSeam
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5#5 refused - pin=refused blend_breaks_through
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5#5 refused - pin=built blend_breaks_through
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#8 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#11 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#14 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#17 built - pin=built -
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5#20 refused - pin=refused blend_breaks_through
-20515-chamfer-bar-top-end-edge-over-a-pocket-d5#23 refused - pin=refused blend_breaks_through
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5#20 refused - pin=built blend_breaks_through
+20515-chamfer-bar-top-end-edge-over-a-pocket-d5#23 refused - pin=built blend_breaks_through
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#26 built - pin=built -
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5#29 built - pin=built -
 20515-chamfer-bore-edge-under-a-square-pocket-d2#7 built truth pin=built -
