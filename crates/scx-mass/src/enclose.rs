@@ -439,8 +439,7 @@ impl<'a> Memo<'a> {
     }
 }
 
-/// A trim's knots, each with how smooth the trim is across it (see [`curve_joins`]), kept
-/// only when the start's columns were laid across some of them (else empty).
+/// A trim's knots, each with how smooth the trim is across it (see [`curve_joins`]).
 type Joins = Vec<(f64, usize)>;
 
 /// The joins of `joins` strictly inside `(t0, t1)`.
@@ -448,6 +447,11 @@ fn within(joins: &[(f64, usize)], t0: f64, t1: f64) -> &[(f64, usize)] {
     let a = joins.partition_point(|j| j.0 <= t0);
     let b = joins.partition_point(|j| j.0 < t1).max(a);
     joins.get(a..b).unwrap_or(&[])
+}
+
+/// The place in `[t0, t1]` that a run's Taylor form is taken about ([`patch::short_of`]).
+fn middle(t0: f64, t1: f64) -> f64 {
+    patch::short_of(t0 + (t1 - t0) / 2.0, t0, t1)
 }
 
 /// A face as the enclosure reads it.
@@ -1494,7 +1498,8 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// The trim's joins strictly inside a cell: where a coarse column (laid across some of
-    /// a traced trim's knots at the start) has not yet been split down to its knots.
+    /// a traced trim's knots at the start) has not yet been split down to its knots, and
+    /// where a knot lies too near another column end to be one ([`merge_close`]).
     fn joins(&self, c: &Cell) -> &[(f64, usize)] {
         let (face, list, i) = match c.kind {
             Kind::Span { face, piece, .. } | Kind::Column { face, piece } => (face, false, piece),
@@ -2068,7 +2073,7 @@ impl<'a> Engine<'a, '_> {
         n: usize,
         (near, flux): (Point2, Flux),
     ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
-        let tm = t0 + (t1 - t0) / 2.0;
+        let tm = middle(t0, t1);
         // The Taylor part at the middle, degree n - 1.
         // Over the box only the remainder's degree `n` is read (`top`).
         let mut series = |t: Ivl, s: Ivl, n: usize, top: bool| -> Result<Ser<L>, MassError> {
@@ -2162,7 +2167,7 @@ impl<'a> Engine<'a, '_> {
                     .iter()
                     .flatten()
                     .all(|x| x.is_finite()));
-        let tm = t0 + (t1 - t0) / 2.0;
+        let tm = middle(t0, t1);
         let n = STRIP_ORDER;
         cell.rem = 0.0;
         cell.split_t = true;
@@ -2307,7 +2312,7 @@ impl<'a> Engine<'a, '_> {
         n: usize,
         (near, flux): (Point2, Flux),
     ) -> Result<Ivl, MassError> {
-        let tm = t0 + (t1 - t0) / 2.0;
+        let tm = middle(t0, t1);
         let mut series = |t: Ivl, s: Ivl, n: usize, top: bool| -> Result<Ser<L>, MassError> {
             let c = memo.coeffs(path, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
@@ -2988,10 +2993,9 @@ fn build<'a, 'm>(
                 }
             }
             f.piece_brackets = piece_ends.iter().map(|(_, _, b)| b.clone()).collect();
-            if every > 1 {
-                f.piece_joins = piece_ends.into_iter().map(|(_, j, _)| j).collect();
-                f.strip_joins = strip_ends.into_iter().map(|(_, j, _)| j).collect();
-            }
+            // Also where every join is asked for: `merge_close` may have dropped one.
+            f.piece_joins = piece_ends.into_iter().map(|(_, j, _)| j).collect();
+            f.strip_joins = strip_ends.into_iter().map(|(_, j, _)| j).collect();
             (columns, strips, strip_of_piece(&f.pieces, &f.strips))
         };
         // Each use's strip has its piece's pcurve and columns: its cell over a column is
@@ -3377,6 +3381,8 @@ fn columns_of(ends: &[f64], joins: &[(f64, usize)], every: usize) -> Vec<(f64, f
 /// A column that thin is no column: its `t` cannot be halved, so a cell over it never
 /// narrows, while the column it joins covers the same `t` and splits where a break line
 /// it may now straddle by an ulp says to (a cell over a line hulls every patch it meets).
+/// A dropped end can be a corner of the trim, however short the span is that it ends: the cell
+/// over it finds it in its piece's joins ([`Engine::joins`]).
 fn merge_close(ends: &[f64]) -> Vec<f64> {
     let close = |a: f64, b: f64| b - a <= 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0);
     let mut out: Vec<f64> = Vec::with_capacity(ends.len());
