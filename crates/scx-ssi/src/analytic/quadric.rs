@@ -138,12 +138,15 @@ pub(super) fn pair(
 pub(super) struct Parallel {
     /// The radii, `a`'s then `b`'s.
     pub(super) r: [f64; 2],
-    /// The tilt's reach: the farthest the axes' angle moves a point of `b`'s extent.
+    /// The tilt's reach: the farthest the axes' angle moves a point of `b`'s wall off the section over
+    /// the heights both extents share (over `b`'s whole extent where they share none).
     pub(super) delta: f64,
     /// `b`'s centre in `a`'s axes, halfway up the heights both extents share (at `b`'s origin where they
     /// share none, or the axes are one direction): the one section every reading of the two walls is
     /// off, wherever along its axis either wall is stored from.
     pub(super) c: Point2,
+    /// How far up each axis from its origin that section is (0 where the axes are one direction: any is).
+    pub(super) up: [f64; 2],
     /// How the two circles meet.
     pub(super) meet: Option<Meet>,
     /// How deep a lens between them may be and still read as one touch: the document's
@@ -170,11 +173,19 @@ struct Shared {
     heights: [f64; 2],
     /// The centre at each.
     ends: [Point2; 2],
+    /// How far up the second's axis from its origin halfway between is.
+    up: f64,
     /// How much wider than its radius the second is in the first's sections.
     wider: f64,
 }
 
 impl Shared {
+    /// How far from the section halfway up the second's wall is moved at most, at either end.
+    fn reach(&self) -> f64 {
+        let [p, q] = self.ends;
+        0.5 * (q - p).length() + self.wider
+    }
+
     /// The second's centre halfway between.
     fn middle(&self) -> Point2 {
         let [p, q] = self.ends;
@@ -195,6 +206,7 @@ impl Shared {
         (low <= high).then(|| Self {
             heights: [low, high],
             ends: [low, high].map(centre),
+            up: (0.5 * (low + high) - hb) / cos,
             wider: r2 * sin * sin / (cos.abs() * (1.0 + cos.abs())),
         })
     }
@@ -210,16 +222,21 @@ impl Parallel {
         };
         let (za, zb) = (ra.axes.z, rb.axes.z);
         let dir = zb.dot(za).signum();
-        let delta = (zb - za * dir).length() * rb.reach;
+        let shared = Shared::of(ra, rb, r2);
+        let one = same_axis(za, zb);
+        let lean = (zb - za * dir).length();
+        // Off the section the wall moves out by what its centre does and its cut's widening, and along the
+        // axis by the lean over its radius.
+        let delta = shared
+            .as_ref()
+            .map_or(lean * rb.reach, |s| s.reach().max(lean * r2));
         if delta > tol {
             return None;
         }
-        let shared = Shared::of(ra, rb, r2);
-        let one = same_axis(za, zb);
         let [x, y, _] = ra.axes.local(rb.axes.o);
-        let c = match &shared {
-            Some(s) if !one => s.middle(),
-            _ => Point2::new(x, y),
+        let (c, up) = match &shared {
+            Some(s) if !one => (s.middle(), [0.5 * (s.heights[0] + s.heights[1]), s.up]),
+            _ => (Point2::new(x, y), [0.0; 2]),
         };
         // `c` is `b`'s origin less `a`'s (each coordinate rounded by a unit in the last place
         // of the difference `v`) dotted with `a`'s x and y (three more units of `|v|`), axes
@@ -243,6 +260,7 @@ impl Parallel {
             r: [r1, r2],
             delta,
             c,
+            up,
             meet,
             depth,
             shared,
@@ -272,7 +290,14 @@ impl Parallel {
             stands((ra, r1), (rb, r2), x, s.heights, tol)
                 || band
                     .get_or_insert_with(|| {
-                        super::band::banded((ra, r1), (rb, r2), self.c, at, tol, self.delta)
+                        super::band::banded(
+                            (ra, r1),
+                            (rb, r2, self.up[1]),
+                            self.c,
+                            at,
+                            tol,
+                            self.delta,
+                        )
                     })
                     .contains(&x)
         })
@@ -399,6 +424,7 @@ fn parallel(
         r: [r1, r2],
         delta,
         c,
+        up: [ha, hb],
         meet,
         depth,
         shared,
@@ -419,7 +445,15 @@ fn parallel(
     let banded = if crossings.is_empty() {
         None
     } else {
-        super::band::bands((a, ra, r1), (b, rb, r2), c, &crossings, clip, tol, delta)
+        super::band::bands(
+            (a, ra, r1, ha),
+            (b, rb, r2, hb),
+            c,
+            &crossings,
+            clip,
+            tol,
+            delta,
+        )
     };
     // A touch read where the walls part or overlap by up to the tolerance lies midway across
     // that gap, off each wall by up to half of it: carried as the line's `near` with the tilt

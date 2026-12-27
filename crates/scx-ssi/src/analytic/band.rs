@@ -123,12 +123,13 @@ fn in_turn(lo: f64, hi: f64, around: [f64; 2]) -> Option<Vec<[f64; 2]>> {
 /// The angles on `a`'s wall (its own, as `around`) of the two extents' shared stretch: `a`'s
 /// extent met with the angles `b`'s extent subtends from `a`'s axis (each point of `b`'s wall
 /// seen along its ray from `a`'s axis, one to one since that axis lies inside `b`'s circle),
-/// widened by the angles' rounding and the tilt's reach `delta` (seen from `a`'s axis, at
+/// `hb` up `b`'s axis, where the section is, widened by the angles' rounding and the tilt's reach
+/// `delta` (seen from `a`'s axis, at
 /// least `r2 - |c|` away) so it is never narrower than the faces share. `None` where both
 /// extents are whole turns.
 fn shared(
     ra: &Revolution,
-    rb: &Revolution,
+    (rb, hb): (&Revolution, f64),
     r2: f64,
     c: Point2,
     delta: f64,
@@ -139,7 +140,7 @@ fn shared(
     }
     let back = |xb: f64| {
         let (s, c) = fmath::sin_cos(xb);
-        let p = ra.axes.local(rb.axes.point([r2 * c, r2 * s, 0.0]));
+        let p = ra.axes.local(rb.axes.point([r2 * c, r2 * s, hb]));
         fmath::atan2(p[1], p[0])
     };
     let [b0, b1] = rb.around;
@@ -296,13 +297,13 @@ fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64,
 /// else those under the bar.
 pub(super) fn banded(
     (ra, r1): (&Revolution, f64),
-    (rb, r2): (&Revolution, f64),
+    (rb, r2, hb): (&Revolution, f64, f64),
     c: Point2,
     crossings: &[Point2],
     tol: f64,
     delta: f64,
 ) -> Vec<Point2> {
-    let over = shared(ra, rb, r2, c, delta);
+    let over = shared(ra, (rb, hb), r2, c, delta);
     if resolved(r1, r2, c, tol, delta, over.as_deref()) {
         return Vec::new();
     }
@@ -321,7 +322,7 @@ pub(super) fn banded(
 /// (PF670 edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2).
 pub(super) fn holds(
     (ra, r1): (&Revolution, f64),
-    (rb, r2): (&Revolution, f64),
+    (rb, r2, hb): (&Revolution, f64, f64),
     c: Point2,
     crossings: &[Point2],
     tol: f64,
@@ -334,7 +335,7 @@ pub(super) fn holds(
         c,
         tol,
         delta,
-        shared(ra, rb, r2, c, delta).as_deref(),
+        shared(ra, (rb, hb), r2, c, delta).as_deref(),
     ) {
         return false;
     }
@@ -352,12 +353,13 @@ pub(super) fn holds(
 }
 
 /// The bands of two cylinders whose axes are parallel within the tolerance (`delta` the
-/// tilt's reach), `crossings` the meeting points of their cross-sections (in `a`'s axes,
+/// tilt's reach), cut `ha` and `hb` up their axes, `crossings` the meeting points of their
+/// cross-sections (in `a`'s axes,
 /// `c` `b`'s centre there): module docs. `None` where the heights both extents share are
 /// undecided (every crossing then stays plain, as before).
 pub(super) fn bands(
-    (a, ra, r1): (&Surface, &Revolution, f64),
-    (b, rb, r2): (&Surface, &Revolution, f64),
+    (a, ra, r1, ha): (&Surface, &Revolution, f64, f64),
+    (b, rb, r2, hb): (&Surface, &Revolution, f64, f64),
     c: Point2,
     crossings: &[Point2],
     clip: &Clip<'_>,
@@ -380,7 +382,7 @@ pub(super) fn bands(
     let za = ra.axes.z;
     let angle_a = |p: Point2| fmath::atan2(p.y, p.x);
     let angle_b = |p: Point2| {
-        let l = rb.axes.local(ra.axes.point([p.x, p.y, 0.0]));
+        let l = rb.axes.local(ra.axes.point([p.x, p.y, ha]));
         fmath::atan2(l[1], l[0])
     };
     // The exact route resolves the pair, or the band answers ([`resolved`]).
@@ -391,7 +393,7 @@ pub(super) fn bands(
         c,
         tol,
         delta,
-        shared(ra, rb, r2, c, delta).as_deref(),
+        shared(ra, (rb, hb), r2, c, delta).as_deref(),
     ) {
         out.plain.extend(0..crossings.len());
         return Some(out);
@@ -432,7 +434,7 @@ pub(super) fn bands(
         // Map `b`'s piece ends back onto `a` by the angle of `b`'s point there seen from `a`.
         let back = |xb: f64| {
             let (s, c) = fmath::sin_cos(xb);
-            let lb = [r2 * c, r2 * s, 0.0];
+            let lb = [r2 * c, r2 * s, hb];
             let p = ra.axes.local(rb.axes.point(lb));
             fmath::atan2(p[1], p[0])
         };

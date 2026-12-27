@@ -1115,6 +1115,7 @@ fn a_leaning_pairs_lines_are_the_crossing_all_along_the_wall() {
         ("sideways, side by side", 9.0, 18.999_95, [0.0, 2e-7], false),
     ];
     for (name, small, off, [dx, dy], lines) in pairs {
+        let (dx, dy): (f64, f64) = (dx, dy);
         let n = (1.0 + dx * dx + dy * dy).sqrt();
         let (za, zb) = (v(0.0, 0.0, 1.0), v(dx / n, dy / n, 1.0 / n));
         for (from, at) in [(0.0, 0.0), (0.0, 7.0), (-far, 0.0)] {
@@ -1173,7 +1174,7 @@ fn a_leaning_pairs_lines_are_the_crossing_all_along_the_wall() {
 #[test]
 fn a_thin_band_keeps_its_bounds_under_a_lean() {
     let (r, half, x) = (1.0, 2.0, v(1.0, 0.0, 0.0));
-    for [dx, dy] in [[2e-7, 0.0], [0.0, 2e-7], [0.0, 1e-6]] {
+    for [dx, dy] in [[2e-7_f64, 0.0], [0.0, 2e-7], [0.0, 1e-6]] {
         let n = (1.0 + dx * dx + dy * dy).sqrt();
         let (za, zb) = (v(0.0, 0.0, 1.0), v(dx / n, dy / n, 1.0 / n));
         let (oa, ob) = (p(0.0, 0.0, 0.0), p(1.5 * TOL, 0.0, 0.0));
@@ -1191,7 +1192,8 @@ fn a_thin_band_keeps_its_bounds_under_a_lean() {
             assert_eq!(curves.len(), 4, "{name}");
             for c in &curves {
                 for q in samples(c, 8) {
-                    let gap = off(q, oa, za, r).max(off(q, ob, zb, r));
+                    let off = |o: Point3, z: Vec3| ((q - o).cross(z).length() - r).abs();
+                    let gap = off(oa, za).max(off(ob, zb));
                     assert!(
                         gap <= c.near.mm(),
                         "{name}: {q:?} {gap:e} {:e}",
