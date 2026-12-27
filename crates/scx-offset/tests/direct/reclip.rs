@@ -279,3 +279,65 @@ fn the_cap_can_graze_a_clip_and_keep_the_opposite_round() {
         same(&back.body, &b, cx);
     }
 }
+
+/// The setback of a bevel whose cap moves out is known before the edit, and so is how it ends at
+/// a flat. Within the zone of contact it touches the flat in one point and has no stop there, on
+/// either side of it alike. A stop too small to cut is refused, as the same bevel cut on the moved
+/// stock is, and never given as the body of another distance.
+#[test]
+fn a_small_circle_touches_a_flat_within_the_zone() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let zone = doc.resolution().zone().mm();
+    let b = bevel(&blank(8., 9., cx), 0.5, cx);
+    let cap = bottom(&b);
+    for d in [0.5 - 0.1 * zone, 0.5, 0.5 + 0.1 * zone] {
+        let moved = direct::move_faces(&b, &[cap], Motion::Offset(mm(d)), cx).unwrap();
+        assert_eq!(moved.body.faces().len(), b.faces().len(), "{d}");
+        valid(&moved.body, cx);
+    }
+    let past = direct::move_faces(&b, &[cap], Motion::Offset(mm(0.5 + 1.5 * zone)), cx);
+    assert!(matches!(past, Err(scx_offset::OffsetError::Reblend(_))));
+}
+
+/// Cap and side given their new planes together, each read where it goes: apart, the cap alone
+/// would lose the stop at the side, and the side alone would keep the bevel through it.
+#[test]
+fn a_side_moved_with_the_cap_is_read_at_its_new_plane() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = bevel(&blank(8., 9., cx), 0.5, cx);
+    let cap = bottom(&b);
+    let side = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if (p.frame().origin().x - 9.).abs() < 1e-6 && p.frame().z().as_vec().x.abs() > 0.99)
+        })
+        .unwrap()
+        .id();
+    let to = |id: FaceId, by: Vec3| {
+        let s = b.face(id).unwrap().surface();
+        (id, s.transformed(&Affine::translation(by)).unwrap().0)
+    };
+    for (lift, out) in [(0.625, -0.3), (0.25, 0.4), (0.625, 0.2)] {
+        let with = [to(cap, Vec3::Z * -lift), to(side, Vec3::X * out)];
+        let moved = direct::replace_faces(&b, &with, cx).unwrap();
+        // the bevel cut on the longer stock at its new setback, its cap at 0
+        let drum = scx_make::cylinder(&frame(0., 0., 0.), mm(10.), mm(17. + lift), cx)
+            .unwrap()
+            .body;
+        let size = [mm(17. + out), mm(22.), mm(22.)];
+        let block = scx_make::block(&frame(-8., -11., -2.), size, cx)
+            .unwrap()
+            .body;
+        let stock = scx_boolean::boolean(&drum, &block, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let want = bevel(&stock, 0.5 + lift, cx);
+        assert_eq!(moved.body.faces().len(), want.faces().len());
+        assert!((valid(&moved.body, cx) - valid(&want, cx)).abs() < 1e-6);
+    }
+}
