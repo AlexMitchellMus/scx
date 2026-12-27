@@ -1125,6 +1125,47 @@ pub fn e3_intersect_line()
         check: |_, r| refused_line(r),
     }
 }
+type Span = (V, bool, f64, f64, bool);
+type SpanAdded = (
+    scx_num::Result<()>,
+    scx_num::periodic_extent1d::PeriodicExtent1d,
+);
+
+/// `PeriodicExtent1d::add_interval` of a span to an extent, both across the seam, whose other ends
+/// meet to the period's scaled zero: together they cover the whole circle. The pin takes the full
+/// period only past that zero, and gives the point where they meet.
+/// `bug:spans-that-meet-past-the-seam-become-a-point`.
+pub fn pe_add_interval() -> PinDefect<Span, SpanAdded> {
+    PinDefect {
+        reason: "the pin gives a point for two spans across the seam that meet at their other ends",
+        applies: Applies::Inputs(|&([min, max, period], full, x, y, forward)| {
+            let (from, to) = if forward { (x, y) } else { (y, x) };
+            let extent = crate::facade::x::pe([min, max, period], full);
+            let zero = scx_num::tol::scaled_zero([period]);
+            // on the period, which a negative one runs down
+            let inside = |v: f64| period.min(0.0) - zero <= v && v <= period.max(0.0) + zero;
+            // what neither covers, between the end of the later and the start of the earlier
+            let gap = min.min(from) - max.max(to);
+            !extent.is_full_period()
+                && !extent.is_empty()
+                && inside(x)
+                && inside(y)
+                && min > max
+                && from > to
+                && -zero <= gap
+                && min.min(from) < max.max(to) + zero
+        }),
+        check: |([.., period], ..), (result, extent)| {
+            let full = scx_num::periodic_extent1d::PeriodicExtent1d::full(*period);
+            if result.is_ok() && *extent == full {
+                Ok(())
+            } else {
+                Err(format!("{result:?} and {extent:?} are not the full period"))
+            }
+        },
+    }
+}
+
 /// `bug:non-finite-input-answered`.
 pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result<u32>>> {
     PinDefect {
