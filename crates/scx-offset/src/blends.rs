@@ -2370,13 +2370,19 @@ fn cut_rounds(
 /// #41009, row `PF10346`). A corner's faces meet at a right angle or a wider one, to the pin's 2
 /// degrees; so is one, however narrow, that ends on the foot blend of a boss run over it.
 ///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] where a reading was cut short, and a
+/// defect of one.
+///
 /// **Cost.** Two rail normals, and one `identify` for each curved face the round ends on.
 fn is_tip(body: &Brep, c: &Carried, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
+    let normals = read_whole(cx, |cx| {
+        Ok(c.supports.map(|s| rail_normal(body, c.face, s, cx)))
+    })?;
     // (what cannot be read is no tip shown to be one: the first refusal stands)
-    let (n1, n2) = match c.supports.map(|s| rail_normal(body, c.face, s, cx)) {
-        [Ok(n1), Ok(n2)] => (n1, n2),
-        [Err(e), _] | [_, Err(e)] if e.spent() => return Err(e),
-        _ => return Ok(false),
+    let [Ok(n1), Ok(n2)] = normals else {
+        return Ok(false);
     };
     if n1.dot(n2) >= -fmath::sin(PIN_TANGENCY_DEG.to_radians()) {
         return Ok(false);
@@ -2403,7 +2409,8 @@ fn neighbours(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> {
 
 /// Whether the face `g`, which the round `c` ends on, is a blend round a boss's foot: a round with
 /// the material outside its ball, or a cone from a plane to the wall of a cylinder that stands out
-/// (a chamfer). A bore's rim, rounded or countersunk, is none.
+/// (a chamfer), or a hollow face that cannot be told from one ([`reads_as_blend`]). A bore's rim,
+/// rounded or countersunk, is none.
 fn is_foot(body: &Brep, g: FaceId, c: &Carried, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
     let Some(face) = body.face(g) else {
         return Ok(false);
@@ -2431,11 +2438,106 @@ fn is_foot(body: &Brep, g: FaceId, c: &Carried, cx: &mut Cx<'_>) -> Result<bool,
     if !hollow {
         return Ok(false);
     }
-    match scx_local::blend::identify(body, g, cx) {
-        Err(e) if e.spent() => Err(OffsetError::Local(e)),
-        Err(_) => Ok(true),
-        Ok(read) => Ok(matches!(read, Recognised::Found(_))),
+    reads_as_blend(body, g, cx)
+}
+
+/// Whether the hollow face `g` is a blend, or cannot be told from one: no such face is a sign that
+/// the round ending on it may be left behind.
+fn reads_as_blend(body: &Brep, g: FaceId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
+    read_whole(cx, |cx| match scx_local::blend::identify(body, g, cx) {
+        Ok(read) => may_be_blend(body, g, &read, cx),
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(true),
+        Err(e) => Err(OffsetError::Local(e)),
+    })
+}
+
+/// Whether `read` of the face `g` leaves it open that `g` is a blend: it is one, or a tangency of
+/// its chain (its own, or of a join farther on) or its stored net is undecided. A net is also read
+/// as no round where its knots are not clamped, and a rail beside a net as not tangent where the
+/// proof found no bound; so there, and at a rail held as a fitted curve, "none" counts only with
+/// every such edge seen to be [`sharp`].
+fn may_be_blend<T>(
+    body: &Brep,
+    g: FaceId,
+    read: &Recognised<T>,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let why = match read {
+        Recognised::Found(_)
+        | Recognised::NotRecognised {
+            why: NotAFillet::TangencyUndecided { .. } | NotAFillet::Unproven { .. },
+        } => return Ok(true),
+        Recognised::NotRecognised { why } => why,
+    };
+    let net = |f: FaceId| {
+        let surface = body.face(f).map(scx_brep::Face::surface);
+        matches!(surface, Some(Surface::Nurbs(_) | Surface::Procedural(_)))
+    };
+    let unread = |e: scx_brep::Edge<'_>| match why {
+        _ if net(g) => true,
+        NotAFillet::NotTangent { edge } => e.id() == *edge && e.fins().any(|n| net(n.face)),
+        NotAFillet::NoRails => !matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_),
+                ..
+            }
+        ),
+        _ => false,
+    };
+    let edges = body.face(g).into_iter().flat_map(scx_brep::Face::uses);
+    for e in edges.map(scx_brep::Use::edge).filter(|e| unread(*e)) {
+        if !sharp(body, e, cx)? {
+            return Ok(true);
+        }
     }
+    Ok(false)
+}
+
+/// Whether the faces across `e` are seen to meet at an angle at its middle, twice the 5 degrees a
+/// net's rail is proved within: a blend is tangent all along its rails, so `e` is none. An edge
+/// between fewer than two faces is no rail either; one that cannot be read is not seen.
+fn sharp(body: &Brep, e: scx_brep::Edge<'_>, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+    const SHARP_DEG: f64 = 10.0;
+    let faces: BTreeSet<FaceId> = e.fins().map(|n| n.face).collect();
+    if faces.len() < 2 || matches!(e.shape(), EdgeShape::Collapsed) {
+        return Ok(true);
+    }
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    let normals: Vec<Vec3> = faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .filter_map(|f| {
+            let rail = f.uses().find(|u| u.edge().id() == e.id())?;
+            normal_at_middle(f, rail)
+        })
+        .collect();
+    let [n, m] = normals[..] else {
+        return Ok(false);
+    };
+    Ok(faces.len() == 2 && n.cross(m).length() > fmath::sin(SHARP_DEG.to_radians()))
+}
+
+/// What `read` answers, unless a step of it ran out of work or was stopped: a proof cut short
+/// reads as undecided, or as no section, and neither is an answer about the body.
+///
+/// # Errors
+///
+/// As `read`; [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] where it was cut short.
+fn read_whole<T>(
+    cx: &mut Cx<'_>,
+    read: impl FnOnce(&mut Cx<'_>) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let before = cx.scratch.overruns();
+    let answer = read(cx);
+    if matches!(&answer, Err(e) if e.spent()) {
+        return answer;
+    }
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    if cx.scratch.overruns() > before {
+        return Err(OffsetError::Exhausted);
+    }
+    answer
 }
 
 /// The loops of the plane face `f` that open into the part: what stands along them goes down from
@@ -3960,6 +4062,184 @@ fn own_piece(
         .iter()
         .all(|&r| left(r).is_some_and(|i| (i == mine) == (r == c.face)));
     paired.then(|| pieces.swap_remove(mine).0)
+}
+
+#[cfg(test)]
+mod pf10346 {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// A plate with a boss, its foot rounded, and that round.
+    fn boss(cx: &mut Cx<'_>) -> (Brep, FaceId) {
+        let mm = Length::from_mm;
+        let at = |x, z| Frame::new(Point3::new(x, x, z), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&at(0.0, 0.0), [mm(30.0), mm(30.0), mm(8.0)], cx).unwrap();
+        let post = scx_make::cylinder(&at(15.0, 7.0), mm(5.0), mm(7.0), cx).unwrap();
+        let body = boolean(&plate.body, &post.body, BooleanOp::Union, cx).unwrap();
+        let foot = body
+            .body
+            .edges()
+            .find(|e| {
+                e.bounding_box().is_some_and(|b| {
+                    b.min().z > 7.9 && b.min().x > 5.0 && b.max().x < 25.0 && b.max().z < 8.1
+                })
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![foot],
+            size: AskSize::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let body = scx_blend::blend(&body.body, &[ask], cx).unwrap().done.body;
+        let round = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap()
+            .id();
+        (body, round)
+    }
+
+    /// The faces of `body` on a plane with edges at `z` alone.
+    fn flat(body: &Brep, z: f64) -> FaceId {
+        body.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.bounding_box()
+                        .is_some_and(|b| (b.min().z - z).abs().max((b.max().z - z).abs()) < 0.1)
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// The edge between the faces `f` and `g`.
+    fn between(body: &Brep, f: FaceId, g: FaceId) -> EdgeId {
+        body.edges()
+            .find(|e| [f, g].iter().all(|x| e.fins().any(|n| n.face == *x)))
+            .unwrap()
+            .id()
+    }
+
+    /// `body` with the net of its face `f` on knots whose first is one lower: the same surface,
+    /// no longer clamped.
+    fn unclamped(body: &Brep, f: FaceId, doc: Document) -> Brep {
+        use scx_nurbs::KnotVector;
+        let mut draft = body.edit();
+        let rec = draft.face_mut(f).unwrap();
+        let Surface::Nurbs(net) = &rec.surface else {
+            panic!("no net");
+        };
+        let lower = |axis| {
+            let kv = net.knot_vector(axis);
+            let mut knots = kv.knots().to_vec();
+            *knots.first_mut().unwrap() -= 1.0;
+            KnotVector::new(kv.degree(), knots).unwrap()
+        };
+        let moved: NurbsSurface<3> = NurbsSurface::new(
+            lower(ParamAxis::U),
+            lower(ParamAxis::V),
+            net.points().clone(),
+            net.weights().cloned(),
+        )
+        .unwrap();
+        assert!(!moved.knot_vector(ParamAxis::U).is_clamped());
+        rec.surface = Surface::Nurbs(Arc::new(moved));
+        draft.finish(&doc).unwrap().0
+    }
+
+    /// A foot is not told to be none by a net that is not read (its knots not clamped) nor by a rail
+    /// beside a net that is not proved tangent, held as a net and beside one. A tangency left
+    /// undecided, the face's own or a join's farther along, is no proof either. An edge that is
+    /// sharp is, beside a net and beside a plane; and a net all of whose edges are sharp is no foot.
+    #[test]
+    fn an_unread_foot_is_not_a_proved_non_foot() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (body, foot) = boss(cx);
+        assert!(reads_as_blend(&body, foot, cx).unwrap());
+        // the foot a net, clamped as made and not
+        let net = scx_bodyq::nurbs_twin_of(&body, &[foot]).unwrap().body;
+        assert!(reads_as_blend(&net, foot, cx).unwrap());
+        let loose = unclamped(&net, foot, doc);
+        assert!(matches!(
+            scx_local::blend::identify(&loose, foot, cx).unwrap(),
+            Recognised::NotRecognised {
+                why: NotAFillet::NoRails
+            }
+        ));
+        assert!(reads_as_blend(&loose, foot, cx).unwrap());
+        // the plate a net: the foot's rail on it, not proved, and its rim
+        let top = flat(&body, 8.0);
+        let side = body
+            .faces()
+            .find(|f| f.bounding_box().is_some_and(|b| b.max().x < 0.1))
+            .unwrap()
+            .id();
+        let (rail, rim) = (between(&body, foot, top), between(&body, side, top));
+        let beside = scx_bodyq::nurbs_twin_of(&body, &[top]).unwrap().body;
+        let not = |why| Recognised::<()>::NotRecognised { why };
+        let sharp_at = |edge| not(NotAFillet::NotTangent { edge });
+        assert!(may_be_blend(&beside, foot, &sharp_at(rail), cx).unwrap());
+        assert!(!may_be_blend(&beside, side, &sharp_at(rim), cx).unwrap());
+        // between closed forms the proof is one
+        assert!(!may_be_blend(&body, side, &sharp_at(rim), cx).unwrap());
+        assert!(!may_be_blend(&body, foot, &sharp_at(rail), cx).unwrap());
+        // the side a net: sharp all round
+        let flat_net = scx_bodyq::nurbs_twin_of(&body, &[side]).unwrap().body;
+        assert!(!reads_as_blend(&flat_net, side, cx).unwrap());
+        for (read, open) in [
+            (Recognised::Found(()), true),
+            (not(NotAFillet::TangencyUndecided { edge: rail }), true),
+            (
+                not(NotAFillet::Unproven {
+                    bound: f64::INFINITY,
+                }),
+                true,
+            ),
+            (not(NotAFillet::NoRails), false),
+            (not(NotAFillet::RailsOffTwoSides), false),
+            (not(NotAFillet::Kind), false),
+        ] {
+            assert_eq!(may_be_blend(&body, foot, &read, cx).unwrap(), open);
+        }
+    }
+
+    /// A boss's foot round read on budgets from one unit up: a foot, or a spent budget, and
+    /// never "no foot", which a tangency cut short gave.
+    #[test]
+    fn a_foot_read_on_a_short_budget_is_never_no_foot() {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (body, round) = boss(cx);
+        assert!(reads_as_blend(&body, round, cx).unwrap());
+        let (mut spent, mut limit) = (0, 1);
+        loop {
+            let settings = Settings::new().with_budget(limit);
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match reads_as_blend(&body, round, cx) {
+                Ok(true) => break,
+                Err(OffsetError::Exhausted) => spent += 1,
+                other => panic!("{limit}: {other:?}"),
+            }
+            limit += limit / 16 + 1;
+        }
+        assert!(spent > 0);
+        let halt = Stop::new();
+        halt.set();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &halt, &NoTrace);
+        assert!(reads_as_blend(&body, round, cx).is_err_and(|e| e.spent()));
+    }
 }
 
 #[cfg(test)]

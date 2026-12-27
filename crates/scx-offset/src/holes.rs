@@ -284,10 +284,14 @@ fn filled(
 }
 
 /// Whether a refusal of the move is one the pin retries with the holes filled: any but a
-/// stop, the budget ([`OffsetError::spent`], in whatever it is wrapped) or a defect of the
-/// offset's own.
+/// stop, the budget ([`OffsetError::spent`], in whatever it is wrapped) or a defect, the
+/// offset's own or one of the local operations under it.
 const fn retried(e: &OffsetError) -> bool {
-    !e.spent() && !matches!(e, OffsetError::Defect(_))
+    !e.spent()
+        && !matches!(
+            e,
+            OffsetError::Defect(_) | OffsetError::Local(LocalError::Defect(_))
+        )
 }
 
 /// The move of `asks` made again with their plain holes filled, after `first` refused it
@@ -392,6 +396,8 @@ mod tests {
             OffsetError::Local(LocalError::Stopped),
             OffsetError::Reblend(InsertError::Exhausted(ran_out)),
             OffsetError::Reblend(InsertError::Stopped),
+            // a defect, not a refusal
+            OffsetError::Local(LocalError::Defect(scx_local::LocalDefect::Boundary)),
         ] {
             assert!(!retried(&e), "{e:?}");
         }

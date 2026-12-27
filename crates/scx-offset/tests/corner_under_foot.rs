@@ -6,12 +6,16 @@
 
 use std::f64::consts::PI;
 
-use scx_brep::Brep;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
-use scx_offset::OffsetError;
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
+use scx_offset::{Join, OffsetError, offset_faces};
 
 use crate::sc_b12::{
-    block, cylinder, edges_at, face_at, fillet, offset_at, rel, sound, union, vol,
+    block, cylinder, edge_at, edges_at, extrude_xy, face_at, fillet, mm, offset_at, polygon, rel,
+    sound, union, vol,
 };
 
 /// A 40 x 50 x 8 plate about the origin, its corners rounded 9, with a boss `R` = 7 wide and 6 high
@@ -81,6 +85,64 @@ fn a_corner_that_cannot_come_off_from_under_a_foot_is_not_left_behind() {
             other => panic!("{d}: {:?}", other.map(|b| vol(&b))),
         }
     }
+}
+
+/// The round on the upright edge between the plate's +x side and the side beyond it.
+fn corner_of(part: &Brep, y: f64) -> (FaceId, FaceId) {
+    let side = face_at(part, [20.0, 0.0, 4.0]);
+    let edge = edge_at(part, [20.0, y, 4.0]);
+    let mut round = part.edge(edge).unwrap().fins().map(|n| n.face);
+    (side, round.find(|f| *f != side).unwrap())
+}
+
+/// A plate whose +x side meets a side leaning 20 degrees in a corner of 70, rounded 8: narrower than
+/// a right angle as a lug's tip is, but with the foot of a boss over it. It was left behind (31
+/// too large). On an ordinary budget the corner's own refusal is the answer; on every shorter one
+/// another error, and never a part.
+#[test]
+fn a_narrow_corner_under_a_foot_is_not_left_behind_on_any_budget() {
+    let lean = 20_f64.to_radians();
+    let (sin, cos) = (scx_num::fmath::sin(lean), scx_num::fmath::cos(lean));
+    let far = 25.0 - 40.0 * sin / cos;
+    let outline = [[20.0, -25.0], [20.0, 25.0], [-20.0, far], [-20.0, -25.0]];
+    let mut plate = extrude_xy(polygon(&outline), 0.0, 8.0);
+    for ([x, y], r) in outline.into_iter().zip([4.0, 8.0, 4.0, 4.0]) {
+        plate = fillet(&plate, &[[x, y, 4.0]], r);
+    }
+    // the corner round's centre, and the boss 2.8 from it, 100 degrees round from the side
+    let y = 25.0 - 8.0 * (1.0 + sin) / cos;
+    let turn = 100_f64.to_radians();
+    let at = [
+        12.0 + 2.8 * scx_num::fmath::cos(turn),
+        y + 2.8 * scx_num::fmath::sin(turn),
+    ];
+    let boss = cylinder([at[0], at[1], 7.0], [0.0, 0.0, 1.0], 5.0, 6.0);
+    let part = fillet(&union(&plate, &boss), &[[at[0] - 5.0, at[1], 8.0]], 0.3);
+    let (side, corner) = corner_of(&part, y);
+    let (doc, stop) = (Document::default(), Stop::new());
+    // the kind of any other error, `None` for the corner's own refusal
+    let other = |limit: Option<u64>| {
+        let settings = limit.map_or_else(Settings::new, |n| Settings::new().with_budget(n));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match offset_faces(&part, &[(side, mm(-0.4))], Join::Extend, &mut cx) {
+            Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+                DeleteRefusal::GapDoesNotClose { faces, .. },
+            )))) => {
+                assert_eq!(faces, vec![corner], "{limit:?}");
+                None
+            }
+            Err(e) => Some(e.kind()),
+            Ok(done) => panic!("{limit:?}: a part of {}", vol(&done.body)),
+        }
+    };
+    assert_eq!(other(None), None);
+    let (mut limit, mut spent) = (1, 0);
+    while let Some(kind) = other(Some(limit)) {
+        spent += u32::from(kind == ErrorKind::Exhausted);
+        limit += limit / 4 + 1;
+    }
+    assert!(spent > 0);
 }
 
 /// Where the corner does come off under the foot, it follows the side as before.
