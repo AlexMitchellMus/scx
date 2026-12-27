@@ -405,9 +405,10 @@ impl Draft {
         let EdgeShape::Curve { curve, interval } = view.shape()? else {
             return None;
         };
-        let re = reach(off_surfaces(view.accuracy()), res.zone().mm());
+        let own = off_surfaces(view.accuracy());
+        let re = reach(own, res.zone().mm());
         let cause = pcurve_standing(curve, surface, *interval, res).err()?;
-        match refusal(edge, cause, re) {
+        match refusal(edge, cause, (curve, surface, *interval), (own, re)) {
             PcurveWriteError::OffSurface { miss, .. } => Some(miss),
             _ => None,
         }
@@ -1195,7 +1196,8 @@ impl Draft {
             entity: edge.into(),
         })?;
         let shape = view.shape().ok_or(PcurveWriteError::Pending { edge })?;
-        let re = reach(off_surfaces(view.accuracy()), zone);
+        let own = off_surfaces(view.accuracy());
+        let re = reach(own, zone);
         let start = match sense {
             Sense::Forward => view.start(),
             Sense::Reversed => view.end(),
@@ -1388,13 +1390,22 @@ impl Draft {
                         ) => {
                             let within = Length::from_mm(*within);
                             let pc = pcurve_of_projection(curve, surface, interval, res, within)
-                                .map_err(|cause| refusal(edge, cause, re))?;
+                                .map_err(|cause| {
+                                    refusal(edge, cause, (curve, surface, interval), (own, re))
+                                })?;
                             (pc, true, None, None)
                         }
                         (Err(cause), Mode::Fit(fitter)) => {
                             // Only what the exact writer would call `NeedsFit` is fitted.
-                            let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
-                                return Err(refusal(edge, cause, re));
+                            let PcurveWriteError::NeedsFit { .. } =
+                                refusal(edge, cause, (curve, surface, interval), (own, re))
+                            else {
+                                return Err(refusal(
+                                    edge,
+                                    cause,
+                                    (curve, surface, interval),
+                                    (own, re),
+                                ));
                             };
                             if let Some(g) = given {
                                 let bound = given_bound(
@@ -1483,7 +1494,14 @@ impl Draft {
                                 (f.pc, false, f.recorded, f.proof)
                             }
                         }
-                        (Err(cause), _) => return Err(refusal(edge, cause, re)),
+                        (Err(cause), _) => {
+                            return Err(refusal(
+                                edge,
+                                cause,
+                                (curve, surface, interval),
+                                (own, re),
+                            ));
+                        }
                     }
                 };
                 let bound = afresh(had.as_deref(), bound, of_pcurve_gap);
@@ -2634,16 +2652,46 @@ enum Kind {
 
 /// The writer's refusal for a pcurve cause on `edge`, whose reach is `re`: a curve near
 /// the surface (within `re`) with no exact pcurve needs a fitted one; one farther leaves it.
-fn refusal(edge: EdgeId, cause: PcurveError, re: f64) -> PcurveWriteError {
+///
+/// The miss is a rounded sample's. An edge with no record of its own (`own`) whose gap is within
+/// the reach by less than a coordinate rounds may read past it: near where [`proved_within`] says
+/// so (row PF10536). A record states what its edge is allowed, and no rounding is added to it.
+fn refusal(
+    edge: EdgeId,
+    cause: PcurveError,
+    of: (&Curve, &Surface, Extent1d),
+    (own, re): (Option<&Recorded>, f64),
+) -> PcurveWriteError {
+    let near = |miss: f64| miss <= re || (own.is_none() && proved_within(of, miss, re));
     match cause {
         PcurveError::NoClosedForm { .. } | PcurveError::Inexact { .. } => {
             PcurveWriteError::NeedsFit { edge }
         }
-        PcurveError::NotOnSurface { miss, .. } if miss <= re => PcurveWriteError::NeedsFit { edge },
+        PcurveError::NotOnSurface { miss, .. } if near(miss) => PcurveWriteError::NeedsFit { edge },
         PcurveError::NotOnSurface { at, miss } => PcurveWriteError::OffSurface { edge, at, miss },
         PcurveError::CrossesPole { at } => PcurveWriteError::CrossesPole { edge, at },
         cause => PcurveWriteError::Pcurve { edge, cause },
     }
+}
+
+/// Whether a circle or an ellipse whose farthest sample reads `miss` off `surface`, past `re` by no
+/// more than the samples round ([`standing_rounding`]), is proved within `re` all along `over`.
+///
+/// perf: one gap search, only for a miss that close to the reach.
+fn proved_within((curve, surface, over): (&Curve, &Surface, Extent1d), miss: f64, re: f64) -> bool {
+    /// Points evaluated at most; a conic's series on an analytic surface takes a few dozen.
+    const WORK: u64 = 4096;
+    matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+        && miss <= re + standing_rounding(curve, surface, over)
+        && curve_surface_gap(
+            curve,
+            &over,
+            surface,
+            Aim::Against(re),
+            &mut Budget::new(WORK),
+            &Stop::new(),
+        )
+        .is_ok_and(|gap| gap.exceeds(re) == Some(false))
 }
 
 /// The certified gap of a projected pcurve from its edge's curve, to `width`; a search
