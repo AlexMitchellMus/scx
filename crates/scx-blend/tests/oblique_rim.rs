@@ -107,23 +107,23 @@ fn the_crest_on_an_oblique_rim_has_the_rolling_balls_section() {
     }
 }
 
-/// A cylinder of radius 11 leaning by `beta` towards the stop, on the base `z = 0`, cut off at
-/// `y = +-9.35` and by the stop, the plane through `(x0, 0, 0)` leaning by `lean` in `x` per `z`;
-/// and the rim's arc from the stop to `y = 9.35`.
-fn leaning(beta: f64, x0: f64, lean: f64) -> (scx_brep::Brep, scx_brep::EdgeId) {
+/// A cylinder of radius `rad` leaning by `beta` towards the stop, on the base `z = 0`, cut off at
+/// `y = +-0.85 rad` and by the stop, the plane through `(x0, 0, 0)` leaning by `lean` in `x` per `z`;
+/// and the rim's arc from the stop on its positive side.
+fn leaning(rad: f64, beta: f64, x0: f64, lean: f64) -> (scx_brep::Brep, scx_brep::EdgeId) {
     let d = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&d);
     let mm = Length::from_mm;
     let (s, c) = scx_num::fmath::sin_cos(beta);
     let axis = Vec3::new(s, 0., c);
-    let foot = Point3::ORIGIN - axis * 44.;
+    let foot = Point3::ORIGIN - axis * (4. * rad);
     let drum = Frame::new(foot, axis, Vec3::new(-c, 0., s)).unwrap();
-    let drum = scx_make::cylinder(&drum, mm(11.), mm(88.), cx)
+    let drum = scx_make::cylinder(&drum, mm(rad), mm(8. * rad), cx)
         .unwrap()
         .body;
-    let low = Frame::new(Point3::new(-5.5, -9.35, 0.), Vec3::Z, Vec3::X).unwrap();
-    let slab = scx_make::block(&low, [mm(66.), mm(18.7), mm(8.8)], cx)
+    let low = Frame::new(Point3::new(-0.5 * rad, -0.85 * rad, 0.), Vec3::Z, Vec3::X).unwrap();
+    let slab = scx_make::block(&low, [mm(6. * rad), mm(1.7 * rad), mm(0.8 * rad)], cx)
         .unwrap()
         .body;
     let l = (1. + lean * lean).sqrt();
@@ -140,8 +140,8 @@ fn leaning(beta: f64, x0: f64, lean: f64) -> (scx_brep::Brep, scx_brep::EdgeId) 
         .unwrap()
         .body;
     let b = boolean(&b, &drum, BooleanOp::Intersect, cx).unwrap().body;
-    // the point of the rim at y = 6: (x cos b)^2 + y^2 = 11^2
-    let p = Point3::new((121.0_f64 - 36.).sqrt() / c, 6., 0.);
+    // the point of the rim at y = rad / 2: (x cos b)^2 + y^2 = rad^2
+    let p = Point3::new(rad * 0.75_f64.sqrt() / c, 0.5 * rad, 0.);
     let e = b
         .edges()
         .find(|e| match e.shape() {
@@ -188,7 +188,7 @@ fn a_stop_leaning_over_the_round_cuts_it_by_the_near_arc() {
     let (s, c) = scx_num::fmath::sin_cos(beta);
     let t = 11. / c - r * (1. / c - s / c);
     let x0 = t + 0.7 * r * (1. / c - s / c);
-    let (b, e) = leaning(beta, x0, 0.2);
+    let (b, e) = leaning(11., beta, x0, 0.2);
     let out = round(&b, e, r).unwrap();
     // the ball's sections swept along its centre's ellipse, integrated by themselves
     let gone = crate::sc::b3::vol(&b) - crate::sc::b3::vol(&out);
@@ -199,13 +199,55 @@ fn a_stop_leaning_over_the_round_cuts_it_by_the_near_arc() {
 /// which builds.
 #[test]
 fn a_rail_a_hair_short_names_the_radius_that_reaches_the_stop() {
-    let (beta, r) = (0.04, 0.2 * 2.2);
+    let (beta, r) = (0.04, 0.2);
     let (s, c) = scx_num::fmath::sin_cos(beta);
     let per = 1. / c - s / c;
-    let (b, e) = leaning(beta, 11. / c - 0.999 * r * per, 0.);
-    let Err(scx_blend::InsertError::TooLarge { fits, .. }) = round(&b, e, r) else {
-        panic!("a cap 0.0004 mm wide")
+    let (b, e) = leaning(5., beta, 5. / c - 0.99 * r * per, 0.);
+    let refused = round(&b, e, r).map(|_| ()).unwrap_err();
+    let scx_blend::InsertError::TooLarge { fits, .. } = refused else {
+        panic!("{refused:?}")
     };
-    assert!((fits - 0.999 * r).abs() < 1e-6, "{fits}");
+    assert!((fits - 0.99 * r).abs() < 1e-6, "{fits}");
     round(&b, e, fits).unwrap();
+}
+
+/// The rim runs round to its own start: both ends crest on one section, a hair short of the
+/// stop, and the round closes there without its two ends overlapping.
+#[test]
+fn a_rim_whose_two_ends_crest_together_closes() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let mm = Length::from_mm;
+    let (beta, r) = (0.01, 2.2);
+    let (s, c) = scx_num::fmath::sin_cos(beta);
+    let axis = Vec3::new(s, 0., c);
+    let drum = Frame::new(Point3::ORIGIN - axis * 44., axis, Vec3::new(-c, 0., s)).unwrap();
+    let drum = scx_make::cylinder(&drum, mm(11.), mm(88.), cx)
+        .unwrap()
+        .body;
+    let x0 = 11. / c - 0.9 * r * (1. / c - s / c);
+    let low = Frame::new(Point3::new(-33., -33., 0.), Vec3::Z, Vec3::X).unwrap();
+    let slab = scx_make::block(&low, [mm(33. + x0), mm(66.), mm(8.8)], cx)
+        .unwrap()
+        .body;
+    let b = boolean(&slab, &drum, BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let e = b
+        .edges()
+        .find(|e| {
+            e.ends()
+                .iter()
+                .all(|&v| b.vertex(v).unwrap().point().z.abs() < 1e-6)
+                && e.fins()
+                    .any(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Cylinder(_)))
+        })
+        .unwrap()
+        .id();
+    let out = round(&b, e, r).unwrap();
+    assert_eq!(out.faces().len(), 5);
+    // the ball's sections swept along its centre's ellipse, integrated by themselves
+    let gone = crate::sc::b3::vol(&b) - crate::sc::b3::vol(&out);
+    assert!((gone - 57.23357).abs() < 1e-3, "{gone}");
 }

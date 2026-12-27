@@ -4280,8 +4280,10 @@ fn ready(
     // the axis) meets on one section, the middle of the gap between the crests, as insert
     // runs facing ends on to it ([`crate::insert`]'s `facing_crests`): that rail's run is
     // the one turn from it, so the net's two end sections are the one section turned once,
-    // and its sides close rather than overlap within the tolerance
-    if revolves
+    // and its sides close rather than overlap within the tolerance. So does a ball's net on an
+    // oblique rim that runs round to its own start (its crests are the only others on a net)
+    if (revolves || run.exact().is_none())
+        && let Some(tau) = (blend.spine().single()).and_then(|c| c.domain().period())
         && let [Some(k), Some(j)] = crests
         && k == j
         && let [Some(c0), Some(c1)] = &caps
@@ -4289,7 +4291,6 @@ fn ready(
         && c1.far == verts.0
         && let (Some(s), Some(r)) = (blend.supports().get(k), runs.get_mut(k))
     {
-        let tau = core::f64::consts::TAU;
         let at = |t: f64| s.surface().point(s.rail().point(t));
         let gap = r[1] - r[0] - tau;
         // across the turn (not two ends on one side of it), the rail's ends one point
