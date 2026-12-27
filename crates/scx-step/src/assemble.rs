@@ -452,6 +452,8 @@ pub struct Assembled {
     /// Each face key and whether the face's normal is its surface's natural one, as its loops
     /// run (a turned face's as turned), before its shell was turned if it was.
     pub natural: Vec<(u64, bool)>,
+    /// The input and result of sewing each source edge copy, in source order.
+    pub edge_repairs: Vec<crate::EdgeRepair>,
     /// Each edge key and its edge, in the order first given.
     pub edges: Vec<(u64, EdgeId)>,
     /// Each vertex key and its vertex, in the order first given.
@@ -532,6 +534,8 @@ pub struct Assembler<'a> {
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
     reoriented: BTreeSet<usize>,
+    /// The faces turned against the first of their shell ([`Self::orient`]).
+    against: BTreeSet<usize>,
     /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
     turned_over: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
@@ -653,6 +657,7 @@ impl<'a> Assembler<'a> {
             mode: Proofs::Prove,
             left_to_fit: false,
             reoriented: BTreeSet::new(),
+            against: BTreeSet::new(),
             turned_over: BTreeSet::new(),
             shells,
             draft: Draft::new(),
@@ -1363,6 +1368,7 @@ impl<'a> Assembler<'a> {
             recognized: self.recognized,
             raised: self.raised,
             notes: self.notes,
+            edge_repairs: Vec::new(),
             faces: self
                 .faces
                 .iter()
@@ -2519,8 +2525,12 @@ impl<'a> Assembler<'a> {
             {
                 // A sphere's face whose side is settled has its loops right: it is the outside of
                 // them, and no seam was found for it. Turned over it would be laid over the faces
-                // beside it. One the seam pass turned over contradicts itself.
-                if self.neighbours.settled(fi) || self.turned_over.contains(&fi) {
+                // beside it. So it might where nothing proves the side. One the seam pass turned
+                // over contradicts itself.
+                if self.neighbours.settled(fi)
+                    || self.neighbours.is_untold(fi)
+                    || self.turned_over.contains(&fi)
+                {
                     return Err(BuildError::Pending {
                         entity: f.entity,
                         waits: Waits::Seamless,
@@ -2953,6 +2963,7 @@ impl<'a> Assembler<'a> {
             }
         }
         for (&fi, _) in turned.iter().filter(|&(_, &t)| t) {
+            self.against.insert(fi);
             if let Some(&k) = shell_of.get(fi) {
                 self.reoriented.insert(k);
             }
@@ -3077,6 +3088,11 @@ impl<'a> Assembler<'a> {
             .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
+        let premised: BTreeSet<usize> = self
+            .neighbours
+            .premises()
+            .filter_map(|fi| self.faces.get(fi).map(|f| f.shell))
+            .collect();
         let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
@@ -3089,7 +3105,8 @@ impl<'a> Assembler<'a> {
             // as the file wrote it keeps its sides as the pin's `solid_faces_out` keeps them
             // (an estimate, then a capped sign, and a sign left undecided keeps the sides);
             // a turned shell, and every shell under Prove and Defer, is certified.
-            let read = !self.reoriented.contains(&k);
+            // So is one that must bear out how a file that contradicts itself was read.
+            let read = !(self.reoriented.contains(&k) || premised.contains(&k));
             let at = body
                 .shell(shell)
                 .and_then(|s| s.faces().next())
@@ -3118,6 +3135,16 @@ impl<'a> Assembler<'a> {
                     });
                 }
             }
+        }
+        // Which of two faces that contradict each other is wrong was told by the faces beside
+        // them: a shell that comes out the other way round, or has no sign, does not bear it out.
+        let unsettled = self.neighbours.unsettled(|fi| {
+            let shell = self.faces.get(fi)?.shell;
+            shells.get(shell)?.signed?;
+            Some(self.against.contains(&fi) != turn.contains(&shell))
+        });
+        if let Some((rim, beside)) = unsettled {
+            return Err(self.contradicted(rim, beside));
         }
         if turn.is_empty() {
             return Ok(body);
@@ -3548,11 +3575,19 @@ pub fn sew_on(
         &sewn.done.changes.edges,
         sewn.done.body.edges().map(scx_brep::Edge::id),
         &parts.edges,
+        crate::repair::record(
+            exploded,
+            &sewn.done.body,
+            crate::RepairStage::Sew,
+            Some(&sewn),
+            &mut parts.edge_repairs,
+        ),
     );
     parts.vertices = through(
         &sewn.done.changes.vertices,
         sewn.done.body.vertices().map(scx_brep::Vertex::id),
         &parts.vertices,
+        |_, _, _| {},
     );
     Ok((sewn.done.body, parts, sewn.report))
 }
@@ -3571,6 +3606,7 @@ fn through<I: Tracked>(
     changes: &EntityChanges<I>,
     result: impl Iterator<Item = I>,
     sheet: &[(u64, I)],
+    mut record: impl FnMut(u64, I, &[I]),
 ) -> Vec<(u64, I)> {
     let from = |o: &Origin| -> Option<I> {
         match *o {
@@ -3608,10 +3644,9 @@ fn through<I: Tracked>(
     sheet
         .iter()
         .flat_map(|&(entity, s)| {
-            into.get(&s)
-                .into_iter()
-                .flatten()
-                .map(move |&r| (entity, r))
+            let targets = into.get(&s).map_or(&[][..], Vec::as_slice);
+            record(entity, s, targets);
+            targets.iter().map(move |&r| (entity, r))
         })
         .collect()
 }

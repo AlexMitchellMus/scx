@@ -267,7 +267,7 @@ pub enum JoinWhy {
 pub enum TopologyCause {
     /// The gap the moved faces leave does not close, and what does not follow them.
     Gap(scx_local::GapCause),
-    /// A face's loop crosses itself on its new surface (the pin's `LoopsCross`).
+    /// A face's loop crosses itself, or another of its loops, on its new surface (the pin's `LoopsCross`).
     LoopCrossesItself {
         /// The face.
         face: FaceId,
@@ -286,6 +286,13 @@ pub enum TopologyCause {
         /// The edges of the input that do; `None` for one that the offset first makes, between faces that
         /// share none there.
         edges: [Option<EdgeId>; 2],
+    },
+    /// Two shells that stood clear come to touch where they share no corner: the corner of a hollow on
+    /// an edge or a face of a pocket. Nothing joins them there (row `PF9487`).
+    ShellsMeet {
+        /// What of the input meets, a vertex, an edge or a face of each shell; `None` for what the
+        /// offset first makes.
+        on: [Option<scx_brep::Entity>; 2],
     },
 }
 
@@ -1057,6 +1064,24 @@ pub enum OffsetError {
 }
 
 impl OffsetError {
+    /// Whether the offset or a step of it ran out of budget or was stopped, however deep the
+    /// error is wrapped: no refusal, so no other way is tried past it (row PF9764). Faces left
+    /// undecided ([`Self::FacesUndecided`]) are an answer of the search, not a spent budget.
+    pub(crate) const fn spent(&self) -> bool {
+        !matches!(self, Self::FacesUndecided { .. })
+            && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+    }
+
+    /// The offset's error where a step's error of `kind` is a stop or a spent budget; `None` for a
+    /// refusal or a defect of the step, which its caller reads.
+    pub(crate) const fn of_spent(kind: ErrorKind) -> Option<Self> {
+        match kind {
+            ErrorKind::Cancelled => Some(Self::Stopped),
+            ErrorKind::Exhausted => Some(Self::Exhausted),
+            _ => None,
+        }
+    }
+
     /// Whether this is a change of topology the join cannot follow: the routes that take
     /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
     /// read it so.

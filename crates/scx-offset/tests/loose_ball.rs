@@ -426,8 +426,6 @@ fn a_hollow_closes_and_a_ball_grows_over_what_is_loose() {
     ] {
         let face = round(b, r);
         for (form, b) in forms(b) {
-            // the hollow's net is parted by its seam
-            let faces = faces + usize::from(what == "through the shell" && form == "on nets");
             row(
                 &mut misses,
                 &format!("{what} {form}"),

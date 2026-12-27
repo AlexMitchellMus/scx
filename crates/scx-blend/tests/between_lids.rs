@@ -23,11 +23,13 @@ use scx_blend::{
 };
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_boolean::BooleanOp;
-use scx_brep::op::Outcome;
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -200,6 +202,13 @@ pub fn asks(b: &Brep, g: Gap) -> Vec<BetweenAsk> {
 
 pub fn run(b: &Brep, asks: &[BetweenAsk]) -> Result<BlendedBetween, BetweenError> {
     with_cx(|cx| blend_between(b, asks, cx))
+}
+
+fn run_in(b: &Brep, asks: &[BetweenAsk], proofs: Proofs) -> Result<BlendedBetween, BetweenError> {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_between(b, asks, &mut cx)
 }
 
 /// The refusal of `asks` on `b`, which is left as it was.
@@ -691,23 +700,61 @@ fn turning(lo: f64, hi: f64, inside: impl Fn(f64) -> bool) -> f64 {
 /// Both tops on one cone, its apex over the gap.
 #[test]
 fn tops_on_a_cone() {
-    on_a_cone(STD, [20.0, 0.0, 45.0], [0.0, 0.0, -1.0]);
+    on_a_cone(STD, [20.0, 0.0, 45.0], [0.0, 0.0, -1.0], 5_358.346_905);
 }
 
 /// The cone leans, and stands beside the gap.
 #[test]
 fn tops_on_a_leaning_cone() {
-    on_a_cone(OTHERS[1], [60.0, 30.0, 60.0], [0.1, -0.2, -1.0]);
+    on_a_cone(
+        OTHERS[1],
+        [60.0, 30.0, 60.0],
+        [0.1, -0.2, -1.0],
+        3_884.969_237,
+    );
 }
 
 /// The cone stands about the first wall's own axis: its rim is square, and yet the cone is
 /// what both walls end on.
 #[test]
 fn tops_on_a_cone_about_one_axis() {
-    on_a_cone(OTHERS[1], [0.0, 0.0, 45.0], [0.0, 0.0, -1.0]);
+    on_a_cone(OTHERS[1], [0.0, 0.0, 45.0], [0.0, 0.0, -1.0], 3_615.278_891);
 }
 
-fn on_a_cone(g: Gap, apex: [f64; 3], axis: [f64; 3]) {
+/// `b` mirrored in the plane through both posts' axes, its cones reversed.
+fn front_to_back(b: &Brep) -> Brep {
+    let mirror = Affine::reflection(p3(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let b = moved(b, &mirror);
+    let mut cones = 0;
+    for f in b.faces() {
+        if let Surface::Cone(c) = f.surface() {
+            assert_eq!(c.sense(), Sense::Reversed);
+            cones += 1;
+        }
+    }
+    assert!(cones > 0, "nothing reversed");
+    b
+}
+
+/// The gap's rounds, of one size, on `b` mirrored front to back are those `out` has: proved and
+/// sampled, as many faces and the volume `added`.
+fn mirrored_alike(b: &Brep, out: &BlendedBetween, g: Gap, added: f64, what: &str) {
+    let b = front_to_back(b);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let what = format!("{what}, mirrored, {proofs:?}");
+        let twin = run_in(&b, &asks(&b, g), proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        full_clean(twin.body(), &what);
+        close(vol(twin.body()) - vol(&b), added, 1e-9, &what);
+        close(vol(twin.body()), vol(out.body()), 1e-12, &what);
+        assert_eq!(faces(twin.body()), faces(out.body()), "{what}");
+        for m in &twin.made {
+            tangent_to_both(twin.body(), m, g.2[m.ask()], &what);
+        }
+    }
+}
+
+/// `added` is worked out apart from this file, column by column to the cone.
+fn on_a_cone(g: Gap, apex: [f64; 3], axis: [f64; 3], added: f64) {
     let half = 65.0_f64.to_radians();
     {
         let what = format!("{g:?} a cone from {apex:?} along {axis:?}");
@@ -720,7 +767,9 @@ fn on_a_cone(g: Gap, apex: [f64; 3], axis: [f64; 3]) {
         };
         let top = |x: f64, y: f64| turning(-20.0, 80.0, |h| within(x, y, h));
         // the height has a corner at the apex: the sum converges slowly there
-        built_by(&b, &asks(&b, g), g, over_section(g, top), 2e-4, &what);
+        let out = built_by(&b, &asks(&b, g), g, over_section(g, top), 2e-4, &what);
+        close(vol(out.body()) - vol(&b), added, 1e-9, &what);
+        mirrored_alike(&b, &out, g, added, &what);
     }
 }
 
@@ -799,6 +848,16 @@ fn rounded_and_chamfered_rims() {
             let b = b.unwrap();
             let out = built(&b, g, over * area(g), 1e-9, &what);
             assert!(faces(out.body()) >= faces(&b) + 2, "{what}");
+            if what.contains("chamfered") {
+                // the height left between the rims times the section, 124.965457443 square mm or
+                // 101.458054111
+                let section = if g == STD {
+                    124.965_457_443
+                } else {
+                    101.458_054_111
+                };
+                mirrored_alike(&b, &out, g, over * section, &what);
+            }
             if g == STD && what.contains("four rounded") {
                 assert!((vol(out.body()) - vol(&b) - 3_249.101_894).abs() < 1e-6);
             }
@@ -827,18 +886,25 @@ fn ends_that_no_one_surface_closes_are_refused() {
         stood(&[union(&low, &top), b])
     };
     let foot = fillet(&stood(&posts(STD, [0.0, 30.0])), &[p3(0.0, 15.0, 0.0)], 2.0).unwrap();
+    // the filling would stop flat above the plate
+    let feet = [p3(0.0, 15.0, 0.0), p3(40.0, 15.0, 0.0)];
+    let spread = chamfer(&stood(&posts(STD, [0.0, 30.0])), &feet, 2.0).unwrap();
     for (what, b) in [
         ("two planes that cross", crossed),
         ("a slanting and a square end", level),
         ("a roof", roof),
         ("a ball over one boss alone", small),
         ("a rounded foot", foot),
+        ("chamfered feet, mirrored", front_to_back(&spread)),
+        ("chamfered feet", spread),
     ] {
         full_clean(&b, what);
         let e = refused(&b, &asks(&b, STD), what);
         let BetweenError::EndNotSquare { edge, face } = e else {
             panic!("{what}: {e:?}");
         };
+        let sampled = run_in(&b, &asks(&b, STD), Proofs::Sample).map(|out| vol(out.body()));
+        assert_eq!(sampled.unwrap_err(), e, "{what}");
         let fins = b.edge(edge).unwrap().fins();
         assert!(fins.map(|f| f.face).any(|f| f == face), "{what}");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");
