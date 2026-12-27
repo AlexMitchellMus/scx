@@ -42,7 +42,7 @@
 //! loops, are known to be clear of the seam up to there ([`Read::clear`]): each stretch of them
 //! that may meet the line ends behind the end that stays or begins past the latest place the
 //! seam may end at, its record counted; but for an edge that comes to the very corner that stays
-//! and does not meet the line ahead of it again. One that is not clear, or of which nothing can
+//! and, but for what the two are known to, does not meet the line ahead of it again. One that is not clear, or of which nothing can
 //! be said, leaves the seam as it is. So does one ahead, where how far the edge the seam ends at
 //! may be met is not known.
 //!
@@ -162,8 +162,8 @@ struct Stretch {
     edge: EdgeId,
     /// Its span along the line has the edge's record in it.
     near: Near,
-    /// Whether the edge ends in it at the very corner that stays, and does not meet the line
-    /// ahead of that corner again ([`Near::leaves`]).
+    /// Whether the edge ends in it at the very corner that stays, and leaves the line there
+    /// ([`Near::leaves`]).
     leaves: bool,
 }
 
@@ -175,8 +175,8 @@ impl Stretch {
         near.span = [lo - off, hi + off];
         let [first, last] = ends.map(|v| v == start);
         let leaves = match [first && near.ends[0], last && near.ends[1]] {
-            [true, false] => near.leaves(false),
-            [false, true] => near.leaves(true),
+            [true, false] => near.leaves[0],
+            [false, true] => near.leaves[1],
             // round to the corner again, or not there at all
             _ => false,
         };
@@ -970,8 +970,8 @@ impl Work<'_, '_> {
                         span: [d - off, d + off],
                         run: [0.0; 2],
                         across: false,
-                        along: 0,
                         ends: [true; 2],
+                        leaves: [false; 2],
                     },
                     leaves: ends[0] == other,
                 });
@@ -1323,8 +1323,8 @@ mod tests {
                 span,
                 run: span,
                 across: true,
-                along: 0,
                 ends: [false; 2],
+                leaves: [false; 2],
             },
             leaves: false,
         }
@@ -1540,8 +1540,25 @@ mod tests {
             read([-far, 0.0], [0.0; 2], [vs[2], vs[0]]),
         ];
         assert!(rim.iter().flatten().all(|s| s.leaves));
+        // a rim that starts half a tolerance to one side of the line and goes to the other: it
+        // crosses the line 20 tolerances up, whichever way it runs
+        let astray = [
+            read([0.5, 0.0], [-4.5, 200.0], [vs[0], vs[1]]),
+            read([-4.5, 200.0], [0.5, 0.0], [vs[1], vs[0]]),
+        ];
+        for side in &astray {
+            assert_eq!(side.len(), 1);
+            assert!(!side[0].clear_of(Some([6.0, 6.0]), T));
+            assert!(!side[0].clear_of(None, T));
+        }
         for once in [false, true] {
-            for (held, sides) in [(false, &[][..]), (true, &sides[..1]), (true, &sides[2..])] {
+            for (held, sides) in [
+                (false, &[][..]),
+                (true, &sides[..1]),
+                (true, &sides[2..]),
+                (true, &astray[..1]),
+                (true, &astray[1..]),
+            ] {
                 let ends = ends_at_6(|s| {
                     if once {
                         s.once();

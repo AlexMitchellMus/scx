@@ -31,11 +31,12 @@ pub(super) struct Near {
     /// Whether the edge goes one way across the line all along the stretch: it meets the line in
     /// one place of it at most.
     pub(super) across: bool,
-    /// Whether it goes one way along the line all along the stretch: the line's own way (1), back
-    /// (-1), or for all that is known neither (0).
-    pub(super) along: i8,
     /// Whether the stretch reaches the edge's first end, and its last.
     pub(super) ends: [bool; 2],
+    /// Whether the edge, for a line that starts where its first end is, or its last, leaves the
+    /// line there: past the allowance ahead of the line's start it does not meet it again in the
+    /// stretch ([`Ways::leaves`]).
+    pub(super) leaves: [bool; 2],
 }
 
 impl Near {
@@ -44,14 +45,34 @@ impl Near {
     pub(super) fn once(&self) -> bool {
         self.across && self.ends == [false, false]
     }
+}
 
-    /// Whether the edge, where one of its ends is on the line and the stretch reaches it (the
-    /// last one, or the first), does not meet the line ahead of that end again in the stretch: it
-    /// goes one way across the line, or back along it.
-    pub(super) fn leaves(&self, last: bool) -> bool {
-        let [first_end, last_end] = self.ends;
-        let back = if last { 1 } else { -1 };
-        (if last { last_end } else { first_end }) && (self.across || self.along == back)
+/// How an edge goes over a stretch.
+struct Ways {
+    /// [`Near::across`].
+    across: bool,
+    /// Whether it goes one way along the line all along the stretch: the line's own way (1), back
+    /// (-1), or for all that is known neither (0).
+    along: i8,
+    /// How far ahead of the line's start the edge may be before it is known to be on the side of
+    /// the line it goes to, seen from its first end, and from its last: that end itself, and all
+    /// of the edge up to where it crosses. In the direction square to the line in which `across`
+    /// holds.
+    ahead: [f64; 2],
+}
+
+impl Ways {
+    /// [`Near::leaves`] of a stretch that reaches `ends` and is `far` along the line at the most.
+    /// An end may stand off the line by the edge's record, on either side: going one way across
+    /// says that the edge crosses once at the most, not that it does so at that end. So the place
+    /// it may cross at, or for one that goes back the farthest it is ahead at all, must lie within
+    /// `allow` of the start.
+    fn leaves(&self, ends: [bool; 2], far: f64, allow: f64) -> [bool; 2] {
+        let [first, last] = ends;
+        let from = |reached: bool, ahead: f64, back: i8| {
+            reached && ((self.across && ahead <= allow) || (self.along == back && far <= allow))
+        };
+        [from(first, self.ahead[0], -1), from(last, self.ahead[1], 1)]
     }
 }
 
@@ -133,20 +154,20 @@ pub(super) fn stretches(
             .fold([f64::INFINITY, f64::NEG_INFINITY], |s, (_, d)| {
                 [s[0].min(d[0]), s[1].max(d[1])]
             });
-        let (across, along) = ways(ahead, axes, curve, near, budget, stop)?;
+        let ends = [over[0] <= run.min(), over[1] >= run.max()];
+        let ways = ways(ahead, axes, curve, near, budget, stop)?;
         out.push(Near {
             span,
             run: over,
-            across,
-            along,
-            ends: [over[0] <= run.min(), over[1] >= run.max()],
+            across: ways.across,
+            ends,
+            leaves: ways.leaves(ends, span[1], allow),
         });
     }
     Ok(Some(out))
 }
 
-/// Whether `curve` goes one way across the line of `ahead` over all the pieces `near`, and which
-/// way along it ([`Near`]).
+/// How `curve` goes over the pieces `near`, one after another.
 fn ways(
     ahead: &Ahead,
     [x, y]: [Vec3; 2],
@@ -154,24 +175,42 @@ fn ways(
     near: &[([f64; 2], [f64; 2])],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(bool, i8), CurveError> {
-    let (Some(([a, _], _)), Some(([_, b], _))) = (near.first(), near.last()) else {
-        return Ok((false, 0));
+) -> Result<Ways, CurveError> {
+    let (Some(([a, _], first)), Some(([_, b], last))) = (near.first(), near.last()) else {
+        return Ok(Ways {
+            across: false,
+            along: 0,
+            ahead: [f64::INFINITY; 2],
+        });
     };
     // the way across the line the edge goes in the middle
     let goes = curve.jet::<1>(0.5 * (a + b), Approach::Above).d[0];
     let side = (x * goes.dot(x) + y * goes.dot(y)).map(Ivl::from);
+    let start = ahead.start.map(Ivl::from);
     let (mut across, mut on, mut back) = (true, true, true);
-    for &([a, b], _) in near {
+    let mut far = [first[1], last[1]];
+    for &([a, b], d) in near {
         budget.charge(1)?;
         stop.check()?;
-        let d = curve.enclose_jet_over(a, b).d[0];
-        across &= d.dot(side).lo > 0.0;
-        let up = d.dot(ahead.along.map(Ivl::from));
+        let goes = curve.enclose_jet_over(a, b).d[0];
+        across &= goes.dot(side).lo > 0.0;
+        let up = goes.dot(ahead.along.map(Ivl::from));
         on &= up.lo > 0.0;
         back &= up.hi < 0.0;
+        // the side of the line it is on, in the very direction it goes across in
+        let off = (curve.enclose_over(a, b) - start).dot(side);
+        if off.lo <= 0.0 || off.lo.is_nan() {
+            far[0] = far[0].max(d[1]);
+        }
+        if off.hi >= 0.0 || off.hi.is_nan() {
+            far[1] = far[1].max(d[1]);
+        }
     }
-    Ok((across, i8::from(on) - i8::from(back)))
+    Ok(Ways {
+        across,
+        along: i8::from(on) - i8::from(back),
+        ahead: far,
+    })
 }
 
 /// [`stretches`] of a straight edge: one at most, read off its ends.
@@ -211,13 +250,34 @@ fn straight(
     }
     let along = |s: f64| a[0] + s * (b[0] - a[0]);
     let over = |s: f64| run.min() + s * (run.max() - run.min());
-    let ends = [along(s), along(t)];
-    vec![Near {
-        span: [ends[0].min(ends[1]) - pad, ends[0].max(ends[1]) + pad],
-        run: [over(s), over(t)],
+    let at = [along(s), along(t)];
+    let span = [at[0].min(at[1]) - pad, at[0].max(at[1]) + pad];
+    let ends = [s <= 0.0, t >= 1.0];
+    // where it crosses, in the direction square to the line it goes in: `long` its way there
+    let [gx, gy] = [b[1] - a[1], b[2] - a[2]];
+    let long = (gx * gx + gy * gy).sqrt();
+    let cross = -(a[1] * gx + a[2] * gy) / (long * long);
+    let doubt = 4.0 * pad / long;
+    let from = |end: f64, cross: f64| {
+        // no number: it does not go across
+        let far = if cross.is_nan() {
+            f64::INFINITY
+        } else {
+            along(cross.clamp(0.0, 1.0))
+        };
+        along(end).max(far) + pad
+    };
+    let ways = Ways {
         across: crosses,
         along: i8::from(b[0] - a[0] > pad) - i8::from(a[0] - b[0] > pad),
-        ends: [s <= 0.0, t >= 1.0],
+        ahead: [from(0.0, cross + doubt), from(1.0, cross - doubt)],
+    };
+    vec![Near {
+        span,
+        run: [over(s), over(t)],
+        across: ways.across,
+        ends,
+        leaves: ways.leaves(ends, span[1], allow),
     }]
 }
 
@@ -404,7 +464,7 @@ mod tests {
                 let near = found(&edge(points), &run);
                 let at = near.iter().find(|n| n.ends[usize::from(last)]).unwrap();
                 assert!(!at.once(), "{near:?}");
-                at.leaves(last)
+                at.leaves[usize::from(last)]
             });
             assert_eq!(a, b);
             a
@@ -416,5 +476,16 @@ mod tests {
         assert!(!leaves([o, [0.0, 0.0, 50.0 * T], [0.0, 0.0, 100.0 * T]]));
         // it goes off by half the tolerance and crosses the line at 60 tolerances up
         assert!(!leaves([o, [T, 0.0, 50.0 * T], [-T, 0.0, 100.0 * T]]));
+        // it goes one way across from half a tolerance on this side, and crosses, or passes the
+        // line by a tenth, 20 up; from the far side, or within the allowance, it does not
+        let slant = |x: f64, y: f64, z: f64| {
+            let p = |s: f64| [(x - 5.0 * s) * T, y * T, z * s * T];
+            leaves([p(0.0), p(0.5), p(1.0)])
+        };
+        assert!(!slant(0.5, 0.0, 200.0) && !slant(0.5, 0.1, 200.0));
+        assert!(slant(-0.5, 0.0, 200.0) && slant(0.5, 0.0, 5.0));
+        // it goes back, from 10 tolerances ahead or from the start, beside the line
+        let back = |z: f64| leaves([z, z - 50.0, z - 100.0].map(|z| [0.5 * T, 0.0, z * T]));
+        assert!(!back(10.0) && back(0.0));
     }
 }
