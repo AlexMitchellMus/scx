@@ -40,8 +40,8 @@
 //! still open there is no tip as far as this goes: the edit stays as it is. Where the other body's
 //! height leaves it to the open one whether there is a tip, the edit says so
 //! ([`WarningKind::WebTipUnread`]), for an open height may hide a tip of any size. That says nothing
-//! more than that it is not known, and never refuses the body: what is read for it alone ends with
-//! the budget.
+//! more than that it is not known, and never refuses the body: what is read for it alone has a small
+//! grant of its own, polls the stop, and past the grant the warning is given.
 //!
 //! perf: every edit reads its corners that moved against the planes beside them, each face once for
 //! each plane, charged and stopped, the bodies before and after on one budget; one Boolean of the whole
@@ -90,6 +90,10 @@ const FINE: f64 = 1.0 / 64.0;
 /// Readings of an edge whose highest point is not told from the zone, each finer than the last by
 /// [`FINE`]. The fourth is to 6e-8 zones, where rounding takes over.
 const READINGS: u8 = 4;
+
+/// Units that an edit may spend, once, on heights that decide nothing but whether a warning is given
+/// ([`unread`]), beside its budget: an edge of low degree takes a few tens.
+const DOUBTS: u64 = 1024;
 
 /// A plane: a point of it and its natural normal.
 type Flat = (Point3, UnitVec3);
@@ -674,16 +678,17 @@ fn tips(
 }
 
 /// What the edit says of `doubts`, once for a corner and a face. Not of a corner that `met` holds, or
-/// that has an edge with one that it does: the tip there is taken. Reads on no more than `budget`
-/// has left, and says it of what it did not come to.
+/// that has an edge with one that it does: the tip there is taken. The heights not read yet are read on
+/// `grant` units for all of them, and it is said of those the grant does not reach; a stop goes up.
+/// This is not in the edit's report: a step after it could then be refused for a warning.
 fn unread(
     now: &mut Reads<'_>,
-    budget: &mut Budget,
+    grant: u64,
     doubts: Vec<Doubt>,
     met: &BTreeSet<(VertexId, FaceId)>,
 ) -> Result<Vec<Warning>, CurveError> {
     let mut said: BTreeSet<(VertexId, FaceId)> = BTreeSet::new();
-    let mut spent = false;
+    let (mut left, mut spent) = (Budget::new(grant), false);
     for d in doubts {
         let edges = now.body.vertex(d.at).into_iter().flat_map(Vertex::edges);
         let mut near = edges.flat_map(|e| [e.start().id(), e.end().id()]);
@@ -697,9 +702,7 @@ fn unread(
             Some(after) => after,
             None if spent => Rise::Open,
             None => {
-                let mut left = Budget::new(budget.remaining());
                 let read = now.rises(&mut left, d.at, d.on);
-                budget.record(left.used().min(left.limit()));
                 match read {
                     Err(CurveError::Exhausted(_)) => {
                         spent = true;
@@ -811,7 +814,8 @@ fn block(cut: &Cut, rail: Vec3, cx: &mut Cx<'_>) -> Result<Option<(Brep, FaceId)
 
 /// `done`, a local edit of `body`, with every web's tip that it brought out over the face its walls
 /// end on cut off there, and every groove so brought through one filled (module docs). Where it is not
-/// told whether there is one, a [`WarningKind::WebTipUnread`].
+/// told whether there is one, a [`WarningKind::WebTipUnread`]. The edit and this are one operation, on
+/// one budget: `done`'s own work is counted in it.
 ///
 /// # Errors
 ///
@@ -822,16 +826,28 @@ fn block(cut: &Cut, rail: Vec3, cx: &mut Cx<'_>) -> Result<Option<(Brep, FaceId)
 /// refusal, and the defects of the bodies read.
 pub fn without_web_tips<K>(
     body: &Brep,
+    done: Done<K>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let mut budget = cx.budget();
+    budget.record(done.report.work);
+    on_budget(body, done, &mut budget, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(budget.used()))
+}
+
+/// [`without_web_tips`] on `budget`, which holds what the edit's own work left of it.
+fn on_budget<K>(
+    body: &Brep,
     mut done: Done<K>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, LocalError> {
     let zone = cx.doc.resolution().zone().mm();
     let mut met: BTreeSet<(VertexId, FaceId)> = BTreeSet::new();
     let mut cuts: Vec<Cut> = Vec::new();
-    let mut budget = cx.budget();
     let mut was = Reads::new(body, zone, cx.stop);
     let mut now = Reads::new(&done.body, zone, cx.stop);
-    let (found, doubts) = tips(&mut was, &mut now, &mut budget, &done.changes)?;
+    let (found, doubts) = tips(&mut was, &mut now, budget, &done.changes)?;
     for tip in found {
         if met.contains(&(tip.at, tip.past)) {
             continue;
@@ -844,17 +860,17 @@ pub fn without_web_tips<K>(
         let Some(onto) = onto else {
             return Err(refusal.into());
         };
-        let Some((o, _)) = now.flat(&mut budget, onto)? else {
+        let Some((o, _)) = now.flat(budget, onto)? else {
             return Err(refusal.into());
         };
         let on = (o, tip.way);
-        let Reach { corners, points } = now.reach(&mut budget, tip.at, on)?;
+        let Reach { corners, points } = now.reach(budget, tip.at, on)?;
         let kept = tip.walls.iter().flat_map(|&f| done.changes.faces.kept(f));
         let walls: BTreeSet<FaceId> = kept.collect();
         let vertices = corners.iter().filter_map(|&v| done.body.vertex(v));
         let own: BTreeSet<FaceId> = vertices.flat_map(round).collect();
         met.extend(corners.into_iter().map(|v| (v, tip.past)));
-        if within(&mut now, &mut budget, &own, &points)? || !own.is_subset(&walls) {
+        if within(&mut now, budget, &own, &points)? || !own.is_subset(&walls) {
             return Err(refusal.into());
         }
         // An arc between two of the points bulges by less than half their distance.
@@ -885,22 +901,23 @@ pub fn without_web_tips<K>(
         }
     }
     let mut tools = Vec::with_capacity(cuts.len());
+    let mut own = Budget::new(budget.remaining());
     for cut in cuts {
         let mut rail = cut.on.1.any_perp().as_vec();
         for &f in &cut.own {
             let along = now
-                .flat(&mut budget, f)?
+                .flat(budget, f)?
                 .map(|(_, n)| cut.on.1.cross(n.as_vec()));
             if let Some(r) = along.filter(|r| r.length() > 0.1) {
                 rail = r;
                 break;
             }
         }
-        let face = now.flat(&mut budget, cut.onto)?;
+        let face = now.flat(budget, cut.onto)?;
         let (Some(out), Some((_, z)), Some(tool)) = (
             out_side(&done.body, cut.onto)?,
             face,
-            block(&cut, rail, cx)?,
+            cx.metered(&mut own, |cx| block(&cut, rail, cx))?,
         ) else {
             return Err(cut.refusal.into());
         };
@@ -911,10 +928,15 @@ pub fn without_web_tips<K>(
         };
         tools.push((tool, op, cut));
     }
-    let said = unread(&mut now, &mut budget, doubts, &met)?;
+    budget.charge(own.used()).map_err(CurveError::from)?;
+    let said = unread(&mut now, DOUBTS, doubts, &met)?;
     for ((tool, foot), op, cut) in tools {
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        let step = both(&done.body, &tool, op, cx)?;
+        // A Boolean's work is in its report.
+        let mut own = Budget::new(budget.remaining());
+        let step = cx.metered(&mut own, |cx| both(&done.body, &tool, op, cx))?;
+        let work = step.report.work;
+        budget.charge(work).map_err(CurveError::from)?;
         let mut changes = step.changes;
         // A side of the block that leaves a trace met something else, or fell short of the tip.
         let strange = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(g)) if *g != foot);
@@ -929,7 +951,7 @@ pub fn without_web_tips<K>(
         tool_faces_as(&mut changes, |g| (g == foot).then_some(cut.onto));
         done = done.then(Done::new(step.body, changes, step.report.kind()));
     }
-    done.report.work = done.report.work.saturating_add(budget.used());
+    done.report.work = budget.used();
     done.report.warnings.extend(said);
     done.report.warnings.sort_unstable();
     done.report.warnings.dedup();
@@ -1248,8 +1270,9 @@ mod tests {
             without_web_tips(&body, done, &mut PlainCx::with_budget(limit).cx(&doc))
         };
         let before = done.report.work;
-        assert_eq!(run(both).unwrap().report.work, before + both);
-        let short = run(both - 1);
+        let all = before + both;
+        assert_eq!(run(all).unwrap().report.work, all);
+        let short = run(all - 1);
         assert!(
             matches!(
                 &short,
@@ -1349,7 +1372,7 @@ mod tests {
         }
     }
 
-    /// Open before: said where the ridge is high or open after, and where the budget ends before that
+    /// Open before: said where the ridge is high or open after, and where the grant ends before that
     /// is read, and not where it is low; once for a corner, and not beside a tip that is taken.
     #[test]
     fn an_open_height_before_is_said_unless_it_is_low_after() {
@@ -1364,6 +1387,7 @@ mod tests {
         let far = [far.start().id(), far.end().id()];
         let far = far.into_iter().find(|&v| v != at).unwrap();
         let (none, stop) = (BTreeSet::new(), Stop::new());
+        let on = (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z);
         for (z, rise, want) in [
             (4.0 + 3.0 * ZONE, Rise::Over, true),
             (open, Rise::Open, true),
@@ -1371,25 +1395,36 @@ mod tests {
         ] {
             let made = raised(&body, ids, z, cx).body;
             assert_eq!(ridge(&made, at), rise);
-            let read = |budget: &mut Budget, met: &BTreeSet<_>| {
+            let read = |grant: u64, met: &BTreeSet<_>| {
                 let doubt = || Doubt {
                     at,
                     past,
-                    on: (Point3::new(0.0, 0.0, 4.0), UnitVec3::Z),
+                    on,
                     now: None,
                 };
                 let mut now = Reads::new(&made, ZONE, &stop);
-                unread(&mut now, budget, vec![doubt(), doubt()], met).unwrap()
+                unread(&mut now, grant, vec![doubt(), doubt()], met).unwrap()
             };
             let one = [said(at, past)];
             let want = if want { &one[..] } else { &[] };
-            assert_eq!(read(&mut Budget::unlimited(), &none), want, "{z}");
-            let mut spent = Budget::new(1);
-            assert_eq!(read(&mut spent, &none), one, "{z}");
-            assert_eq!(spent.used(), spent.limit());
+            assert_eq!(read(DOUBTS, &none), want, "{z}");
+            assert_eq!(read(1, &none), one, "{z}");
+            let (set, doubt) = (
+                Stop::new(),
+                Doubt {
+                    at,
+                    past,
+                    on,
+                    now: None,
+                },
+            );
+            set.set();
+            let mut now = Reads::new(&made, ZONE, &set);
+            let stopped = unread(&mut now, DOUBTS, vec![doubt], &none);
+            assert!(matches!(stopped, Err(CurveError::Stopped)), "{stopped:?}");
             for v in [at, far] {
                 let met = BTreeSet::from([(v, past)]);
-                assert_eq!(read(&mut Budget::unlimited(), &met), [], "{z}");
+                assert_eq!(read(DOUBTS, &met), [], "{z}");
             }
         }
     }

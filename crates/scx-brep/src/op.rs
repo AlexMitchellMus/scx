@@ -1721,9 +1721,9 @@ pub enum WarningKind {
     /// local edit cuts such a tip off. Here the corner is within the resolution of the plane of
     /// `face`, and how high an edge that ends there, or at a corner of the tip, rises over that plane
     /// was not told from the resolution, after the edit or before it, or was not read as the
-    /// operation's budget ended first. So nothing was cut or filled there: the body is the plain edit,
-    /// and a tip may stand over the face, or a groove go down through it, by more than the resolution;
-    /// how far is not known. Not known, never known to be there. The entity is the corner, a vertex of
+    /// units set aside for that ended first. So nothing was cut or filled there: the body is the plain
+    /// edit, and a tip may stand over the face, or a groove go down through it, by more than the
+    /// resolution; how far is not known. Not known, never known to be there. The entity is the corner, a vertex of
     /// the body given. One for each corner and face.
     WebTipUnread {
         /// The face, of the body given.

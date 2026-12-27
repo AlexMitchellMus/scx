@@ -235,6 +235,41 @@ fn a_web_as_high_as_the_zone_is_made_and_said() {
     assert!(said > 0);
 }
 
+/// The replacement and the cut of the tip after it are on one budget: none under the work reported
+/// makes the move, and one a little over it does.
+#[test]
+fn a_tip_is_cut_on_the_budget_of_the_move() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let stock = Beside::Bore.cut(cx);
+    let (b, id) = beveled(&stock, 0.25, cx);
+    let Surface::Plane(p) = b.face(id).unwrap().surface() else {
+        unreachable!()
+    };
+    let f = p.frame();
+    let by = Vec3::new(0.07, 0., 0.07);
+    let frame = Frame::new(f.origin() + by, f.z().as_vec(), f.x().as_vec()).unwrap();
+    let to = [(id, Surface::Plane(scx_surface::Plane::new(frame)))];
+    let run = |limit: u64| {
+        let mut plain = PlainCx::with_budget(limit);
+        let cx = &mut plain.cx(&doc);
+        let done = scx_local::replace_faces(&b, &to, cx)?;
+        let own = done.report.work;
+        let done = scx_local::without_web_tips(&b, done, cx)?;
+        assert_eq!(done.body.faces().len(), b.faces().len() + 1);
+        Ok::<_, scx_local::LocalError>((own, done.report.work))
+    };
+    let (own, work) = run(u64::MAX).unwrap();
+    assert!(work > own, "{own} {work}");
+    for limit in own..work {
+        let short = run(limit).map_err(|e| e.kind());
+        assert_eq!(short, Err(scx_num::error::ErrorKind::Exhausted), "{limit}");
+    }
+    let least = (work..work + 256).find_map(|l| run(l).ok());
+    assert_eq!(least, Some((own, work)));
+}
+
 /// The other way about: two bosses that run into one another stand in the corner of a floor and a
 /// wall, through the bevel there. Moved into the material it may not take the floor out from
 /// between them.
