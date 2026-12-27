@@ -633,7 +633,7 @@ pub fn in_band(
     band::holds(
         (&ra, pair.r[0]),
         (&rb, pair.r[1], pair.up[1]),
-        pair.c,
+        pair.sections(),
         &crossings,
         tol,
         pair.delta,

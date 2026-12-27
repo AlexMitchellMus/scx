@@ -70,6 +70,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface};
 
 use super::Contact::{Tangent, Transversal};
+use super::band::Sections;
 use super::clip::{Clip, Raw, Shape};
 use super::coaxial::{Depth, Form, Meet, Revolution, circles};
 use super::crossing;
@@ -272,7 +273,7 @@ impl Parallel {
     /// direction have one section all along. Else each crossing is one ruling where no shared height has
     /// the crossing farther off it than the tolerance ([`stands`]), or it is no place but a band
     /// (PF670, [`super::band::banded`]): there the walls are one surface over a strip wider than the
-    /// tolerance, at every shared height to the lean's reach, which the band's bounds carry.
+    /// tolerance at every shared height, between its bounds.
     pub(super) fn lines_stand(
         &self,
         ra: &Revolution,
@@ -292,7 +293,7 @@ impl Parallel {
                         super::band::banded(
                             (ra, r1),
                             (rb, r2, self.up[1]),
-                            self.c,
+                            self.sections(),
                             at,
                             tol,
                             self.delta,
@@ -300,6 +301,22 @@ impl Parallel {
                     })
                     .contains(&x)
         })
+    }
+
+    /// The sections the bands about the crossings are read in ([`super::band`]).
+    pub(super) fn sections(&self) -> Sections {
+        let (ends, bow) = match self.shared {
+            Some(s) if !self.one => {
+                let run = (s.ends[1] - s.ends[0]).length();
+                (s.ends, s.wider + run * run / (4.0 * self.r[1]))
+            }
+            _ => ([self.c; 2], 0.0),
+        };
+        Sections {
+            c: self.c,
+            ends,
+            bow,
+        }
     }
 
     /// How deep the lens between the walls is at the deepest over the heights both extents share: `None`
@@ -419,6 +436,7 @@ fn parallel(
     {
         return None;
     }
+    let sections = pair.sections();
     let Parallel {
         r: [r1, r2],
         delta,
@@ -447,7 +465,7 @@ fn parallel(
         super::band::bands(
             (a, ra, r1, ha),
             (b, rb, r2, hb),
-            c,
+            sections,
             &crossings,
             clip,
             tol,

@@ -250,34 +250,62 @@ fn resolved(
     parting.min(over) > 2.0 * tol
 }
 
+/// The sections two cylinders' walls are read in for the bands about their crossings.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sections {
+    /// `b`'s centre halfway up the shared heights, where the crossings are.
+    pub(super) c: Point2,
+    /// Its centre at either end of them: where the axes are one direction, `c` twice.
+    pub(super) ends: [Point2; 2],
+    /// How far `b`'s wall in `a`'s section between those stands off the circle there, and off the two
+    /// ends' gaps' straight run.
+    pub(super) bow: f64,
+}
+
 /// The two ends of the band about crossing `q` (module docs), each midway between `a`'s
 /// point at gap `+- z` and its foot on `b`, with its distance off the walls; `None` where the
 /// crossing stays plain: above the small-angle bar, or walls facing apart there (two
 /// cylinders side by side, overlapping by a hair: the touching closed forms downstream take
 /// them; PF670 scope: the band is for walls lying along each other, one inside the other).
-fn ends(
-    r1: f64,
-    r2: f64,
-    c: Point2,
-    q: Point2,
-    tol: f64,
-    rounding: f64,
-) -> Option<[(Point2, f64); 2]> {
+///
+/// Where the axes lean the walls are one surface where they are within `tol` at every shared
+/// height, so each end is the nearer to `q` of the two that the sections at either end of the
+/// heights give (along a ruling the gap runs straight but for the sections' `bow`); `None` where
+/// those leave nothing about `q` (row PF9413).
+fn ends(r1: f64, r2: f64, at: Sections, q: Point2, tol: f64) -> Option<[(Point2, f64); 2]> {
+    let c = at.c;
     let na = q.to_vec() / r1;
     let nb = (q - c) / r2;
-    let sine = (na.x * nb.y - na.y * nb.x).abs();
+    let turn = na.x * nb.y - na.y * nb.x;
     let facing = na.x * nb.x + na.y * nb.y > 0.0;
-    if sine > SMALL_ANGLE_SINE || !facing {
+    if turn.abs() > SMALL_ANGLE_SINE || !facing {
         return None;
     }
+    let rounding = rounding_of(r1, r2, c) + at.bow;
     let mut out = Vec::with_capacity(2);
+    // The way round `a` that `b`'s wall falls behind it from `q`: away from `b`'s centre.
+    let way = cross(c, q).signum();
     for s in [1.0, -1.0] {
-        let p = meet(r1, c, r2 + s * tol, q)?;
-        let u = (p - c).normalized()?;
-        let m = c + *u * (r2 + 0.5 * s * tol);
-        let near = (m.to_vec().length() - r1)
-            .abs()
-            .max(((m - c).length() - r2).abs())
+        let mut best: Option<(f64, Point2)> = None;
+        for e in at.ends {
+            let p = meet(r1, e, r2 + s * tol, q)?;
+            let u = (p - e).normalized()?;
+            let m = e + *u * (r2 + 0.5 * s * tol);
+            let far = s * way * fmath::atan2(cross(q, p), q.to_vec().dot(p.to_vec()));
+            if best.is_none_or(|(f, _)| far < f) {
+                best = Some((far, m));
+            }
+        }
+        let (far, m) = best?;
+        if far <= 0.0 {
+            return None;
+        }
+        let off = |e: Point2| ((m - e).length() - r2).abs();
+        let near = at
+            .ends
+            .into_iter()
+            .map(off)
+            .fold((m.to_vec().length() - r1).abs(), f64::max)
             + rounding;
         out.push((m, near));
     }
@@ -298,20 +326,20 @@ fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64,
 pub(super) fn banded(
     (ra, r1): (&Revolution, f64),
     (rb, r2, hb): (&Revolution, f64, f64),
-    c: Point2,
+    at: Sections,
     crossings: &[Point2],
     tol: f64,
     delta: f64,
 ) -> Vec<Point2> {
+    let c = at.c;
     let over = shared(ra, (rb, hb), r2, c, delta);
     if resolved(r1, r2, c, tol, delta, over.as_deref()) {
         return Vec::new();
     }
-    let rounding = rounding_of(r1, r2, c);
     crossings
         .iter()
         .copied()
-        .filter(|&q| ends(r1, r2, c, q, tol, rounding).is_some())
+        .filter(|&q| ends(r1, r2, at, q, tol).is_some())
         .collect()
 }
 
@@ -323,12 +351,13 @@ pub(super) fn banded(
 pub(super) fn holds(
     (ra, r1): (&Revolution, f64),
     (rb, r2, hb): (&Revolution, f64, f64),
-    c: Point2,
+    at: Sections,
     crossings: &[Point2],
     tol: f64,
     delta: f64,
     p: Point2,
 ) -> bool {
+    let c = at.c;
     if resolved(
         r1,
         r2,
@@ -339,10 +368,9 @@ pub(super) fn holds(
     ) {
         return false;
     }
-    let rounding = rounding_of(r1, r2, c);
     let angle_a = |x: Point2| fmath::atan2(x.y, x.x);
     crossings.iter().any(|&q| {
-        let Some([(m0, _), (m1, _)]) = ends(r1, r2, c, q, tol, rounding) else {
+        let Some([(m0, _), (m1, _)]) = ends(r1, r2, at, q, tol) else {
             return false;
         };
         let (lo, hi) = span(&angle_a, q, m0, m1);
@@ -355,17 +383,18 @@ pub(super) fn holds(
 /// The bands of two cylinders whose axes are parallel within the tolerance (`delta` the
 /// tilt's reach), cut `ha` and `hb` up their axes, `crossings` the meeting points of their
 /// cross-sections (in `a`'s axes,
-/// `c` `b`'s centre there): module docs. `None` where the heights both extents share are
+/// `at` `b`'s centres): module docs. `None` where the heights both extents share are
 /// undecided (every crossing then stays plain, as before).
 pub(super) fn bands(
     (a, ra, r1, ha): (&Surface, &Revolution, f64, f64),
     (b, rb, r2, hb): (&Surface, &Revolution, f64, f64),
-    c: Point2,
+    at: Sections,
     crossings: &[Point2],
     clip: &Clip<'_>,
     tol: f64,
     delta: f64,
 ) -> Option<Banded> {
+    let c = at.c;
     let mut out = Banded {
         overlaps: Vec::new(),
         curves: Vec::new(),
@@ -386,7 +415,6 @@ pub(super) fn bands(
         fmath::atan2(l[1], l[0])
     };
     // The exact route resolves the pair, or the band answers ([`resolved`]).
-    let rounding = rounding_of(r1, r2, c);
     if resolved(
         r1,
         r2,
@@ -399,8 +427,7 @@ pub(super) fn bands(
         return Some(out);
     }
     for (i, &q) in crossings.iter().enumerate() {
-        // The walls lean by up to `delta` off the section the ends are placed in.
-        let Some([(m0, n0), (m1, n1)]) = ends(r1, r2, c, q, tol, rounding + delta) else {
+        let Some([(m0, n0), (m1, n1)]) = ends(r1, r2, at, q, tol) else {
             out.plain.push(i);
             continue;
         };
