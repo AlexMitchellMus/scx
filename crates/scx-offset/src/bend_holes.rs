@@ -63,6 +63,7 @@ use scx_surface::{Cylinder, Surface, recognize};
 use crate::error::{HoleWhy, OffsetDefect, OffsetError, OffsetUnsupported};
 use crate::join::Offset;
 use crate::margin::outward_sign;
+use crate::read_nets::OwnSurfaces;
 use crate::shell::solid_boolean;
 use crate::standing::{beside, renamed, tangent};
 
@@ -1482,6 +1483,7 @@ pub(crate) struct Filled {
 /// [`HoleWhy::Fill`] where a hole does not fill; a stop and a spent budget.
 pub(crate) fn filled(
     body: &Brep,
+    own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
@@ -1541,7 +1543,7 @@ pub(crate) fn filled(
         .iter()
         .flat_map(|&r| cut.changes.faces.kept(r))
         .collect();
-    if !crate::blends::follow_asks(&cut.body, &on, offsetting, &stood, cx)? {
+    if !crate::blends::follow_asks(&cut.body, own, &on, offsetting, &stood, cx)? {
         return Ok(None);
     }
     let far = travel(&cut.body, &on, &stood, reads(cx));
