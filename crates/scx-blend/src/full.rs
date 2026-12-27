@@ -92,6 +92,12 @@ const KEEP: f64 = 0.5;
 
 /// The share of a curved edge below which a stretch whose extent is not read is not halved again.
 const SHORTEST: f64 = 1.0 / 1024.0;
+/// The part of [`Under::near`] to which a place and a depth are followed where a curve passes an
+/// end of the run, as the wall's reach is compared strictly.
+const SETTLED: f64 = 1e-5;
+/// The most pieces of a curve that are read for its depths under a run: one that runs along the
+/// end of the run has no end of pieces that may be on either side.
+const MOST: usize = 4096;
 
 /// The sine of the angle within which two walls are parallel but for their numbers' rounding.
 const PARALLEL: f64 = 1e-12;
@@ -779,7 +785,7 @@ impl Corner {
                 if deep.lo < limit && limit <= deep.hi {
                     unsure = Some(e.id());
                 }
-                deepest = Ivl::new(deepest.lo.max(deep.lo), deepest.hi.max(deep.hi));
+                deepest = pointwise_max(deepest, deep);
                 // The edges leaving the ends of the run trim the round. They count for
                 // the greatest depth above, but their zero depth at the corner is no limit.
                 if e.ends().iter().any(|v| ends_of_run.contains(v)) {
@@ -1256,11 +1262,14 @@ impl Under {
         Ok(out)
     }
 
-    /// Both extrema of a curve can lie past the ends. Halve a piece that crosses an end until
-    /// it is inside, outside, cannot change either bound or is one point to `near`, for all that
-    /// is known of it. The least and the greatest depth, each enclosed. `None` where a piece's
-    /// extent is not read.
-    // perf: two reads of a piece's outermost points, some twenty halvings at each place
+    /// The least and the greatest depth of the curve under the run, each enclosed: a point under
+    /// the run attains the inner side, and nothing there is past the outer one. Both extrema of a
+    /// curve can lie past the ends, so a piece that crosses an end is halved until it is inside,
+    /// outside, cannot be past what is attained, or is [`SETTLED`]. What is left of it widens the
+    /// outer sides by all of its depths, and only its points that are surely under the run count
+    /// as attained: with none, the inner sides stay infinite. `None` where a piece's extent is
+    /// not read, or past [`MOST`] pieces.
+    // perf: two reads of a piece's outermost points, some forty halvings at each place
     // where the curve passes an end, with closed forms on circles and ellipses
     fn curve_depths(
         &self,
@@ -1272,12 +1281,17 @@ impl Under {
         let [from, to] = self.stretch;
         let [mut least, mut greatest] = NO_DEPTHS.map(Ivl::from);
         let shortest = interval.length() * SHORTEST;
+        let spans = [self.along, self.down];
+        let inside = |[left, right]: [Ivl; 2]| left.lo >= from && right.hi <= to;
         let mut pieces = vec![[interval.min(), interval.max()]];
+        let mut read = 0_usize;
         while let Some([lo, hi]) = pieces.pop() {
-            budget.charge(1).map_err(FullError::Exhausted)?;
-            stop.check()?;
-            let spans = [self.along, self.down];
-            let [Some([left, right]), Some([high, low])] =
+            pay(1, budget, stop)?;
+            read += 1;
+            if read > MOST {
+                return Ok(None);
+            }
+            let [Some(places), Some([high, low])] =
                 self.spans(curve, [lo, hi], spans, budget, stop)?
             else {
                 let Some(two) = halves(lo, hi).filter(|_| hi - lo > shortest) else {
@@ -1286,23 +1300,44 @@ impl Under {
                 pieces.extend(two);
                 continue;
             };
+            let [left, right] = places;
             if right.hi < from || left.lo > to {
                 continue;
             }
-            if high.lo >= least.lo && low.hi <= greatest.hi {
+            if high.lo >= least.hi && low.hi <= greatest.lo {
                 continue;
             }
-            let inside = left.lo >= from && right.hi <= to;
-            let point = right.lo - left.hi <= self.near && low.lo - high.hi <= self.near;
-            if let Some(two) = halves(lo, hi).filter(|_| !inside && !point) {
-                pieces.extend(two);
-            } else {
+            if inside(places) {
                 least = least.pointwise_min(high);
-                greatest = Ivl::new(greatest.lo.max(low.lo), greatest.hi.max(low.hi));
+                greatest = pointwise_max(greatest, low);
+                continue;
+            }
+            let settled = SETTLED * self.near;
+            let small = right.hi - left.lo <= settled && low.hi - high.lo <= settled;
+            if let Some(two) = halves(lo, hi).filter(|_| !small) {
+                pieces.extend(two);
+                continue;
+            }
+            least.lo = least.lo.min(high.lo);
+            greatest.hi = greatest.hi.max(low.hi);
+            for t in [lo, hi] {
+                pay(1, budget, stop)?;
+                if let [Some(places), Some([high, low])] =
+                    self.spans(curve, [t, t], spans, budget, stop)?
+                    && inside(places)
+                {
+                    least = least.pointwise_min(high);
+                    greatest = pointwise_max(greatest, low);
+                }
             }
         }
         Ok(Some([least, greatest]))
     }
+}
+
+/// The greater of the two numbers `a` and `b` enclose.
+fn pointwise_max(a: Ivl, b: Ivl) -> Ivl {
+    Ivl::new(a.lo.max(b.lo), a.hi.max(b.hi))
 }
 
 /// The two halves of a stretch of a curve. `None` where no number lies between its ends: one of
@@ -1512,6 +1547,96 @@ mod tests {
                 let level = under.curve_level(&curve, &over, depth, &mut budget, &stop);
                 let met = level.unwrap().map(|met| !met.is_empty());
                 assert_eq!(met, is_read.then_some(true), "{out} [{a}, {b}] at {depth}");
+            }
+        }
+    }
+
+    /// An edge that leaves the run at the place 5.99999, `10 u + 10 u^2` deep at `10 u`, or as it
+    /// is with weights: its deepest point under the run is there, though the edge goes on down to
+    /// 20. Where the knots leave no parameter near that place, only what is under the run counts
+    /// as reached, and the rest as possible. The same run backwards and upside down, where it is
+    /// the least depth, and wholly under the run, where every knot vector gives 0 and 20.
+    #[test]
+    fn a_curve_is_no_deeper_under_the_run_than_its_part_there() {
+        let as_down = |depths: [Ivl; 2], down: bool| {
+            let [least, greatest] = depths;
+            // upside down, as depths below 20
+            let turned = |x: Ivl| Ivl::from(20.0) - x;
+            if down {
+                [least, greatest]
+            } else {
+                [turned(greatest), turned(least)]
+            }
+        };
+        let step = f64::EPSILON;
+        for (weights, want) in [
+            (None, 9.599_978_000_01),
+            (Some(vec![1.0, 2.0, 1.0]), 8.860_977_968_46),
+        ] {
+            for (a, b, attained) in [
+                (0.0, 1.0, None),
+                (1.0, 1.0 + 3.0 * step, Some(true)),
+                (1.0, 1.0 + step, Some(false)),
+            ] {
+                for (backwards, down) in
+                    [(false, true), (true, true), (false, false), (true, false)]
+                {
+                    let mut points = [(0.0, 0.0), (5.0, 5.0), (10.0, 20.0)]
+                        .map(|(x, y)| [x, if down { y } else { 20.0 - y }, 0.0]);
+                    if backwards {
+                        points.reverse();
+                    }
+                    let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+                    let n = NurbsCurve::<3>::new(knots, points.to_vec(), weights.clone());
+                    let curve = Curve::from(n.unwrap());
+                    let over = Extent1d::new(a, b).unwrap();
+                    let read = |stretch: [f64; 2]| {
+                        let under = Under {
+                            at: Point3::ORIGIN,
+                            along: Vec3::new(1.0, 0.0, 0.0),
+                            down: Vec3::new(0.0, 1.0, 0.0),
+                            stretch,
+                            near: NEAR * ZONE,
+                        };
+                        let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+                        let got = under.curve_depths(&curve, &over, &mut budget, &stop);
+                        got.unwrap().map(|got| as_down(got, down))
+                    };
+                    let what = format!("{weights:?} [{a}, {b}] {backwards} {down}");
+                    let clipped = read([ZONE, 6.0 - ZONE]);
+                    // the slope of a weighted piece that no parameter parts is not known to
+                    // keep its sign, but for the three steps read forwards
+                    let is_read = weights.is_none() || a == 0.0 || (b - a > step && !backwards);
+                    assert_eq!(clipped.is_some(), is_read, "{what}");
+                    let Some([least, greatest]) = clipped else {
+                        continue;
+                    };
+                    assert!(greatest.lo <= want + 1e-9, "{what}: {greatest:?}");
+                    assert!(want - 1e-9 <= greatest.hi, "{what}: {greatest:?}");
+                    assert!(
+                        least.lo <= 2.1e-5 && 0.9e-5 <= least.hi,
+                        "{what}: {least:?}"
+                    );
+                    match attained {
+                        None => assert!(greatest.hi - greatest.lo < 1e-10, "{what}: {greatest:?}"),
+                        // the parameter at a third is under the run, the next is not
+                        Some(true) => {
+                            assert!(
+                                greatest.lo > 3.0 && greatest.hi > 9.0,
+                                "{what}: {greatest:?}"
+                            );
+                        }
+                        Some(false) => {
+                            assert_eq!(greatest.lo, f64::NEG_INFINITY, "{what}: {greatest:?}");
+                            assert!(greatest.hi >= 20.0, "{what}: {greatest:?}");
+                        }
+                    }
+                    let [least, greatest] = read([-1.0, 11.0]).unwrap();
+                    for (got, want) in [(least, 0.0), (greatest, 20.0)] {
+                        assert!(got.lo <= want && want <= got.hi, "{what}: {got:?}");
+                        assert!(got.hi - got.lo < 1e-12, "{what}: {got:?}");
+                    }
+                }
             }
         }
     }
