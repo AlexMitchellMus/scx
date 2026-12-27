@@ -172980,3 +172980,28 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+- **Before:** a cup with a notch in its rim, beside the wall's seam. The inset moves the notch's corner past the seam. The seam's end stood on an arc of the rim that is then gone, and the replacement was refused (`SeamPassed`). A wall whose seam stands alone was then turned clear of the notch and the replacement run again. The wall's seam of a cup with a rounded bottom stands on the round's and is not turned, so the four walls asked were refused.
+- **Now** (`scx_local::replace::seam_end`): the seam stays where it is, and its end goes on along the outline of its face. The rim's two arcs become one from the corner that passed, and the edge the seam now meets (the notch's floor, or the rim where a notch shrinks) is cut there. So too where the seam stood at the notch's corner, and where the corner lands on the seam. Decided from the moved curves and corners before anything is built.
+- pin `periodic_boundary_end`, `reconstruct_periodic_boundaries` -> `Work::seam_ends`, `seam_end::build` (replaced). Traced at 0b976da3bc with the seam 10 degrees from the notch: the four walls ask `periodic_boundary_end`, and no boundary plan is applied. The pin goes through the offset twice, its seams turned in between (`seams_clear_of_loops`), and builds on the second. Here no seam is turned for them.
+- Only a straight seam (a cylinder's or cone's ruling), followed the way the old one ran, and only where it meets its outline once. A side of the notch that lies along the seam is one meeting: each corner on it is joined to the next by a straight edge. A second meeting beyond, or a seam that leaves its face whole, is refused as before, and a wall whose seam turns is tried again as before. A seam on a circle keeps its old path: both ways round lead to its old end.
+- Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
+- Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
+- sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+
+## PF10096 as built (12-27): two linked rings, by their spines (PR #737, N3MI-DG)
+
+- **Before:** `contact` and `faces_contact` closed two linked rings, equally near all round a circle, only cell by cell: a million units left every gap open.
+- **Now** (`scx_bodyq::contact::tube`): a cell of a sphere or ring torus is bounded by the distance of the spines less the radii, against another such cell or a piece of an
+  exact circle; a ball inside a ring's tube, or round a ring, by the larger radius less the greatest distance. A ring inside another ring's tube is still left to the cells.
+- Two circles' least distance is proved by a best-first split of one circle's angle. 1.3 million arcs in eight families (sizes 1e-3 to 1e6 mm, up to 1e5 mm from the origin, turned;
+  nearly coaxial, touching, crossing, through the other's axis) were held against 106-bit arithmetic: none is over the true distance by more than 2.8 roundings of the coordinates, and 64 are taken off.
+- **The split is charged**, 64 arcs a unit (at most 1,024 for each two faces or edges), and ends with the budget or the stop.
+- 3,200 random pairs (rings, balls, cut rings and balls, seats, rods; touching, crossing and a hair apart; 20,000 units) against main: none of the 13,176 brackets judged is false.
+  Interference decides 123 it did not, in Prove and Sample alike. One pair 1e-6 mm apart needs 24,419 units where main took 19,096.
+- Instructions: a chain of 40 rings, each against each, 85.3e9 before; two linked rings 0.1 mm apart ran out after 139e9 before. 40 balls in a race are as before (6.87e9).
+- **`interference`** stopped at any bracket as wide as the coincidence that held it, so two rings 1e-6 mm apart, which main called touching for want of a lower bound, would have been refused
+  `AtCoincidence`, as a ball that near a ring was before. It goes on now until the bracket is a quarter of the coincidence wide.
+- The pin bounds such pairs by boxes and hulls alone, up to 2^18 pairs; it has nothing of the kind to port.
+- Tests: `contact_tube` (scx-bodyq), `contact::tube::tests`, `interference::a_gap_well_under_the_coincidence_is_touching`, `a_gap_at_the_coincidence_is_refused_within_the_budget`.
+- sampled: none. retries: none. slow-downs: the split, up to 1,024 units for each two faces or edges that are rings or circles.
