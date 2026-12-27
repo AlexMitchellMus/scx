@@ -336,6 +336,10 @@
 //! bands and the asks. Faces of shells apart are asked as before, since they may touch along such
 //! a rim.
 //!
+//! Two pieces of nets are last tried against a plane between them, any way it stands: the strips
+//! beside a curved shared edge have boxes many times their own size, which meet those of most
+//! pieces of the other face ([`hulls`], row PF7284).
+//!
 //! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
 //! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
 //! turn its circles' arcs are enclosed by, 0.0064 of a turn past its trim. An ask's box that
@@ -851,6 +855,7 @@ mod crease_end;
 mod cusp;
 mod fan;
 mod fitted;
+mod hulls;
 mod narrow;
 mod necked;
 mod node;
@@ -4040,6 +4045,7 @@ fn pair<'n, 'b: 'n>(
             bare.unwrap_or([Accuracy::ZERO; 2]),
             Length::from_mm(within.mm().min(res.zone().mm())),
         );
+        let mut pieces = hulls::Pieces::default();
         for (ea, eb) in formed {
             // A box whose image lies in a proved ball (module doc, "Corners decided first"),
             // or that holds no point of its face (module doc, "Outside the face"), leaves no
@@ -4080,6 +4086,16 @@ fn pair<'n, 'b: 'n>(
                 // perf: the net's clipped hulls once more for each ask left between a net and
                 // a cone (row PF1992)
                 match apart_across_meridian([sa, sb], [ea, eb], reach, budget, stop) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(h) => return halt(h, open, out),
+                }
+            }
+            // Two pieces of nets with a plane between them (module doc, "Asks apart").
+            // perf: PF7284: each piece's patches once a pair of faces, and up to 64 pairs of them an ask;
+            // it takes the place of the intersector's ask where it proves the pair.
+            if !refused_at_once {
+                match pieces.apart([sa, sb], [ea, eb], reach, budget, stop) {
                     Ok(true) => continue,
                     Ok(false) => {}
                     Err(h) => return halt(h, open, out),

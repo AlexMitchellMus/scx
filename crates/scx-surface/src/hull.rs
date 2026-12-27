@@ -7,13 +7,14 @@
 //! The hulls themselves ([`Hull`], [`Hulls`]) and the certified Bézier extraction they read
 //! ([`scx_nurbs_surface::bezier`]) live with the NURBS surface, which keeps them.
 
+use core::cmp::Ordering;
 use std::sync::Arc;
 
 use scx_num::extent2d::Extent2d;
 
-use scx_nurbs_surface::NurbsSurface;
-use scx_nurbs_surface::bezier::patches_over;
+use scx_nurbs_surface::bezier::{patches_over, patches_within};
 pub use scx_nurbs_surface::hull::{Hull, Hulls};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -99,6 +100,67 @@ impl Surface {
 }
 
 impl Surface {
+    /// The Bézier patches of a NURBS surface, or of a procedural surface's net with its pad, over
+    /// `uv` alone: together their hulls hold the surface over all of `uv`. Along a direction the net
+    /// repeats in, `uv` may lie on any copy of it, and each patch is given on the net's own
+    /// ([`NurbsSurface::turned_home`], the rounding of the move covered). `None` for the analytic
+    /// kinds, and where `uv` has no width or runs past the domain of a net that does not repeat.
+    #[must_use]
+    pub fn bezier_parts_over(&self, uv: &Extent2d) -> Option<Vec<BezierPatch>> {
+        let (n, pad) = net_of(self)?;
+        let (us, gap_u) = home_parts(n, ParamAxis::U, uv.x_min(), uv.x_max())?;
+        let (vs, gap_v) = home_parts(n, ParamAxis::V, uv.y_min(), uv.y_max())?;
+        let pad = if gap_u + gap_v > 0.0 {
+            (Ivl::from(pad) + Ivl::from(gap_u) + Ivl::from(gap_v)).hi
+        } else {
+            pad
+        };
+        let mut out = Vec::new();
+        for &(a, b) in &us {
+            for &(c, d) in &vs {
+                let part = Extent2d::from_bounds(a, c, b, d)?;
+                let patches = patches_within(n, &part)?;
+                out.extend(patches.into_iter().map(|patch| BezierPatch { patch, pad }));
+            }
+        }
+        Some(out)
+    }
+}
+
+/// `lo..hi` along `axis` as intervals of the net's own domain that hold every parameter of it moved
+/// home by whole periods, and how far apart the net's two sides at the cut are, where they were
+/// moved: a point on the cut is read from one side of it, and its interval may hold the other.
+/// `None` where there is no such cover ([`Surface::bezier_parts_over`]).
+fn home_parts(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    lo: f64,
+    hi: f64,
+) -> Option<(Vec<(f64, f64)>, f64)> {
+    let (a, b) = n.knot_vector(axis).ends();
+    if lo.partial_cmp(&hi) != Some(Ordering::Less) {
+        return None;
+    }
+    if a <= lo && hi <= b {
+        return Some((vec![(lo, hi)], 0.0));
+    }
+    n.period(axis)?;
+    let gap = n.cut_gap(axis)?;
+    let copies = n.copies_met(axis, lo, hi)?;
+    let mut out = Vec::new();
+    // One copy more each way: an end on the cut may be past it by the rounding of its move.
+    #[allow(clippy::cast_precision_loss)]
+    for m in (copies.start() - 1..=copies.end() + 1).map(|m| m as f64) {
+        let from = n.turned_home(axis, m, Ivl::from(lo)).lo.max(a);
+        let to = n.turned_home(axis, m, Ivl::from(hi)).hi.min(b);
+        if from < to {
+            out.push((from, to));
+        }
+    }
+    (!out.is_empty()).then_some((out, gap))
+}
+
+impl Surface {
     /// The one patch of [`Surface::bezier_patches`] whose knot-span rectangle holds `uv`, the
     /// same bits as there, made alone and kept with the net
     /// ([`NurbsSurface::kept_patch_holding`]): for a caller that reads a few patches of a net of
@@ -175,6 +237,12 @@ impl BezierPatch {
     pub fn uv(&self) -> Option<Extent2d> {
         let p = &self.patch;
         Extent2d::from_bounds(p.lo.x, p.lo.y, p.hi.x, p.hi.y)
+    }
+
+    /// The patch's degrees along `u` and `v`.
+    #[must_use]
+    pub const fn degrees(&self) -> (usize, usize) {
+        self.patch.degrees
     }
 
     /// The patch's certified hull; `None` where a weight is not provably positive or a value
@@ -295,6 +363,45 @@ mod tests {
 
     fn whole() -> Extent2d {
         Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| panic!("box"))
+    }
+
+    /// PF7284: a box on any copy of a closed net, over its cut too, is covered by the parts given:
+    /// each point of it lies in the hull of one, by the ranges along four directions. A box past the end of a net that
+    /// does not repeat has none.
+    #[test]
+    fn the_parts_over_a_box_hold_it_on_every_copy_of_a_closed_net() {
+        let Surface::Nurbs(n) = torus_nurbs() else {
+            panic!("a net")
+        };
+        let open = Surface::Nurbs(Arc::clone(&n));
+        let past = Extent2d::from_bounds(-0.4, 0.2, 0.3, 0.6).unwrap_or_else(|| panic!("box"));
+        assert!(open.bezier_parts_over(&past).is_none());
+        let closed = Surface::Nurbs(n.with_smooth_periods());
+        let dirs = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::new(1.0, -2.0, 0.7)];
+        for (a, b, c, d) in [
+            (0.1, 0.2, 0.3, 0.9),
+            (-1.0, 0.0, -1.0, 0.0),
+            (-0.4, 0.3, 0.2, 0.6),
+            (7.3, 7.9, -3.2, -2.7),
+        ] {
+            let uv = Extent2d::from_bounds(a, c, b, d).unwrap_or_else(|| panic!("box"));
+            let parts = (closed.bezier_parts_over(&uv)).unwrap_or_else(|| panic!("parts"));
+            let hulls: Vec<Hull> = parts.iter().filter_map(BezierPatch::hull).collect();
+            assert_eq!(hulls.len(), parts.len());
+            for i in 0..=12 {
+                for j in 0..=12 {
+                    let at = |lo: f64, hi: f64, k: i32| lo + (hi - lo) * f64::from(k) / 12.0;
+                    let p = closed.point(Point2::new(at(a, b, i), at(c, d, j)));
+                    let held = hulls.iter().any(|h| {
+                        dirs.iter().all(|&d| {
+                            let (r, x) = (h.range_along(d), (p - Point3::ORIGIN).dot(d));
+                            r.lo - 1e-12 <= x && x <= r.hi + 1e-12
+                        })
+                    });
+                    assert!(held, "{uv:?} {i} {j}");
+                }
+            }
+        }
     }
 
     fn torus_nurbs() -> Surface {

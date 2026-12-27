@@ -1,0 +1,390 @@
+// Written for solidcorex. Apache-2.0.
+//! Two pieces of net surfaces told apart by a plane between them (row PF7284).
+//!
+//! The boxes of two pieces may meet although the pieces do not: a long thin strip beside a
+//! face, turned across the axes, has a box many times its own size. Along the valley of two
+//! spindles nearly all of the tens of thousands of asks left after the bands were such pairs,
+//! and each went through the whole crossing search to come back empty.
+//!
+//! **The proof.** A rational Bézier patch with positive weights lies in the convex hull of its
+//! control points, and [`Hull`] holds those as boxes: the weights are checked, the rounding of
+//! every cut is in them, and so is the distance of a procedural surface from the net that
+//! stands for it. Where the two hulls' ranges along one direction are further apart than the
+//! reach, rounded outward, no point of one piece is within the reach of a point of the other.
+//! Any direction proves; plain floats choose which one is tried. Where none does, the longer
+//! patch is halved and both halves are asked, [`PAIRS`] pairs at most.
+//!
+//! What is not told apart is asked of the intersector as before.
+
+use core::cell::OnceCell;
+use std::collections::BTreeMap;
+
+use scx_num::{
+    budget::{Budget, Stop},
+    extent2d::Extent2d,
+    interval::Ivl,
+    vector3d::Vec3,
+};
+use scx_surface::{BezierPatch, Hull, Surface};
+
+use super::{BoxKey, Halt, box_key, spend};
+
+/// The most pairs of patches looked at for one pair of pieces: a bound on the work, not a
+/// tolerance.
+const PAIRS: usize = 64;
+
+/// One Bézier patch of a piece, its hull and what the choice of a direction reads.
+struct Patch {
+    net: BezierPatch,
+    hull: Hull,
+    /// The control points' middles: only what chooses a direction reads them.
+    points: Vec<Vec3>,
+    centre: Vec3,
+    /// How long the patch is along `u` and along `v`, as its corners say.
+    long: [f64; 2],
+    /// The patch's own directions: its normal, and across each of its sides in its plane.
+    ways: Vec<Vec3>,
+    halves: OnceCell<Option<Box<[Patch; 2]>>>,
+}
+
+impl Patch {
+    /// `None` where the patch has no certified hull.
+    fn of(patch: BezierPatch) -> Option<Self> {
+        let hull = patch.hull()?;
+        let points: Vec<Vec3> = (hull.points().iter())
+            .map(|p| Vec3::new(p[0].mid(), p[1].mid(), p[2].mid()))
+            .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let centre = points.iter().fold(Vec3::ZERO, |c, p| c + *p) * (1.0 / points.len() as f64);
+        let (p, q) = patch.degrees();
+        let at = |i: usize, j: usize| points.get(i * (q + 1) + j).copied();
+        let corners = [at(0, 0)?, at(p, 0)?, at(p, q)?, at(0, q)?];
+        let [a, b, c, d] = corners;
+        let long = [
+            (b - a).length().max((c - d).length()),
+            (d - a).length().max((c - b).length()),
+        ];
+        let mut ways = Vec::with_capacity(5);
+        if let Some(n) = hull.axis() {
+            ways.push(n);
+            ways.extend([b - a, c - b, d - c, a - d].map(|side| side.cross(n)));
+        }
+        Some(Self {
+            net: patch,
+            hull,
+            points,
+            centre,
+            long,
+            ways,
+            halves: OnceCell::new(),
+        })
+    }
+
+    fn size(&self) -> f64 {
+        let [u, v] = self.long;
+        u.max(v)
+    }
+
+    fn halves(&self) -> Option<&[Self; 2]> {
+        let made = self.halves.get_or_init(|| {
+            let [u, v] = self.long;
+            let (x, y) = self.net.halves(u >= v);
+            Some(Box::new([Self::of(x)?, Self::of(y)?]))
+        });
+        made.as_deref()
+    }
+
+    /// Whether every point of `self` is proved further than `reach` from every point of `o`.
+    fn apart(&self, o: &Self, reach: f64) -> bool {
+        let mut own = Vec::with_capacity(4);
+        if let (Some(&n), Some(&m)) = (self.ways.first(), o.ways.first()) {
+            let across = n.cross(m);
+            own.extend([across, across.cross(n), across.cross(m)]);
+        }
+        own.push(o.centre - self.centre);
+        // the gap a direction seems to leave, as a length
+        let seems = |d: Vec3| {
+            let range = |points: &[Vec3]| {
+                points
+                    .iter()
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                        let x = p.dot(d);
+                        [lo.min(x), hi.max(x)]
+                    })
+            };
+            let ([a, b], [c, e]) = (range(&self.points), range(&o.points));
+            (c - b).max(a - e) / d.length()
+        };
+        let best = (self.ways.iter().chain(&o.ways).chain(&own))
+            .map(|&d| (d, seems(d)))
+            .filter(|(_, gap)| *gap > reach)
+            .max_by(|x, y| x.1.total_cmp(&y.1));
+        best.is_some_and(|(d, _)| gap(&self.hull, &o.hull, d) > reach)
+    }
+}
+
+/// A length no pair of points of the two hulls is nearer to each other than, by their ranges along
+/// `d`; negative or NaN where the ranges tell nothing.
+fn gap(a: &Hull, b: &Hull, d: Vec3) -> f64 {
+    let (x, y) = (a.range_along(d), b.range_along(d));
+    let between = (Ivl::from(y.lo) - Ivl::from(x.hi))
+        .lo
+        .max((Ivl::from(x.lo) - Ivl::from(y.hi)).lo);
+    let [dx, dy, dz] = [d.x, d.y, d.z].map(Ivl::from);
+    let long = (dx * dx + dy * dy + dz * dz).sqrt();
+    if between > 0.0 && long.hi.is_finite() {
+        (Ivl::from(between) / Ivl::from(long.hi)).lo
+    } else {
+        -1.0
+    }
+}
+
+/// The patches of one pair of faces' pieces, each made once however many asks it is in.
+#[derive(Default)]
+pub(super) struct Pieces {
+    sides: [BTreeMap<BoxKey, Option<Vec<Patch>>>; 2],
+}
+
+/// The patches of `s` over `uv`, from `kept` where they are there; `None` where they have no
+/// certified hulls.
+fn patches<'k>(
+    kept: &'k mut BTreeMap<BoxKey, Option<Vec<Patch>>>,
+    s: &Surface,
+    uv: Extent2d,
+) -> Option<&'k [Patch]> {
+    let made = kept.entry(box_key(uv)).or_insert_with(|| {
+        let parts = s.bezier_parts_over(&uv)?;
+        parts.into_iter().map(Patch::of).collect()
+    });
+    made.as_deref()
+}
+
+impl Pieces {
+    /// Whether every point of `surfaces[0]` over `boxes[0]` is proved further than `reach` from
+    /// every point of `surfaces[1]` over `boxes[1]`. `false` proves nothing.
+    pub(super) fn apart(
+        &mut self,
+        surfaces: [&Surface; 2],
+        boxes: [Extent2d; 2],
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Halt> {
+        // Only nets have hulls.
+        let net = |s: &Surface| matches!(s, Surface::Nurbs(_) | Surface::Procedural(_));
+        if !surfaces.into_iter().all(net) {
+            return Ok(false);
+        }
+        let ([sa, sb], [ea, eb], [first, second]) = (surfaces, boxes, &mut self.sides);
+        let (Some(a), Some(b)) = (patches(first, sa, ea), patches(second, sb, eb)) else {
+            return Ok(false);
+        };
+        if a.is_empty() || b.is_empty() || a.len() * b.len() > PAIRS {
+            return Ok(false);
+        }
+        let mut todo: Vec<(&Patch, &Patch)> = Vec::new();
+        for x in a {
+            todo.extend(b.iter().map(|y| (x, y)));
+        }
+        let mut left = PAIRS;
+        while let Some((x, y)) = todo.pop() {
+            if left == 0 {
+                return Ok(false);
+            }
+            spend(budget, stop)?;
+            left -= 1;
+            if x.apart(y, reach) {
+                continue;
+            }
+            // more waiting than may still be looked at: they are not all told apart
+            if todo.len() + 2 > left {
+                return Ok(false);
+            }
+            let first = x.size() >= y.size();
+            let Some([p, q]) = (if first { x } else { y }).halves() else {
+                return Ok(false);
+            };
+            todo.extend(if first {
+                [(p, y), (q, y)]
+            } else {
+                [(x, p), (x, q)]
+            });
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::Torus;
+
+    use super::*;
+
+    const REACH: f64 = 1e-5;
+
+    /// A net of one patch, 2 x 2, its rows of three points along `u`, and the middle weight.
+    fn net(rows: [[[f64; 3]; 3]; 3], weight: f64) -> Surface {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = Net::new(3, 3, rows.concat()).unwrap();
+        let mut w = vec![1.0; 9];
+        w[4] = weight;
+        let weights = Net::new(3, 3, w).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), points, Some(weights)).unwrap(),
+        ))
+    }
+
+    /// A strip 0.1 wide along the diagonal of the square of side 10 in `z = 0`, moved `off` across
+    /// itself in the plane, its middle row `bulge` high.
+    fn strip(off: f64, bulge: f64, weight: f64) -> Surface {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        net(
+            [0.0, 5.0, 10.0].map(|t| {
+                [0.0, 0.05, 0.1].map(|w| {
+                    let across = (off + w) * h;
+                    let z = if t == 5.0 { bulge } else { 0.0 };
+                    [t - across, t + across, z]
+                })
+            }),
+            weight,
+        )
+    }
+
+    fn whole() -> Extent2d {
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()
+    }
+
+    fn ask(a: &Surface, b: &Surface, budget: &mut Budget) -> Result<bool, Halt> {
+        let stop = Stop::new();
+        Pieces::default().apart([a, b], [whole(); 2], REACH, budget, &stop)
+    }
+
+    #[test]
+    fn strips_whose_boxes_meet_are_told_apart_past_the_reach_and_not_within_it() {
+        let a = strip(0.0, 0.0, 1.0);
+        for (gap, parted) in [
+            (1.0, true),
+            (1.01 * REACH, true),
+            (0.99 * REACH, false),
+            (0.0, false),
+            (-0.05, false),
+        ] {
+            let b = strip(0.1 + gap, 0.0, 1.0);
+            for (x, y) in [(&a, &b), (&b, &a)] {
+                let boxes = [x, y].map(|s| s.box_over(whole()));
+                assert!(!super::super::boxes_apart(boxes[0], boxes[1], REACH));
+                let got = ask(x, y, &mut Budget::unlimited());
+                assert!(matches!(got, Ok(p) if p == parted), "{gap}: {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bent_pair_no_plane_parts_whole_is_told_apart_in_halves() {
+        // two arches of one shape, one over the other by less than the arch is high
+        let (a, b) = (strip(0.0, 4.0, 1.0), {
+            let h = core::f64::consts::FRAC_1_SQRT_2;
+            net(
+                [0.0, 5.0, 10.0].map(|t| {
+                    [0.0, 0.05, 0.1].map(|w| {
+                        let z = if t == 5.0 { 4.3 } else { 0.3 };
+                        [t - w * h, t + w * h, z]
+                    })
+                }),
+                1.0,
+            )
+        });
+        let mut budget = Budget::unlimited();
+        let got = ask(&a, &b, &mut budget);
+        assert!(matches!(got, Ok(true)), "{got:?}");
+        assert!(
+            (3..=PAIRS as u64).contains(&budget.used()),
+            "{}",
+            budget.used()
+        );
+    }
+
+    #[test]
+    fn a_net_with_no_hull_is_told_from_nothing() {
+        // a box past the net's domain (a net with a weight that is not positive is never made)
+        let a = strip(0.0, 0.0, 1.0);
+        let far = strip(5.0, 0.0, 1.0);
+        let past = Extent2d::from_bounds(0.5, 0.0, 1.5, 1.0).unwrap();
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let mut pieces = Pieces::default();
+        let got = pieces.apart([&a, &far], [past, whole()], REACH, &mut budget, &stop);
+        assert!(matches!(got, Ok(false)), "{got:?}");
+    }
+
+    /// A closed net's box over its cut, or whole periods from its own copy, is read where it lies: a
+    /// sheet clear of the tube there is told apart, one that crosses it there never is.
+    #[test]
+    fn a_box_over_the_cut_or_on_another_copy_is_told_from_what_is_there() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let (r, tube) = (Length::from_mm(3.0), Length::from_mm(1.0));
+        let ring = Torus::new(frame, r, tube, Sense::Forward).unwrap();
+        let n = Arc::new(ring.to_nurbs(&whole()).unwrap()).with_smooth_periods();
+        let ends = [ParamAxis::U, ParamAxis::V].map(|x| n.knot_vector(x).ends());
+        let ring = Surface::Nurbs(n);
+        // the ring over a twentieth of a turn about `turns` from its start, all round the tube
+        let part = |turns: f64| {
+            let [(a, b), (c, d)] = ends;
+            let at = |t: f64| a + (b - a) * t;
+            Extent2d::from_bounds(at(turns - 0.025), c, at(turns + 0.025), d).unwrap()
+        };
+        let sheet = |x: f64| {
+            net(
+                [-1.0, 0.0, 1.0].map(|y| [-1.0, 0.0, 1.0].map(|z| [x, y, z])),
+                1.0,
+            )
+        };
+        let stop = Stop::new();
+        for (turns, side) in [
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (3.0, 1.0),
+            (0.5, -1.0),
+            (-0.5, -1.0),
+        ] {
+            let uv = part(turns);
+            // the ring's outermost points lie at 4 on that side
+            for (x, parted) in [(4.5, true), (3.9, false), (-3.9, true)] {
+                let b = sheet(x * side);
+                let mut budget = Budget::unlimited();
+                let got =
+                    Pieces::default().apart([&ring, &b], [uv, whole()], REACH, &mut budget, &stop);
+                assert!(matches!(got, Ok(p) if p == parted), "{turns} {x}: {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_crossing_pair_ends_at_the_cap_and_a_spent_budget_or_a_stop_as_itself() {
+        let a = strip(0.0, 0.0, 1.0);
+        let across = net(
+            [0.0, 5.0, 10.0].map(|t| [-1.0, 0.0, 1.0].map(|z| [t, 10.0 - t, z])),
+            1.0,
+        );
+        let mut budget = Budget::unlimited();
+        let got = ask(&a, &across, &mut budget);
+        assert!(matches!(got, Ok(false)), "{got:?}");
+        assert!((2..=PAIRS as u64).contains(&budget.used()));
+        let got = ask(&a, &across, &mut Budget::new(1));
+        assert!(matches!(got, Err(Halt::Exhausted)), "{got:?}");
+        let stop = Stop::new();
+        stop.set();
+        let mut budget = Budget::unlimited();
+        let got = Pieces::default().apart([&a, &across], [whole(); 2], REACH, &mut budget, &stop);
+        assert!(matches!(got, Err(Halt::Cancelled)), "{got:?}");
+    }
+}
