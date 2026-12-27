@@ -20,10 +20,12 @@ use scx_check::{Class, Contacts, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -299,5 +301,60 @@ fn a_round_past_half_the_bar_s_width_builds_a_and_b() {
             vol(&b),
             840.0 - 2.0 * 10.0 * crate::x::crossing_corners(r, 6.0),
         );
+    }
+}
+
+/// A rib 0.5 wide whose walls lean out by unequal angles, rounded to its whole width and to a
+/// hair less and more, in either pick order, turned and far from the origin (row `PF10213`).
+/// There the directions of the two edges differ by a rounding, and their distance was read along
+/// that difference: too short, so the rounds were taken to overlap and one of the two corners was
+/// all that was cut. A corner whose faces turn by `t` loses `r^2 (tan(t / 2) - t / 2)` of the
+/// section.
+#[test]
+fn a_rib_with_unequal_leaning_walls_is_rounded_full_far_from_the_origin() {
+    let turn =
+        Affine::rotation(Point3::new(3.0, -2.0, 7.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let doc = Document::default();
+    let moved = |b: &Brep, map: &Affine| {
+        let mut draft = b.clone().into_draft();
+        draft.transform(map, &doc).unwrap();
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    };
+    let (w, l) = (0.5, 0.75);
+    for degrees in [[45.0_f64, 80.0], [60.0, 70.0], [80.0, 45.0]] {
+        let turns = degrees.map(f64::to_radians);
+        let [a, b] = turns.map(|t| [l * fmath::cos(t), -l * fmath::sin(t)]);
+        let outline = [
+            [-w / 2.0 - a[0], a[1]],
+            [w / 2.0 + b[0], b[1]],
+            [w / 2.0, 0.0],
+            [-w / 2.0, 0.0],
+        ];
+        let rib = extruded(polygon(&outline), &Frame::WORLD, 0.0, l);
+        let edges = edges_where(&rib, |p| {
+            (p.x.abs() - w / 2.0).abs() < 1e-9 && p.y.abs() < 1e-9
+        });
+        assert_eq!(edges.len(), 2);
+        let half = turns.map(|t| fmath::tan(t / 2.0));
+        let full = w / (half[0] + half[1]);
+        let lost: f64 = turns
+            .iter()
+            .zip(half)
+            .map(|(t, tan)| full * full * (tan - t / 2.0) * l)
+            .sum();
+        for far in [0.0, 1e4, 1e5, 1e6] {
+            let off = Affine::translation(Vec3::new(far, -2.0 * far, 1.5 * far));
+            let there = moved(&moved(&rib, &turn), &off);
+            for hair in [-1e-9, 0.0, 1e-9] {
+                let r = full * (1.0 + hair);
+                let what = format!("{degrees:?}, {far} off, {hair:e} more");
+                for picks in [edges.clone(), edges.iter().rev().copied().collect()] {
+                    let out = run(&there, &[round(picks, r)]);
+                    sound(&out.done.body);
+                    let took = vol(&there) - vol(&out.done.body);
+                    assert!((took - lost).abs() < 1e-8, "{what}: {took} for {lost}");
+                }
+            }
+        }
     }
 }
