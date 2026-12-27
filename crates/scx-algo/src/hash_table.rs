@@ -1478,11 +1478,12 @@ mod tests {
     }
 
     /// The caller's list is bounded by the voxels an item reaches, not by those the list lacks:
-    /// nine voxels, of which it holds 0, 1, 8 or all, among many repeats, and a bound of 1 kB,
-    /// 128 indices. A refusal changes nothing, and a list that lacks none is not grown.
+    /// nine voxels, of which it holds 0, 1, 8 or all, among many repeats, and a bound of 128
+    /// indices. A refusal changes nothing, and a list that lacks none is not grown.
     #[test]
     fn a_wide_item_bounds_the_list_however_little_it_lacks() {
         let middle = Point3::new(0.5, 0.5, 0.5);
+        let most = 128 * size_of::<usize>();
         for length in [9, 80, 119, 120, 127, 128, 200] {
             for held in [0, 1, 8, 9] {
                 let mut v = ObjsInVoxels::new(9, 1, 1, Some(&unit_box()), 0).unwrap();
@@ -1491,7 +1492,7 @@ mod tests {
                 let mut updated = start.clone();
                 updated.shrink_to_fit();
                 let room = updated.capacity();
-                let all = v.add_within(1_u32, middle, 1.0, Some(&mut updated), 1024);
+                let all = v.add_within(1_u32, middle, 1.0, Some(&mut updated), most);
                 let lacks = 9 - held;
                 if lacks == 0 || length + lacks <= 128 {
                     assert_eq!(all.unwrap(), Some(4));
@@ -1517,7 +1518,7 @@ mod tests {
         // an item of eight voxels has no bound
         let mut v = ObjsInVoxels::new(8, 1, 1, Some(&unit_box()), 0).unwrap();
         let mut updated = vec![99; 128];
-        v.add_within(1_u32, middle, 1.0, Some(&mut updated), 1024)
+        v.add_within(1_u32, middle, 1.0, Some(&mut updated), most)
             .unwrap();
         assert_eq!((v.len(), updated.len()), (8, 136));
     }
