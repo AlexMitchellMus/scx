@@ -143,7 +143,22 @@ pub(crate) fn reference(id: u64, p: &[Param], index: usize) -> Result<u64> {
         })
 }
 
+/// The references of the list at `index` of the attributes `p` of `#id`.
 pub(crate) fn refs(id: u64, p: &[Param], index: usize) -> Result<Vec<u64>> {
+    refs_while(id, p, index, || Ok(()))
+}
+
+/// How many references of a list are read at a time.
+pub(crate) const REFS_AT_ONCE: usize = 1_024;
+
+/// [`refs`], which ends with what `each` gives where that is an error: asked before every
+/// [`REFS_AT_ONCE`] of them are read.
+pub(crate) fn refs_while<E: From<P21Error>>(
+    id: u64,
+    p: &[Param],
+    index: usize,
+    mut each: impl FnMut() -> core::result::Result<(), E>,
+) -> core::result::Result<Vec<u64>, E> {
     let list = param(id, p, index, "a list of entity references")?
         .as_list()
         .ok_or_else(|| {
@@ -155,9 +170,11 @@ pub(crate) fn refs(id: u64, p: &[Param], index: usize) -> Result<Vec<u64>> {
                 },
             )
         })?;
-    list.iter()
-        .map(|x| {
-            x.as_ref_id().ok_or_else(|| {
+    let mut out = Vec::with_capacity(list.len());
+    for some in list.chunks(REFS_AT_ONCE) {
+        each()?;
+        for x in some {
+            out.push(x.as_ref_id().ok_or_else(|| {
                 fail(
                     id,
                     EntityCause::BadParam {
@@ -165,9 +182,10 @@ pub(crate) fn refs(id: u64, p: &[Param], index: usize) -> Result<Vec<u64>> {
                         expected: "a list of entity references",
                     },
                 )
-            })
-        })
-        .collect()
+            })?);
+        }
+    }
+    Ok(out)
 }
 
 /// Parameter `index` of `#id` as a boolean.
@@ -184,7 +202,7 @@ pub(crate) fn boolean(id: u64, p: &[Param], index: usize) -> Result<bool> {
 }
 
 /// A face's plan: an `ADVANCED_FACE` or `FACE_SURFACE`, or an `ORIENTED_FACE` of one.
-fn face(ex: &Exchange, id: u64) -> Result<FacePlan> {
+fn face(ex: &Exchange, id: u64, each: Each<'_>) -> Result<FacePlan> {
     let e = get(ex, id)?;
     if let Some(p) = e.record("ORIENTED_FACE") {
         // (name, bounds (derived, `*`), face_element, orientation). One level only: the
@@ -192,11 +210,11 @@ fn face(ex: &Exchange, id: u64) -> Result<FacePlan> {
         // cycle of them from recursing.
         let inner = reference(id, p, 2)?;
         let orientation = boolean(id, p, 3)?;
-        let mut f = plain_face(ex, inner).map_err(|x| x.within(id))?;
+        let mut f = plain_face(ex, inner, each).map_err(|x| x.within(id))?;
         f.reversed ^= !orientation;
         return Ok(f);
     }
-    plain_face(ex, id)
+    plain_face(ex, id, each)
 }
 
 /// The attributes of a face with a surface, which the build makes a face of: an `ADVANCED_FACE`
@@ -231,10 +249,10 @@ pub(crate) fn edge_entity(all: &InIdOrder<'_>, id: u64, e: &Instance) -> Option<
 }
 
 /// An `ADVANCED_FACE` or `FACE_SURFACE`.
-fn plain_face(ex: &Exchange, id: u64) -> Result<FacePlan> {
+fn plain_face(ex: &Exchange, id: u64, each: Each<'_>) -> Result<FacePlan> {
     let e = get(ex, id)?;
     let p = face_params(e).ok_or_else(|| wrong(e, id, "a face with a surface"))?;
-    let bounds = refs(id, p, 1)?.len();
+    let bounds = refs_while(id, p, 1, each)?.len();
     let surface = reference(id, p, 2)?;
     let same_sense = param(id, p, 3, "a boolean")?.as_bool().ok_or_else(|| {
         fail(
@@ -256,7 +274,8 @@ fn plain_face(ex: &Exchange, id: u64) -> Result<FacePlan> {
     })
 }
 
-/// Asked before each face of a shell is read; what it gives ends the read.
+/// Asked before each face of a shell is read, and in every list ([`refs_while`]); what it gives ends
+/// the read.
 type Each<'a> = &'a mut dyn FnMut() -> Result<()>;
 
 /// A shell's plan: `CLOSED_SHELL`, `OPEN_SHELL`, or an `ORIENTED_*_SHELL` of one.
@@ -335,12 +354,12 @@ fn plain(ex: &Exchange, id: u64, role: ShellRole, each: Each<'_>) -> Result<Shel
     } else {
         return Err(wrong(e, id, "a shell"));
     };
-    let ids = refs(id, p, 1)?;
+    let ids = refs_while(id, p, 1, &mut *each)?;
     let faces = ids
         .into_iter()
         .map(|f| {
             each()?;
-            face(ex, f).map_err(|x| x.within(id))
+            face(ex, f, each).map_err(|x| x.within(id))
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(ShellPlan {
@@ -366,7 +385,7 @@ pub(crate) fn body(
     body_while(ex, id, kind, closed_models, &mut || Ok(()))
 }
 
-/// [`body`], which ends with what `each` gives before a face where that is an error.
+/// [`body`], which ends with what `each` gives before a face or in a list where that is an error.
 pub(crate) fn body_while(
     ex: &Exchange,
     id: u64,
@@ -381,14 +400,14 @@ pub(crate) fn body_while(
             let outer = shell(ex, reference(id, p, 1)?, ShellRole::Outer, each);
             let mut shells = vec![outer.map_err(|x| x.within(id))?];
             if kind == BodyKind::BrepWithVoids {
-                for v in refs(id, p, 2)? {
+                for v in refs_while(id, p, 2, &mut *each)? {
                     shells.push(shell(ex, v, ShellRole::Void, each).map_err(|x| x.within(id))?);
                 }
             }
             Ok((SolidOrSheet::Solid, shells))
         }
         BodyKind::ShellBasedSurfaceModel => {
-            let mut shells = refs(id, p, 1)?
+            let mut shells = refs_while(id, p, 1, &mut *each)?
                 .into_iter()
                 .map(|s| shell(ex, s, ShellRole::Model, each).map_err(|x| x.within(id)))
                 .collect::<Result<Vec<_>>>()?;
@@ -409,7 +428,7 @@ pub(crate) fn body_while(
                 reversed: false,
                 faces: Vec::new(),
             };
-            for set in refs(id, p, 1)? {
+            for set in refs_while(id, p, 1, &mut *each)? {
                 let set = shell(ex, set, ShellRole::Surface, each).map_err(|x| x.within(id))?;
                 all.faces.extend(set.faces.into_iter().map(|mut f| {
                     f.reversed ^= set.reversed;
@@ -561,7 +580,7 @@ pub(crate) fn unlisted_body(
                 role: ShellRole::Sheet,
                 closed: false,
                 reversed: false,
-                faces: vec![face(ex, id)?],
+                faces: vec![face(ex, id, &mut || Ok(()))?],
             }],
         )),
     }

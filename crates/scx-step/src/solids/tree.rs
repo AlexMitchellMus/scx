@@ -957,12 +957,8 @@ mod tests {
         assert_eq!(done(7, 6), short);
     }
 
-    /// The build's own read of a tree ends where it is stopped, before anything more is read, and
-    /// where its budget does, each said as what it is: down a long chain of operations, and along the
-    /// faces of one shell.
-    #[test]
-    fn a_read_for_a_build_ends_where_the_build_does() {
-        const LONG: usize = 3_000;
+    /// A file of one block, and the block read of it.
+    fn block() -> (String, ImportedBody) {
         let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
         let mut scratch = Scratch::default();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -970,9 +966,113 @@ mod tests {
         let listed = [Body::new("block", &block)];
         let file = write_bodies("part", &listed, &WriteOptions::default(), &mut cx).unwrap();
         let text = file.into_parts().0.text;
-        let parse = |text: &str| scx_p21::parse(text).unwrap().exchange;
-        let first = crate::read(&parse(&text), &crate::ReadOptions::default()).unwrap();
-        let of = &first.bodies[0];
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let mut read = crate::read(&ex, &crate::ReadOptions::default()).unwrap();
+        (text, read.bodies.remove(0))
+    }
+
+    /// The build's read of the solid `#entity`, given by `records` beside those of [`block`]: it is
+    /// stopped when it asks for the time `at`, on a budget of `limit`. What it gives, how often it asked
+    /// and what it spent.
+    fn read_until(
+        records: &str,
+        entity: u64,
+    ) -> impl Fn(usize, u64) -> (Result<(), BuildError>, usize, u64) + use<> {
+        let (text, of) = block();
+        let (head, tail) = text.rsplit_once("ENDSEC;").unwrap();
+        let ex = scx_p21::parse(&format!("{head}{records}ENDSEC;{tail}"));
+        let ex = ex.unwrap().exchange;
+        let body = ImportedBody { entity, ..of };
+        move |at, limit| {
+            let asked = AtomicUsize::new(0);
+            let stopped = || asked.fetch_add(1, Ordering::Relaxed) >= at;
+            let mut work = Budget::new(limit);
+            let tree = read_again(&ex, &body, &stopped, &mut work);
+            (tree.map(|_| ()), asked.into_inner(), work.used())
+        }
+    }
+
+    /// One long list is read a part at a time, and a stop is seen between them: the bounds of one face,
+    /// the edges of one loop and the segments of one curve. What is wrong here is the last entry, so a
+    /// read that comes to it says that and not that it was stopped.
+    #[test]
+    fn a_long_list_ends_where_the_build_does() {
+        const PARTS: usize = 100;
+        let list = vec!["#900020"; PARTS * skeleton::REFS_AT_ONCE].join(",");
+        let area = "#900012=PLANE('',#900013);\n#900015=DIRECTION('',(0.,0.,1.));\n";
+        for (what, records) in [
+            (
+                "bounds",
+                format!(
+                    "#900001=MANIFOLD_SOLID_BREP('',#900002);\n#900002=CLOSED_SHELL('',(#900003));
+#900003=ADVANCED_FACE('',({list},$),#900012,.T.);\n"
+                ),
+            ),
+            (
+                "edges",
+                format!(
+                    "#900001=EXTRUDED_FACE_SOLID('',#900002,#900015,1.);
+#900002=FACE_SURFACE('',(#900003),#900012,.T.);\n#900003=FACE_OUTER_BOUND('',#900004,.T.);
+#900004=EDGE_LOOP('',({list},$));\n"
+                ),
+            ),
+            (
+                "segments",
+                format!(
+                    "#900001=EXTRUDED_AREA_SOLID('',#900002,#900015,1.);
+#900002=CURVE_BOUNDED_SURFACE('',#900012,(#900003),.F.);
+#900003=COMPOSITE_CURVE('',({list},$),.F.);\n"
+                ),
+            ),
+        ] {
+            let read = read_until(&(records + area), 900_001);
+            let (whole, asked, _) = read(usize::MAX, u64::MAX);
+            let why = whole.unwrap_err();
+            assert!(matches!(why, BuildError::Malformed(_)), "{what}: {why:?}");
+            assert!(
+                why.to_string().contains("a list of entity references"),
+                "{what}: {why}"
+            );
+            // Once for each part, the last with the entry that is wrong, and a few times before.
+            assert!((PARTS + 1..PARTS + 30).contains(&asked), "{what}: {asked}");
+            for at in [asked - PARTS, asked - PARTS / 2, asked - 1] {
+                let (made, times, _) = read(at, u64::MAX);
+                assert_eq!(
+                    (made, times),
+                    (Err(BuildError::Cancelled), at + 1),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// How often one face asks goes with how many bounds it lists.
+    #[test]
+    fn a_face_asks_as_often_as_its_list_is_long() {
+        let asked = |bounds: usize| {
+            let list = vec!["#900005"; bounds].join(",");
+            let records = format!(
+                "#900001=MANIFOLD_SOLID_BREP('',#900002);\n#900002=CLOSED_SHELL('',(#900003));
+#900003=ADVANCED_FACE('',({list}),#900004,.T.);\n#900004=PLANE('',#900006);\n"
+            );
+            let (made, asked, _) = read_until(&records, 900_001)(usize::MAX, u64::MAX);
+            assert_eq!(made, Ok(()), "{bounds}");
+            asked
+        };
+        let one = asked(1);
+        for bounds in [3_000_usize, 65_536] {
+            let parts = bounds.div_ceil(skeleton::REFS_AT_ONCE);
+            assert_eq!(asked(bounds), one + parts - 1, "{bounds}");
+        }
+    }
+
+    /// The build's own read of a tree ends where it is stopped, before anything more is read, and
+    /// where its budget does, each said as what it is: down a long chain of operations, and along the
+    /// faces of one shell.
+    #[test]
+    fn a_read_for_a_build_ends_where_the_build_does() {
+        const LONG: usize = 3_000;
+        let (_, of) = block();
         let (solid, face) = (of.entity, of.shells[0].faces[0].entity);
 
         let mut chain = String::new();
@@ -994,21 +1094,7 @@ mod tests {
             (chain, 900_000 + LONG as u64, LONG),
             (wide, 900_002, 2 * LONG),
         ] {
-            let (head, tail) = text.rsplit_once("ENDSEC;").unwrap();
-            let ex = parse(&format!("{head}{records}ENDSEC;{tail}"));
-            let body = ImportedBody {
-                entity,
-                ..of.clone()
-            };
-            // The read that is stopped when it asks for the time `at`, on a budget of `limit`: what it
-            // gives, how often it asked and what it spent.
-            let read = |at: usize, limit: u64| {
-                let asked = AtomicUsize::new(0);
-                let stopped = || asked.fetch_add(1, Ordering::Relaxed) >= at;
-                let mut work = Budget::new(limit);
-                let tree = read_again(&ex, &body, &stopped, &mut work);
-                (tree.map(|_| ()), asked.into_inner(), work.used())
-            };
+            let read = read_until(&records, entity);
             let (whole, asked, used) = read(usize::MAX, u64::MAX);
             assert_eq!(whole, Ok(()));
             assert!(asked > least, "{asked}");

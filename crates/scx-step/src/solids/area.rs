@@ -26,7 +26,7 @@ use crate::curves::{self, Bound, MAX_CURVES};
 use crate::geom::bounded::Drawn;
 use crate::geom::{frame, point, vec};
 use crate::import::{AreaFault, BuildError};
-use crate::skeleton::{boolean, fail, get, reference, refs, wrong};
+use crate::skeleton::{boolean, fail, get, reference, refs_while, wrong};
 use crate::units::Resolved;
 
 use super::tree::Count;
@@ -133,9 +133,13 @@ fn of_surface(
     count: &mut Count<'_>,
 ) -> Result<Vec<Bound>, P21Error> {
     let curves = listed(id, p, 2, count)?;
-    let outer = |id: &&u64| ex.get(**id).is_some_and(|e| e.has("OUTER_BOUNDARY_CURVE"));
+    let mut outer = 0;
+    for &id in &curves {
+        count.go_on()?;
+        outer += usize::from(ex.get(id).is_some_and(|e| e.has("OUTER_BOUNDARY_CURVE")));
+    }
     // A plane has no boundary to be the outer one of what lies on it.
-    if boolean(id, p, 3)? || curves.iter().filter(outer).count() > 1 {
+    if boolean(id, p, 3)? || outer > 1 {
         return Err(fail(id, EntityCause::Invalid(InvalidValue::SolidBoundary)));
     }
     let mut counted = |id, segments| match segments {
@@ -195,7 +199,7 @@ fn of_loop(
         return Err(too_many(entity, Counted::Uses, all, MAX_CURVES));
     }
     count.list(entity, own).map_err(|e| e.within(id))?;
-    for oriented in refs(entity, p, 1)? {
+    for oriented in refs_while(entity, p, 1, || count.go_on())? {
         count.go_on()?;
         let e = get(ex, oriented)?;
         // (name, edge_start, edge_end, edge_element, orientation)
@@ -218,7 +222,7 @@ fn listed(id: u64, p: &[Param], index: usize, count: &mut Count<'_>) -> Result<V
         return Err(too_many(id, Counted::Bounds, own, MAX_BOUNDS));
     }
     count.list(id, own)?;
-    refs(id, p, index)
+    refs_while(id, p, index, || count.go_on())
 }
 
 fn too_many(id: u64, what: Counted, count: usize, limit: usize) -> P21Error {

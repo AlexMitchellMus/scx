@@ -35,7 +35,7 @@ pub use crate::geom::bounded::CurvePiece;
 use crate::geom::bounded::{self, Drawn, Feet, Written};
 use crate::presentation::{Style, curve_styles};
 use crate::products::World;
-use crate::skeleton::{boolean, get, reference, refs, wrong};
+use crate::skeleton::{boolean, get, reference, refs, refs_while, wrong};
 use crate::units::{Resolved, Uncertainty};
 use crate::unused::CURVES;
 use crate::{BuildError, ImportWarning};
@@ -361,6 +361,11 @@ impl Source<'_> {
     }
 }
 
+/// Ends what is made once `stop` is set.
+fn go_on(stop: &Stop) -> Made<()> {
+    stop.check().map_err(|_| BuildError::Cancelled.into())
+}
+
 struct Work<'a> {
     ex: &'a Exchange,
     styles: BTreeMap<u64, Style>,
@@ -396,12 +401,23 @@ impl<'a> Work<'a> {
 
     /// The references of the list at `index` of `#id`.
     fn list(&mut self, id: u64, name: &'static str, index: usize) -> Made<Vec<u64>> {
+        self.list_while(id, name, index, || Ok(()))
+    }
+
+    /// [`list`](Self::list), which ends with what `each` gives where that is an error ([`refs_while`]).
+    fn list_while(
+        &mut self,
+        id: u64,
+        name: &'static str,
+        index: usize,
+        each: impl FnMut() -> Made<()>,
+    ) -> Made<Vec<u64>> {
         let e = get(self.ex, id)?;
         let p = e.record(name).ok_or_else(|| wrong(e, id, name))?;
         // Before it is read: one that fails at its end is gone through each time it is named.
         let len = p.get(index).and_then(Param::as_list).map_or(0, <[_]>::len);
         self.follow(len)?;
-        Ok(refs(id, p, index)?)
+        refs_while(id, p, index, each)
     }
 
     /// The set `set`, and whether [`MAX_CURVES`] ended it.
@@ -604,9 +620,7 @@ impl<'a> Work<'a> {
         depth: usize,
         cx: &mut Cx<'_>,
     ) -> Made<Vec<Drawn>> {
-        if cx.stop.is_set() {
-            return Err(BuildError::Cancelled.into());
-        }
+        go_on(cx.stop)?;
         let e = get(self.ex, id)?;
         if let Some(name) = COMPOSITE.into_iter().find(|n| e.has(n)) {
             if depth >= MAX_DEPTH {
@@ -614,7 +628,8 @@ impl<'a> Work<'a> {
                 return Err(Fault::Deep(BuildError::Malformed(Box::new(why))));
             }
             let mut out = Vec::new();
-            for segment in self.list(id, name, 1)? {
+            for segment in self.list_while(id, name, 1, || go_on(cx.stop))? {
+                go_on(cx.stop)?;
                 let (same, parent) = parent_of(self.ex, segment)?;
                 let parent = self.pieces(parent, reader, made, near, depth + 1, cx)?;
                 self.run(&parent, same, &mut out)?;
@@ -655,10 +670,10 @@ impl<'a> Work<'a> {
             bounded::edge(&curve, ends, up, &mut feet)
         } else if e.has("POLY_LOOP") {
             let mut points = self
-                .list(id, "POLY_LOOP", 1)?
+                .list_while(id, "POLY_LOOP", 1, || go_on(cx.stop))?
                 .into_iter()
-                .map(|p| reader.point(p))
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|p| go_on(cx.stop).and_then(|()| Ok(reader.point(p)?)))
+                .collect::<Made<Vec<_>>>()?;
             points.extend(points.first().copied());
             bounded::pieces(&FileCurve::Polyline(points), &mut feet)
         } else {
@@ -763,7 +778,7 @@ pub(crate) fn check(
             let segments = p.get(1).and_then(Param::as_list).map_or(0, <[_]>::len);
             counted(id, Some(segments))?;
             path.push(id);
-            for segment in refs(id, p, 1)? {
+            for segment in refs_while(id, p, 1, || counted(id, None))? {
                 parent_of(ex, segment)
                     .and_then(|(_, parent)| walk(ex, parent, path, done, counted))
                     .map_err(|e| e.within(id))?;
@@ -967,4 +982,52 @@ fn other(ex: &Exchange, id: u64, expected: &'static str) -> Held {
         id,
         get(ex, id).map_or_else(|e| e, |e| wrong(e, id, expected)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skeleton::REFS_AT_ONCE;
+
+    /// The build goes through a list of segments again to make them, a part at a time: what ends it part
+    /// way is said, and not what is wrong with the last entry.
+    #[test]
+    fn a_list_ends_part_way() {
+        let list = vec!["#2"; 10 * REFS_AT_ONCE].join(",");
+        let text = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','2026-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;\nDATA;\n#1=COMPOSITE_CURVE('',({list},$),.F.);\n#2=DIRECTION('',(0.,0.,1.));
+ENDSEC;\nEND-ISO-10303-21;\n"
+        );
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let read = |at: usize| {
+            let (styles, readers, budget) = (BTreeMap::new(), BTreeMap::new(), None);
+            let mut work = Work {
+                ex: &ex,
+                styles,
+                readers,
+                followed: 0,
+                budget,
+            };
+            let mut asked = 0;
+            let made = work.list_while(1, "COMPOSITE_CURVE", 1, || {
+                asked += 1;
+                if asked > at {
+                    return Err(BuildError::Cancelled.into());
+                }
+                Ok(())
+            });
+            let Err(Fault::Of(why)) = made else {
+                panic!("the last entry is none");
+            };
+            (why, asked)
+        };
+        let (why, asked) = read(usize::MAX);
+        assert!(matches!(why, BuildError::Malformed(_)), "{why:?}");
+        assert_eq!(asked, 11);
+        for at in [0, 5, 10] {
+            assert_eq!(read(at), (BuildError::Cancelled, at + 1));
+        }
+    }
 }
