@@ -362,6 +362,24 @@ impl Surface {
         }
     }
 
+    /// The NURBS surface whose points this surface's are (exactly for a NURBS surface, or a
+    /// procedural surface's net within its [`Procedural::bound`](crate::Procedural::bound)).
+    /// `None` for any of the five analytic kinds. The net is the surface's own, whole and
+    /// borrowed: a face's trim does not cut it.
+    #[inline]
+    #[must_use]
+    pub fn net(&self) -> Option<&NurbsSurface<3>> {
+        match self {
+            Self::Nurbs(n) => Some(n),
+            Self::Procedural(p) => Some(p.net()),
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => None,
+        }
+    }
+
     /// The NURBS surface whose points this surface's are exactly, at the same uv: a NURBS
     /// surface itself, or a procedural one's exact net
     /// ([`Procedural::exact_net`](crate::Procedural::exact_net)). `None` for any other,
