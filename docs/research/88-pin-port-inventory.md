@@ -171442,3 +171442,16 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - **One file, two readings.** A corner with only its round face's flag turned and the body less that corner written wholly inside out are the same file, entity for entity. It is read as the corner, with `TurnedFace`, as before PF9292.
 - Not cured here: the same turned flag on a ball or a ring, wrong before PF9292 too.
 - Tests: scx-step `torus_patches`: corners of lemons and apples with the flag turned, alone, on a wider foot, on the floor of a cup, as a hollow, in a shell inside out, in inches far out; corners of a ring and a ball with their flags right; all of a lemon, an apple or a ball but the corner, as a body and as a hollow; a lemon and an apple with a quarter collar round them, wide and a thousandth, a cylinder's wall and a cone's, its flag right and turned, and refused with the wall backwards; and a cup with a ball's wall, read as written and told. Unit tests in `looks_in/tests.rs`: what a line crosses is proved or not settled.
+
+## PF10152 as built (12-27): cones read along their frame's z in a mirrored body
+
+- **Before:** a mirror turns a cone's sense and leaves its slope, which is counted along the cone's own axis. Six places in scx-local took the slope along the frame's z, so in a mirrored body a cone widened where it narrows.
+- **Now:** `Cone::slope_along_z`, the slope in the sense's sign, at all six:
+  - `delete.rs` `in_cone`: a hole with a tapered rod standing clear in it was filled through the rod, a solid the Full check fails; now refused naming the rod, as unmirrored.
+  - `delete.rs` `one_surface`: a neck between two frustums of one cone was refused `NoMeet`. Two cones on opposite frames need equal senses, as two cylinders do; they had been asked for opposite ones, so one cone drawn from its two ends was never one, mirrored or not, and two parallel cones or the halves of a barrel could pass for one where a reach was given.
+  - `reach.rs` `ring`: a barrel's two sides were said to need 3.436 and 0.745 where 2.062 and 2.236 close it.
+  - `extend.rs` `parallel`: a cone sheet grown past a rim ended in a defect or `PastCentre`.
+  - `delete.rs` `seam_iso`: a rim round beside a cone's spline seam was `NotEnclosed`.
+  - `replace/split.rs` `bevel_stop`: a bevel stop moved back to where the wall's round begins was `EdgeVanishes`.
+- **Checked** over 178 edits, each as made, mirrored in y and mirrored in z: no right body lost, no body that fails the check left, and all alike but 12. Those 12 move a bevel stop into a mirrored bar (`OffSurface`, a refusal as before): the split of a corner takes every face's own normal as pointing out of the part, which a mirror turns. Not cured here.
+- Tests: scx-local `delete_gaps`, `delete_reach`, `extend`; scx-blend `seam_spline`; scx-offset `direct/taper`. sampled: none. retries: none. slow-downs: none.
