@@ -1173,7 +1173,7 @@ fn without_corners(
     {
         // perf: every edit that gives a wall another cylinder reads the bar's faces here.
         let prior = remaining.used();
-        if let Some(made) = cx.metered(&mut remaining, |cx| end::resize(body, with, cx))? {
+        if let Some(made) = cx.metered(remaining, |cx| end::resize(body, with, cx))? {
             return Ok(include(own(made), prior));
         }
     }
