@@ -173003,7 +173003,7 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
   widened the whole curve's bound past what the check could decide (`FacesCross`). The arcs' own bounds hold on for every span that is not a half.
 - Cure 3, scx-blend `geom::onto_knots`: a traced cut's end within the check's inner-pole zone (`1e-6`) of a knot stands on the knot. The rail's foot and the intersector's vertex are one place found twice,
   `1e-12` to `1e-15` apart, and the span between them failed (`StartPoles`, `Sharp`). The end moves only where the curve to the knot is certified no longer than the zone (a knot near in space
-  can be far along the curve), its rail is still in reach and both pcurves' images are on the curve there.
+  can be far along the curve), the rail whose foot the end is (not whichever is nearer) is still in reach, and both pcurves' images are on the curve there.
 - Table: arc radius 10 and 5, twelve kinks from `-5e-2` to `1e-3`, up to 15 radii from 0.05 to 1.9, plain and far tilted: 408 rounds in each mode, Full check.
 
 | | Prove, before | after | Sample, before | after |
@@ -173014,13 +173014,14 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
   Before is main ab25196efe. None lost, no round refused, every volume the same to `1e-7`.
 - Left in Prove: `r = 0.05` at `eps = -1e-5` (four; the march's own curve, no fallback, the bend shorter than the least edge) and world `r = 0.1` at `-1e-3` (`Kink` before, `Radius` now, at a knot
   `6.9e-6` before the cut's end). The intersector's vertices stand `3.5e-6` apart there and are good to about `5e-9`: over so short a span that can be a third of the bend's own curvature (reckoned, not measured), the likely cause. Which round
-  this meets moves with the last digits: on an earlier main it was world `r = 0.3` at `-4e-4`. A row of its own: such vertices solved to the rounding, or thinned.
+  this meets moves with the last digits: on an earlier main it was world `r = 0.3` at `-4e-4`. Row PF10356: such vertices solved to the rounding, or thinned.
 - Left in Sample: 42, all with a finding before too. No knot turns in any of them (nine did: they were `Kink`, and are now `Sharp`, most with `Radius`). `Insert` cuts a rib's tight
   end bend off as its own edge (PF4052), but leaves a decided crossing whole for the check to pass over its knee (PF2147), and here the check does not pass it: the bend as written is a fifth to a
-  half off the true radius. Every rib under the sampled rule is decided. A row of its own: leave it whole only where the check's own reading (`knee::true_knee`) passes it.
+  half off the true radius. Every rib under the sampled rule is decided. Row PF10355: leave it whole only where the check's own reading (`knee::true_knee`) passes it.
 - The pin's recorded answers (an earlier pin, not run again here) build the `r = 0.3` and `r = 1` kinks from `-1e-6` to `-1e-2` at the same volumes.
 - Tests: scx-blend `kinked_wall_past_arc`, scx-ssi `field::tests::{a_tight_bend_s_chords_are_halved_on_the_curve, a_crease_s_vertex_is_left,
-  a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound, a_vertex_a_double_knot_implies_is_in_the_span_s_bound}`, scx-blend `geom::tests::an_end_moves_onto_a_knot_only_along_a_short_way`.
+  a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound, a_vertex_a_double_knot_implies_is_in_the_span_s_bound}`, scx-blend `geom::tests::{an_end_moves_onto_a_knot_only_along_a_short_way,
+  an_end_moves_only_within_reach_of_its_own_rail}`.
 - sampled: none new. retries: none new (PF1216's fallback stays, better written).
 - slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
   Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.
