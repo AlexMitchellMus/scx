@@ -694,6 +694,89 @@ fn a_recess_across_a_rounds_rail_closes_wherever_its_seam_lies() {
     }
 }
 
+/// Row `PF10524`. A side wall 1e5 mm out moves in by 0.02 under a round that a ball pocket cuts.
+/// Under `Prove` the round's new edge on the ball comes in three parts, the outer two under a
+/// thousandth of a millimetre long, where the body built there has one. The body is right all the
+/// same: the volume and the faces of the one built there, no other edge, and clean.
+#[test]
+fn a_side_far_out_moves_under_a_round_a_ball_cuts() {
+    let d = Document::default();
+    let place = Frame::new(
+        Point3::new(1e5, 4e4, -7e4),
+        Vec3::new(-0.3, 0.8, 0.1),
+        Vec3::X,
+    )
+    .unwrap();
+    let home = |p: Point3| {
+        let q = p - place.origin();
+        [q.dot(place.x().as_vec()), q.dot(place.z().as_vec())]
+    };
+    let settings = scx_brep::op::Settings::new().with_proofs(scx_num::cert::Proofs::Prove);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&d, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let open = (4_f64 - 1.25 * 1.25).sqrt();
+    let (s, c) = scx_num::fmath::sin_cos(3.);
+    // the side wall at `by`, its top edge rounded across the pocket
+    let rounded = |by: f64, cx: &mut Cx<'_>| {
+        let block = scx_make::block(
+            &frame(-24., -11., -22.),
+            [mm(24. + by), mm(22.), mm(22.)],
+            cx,
+        );
+        let at = Point3::new(0.5 * (-0.9 - open - 2.), 1.5, -1.25);
+        let at = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.)).unwrap();
+        let ball = scx_make::sphere(&at, mm(2.), cx).unwrap().body;
+        let stock = scx_boolean::boolean(
+            &block.unwrap().body,
+            &ball,
+            scx_boolean::BooleanOp::Subtract,
+            cx,
+        );
+        let mut draft = stock.unwrap().body.edit();
+        draft.transform(&place.to_affine(), &d).unwrap();
+        let stock = draft.finish(&d).unwrap().0;
+        let on = |p: Point3| {
+            let [x, z] = home(p);
+            (x - by).abs() < 1e-6 && z.abs() < 1e-6
+        };
+        let edge = (stock.edges())
+            .find(|e| on(e.start().point()) && on(e.end().point()))
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(0.9)),
+            section: Section::Circle,
+        };
+        scx_blend::blend(&stock, &[ask], cx).unwrap().done.body
+    };
+    let (body, want) = (rounded(0., cx), rounded(-0.02, cx));
+    let side = |f: &scx_brep::Face<'_>| {
+        matches!(f.surface(), Surface::Plane(p)
+            if p.frame().z().as_vec().dot(place.x().as_vec()).abs() > 1. - 1e-9
+                && home(p.frame().origin())[0].abs() < 1e-5)
+    };
+    let side = body.faces().find(side).unwrap().id();
+    let made = direct::move_faces(&body, &[side], Motion::Offset(mm(-0.02)), cx)
+        .unwrap()
+        .body;
+    assert!((valid(&made, cx) - valid(&want, cx)).abs() < 1e-6);
+    assert_eq!(made.faces().len(), want.faces().len());
+    let short = (made.edges())
+        .filter(|e| {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let [a, m, b] =
+                [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+            (m - a).length() + (b - m).length() < 1e-3
+        })
+        .count();
+    assert!(short <= 2, "{short}");
+    assert_eq!(made.edges().len(), want.edges().len() + short);
+    assert_eq!(made.vertices().len(), want.vertices().len() + short);
+}
+
 /// The round took one pole of a lying ball, 0.2 under the top. The pole
 /// would have to come back with its edge: refused by name.
 #[test]
