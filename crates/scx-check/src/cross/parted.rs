@@ -397,6 +397,10 @@ impl<'a> Joint<'a> {
             }
             // perf: only pay for the tighter proof on a sustained search.
             // A miss still visits exactly the original two children.
+            // A pair past the 1,024th costs up to four hulls and one stretch of the edge more than the
+            // one unit it is charged. On the twelve bodies a first version lost (row PF10203)
+            // any start from the first pair to the 4,096th settles the same in about the same time;
+            // the short searches, which need no help, end before it.
             if start - self.left > 1024 {
                 let ranges = match (a.surface(), b.surface()) {
                     (tor @ Surface::Torus(_), net @ Surface::Nurbs(_)) => {
@@ -518,6 +522,71 @@ mod tests {
         assert!(!joint.along_edge(common(0.8), [strips[0]; 2], REACH));
         let wide = Ivl::new(0., 0.8 * REACH);
         assert!(!joint.along_edge(common(0.8), [(Vec3::Y, wide), (Vec3::Z, wide)], REACH));
+    }
+
+    /// On a rational curve of three spans, a kilometre out: whatever strip is taken for near the
+    /// edge has each of its points within the allowance of the edge's own part of the curve.
+    #[test]
+    fn a_strip_taken_for_near_the_edge_is_near_it() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let third = 1. / 3.;
+        let knots = vec![0., 0., 0., third, 2. * third, 1., 1., 1.];
+        let points = [[0., 0.], [0.3, 0.4], [0.8, 0.5], [1.3, 0.1], [1.5, -0.4]]
+            .map(|[x, y]| [1e6 + x, y - 3.7e5, 7e5 + 0.3 * x * x]);
+        let weights = vec![1., 0.4, 2., 0.7, 1.];
+        let curve = NurbsCurve::new(
+            KnotVector::new(2, knots).unwrap(),
+            points.to_vec(),
+            Some(weights),
+        );
+        let curve = scx_curve::Curve::Nurbs(curve.unwrap().into());
+        let span = (0.1, 0.9);
+        let to_edge = |x: Point3| {
+            let off = |t: f64| curve.point(t).distance(x);
+            let (mut lo, mut hi) = span;
+            for _ in 0..12 {
+                let step = (hi - lo) / 32.;
+                let near = (0..=32).map(|i| lo + step * f64::from(i));
+                let t = near.min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap();
+                (lo, hi) = ((t - step).max(span.0), (t + step).min(span.1));
+            }
+            off(f64::midpoint(lo, hi))
+        };
+        let (mut near, mut past) = (0, 0);
+        for from in 0..100 {
+            for long in [0.0, 1e-4, 1e-3, 1e-2] {
+                let from = f64::from(from) / 100.;
+                // Where it starts only chooses: a place as near as the check's corner is to its strips.
+                let joint = Joint {
+                    curve: &curve,
+                    span,
+                    start: from.clamp(span.0, span.1),
+                    left: 1,
+                };
+                let along = curve.jet::<1>(from, scx_nurbs::Approach::Above).d[0];
+                let side = along.cross(Vec3::Z);
+                let across = side * (1e-5 / side.length());
+                let xs = [(0., 1.), (0.5, -1.), (1., 0.3)]
+                    .map(|(t, d)| curve.point((from + t * long).min(1.)) + across * d);
+                let strip = [side, along.cross(side)].map(|n| {
+                    let n = n * (1. / n.length());
+                    let at = xs.map(|x| n.map(Ivl::from).dot(x.to_vec().map(Ivl::from)));
+                    (n, at[0].hull(at[1]).hull(at[2]))
+                });
+                let common = Extent3d::hull(xs).unwrap();
+                if joint.along_edge(common, strip, REACH) {
+                    near += 1;
+                    for x in xs {
+                        assert!(to_edge(x) <= REACH + 1e-9, "{from} {long}: {}", to_edge(x));
+                    }
+                } else if from < span.0 - 1e-9 || from > span.1 {
+                    past += 1;
+                }
+            }
+        }
+        // All that start before the edge or after it are left open, and the short ones between are not.
+        assert_eq!(past, 10 * 4 + 9 * 4);
+        assert!(near > 200, "{near}");
     }
 
     #[test]
