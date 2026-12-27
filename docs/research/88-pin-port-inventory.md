@@ -174938,3 +174938,16 @@ line with a flat triangle and past its end is at its distance, where both copies
 `past_opening/lone_piece.rs`. The lines through the corners of the blend's section are followed over the faces that carry the opening's wall on, over a smooth joint or past a fold, before any blend is made. Where they show that the ordinary blend ends on both faces, it is taken; past any other fold, and for a chamfer that comes to a third face, the piece is refused by name (`BesideWhy::Folds`). A line that touches, runs along a face, or meets a place its trim does not tell of (`face_line_meets`, scx-bodyq) is unread: the ordinary result then stands with a warning (`BlendEndUnread`), unless a known exit settles it. A flat end is never made inside another (`Cx::once`, scx-brep). The net checks charge and poll in blocks of 1,024 control points at most.
 
 One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
+
+## PF9849 as built (12-27): a cap rounded by half its height is a ball
+
+- PR #952 (maxwxyz). A half ball of radius 10, its rim rounded 5: the rolling ball has one place to be, so there is no path to trace, and the round was refused `Station Undecided`. The inscribed ball is put in the solid's place by `ball_filled.rs`, decided up front from the sphere and the plane.
+- **Any cap, anywhere** (ours, `caps`): the PR asked that the plane go through the sphere's centre exactly and `2 r = R` to the bit, so the same half ball at (1000.1, -733.3, 0.3) stayed refused. The limit is half the cap's height, `(R - c) / 2` for a plane `c` over the centre.
+- **At the limit** is a size past it by no more than the resolution, as for a cube (PF8765), and one below it that leaves a flat narrower across than the resolution. That flat is `2 sqrt((R + c)(R - c - 2 r))` wide, so 4.999999 keeps one 9e-3 wide and only sizes within some 1e-12 of 5 lose it.
+- **Past it** `TooLarge` names the limit, which builds.
+- Several caps in one body are taken together where each is at its limit. Where one is and another keeps its faces the request goes to the usual rounds, refused as before.
+- Reported: both faces as removed and the rim's edges as what the ball is made from. No warning, as with a cube.
+- **Table** (22 sizes about the limit, 17 heights of cut, R 0.1 to 1000, up to 2e5 mm off the origin; both modes): no clean body main builds is lost, all new ones are Full clean, volumes against the meridian's integral.
+- Not covered: caps on nets, a flat with a hole (refused naming a size, as before), a pick of part of the rim.
+- The pin builds 1 and 4.9999 and refuses 5 (status 1001) and 5.000001 (`TooLarge` with size 0).
+- Tests: scx-blend `ball_filled`. sampled: none. retries: none. slow-downs: none; three faces of each solid read.

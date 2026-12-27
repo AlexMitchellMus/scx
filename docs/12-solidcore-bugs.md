@@ -9656,3 +9656,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
 - scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
 - Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
+
+### `half-ball-rounded-by-half-its-radius-refused`
+
+**solidcore refuses to round a half ball's rim by half its radius, where a ball is left.**
+
+- Input: the half of a ball of radius 10 over a plane through its centre, its rim rounded.
+- Truth: at 5 the ball's centre has one place, 5 over the flat's middle: the ball of radius 5, 523.598776. At 4.9999 the flat stays, 534.664304.
+- solidcore (pin 58b1877ee3, every fix on, run): 1 and 4.9999 are right. 5 fails (status 1001, a step of the fillet), 5.000001 and 5.0001 are `TooLarge` with size 0.
+- scx: 5 is the ball; 5.0001 is `TooLarge` naming 5.
+- Evidence: crates/scx-blend/tests/ball_filled.rs. Row: PF9849.
