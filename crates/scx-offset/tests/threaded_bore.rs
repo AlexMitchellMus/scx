@@ -14,13 +14,14 @@ use core::f64::consts::{FRAC_PI_6, PI, TAU};
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope, check};
+use scx_check::{Class, Scope, Undecided, check};
 use scx_local::GapCause;
 use scx_make::{Screw, ScrewAxis, Turn, revolve, screw};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, shell};
 use scx_planar::Region;
+use scx_surface::Surface;
 
 use crate::sc_b11::{block, cut, cylinder, frame, mm, polygon, solid_shells, vol, with_cx};
 
@@ -215,33 +216,42 @@ fn an_outward_shell_whose_start_passes_the_seams_end_is_refused() {
     );
 }
 
-/// Under Prove the thread's blunt start is not made yet (row `PF10145`): the shell is refused there,
-/// wherever the groove starts, and no body comes out.
+/// Under Prove the thread's blunt start keeps its own turn too (row `PF10145`), wherever the groove
+/// starts: the shell by hand, clean in Sample. The full check under Prove finds nothing wrong and
+/// may leave open whether the old floor's cylinder and a grown flank, 0.1 apart, meet (row
+/// `PF9743`); no other pair.
 #[test]
-fn under_prove_a_thread_is_refused_at_its_blunt_start() {
+fn under_prove_a_thread_is_shelled_as_by_hand() {
     for deg in [0.0, 37.0] {
         let body = threaded(deg, 1.1);
-        let e = with(Proofs::Prove, |cx| {
-            shell(&body, &[], mm(-0.1), Join::Extend, cx).map(|_| ())
+        let made = with(Proofs::Prove, |cx| {
+            shell(&body, &[], mm(-0.1), Join::Extend, cx).map(|d| d.body)
         })
-        .unwrap_err();
-        let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-            cause: Some(TopologyCause::Gap(GapCause::NoCurve { edge })),
-            ..
-        }) = e
-        else {
-            panic!("start {deg}: {e:?}");
+        .unwrap_or_else(|e| panic!("start {deg}: {e:?}"));
+        let want = solid(0.0, 1.1) - solid(0.1, 1.1);
+        let (got, shells) = (vol(&made), solid_shells(&made));
+        assert!(
+            (got - want).abs() < 1e-4 && shells == 2,
+            "start {deg}: {shells} shells, volume {got} for {want}"
+        );
+        let of = |proofs| with(proofs, |cx| check(&made, cx, Scope::Full).unwrap());
+        assert!(of(Proofs::Sample).is_clean(), "start {deg}");
+        let report = of(Proofs::Prove);
+        assert!(report.list.is_empty(), "start {deg}: {:?}", report.list);
+        let floor = |f| {
+            matches!(made.face(f).unwrap().surface(),
+                Surface::Cylinder(c) if (c.radius().mm() - FLOOR).abs() < 1e-9)
         };
-        // the edge between the flat start and a flank: both ends on the start's plane
-        let (sin, cos) = fmath::sin_cos(deg.to_radians());
-        for v in body.edge(edge).unwrap().ends() {
-            let p = body.vertex(v).unwrap().point();
-            assert!((p.y * cos - p.x * sin).abs() < 1e-9, "start {deg}: {p:?}");
-            assert!(
-                (p.x * cos + p.y * sin) > 0.0 && p.z < 11.0,
-                "start {deg}: {p:?}"
-            );
-        }
+        let flank = |f| matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_));
+        assert!(
+            report.undecided.iter().all(|u| matches!(
+                *u,
+                Undecided::SsiRefused { a, b, .. }
+                    if (floor(a) && flank(b)) || (floor(b) && flank(a))
+            )),
+            "start {deg}: {:?}",
+            report.undecided
+        );
     }
 }
 

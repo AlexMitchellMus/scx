@@ -173274,7 +173274,7 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - **Table** (Sample): turns 1, 1.03, 1.1, 2 at starts 0, 1e-6, -1e-6, 1, -1 and 37 degrees and turns 2.5, 5.25 at 0, 1 and -1, walls 0.05 to 0.21; outward 0.05 and 0.1 at 1.1 and 1.5 turns. All 72 inward and 20 of 24 outward build, Full clean, within 1e-4 of the volume by quadrature. Main refused every start at 0, 1e-6 and -1e-6, all inward at 1 degree, and -1 degree at whole turns.
 - **Refused as before:**
   - Outward with the start a degree before the seam (`EdgeVanishes`, the other four): the start passes the seam's end along the groove's edge, and the arc between the two is used up. Only an arc of a circle is taken out so.
-  - Under Prove every thread, at its blunt start (`NoCurve`, PF10145).
+  - Under Prove every thread, at its blunt start (`NoCurve`), until PF10145: with it the test's threads build there too, and the full check under Prove may leave open whether the old floor and a grown flank meet.
   - From a wall of 0.2157 the grown turns of pitch 1 meet (PF9743, slice 2).
 - **Prove** covers the seam on a groove with no spline in it: a stair of three partial turns, 400 degrees, round the bore.
 - Tests: `crates/scx-offset/tests/threaded_bore.rs`, a sample of the table; `shell_notched_cup.rs`, slots with a slanted floor, a leaning side and a side on the seam, each mirrored, a round nose that touches the seam, a window below the slot, a slot at both ends, a stop and short budgets; unit tests in `seam_end.rs` and `seam_end/near.rs`, one an edge that crosses at a slope of 1 and then runs beside the line; lab `acid_3_padded_block` `threaded_thin_wall`, the acid test's own thread at a wall of 0.1.
