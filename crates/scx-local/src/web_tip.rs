@@ -69,6 +69,11 @@ const STEPS: u8 = 8;
 /// radius 100; from 1000 on it did not.
 const ROOM: f64 = 1024.0;
 
+/// Points or uses looked at for one unit of the budget, which stands for the enclosure of a piece of a
+/// curve ([`enclosure_units`](scx_curve::enclosure_units)): the reading of a body whose corners pass no
+/// plane is then not what uses a small budget up.
+const GLANCES: usize = 1024;
+
 /// How finely the heights of an edge are read, in zones.
 const FINE: f64 = 1.0 / 64.0;
 
@@ -175,6 +180,8 @@ struct Reads<'a> {
     zone: f64,
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// Glances not charged yet.
+    glances: usize,
     flats: BTreeMap<FaceId, Option<Flat>>,
     beside: BTreeMap<FaceId, BTreeSet<FaceId>>,
     /// By the face read and the face whose plane it is read against.
@@ -190,12 +197,21 @@ impl<'a> Reads<'a> {
             zone,
             budget,
             stop,
+            glances: 0,
             flats: BTreeMap::new(),
             beside: BTreeMap::new(),
             sides: BTreeMap::new(),
             ends: BTreeMap::new(),
             between: BTreeMap::new(),
         }
+    }
+
+    /// Counts `n` points or uses looked at, a unit for every [`GLANCES`] of them.
+    fn glance(&mut self, n: usize) -> Result<(), CurveError> {
+        self.glances += n;
+        let units = self.glances / GLANCES;
+        self.glances %= GLANCES;
+        self.spend(units)
     }
 
     fn spend(&mut self, n: usize) -> Result<(), CurveError> {
@@ -209,7 +225,7 @@ impl<'a> Reads<'a> {
             return Ok(*on);
         }
         let face = self.body.face(f);
-        self.spend(match face.map(Face::surface) {
+        self.glance(match face.map(Face::surface) {
             Some(Surface::Nurbs(net)) => net.points().points().len(),
             _ => 1,
         })?;
@@ -221,7 +237,7 @@ impl<'a> Reads<'a> {
     /// The faces across the edges of `f` ([`beside`]).
     fn beside(&mut self, f: FaceId) -> Result<&BTreeSet<FaceId>, CurveError> {
         if !self.beside.contains_key(&f) {
-            self.spend(self.body.face(f).map_or(1, |f| f.uses().count()))?;
+            self.glance(self.body.face(f).map_or(1, |f| f.uses().count()))?;
         }
         let body = self.body;
         Ok(self.beside.entry(f).or_insert_with(|| beside(body, f)))
@@ -240,7 +256,7 @@ impl<'a> Reads<'a> {
             || across
                 .iter()
                 .any(|h| body.face(*h).map(Face::surface) == on);
-        self.spend(n)?;
+        self.glance(n)?;
         self.ends.insert((g, past), is);
         Ok(is)
     }
@@ -248,7 +264,7 @@ impl<'a> Reads<'a> {
     /// [`between`].
     fn between(&mut self, f: FaceId, past: FaceId) -> Result<&BTreeSet<FaceId>, CurveError> {
         if !self.between.contains_key(&(f, past)) {
-            self.spend(self.body.face(f).map_or(1, |f| f.uses().count()))?;
+            self.glance(self.body.face(f).map_or(1, |f| f.uses().count()))?;
         }
         let face = self.body.face(f);
         Ok(self
@@ -441,7 +457,7 @@ fn tips(
         for f in &faces {
             next.remove(f);
         }
-        was.spend(next.len())?;
+        was.glance(next.len())?;
         for (past, (old, new)) in next {
             let (h0, h1) = (height(v.point(), old), height(to.point(), new));
             // Not through the plane: it stays on its side of it.
@@ -517,7 +533,7 @@ fn within(
     points: &[Point3],
 ) -> Result<bool, CurveError> {
     for &f in own {
-        now.spend(points.len())?;
+        now.glance(points.len())?;
         if let Some(p) = now.flat(f)?
             && points.iter().all(|&q| height(q, p).abs() <= 2.0 * now.zone)
         {
@@ -614,14 +630,10 @@ pub fn without_web_tips<K>(
     let zone = cx.doc.resolution().zone().mm();
     let mut met: BTreeSet<(VertexId, FaceId)> = BTreeSet::new();
     let mut cuts: Vec<Cut> = Vec::new();
-    let mut spent = cx.budget();
-    let found = {
-        let mut own = cx.budget();
-        let mut was = Reads::new(body, zone, &mut own, cx.stop);
-        let mut now = Reads::new(&done.body, zone, &mut spent, cx.stop);
-        tips(&mut was, &mut now, &done.changes)?
-    };
-    let mut now = Reads::new(&done.body, zone, &mut spent, cx.stop);
+    let (mut before, mut after) = (cx.budget(), cx.budget());
+    let mut was = Reads::new(body, zone, &mut before, cx.stop);
+    let mut now = Reads::new(&done.body, zone, &mut after, cx.stop);
+    let found = tips(&mut was, &mut now, &done.changes)?;
     for tip in found {
         if met.contains(&(tip.at, tip.past)) {
             continue;
@@ -716,6 +728,8 @@ pub fn without_web_tips<K>(
         tool_faces_as(&mut changes, |g| (g == foot).then_some(cut.onto));
         done = done.then(Done::new(step.body, changes, step.report.kind()));
     }
+    let read = before.used().saturating_add(after.used());
+    done.report.work = done.report.work.saturating_add(read);
     Ok(done)
 }
 
