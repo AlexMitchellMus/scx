@@ -111,8 +111,8 @@ fn arriving(a: Point3, t: UnitVec3, b: Point3) -> UnitVec3 {
 /// ([`arc_leaving`], so a line where one is straight) meeting tangent at the joint, their tangent
 /// lengths equal. Directions alike give a line or an S where they lead to `p1` (or across the
 /// chord). `None` where the points coincide, where alike directions lead back from `p1` (no biarc
-/// joins them), where the directions are opposite along the chord itself (one arc would have no
-/// length), or for a point that is not finite.
+/// joins them), where the joint falls on one of the points (directions opposite along the chord, or
+/// `t0 - t1` along it: one arc would have no length), or for a point that is not finite.
 #[must_use]
 pub fn biarc(p0: Point3, t0: UnitVec3, p1: Point3, t1: UnitVec3) -> Option<[PathSeg; 2]> {
     let v = p1 - p0;
@@ -140,11 +140,12 @@ pub fn biarc(p0: Point3, t0: UnitVec3, p1: Point3, t1: UnitVec3) -> Option<[Path
         return None;
     }
     // Twice what lies from `p0` to the joint and from the joint to `p1`, formed from the chord: the
-    // joint's own coordinates round to the size of the points, which may be far out. An arc as
-    // short as that rounding has no direction of its own; one a fair share of the chord is kept.
+    // joint's own coordinates round to the size of the points, which may be far out. An arc is
+    // none below the pin's share of the chord, nor where that rounding would turn it.
     let lean = (*t0 - *t1) * d;
-    let size = p0.to_vec().length().max(p1.to_vec().length()) + sqrt(vv);
-    let least = (2e-12 * size).min(2e-3 * sqrt(vv));
+    let chord = sqrt(vv);
+    let size = p0.to_vec().length().max(p1.to_vec().length());
+    let least = 2.0 * (MIN_ARC_TURN * chord).max((1e-12 * size).min(1e-3 * chord));
     if (v + lean).length() <= least || (v - lean).length() <= least {
         return None;
     }

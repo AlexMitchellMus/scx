@@ -302,3 +302,21 @@ fn opposite_directions_far_from_the_origin_have_no_biarc() {
         }
     }
 }
+
+/// The joint falls on a point though the directions are not opposite, or a hair off opposite (the
+/// pin's `biarc_refuses_collapsed_joint_and_keeps_semicircle`).
+#[test]
+fn a_joint_on_one_of_the_points_is_no_biarc() {
+    let (x, y, end) = (UnitVec3::X, UnitVec3::Y, p(10.0, 0.0, 0.0));
+    let nearly = unit(-1.0, 1e-12, 0.0);
+    assert_eq!(biarc(O, x, end, nearly), None);
+    assert_eq!(biarc(O, nearly, end, x), None);
+    assert_eq!(biarc(O, y, p(10.0, -10.0, 0.0), x), None);
+    assert_eq!(biarc(O, y, p(-10.0, 10.0, 0.0), x), None);
+    // square to the chord they make a half circle
+    let [first, second] = biarc(O, y, end, -y).unwrap();
+    let ((leaves, joint), (on, arrives)) = (first.tangents().unwrap(), second.tangents().unwrap());
+    assert!(close(first.start(), O) && close(first.end(), second.start()));
+    assert!(close(second.end(), end) && along(leaves, *y));
+    assert!(along(joint, on) && along(arrives, *-y));
+}
