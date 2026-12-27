@@ -315,12 +315,14 @@ fn frames_leaving(
         Some(walk.support(body, &walk.faces, &walk.first_middle(), leave, min_in_plane)?)
     };
     // a run no station falls on need not have a face that holds enough of `leave`
+    // but where its way is not determined, neither is what it says of the side the chain is left on
     let faces = (0..walk.runs.len())
         .map(|run| match common {
             Some(f) => Ok(Some(f)),
             None => match walk.own_support(body, run, leave, min_in_plane) {
                 Ok(f) => Ok(Some(f)),
                 Err(e) if stations.iter().any(|s| s.run == run) => Err(e),
+                Err(e) if matches!(how, Leave::Across) && e.is_no_way() => Err(e),
                 Err(_) => Ok(None),
             },
         })

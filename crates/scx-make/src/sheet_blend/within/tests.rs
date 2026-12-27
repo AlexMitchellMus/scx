@@ -970,16 +970,21 @@ fn standing_still(body: &Brep, face: FaceId, edge: EdgeId, s: &Surface, at: [f64
     d.finish(&doc()).unwrap().0
 }
 
-/// The edge whose middle is at `(x, y, 0)`.
-fn edge_at(b: &Brep, [x, y]: [f64; 2]) -> EdgeId {
+/// The edge whose middle is at `mid`.
+fn edge_mid(b: &Brep, mid: Point3) -> EdgeId {
     let near = |e: &scx_brep::Edge<'_>| match e.shape() {
         EdgeShape::Curve { curve, interval } => {
             let middle = curve.point(0.5 * (interval.min() + interval.max()));
-            middle.distance(Point3::new(x, y, 0.0)) < 1e-9
+            middle.distance(mid) < 1e-9
         }
         EdgeShape::Collapsed => false,
     };
     b.edges().find(near).unwrap().id()
+}
+
+/// The edge whose middle is at `(x, y, 0)`.
+fn edge_at(b: &Brep, [x, y]: [f64; 2]) -> EdgeId {
+    edge_mid(b, Point3::new(x, y, 0.0))
 }
 
 /// A flat square sheet up to the knot, its edge on the knot standing still at its middle; and that
@@ -995,9 +1000,8 @@ fn still_sheet(times: usize) -> (Brep, EdgeId) {
     (standing_still(&b, f, e, &s, [10.0, 5.0]), e)
 }
 
-/// As [`still_sheet`], the top of a box.
-fn still_box(times: usize) -> (Brep, EdgeId) {
-    let s = sheet_over([10.0; 2], times, 0.0, false);
+/// A box under the square of side 10 in `z = 0`.
+fn flat_box() -> Brep {
     let size = [10.0; 3].map(scx_num::units::Length::from_mm);
     let below = scx_num::frame::Frame::new(
         Point3::new(0.0, 0.0, -10.0),
@@ -1006,7 +1010,13 @@ fn still_box(times: usize) -> (Brep, EdgeId) {
     )
     .unwrap();
     let made = crate::block(&below, size, &mut PlainCx::new().cx(&doc())).unwrap();
-    let b = made.body;
+    made.body
+}
+
+/// As [`still_sheet`], the top of a box.
+fn still_box(times: usize) -> (Brep, EdgeId) {
+    let s = sheet_over([10.0; 2], times, 0.0, false);
+    let b = flat_box();
     let e = edge_at(&b, [10.0, 5.0]);
     let top = b
         .edge(e)
@@ -1072,6 +1082,19 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
         for to in [v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)] {
             ask(&block, e, to, "a box");
         }
+
+        // no face bounds all three, and no station falls on the middle one: it still has a say in
+        // the side the chain is left on, but none in frames that leave it as they are told
+        let plain = flat_box();
+        let upright = edge_mid(&plain, Point3::new(10.0, 0.0, -5.0));
+        let chain = [upright, e, edge_at(&plain, [5.0, 10.0])];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let to = v(1.0, 0.0, 1.0);
+        section_frames(&block, &chain, to, 2, 0.1).unwrap();
+        let mut across =
+            |b: &Brep| section_frames_across(b, &chain, to, 2, 0.1, &mut budget, &stop);
+        across(&plain).unwrap();
+        no_way(across(&block), "an edge without a station");
     }
 }
 
@@ -1183,14 +1206,7 @@ fn moved_sheet(by: &scx_num::math::Affine, mid: Point3) -> (Brep, EdgeId) {
     let mut d = still_sheet(1).0.edit();
     d.transform(by, &doc()).unwrap();
     let (b, _) = d.finish(&doc()).unwrap();
-    let near = |e: &scx_brep::Edge<'_>| match e.shape() {
-        EdgeShape::Curve { curve, interval } => {
-            let middle = curve.point(0.5 * (interval.min() + interval.max()));
-            middle.distance(mid) < 1e-9
-        }
-        EdgeShape::Collapsed => false,
-    };
-    let e = b.edges().find(near).unwrap().id();
+    let e = edge_mid(&b, mid);
     (b, e)
 }
 
