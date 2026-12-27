@@ -713,7 +713,7 @@ impl Pair<'_> {
     fn knots_on(&self, st: [&State; 2], l: [&Rate; 2], w: f64) -> Option<Crossed> {
         let (mut knots, mut unread) = (Vec::new(), 0.0);
         for (k, s) in self.s.iter().enumerate() {
-            let Some(net) = net_of(s) else { continue };
+            let Some(net) = s.net() else { continue };
             let (a, b) = (st[0].uv.get(k)?, st[1].uv.get(k)?);
             let (ra, rb) = (l[0].uv.get(k)?, l[1].uv.get(k)?);
             let on = [[a.x, ra.x, b.x, rb.x], [a.y, ra.y, b.y, rb.y]]
@@ -920,7 +920,7 @@ impl Pair<'_> {
         let found = 1e-2 * self.tol;
         let mut at = Vec::new();
         for (k, ((s, a), b)) in self.s.iter().zip(a).zip(b).enumerate() {
-            let Some(net) = net_of(s) else { continue };
+            let Some(net) = s.net() else { continue };
             let over = [(a.x, b.x), (a.y, b.y)].map(|(a, b)| Ivl::new(a.min(b), a.max(b)));
             // one reading for both axes, made where one asks it
             let mut speeds: Option<Option<[f64; 2]>> = None;
@@ -1308,16 +1308,6 @@ fn piece_largest(d: [Vec3; 5]) -> f64 {
         most = most.max(v.dot(v));
     }
     most.sqrt() * ROOM
-}
-
-/// The net of a surface that has one; `None` for a plane, a quadric or a torus, one smooth
-/// piece everywhere.
-fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    }
 }
 
 /// The knots a span's pcurves cross ([`Pair::knots_on`]).

@@ -890,20 +890,11 @@ struct Net<'a> {
 /// The most corners of a net kept as breaks along one direction of one integral.
 const MAX_CORNERS: usize = 12;
 
-/// The net of a NURBS surface or a procedural one.
-fn net_of(surface: &Surface) -> Option<&scx_nurbs_surface::NurbsSurface<3>> {
-    match surface {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    }
-}
-
 impl<'a> Net<'a> {
     fn new(surface: &'a Surface) -> Self {
         let mut corners: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
         let mut knots: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
-        if let Some(net) = net_of(surface) {
+        if let Some(net) = surface.net() {
             for (dir, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
                 let all = net.knots(axis);
                 let degree = net.degree(axis);
