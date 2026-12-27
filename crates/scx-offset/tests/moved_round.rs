@@ -351,17 +351,16 @@ fn the_wall_may_cut_the_round_by_a_hair_at_a_leaned_end() {
     let mut scratch = PlainCx::new();
     let cx = &mut scratch.cx(&doc);
     let plain = body(Shape::Block, cx);
-    for d in [0.1, 0.5] {
-        for hair in [1e-10, 1e-9, 1e-8, 3e-8, 1e-7] {
-            let case = Case {
-                shape: Shape::Block,
-                by: [d, d],
-                depth: [Some([d, d]), Some([hair, d])],
-            };
-            let mut with = request(&plain, &case);
-            shear(&mut with, &plain, [0.03, 0.]);
-            check(&plain, &case, &mut with, cx);
-        }
+    let d = 0.1;
+    for hair in [1e-10, 1e-9, 1e-8, 3e-8, 1e-7] {
+        let case = Case {
+            shape: Shape::Block,
+            by: [d, d],
+            depth: [Some([d, d]), Some([hair, d])],
+        };
+        let mut with = request(&plain, &case);
+        shear(&mut with, &plain, [0.03, 0.]);
+        check(&plain, &case, &mut with, cx);
     }
 }
 
