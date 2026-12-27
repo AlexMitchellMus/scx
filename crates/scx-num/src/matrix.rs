@@ -675,7 +675,9 @@ impl Matrix {
                     } else if a_pq.abs() > tresh {
                         let mut h = d_q - d_p;
                         let mut t;
-                        if is_zero((h.abs() + g) - h.abs()) {
+                        // Small beside `h`, not only small: `a_pq / h` is the tangent only where
+                        // `theta²` swamps the 1 below.
+                        if h.abs() + g == h.abs() {
                             t = a_pq / h;
                         } else {
                             let theta = h / 2.0 / a_pq;
@@ -1394,6 +1396,41 @@ mod tests {
             ns3.compute_3x3_eigen_vectors(),
             Err(NumError::Failed { .. })
         ));
+    }
+
+    /// An off-diagonal entry near 1e-14 between two equal, or nearly equal, diagonal entries
+    /// turns by an eighth of a turn, whatever the other rows hold.
+    #[test]
+    fn jacobi_small_entry_between_equal_diagonals() {
+        let (p, q) = (5.515729545823031e-9, 7.354306061097375e-9);
+        #[rustfmt::skip]
+        let nearly = [
+            2e-12, 1e-14, 0.0, 0.0, 0.0,
+            1e-14, 2.0000000000000004e-12, 0.0, 0.0, 0.0,
+            0.0, 0.0, -1.6547188637469094e-8, -p, -p,
+            0.0, 0.0, -p, -q, -q,
+            0.0, 0.0, -p, -q, 0.0,
+        ];
+        let (r, s) = (2.3751907029066442e-7, 3.166920937208859e-7);
+        #[rustfmt::skip]
+        let equal = [
+            1.0, 9.9999e-15, 0.0, 0.0, 0.0,
+            9.9999e-15, 1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, -1.979325585755537e-7, 0.0, r,
+            0.0, 0.0, 0.0, -1.5834604686044295e-7, -s,
+            0.0, 0.0, r, -s, -2.7710558200577516e-7,
+        ];
+        for a in [nearly, equal] {
+            let e = m(5, 5, &a).eigen_system_jacobi().unwrap();
+            let v = e.vectors.as_slice();
+            for i in 0..5 {
+                for j in 0..5 {
+                    let av: f64 = (0..5).map(|k| a[i * 5 + k] * v[k * 5 + j]).sum();
+                    let miss = av - v[i * 5 + j] * e.values[j];
+                    assert!(miss.abs() < 1e-13, "{i} {j}: {miss}");
+                }
+            }
+        }
     }
 
     #[test]

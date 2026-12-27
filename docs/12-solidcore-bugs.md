@@ -355,6 +355,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`small-arcs-lose-accuracy`](#small-arcs-lose-accuracy): arcs, fillet centres and unit directions in 2-D are refused or wrong for small or thin input.
 - [`conic-evaluation-through-degrees`](#conic-evaluation-through-degrees): points on circles and ellipses lose digits as the angle grows.
 - [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
+- [`jacobi-short-tangent-by-size`](#jacobi-short-tangent-by-size): eigenvalues of a symmetric matrix of 4 or more rows can be wrong, or NaN, where a tiny entry stands between equal diagonal ones.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
 - [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
@@ -3529,6 +3530,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: right.
 - Evidence: `pin_defects::bern_roots`, `bern_roots_shapes`, `bern_roots_known`.
 - Seen: current pin for the lost digits. The repeated root on a split point is fixed in the pin at #33577 (pin 6ead6f50ca), as scx does it; its test is ported as scx-algo `bernstein_algebra::a_bernstein_root_on_a_split_point_is_given_once`.
+
+### `jacobi-short-tangent-by-size`
+
+**The Jacobi eigen solver takes the short form of a rotation's tangent, `a_pq / h`, wherever `a_pq` is small, not where it is small beside `h`.**
+
+- Input: a symmetric matrix of 4 or more rows with an entry below about 1e-14 between two equal, or nearly equal, diagonal entries, while larger entries elsewhere keep the sweeps going. Example, 5 rows: 1 and 1 on the diagonal with 9.9999e-15 between them, beside a block of three rows with entries near 3e-7.
+- Truth: that pair turns by an eighth of a turn, and its eigenvalues are 1 + 9.9999e-15 and 1 - 9.9999e-15.
+- solidcore: the test is `is_zero((|h| + 100 |a_pq|) - |h|)`, true for each sum that grows by less than 1e-12. With `h = 0` the tangent is infinite and the solver ends without an answer, its sum NaN; with `h` near `a_pq` it answers wrong values without an error. Read in its source; run on scx's port of it, which was the same line.
+- scx: right. It asks whether the sum loses `100 |a_pq|` altogether. Of 14.4 million matrices of 4, 5 and 8 rows the old line gave 52 wrong answers and 123,329 refusals, now none.
+- Evidence: PR #970; test `jacobi_small_entry_between_equal_diagonals`; research 88, PF10710.
 
 ### `polynomial-roots-miscounted`
 
