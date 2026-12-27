@@ -2,11 +2,14 @@
 //! A cap can carry its round farther than the sharp edge would go.
 #![allow(clippy::unwrap_used)]
 
-use crate::sc_b12::{block, cut, face_at, fillet, mm, plane, sound, sphere, vol, with_cx};
-use scx_brep::Brep;
+use crate::sc_b12::{
+    block, cut, extrude_in, face_at, fillet, frame, mm, plane, polygon, sound, sphere, vol, with_cx,
+};
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document};
 use scx_local::Motion;
 use scx_num::vector3d::Vec3;
-use scx_offset::direct;
+use scx_offset::{OffsetError, direct};
 
 #[test]
 fn the_recess_still_cuts_the_round_after_it_loses_the_sharp_edge() {
@@ -124,4 +127,75 @@ fn a_round_away_from_the_recess_goes_along() {
         drag.apply(Motion::Offset(mm(-0.3)), cx).unwrap()
     });
     risen("returned", &b, &back.body, 1., true);
+}
+
+/// One drag out of the raised place: past the round's own contact it is refused, at once and by
+/// name, and the drag goes on. Too little work and a stop are said as such, not kept as a refusal.
+#[test]
+fn a_drag_past_the_rounds_contact_is_refused_and_goes_on() {
+    use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure};
+    use scx_num::error::ErrorKind;
+    let b = notched(false);
+    let cap = face_at(&b, [12., 0., 1.]);
+    let up = with_cx(|cx| direct::move_faces(&b, &[cap], Motion::Offset(mm(0.3)), cx)).unwrap();
+    let picked = face_at(&up.body, [12., 0., 1.3]);
+    with_cx(|cx| {
+        let drag = direct::prepare(&up.body, &[picked], cx).unwrap();
+        for by in [0.11, 0.5, 3.] {
+            let e = drag.apply(Motion::Offset(mm(by)), cx).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+                        DeleteRefusal::GapDoesNotClose {
+                            why: NoClosure::NoMeet,
+                            ..
+                        }
+                    )))
+                ),
+                "{by}: {e:?}"
+            );
+        }
+        let on = drag.apply(Motion::Offset(mm(0.09)), cx).unwrap();
+        risen("on", &b, &on.body, 1.39, false);
+        let doc = Document::default();
+        let short = drag.apply(
+            Motion::Offset(mm(0.05)),
+            &mut PlainCx::with_budget(1).cx(&doc),
+        );
+        assert_eq!(short.unwrap_err().kind(), ErrorKind::Exhausted);
+        cx.stop.set();
+        let stopped = drag.apply(Motion::Offset(mm(0.05)), cx);
+        assert_eq!(stopped.unwrap_err(), OffsetError::Stopped);
+    });
+    let doc = Document::default();
+    for work in [1, 10, 100] {
+        let e = direct::prepare(
+            &up.body,
+            &[picked],
+            &mut PlainCx::with_budget(work).cx(&doc),
+        );
+        if let Err(e) = e {
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{work}");
+        }
+    }
+}
+
+/// A round that ends on a slanted flat is not carried by any motion, so no drag of it is begun.
+#[test]
+fn a_drag_no_distance_can_build_is_refused_when_it_is_prepared() {
+    let side = polygon(&[[-16., -18.], [29.475, -18.], [15., 1.3], [-16., 1.3]]);
+    let across = frame([0.; 3], [0., -1., 0.], [1., 0., 0.]);
+    let stock = extrude_in(&across, side, Vec::new(), -WALL, 17.);
+    let b = cut(
+        &fillet(&stock, &[[0., WALL, 1.3]], RHO),
+        &sphere([0.; 3], R),
+    );
+    let cap = face_at(&b, [12., 0., 1.3]);
+    with_cx(|cx| {
+        for by in [-0.05, -0.001, 0.001, 0.05] {
+            assert!(direct::move_faces(&b, &[cap], Motion::Offset(mm(by)), cx).is_err());
+        }
+        assert!(direct::prepare(&b, &[cap], cx).is_err());
+    });
 }

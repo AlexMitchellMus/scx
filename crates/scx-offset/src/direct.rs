@@ -1227,7 +1227,7 @@ pub fn prepare_with_chamfers<'a>(
             || !waits(e)
             || !is_cut(e)
                 && with_round(body, &faces, still).is_none()
-                && !slide::may_carry(body, &faces, e))
+                && !slide::may_carry(body, &faces, e, cx)?)
     {
         return Err(e.clone());
     }
