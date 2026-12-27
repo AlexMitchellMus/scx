@@ -173660,10 +173660,10 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
   asks). A point solve is no proof: the answer owes `Owed::InteriorStart`, as before.
 - **Not at a saddle** (`interior::saddle`). A loop surrounds an extreme of the height between the surfaces. Where they touch at a saddle two curves cross, and the edges solved beside it gave the
   march a start it stalled on: two spindle tori that touch were refused (`near_spindles`). So such a place is no reason.
-  It is told by enclosures: each surface's second derivatives as a height over one plane square to the normal (`touch_end::height_hessian_over`), over a box as wide as the solve left the place
-  uncertain, the change of parameters included. The determinant of their difference must be below zero by more than 1e-6 of its largest terms, squared. What is not told keeps the inner edges
-  solved: tangents too nearly parallel for the change of parameters to be proved (worked out in numbers, through the squares of tangents 1.1e-8 apart in direction, it made a saddle of a strict
-  maximum), a knot the curvature jumps at, surfaces nearly tangent along a line. The place itself is a point solve's and not proved, and a saddle there does not exclude another loop in the pair.
+  It is told by enclosures: each surface's second derivatives as a height over one plane square to the normal (`touch_end::height_hessian_over`), the change of parameters included, over a small box
+  about the place: the scale of the solve's last step over each tangent's length, cut to the extents. The determinant of their difference must be below zero by more than 1e-6 of its largest terms,
+  squared, all rounded outward. What is not told keeps the inner edges solved: a box over more than sixteen parts of a net, counted first, copies too (one place read all 513 spans of a crowded net), tangents too nearly parallel for the change of parameters to be proved (worked out in numbers, through the squares of tangents 1.1e-8 apart in direction, it made a saddle of a strict
+  maximum), a knot the curvature jumps at, surfaces nearly tangent along a line. The box bounds neither the solve's error nor a ball in space, and a saddle rules out no other loop, not even one around it: it is a sampled answer's reason to look, with its debt.
 - **PF9780, what was wrong.** Where the search takes over from the plans, all pairs are set aside with none. A small loop beside another curve then had no start, and as the answer was not empty
   nothing asked again. Now each such pair that holds a common normal gets the starts on the ray from it and on its edges (`Survey::loop_starts`), at most 256 boxes for each of the two.
   A place counted in from just past the first piece's edge gives no ray: past a knot the piece's own formula is another surface's, and the root was up to 1.6e-4 mm off the one asked.
@@ -173677,4 +173677,5 @@ A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, a
   the spindles' are, so no rule of the place tells the two apart. It is refused there as before (the march stalls), and builds under Prove.
 - **Cost,** eight ordinary cuts of nets, instructions of the operation alone: a leaning cylinder +1.2 %, two balls +1.1 %, ball and rod +0.6 %, the other five within 0.1 %.
 - Tests: scx-boolean `net_lenses.rs`; scx-ssi `a_search_that_finds_one_curve_keeps_the_small_loop_beside_it`, `a_leaning_bump_keeps_its_small_loop_beside_a_long_curve`,
-  `a_ray_from_a_common_normal_stays_on_its_own_piece`, `a_common_normal_is_passed_over_at_a_clear_saddle_only` and `a_common_normal_at_an_extreme_is_taken_in_skew_parameters`, each of which fails without its part of the cure. sampled: none new. retries: none.
+  `a_ray_from_a_common_normal_stays_on_its_own_piece`, `a_common_normal_is_passed_over_at_a_clear_saddle_only`, `a_common_normal_at_an_extreme_is_taken_in_skew_parameters` and
+  `a_common_normal_on_a_crowded_net_reads_none_of_its_spans`, each of which fails without its part of the cure. sampled: none new. retries: none.

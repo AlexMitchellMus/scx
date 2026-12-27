@@ -56,6 +56,10 @@ const NODE_TOL: f64 = 0.01;
 /// is taken for a saddle's: beside zero the surfaces are as good as tangent along a line.
 const SADDLE: f64 = 1e-6;
 
+/// The most parts of a net [`saddle`] encloses for one surface: a box about a corner of its spans
+/// has four, one about two knots set close each way nine.
+const SADDLE_PARTS: usize = 16;
+
 /// The point both surfaces reach from the middles of `pair`'s pieces, with its parameters,
 /// within [`NODE_TOL`] of `tol`; `None` where the normals there are parallel, a step leaves
 /// the extents more than [`SIDE_HITS`] times, or the solve does not converge.
@@ -117,15 +121,19 @@ pub(super) fn start(
 ///
 /// Each surface's second derivatives are taken as a height over one plane square to the normal and
 /// are enclosed, the change from its own parameters to the plane's included
-/// ([`height_hessian_over`]), over a box about the place as wide as the solve left it uncertain. It
+/// ([`height_hessian_over`]), over the box of `wide` to either side of `uv`, cut to the extents. It
 /// is a clear saddle where the determinant of their difference is below zero by more than
-/// [`SADDLE`] of the largest terms it is taken from. Anything else is not told: tangents so nearly
-/// parallel that the change of parameters is not proved, a box over a knot the curvature jumps at,
-/// surfaces nearly tangent along a line.
+/// [`SADDLE`] of the largest terms it is taken from, all rounded outward. Anything else is not
+/// told: tangents so nearly parallel that the change of parameters is not proved, a box over a knot
+/// the curvature jumps at, one over more than [`SADDLE_PARTS`] parts of a net, surfaces nearly
+/// tangent along a line.
 ///
-/// The sign is sure for the box; the place is not proved, and a saddle there says nothing of
-/// another loop in the pair. So it decides only what a sampled answer looks for.
-// perf: one enclosed jet of each surface, for a pair whose solve found a place in it.
+/// The sign is sure for the box and no further. The box bounds neither how far the solve is from
+/// the place nor a ball in space, and a saddle rules out no other loop, not even one around it.
+/// So it only keeps a sampled answer, which owes `Owed::InteriorStart` either way, from one reason
+/// to look for more.
+// perf: an enclosed jet of each surface over at most `SADDLE_PARTS` parts, counted first, for a
+// pair whose solve found a place in it.
 fn saddle(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
@@ -146,6 +154,9 @@ fn saddle(
             (q.x + du).min(e.x_max()),
             (q.y + dv).min(e.y_max()),
         )?;
+        if !s.jet_parts_within(about, SADDLE_PARTS) {
+            return None;
+        }
         height_hessian_over(s, about, frame)
     };
     let (Some([a11, a12, a22]), Some([b11, b12, b22])) = (form(0), form(1)) else {
@@ -153,9 +164,9 @@ fn saddle(
     };
     let (h11, h12, h22) = (a11 - b11, a12 - b12, a22 - b22);
     let det = h11 * h22 - h12 * h12;
-    let size = |a: Ivl, b: Ivl| a.lo.abs().max(a.hi.abs()) + b.lo.abs().max(b.hi.abs());
-    let most = size(a11, b11).max(size(a12, b12)).max(size(a22, b22));
-    det.hi < -SADDLE * most * most
+    let size = |a: Ivl, b: Ivl| (Ivl::from(a.mag()) + Ivl::from(b.mag())).hi;
+    let most = Ivl::from(size(a11, b11).max(size(a12, b12)).max(size(a22, b22)));
+    det.hi < -(Ivl::from(SADDLE) * most * most).hi
 }
 
 /// The place near `pair` where one line is normal to both surfaces, by Newton's method from its
@@ -199,6 +210,7 @@ pub(super) fn common_normal(
                     && past(q.y, uv.y_min(), uv.y_max()) * dv.length() <= tol
             };
             let inside = held(&pair.a.uv, uv[0], au, av) && held(&pair.b.uv, uv[1], bu, bv);
+            // The scale of the last step, over each tangent's length by itself.
             let near = |du: Vec3, dv: Vec3| [du, dv].map(|d| NODE_TOL * tol / d.length());
             let wide = [near(au, av), near(bu, bv)];
             let saddle = || saddle([sa, sb], e, uv, [au, av], wide);

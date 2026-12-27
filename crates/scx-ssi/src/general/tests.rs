@@ -2693,3 +2693,48 @@ fn a_common_normal_at_an_extreme_is_taken_in_skew_parameters() {
         assert!(any);
     }
 }
+
+/// The veto at a saddle reads a net's spans only where they are few (row PF9787, review 1343U): a
+/// saddle over a flat net whose `n` spans along x lie within 2^-24, all inside the box asked about.
+/// Of more than sixteen none is read, and the place stays a reason to look, paid for by the caller.
+#[test]
+fn a_common_normal_on_a_crowded_net_reads_none_of_its_spans() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let net = |ku: KnotVector, kv: KnotVector, rows: Vec<Vec<[f64; 3]>>| {
+        let points = Net::new(rows.len(), rows[0].len(), rows.concat()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, points, None).unwrap()))
+    };
+    // (u, v, (u^2 - v^2) / 4) over -1 to 1: the controls of a square are 1, -1, 1.
+    let k = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    let row = [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)];
+    let at = |(u, uu): (f64, f64)| row.map(|(v, vv)| [u, v, (uu - vv) / 4.0]).to_vec();
+    let a = net(k(), k(), row.map(at).to_vec());
+    let ae = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    // 2^-25.
+    let w = 1.0 / 33_554_432.0;
+    let be = Extent2d::from_bounds(-w, -1.0, w, 1.0).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for (n, taken) in [(9, false), (33, true), (129, true), (513, true)] {
+        let xs = (0..=n).map(|i| w * (f64::from(2 * i - n) / f64::from(n)));
+        let xs: Vec<f64> = xs.collect();
+        let ku = [&[-w], xs.as_slice(), &[w]].concat();
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let rows = (xs.iter()).map(|&x| vec![[x, -1.0, 0.0], [x, 1.0, 0.0]]);
+        let b = net(KnotVector::new(1, ku).unwrap(), kv, rows.collect());
+        let acc = [Accuracy::ZERO; 2];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let survey = super::Survey::new(&a, &ae, &b, &be, acc, res, &mut budget, &stop).unwrap();
+        let found = survey.candidates();
+        let off = |p: &super::pieces::PiecePair| p.b.uv.mid().x.abs() + p.a.uv.mid().x.abs();
+        let pair = (found.pairs().iter()).min_by(|p, q| off(p).total_cmp(&off(q)));
+        let pair = pair.unwrap();
+        let place = super::interior::common_normal([&a, &b], [&ae, &be], pair, found.tolerance());
+        assert_eq!(place.is_some(), taken, "{n} spans");
+        let got = survey.loop_starts(pair, &mut Budget::new(0), &stop);
+        assert_eq!(got.is_err(), taken, "{n} spans: {got:?}");
+        if taken {
+            assert_eq!(got, Err(SsiError::Budget(Exhausted { limit: 0 })));
+        }
+    }
+}
