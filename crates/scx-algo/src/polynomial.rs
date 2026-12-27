@@ -1213,12 +1213,16 @@ fn newton<const N: usize>(
 /// then go from side to side and do not come nearer. Thus each point must halve the least
 /// value before it. If it does not, the next point is [`Bracket::halfway`]. Each step then
 /// halves the least value or the bracket (or doubles the distance from its finite end), and
-/// the sum of these steps is below [`SEARCH_STEPS`].
+/// the sum of these steps is below [`SEARCH_STEPS`]. That holds for finite values only: from a
+/// NaN no step comes nearer, so a start that is not finite is given back at once.
 ///
 /// The root can be an end of the bracket, thus a sample. If the two searches that share this
 /// sample both give it, [`Roots::push_distinct`] keeps it once.
 #[inline(never)]
 fn polish<const N: usize>(c: &Poly<N>, mut bracket: Bracket, mut x: f64) -> f64 {
+    if !x.is_finite() {
+        return x;
+    }
     let g = gamma::<N>();
     let mut least = f64::INFINITY;
     for _ in 0..SEARCH_STEPS {
@@ -1468,6 +1472,23 @@ mod tests {
         let c = Poly::exact([14.0, -11.5, 0.25, 1.0]);
         assert_eq!(polish(&c, bracket, 2.5), 2.0);
         assert!(polish(&c, bracket, f64::NAN).is_nan());
+    }
+
+    // A start that is not finite is given back as it is. The search took all its 8192 steps
+    // from there (the value at an infinite point is a NaN), and ended at a NaN.
+    #[test]
+    fn a_search_from_a_start_that_is_not_finite_ends_at_once() {
+        let bracket = Bracket {
+            lo: 1.875,
+            hi: f64::INFINITY,
+            a: 1.875,
+            b: f64::INFINITY,
+            rising: true,
+        };
+        let c = Poly::exact([14.0, -11.5, 0.25, 1.0]);
+        for start in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(polish(&c, bracket, start), start);
+        }
     }
 
     // One root and a complex pair near 62, and a root by `1.3e20`: the bracket of the first
