@@ -1269,15 +1269,15 @@ fn a_start_on_a_sheet_that_comes_back_through_the_touch_is_walked() {
 
 /// The saddle on the ground over `u` from 0 to 1, on from its far side, then back over `u` from 2 to 3
 /// as the bowl `0.01 (|p - c|^2 - 0.01)`: it meets the ground in the circle of radius 0.1 about `c`,
-/// 0.002 steep. Of second degree both ways, so exact.
-fn bowl_over_saddle([cx, cy]: [f64; 2]) -> Surface {
+/// 0.002 steep. The bowl lies `low` under that. Of second degree both ways, so exact.
+fn bowl_over_saddle([cx, cy]: [f64; 2], low: f64) -> Surface {
     let square = |lo: f64, c: f64| {
         let (p, q) = (lo - c, lo + 2.0 - c);
         [p * p, p * q, q * q]
     };
     let (sx, sy) = (square(2.0, cx), square(1.0, cy));
     let (xs, ys) = ([2.0, 3.0, 4.0], [1.0, 2.0, 3.0]);
-    let bowl = |i: usize| [0, 1, 2].map(|j| [xs[i], ys[j], 0.01 * (sx[i] + sy[j] - 0.01)]);
+    let bowl = |i: usize| [0, 1, 2].map(|j| [xs[i], ys[j], 0.01 * (sx[i] + sy[j] - 0.01) - low]);
     let rows = [
         xs.map(|x| ys.map(|y| [x, y, (x - 3.0) * (y - 2.0)]))
             .to_vec(),
@@ -1308,7 +1308,7 @@ fn a_shallow_loop_through_the_touch_on_another_sheet_is_walked() {
     for k in 0_u8..8 {
         let (s, c) = scx_num::fmath::sin_cos(f64::from(k) * core::f64::consts::FRAC_PI_4);
         let centre = [3.0 + 0.1 * c, 2.0 + 0.1 * s];
-        let b = bowl_over_saddle(centre);
+        let b = bowl_over_saddle(centre, 0.0);
         assert!((b.point(Point2::new(2.5, 0.5)) - at).length() < 1e-12);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let got = met_pair([&a, &b], [&ae, &be], at, 2.0 * RES, proofs);
@@ -1343,12 +1343,15 @@ fn a_loop_s_start_at_the_touch_on_another_sheet_is_walked() {
     let extent = |x0: f64, y0: f64, x1: f64, y1: f64| {
         Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("extent"))
     };
-    let (a, b) = (ground().0, bowl_over_saddle([2.9, 2.0]));
+    let a = ground().0;
+    // The touch's foot on the net is one of its two: the end on the saddle is proved on a net whose
+    // bowl is 1 lower, the saddle the same.
+    let [b, far] = [0.0, 1.0].map(|low| bowl_over_saddle([2.9, 2.0], low));
     let (ae, be) = (extent(2.5, 1.5, 3.5, 2.5), extent(0.0, 0.0, 3.0, 1.0));
     let (at, stop) = (Point3::new(3.0, 2.0, 0.0), Stop::new());
     let first = extent(0.0, 0.0, 1.0, 1.0);
     let budget = &mut Budget::unlimited();
-    let t = stated_node([&a, &b], [&ae, &first], at, RES, budget, &stop)
+    let t = stated_node([&a, &far], [&ae, &first], at, RES, budget, &stop)
         .unwrap_or_else(|e| panic!("{e:?}"))
         .unwrap_or_else(|| panic!("no node"));
     let res = Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution"));
