@@ -173424,3 +173424,9 @@ PR #801 (donmahallem, issue #787): fifteen private binomials are `scx_algo::bern
 - `Cone::slope()` counts along the cone's own axis, which runs against the frame's z for a reversed cone, as every mirrored body has. `between/lid.rs` used it along the frame's z in two places: `Form::of` (the apex of the quadric) and `leaves` (how a cone leaves the wall's rim). Both read `Cone::slope_along_z()` now. The third reading there is squared and doesn't change.
 - Before: chamfered feet in a mirrored body were filled 2 mm short of the plate, with nothing found by the Full check; chamfered rims were refused `EndNotSquare`, conical ends `InTheWay`. The unmirrored twins were refused, and built right. It came with #665 and was never on main.
 - Tests: scx-blend `between_lids.rs`: rims and conical ends mirrored, proved and sampled, as many faces and the volume worked out apart; the chamfered foot refused both ways. sampled: as before. retries: none. slow-downs: none expected, not measured.
+
+## PF10467 as built (12-27): a chamfer too long for its own face names that face (PR #852, issue #849)
+
+- A chamfer by a distance and an angle whose distance runs past half the first face's circle has no foot there, so no line leaves it. `chamfer_section::blocked_by` read that as a line missing the other face and named the other one where it bends away. Now the first face is named where it bends away, and neither otherwise; the size is then read on the straight section, as it was beside a face that does not bend away.
+- Checked on 9,216 requests (a rod with a drum or a block: joined, cut, crescent and lens; both faces measured along, nets, Sample): 140 answers change, all from one refusal to another. No request that built is refused and none that was refused is built.
+- Tests: scx-blend `chamfer_angle.rs`, a unit test in `chamfer_section.rs`. sampled: none. retries: none. slow-downs: none.
