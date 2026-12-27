@@ -1289,9 +1289,9 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
 /// the radii and the tolerance, or nearer or farther than the best allows.
 ///
 /// The margin for the rounding: with `u = 2^-53`, `S` the size and `k >= 1` the spread, a
-/// centre projected two times is wrong by at most `74 u S`, and `10 u S k` for the rounded
-/// cross product. A wrong sign of the signed distance adds at most `170 u S k`. The lengths,
-/// the sums and the squares add at most `76 u S`. The sum is less than `512 u S k`
+/// centre projected two times is wrong by at most `74 u S`, and about `11 u S k` for the
+/// rounded cross product. A wrong sign of the signed distance adds about `172 u S k`, and the
+/// lengths, the sums and the squares about `76 u S`. The sum is less than `512 u S k`
 /// ([`DIRECTED_PAD`]). When `u k` is not small, that margin is more than each distance here.
 /// The radii carry their own margin ([`enclosing_sphere`]).
 fn directed(
@@ -1318,7 +1318,8 @@ fn directed(
     let spread =
         sqrt(direction.length_squared() * normal.length_squared() / plane_normal.length_squared());
     let size = pair_size(b0, b1).max(tol);
-    // a spread below 1 is an underflow, and the squares of a larger size can overflow
+    // a spread below 0.5 is an underflow or an overflow, and the squares of a larger size can
+    // overflow
     if !(spread > 0.5 && size < LARGEST_SIZE) {
         return true;
     }
