@@ -386,6 +386,25 @@ impl Held {
         self.into.map_or(p, |t| t.back.apply(p))
     }
 
+    /// How far a box of the frame, as this type and [`Extent3d::expanded`] make it in plain
+    /// doubles, can stand inside the box that exact arithmetic on the same frame gives; `reach`
+    /// is at least the sum of the magnitudes of any world point the box is made of, plus twice
+    /// that of the origin of what it bounds. For a test that must be sure of a gap: the boxes
+    /// themselves carry only the enclosure's own rounding.
+    ///
+    /// In world coordinates the enclosures are rounded outward already and only the growing of a
+    /// box is not, twice at most, by half a unit in the last place each. A turned origin or
+    /// control point is off by at most four roundings of the sum of its magnitudes. A turned
+    /// frame's axes are each unit and square to [`AXIS_TOLERANCE`] and its lengths scaled within
+    /// 16 roundings, so a point `d` from the origin is off by at most `48 EPSILON d` more, and `d`
+    /// is no more than the point's magnitudes and the origin's.
+    ///
+    /// [`AXIS_TOLERANCE`]: scx_num::frame::AXIS_TOLERANCE
+    pub(crate) fn drift(&self, reach: f64) -> f64 {
+        let roundings = if self.is_world() { 4.0 } else { 64.0 };
+        roundings * f64::EPSILON * reach
+    }
+
     /// The box in the frame of the world points `points`.
     pub(crate) fn hull(&self, points: impl IntoIterator<Item = Point3>) -> Option<Extent3d> {
         Extent3d::hull(points.into_iter().map(|p| self.point(p)))

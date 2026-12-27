@@ -1978,7 +1978,7 @@ fn plan(
                 let f = *nth(rest, at)?;
                 let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? else {
                     if matches!(r, DeleteRefusal::PatchIntersectsFace { .. })
-                        && split_wall_apart(work, f, held, &hull)?
+                        && split_wall_apart(work, f, (held, &hull), (&faces, &plan))?
                     {
                         clear.insert(f);
                         rest = rest.get(at + 1..).unwrap_or_default();
@@ -2017,7 +2017,7 @@ fn plan(
                 || apart_on_ball(body, &faces, f, work.tol).is_some()
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
                 || outside_trim(work, f, held, &hull)?
-                || split_wall_apart(work, f, held, &hull)?
+                || split_wall_apart(work, f, (held, &hull), (&faces, &plan))?
             {
                 clear.insert(f);
             }
@@ -3942,30 +3942,53 @@ fn rim_apart(
     Some(rim.expanded(grow)?.are_disjoint(&extent, tol))
 }
 
-// A wide cylinder or cone can curl around the entire heal without
-// touching it. Its one box combines extrema from opposite ends of
-// the arc. Enclose overlapping parts more tightly in the heal's
-// frame, first along the arc, then across the height. The face's
-// parameter range already spans any seam it crosses.
-//
-// A proof needs every part clear of the whole heal, including the
-// wall's rim accuracy. Stop at contact, missing bounds or the search
-// limit with no proof. The two limits bound stack depth and total
-// work separately, even for long, almost touching walls.
+/// A wide cylinder or cone can curl around the entire heal without
+/// touching it. Its one box combines extrema from opposite ends of
+/// the arc. Enclose overlapping parts more tightly in the heal's
+/// frame, first along the arc, then across the height. The face's
+/// parameter range already spans any seam it crosses.
+///
+/// A proof needs every part clear of the whole heal by more than the
+/// wall's rim accuracy, the new edges' records, the zone, the test's
+/// tolerance and the rounding of putting wall and heal into one frame
+/// ([`Held::drift`]). Stop at contact, missing bounds or the search
+/// limit with no proof. The two limits bound stack depth and total
+/// work separately, even for long, almost touching walls.
+///
+/// `hull` holds the heal of `faces` planned in `plan`, in the frame
+/// `held`; what it can be off by is [`heal_reach`].
 fn split_wall_apart(
     work: &mut Work<'_, '_>,
     f: FaceId,
-    held: Held,
-    hull: &Extent3d,
+    (held, hull): (Held, &Extent3d),
+    (faces, plan): (&[FaceId], &Plan),
 ) -> Result<bool, LocalError> {
-    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
-    let (Surface::Cylinder(_) | Surface::Cone(_)) = face.surface() else {
+    let body = work.body;
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let (origin, radius) = match face.surface() {
+        Surface::Cylinder(s) => (s.frame().origin(), s.radius().mm()),
+        Surface::Cone(s) => (s.frame().origin(), s.radius().mm()),
+        _ => return Ok(false),
+    };
+    // The rim's records and the hull of its loops are read over every use: polled and paid
+    // before the first reading.
+    for _ in face.uses() {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget.charge(1).map_err(CurveError::Exhausted)?;
+    }
+    let (Some(uv), Some(stored)) = (face.uv_box(), face.bounding_box()) else {
         return Ok(false);
     };
-    let Some(uv) = face.uv_box() else {
+    let Some(heal) = heal_reach(work, faces, plan, (held, hull))? else {
         return Ok(false);
     };
-    let grow = face.rim_accuracy().map_or(0.0, |a| a.length().mm()) + work.res.zone().mm();
+    let wall = most_magnitudes(&stored) + 2.0 * magnitudes(origin) + radius;
+    let grow = face.rim_accuracy().map_or(0.0, |a| a.length().mm())
+        + work.res.zone().mm()
+        + work.tol
+        + heal.record
+        + held.drift(wall)
+        + held.drift(heal.reach);
     let mut pending = vec![(uv, 0_u8)];
     for _ in 0..32 {
         let Some((cell, depth)) = pending.pop() else {
@@ -3989,7 +4012,7 @@ fn split_wall_apart(
             else {
                 return Ok(false);
             };
-            if !bounds.are_disjoint(hull, work.tol) {
+            if !bounds.are_disjoint(&heal.over, 0.0) {
                 if depth == 7 {
                     return Ok(false);
                 }
@@ -3998,6 +4021,129 @@ fn split_wall_apart(
         }
     }
     Ok(pending.is_empty())
+}
+
+/// What the heal's box in the frame can be off by, for [`split_wall_apart`].
+#[derive(Debug, Clone, Copy)]
+struct HealReach {
+    /// A box in the frame that holds the heal.
+    over: Extent3d,
+    /// What [`Held::drift`] takes of everything the box is made of.
+    reach: f64,
+    /// The largest record of the heal's new edges, mm: how far one may stand off its curve.
+    record: f64,
+}
+
+/// The sum of the magnitudes of `p`'s coordinates.
+fn magnitudes(p: Point3) -> f64 {
+    p.x.abs() + p.y.abs() + p.z.abs()
+}
+
+/// The most [`magnitudes`] of a point of `b`.
+fn most_magnitudes(b: &Extent3d) -> f64 {
+    let (lo, hi) = (b.min(), b.max());
+    lo.x.abs().max(hi.x.abs()) + lo.y.abs().max(hi.y.abs()) + lo.z.abs().max(hi.z.abs())
+}
+
+/// What the box `hull` of the heal of `faces` planned in `plan` can be off by. In a turned frame
+/// everything the box is made of was turned in plain doubles, so each new or extended curve and
+/// each deleted face and its edges count by their own origins or control points; in world
+/// coordinates nothing was turned and the box alone counts. `None` where a curve's kind is not
+/// known or a deleted face has no box.
+///
+/// The box's corners are read as the frame's own coordinates: a turn keeps lengths, so no world
+/// point of the box has more than `sqrt 3` times their sum.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], and the budget's defect: each edge read in a turned frame is a unit.
+fn heal_reach(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    plan: &Plan,
+    (held, hull): (Held, &Extent3d),
+) -> Result<Option<HealReach>, LocalError> {
+    let body = work.body;
+    let record = plan
+        .records
+        .values()
+        .map(|r| r.acc.length().mm())
+        .fold(0.0, f64::max);
+    let mut over = *hull;
+    if held.is_world() {
+        return Ok(Some(HealReach {
+            over,
+            reach: 2.0 * most_magnitudes(hull),
+            record,
+        }));
+    }
+    let of_curve = |c: &Curve| -> Option<f64> {
+        Some(match c {
+            Curve::Line(c) => magnitudes(c.origin()),
+            Curve::Circle(c) => magnitudes(c.frame().origin()),
+            Curve::Ellipse(c) => magnitudes(c.frame().origin()),
+            Curve::Parabola(c) => magnitudes(c.frame().origin()),
+            Curve::Hyperbola(c) => magnitudes(c.frame().origin()),
+            Curve::Nurbs(c) => c
+                .points()
+                .iter()
+                .map(|p| magnitudes(Point3::from_array(*p)))
+                .fold(0.0, f64::max),
+            _ => return None,
+        })
+    };
+    let mut from = 0.0_f64;
+    let new = plan.edges.iter().map(|(c, ..)| c);
+    for c in new.chain(plan.spokes.values().map(|(c, _)| c)) {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget.charge(1).map_err(CurveError::Exhausted)?;
+        let Some(c) = of_curve(c) else {
+            return Ok(None);
+        };
+        from = from.max(c);
+    }
+    for f in faces.iter().filter_map(|f| body.face(*f)) {
+        from = from.max(match f.surface() {
+            Surface::Plane(s) => magnitudes(s.frame().origin()),
+            Surface::Cylinder(s) => magnitudes(s.frame().origin()) + s.radius().mm(),
+            Surface::Cone(s) => magnitudes(s.frame().origin()) + s.radius().mm(),
+            Surface::Sphere(s) => magnitudes(s.frame().origin()) + s.radius().mm(),
+            Surface::Torus(s) => magnitudes(s.frame().origin()) + s.major().mm() + s.minor().mm(),
+            Surface::Nurbs(n) => n
+                .points()
+                .points()
+                .iter()
+                .map(|p| magnitudes(Point3::from_array(*p)))
+                .fold(0.0, f64::max),
+            // A blend's or an offset's definition is not read here: its stored box, turned by its
+            // corners, stands for the box its turned definition gave.
+            _ => {
+                let Some(stored) = f.bounding_box() else {
+                    return Ok(None);
+                };
+                let Some(turned) = held.hull(box_corners(&stored)) else {
+                    return Ok(None);
+                };
+                over = over.union(turned);
+                most_magnitudes(&stored)
+            }
+        });
+        for u in f.uses() {
+            work.stop.check().map_err(|_| LocalError::Stopped)?;
+            work.budget.charge(1).map_err(CurveError::Exhausted)?;
+            if let EdgeShape::Curve { curve, .. } = u.edge().shape() {
+                let Some(c) = of_curve(curve) else {
+                    return Ok(None);
+                };
+                from = from.max(c);
+            }
+        }
+    }
+    Ok(Some(HealReach {
+        over,
+        reach: 2.0 * (most_magnitudes(&over) + from),
+        record,
+    }))
 }
 
 /// No single separating axis need exist for a concave planar trim.

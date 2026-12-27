@@ -40,7 +40,7 @@ use super::{
     read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::replace::ReplaceRefusal;
+use crate::replace::{ReplaceRefusal, Work};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -3897,24 +3897,19 @@ fn check_wall_clearance(b: &Brep) {
     let point = |x, y| Extent3d::hull([Point3::new(x, y, 4.)]).unwrap();
     // The full box covers the centre, but the wall does not.
     let middle = point(1., 2.);
-    assert!(super::split_wall_apart(&mut work, id, Held::WORLD, &middle).unwrap());
+    assert!(apart(&mut work, id, &middle).unwrap());
     for contact in [
         point(2.65, 2.),
         point(1., 3.65),
         point(-0.65, 2.),
         point(1., 0.35),
     ] {
-        assert!(!super::split_wall_apart(&mut work, id, Held::WORLD, &contact).unwrap());
-        assert!(
-            !super::split_wall_apart(&mut work, id, Held::WORLD, &middle.union(contact)).unwrap()
-        );
+        assert!(!apart(&mut work, id, &contact).unwrap());
+        assert!(!apart(&mut work, id, &middle.union(contact)).unwrap());
     }
     let top = Extent3d::hull([Point3::new(1., 2., 8.)]).unwrap();
     let at_apex = b.vertices().any(|v| v.point() == Point3::new(1., 2., 8.));
-    assert_eq!(
-        super::split_wall_apart(&mut work, id, Held::WORLD, &top).unwrap(),
-        !at_apex
-    );
+    assert_eq!(apart(&mut work, id, &top).unwrap(), !at_apex);
     let mut none = Budget::new(0);
     let mut limited = planning(
         b,
@@ -3923,10 +3918,164 @@ fn check_wall_clearance(b: &Brep) {
         &stop,
         Distances::Automatic,
     );
-    assert!(super::split_wall_apart(&mut limited, id, Held::WORLD, &middle).is_err());
+    assert!(apart(&mut limited, id, &middle).is_err());
     stop.set();
     assert!(matches!(
-        super::split_wall_apart(&mut work, id, Held::WORLD, &middle),
+        apart(&mut work, id, &middle),
         Err(LocalError::Stopped)
     ));
+}
+
+/// The clearance in world coordinates of a heal that adds the box `hull` and no edge.
+fn apart(work: &mut Work<'_, '_>, id: FaceId, hull: &Extent3d) -> Result<bool, LocalError> {
+    super::split_wall_apart(work, id, (Held::WORLD, hull), (&[], &Plan::default()))
+}
+
+/// The wall of `b`.
+fn curled(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+        .unwrap()
+        .id()
+}
+
+/// Each use of the wall is polled and paid before its rim is read, so a rim cut in many edges
+/// neither runs past a short grant nor past a stop.
+#[test]
+fn a_split_walls_rim_is_paid_and_polled_before_it_is_read() {
+    let mut b = cylinder_side(Vec3::Z, Vec3::X);
+    for i in 1..12 {
+        let rim = b.edges().find_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                interval,
+            } if interval.length() > 0.3 => Some((e.id(), interval.mid())),
+            _ => None,
+        });
+        let Some((e, at)) = rim else { panic!("{i}") };
+        let mut d = b.edit();
+        d.split_edge(e, at).unwrap();
+        b = d.finish(&Document::default()).unwrap().0;
+    }
+    let id = curled(&b);
+    let uses = b.face(id).unwrap().uses().count() as u64;
+    assert!(uses > 12, "{uses}");
+    let res = b.resolution();
+    let middle = Extent3d::hull([Point3::new(1., 2., 4.)]).unwrap();
+    let stop = Stop::new();
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let mut work = planning(
+            &b,
+            (res, res.xsect().mm()),
+            &mut budget,
+            stop,
+            Distances::Automatic,
+        );
+        let got = apart(&mut work, id, &middle);
+        (got, budget.used())
+    };
+    let (got, whole) = ask(u64::MAX, &stop);
+    assert!(got.unwrap());
+    // the uses, then at least one halving
+    assert!(whole > uses);
+    // a grant that ends inside the walk ends it at the next use, not after the reading
+    for limit in [0, 1, uses - 1] {
+        let (got, used) = ask(limit, &stop);
+        assert!(got.is_err());
+        assert_eq!(used, limit + 1);
+    }
+    // one that covers the walk alone ends at the first halving, and the exact one is enough
+    let (got, used) = ask(uses, &stop);
+    assert!(got.is_err());
+    assert_eq!(used, uses + 1);
+    assert!(ask(whole, &stop).0.unwrap());
+    stop.set();
+    let (got, used) = ask(u64::MAX, &stop);
+    assert!(matches!(got, Err(LocalError::Stopped)));
+    assert_eq!(used, 0);
+}
+
+/// Neither a wall that encloses the heal's box from all sides nor one inside it is told apart by
+/// its vertices or its own box alone: round a small heal it is clear, and one the heal's box
+/// swallows never is.
+#[test]
+fn a_wall_round_a_heal_is_clear_and_one_inside_it_is_not() {
+    let b = cylinder_side(Vec3::Z, Vec3::X);
+    let id = curled(&b);
+    let res = b.resolution();
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut work = planning(
+        &b,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let cube = |half: f64| {
+        let c = Point3::new(1., 2., 5.5);
+        let d = Vec3::new(half, half, half);
+        Extent3d::hull([c - d, c + d]).unwrap()
+    };
+    // The wall of radius 1.65 goes round the cube of half side 0.5, and the cube of 3 holds it.
+    assert!(apart(&mut work, id, &cube(0.5)).unwrap());
+    assert!(!apart(&mut work, id, &cube(3.)).unwrap());
+    // One wholly inside the heal's box that no part's box crosses the side of.
+    assert!(!apart(&mut work, id, &cube(300.)).unwrap());
+}
+
+/// The gap asked for grows with how far out the body stands, by the rounding of the boxes and,
+/// in a turned frame, of the turn: a gap the rounding could have made proves nothing.
+#[test]
+fn a_split_wall_far_out_needs_the_gap_its_rounding_could_make() {
+    for turned in [false, true] {
+        let mut first = None;
+        for out in [0., 1e5, 1_073_741_824.] {
+            let doc = Document::default();
+            let at = Point3::new(out, -out, 0.);
+            let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let b = scx_make::cylinder(&f, mm(2.), mm(5.), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let (s, c) = (fmath::sin(0.3), fmath::cos(0.3));
+            let held = if turned {
+                Held::along([Vec3::new(c, s, 0.), Vec3::new(-s, c, 0.), Vec3::Z])
+            } else {
+                Held::WORLD
+            };
+            let id = curled(&b);
+            let res = b.resolution();
+            let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+            let mut work = planning(
+                &b,
+                (res, res.xsect().mm()),
+                &mut budget,
+                &stop,
+                Distances::Automatic,
+            );
+            // The least gap taken, a point inside the wall towards the frame's own x: halved to
+            // far below the figures compared.
+            let along = if turned { Vec3::new(c, s, 0.) } else { Vec3::X };
+            let mut gap = [0., 1.];
+            for _ in 0..60 {
+                let mid = 0.5 * (gap[0] + gap[1]);
+                let p = at + along * (2. - mid) + Vec3::Z * 2.;
+                let hull = held.hull([p]).unwrap();
+                let plan = Plan::default();
+                let clear =
+                    super::split_wall_apart(&mut work, id, (held, &hull), (&[], &plan)).unwrap();
+                gap[usize::from(clear)] = mid;
+            }
+            assert!(gap[1] < 0.5, "{turned} {out}: {gap:?}");
+            // The arcs' own boxes cost the same wherever the body stands; the rest is the drift of
+            // wall and heal, each of at least twice the origin's coordinates.
+            let near = *first.get_or_insert(gap[1]);
+            let more = gap[1] - near;
+            assert!(more >= held.drift(4. * out), "{turned} {out}: {more:e}");
+            assert!(
+                more <= held.drift(40. * out) + 1e-12,
+                "{turned} {out}: {more:e}"
+            );
+        }
+    }
 }
