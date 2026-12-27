@@ -9395,3 +9395,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF9872): builds it, Full clean.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/offset_net_rounds.rs.
 
+### `hollow-s-corner-on-an-edge-left-two-shells`
+
+**A hollow moved until its corner lies on a pocket's edge is left as two shells in one place, called valid.**
+- Input: block 33 x 27 x 9; a pocket x 7 to 11, y to 4, from z 5 up; a closed hollow 2 x 2 x 1 turned by 45 degrees, its corner (9, 4) in plan, its top at 4 moved up by 1.
+- Truth: the two hollows touch at (9, 4, 5), so the edge has a vertex there that both hold (as the same shape has drawn with Booleans here), or the move is refused.
+- solidcore (pin 0b976da3bc, every fix on, run): 7947, the right volume, 24 vertices, check 0. No vertex joins the two. Corner on corner it does join them (23 vertices).
+- scx: refused, `ShellsMeet` with the corner and the edge.
+- Row: PF9487. Evidence: crates/scx-offset/tests/hollow_corner.rs. Seen: pin 0b976da3bc.
