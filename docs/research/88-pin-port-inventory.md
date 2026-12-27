@@ -171497,7 +171497,8 @@ wrong, with no word. A chain of net rounds beside a moved face stood still in th
   strip 8.5e-7 mm wide when one of them came off, and the check read its control points as a pole (`InternalPole`), in 20 of
   the moves, 10 of them on main too. The other round's end arc is tangent to the wall's side there, and its fitted pcurve
   weaves over it by less than the fit's allowance. An edge the face had before, its curve and range unchanged, now asks for
-  no more of the net than it had (`scx_local::delete`'s `changed_uses`). The 20 are clean.
+  no more of the net than it had (`scx_local::delete`'s `changed_uses`). The 20 are clean. Nets only: a net's continuation is
+  the same polynomials in the same parameters. A stored blend's side continues by a formula of its own, so all its uses count.
 - **Undecided with promotion off:** in 10 of the moves (8 in Sample, 2 in Prove) the check can't settle the two net rounds
   against each other at their mitre (`SsiRefused`, `Stalled`). The volumes are right, and with promotion on all are clean.
 

@@ -11174,8 +11174,8 @@ fn apply(
     // reach: over the whole continuation of acid test 7's cone a later offset was not certified.
     // Nothing here asks where a net has a pole or an apex, and a net that is not continued so
     // far keeps the whole.
-    // An edge the face had before, its curve and range unchanged, asks for no more of the net than
-    // it had ([`changed_uses`]).
+    // On a net, an edge the face had before, its curve and range unchanged, asks for no more of
+    // it than it had ([`changed_uses`]).
     // perf: such a net's pcurves are fitted a second time, on the surface it keeps.
     for &f in plan.wide.keys() {
         let own = body
@@ -11512,14 +11512,25 @@ fn can_rewrite_joint(
     Some(())
 }
 
-/// The loops of face `f` of `draft` without the uses of the edges it had in `body` on the same
-/// curve over the same range. Those lie on the net the face had there. Their pcurves are fitted
-/// though, and a fit of an arc that ends tangent to the net's side weaves over that side by
-/// less than its allowance. Read as a use of the continuation, that asks for a strip under
-/// 1e-6 mm wide, whose control points the check takes for a pole of the net. `None` where
-/// either body has no such face.
+/// The loops of face `f` of `draft` without the uses that ask for no more of its surface than it
+/// had in `body`: on a net ([`continue_nurbs`]) those of the edges it had there, on the same
+/// curve over the same range. The net's continuation is the same polynomials in the same
+/// parameters, so a pcurve fitted on it holds on the net itself. The fit of an arc that ends
+/// tangent to the net's side weaves over that side by less than its allowance. Read as a use of
+/// the continuation, that asks for a strip under 1e-6 mm wide, whose control points the check
+/// takes for a pole of the net.
+///
+/// Any other surface, a blend's side ([`continue_blend`]), leaves every use in: its continuation
+/// has a formula of its own past the old end, and a pcurve fitted there is bounded by that
+/// formula, not by the side's own.
+///
+/// `None` where either body has no such face.
 fn changed_uses(body: &Brep, draft: &Draft, f: FaceId) -> Option<Vec<LoopRecord>> {
-    let had: BTreeSet<EdgeId> = body.face(f)?.uses().map(|u| u.record().edge).collect();
+    let own = body.face(f)?;
+    let had: BTreeSet<EdgeId> = match own.surface() {
+        Surface::Nurbs(_) => own.uses().map(|u| u.record().edge).collect(),
+        _ => BTreeSet::new(),
+    };
     let stands = |e: EdgeId| {
         had.contains(&e)
             && body.edge(e).is_some_and(|old| {
