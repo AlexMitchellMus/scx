@@ -431,7 +431,7 @@ mod tests {
             let script = format!("// {i}");
             Json::obj()
                 .with("name", format!("c{i}"))
-                .with("mark", script_mark(&script))
+                .with("mark", crate::pin::script_mark(&script))
                 .with("script", script)
                 .with("points", format!("points {i}"))
                 .with("preview", "cW9pZg==")
