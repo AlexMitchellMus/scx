@@ -174675,9 +174675,24 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 | refused | refused | 894 |
 
   These are 3,256 rows, the cut-away drum's own among them, each run on both. No body lost, none with a wrong volume. The undecided pair (27,000 mm out, round 2 at height 21.5, Prove) is undecided on the cut-away drum there too.
-- **Wider:** rounds of 6 to 15, 17 and 20 to 23 build at the volumes of the cut-away drum; at 15 the pin's is the same, 337479.744662. **From 24 on, at heights 21 and 21.5, the round builds with a face that folds** (`FaceFolds` in the Full check; 24, 25, 26 and 28 run) and nothing says so. Main does this on the cut-away drum already; with this step the drum with its seam gets there too. The pin has the same volume at 24 and 25 (340260.906575 at 21.5, 24), finds nothing there, and refuses 26.
+- **Wider:** rounds of 6 to 15 and 17 build at the volumes of the cut-away drum; at 15 the pin's is the same, 337479.744662.
+- **A round that folds on the rim's round is refused (row PF10674).** The scan that judges the ball (`trace/ball_regular.rs`) read it along the edge on the edge's own two faces only. On the face a round rolls onto, the ball's centre runs on another curve: over the drum's rim (tube 6) from the pipe (radius 12) it turns more tightly than a ball of 23.2 is wide, so the touch circles run back and the face crosses itself. It was built without a word, on main too on the drum without a seam. `ball_regular::piece` now reads the same progress along each piece the plan keeps, from its marched feet, before anything is built: refused as `BallFolds`, with a radius that does not fold there. Judged for one constant radius; read in `f64`, owed as the scan is (`Owed::BallsFold`).
+- **Sweep:** radii 16 to 30, 17 of them, the pipe at 9 heights from 18 to 24, the drum cut away and with its seam at 0 and 270, both proof modes, 918 rows:
+
+| main | here | rows |
+|---|---|---|
+| clean | clean, the same volume | 62 |
+| a face that folds | refused, `BallFolds` | 18 |
+| undecided pairs, past the fold's onset | refused, `BallFolds` | 10 |
+| undecided pairs (21, round 23.5) | the same | 2 |
+| refused | clean | 124 |
+| refused | undecided pairs (21, round 23.5, as on the cut-away drum) | 4 |
+| refused | refused, `BallFolds` | 56 |
+| refused | refused | 642 |
+
+  Nothing with a definite finding is built. The larger table above was run on 3c5dafa1b9 before this step. The 642: heights 18 and 22 to 24 at every radius, 18.5 and 19 from 20 and 21 on, 20 from 25 on, on the cut-away drum too (`TooLarge`, `Unrolled/NotLine`, `NoCrossing`), as on main. The radius named builds clean in 78 of the 84 folding rows; the other 6 (21, round 25) name none. It is a radius that works, not the largest: the worst place is read on the asked ball's piece, and a smaller ball rolls onto the rim over a shorter stretch. The pin builds 24 and 25 at 21.5 with the folded face's volumes and finds nothing (docs/12 `foot-round-folded-on-the-rim-round`).
 - **A chamfer of 5 or more** over the rims is refused on both, on the cut-away drum as well, as `TooLarge` with `fits: 0.0` and no place: a wrong size. The pin builds 5 and 6.
 - **Nets:** the drum's side as a net, and its planes as nets, 528 rows: 285 right and clean, 101 with the right volume and pairs the check leaves undecided (`SsiRefused`), 142 refused. In the 20 rows compared, the net drum without a seam leaves the same ones undecided on main, but for one round. A net drum's body has a face more than the plain one's; whether the merge is what is missing there was not looked at.
 - **Still refused, before this step, on main too:** the seam through the foot itself, where the blend leaves the side (`TraceError::NoCrossing`; the pin builds most of these), and every varying round of the table, on the cut-away drum as well.
-- Tests: scx-blend `foot_off_a_closed_side`, `insert::chained::tests`. sampled: none. retries: none. slow-downs: none.
-- Solidcore bug: `foot-chamfer-over-rim-rounds-lost-at-the-seam` (docs/12).
+- Tests: scx-blend `foot_off_a_closed_side`, `insert::chained::tests`. sampled: none. retries: none. slow-downs: none; the piece's judgement takes at most 0.4 percent more instructions a round on these bodies (main 262a8142d7, one core, Sample; 7.74 G against 7.71 G for 3 at 20, the seamless drum).
+- Solidcore bugs: `foot-chamfer-over-rim-rounds-lost-at-the-seam`, `foot-round-folded-on-the-rim-round` (docs/12).
