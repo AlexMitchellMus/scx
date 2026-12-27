@@ -8,8 +8,8 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, EndAt, EndAtWhy, EndRecord, EndStyle, InsertError, OldRule,
-    RunOnWhy, Size, blend_ends, blend_with,
+    BlendAsk, BlendOptions, Blended, EdgeOverflow, EndAt, EndAtWhy, EndChoice, EndRecord, EndStyle,
+    EndsNow, InsertError, OldRule, PlanError, RunOnWhy, Size, blend_ends, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -294,6 +294,69 @@ fn picks_across_a_seam_in_any_order_keep_the_ends_left_out() {
             }
         }
     }
+}
+
+/// The wall in two faces of one plane with a side turned in past its end, a round wider than what of the top
+/// lies near the edge: the rule read at each end is one answer, however the two picks are grouped into asks,
+/// and that of the wall in one piece.
+#[test]
+fn an_end_s_rule_does_not_depend_on_how_the_picks_are_grouped() {
+    for sides in [[Next::ArcIn, Next::LineIn], [Next::LineIn, Next::ArcIn]] {
+        let (one, two) = (between(sides), outlined(sides, &[5.0]));
+        for r in [2.0, 9.0, 11.0] {
+            let ask = |edges: Vec<scx_brep::EdgeId>| BlendAsk {
+                edges,
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let rules = |b: &Brep, asks: &[BlendAsk]| -> Vec<(bool, OldRule)> {
+                let read = with_settings(Proofs::Prove, |cx| {
+                    // one pick alone would keep the top's far edge, several never do
+                    let opts = BlendOptions {
+                        edge_overflow: EdgeOverflow::RollPast,
+                        ..BlendOptions::default()
+                    };
+                    blend_ends(b, asks, &opts, cx)
+                });
+                let mut of: Vec<_> = read
+                    .unwrap()
+                    .iter()
+                    .map(|x| (x.point.y > 5.0, x.old_rule))
+                    .collect();
+                of.sort_by_key(|x| x.0);
+                of
+            };
+            let [low, high] = [2.5, 7.5].map(|y| edge_at(&two, [0.0, y, 20.0]));
+            let whole = rules(&one, &[ask(vec![edge_at(&one, [0.0, 5.0, 20.0])])]);
+            for asks in [
+                vec![ask(vec![low, high])],
+                vec![ask(vec![high, low])],
+                vec![ask(vec![low]), ask(vec![high])],
+                vec![ask(vec![high]), ask(vec![low])],
+            ] {
+                assert_eq!(rules(&two, &asks), whole, "{sides:?} {r}: {asks:?}");
+            }
+        }
+    }
+}
+
+/// An end that could not be read is not one whose rule is unknown: a square end the body shows there is
+/// kept, and where it shows none the blend goes back by the rule before.
+#[test]
+fn a_square_end_shown_where_the_end_was_not_read_is_kept() {
+    let b = plate(false, 5.0, FAR);
+    let ask = [asked(&b, true, 2.0)];
+    let mut end = with_settings(Proofs::Prove, |cx| {
+        blend_ends(&b, &ask, &BlendOptions::default(), cx)
+    })
+    .unwrap()
+    .remove(0);
+    end.default = EndsNow::OnFace { plane: None };
+    end.old_rule = OldRule::Unknown;
+    end.choice = EndChoice::Offered;
+    assert!(end.as_before(true) && end.as_before(false));
+    end.choice = EndChoice::Unread(Box::new(PlanError::Stopped));
+    assert!(!end.as_before(true) && end.as_before(false));
 }
 
 /// Reading the ends takes nothing from a blend asked for by nothing. Where stopping square is the same

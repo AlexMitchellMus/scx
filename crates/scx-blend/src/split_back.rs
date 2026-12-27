@@ -652,7 +652,7 @@ fn drawn_back(
 }
 
 /// Whether `body` no longer has the face, edge or vertex `entity`.
-fn gone(body: &Brep, entity: Entity) -> bool {
+pub(crate) fn gone(body: &Brep, entity: Entity) -> bool {
     match entity {
         Entity::Face(f) => body.face(f).is_none(),
         Entity::Edge(e) => body.edge(e).is_none(),

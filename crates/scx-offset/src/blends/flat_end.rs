@@ -18,10 +18,10 @@ use super::{
     unsupported,
 };
 use scx_blend::{
-    BlendAsk, Blended, EdgeExtension, EndAt, EndStyle, EndsNow, EndsShown, FlatEnd, SquareEnd,
+    BlendAsk, BlendEnd, Blended, EdgeExtension, EndAt, EndChoice, EndStyle, EndsNow, EndsShown,
+    FlatEnd, SquareEnd,
 };
 use scx_brep::{Entity, FaceSide, Origins};
-use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
 
 /// The flat ends of the blend `c` of `body`.
@@ -70,7 +70,7 @@ pub(super) fn rounds_at(body: &Brep, end: &SquareEnd) -> BTreeSet<FaceId> {
 pub(super) fn grown_at_round(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     let asked: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let round = |f: FaceId| {
@@ -99,13 +99,12 @@ pub(super) fn grown_at_round(
     }
     let same = body.resolution().zone().mm();
     // perf: the flats at the ends of each cylinder round that grows, read once more than before
+    let mut budget = cx.budget();
     for face in grown {
-        let ends = match scx_blend::square_ends_of(body, &[face], &mut cx.budget(), cx.stop) {
-            Ok(ends) => ends,
-            // no new refusal of an offset that a small budget still builds
-            Err(BodyqError::Exhausted { .. }) => continue,
-            Err(e) => return Err(spent(e)),
-        };
+        let before = budget.used();
+        let ends = scx_blend::square_ends_of(body, &[face], &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used() - before);
+        let ends = ends.map_err(spent)?;
         for at in ends.iter().flat_map(|end| rounds_at(body, end)) {
             let both = asked
                 .get(&at)
@@ -421,8 +420,13 @@ impl Styles {
     ) -> Result<Self, OffsetError> {
         let (mut ran, mut square) = (Vec::new(), Vec::new());
         let mut before = true;
+        // one balance for all of them
+        let mut budget = cx.budget();
         for c in carried.iter().filter(|c| c.supports[0] != c.supports[1]) {
-            let caps = self::square(body, c, cx)?;
+            let used = budget.used();
+            let caps = scx_blend::square_ends(body, c.face, c.supports, &mut budget, cx.stop);
+            cx.scratch.note_charged(budget.used() - used);
+            let caps = caps.map_err(spent)?;
             let edges = made_between(body, &sharp.body, &sharp.changes, c.supports);
             if edges.is_empty() {
                 continue;
@@ -432,16 +436,22 @@ impl Styles {
                 size: c.size.clone(),
                 section: c.section,
             }];
-            let ends = match scx_blend::blend_ends(&sharp.body, &asks, &options(), cx) {
-                Ok(ends) => ends,
-                // nothing here stopped square: it goes back as it always did, whatever this costs
-                Err(e) if caps.is_empty() && e.kind() == ErrorKind::Exhausted => continue,
-                Err(e) => return Err(OffsetError::Reblend(e)),
-            };
+            let ends = cx
+                .metered(&mut budget, |cx| {
+                    scx_blend::blend_ends(&sharp.body, &asks, &options(), cx)
+                })
+                .map_err(OffsetError::Reblend)?;
             let near = body.resolution().zone().mm();
-            for end in ends.iter().filter(|e| e.default == EndsNow::Square) {
+            // an end that could not be read keeps the square end the body shows
+            let told = |e: &&BlendEnd| {
+                e.default == EndsNow::Square || matches!(e.choice, EndChoice::Unread(_))
+            };
+            for end in ends.iter().filter(told) {
                 let cap = caps.iter().any(|k| (k.at - end.point).length() <= near);
                 before &= end.as_before(cap);
+                if !cap && end.default != EndsNow::Square {
+                    continue;
+                }
                 let of = if cap { &mut square } else { &mut ran };
                 of.push((c.face, end.direction));
             }

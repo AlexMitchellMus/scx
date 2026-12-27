@@ -2787,7 +2787,11 @@ fn rebuild<K>(
         .iter()
         .map(|c| flat_end::shown(body, &removed, c, carried, cx))
         .collect::<Result<_, _>>()?;
-    let styles = flat_end::Styles::read(body, &removed, carried, cx)?;
+    let spent = budget.used();
+    let styles = cx.metered(&mut budget, |cx| {
+        flat_end::Styles::read(body, &removed, carried, cx)
+    })?;
+    let mut styling = budget.used() - spent;
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
     // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
     // identify_fillet::test_for_fillet_surface_u_or_v).
@@ -3013,7 +3017,11 @@ fn rebuild<K>(
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let whose = |e: EdgeId| owners.get(&e).or_else(|| stretched.get(&e));
         let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
-        let (style, end_at) = styles.again(&moved, &blend_asks, whose, cx)?;
+        let spent = budget.used();
+        let (style, end_at) = cx.metered(&mut budget, |cx| {
+            styles.again(&moved, &blend_asks, whose, cx)
+        })?;
+        styling += budget.used() - spent;
         let opts = scx_blend::BlendOptions {
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
             // a round moved into a cavity is refused, as the pin's: only a blend asked for
@@ -3087,7 +3095,8 @@ fn rebuild<K>(
         );
         let work = budget.used() - before;
         cx.scratch.note_charged(work);
-        out.report.extend(scx_brep::op::Report::empty(work));
+        out.report
+            .extend(scx_brep::op::Report::empty(work + styling));
         held?;
         restore(body, carried, (&new, &ends), &mut out);
         out.report.warnings.extend(unasked);

@@ -197,6 +197,21 @@ impl Flat {
     }
 }
 
+/// How far over a plane of unit normal `out` a curve that leaves a point of it with the derivatives `d1`
+/// and `d2` rises along it within `reach`: by its direction there, or, where that keeps it within `tol`
+/// of the plane, by how it bends.
+fn rise(out: Vec3, [d1, d2]: [Vec3; 2], reach: f64, tol: f64) -> f64 {
+    let speed = d1.length();
+    if speed <= 0.0 {
+        return 0.0;
+    }
+    let along = out.dot(d1) / speed * reach;
+    if along.abs() > tol {
+        return along;
+    }
+    0.5 * out.dot(d2) / (speed * speed) * reach * reach
+}
+
 /// Where three planes meet, by Cramer's rule, held on each within `tol`; `None` where they
 /// share a direction.
 fn meet([p, q, r]: [Flat; 3], tol: f64) -> Option<Point3> {
@@ -331,7 +346,7 @@ impl Work<'_, '_> {
         // them the corner is on, it is that side of every face, seen from the solid (module docs,
         // "A corner of the air").
         let mut side = [-1.0; 4];
-        if let Some(air) = self.of_air(old, &at, &edge, &round)? {
+        if let Some(air) = self.of_air((v, old), &at, &edge, &round)? {
             for (i, s) in side.iter_mut().enumerate() {
                 // a face may be stored with the solid on either side of its normal
                 *s = if (self.solid_behind(at(i)?) == Some(false)) == air {
@@ -435,12 +450,13 @@ impl Work<'_, '_> {
         Ok(Some(split))
     }
 
-    /// Whether the corner at `old` with a curved face is one of the air (module docs): on which side
-    /// of the solid each plane face there has the two edges off it. `None` where no plane face has
+    /// Whether the corner `v` at `old` with a curved face is one of the air (module docs): on which side
+    /// of the solid each plane face there has the two edges off it, as they leave the corner: where a
+    /// curved one ends says nothing of it. `None` where no plane face has
     /// both on one side, or two disagree.
     fn of_air(
         &self,
-        old: Point3,
+        (v, old): (VertexId, Point3),
         at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
         edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
         round: &[(EdgeId, [FaceId; 2], Point3)],
@@ -460,7 +476,10 @@ impl Work<'_, '_> {
                 let Some(&(_, _, far)) = round.iter().find(|r| r.0 == e) else {
                     return Ok(None);
                 };
-                let h = out.dot(far - old);
+                let Some(leaves) = self.leaving(e, v) else {
+                    return Ok(None);
+                };
+                let h = rise(out, leaves, far.distance(old), self.tol);
                 (lo, hi) = (lo.min(h), hi.max(h));
             }
             let air = match (lo < -self.tol, hi > self.tol) {
@@ -1631,6 +1650,29 @@ mod tests {
     use scx_surface::Plane;
 
     const TOL: f64 = 2e-5;
+
+    /// An arc of 10 that leaves the plane z = 0 upwards and comes round under it: the side it leaves to is
+    /// one answer, whether it ends under the plane or is stored in pieces, the first ending over it. One
+    /// that leaves along the plane is on the side it bends to.
+    #[test]
+    fn an_edge_is_on_the_side_it_leaves_to_wherever_it_ends() {
+        use core::f64::consts::{FRAC_PI_2, PI};
+
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let r = 10.0;
+        let far = |t: f64| Vec3::new(r * (fmath::cos(t) - 1.0), 0.0, r * fmath::sin(t));
+        let leaves = [Vec3::new(0.0, 0.0, r), Vec3::new(-r, 0.0, 0.0)];
+        assert!(up.dot(far(1.5 * PI)) < 0.0 && up.dot(far(FRAC_PI_2)) > 0.0);
+        for t in [1.5 * PI, FRAC_PI_2] {
+            let reach = far(t).length();
+            assert!(rise(up, leaves, reach, TOL) > TOL, "{t}");
+            let along = [Vec3::new(-r, 0.0, 0.0), Vec3::new(0.0, 0.0, -r)];
+            assert!(rise(up, along, reach, TOL) < -TOL, "{t}");
+        }
+        // a line in the plane is on neither side
+        let line = [Vec3::new(r, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)];
+        assert!(rise(up, line, 5.0, TOL).abs() <= TOL);
+    }
 
     /// The plane z = 98, its uv the point's x and y.
     fn top() -> Surface {

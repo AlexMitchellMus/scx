@@ -174,6 +174,7 @@ mod end_section;
 mod end_short_of_face;
 mod ends_as_before;
 mod ends_meet;
+mod ends_whole_request;
 mod equal_area_volume;
 mod equal_rounds_far;
 mod error_kinds;

@@ -11882,9 +11882,8 @@ fn can_rewrite_joint(
 /// The net `own` continued as far as `loops`' uses run past its domain and no farther, on the
 /// same parameters ([`scx_surface::extend`]). A side run past by no more than
 /// [`uses_within`] allows, a billionth of the net's own range (an allowance in its parameter, not
-/// a length), stays where it is. A side run past by more, but by a length the check of a net takes
-/// for a point ([`scx_surface::NET_TOL`]), goes on by ten such lengths: a span that narrow is read
-/// as a pole of the net. `None` for any other surface, or where the net is not continued so.
+/// a length), stays where it is: a span that narrow is read as a pole of the net. `None`
+/// for any other surface, or where the net is not continued so.
 fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
     let Surface::Nurbs(n) = own else {
         return None;
@@ -11906,57 +11905,13 @@ fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
         1.0e-9 * d.x_interval().length(),
         1.0e-9 * d.y_interval().length(),
     ];
-    // what a side goes on by where a tenth of it would do, in the net's own parameter: ten times the
-    // check's tolerance on the longest line of control points that way
-    let least = |axis: ParamAxis, range: f64| {
-        let net = n.points();
-        let (lines, along) = match axis {
-            ParamAxis::U => (net.ncols(), net.nrows()),
-            ParamAxis::V => (net.nrows(), net.ncols()),
-        };
-        let at = |line: usize, k: usize| {
-            let (i, j) = match axis {
-                ParamAxis::U => (k, line),
-                ParamAxis::V => (line, k),
-            };
-            net.get(i, j).map(|&p| Point3::from_array(p))
-        };
-        let step = |line: usize, k: usize| Some(at(line, k - 1)?.distance(at(line, k)?));
-        let length = |line: usize| (1..along).filter_map(|k| step(line, k)).sum::<f64>();
-        let long = (0..lines).map(length).fold(0.0, f64::max);
-        if long > 0.0 {
-            (10.0 * scx_surface::NET_TOL / long * range).min(range)
-        } else {
-            0.0
-        }
-    };
-    let least = [
-        least(ParamAxis::U, d.x_interval().length()),
-        least(ParamAxis::V, d.y_interval().length()),
-    ];
-    let low = |own: f64, run: f64, slack: f64, least: f64| {
-        if run < own - slack && run >= own - 0.1 * least {
-            own - least
-        } else if run < own - slack {
-            run
-        } else {
-            own
-        }
-    };
-    let high = |own: f64, run: f64, slack: f64, least: f64| {
-        if run > own + slack && run <= own + 0.1 * least {
-            own + least
-        } else if run > own + slack {
-            run
-        } else {
-            own
-        }
-    };
+    let low = |own: f64, run: f64, slack: f64| if run < own - slack { run } else { own };
+    let high = |own: f64, run: f64, slack: f64| if run > own + slack { run } else { own };
     let to = Extent2d::from_bounds(
-        low(d.min().x, lo.x, slack[0], least[0]),
-        low(d.min().y, lo.y, slack[1], least[1]),
-        high(d.max().x, hi.x, slack[0], least[0]),
-        high(d.max().y, hi.y, slack[1], least[1]),
+        low(d.min().x, lo.x, slack[0]),
+        low(d.min().y, lo.y, slack[1]),
+        high(d.max().x, hi.x, slack[0]),
+        high(d.max().y, hi.y, slack[1]),
     )?;
     Some(scx_surface::extend(own, to).ok()?.surface)
 }

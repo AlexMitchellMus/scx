@@ -20,6 +20,7 @@ use scx_check::{Class, Scope};
 use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -327,4 +328,71 @@ fn a_blend_that_stopped_is_deleted_with_its_flat_and_made_again() {
         }
         wrong
     });
+}
+
+/// Two blends that follow one face, one stopped square and one run on: each goes back as it was, and on a
+/// smaller budget the edit is that body or the budget's refusal, never another body.
+#[test]
+fn a_tight_budget_never_changes_how_two_blends_end() {
+    let sharp = plate(TURN);
+    let doc = Document::default();
+    let within = |limit: Option<u64>, f: &mut dyn FnMut(&mut Cx<'_>)| {
+        let settings = limit.map_or_else(Settings::new, |l| Settings::new().with_budget(l));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+    };
+    let both = |b: &Brep, cx: &mut Cx<'_>| {
+        let top = blended(b, Kind::Round(3.0), EndStyle::Square, cx).0;
+        let (floor, front) = (facing(&top, -Vec3::Z), facing(&top, FRONT));
+        let foot = top
+            .edges()
+            .find(|e| {
+                [floor, front]
+                    .iter()
+                    .all(|f| e.fins().any(|n| n.face == *f))
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![foot],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let opts = BlendOptions {
+            ends: EndStyle::RunOn,
+            ..stopping()
+        };
+        blend_with(&top, &[ask], &opts, cx).unwrap().done.body
+    };
+    let mut work = 0;
+    let (mut b, mut want) = (None, 0.0);
+    within(None, &mut |cx| {
+        let body = both(&sharp, cx);
+        let by = Motion::Offset(mm(0.7));
+        let bare = direct::move_faces(&sharp, &[facing(&sharp, FRONT)], by, cx).unwrap();
+        let whole = both(&bare.body, cx);
+        want = vol(&whole);
+        let got = direct::move_faces(&body, &[facing(&body, FRONT)], by, cx).unwrap();
+        against(&got.body, &whole, cx).unwrap();
+        work = got.report.work;
+        b = Some(body);
+    });
+    let b = b.unwrap();
+    let mut built = 0;
+    // from a sixteenth of the work told to many times it, by halves
+    for part in 0..32 {
+        let limit = (work / 16) * (2 + part % 2) * (1 << (part / 2)) / 2;
+        within(Some(limit), &mut |cx| {
+            let by = Motion::Offset(mm(0.7));
+            match direct::move_faces(&b, &[facing(&b, FRONT)], by, cx) {
+                Ok(got) => {
+                    built += 1;
+                    let v = vol(&got.body);
+                    assert!((v - want).abs() < 1e-7, "{limit}: {v} for {want}");
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+            }
+        });
+    }
+    assert!(built > 0 && built < 32, "{work}: {built}");
 }

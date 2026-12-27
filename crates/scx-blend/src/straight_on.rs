@@ -39,11 +39,11 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, Report, settle};
+use scx_brep::op::{Cx, Done, Report, Warning, carried, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin, VertexId};
 use scx_curve::{Curve, Line};
 use scx_make::Span;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -68,6 +68,75 @@ use crate::{
 
 /// How far a face's normal must lean out of a plane, as a sine, to be a side seen from outside.
 const OUT: f64 = 1e-6;
+
+/// The end a step works for, which a refusal names, and where the operation began: every step has what the
+/// ones before it left of one budget ([`counted`]).
+#[derive(Clone, Copy)]
+struct At<'a> {
+    end: &'a BlendEnd,
+    /// What the scratch had charged when the operation began.
+    since: u64,
+}
+
+impl core::ops::Deref for At<'_> {
+    type Target = BlendEnd;
+
+    fn deref(&self) -> &BlendEnd {
+        self.end
+    }
+}
+
+/// What is left of the operation's budget.
+fn left(since: u64, cx: &Cx<'_>) -> Budget {
+    let spent = cx.scratch.charged().saturating_sub(since);
+    Budget::new(cx.settings.budget.saturating_sub(spent))
+}
+
+/// The reading `f` on what is left of the operation's budget, its work noted.
+fn reading<T>(
+    since: u64,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<T, InsertError>,
+) -> Result<T, InsertError> {
+    let mut budget = left(since, cx);
+    let made = f(&mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// The step `f` on what is left of the operation's budget, the work its report states (`work`) noted
+/// where the step did not note it itself.
+fn noted<T, E>(
+    since: u64,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+    work: impl FnOnce(&T) -> u64,
+) -> Result<T, E> {
+    let before = cx.scratch.charged();
+    let made = cx.metered(&mut left(since, cx), f)?;
+    let own = cx.scratch.charged().saturating_sub(before);
+    cx.scratch.note_charged(work(&made).saturating_sub(own));
+    Ok(made)
+}
+
+/// [`noted`] for a step with a report.
+fn counted<C, E>(
+    since: u64,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<C>, E>,
+) -> Result<Done<C>, E> {
+    noted(since, cx, f, |d| d.report.work)
+}
+
+/// Refuses an operation that began at `since` and whose steps together took more than its budget: each
+/// had what the ones before it left, and the last may have gone past that.
+fn within_budget(since: u64, cx: &Cx<'_>) -> Result<(), InsertError> {
+    let limit = cx.settings.budget;
+    if cx.scratch.charged().saturating_sub(since) > limit {
+        return Err(InsertError::Exhausted(Exhausted { limit }));
+    }
+    Ok(())
+}
 
 /// One picked edge and its run-ons.
 struct Run {
@@ -103,6 +172,15 @@ enum Ending {
     At(Plane),
 }
 
+/// What the checks of a request that runs on found ([`crate::insert::run_on_checked`]).
+#[derive(Default)]
+pub(crate) struct Checked {
+    /// Whether a corner of the picks reads a setback asked: they are then built as one blend.
+    pub(crate) set_back: bool,
+    /// The picks of the request nothing honours.
+    pub(crate) said: Vec<Warning>,
+}
+
 /// The blend of `asks` on `body`, each of its `ends` in the style asked, some of them run on, the
 /// `first` of those named by a refusal of the whole request.
 ///
@@ -113,46 +191,138 @@ enum Ending {
 pub(crate) fn blend(
     body: &Brep,
     asks: &[BlendAsk],
-    opts: &BlendOptions,
+    (opts, checked): (&BlendOptions, &Checked),
     ends: &[(BlendEnd, EndStyle)],
     first: &BlendEnd,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a size no blend is made at is the ordinary route's to refuse
+    let real = |a: &BlendAsk| {
+        let size = a.size.scale().mm();
+        size.is_finite() && size > 0.0
+    };
+    if !asks.iter().all(real) {
+        return crate::insert::blend_unplaced(body, asks, opts, cx);
+    }
+    let since = cx.scratch.charged();
     let edges: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let mut budget = cx.budget();
     // the Booleans can't meet a net on a plane with that plane: such faces about the edges are
     // put on their planes first (row PF1926)
-    let with = crate::flat::run_on_flats(body, &edges, &mut budget, cx)?;
-    cx.scratch.note_charged(budget.used());
-    if with.is_empty() {
-        return on_planes(body, asks, opts, ends, first, cx);
-    }
-    let tol = cx.doc.resolution().approx().mm();
-    let (flat, before) = match crate::flat::flatten(body, &with, tol, cx) {
-        Ok(flat) => flat,
-        Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
-            return Err(refused(first, RunOnWhy::NotFlat));
-        }
-        Err(cause) => {
-            return Err(InsertError::Flatten {
-                vertex: first.vertex,
-                cause,
-            });
-        }
+    let with = reading(since, cx, |b, cx| {
+        crate::flat::run_on_flats(body, &edges, b, cx)
+    })?;
+    let mut made = if with.is_empty() {
+        past_cavities(body, asks, (opts, checked), ends, first, since, cx)?
+    } else {
+        let tol = cx.doc.resolution().approx().mm();
+        let (flat, before) = match crate::flat::flatten(body, &with, tol, cx) {
+            Ok(flat) => flat,
+            Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
+                return Err(refused(first, RunOnWhy::NotFlat));
+            }
+            Err(cause) => {
+                return Err(InsertError::Flatten {
+                    vertex: first.vertex,
+                    cause,
+                });
+            }
+        };
+        let Blended {
+            done,
+            made,
+            corners,
+            ends: _,
+        } = past_cavities(&flat, asks, (opts, checked), ends, first, since, cx)?;
+        let corners = crate::made_corner::traced(corners, &before);
+        let changes = before.then(done.changes, &done.body, |o| o);
+        Blended::new(Done::new(done.body, changes, done.report), made, corners)
     };
-    let Blended {
-        done,
-        made,
-        corners,
-        ends: _,
-    } = on_planes(&flat, asks, opts, ends, first, cx)?;
-    let corners = crate::made_corner::traced(corners, &before);
-    let changes = before.then(done.changes, &done.body, |o| o);
-    Ok(Blended::new(
-        Done::new(done.body, changes, done.report),
-        made,
-        corners,
-    ))
+    within_budget(since, cx)?;
+    // what every step took, those before and after the cuts with them
+    made.done.report.work = cx.scratch.charged().saturating_sub(since);
+    Ok(made)
+}
+
+/// [`on_planes`], the closed cavities the blend or its run-ons come near filled for it and cut again
+/// where they may be opened ([`crate::Voids::Open`], [`crate::past_voids`]). One that stays, asked to be kept
+/// or holding a solid of its own, is asked of what the blend takes ([`keeps_walls`]).
+fn past_cavities(
+    body: &Brep,
+    asks: &[BlendAsk],
+    (opts, checked): (&BlendOptions, &Checked),
+    ends: &[(BlendEnd, EndStyle)],
+    first: &BlendEnd,
+    since: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let work = |m: &Blended| m.done.report.work;
+    if opts.voids == crate::Voids::Open {
+        let runs: Vec<(EdgeId, Vec3)> = ends
+            .iter()
+            .filter(|(_, s)| *s == EndStyle::RunOn)
+            .map(|(x, _)| (x.edge, x.direction))
+            .collect();
+        if let Some(reached) = crate::past_voids::ahead_along(body, asks, &runs, cx)? {
+            let on =
+                |on: &Brep, cx: &mut Cx<'_>| on_planes(on, asks, (opts, checked), ends, first, cx);
+            let blend = |cx: &mut Cx<'_>| crate::past_voids::blend_past(body, &reached, on, cx);
+            return noted(since, cx, blend, work);
+        }
+    }
+    noted(
+        since,
+        cx,
+        |cx| on_planes(body, asks, (opts, checked), ends, first, cx),
+        work,
+    )
+}
+
+/// Refuses a run-on whose `piece` of `body` holds some of a wall of other air than its pick's: a closed
+/// cavity's, or, for a pick inside one, the part's outside. The piece is all that the blend takes, its
+/// run-ons with it. No size is named.
+///
+/// # Errors
+///
+/// [`InsertError::BreaksThrough`], at the corner of that wall nearest the pick's line.
+fn keeps_walls(
+    body: &Brep,
+    run: &Run,
+    (piece, changes): (&Brep, &Changes),
+) -> Result<(), InsertError> {
+    let p = &run.out;
+    let airs = |f: FaceId| -> Vec<scx_brep::RegionId> {
+        let sides = body.face(f).into_iter();
+        sides
+            .flat_map(|f| FaceSide::BOTH.map(|side| f.shell(side).region()))
+            .filter(|r| !r.is_solid())
+            .map(|r| r.id())
+            .collect()
+    };
+    let own: Vec<scx_brep::RegionId> = p.faces.iter().flat_map(|&f| airs(f)).collect();
+    let along = p.x.cross(p.y);
+    let off = |q: Point3| {
+        let d = q - p.origin;
+        (d - along * d.dot(along)).length()
+    };
+    let walls = piece.faces().filter(|f| {
+        let from: Vec<FaceId> = match changes.faces.origins(f.id()) {
+            None => vec![f.id()],
+            Some(from) => from
+                .iter()
+                .filter_map(|o| match o {
+                    Origin::Face(f) => Some(*f),
+                    _ => None,
+                })
+                .collect(),
+        };
+        let mut over = from.into_iter().flat_map(airs);
+        over.any(|r| !own.contains(&r))
+    });
+    let corners = walls.flat_map(|f| f.uses().map(|u| u.start().point()).collect::<Vec<_>>());
+    let Some(at) = corners.min_by(|a, b| off(*a).total_cmp(&off(*b))) else {
+        return Ok(());
+    };
+    Err(crate::room::reached(p.edge, run.ask, at))
 }
 
 /// The round of `asks` run on into the rounds `earlier` that earlier passes of the same blend made,
@@ -229,7 +399,9 @@ pub(crate) fn into_earlier(
     let Some((first, _)) = ends.iter().find(|(_, s)| *s == EndStyle::RunOn) else {
         return Ok(None);
     };
-    blend(body, asks, &opts, &ends, first, cx).map(Some)
+    // a pass of a blend whose request is checked already
+    let checked = Checked::default();
+    blend(body, asks, (&opts, &checked), &ends, first, cx).map(Some)
 }
 
 /// Whether at the end `v` of `e`, between `faces`, an edge of a face of `earlier` carries `e` on, and
@@ -274,45 +446,51 @@ const fn refused(end: &BlendEnd, why: RunOnWhy) -> InsertError {
 fn on_planes(
     body: &Brep,
     asks: &[BlendAsk],
-    opts: &BlendOptions,
+    (opts, checked): (&BlendOptions, &Checked),
     ends: &[(BlendEnd, EndStyle)],
     first: &BlendEnd,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
-    let mut budget = cx.budget();
+    let since = cx.scratch.charged();
     let picked: usize = asks.iter().map(|a| a.edges.len()).sum();
     let mut runs = Vec::with_capacity(picked);
-    // whether every pick runs on and meets no other
-    let mut alone = true;
-    for (i, ask) in asks.iter().enumerate() {
-        for &e in &ask.edges {
-            let of: Vec<&(BlendEnd, EndStyle)> = ends.iter().filter(|(x, _)| x.edge == e).collect();
-            let Some((end, _)) = of.iter().find(|(_, s)| *s == EndStyle::RunOn) else {
-                alone = false;
-                continue;
-            };
-            alone &= of.len() == 2;
-            let keep = opts.edge_overflow == EdgeOverflow::KeepEdges && picked == 1;
-            let laid = planned(body, ask, (e, i), &of, (end, keep, opts), &mut budget, cx)?;
-            runs.push((end, laid));
+    // whether every pick runs on and meets no other, and no corner of theirs reads a setback
+    let mut alone = !checked.set_back;
+    let planned_runs = reading(since, cx, |budget, cx| {
+        for (i, ask) in asks.iter().enumerate() {
+            for &e in &ask.edges {
+                let of: Vec<&(BlendEnd, EndStyle)> =
+                    ends.iter().filter(|(x, _)| x.edge == e).collect();
+                let Some((end, _)) = of.iter().find(|(_, s)| *s == EndStyle::RunOn) else {
+                    alone = false;
+                    continue;
+                };
+                alone &= of.len() == 2;
+                let keep = opts.edge_overflow == EdgeOverflow::KeepEdges && picked == 1;
+                let laid = planned(body, ask, (e, i), &of, (end, keep, opts), budget, cx)?;
+                runs.push((end, laid));
+            }
         }
-    }
+        // whether the request only takes material: the body cut below then holds nothing the given one
+        // does not
+        let mut takes = true;
+        for ask in asks {
+            for &e in &ask.edges {
+                let size = ask.size.scale().mm();
+                takes &= crate::carry_on::concave_edge(body, e, size, budget, cx)? == Some(false);
+            }
+        }
+        Ok(takes)
+    });
+    let takes = planned_runs?;
     let size = body
         .bounding_box()
         .map_or(0.0, |b| (b.max() - b.min()).length());
-    // whether the request only takes material: the body cut below then holds nothing the given one
-    // does not
-    let mut takes = true;
-    for ask in asks {
-        for &e in &ask.edges {
-            let size = ask.size.scale().mm();
-            takes &= crate::carry_on::concave_edge(body, e, size, &mut budget, cx)? == Some(false);
-        }
-    }
     // every piece is found on the body as given, before any is cut
     let mut pieces = Vec::with_capacity(runs.len());
     for (k, (end, run)) in runs.iter_mut().enumerate() {
+        let end = &At { end: *end, since };
         let piece = if run.out.concave {
             filled(body, run, size, end, cx)?
         } else {
@@ -327,7 +505,9 @@ fn on_planes(
         }
         for (at, out) in run.past() {
             let block = beyond_plane(&run.out, (at, out), 8.0 * run.far(size), end, cx)?;
-            let met = boolean(&piece, &block, BooleanOp::Intersect, cx);
+            let met = counted(since, cx, |cx| {
+                boolean(&piece, &block, BooleanOp::Intersect, cx)
+            });
             pieces.push((k, step(met, end, RunOnWhy::NotCut, cx)?.body));
         }
     }
@@ -335,10 +515,20 @@ fn on_planes(
     // from it
     let mut passes = crate::made_corner::Passes::default();
     let mut out = body.clone();
-    let mut warned = Vec::new();
-    fills_apart(body, asks, &runs, &pieces, &mut budget, cx)?;
-    if !alone {
-        let first = crate::insert::blend_unplaced(body, asks, opts, cx)?;
+    // what is said of an entity used up (a pick) stands; the rest goes on to what later cuts make of it
+    let (mut said, mut of_body) = (Vec::new(), Vec::new());
+    reading(since, cx, |budget, cx| {
+        fills_apart(body, asks, &runs, &pieces, budget, cx)
+    })?;
+    if alone {
+        said.clone_from(&checked.said);
+    } else {
+        let first = noted(
+            since,
+            cx,
+            |cx| crate::insert::blend_unplaced(body, asks, opts, cx),
+            |m| m.done.report.work,
+        )?;
         out = first.done.body;
         passes.end(
             first.done.changes,
@@ -347,13 +537,19 @@ fn on_planes(
             Vec::new(),
             &out,
         );
-        warned = first.done.report.warnings;
+        (said, of_body) = first
+            .done
+            .report
+            .warnings
+            .into_iter()
+            .partition(|w| crate::split_back::gone(&out, w.entity));
     }
     let tolerance = cx.doc.resolution().approx();
     for (k, piece) in &pieces {
         let Some((end, run)) = runs.get(*k) else {
             continue;
         };
+        let end = &At { end: *end, since };
         let how = if run.out.concave {
             BooleanOp::Union
         } else {
@@ -361,34 +557,39 @@ fn on_planes(
         };
         // where an edge of the part ends within the zone of the section, the Boolean samples its foot:
         // `Owed::NurbsEdgeFoot` on the ribs, which the traced route proved (row PF9873)
-        let cut = boolean(&out, piece, how, cx);
+        let cut = counted(since, cx, |cx| boolean(&out, piece, how, cx));
         let done = step(cut, end, RunOnWhy::NotCut, cx)?;
+        of_body = carried(&of_body, None, &done.changes, &done.body);
+        of_body.extend(done.report.warnings);
         passes.cut(&done.changes, &done.body);
         // the faces on the blend's own surface, among those the piece left
         let blend = run
             .definition(body, cx)
             .ok_or_else(|| refused(end, RunOnWhy::NotCut))?;
         let mut made: Vec<MadeFace> = Vec::new();
-        for f in done.body.faces().map(scx_brep::Face::id) {
-            let new = done.changes.faces.origins(f).is_some_and(|from| {
-                from.iter().next().is_some()
-                    && from.iter().all(|o| matches!(o, Origin::Operand(..)))
-            });
-            if !new {
-                continue;
+        reading(since, cx, |budget, cx| {
+            for f in done.body.faces().map(scx_brep::Face::id) {
+                let new = done.changes.faces.origins(f).is_some_and(|from| {
+                    from.iter().next().is_some()
+                        && from.iter().all(|o| matches!(o, Origin::Operand(..)))
+                });
+                if !new {
+                    continue;
+                }
+                match scx_bodyq::face_uv(&done.body, f, run.out.face_point, budget, cx.stop) {
+                    Ok(foot) if foot.gap <= tolerance => made.push(MadeFace {
+                        face: f,
+                        edge: run.out.edge,
+                        chain: *k,
+                        ask: run.ask,
+                        blend: blend.clone(),
+                    }),
+                    Ok(_) => {}
+                    Err(e) => failure(e, end.edge, cx)?,
+                }
             }
-            match scx_bodyq::face_uv(&done.body, f, run.out.face_point, &mut budget, cx.stop) {
-                Ok(foot) if foot.gap <= tolerance => made.push(MadeFace {
-                    face: f,
-                    edge: run.out.edge,
-                    chain: *k,
-                    ask: run.ask,
-                    blend: blend.clone(),
-                }),
-                Ok(_) => {}
-                Err(e) => failure(e, end.edge, cx)?,
-            }
-        }
+            Ok(())
+        })?;
         // a stretch taken from a finished blend may only make one of its faces longer
         if made.is_empty() && alone {
             return Err(refused(end, RunOnWhy::NotCut));
@@ -400,8 +601,13 @@ fn on_planes(
         return Err(refused(first, RunOnWhy::NotCut));
     };
     let changes = own(changes, &made);
-    warned.extend(settle(&mut out, cx.scratch, mark));
-    let report = Report::new(warned, Vec::new(), Vec::new(), budget.used());
+    said.append(&mut of_body);
+    said.extend(settle(&mut out, cx.scratch, mark));
+    said.sort();
+    said.dedup();
+    within_budget(since, cx)?;
+    let work = cx.scratch.charged().saturating_sub(since);
+    let report = Report::new(said, Vec::new(), Vec::new(), work);
     Ok(Blended::new(Done::new(out, changes, report), made, corners))
 }
 
@@ -831,7 +1037,7 @@ impl Run {
 /// refusal `why` of the run-on at `end`.
 fn step<T, E: Into<RunOutWhy>>(
     made: Result<T, E>,
-    end: &BlendEnd,
+    end: &At<'_>,
     why: RunOnWhy,
     cx: &Cx<'_>,
 ) -> Result<T, InsertError> {
@@ -861,12 +1067,13 @@ fn taken(
     body: &Brep,
     run: &mut Run,
     (size, wall_foot): (f64, WallFoot),
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Taken, InsertError> {
     let (of, changes) = met(body, run, size, end, cx)?;
     let walls = beyond(body, &of.piece, &changes, run, end, cx)?;
     if walls == [false; 2] {
+        keeps_walls(body, run, (&of.piece, &changes))?;
         return Ok(of);
     }
     if wall_foot != WallFoot::CutUnder {
@@ -877,6 +1084,7 @@ fn taken(
     if beyond(body, &of.piece, &changes, run, end, cx)? != [false; 2] {
         return Err(refused(end, RunOnWhy::MeetsWall));
     }
+    keeps_walls(body, run, (&of.piece, &changes))?;
     Ok(of)
 }
 
@@ -893,7 +1101,7 @@ fn met(
     body: &Brep,
     run: &Run,
     size: f64,
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<(Taken, Changes), InsertError> {
     let far = run.far(size);
@@ -901,7 +1109,9 @@ fn met(
         .outline(far)
         .ok_or_else(|| refused(end, RunOnWhy::Section))?;
     let tool = tool(run, outline, far, end, cx)?;
-    let met = boolean(body, &tool, BooleanOp::Intersect, cx);
+    let met = counted(end.since, cx, |cx| {
+        boolean(body, &tool, BooleanOp::Intersect, cx)
+    });
     let met = step(met, end, RunOnWhy::NotCut, cx)?;
     let Some(piece) = piece_holding(&met.body, run.out.inside, run.out.edge, cx)? else {
         return Err(refused(end, RunOnWhy::NotCut));
@@ -916,7 +1126,7 @@ fn tool(
     run: &Run,
     outline: Vec<Segment>,
     far: f64,
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, InsertError> {
     let p = &run.out;
@@ -926,14 +1136,21 @@ fn tool(
     let region = Region::new(outline, Vec::new(), cx.doc.resolution()).map_err(|_| shape())?;
     let [a, z] = run.reach_along(far);
     let span = Span::new(Length::from_mm(a), Length::from_mm(z));
-    let made = scx_make::extrude(&region, &frame, span, cx);
+    let made = noted(
+        end.since,
+        cx,
+        |cx| scx_make::extrude(&region, &frame, span, cx),
+        |_| 0,
+    );
     let mut tool = step(made, end, RunOnWhy::NotCut, cx)?.body;
     for (e, out) in run.ends.iter().zip([-along, along]) {
         let Ending::At(plane) = e else { continue };
         let z = Vec3::from(plane.frame().z());
         let z = if z.dot(out) < 0.0 { -z } else { z };
         let block = beyond_plane(p, (plane.frame().origin(), z), 4.0 * far, end, cx)?;
-        let cut = boolean(&tool, &block, BooleanOp::Subtract, cx);
+        let cut = counted(end.since, cx, |cx| {
+            boolean(&tool, &block, BooleanOp::Subtract, cx)
+        });
         tool = step(cut, end, RunOnWhy::NotCut, cx)?.body;
     }
     Ok(tool)
@@ -945,13 +1162,15 @@ fn filled(
     body: &Brep,
     run: &Run,
     size: f64,
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, InsertError> {
     let p = &run.out;
     let far = run.far(size);
     let air = tool(run, p.outline(), far, end, cx)?;
-    let left = boolean(&air, body, BooleanOp::Subtract, cx);
+    let left = counted(end.since, cx, |cx| {
+        boolean(&air, body, BooleanOp::Subtract, cx)
+    });
     let left = step(left, end, RunOnWhy::NotCut, cx)?.body;
     let missed = || refused(end, RunOnWhy::NotCut);
     let mut left = piece_holding(&left, p.inside, p.edge, cx)?.ok_or_else(missed)?;
@@ -993,7 +1212,9 @@ fn filled(
         } else {
             held
         };
-        let met = boolean(&left, &held, BooleanOp::Intersect, cx);
+        let met = counted(end.since, cx, |cx| {
+            boolean(&left, &held, BooleanOp::Intersect, cx)
+        });
         left = step(met, end, RunOnWhy::NotCut, cx)?.body;
     }
     piece_holding(&left, p.inside, p.edge, cx)?.ok_or_else(missed)
@@ -1006,7 +1227,7 @@ fn stock(
     run: &Run,
     (k, of): (usize, &(Brep, Behind)),
     (own, stretch): ([f64; 2], [f64; 2]),
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, InsertError> {
     // perf: one Boolean more for a face whose stock goes on past the fill
@@ -1019,12 +1240,7 @@ fn stock(
 }
 
 /// How far `b` reaches along the edge of `p`, from its start.
-fn reach_of(
-    b: &Brep,
-    p: &RunOut,
-    end: &BlendEnd,
-    cx: &mut Cx<'_>,
-) -> Result<[f64; 2], InsertError> {
+fn reach_of(b: &Brep, p: &RunOut, end: &At<'_>, cx: &mut Cx<'_>) -> Result<[f64; 2], InsertError> {
     let shape = || refused(end, RunOnWhy::Section);
     let frame = Frame::new(p.origin, p.x.cross(p.y), p.x).ok_or_else(shape)?;
     let map = frame.to_affine().inverse().ok_or_else(shape)?;
@@ -1043,7 +1259,7 @@ fn slab_behind(
     body: &Brep,
     run: &Run,
     (k, [a, z]): (usize, [f64; 2]),
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Behind), InsertError> {
     let p = &run.out;
@@ -1081,9 +1297,16 @@ fn slab_behind(
     let region = Region::new(sides, Vec::new(), cx.doc.resolution())
         .map_err(|_| refused(end, RunOnWhy::Section))?;
     let span = Span::new(Length::from_mm(-depth), Length::from_mm(0.0));
-    let slab = scx_make::extrude(&region, &frame, span, cx);
+    let slab = noted(
+        end.since,
+        cx,
+        |cx| scx_make::extrude(&region, &frame, span, cx),
+        |_| 0,
+    );
     let slab = step(slab, end, RunOnWhy::NotCut, cx)?.body;
-    let met = boolean(body, &slab, BooleanOp::Intersect, cx);
+    let met = counted(end.since, cx, |cx| {
+        boolean(body, &slab, BooleanOp::Intersect, cx)
+    });
     let met = step(met, end, RunOnWhy::NotCut, cx)?.body;
     let under = p.origin + along * (0.5 * run.length) + into * (0.5 * band) - n * (0.5 * depth);
     let behind = piece_holding(&met, under, p.edge, cx)?.ok_or_else(bare)?;
@@ -1122,7 +1345,7 @@ struct Behind {
 fn backing(
     (behind, of): &(Brep, Behind),
     run: &Run,
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, InsertError> {
     let p = &run.out;
@@ -1144,7 +1367,9 @@ fn backing(
     }
     let top = whole_band(behind, (p.origin, of.n), of.band, zone).ok_or_else(bare)?;
     let up = scx_local::Motion::Translate(of.n * (2.0 * p.reach));
-    let moved = scx_local::move_faces_unread(behind, &[top], up, cx);
+    let moved = counted(end.since, cx, |cx| {
+        scx_local::move_faces_unread(behind, &[top], up, cx)
+    });
     Ok(step(moved, end, RunOnWhy::NotCut, cx)?.body)
 }
 
@@ -1157,7 +1382,7 @@ fn apart(
     behind: &Brep,
     of: &Behind,
     run: &Run,
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, InsertError> {
     let p = &run.out;
@@ -1174,7 +1399,9 @@ fn apart(
             .iter()
             .fold(0.0, |m: f64, x| m.max(x.abs()));
     let under = beyond_plane(p, (p.origin, -other), half, end, cx)?;
-    let left = boolean(behind, &under, BooleanOp::Subtract, cx);
+    let left = counted(end.since, cx, |cx| {
+        boolean(behind, &under, BooleanOp::Subtract, cx)
+    });
     let left = step(left, end, RunOnWhy::NotCut, cx)?.body;
     let (into, band) = of.band;
     let along = of.slab.x * (0.5 * run.length);
@@ -1278,7 +1505,7 @@ fn beyond_plane(
     p: &RunOut,
     (at, out): (Point3, Vec3),
     half: f64,
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, InsertError> {
     let shape = || refused(end, RunOnWhy::Section);
@@ -1302,7 +1529,12 @@ fn beyond_plane(
         .collect();
     let region = Region::new(sides, Vec::new(), cx.doc.resolution()).map_err(|_| shape())?;
     let span = Span::new(Length::from_mm(0.0), Length::from_mm(half));
-    let made = scx_make::extrude(&region, &frame, span, cx);
+    let made = noted(
+        end.since,
+        cx,
+        |cx| scx_make::extrude(&region, &frame, span, cx),
+        |_| 0,
+    );
     Ok(step(made, end, RunOnWhy::NotCut, cx)?.body)
 }
 
@@ -1371,7 +1603,7 @@ struct Reach {
 fn reaches(
     piece: &Brep,
     (origin, along, n): (Point3, Vec3, Vec3),
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Reach>, InsertError> {
     let unread = || refused(end, RunOnWhy::NoOuterSide);
@@ -1455,7 +1687,7 @@ fn beyond(
     piece: &Brep,
     changes: &Changes,
     run: &Run,
-    end: &BlendEnd,
+    end: &At<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<[bool; 2], InsertError> {
     let p = &run.out;

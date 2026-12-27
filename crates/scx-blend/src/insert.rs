@@ -2798,6 +2798,59 @@ pub fn blend_step(
     step_within(body, asks, resolved.as_ref().unwrap_or(opts), cx)
 }
 
+/// The request as given, checked before any route is chosen and whatever style its ends have: each corner
+/// style, setback and turn asked is one the body has room for in its request, and no edge is asked at two
+/// sizes. The routes read some of it again on what they make of the body; none has to, to refuse it.
+///
+/// # Errors
+///
+/// [`corner_picks_checked`]'s; [`PlanError::Read`] and [`PlanError::NoVertex`] for a setback's ids not in
+/// the body; [`PlanError::Twice`]; [`PlanError::SweptNotRound`].
+fn request_checked(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Result<(), InsertError> {
+    corner_picks_checked(body, asks, opts)?;
+    setback_ends(body, opts)?;
+    let once = one_pick_each(asks);
+    let mut seen = BTreeSet::new();
+    let picks = once.as_ref().map_or(asks, |o| o.asks.as_slice());
+    if let Some(&edge) = picks
+        .iter()
+        .flat_map(|a| &a.edges)
+        .find(|&&e| !seen.insert(e))
+    {
+        return Err(InsertError::Plan(PlanError::Twice { edge }));
+    }
+    swept_rounds_checked(asks, opts)
+}
+
+/// The checks of a request that runs on, which is not built by the route of the other blends: those that
+/// route makes on the way and that hold for a straight section carried on too. The rest are of what this one
+/// does not have (a traced rail, a corner, a net's fit), or are asked of every finished blend.
+///
+/// # Errors
+///
+/// [`InsertError::TooSmall`]; the refusal of chamfers that overlap ([`bands_before`]); a spent budget and a
+/// stop.
+fn run_on_checked(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<crate::straight_on::Checked, InsertError> {
+    let mut budget = cx.budget();
+    let small = crate::too_small::rounds_too_small(body, asks, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    if let Some(refused) = small? {
+        return Err(refused);
+    }
+    // equal chamfers that cross and are tied are both cuts, whichever goes first, as here
+    if let Before::Refused(refused) = bands_before(body, asks, opts, cx)? {
+        return Err(refused);
+    }
+    let (honoured, said) = unhonoured_setbacks(body, asks, opts, cx)?;
+    let set_back = !honoured.as_ref().unwrap_or(opts).setbacks.is_empty();
+    Ok(crate::straight_on::Checked { set_back, said })
+}
+
 /// [`blend_step`] inside a blend, whose list of ends ([`BlendOptions::edge_extensions`]) is resolved
 /// already and may name edges other passes blend.
 pub(crate) fn step_within(
@@ -2806,17 +2859,50 @@ pub(crate) fn step_within(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let before = cx.scratch.charged();
+    request_checked(body, asks, opts)?;
     if opts.end_at.is_empty() && !opts.ends.stops() {
         // no style asked: the rule before D166, at its own cost, its ends recorded for the caller
+        let before = cx.scratch.charged();
         let done = blend_unplaced(body, asks, opts, cx)?;
         let mut done = placed_whole(body, asks, opts, done, before, cx)?;
         done.ends = crate::ends::records_as_before(body, asks, &done.made);
         return Ok(done);
     }
-    let asked_for = opts;
+    // an edge picked twice alike is one pick (row `PF3132`) for every style
+    match one_pick_each(asks) {
+        None => step_styled(body, asks, opts, cx),
+        Some(once) => step_styled(body, &once.asks, opts, cx)
+            .map(|made| once.made_as_given(made))
+            .map_err(|e| once.error_as_given(e)),
+    }
+}
+
+/// [`step_within`] of a request that names a style of its ends, each edge picked once.
+fn step_styled(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let before = cx.scratch.charged();
+    // the reading of the ends and the blend share the operation's budget. Where every end stops square
+    // the blend does not need them: it goes first, so that a refusal is its own
+    let mut budget = cx.budget();
+    let mut noted = 0;
+    let first = if opts.end_at.is_empty() && opts.ends == crate::EndStyle::Square {
+        None
+    } else {
+        let ends = crate::ends::asked(body, asks, opts, &mut budget, cx.stop);
+        noted = budget.used();
+        cx.scratch.note_charged(noted);
+        Some(ends?)
+    };
+    // the styles the ends have, not one asked for ends that all have their own
+    let as_before = first
+        .as_ref()
+        .is_some_and(|ends| crate::ends::all_as_before(opts, ends));
     let own = BlendOptions {
-        ends: if crate::ends::all_as_before(opts) {
+        ends: if as_before {
             crate::EndStyle::AsBefore
         } else {
             crate::EndStyle::Square
@@ -2824,27 +2910,24 @@ pub(crate) fn step_within(
         end_at: Vec::new(),
         ..opts.clone()
     };
-    // the reading of the ends and the blend share the operation's budget. Where every end stops square
-    // the blend does not need them: it goes first, so that a refusal is its own
-    let mut budget = cx.budget();
     if own.ends.stops() && !cx.promotes() {
         crate::ends::refuse_wide_on_nets(body, asks, opts, &mut budget, cx.stop)?;
     }
-    let (ends, done) = if opts.end_at.is_empty() && opts.ends == crate::EndStyle::Square {
+    let (ends, done) = if let Some(ends) = first {
+        (ends, None)
+    } else {
         let done = blend_unplaced(body, asks, &own, cx)?;
         budget.record(cx.scratch.charged().saturating_sub(before));
         crate::ends::keeps_far_edge(body, asks, opts, &done.made, &mut budget, cx.stop)?;
         let ends = crate::ends::asked(body, asks, opts, &mut budget, cx.stop);
-        (ends, Some(done))
-    } else {
-        let ends = crate::ends::asked(body, asks, opts, &mut budget, cx.stop);
-        (ends, None)
+        noted = 0;
+        let read = budget
+            .used()
+            .saturating_sub(cx.scratch.charged().saturating_sub(before));
+        cx.scratch.note_charged(read);
+        noted += read;
+        (ends?, Some(done))
     };
-    let read = budget
-        .used()
-        .saturating_sub(cx.scratch.charged().saturating_sub(before));
-    cx.scratch.note_charged(read);
-    let ends = ends?;
     let mut done = if let Some(done) = done {
         done
     } else {
@@ -2856,11 +2939,19 @@ pub(crate) fn step_within(
         };
         let on = built.iter().find(|(_, s)| *s == crate::EndStyle::RunOn);
         let made = cx.metered(&mut budget, |cx| match on {
-            Some((first, _)) => crate::straight_on::blend(body, asks, &own, &built, first, cx),
+            Some((first, _)) => {
+                let since = cx.scratch.charged();
+                let checked = run_on_checked(body, asks, &own, cx)?;
+                let of = (&own, &checked);
+                let mut made = crate::straight_on::blend(body, asks, of, &built, first, cx)?;
+                // the checks are the blend's work too
+                made.done.report.work = cx.scratch.charged().saturating_sub(since);
+                Ok(made)
+            }
             None => blend_unplaced(body, asks, &own, cx),
         });
         if made.is_err() {
-            cx.scratch.note_unreported(read);
+            cx.scratch.note_unreported(noted);
         }
         let made = made?;
         if own.ends.stops() && on.is_none() {
@@ -2868,9 +2959,9 @@ pub(crate) fn step_within(
         }
         made
     };
-    done.done.report.work += read;
+    done.done.report.work += noted;
     let mut done = placed_whole(body, asks, &own, done, before, cx)?;
-    if let Some(idle) = crate::ends::unchanged(asks, asked_for, &ends) {
+    if !as_before && let Some(idle) = crate::ends::unchanged(asks, opts, &ends) {
         done.done.report.warnings.push(idle);
         done.done.report.warnings.sort();
     }
@@ -4538,7 +4629,7 @@ fn fins_noted(
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget, a stop or a defect of the plan.
 // perf: one more plan of the edge
 pub(crate) fn keeps_far_edge(
     body: &Brep,
@@ -4556,8 +4647,9 @@ pub(crate) fn keeps_far_edge(
     let tolerance = cx.doc.resolution().approx();
     match checked_plan(body, own, &alone, Earlier::default(), tolerance, cx, budget) {
         Ok(plan) => Ok(crate::outline::decided(body, &plan, own, &alone, budget, cx)?.0),
-        Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
-        Err(_) => Ok(false),
+        // not planned alone: the edge or the round does not allow it
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -4718,6 +4810,31 @@ fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
     Some(OnePickEach { asks, given })
 }
 
+/// The two ends of the edge of each setback of `opts`.
+///
+/// # Errors
+///
+/// [`PlanError::Read`] ([`crate::TraceError::NoEdge`]) for an edge not in the body and
+/// [`PlanError::NoVertex`] for a vertex not in it.
+fn setback_ends(body: &Brep, opts: &BlendOptions) -> Result<Vec<[VertexId; 2]>, InsertError> {
+    let mut ends = Vec::with_capacity(opts.setbacks.len());
+    for s in &opts.setbacks {
+        let Some(edge) = body.edge(s.edge) else {
+            return Err(InsertError::Plan(PlanError::Read {
+                edge: s.edge,
+                cause: crate::TraceError::NoEdge { edge: s.edge },
+            }));
+        };
+        if let Some(vertex) = s.vertex
+            && body.vertex(vertex).is_none()
+        {
+            return Err(InsertError::Plan(PlanError::NoVertex { vertex }));
+        }
+        ends.push(edge.ends());
+    }
+    Ok(ends)
+}
+
 /// The setbacks of `opts` that no geometry honours, each as a
 /// [`WarningKind::PickNotHonoured`] warning on its edge, and `opts` without them (`None` where
 /// every setback is honoured). Decided from the input and the plan of `asks` on `body`, before
@@ -4765,21 +4882,7 @@ fn unhonoured_setbacks(
     if opts.setbacks.is_empty() {
         return Ok((None, Vec::new()));
     }
-    let mut ends = Vec::with_capacity(opts.setbacks.len());
-    for s in &opts.setbacks {
-        let Some(edge) = body.edge(s.edge) else {
-            return Err(InsertError::Plan(PlanError::Read {
-                edge: s.edge,
-                cause: crate::TraceError::NoEdge { edge: s.edge },
-            }));
-        };
-        if let Some(vertex) = s.vertex
-            && body.vertex(vertex).is_none()
-        {
-            return Err(InsertError::Plan(PlanError::NoVertex { vertex }));
-        }
-        ends.push(edge.ends());
-    }
+    let ends = setback_ends(body, opts)?;
     let blended = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
     let off = |s: &crate::SetBack, ends: &[VertexId; 2]| s.vertex.filter(|v| !ends.contains(v));
     // perf: one plan of `asks` before the blend, only where a setback lies on its edge's ends
@@ -5377,13 +5480,7 @@ pub(crate) fn blend_asked(
     // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer). An ask may
     // take a swept turn where one of its edges has a swept rule ([`EdgeTurn`]) or has none
     // while the blend's turn is swept (the pin's `any_swept` over its `EdgeEndTurns`)
-    if let Some(ask) = asks.iter().position(|a| {
-        (a.section != scx_surface::blend::Section::Circle
-            || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_)))
-            && a.edges.iter().any(|&e| swept_at(opts, e))
-    }) {
-        return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
-    }
+    swept_rounds_checked(asks, opts)?;
     // a NURBS edge with no speed at an end is the curve it runs along, by an even parameter,
     // before anything reads it (rows `PF1211`, `PF9133`)
     let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
@@ -5546,6 +5643,18 @@ fn low_steps(
     crate::low_step::build(body, asks, opts, steps, cx, |body, asks, opts, cx| {
         blend_asked(body, asks, opts, earlier, cx)
     })
+}
+
+/// Refuses a swept turn asked of anything but circular rounds ([`PlanError::SweptNotRound`]).
+fn swept_rounds_checked(asks: &[BlendAsk], opts: &BlendOptions) -> Result<(), InsertError> {
+    if let Some(ask) = asks.iter().position(|a| {
+        (a.section != scx_surface::blend::Section::Circle
+            || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_)))
+            && a.edges.iter().any(|&e| swept_at(opts, e))
+    }) {
+        return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
+    }
+    Ok(())
 }
 
 /// Whether `opts` asks a swept turn at an end of `edge`: by its own rules ([`EdgeTurn`]), or by
@@ -5973,7 +6082,7 @@ fn blend_supported(
     let spent = budget.used().saturating_sub(read);
     match floor {
         Ok(Some(back)) => crate::split_back::blend_put_back(back, opts, &mut budget, cx),
-        Ok(None) => after_spending(spent, cx, |cx| blend_crowded(body, asks, opts, cx)),
+        Ok(None) => after_spending(spent, cx, |cx| blend_crowded(body, asks, opts, earlier, cx)),
         Err(e) => {
             cx.scratch.note_unreported(spent);
             Err(e)
@@ -5986,6 +6095,7 @@ fn blend_crowded(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a closed face's own seam that ends at an asked edge's end where the end would be refused

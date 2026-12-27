@@ -121,6 +121,9 @@ impl BlendEnd {
     /// shows it, and any other goes back by the rule. The options read under keep no far edge ([`EdgeOverflow::RollPast`]): then that rule ran on wherever no style gives what it did.
     #[must_use]
     pub fn as_before(&self, capped: bool) -> bool {
+        if matches!(self.choice, EndChoice::Unread(_)) {
+            return !capped;
+        }
         match (&self.default, self.old_rule) {
             (EndsNow::Square, OldRule::Is(style)) => capped == (style == EndStyle::Square),
             (EndsNow::Square, OldRule::NoEquivalent { .. } | OldRule::Unknown) => !capped,
@@ -482,8 +485,65 @@ fn ends_of(
 fn past_seams(
     body: &Brep,
     picked: &BTreeSet<EdgeId>,
-    (e, v): (EdgeId, VertexId),
+    from: (EdgeId, VertexId),
 ) -> Option<(EdgeId, VertexId)> {
+    let Pieces { at, closed, on, .. } = pieces(body, from, own_seam, |x| picked.contains(&x));
+    (!closed && !on).then_some(at)
+}
+
+/// The pieces of one edge stored in several, from one of them on ([`pieces`]).
+struct Pieces {
+    /// The last piece, and its end.
+    at: (EdgeId, VertexId),
+    /// All of them.
+    all: BTreeSet<EdgeId>,
+    /// Whether they close on themselves.
+    closed: bool,
+    /// Whether the piece after `at` is one the walk was told to stop before.
+    on: bool,
+}
+
+/// Whether `o` is a seam of a face: both its sides are that face.
+fn own_seam(body: &Brep, o: EdgeId) -> bool {
+    body.edge(o).is_some_and(|x| {
+        let of: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        matches!(of[..], [a, b] if a == b)
+    })
+}
+
+/// Whether `o` only parts one surface: a face's seam, or an edge between two faces on one surface, so
+/// that the two are one support.
+fn one_surface(body: &Brep, o: EdgeId) -> bool {
+    let of: Vec<FaceId> = body
+        .edge(o)
+        .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
+    let [a, b] = of[..] else {
+        return false;
+    };
+    if a == b || crate::turn::on_one(body, a, b) {
+        return true;
+    }
+    let (Some(f), Some(g)) = (body.face(a), body.face(b)) else {
+        return false;
+    };
+    let (Surface::Plane(p), Surface::Plane(_)) = (f.surface(), g.surface()) else {
+        return false;
+    };
+    let (o, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
+    let tol = body.resolution().approx().mm();
+    g.uses()
+        .all(|u| (u.start().point() - o).dot(n).abs() <= tol)
+}
+
+/// The walk from the piece `e` past its end `v`, on to the next piece where nothing parts the two but edges
+/// `seam` holds for, of the faces they lie on: the only other edge there, on the same supports, going on
+/// from it. It ends before a piece `until` holds for.
+fn pieces(
+    body: &Brep,
+    (e, v): (EdgeId, VertexId),
+    seam: impl Fn(&Brep, EdgeId) -> bool,
+    until: impl Fn(EdgeId) -> bool,
+) -> Pieces {
     let faces_of = |x: EdgeId| -> Vec<FaceId> {
         let mut all: Vec<FaceId> = body
             .edge(x)
@@ -491,29 +551,52 @@ fn past_seams(
         all.sort_unstable();
         all
     };
-    let own = faces_of(e);
-    let (mut at, mut seen) = ((e, v), vec![e]);
+    let (mut at, mut seen) = ((e, v), BTreeSet::from([e]));
+    let (mut closed, mut on) = (false, false);
     loop {
         let (x, v) = at;
-        let (mut seams, mut rest) = (false, Vec::new());
-        for o in body.vertex(v)?.edges().filter(|o| o.id() != x) {
-            match faces_of(o.id())[..] {
-                _ if matches!(o.shape(), EdgeShape::Collapsed) => {}
-                [a, b] if a == b && own.contains(&a) => seams = true,
-                _ => rest.push(o.id()),
+        let own = faces_of(x);
+        // the faces of the seams there: each parts one support in two
+        let (mut parted, mut rest) = (BTreeSet::new(), Vec::new());
+        let around = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        for o in around.filter(|o| o.id() != x) {
+            if matches!(o.shape(), EdgeShape::Collapsed) {
+                continue;
+            }
+            let of = faces_of(o.id());
+            if of.iter().any(|f| own.contains(f)) && seam(body, o.id()) {
+                parted.extend(of);
+            } else {
+                rest.push(o.id());
             }
         }
-        let ([next], true) = (&rest[..], seams) else {
-            return Some(at);
+        let ([next], false) = (&rest[..], parted.is_empty()) else {
+            break;
         };
-        if faces_of(*next) != own || !crate::plan::continues_at(body, x, *next, v) {
-            return Some(at);
+        let to = faces_of(*next);
+        let kept = own.len() == to.len()
+            && to.iter().all(|f| own.contains(f) || parted.contains(f))
+            && own.iter().all(|f| to.contains(f) || parted.contains(f));
+        if !kept || !crate::plan::continues_at(body, x, *next, v) {
+            break;
         }
-        if seen.contains(next) || picked.contains(next) {
-            return None;
-        }
-        seen.push(*next);
-        at = (*next, *body.edge(*next)?.ends().iter().find(|&&w| w != v)?);
+        closed = seen.contains(next);
+        on = until(*next);
+        let far = body
+            .edge(*next)
+            .and_then(|n| n.ends().into_iter().find(|&w| w != v));
+        let (false, false, Some(far)) = (closed, on, far) else {
+            closed |= far.is_none();
+            break;
+        };
+        seen.insert(*next);
+        at = (*next, far);
+    }
+    Pieces {
+        at,
+        all: seen,
+        closed,
+        on,
     }
 }
 
@@ -756,25 +839,23 @@ impl End<'_> {
         };
         let tol = body.resolution().zone().mm();
         // a side that goes on from either end comes in from the edge itself: from the last piece of the
-        // edge where a seam of the face beside it parts it and each piece is picked
+        // edge where a seam of the face beside it parts it, whichever of the pieces are picked, together
+        // or each by itself
         let mut on: BTreeSet<EdgeId> = goes_on.iter().copied().collect();
-        let mut from = vec![e];
-        let mut seen = BTreeSet::from([e]);
-        while let Some(piece) = from.pop() {
-            for v in body.edge(piece).into_iter().flat_map(|x| x.ends().to_vec()) {
-                let next = body
-                    .vertex(v)
-                    .into_iter()
-                    .flat_map(|x| x.edges().map(scx_brep::Edge::id).collect::<Vec<_>>());
-                for o in
-                    next.filter(|&o| o != piece && crate::plan::continues_at(body, piece, o, v))
-                {
-                    on.insert(o);
-                    if self.ask.edges.contains(&o) && seen.insert(o) {
-                        from.push(o);
-                    }
-                }
-            }
+        for v in body.edge(e).into_iter().flat_map(|x| x.ends().to_vec()) {
+            let run = pieces(body, (e, v), one_surface, |_| false);
+            budget.charge(run.all.len() as u64)?;
+            stop.check()?;
+            let (last, end) = run.at;
+            on.extend(run.all);
+            let next = body
+                .vertex(end)
+                .into_iter()
+                .flat_map(scx_brep::Vertex::edges);
+            on.extend(
+                next.map(scx_brep::Edge::id)
+                    .filter(|&o| o != last && crate::plan::continues_at(body, last, o, end)),
+            );
         }
         let mut wide = Wide::Within;
         for (&f, into) in reading.faces.iter().zip([a, b]) {
@@ -998,10 +1079,19 @@ pub(crate) fn records_as_before(
         .collect()
 }
 
-/// Whether every end of the blend of `asks` keeps the rule before D166, so that it is that rule's blend:
-/// no style is asked, or that one alone.
-pub(crate) fn all_as_before(opts: &BlendOptions) -> bool {
-    !opts.ends.stops() && opts.end_at.iter().all(|p| !p.style.stops())
+/// Whether every end of a blend keeps the rule before D166, by the style each of `ends` has and not by one
+/// no end takes, so that it is that rule's blend. An end without a choice is the same by every rule, and
+/// goes by the others. With no end at all it is by the style asked for the whole.
+pub(crate) fn all_as_before(opts: &BlendOptions, ends: &[(BlendEnd, EndStyle)]) -> bool {
+    let free = |x: &BlendEnd| matches!(x.choice, EndChoice::None(_));
+    let mut choosing = ends
+        .iter()
+        .filter(|(x, s)| !s.stops() || !free(x))
+        .peekable();
+    if choosing.peek().is_none() {
+        return !opts.ends.stops() && ends.iter().all(|(_, s)| !s.stops());
+    }
+    choosing.all(|(_, s)| !s.stops())
 }
 
 /// How each of `ends` is built, in their order, some of them by the new styles: one that keeps the rule
