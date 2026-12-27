@@ -33,7 +33,7 @@
 //! `d`, here the one at `mid`), for a sphere or torus `rho - sqrt(rho² - R²)` with `R` its
 //! smallest enclosing circle and `rho` the least radius of curvature (exact for a sphere: the
 //! triangle lies in the convex hull of the cap the circle cuts), or, on a torus tighter round its
-//! axis than round its tube, the tube's bend and the bend round the axis bounded apart and added
+//! axis than round its tube or on a whole thin ring, the two bends bounded apart and added
 //! ([`apart_sag`]), its normal then asked at each corner too. A triangle that fails gets
 //! its centroid as a new point and the face is triangulated again, at most [`ROUNDS`] times.
 
@@ -115,7 +115,7 @@ enum Kind {
     /// tube cos psi) / -cos psi` inside the tube, is `centre - tube` at the inner equator: on a
     /// ring torus with a hole narrower than its tube (`apart`) tighter than the tube's, on a
     /// horn torus (`pinch`, `apart` too) 0 at the pole. There a triangle's own bound reads its
-    /// corners' `psi` ([`apart_sag`]); elsewhere the tube's radius bounds every direction.
+    /// corners' `psi` ([`apart_sag`]). A whole thin ring also uses separate bounds.
     Round {
         least: f64,
         centre: f64,
@@ -130,6 +130,8 @@ enum Kind {
 #[derive(Clone, Debug)]
 pub(crate) struct Rules {
     kind: Kind,
+    /// A closed thin ring whose two circular seams set the grid in both directions.
+    ring_grid: bool,
     u: Arcs,
     chord: f64,
     /// The resolution's zone: points closer are one.
@@ -228,6 +230,7 @@ impl Rules {
         };
         Some(Self {
             kind,
+            ring_grid: false,
             u,
             chord: spec.chord().mm(),
             zone: spec.resolution().zone().mm(),
@@ -241,6 +244,18 @@ impl Rules {
             cap_basis: None,
             folds: false,
         })
+    }
+
+    /// Use the separate sag proof for the two directions of a thin ring, in displays too.
+    pub(crate) fn for_face(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
+        let mut rules = Self::of(face.surface(), spec)?;
+        if let Kind::Round { apart, .. } = &mut rules.kind
+            && RingGrid::of(face, spec).is_some()
+        {
+            *apart = true;
+            rules.ring_grid = true;
+        }
+        Some(rules)
     }
 
     /// These rules with the display fold's decision site's mark `folds`
@@ -274,8 +289,7 @@ impl Rules {
         self
     }
 
-    /// Whether these are a torus's whose hole is narrower than its tube, its two bends bounded
-    /// apart ([`apart_sag`]).
+    /// Whether the two bends of this torus are bounded apart ([`apart_sag`]).
     pub(crate) const fn is_apart(&self) -> bool {
         matches!(self.kind, Kind::Round { apart: true, .. })
     }
@@ -917,6 +931,99 @@ fn ring_step(ring: f64, sag: f64) -> f64 {
     }
 }
 
+/// Angular steps around a whole ring and across its tube (#657). The two seam circles
+/// are shared by opposite sides of the chart. Their cuts give a grid with no hanging
+/// nodes, even when a cell is many times longer than it is wide in space.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RingGrid {
+    along: f64,
+    across: f64,
+}
+
+impl RingGrid {
+    /// Chord alone, on a complete ring. Use separate steps where the outer radius
+    /// calls for at least three times as many steps as the tube in the small-sag limit.
+    pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
+        let Surface::Torus(t) = face.surface() else {
+            return None;
+        };
+        let tube = t.minor().mm();
+        let outer = t.major().mm() + tube;
+        if outer < 9.0 * tube
+            || spec.angle().is_some()
+            || spec.edge_length().is_some()
+            || spec.min_angle().is_some()
+            || spec.size_field().is_some()
+            || face.loops().len() != 1
+        {
+            return None;
+        }
+        let mut uses = face.uses();
+        let mut seam = || {
+            let u = uses.next()?;
+            let edge = u.edge();
+            let [a, b] = edge.ends();
+            let UseGeom::Pcurve {
+                curve: Curve2::AngleLine(line),
+                ..
+            } = u.geom()
+            else {
+                return None;
+            };
+            (a == b
+                && line.rate() == 0.0
+                && matches!(
+                    edge.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                ))
+            .then_some((edge.id(), line.axis()))
+        };
+        let (a, b) = (seam()?, seam()?);
+        if a.1 == b.1 || seam()? != a || seam()? != b || uses.next().is_some() {
+            return None;
+        }
+        // Both samplers halve quarters. On a rational quarter the fastest angle
+        // per unit parameter is 4 tan(pi/8) at the middle (differentiate the
+        // half-angle formula in edge::sampled). This also covers equal angles.
+        // Spend at most two thirds on the widest parallel, even for an inside
+        // seam. Give the tube all the room the last halving left.
+        let chord = spec.chord().mm();
+        let limit = ring_step(outer, chord * (2.0 / 3.0));
+        let mut along = 4.0 * tan(PI / 8.0);
+        while along.min(FRAC_PI_2) > limit {
+            along *= 0.5;
+        }
+        let along = along.min(FRAC_PI_2);
+        let s = sin(0.25 * along);
+        let left = chord - 2.0 * outer * s * s;
+        Some(Self {
+            along,
+            across: ring_step(tube, left).min(FRAC_PI_2),
+        })
+    }
+
+    /// The arc step for the proved edge sampler and its chord for the display sampler.
+    pub(crate) fn lengths(self, curve: &Curve, trim: &UseGeom) -> Option<(f64, f64)> {
+        let Curve::Circle(c) = curve else { return None };
+        let UseGeom::Pcurve {
+            curve: Curve2::AngleLine(line),
+            ..
+        } = trim
+        else {
+            return None;
+        };
+        let step = match line.axis() {
+            AngleAxis::U => self.along,
+            AngleAxis::V => self.across,
+        };
+        let radius = c.radius().mm();
+        Some((radius * step, 2.0 * radius * sin(step * 0.5)))
+    }
+}
+
 /// The largest `|cos psi|` for `psi` between `a` and `b`: 1 where they span a whole number of
 /// half turns, else at one of them ([`Rules::torus_turn`]).
 fn most_abs_cos(a: f64, b: f64) -> f64 {
@@ -1289,11 +1396,15 @@ fn apart_sag(rules: &Rules, at: impl Iterator<Item = (Point2, bool)>, r2: f64) -
     };
     let mut ring = 0.0_f64;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut bottom, mut top) = (f64::INFINITY, f64::NEG_INFINITY);
     for (uv, on) in at {
         if on {
             continue;
         }
-        ring = ring.max((centre + tube * cos(v.angle(uv.y))).abs());
+        let psi = v.angle(uv.y);
+        ring = ring.max((centre + tube * cos(psi)).abs());
+        bottom = bottom.min(psi);
+        top = top.max(psi);
         let phi = rules.u.angle(uv.x);
         lo = lo.min(phi);
         hi = hi.max(phi);
@@ -1303,7 +1414,20 @@ fn apart_sag(rules: &Rules, at: impl Iterator<Item = (Point2, bool)>, r2: f64) -
         return None;
     }
     let s = sin(0.25 * span);
-    Some(tube_sag(tube, r2)? + 2.0 * ring * s * s)
+    let across = if rules.ring_grid {
+        // In the meridian half plane all the turned corners are on one tube arc.
+        // Their convex hull stays between that arc and its chord. The original
+        // triangle's enclosing circle can be much larger than the tube itself.
+        let span = top - bottom;
+        if !(0.0..PI).contains(&span) {
+            return None;
+        }
+        let t = sin(0.25 * span);
+        2.0 * tube * t * t
+    } else {
+        tube_sag(tube, r2)?
+    };
+    Some(across + 2.0 * ring * s * s)
 }
 
 /// The squared radius of the smallest circle enclosing a triangle of squared sides `sides`
@@ -2755,11 +2879,17 @@ pub(crate) fn curved_face(
         lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
         hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
     }
-    let chart = scale(rules, lo, hi).ok_or_else(lost)?;
-
     let first = s.uv.len();
     s.interior.division = None;
-    lattice(rules, surface, lo, hi, chart, s);
+    let chart = if rules.ring_grid
+        && let Some(chart) = ring_lattice(s, surface, lo, hi)
+    {
+        chart
+    } else {
+        let chart = scale(rules, lo, hi).ok_or_else(lost)?;
+        lattice(rules, surface, lo, hi, chart, s);
+        chart
+    };
     // A structured cylinder already has its rows. Scale its chart by the
     // longest accepted interval, not the body's continuously moving cap.
     // Otherwise an unchanged rectangle can get a different Delaunay order.
@@ -5785,6 +5915,24 @@ fn aligned_lines(s: &Points, q: &Quad, d: usize, (lo, hi): (f64, f64)) -> Option
     Some(lines)
 }
 
+/// Cross the seam samples and scale each parameter by its own number of intervals.
+/// Only the placement changes. Refinement still checks every triangle and its sides.
+fn ring_lattice(s: &mut Points, surface: &Surface, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
+    let q = quad(s, lo, hi)?;
+    let mut us = aligned_lines(s, &q, 0, (lo.x, hi.x))?;
+    let mut vs = aligned_lines(s, &q, 1, (lo.y, hi.y))?;
+    let _ = crate::sampled::thin(&mut us, &mut vs);
+    let su = (us.len() + 1) as f64 / (hi.x - lo.x);
+    let sv = (vs.len() + 1) as f64 / (hi.y - lo.y);
+    for &v in &vs {
+        for &u in &us {
+            let uv = Point2::new(u, v);
+            s.push(uv, surface.point(uv), None, false);
+        }
+    }
+    Some((su, sv))
+}
+
 /// A display mesh's inner points of a curved face whose boundary runs round its `uv` box
 /// ([`quad`]), as the pin lays them (`mesher::plan_face`'s structured grid, `mesher::grid`):
 /// along each direction the boundary's own lines where its two sides along it agree
@@ -6857,6 +7005,32 @@ mod tests {
     use scx_surface::Cylinder;
 
     use super::*;
+
+    #[test]
+    fn the_seam_grid_is_only_for_thin_rings_at_chord_alone() {
+        let doc = scx_brep::Document::default();
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let ring = |r| {
+            scx_testkit::bodies::made::torus(&f, mm(10.0), mm(r), &doc)
+                .unwrap()
+                .body
+        };
+        let spec = TessSpec::new(mm(0.0057), doc.resolution()).unwrap();
+        let thin = ring(0.001);
+        let face = thin.faces().next().unwrap();
+        assert!(RingGrid::of(face, &spec).is_some());
+        for r in [3.0, 9.0, 10.0] {
+            assert!(RingGrid::of(ring(r).faces().next().unwrap(), &spec).is_none());
+        }
+        for other in [
+            spec.clone().with_angle(0.1).unwrap(),
+            spec.clone().with_edge_length(mm(0.2)).unwrap(),
+            spec.with_min_angle(0.2).unwrap(),
+        ] {
+            assert!(RingGrid::of(face, &other).is_none());
+        }
+    }
 
     #[test]
     fn repeated_rounds_reuse_only_the_exact_chart_prefix() {

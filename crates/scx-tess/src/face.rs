@@ -896,7 +896,7 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
     let surface = face.surface();
     if let Surface::Plane(plane) = surface {
         Some(Work::Plane(plane, grids.plane_fill()))
-    } else if let Some(rules) = Rules::of(surface, spec) {
+    } else if let Some(rules) = Rules::for_face(face, spec) {
         // perf: a display mesh spaces the lattice at the pin's size (PF2607): fewer triangles
         // and less work on most bodies, but the notched block's rounds
         // (`rails_run_along_each_other`) take +40% instructions for 774 triangles, not 1454.
