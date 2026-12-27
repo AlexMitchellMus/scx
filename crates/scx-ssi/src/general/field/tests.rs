@@ -2745,7 +2745,10 @@ fn a_seam_cut_counts_an_extent_s_last_steps() {
     .unwrap();
     let even = (Surface::Cylinder(sixteen), true, 16.0, c.3, c.4.clone());
     assert_eq!(even.0.domain().u.period(), Some(16.0));
-    for (fs, along_u, p, other, ns) in [c, even, torus] {
+    // The torus also where the other parameter's extent is wider than a turn, which has no net.
+    let mut wide = torus.clone();
+    wide.3 = [-0.25, 0.9];
+    for (fs, along_u, p, other, ns) in [c, even, torus, wide] {
         let ne = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
         for lo in [0.0, 0.3 * p, -0.3 * p, far * p, -far * p] {
             let turn = lo + p;
@@ -2825,11 +2828,75 @@ fn a_seam_cut_counts_an_extent_s_last_steps() {
                             ([start, b], [seam, super::Cut::RimField]),
                         ] {
                             let over = super::run_extent(&fe, &run, ends).expect(&label);
-                            assert!(fs.to_nurbs(&over).is_ok(), "{label}: {over:?}");
+                            // a net goes round once at most, the other way too
+                            let once = along_u || other[1] - other[0] <= 1.0;
+                            assert_eq!(fs.to_nurbs(&over).is_ok(), once, "{label}: {over:?}");
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/// Row PF9743 (t2 1354M): a chord over both seams of a torus is one cut only where it crosses them
+/// at one place. On an extent of just a turn each way, one that crosses `v`'s seam away from `u`'s
+/// had its second foot held back at the edge: two points 1.6e-5 mm apart, both said to be within
+/// 1.8e-15. It is refused, whichever seam comes first and either way along. Through the seams'
+/// crossing it is one cut, and one a hair off that says how far.
+#[test]
+fn a_chord_over_both_seams_is_cut_only_where_they_cross() {
+    let stop = Stop::new();
+    let [_, (fs, ..)] = rounds();
+    let fe = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ne = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let d = 1.0 / 1_048_576.0;
+    // The feet either side: where the chord meets `u`'s seam `v` is off its own by about `off`.
+    for (from, to, off) in [
+        ([1.0 - d, 1.0 - 3.0 * d], [d, d], d),
+        ([1.0 - d, 1.0 - d], [d, 3.0 * d], d),
+        ([1.0 - d, 1.0 - d], [d, d], 0.0),
+        ([1.0 - d, 1.0 - d * (1.0 + 1e-6)], [d, d], 5e-7 * d),
+        // the other corner
+        ([1.0 - d, d], [d, 1.0 - d], 0.0),
+        ([1.0 - d, 3.0 * d], [d, 1.0 - d], d),
+    ] {
+        let [a, b] = [from, to].map(|[u, v]| fs.point(Point2::new(u, v)));
+        let way = b - a;
+        let frame = Frame::new(a, way.cross(Vec3::X), way).unwrap();
+        let ns = Surface::Nurbs(Arc::new(
+            Surface::Plane(Plane::new(frame)).to_nurbs(&ne).unwrap(),
+        ));
+        let mut o = out(&ns, &ne, &fs, &fe);
+        o.feet = &fs;
+        let periods = super::periods(&fs, &fe, o.bar);
+        let mut budget = Budget::new(1 << 40);
+        let mut at = |x: f64| {
+            o.place(Point2::new(x, 0.0), 0.0, &mut budget, &stop)
+                .unwrap()
+        };
+        let (a, b) = (at(0.0), at(way.length()));
+        assert!(a.inside && b.inside);
+        for w in [[a, b], [b, a]] {
+            let label = format!("{from:?} {to:?} from {:?}", w[0].q);
+            assert_eq!(super::seam_jumps(&o, &w, periods, 1e-8), [0], "{label}");
+            let got = super::seam_cut(&o, &w[0], &w[1], periods, 1e-8);
+            if off == d {
+                // by how far apart they are: 1.6e-5 or more, over the bar
+                let Err(SsiError::Unresolved { size, .. }) = got else {
+                    panic!("{label}: {got:?}")
+                };
+                assert!((1.6e-5..1e-3).contains(&size.mm()), "{label}: {size:?}");
+                continue;
+            }
+            let (end, start, kind, turn) = got.expect(&label);
+            assert_eq!((kind, turn), (super::NodeKind::Seam, None), "{label}");
+            let apart = (fs.point(end.q) - fs.point(start.q)).length();
+            let said = end.residual.min(start.residual);
+            // 6 pi round the tube, `off` of it
+            assert!(said >= 18.849 * off && said >= apart, "{label}: {said}");
+            assert!(said < 1e-9, "{label}: {said}");
+            assert!((end.p - fs.point(end.q)).length() <= 1e-9, "{label}");
         }
     }
 }

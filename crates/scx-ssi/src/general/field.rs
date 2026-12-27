@@ -4565,32 +4565,34 @@ fn past_a_turn(lo: f64, hi: f64, period: f64) -> bool {
     over_a_turn(lo, hi, period) > 0.0 && lo + period != hi && hi - period != lo
 }
 
-/// How far apart the field side's points at `q`, the two places of a seam cut along `u` or `v`, may
-/// be, where they are not one `period` apart but `by` more: the way over `by`, at no more than the
-/// surface's speed about the seam, and no less than between the points as evaluated. Those alone do
-/// not tell: far out the evaluation rounds two places to one angle (at `2^34` turns of a cylinder
-/// of radius 3, 7.6e-6 mm apart, to the bit). Infinite where the speed has no bound.
-/// perf: a net over a part of the period, only for places not a period apart to the last bit.
-fn images_apart(
-    out: &Out<'_>,
-    along_u: bool,
-    q: [Point2; 2],
-    by: f64,
-    [base, period]: [f64; 2],
-) -> f64 {
-    let [a, b] = q;
-    let at = if along_u { a.x } else { a.y };
-    // About the seam's copy in the surface's own period, wider than the way and its rounding.
-    let at = at - period * ((at - base) / period).floor();
-    let wide = (period / 64.0).max(2.0 * by.abs());
-    let part = [at - wide, at + wide];
-    let fe = out.fe;
-    let sides = if along_u {
-        [part, [fe.y_min(), fe.y_max()]]
-    } else {
-        [[fe.x_min(), fe.x_max()], part]
+/// How far apart the field side's points at `q`, the two places of a seam cut, may be, where they
+/// are not whole periods apart but `by` more along `u` and `v`: the way over both, at no more than
+/// the surface's speed about the places, and no less than between the points as evaluated. Those
+/// alone do not tell: far out the evaluation rounds two places to one angle (at `2^34` turns of a
+/// cylinder of radius 3, 7.6e-6 mm apart, to the bit). Infinite where the speed has no bound.
+/// perf: two nets over a part of the period, only for places not a period apart to the last bit.
+fn images_apart(out: &Out<'_>, q: [Point2; 2], by: [f64; 2], periods: [Option<f64>; 2]) -> f64 {
+    let (domain, fe) = (out.fs.domain(), out.fe);
+    // Along a parameter that goes round, about the place and wider than the way and its rounding
+    // (the whole extent may be over a turn, which has no net); in the surface's own period, where
+    // it has one. Along another, the extent.
+    let part = |at: f64, by: f64, period: Option<f64>, own: ParamDomain, whole: [f64; 2]| {
+        let Some(p) = period else { return whole };
+        let at = match own {
+            ParamDomain::Periodic { base, .. } => at - p * ((at - base) / p).floor(),
+            _ => at,
+        };
+        let wide = (p / 64.0).max(2.0 * by.abs());
+        [at - wide, at + wide]
     };
-    let way = image_speed(out.fs, sides).map_or(f64::INFINITY, |s| up(up(by.abs()) * s));
+    let ([by_u, by_v], [pu, pv]) = (by, periods);
+    let speed = q.iter().fold(0.0_f64, |m, q| {
+        let u = part(q.x, by_u, pu, domain.u, [fe.x_min(), fe.x_max()]);
+        let v = part(q.y, by_v, pv, domain.v, [fe.y_min(), fe.y_max()]);
+        m.max(image_speed(out.fs, [u, v]).unwrap_or(f64::INFINITY))
+    });
+    let [a, b] = q;
+    let way = up(up(up(by_u.abs()) + up(by_v.abs())) * speed);
     way.max(foot_off(out.fs, b, out.fs.point(a)))
 }
 
@@ -4708,7 +4710,8 @@ fn seam_cut(
     };
     // An extent wider than the period, a grown face's, holds the seam inside or a place twice: its
     // two edges are then not one place, and the cut is over a turn (row PF9743). There the feet must
-    // name one seam alone; a jump along `u` on an extent of one turn is cut there whatever `v` does.
+    // name one seam alone. On one turn a jump along `u` is cut there, and where the feet jump along
+    // `v` too, the two places as stored say below whether that is one point.
     let domain = out.fs.domain();
     let (own, by, across) = if along_u {
         (domain.u, shift.x, shift.y)
@@ -4725,13 +4728,6 @@ fn seam_cut(
         turn = Some(Turn { along_u, lo, hi });
     }
     let (lo, hi) = turn.map_or((lo, hi), |t| (t.lo, t.hi));
-    // The two as stored, `lo` and `lo + period` rounded too, or an extent narrower than a turn.
-    let uneven = match own {
-        ParamDomain::Periodic { period, base, .. } => {
-            Some((over_a_turn(lo, hi, period), [base, period])).filter(|(by, _)| *by != 0.0)
-        }
-        _ => None,
-    };
     // The edge crossed, and the one the next piece starts from.
     let (bound, other) = if x1 > x0 { (hi, lo) } else { (lo, hi) };
     let d = x1 - x0;
@@ -4762,8 +4758,29 @@ fn seam_cut(
     let p = a.p + (b.p - a.p) * t;
     let (q, q_after) = (fe.clamp_point(q), fe.clamp_point(q_after));
     // Two places not a period apart to the last bit are two points: how far apart is the cut's own,
-    // in its bound and its feet's distance, and past the bar they are no one cut.
-    let apart = uneven.map(|(by, turn)| images_apart(out, along_u, [q, q_after], by, turn));
+    // in its bound and its feet's distance, and past the bar they are no one cut. Both parameters
+    // count, as stored: an end rounded, an extent short of a turn, or a second seam crossed at
+    // another place of the chord, whose foot the extent's edge then holds back.
+    let [[lo, hi], [other_a, other_b]] = if along_u {
+        [[bound, other], [q.y, q_after.y]]
+    } else {
+        [[bound, other], [q.x, q_after.x]]
+    }
+    .map(|[a, b]| [a.min(b), a.max(b)]);
+    let by = match own {
+        ParamDomain::Periodic { period, .. } => over_a_turn(lo, hi, period),
+        // A net's own extent, closed on itself: its width is the period.
+        _ => 0.0,
+    };
+    let aside = if across == 0.0 {
+        0.0
+    } else {
+        let other_period = if along_u { pv } else { pu };
+        let once = other_period.filter(|p| (across / p).round().abs() == 1.0);
+        once.map_or(f64::INFINITY, |p| over_a_turn(other_a, other_b, p))
+    };
+    let ways = if along_u { [by, aside] } else { [aside, by] };
+    let apart = (ways != [0.0; 2]).then(|| images_apart(out, [q, q_after], ways, periods));
     if let Some(d) = apart.filter(|d| d.is_nan() || *d > out.bar) {
         return Err(unresolved_at(a.p, d));
     }
