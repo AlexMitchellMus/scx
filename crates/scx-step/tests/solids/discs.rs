@@ -11,7 +11,7 @@ use scx_step::{BuildError, DirectrixFault, Note};
 
 use super::faults::{beside, fault};
 use super::operations::{self, unbuilt};
-use super::swept::in_degrees;
+use super::swept::{degrees, in_degrees};
 use super::*;
 
 /// The curves a disc is swept along, drawn in the frame of a [`Place`], from #400 on.
@@ -119,6 +119,16 @@ impl Drawing {
             self.text
         )
     }
+}
+
+/// The file `text`, which says that its points are within 1e-6 mm, saying `mm` instead or nothing.
+fn within(text: &str, mm: Option<f64>) -> String {
+    let (from, to) = match mm {
+        Some(mm) => ("LENGTH_MEASURE(1.E-6)", format!("LENGTH_MEASURE({mm:?})")),
+        None => ("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#13))", String::new()),
+    };
+    assert_eq!(text.matches(from).count(), 1);
+    text.replace(from, &to)
 }
 
 /// The radius of a disc, and that of the hole in a ring.
@@ -426,7 +436,7 @@ fn a_ring_has_no_ends() {
 #[test]
 fn parameters_in_degrees() {
     let section = 3.0 * PI;
-    for degree in ["0.017453292519943295", "0.01745329252", "0.0174533"] {
+    for degree in ["0.017453292519943295", "0.01745329252"] {
         let mut d = Drawing::new(PLAIN);
         let circle = d.circle([0.0; 3], X, Y, 10.0);
         let whole = in_degrees(&d.disc(40, circle, TUBE, [-90.0, 270.0]), degree);
@@ -434,6 +444,29 @@ fn parameters_in_degrees() {
         let want = section * 20.0 * PI;
         near(measure(&whole).volume, want, want, degree);
     }
+    // Six figures leave 360 of them short by 3.2e-5 mm at the rim: all round where the file does not
+    // say how near its points are, and not in one that says less.
+    let mut d = Drawing::new(PLAIN);
+    let circle = d.circle([0.0; 3], X, Y, 10.0);
+    let text = part(
+        Unit::Mm,
+        "#40",
+        &(PLAIN.records() + &d.disc(40, circle, TUBE, [-90.0, 270.0])),
+    );
+    let text = degrees(&text, "0.0174533");
+    let got = read(&within(&text, None));
+    assert_eq!(got.built[0].body.faces().count(), 2);
+    assert!(matches!(
+        got.built[0].notes[..],
+        [Note::DirectrixMoved { .. }]
+    ));
+    let got = read(&text);
+    assert!(
+        got.built
+            .iter()
+            .all(|b| b.body.faces().count() == 4 && b.notes.is_empty())
+    );
+
     let mut d = Drawing::new(PLAIN);
     let circle = d.circle([0.0; 3], X, Y, 10.0);
     let arc = d.trimmed(circle, 90.0, 180.0);
@@ -571,7 +604,13 @@ fn what_is_moved_is_said() {
         let mut d = Drawing::new(PLAIN);
         let (of, span) = draw(&mut d);
         let records = PLAIN.records() + &d.disc(40, of, TUBE, span);
-        let got = read(&part(Unit::Mm, "#40", &records));
+        let text = part(Unit::Mm, "#40", &records);
+        // In a file that says less, what is moved by more is as the file has it, or refused.
+        let got = read(&text);
+        let kept = got.built.first();
+        assert!(kept.is_none_or(|b| b.notes.is_empty()), "{what}: {kept:?}");
+        assert!(by.is_some() || kept.is_some(), "{what}: {:?}", got.unbuilt);
+        let got = read(&within(&text, None));
         let [b] = &got.built[..] else {
             panic!("{what}: {:?} {:?}", got.unbuilt, got.read.skipped);
         };
@@ -641,9 +680,10 @@ fn the_rim_moves_farther_than_the_curve() {
     ] {
         let mut d = Drawing::new(PLAIN);
         let (of, span) = draw(&mut d);
-        let why = unbuilt(&spoilt(&d, of, (9.0, None), span));
+        let spoilt = |radii| within(&spoilt(&d, of, radii, span), Some(1e-3));
+        let why = unbuilt(&spoilt((9.0, None)));
         assert_eq!(why.name(), name, "{what}: {why:?}");
-        let got = read(&spoilt(&d, of, (2.0, None), span));
+        let got = read(&spoilt((2.0, None)));
         let b = got.built.iter().find(|b| b.entity == 40);
         let b = b.unwrap_or_else(|| panic!("{what}: {:?}", got.unbuilt));
         let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
@@ -674,8 +714,7 @@ fn a_weighted_line_is_not_even() {
     for (weights, span) in [("1.,1.E5", [5e-6, 1.0]), ("1.E5,1.", [0.0, 1.0 - 5e-6])] {
         let (d, of) = draw(weights);
         let text = spoilt(&d, of, TUBE, span);
-        let blurred = text.replace("LENGTH_MEASURE(1.E-6)", "LENGTH_MEASURE(1.E-3)");
-        assert_ne!(text, blurred);
+        let blurred = within(&text, Some(1e-3));
         for text in [text, blurred] {
             let why = unbuilt(&text);
             assert_eq!(why.name(), "step_directrix_kind", "{weights}: {why:?}");
@@ -717,10 +756,12 @@ fn a_spline_that_ends_another_way() {
     let b = got.built.iter().find(|b| b.entity == 40).unwrap();
     assert_eq!(b.notes, []);
     let (d, of) = draw(8e-4);
-    let why = unbuilt(&spoilt(&d, of, (90.0, None), [0.0, 1.0]));
+    let why = unbuilt(&within(&spoilt(&d, of, (90.0, None), [0.0, 1.0]), None));
     assert_eq!(why.name(), "step_directrix_kind", "{why:?}");
-    // On a thinner one it is little.
-    let got = read(&spoilt(&d, of, (2.0, None), [0.0, 1.0]));
+    // On a thinner one it is little, though more than 1e-6.
+    let text = spoilt(&d, of, (2.0, None), [0.0, 1.0]);
+    assert_eq!(unbuilt(&text).name(), "step_directrix_kind");
+    let got = read(&within(&text, None));
     let b = got.built.iter().find(|b| b.entity == 40).unwrap();
     let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
         panic!("{:?}", b.notes);
@@ -929,7 +970,7 @@ fn a_disc_that_turns_about_its_rim() {
 #[test]
 fn a_path_that_is_none() {
     let refused = |d: &Drawing, of, span| {
-        let why = unbuilt(&spoilt(d, of, TUBE, span));
+        let why = unbuilt(&within(&spoilt(d, of, TUBE, span), None));
         assert!(matches!(why, BuildError::Solid { entity: 40, .. }));
         assert_eq!(why.kind(), ErrorKind::Refused);
         why.name()
@@ -1113,4 +1154,162 @@ fn a_directrix_on_the_budget() {
         assert!(spent > budget, "{budget}: {spent}");
     }
     assert_eq!(build(u64::MAX, true).0, ErrorKind::Cancelled);
+}
+
+/// Two segments of 10 mm each, one of which takes 2²⁶ or 16 of the parameter and the other 5 times
+/// 2⁻²⁷: a double does not hold their sum. From the first on to 4 times 2⁻²⁷ of the second is 18 long,
+/// and so is the same from the other end. And three of them, cut where they meet.
+#[test]
+fn a_small_segment_beside_a_large_one() {
+    const SMALL: f64 = 1.0 / 134_217_728.0;
+    let long = |takes: &[f64], span: [f64; 2]| {
+        let mut d = Drawing::new(PLAIN);
+        let mut ids = Vec::new();
+        for (k, takes) in (0_u32..).zip(takes) {
+            let x = 10.0 * f64::from(k);
+            let line = d.polyline(&[[x, 0.0, 0.0], [x + 10.0, 0.0, 0.0]]);
+            let id = d.add(&format!(
+                "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{line},{takes:?})"
+            ));
+            ids.push(format!("#{id}"));
+        }
+        let of = d.add(&format!("COMPOSITE_CURVE('',({}),.F.)", ids.join(",")));
+        let got = read(&spoilt(&d, of, TUBE, span));
+        let b = got.built.iter().find(|b| b.entity == 40);
+        let b = b.unwrap_or_else(|| panic!("{takes:?} {span:?}: {:?}", got.unbuilt));
+        assert_eq!(b.notes, []);
+        let m = measure(&b.body);
+        (m.volume / (3.0 * PI), m.centroid().unwrap().x)
+    };
+    let holds = |takes: &[f64], span: [f64; 2], want: [f64; 2]| {
+        let (is, middle) = long(takes, span);
+        let what = format!("{takes:?} {span:?}");
+        near(is, want[1] - want[0], 10.0, &what);
+        near(middle, (want[0] + want[1]) / 2.0, 10.0, &what);
+    };
+    let five = 5.0 * SMALL;
+    for large in [16.0, 67_108_864.0] {
+        holds(&[large, five], [0.0, large + 4.0 * SMALL], [0.0, 18.0]);
+        holds(&[five, large], [SMALL, large], [2.0, 20.0]);
+        // From and to where they meet.
+        holds(&[large, five], [large, large + 4.0 * SMALL], [10.0, 18.0]);
+        holds(&[large, five], [large / 2.0, large], [5.0, 10.0]);
+        holds(&[five, large, five], [SMALL, five], [2.0, 10.0]);
+        holds(
+            &[large, five, large],
+            [large + 4.0 * SMALL, 2.0 * large],
+            [18.0, 30.0],
+        );
+    }
+}
+
+/// Where the file's numbers do not tell where an end is, that is said: an angle of 9·10⁸ is
+/// rounded by more than the document tells apart, and so is one beside a segment that takes less of the
+/// parameter than the rounding of that angle.
+#[test]
+fn an_end_that_is_not_told() {
+    let mut d = Drawing::new(PLAIN);
+    let circle = d.circle([0.0; 3], X, Y, 10.0);
+    let why = unbuilt(&spoilt(&d, circle, TUBE, [9e8, 9e8 + 1.0]));
+    assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
+    let arc = d.trimmed(circle, 0.0, FRAC_PI_2);
+    let line = d.polyline(&[[0.0, 10.0, 0.0], [-10.0, 10.0, 0.0]]);
+    let first = d.add(&format!("COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#{arc})"));
+    for (takes, name) in [(1e-15, Some("step_directrix_unsure")), (1e-3, None)] {
+        let last = d.add(&format!(
+            "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#{line},{takes:?})"
+        ));
+        let of = d.add(&format!("COMPOSITE_CURVE('',(#{first},#{last}),.F.)"));
+        let got = read(&spoilt(&d, of, TUBE, [0.0, FRAC_PI_2 + takes / 2.0]));
+        assert_eq!(got.unbuilt.first().map(|u| u.why.name()), name, "{takes}");
+    }
+}
+
+/// An opening is closed as far as the file says its points may be off, and by 1e-3 mm where it says
+/// nothing: a circle that the rim of the disc is 2.4e-4 short of going all round.
+#[test]
+fn an_opening_that_is_meant() {
+    let mut d = Drawing::new(PLAIN);
+    let circle = d.circle([0.0; 3], X, Y, 10.0);
+    let text = spoilt(&d, circle, TUBE, [0.0, TAU - 2e-5]);
+    let of = |mm| {
+        let got = read(&within(&text, mm));
+        let b = got.built.into_iter().find(|b| b.entity == 40);
+        (b, got.unbuilt)
+    };
+    for mm in [None, Some(1e-3), Some(1.0)] {
+        let (b, _) = of(mm);
+        let b = b.unwrap();
+        assert_eq!(b.body.faces().count(), 2, "{mm:?}");
+        assert!(matches!(b.notes[..], [Note::DirectrixMoved { .. }]));
+    }
+    for mm in [Some(1e-4), Some(1e-6), Some(1e-9)] {
+        let (b, why) = of(mm);
+        let b = b.unwrap_or_else(|| panic!("{mm:?}: {why:?}"));
+        assert_eq!(
+            (b.body.faces().count(), &b.notes[..]),
+            (4, &[][..]),
+            "{mm:?}"
+        );
+        let volume = 30.0 * PI * (TAU - 2e-5);
+        near(measure(&b.body).volume, volume, volume, "open");
+    }
+}
+
+/// A long polyline is charged before its points are read: the last of them is none, and that is not
+/// come to on a budget that is less than they are, nor once the build is stopped.
+#[test]
+fn a_long_polyline_on_the_budget() {
+    let mut d = Drawing::new(PLAIN);
+    let point = d.point([0.0; 3]);
+    let of = d.add(&format!(
+        "POLYLINE('',({},$))",
+        vec![format!("#{point}"); 50_000].join(",")
+    ));
+    let trimmed = d.trimmed(of, 0.0, 1.0);
+    for of in [of, trimmed] {
+        let records = PLAIN.records() + &d.disc(40, of, TUBE, [0.0, 1.0]);
+        let ex = exchange(&part(Unit::Mm, "#40", &records));
+        let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+        let build = |budget: u64, stopped: bool| {
+            let (doc, stop) = (Document::default(), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let settings = Settings::new().with_budget(budget);
+            let mut scratch = Scratch::default();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_step::build(&ex, &read.bodies[0], cx).unwrap_err()
+        };
+        let why = build(50_000, false);
+        assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}");
+        assert_eq!(build(u64::MAX, true), BuildError::Cancelled);
+        let why = build(u64::MAX, false);
+        assert!(matches!(why, BuildError::Malformed(_)), "{why:?}");
+    }
+}
+
+/// Such a file as it is written, with 16 in place of 2²⁶ too.
+#[test]
+fn a_small_segment_as_it_is_written() {
+    let records =
+        "#40=SWEPT_DISK_SOLID('the body',#408,2.0,1.0,0.0,LARGE.0000000298023223876953125);
+#400=CARTESIAN_POINT('',(0.,0.,0.));
+#401=CARTESIAN_POINT('',(10.,0.,0.));
+#402=POLYLINE('',(#400,#401));
+#403=CARTESIAN_POINT('',(10.,0.,0.));
+#404=CARTESIAN_POINT('',(20.,0.,0.));
+#405=POLYLINE('',(#403,#404));
+#406=REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#402,LARGE.0);
+#407=REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#405,3.7252902984619140625E-8);
+#408=COMPOSITE_CURVE('',(#406,#407),.F.);\n";
+    for large in ["67108864", "16"] {
+        let records = PLAIN.records() + &records.replace("LARGE", large);
+        let got = read(&part(Unit::Mm, "#40", &records));
+        let [b] = &got.built[..] else {
+            panic!("{large}: {:?} {:?}", got.unbuilt, got.read.skipped);
+        };
+        assert_eq!(b.notes, [], "{large}");
+        near(measure(&b.body).volume, 54.0 * PI, 54.0 * PI, large);
+    }
 }

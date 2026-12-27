@@ -27,7 +27,7 @@ use scx_p21::{Exchange, P21Error};
 use scx_planar::{Region, Segment};
 
 use crate::curves::directrix::{self, Stretch};
-use crate::curves::{self, near};
+use crate::curves::{self, allowed};
 use crate::geom::bounded::CurvePiece;
 use crate::import::{BuildError, DirectrixFault};
 use crate::units::Resolved;
@@ -72,8 +72,8 @@ pub(super) fn read(
 impl Disc {
     /// The path the disc of the solid `#node` is swept along, on what is left of `work`, and how far
     /// (mm) any point of the solid was moved for it at most: with the ends ([`directrix::part`]),
-    /// or with what follows a joint ([`aligned`]). That is no more than two points of the file may be
-    /// apart, all taken together.
+    /// or with what follows a joint ([`aligned`]). That is no more than is [`allowed`], all taken
+    /// together.
     ///
     /// # Errors
     ///
@@ -92,11 +92,18 @@ impl Disc {
     ) -> Result<(Path, f64), BuildError> {
         let res = cx.doc.resolution();
         let zone = res.zone().mm();
-        let near = near(context);
+        let near = allowed(context, zone);
         let fault = |entity, cause| BuildError::Directrix { entity, cause };
         let (radius, _) = self.radii;
-        let (mut stretches, ends) =
-            directrix::part(ex, context, self.directrix, self.span, radius, cx, work)?;
+        let (mut stretches, ends) = directrix::part(
+            ex,
+            context,
+            self.directrix,
+            self.span,
+            [radius, near],
+            cx,
+            work,
+        )?;
         // Each is gone through a few times more, and then no more than a path has.
         charge(stretches.len(), cx.stop, work)?;
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
@@ -128,7 +135,7 @@ impl Disc {
             }
         }
         moved += lean;
-        if let Some((at, arc)) = tight(&pieces, radius, zone, near) {
+        if let Some((at, arc)) = tight(&pieces, radius, zone, curves::near(context)) {
             return Err(fault(of(at), DirectrixFault::Tight(arc)));
         }
         let gap = |pieces: &[Piece]| Some(start(pieces.first()?).distance(end(pieces.last()?)));
@@ -166,11 +173,9 @@ impl Disc {
                 return Err(fault(of(0), corner));
             }
             if pieces.len() > 1 {
-                for third in 0..closed::THIRDS {
-                    charge(pieces.len(), cx.stop, work)?;
-                    let clear = closed::keeps_clear(&pieces, radius, zone, third);
-                    clear.map_err(|why| solid(MakeError::Refused(why)))?;
-                }
+                let mut spend = |n| charge(n, cx.stop, work);
+                let clear = closed::keeps_clear(&pieces, radius, zone, &mut spend)?;
+                clear.map_err(|why| solid(MakeError::Refused(why)))?;
             }
         }
         Ok((path, moved))

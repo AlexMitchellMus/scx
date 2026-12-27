@@ -780,6 +780,16 @@ pub(crate) fn near(context: &Resolved) -> f64 {
     }
 }
 
+/// How far (mm) a point of a solid read in `context` may be moved to make it one: as far as the file
+/// says its points may be off, though no less than the document's `zone`, and [`NEAR`] where it says
+/// nothing. A gap that is wider than the file allows is meant.
+pub(crate) fn allowed(context: &Resolved, zone: f64) -> f64 {
+    match context.uncertainty {
+        Uncertainty::Stated(u) => u.max(zone),
+        Uncertainty::Absent => NEAR,
+    }
+}
+
 /// Whether every composite curve that the curves `ids` are made of is there, and none is made of
 /// itself. Each is gone through once. `counted` is asked before each curve is looked at, and with how
 /// many segments a composite one has before they are read.

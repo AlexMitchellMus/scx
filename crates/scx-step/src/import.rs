@@ -624,6 +624,9 @@ pub enum DirectrixFault {
     /// The parameters that the disc is swept between are not all on it, or are more than a whole
     /// turn of a circle apart.
     Outside,
+    /// The file's numbers do not tell, as near as the document does, where on this curve of it the
+    /// disc starts or ends: they are too large beside what is to be told apart.
+    Unsure,
 }
 
 impl DirectrixFault {
@@ -632,7 +635,7 @@ impl DirectrixFault {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Kind => ErrorKind::Unsupported,
-            Self::Corner(_) | Self::Tight(_) | Self::Outside => ErrorKind::Refused,
+            Self::Corner(_) | Self::Tight(_) | Self::Outside | Self::Unsure => ErrorKind::Refused,
         }
     }
 
@@ -644,6 +647,7 @@ impl DirectrixFault {
             Self::Corner(_) => "step_directrix_corner",
             Self::Tight(_) => "step_directrix_tight",
             Self::Outside => "step_directrix_outside",
+            Self::Unsure => "step_directrix_unsure",
         }
     }
 }
@@ -663,6 +667,7 @@ impl fmt::Display for DirectrixFault {
                 )
             }
             Self::Outside => f.write_str("the disc is swept past its end"),
+            Self::Unsure => f.write_str("its parameters do not tell where the disc starts or ends"),
         }
     }
 }
@@ -1191,7 +1196,11 @@ pub enum Note {
     DirectrixMoved {
         /// The solid.
         solid: u64,
-        /// No point of the solid is moved by more, mm.
+        /// How far, mm: what each of those moves the farthest point of the solid, all together. No
+        /// more than the larger of the uncertainty that the file states and the document's zone; 1e-3
+        /// where it states none. A spline that is taken for an arc is asked at its ends and knots
+        /// alone how it leans from that, and may stand off it by the zone between them, which is not
+        /// in this.
         by: f64,
     },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
