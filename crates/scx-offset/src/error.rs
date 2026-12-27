@@ -871,8 +871,9 @@ pub enum OffsetError {
     Exhausted,
     /// The offset's result could not be shown free of two faces passing through each other:
     /// the crossing search left the pair `a`, `b` (faces of the result, lower id first)
-    /// undecided, for `why` (a spent share of the budget, a contact it cannot enclose, a
-    /// tangent meeting). Not a change of topology and not a spent budget as such (PF2490).
+    /// undecided, for `why` (a spent share of the budget, a contact it cannot enclose, or the
+    /// check could not separate the faces at their shared corner). Not a change of topology and
+    /// not a spent budget as such (PF2490).
     FacesUndecided {
         /// The lower face of the result.
         a: FaceId,
