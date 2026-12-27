@@ -175693,3 +175693,17 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF9959 as built (12-27, #695)
+
+A bar's wall moved sideways past the narrow end of a bevel that stays (`direct/eccentric.rs`).
+
+- **On main**: refused. The wall then runs into the end's flat, and part of the bevel is gone; keeping the old loops crosses the rim.
+- **The rule** (PR #695): one convex bar, a cylinder between two flats square to it with one or two bevels. The moved wall is intersected with the standing cones, cut at the asked ends, and the faces are named from the given body. It is decided from the body and the motion before anything is built. Any other part keeps main's answer.
+- **Every edge must turn outwards**: one face on each support does not make the part what the supports bound. A foot under a neck and a spire on a ledge have the same faces, and the PR as sent gave them the wrong body: a foot 6.8 to 5 wide under its neck, wall moved 0.3, came out as 155.77 of 214.08. `end::flat::convex` asks for it.
+- **Seams**: the bevels stand and keep theirs, and the moved wall takes theirs, by the rule of the ordinary replacement (`scx_local::common_ray`, which `align_rims` uses). Bevels whose seams differ leave the wall its own. A cut turns the wall's seam, so without this the way home left each ring in two pieces.
+- **When it is taken** (`Left`): where no more than the resolution is left of a bevel at its narrowest, before the move or after it. The width is measured along the bevel's slope from the flat's rim to the wall, from the faces' own frames and the motion, rounded outward. A bevel still wider keeps the ordinary route, and with it whole rings: on main every such move of the tables builds, and every other is refused.
+- **A touch on a net edge** (`cells::meet_along`): a wall a hair short of the bevel's end, contact on the seams, was refused `TouchUnshared`. The two faces' own section runs through the touch, but it is a net curve, `Curve::invert` has no answer for those, and that was read as no edge. `geom::passes_within` answers for every curve. The section's branches at the touch are counted over all shared edges: one passage joins the faces, and two that cross there, as in the figure eight of a ball and a cylinder touching it from inside, do not. A curve without an answer leaves the touch refused too; a spent budget or a stop is its own error.
+- solidcore (pin e5dbdcde30, every fix on): builds up to the bevel's end and refuses past it (`bug:wall-moved-past-its-bevels-end-refused`).
+- Tests: `scx-offset/tests/direct/rim.rs` (two of the author's; the foot and the spire; a hair short on both seams; unlike seams; what is left of the bevel), `eccentric.rs` (the width against measured rulings), `scx-boolean/tests/bevel_past_wall.rs`, and `geom.rs` for the unfinished search.
+- sampled: none. retries: none. slow-downs: none in Booleans with net sections, by instructions; a move of this kind takes about a second under Prove.
