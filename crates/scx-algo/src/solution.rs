@@ -646,6 +646,20 @@ pub fn identical<O: SolutionObject>(
 /// [equals](Solution::is_equal) one held, which then keeps the smaller absolute value and
 /// both contacts merged (`SmSolutionArray::AddSortedSolution`). The index it went to, or
 /// `None` for a duplicate.
+///
+/// `new` goes before the first held solution that `key` puts after it. The list is not always
+/// fully in order:
+///
+/// - [`SortKey::BySolutionValue`] and [`SortKey::ByFirstParameter`] compare the numbers as they
+///   are. The other keys take two numbers as equal when they differ by less than
+///   `(1 + held) * 1e-6`, and then compare the next parameter. With three numbers, the first can
+///   equal the second and the second can equal the third, but the first can be less than the
+///   third. Solutions with such near numbers have an order that depends on the order in which
+///   they are added.
+/// - Where the held number is below -1, that band is negative, so even equal numbers are not
+///   taken as equal. The next parameter is then not compared.
+/// - A duplicate that replaces a held solution keeps the place of the held one, although its
+///   value can be a little different.
 pub fn add_sorted<O: SolutionObject>(
     solutions: &mut Vec<Solution<O>>,
     new: &Solution<O>,
@@ -814,5 +828,26 @@ mod tests {
         );
         let firsts: Vec<f64> = v.iter().map(|s| s.start().param(0)).collect();
         assert_eq!(firsts, [0.1, 0.5, 0.9]);
+    }
+
+    /// What the doc of [`add_sorted`] says about numbers that are nearly equal: the first
+    /// parameters of `a` and `b` tie, and so do those of `b` and `c`, but not those of `a` and
+    /// `c`. The order then depends on which solution comes first.
+    #[test]
+    fn the_order_of_near_ties_depends_on_the_order_added() {
+        let [a, b, c] = [[0.0, 3.0], [0.8e-6, 2.0], [1.6e-6, 1.0]];
+        for key in [SortKey::ByFirstTwoParameters, SortKey::ByAllParameters] {
+            let sorted = |items: [[f64; 2]; 3]| {
+                let mut v: Vec<Solution<Obj>> = Vec::new();
+                for params in items {
+                    add_sorted(&mut v, &Solution::point(0.0, params), key).unwrap();
+                }
+                v.iter()
+                    .map(|s| [s.start().param(0), s.start().param(1)])
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(sorted([a, b, c]), [c, b, a], "{key:?}");
+            assert_eq!(sorted([a, c, b]), [b, a, c], "{key:?}");
+        }
     }
 }
