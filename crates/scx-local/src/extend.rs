@@ -1026,6 +1026,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 open: BTreeSet::new(),
                 inverts: false,
                 passing: false,
+                stage: crate::replace::Stage::Final,
                 cut: BTreeSet::new(),
                 distances: crate::delete::Distances::Automatic,
             },

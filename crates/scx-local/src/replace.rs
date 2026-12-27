@@ -479,6 +479,27 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    replaced(body, with, Stage::Final, cx)
+}
+
+/// [`replace_faces`] for a body on the way to another, as a space a moved face sweeps
+/// ([`crate::swept`]): one that needs an edge beside a round exchanged with the arc past it is
+/// refused ([`Stage::Step`]), and the caller makes its move without such a body.
+pub(crate) fn replace_step(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    replaced(body, with, Stage::Step, cx)
+}
+
+/// [`replace_faces`] or [`replace_step`], as `stage` says.
+fn replaced(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    stage: Stage,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
     // a face asked twice with one surface is one pick (07 §12 rule 5, row `PF3132`); with two
     // surfaces it is refused
     let once = once_each(with)?;
@@ -488,7 +509,7 @@ pub fn replace_faces(
         with,
         (BTreeMap::new(), BTreeMap::new()),
         (BTreeMap::new(), BTreeMap::new(), Vec::new()),
-        Finish::Oriented,
+        (Finish::Oriented, stage),
         (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
     )?;
@@ -574,7 +595,7 @@ pub fn replace_faces_crossing(
         with,
         (given, images),
         (BTreeMap::new(), BTreeMap::new(), Vec::new()),
-        Finish::Crossing,
+        (Finish::Crossing, Stage::Final),
         (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
         cx,
     )
@@ -703,7 +724,7 @@ pub fn replace_faces_opened(
         with,
         (given, images),
         (records, fits, definitions),
-        Finish::Crossing,
+        (Finish::Crossing, Stage::Final),
         opening,
         cx,
     )?;
@@ -737,7 +758,7 @@ fn replace_judged(
     with: &[(FaceId, Surface)],
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     (records, fits, definitions): Carried,
-    finish: Finish,
+    (finish, stage): (Finish, Stage),
     (open, inverts, pinches, reaches): Opening,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
@@ -764,6 +785,7 @@ fn replace_judged(
         open,
         inverts,
         passing: true,
+        stage,
         reaches,
         pinches,
         definitions,
@@ -928,6 +950,7 @@ pub fn replace_faces_given(
         open: BTreeSet::new(),
         inverts: false,
         passing: true,
+        stage: Stage::Final,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -964,6 +987,8 @@ pub(crate) struct Known {
     /// Whether an edge the change leaves on its line may close or flip as well
     /// ([`Work::passing`]).
     pub(crate) passing: bool,
+    /// Whether the body is the result or one on the way to it.
+    pub(crate) stage: Stage,
     /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
@@ -994,6 +1019,19 @@ pub(crate) enum Finish {
     /// The offset's ([`replace_faces_crossing`]): where a plane face's loops cross, the
     /// body is the pin's offset temporary, finished without the orientation check.
     Crossing,
+}
+
+/// What a replacement's body is for.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Stage {
+    /// The result.
+    #[default]
+    Final,
+    /// A body on the way to another ([`replace_step`]). An edge that meets a round where its
+    /// tangent line ends is not exchanged with the arc past it: the space a face sweeps would
+    /// else be made where the faces beside it have yet to move, and leave a sliver on the round
+    /// that they take away.
+    Step,
 }
 
 /// Faces of a body that one rigid map moves together (research 78 LO3s): every edge between
@@ -1029,6 +1067,7 @@ pub(crate) fn replace_carrying(
         open: BTreeSet::new(),
         inverts: false,
         passing: true,
+        stage: Stage::Final,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -1519,6 +1558,7 @@ fn replace_once(
         open: known.open.clone(),
         inverts: known.inverts,
         passing: known.passing,
+        stage: known.stage,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
         wide: BTreeMap::new(),
@@ -2683,6 +2723,8 @@ pub(crate) struct Work<'a, 'b> {
     /// passes the other ([`flip`]). Not for a draft: it takes rounds off first and lays them
     /// on the drafted edges again, and those are then not the edges they were on.
     pub(crate) passing: bool,
+    /// Whether the body is the result or one on the way to it ([`Work::reshape`]).
+    pub(crate) stage: Stage,
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
@@ -8755,6 +8797,7 @@ pub(crate) mod reach_extent_tests {
             open: BTreeSet::from([open]),
             inverts: false,
             passing: false,
+            stage: Stage::Final,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         }
@@ -9497,6 +9540,7 @@ pub(crate) mod reach_extent_tests {
             open: BTreeSet::new(),
             inverts: false,
             passing: false,
+            stage: Stage::Final,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         };

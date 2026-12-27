@@ -57,7 +57,7 @@ use scx_nurbs::Approach;
 use scx_surface::{Cone, Plane, Surface, Torus};
 
 use super::split::Held;
-use super::{NewCurve, Taken, Work, absent};
+use super::{NewCurve, Stage, Taken, Work, absent};
 use crate::error::{LocalDefect, LocalError};
 
 /// An edge whose new ends cross, flipped (module docs).
@@ -828,6 +828,8 @@ impl Work<'_, '_> {
             let crossed = on < -least;
             // Beside a round an edge longer than the zone stays an edge,
             // as every edge does that comes no nearer to its end.
+            // `apart` is the distance between its corners, along an arc its
+            // chord: it bounds no other face's distance.
             let ridge = (apart <= zone, on < -zone);
             if !closed && !ridge.1 {
                 continue;
@@ -841,7 +843,8 @@ impl Work<'_, '_> {
                 continue;
             }
             // An arc a hair long is held as a line.
-            if far.is_none()
+            if self.stage == Stage::Final
+                && far.is_none()
                 && changed.contains(&e)
                 && (matches!(curve, Curve::Line(_))
                     || matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
@@ -861,7 +864,8 @@ impl Work<'_, '_> {
                 }
                 continue;
             }
-            if let Some(v) = far
+            if self.stage == Stage::Final
+                && let Some(v) = far
                 && !changed.contains(&e)
                 && let Some((round, x, y)) = corner(body, e, v.id(), [w, a])?
                 && let Some((cap, _, _)) =
