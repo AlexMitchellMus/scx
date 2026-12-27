@@ -88,7 +88,7 @@ mod turns;
 mod untrim;
 mod wedge;
 
-pub use beyond::{BEYOND_PIECES, beyond_surface, outward_normal};
+pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
 pub use corner_ahead::{Meter, Post, Sides, posts, side_of};
 pub use crevice::split_lobes;
 pub use crossing::{
@@ -105,7 +105,7 @@ pub use cvs::{
 pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, delete_faces,
-    delete_faces_within, stands_in_reach,
+    delete_faces_within, delete_picks_alone, stands_in_reach,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
