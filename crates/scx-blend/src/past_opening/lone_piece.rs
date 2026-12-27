@@ -1412,6 +1412,7 @@ pub(crate) fn beside_openings(
         done,
         made,
         corners,
+        ends: _,
     } = made;
     let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);

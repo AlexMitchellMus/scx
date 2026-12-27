@@ -6467,11 +6467,11 @@ fn blend_uncut(
     let read = cx.scratch.charged().saturating_sub(before);
     let charged = charged + read;
     if read == 0 {
-        return blend_ends_read(body, asks, opts, charged, cx);
+        return blend_ends_read(body, asks, opts, earlier, charged, cx);
     }
     let mut left = Budget::new(cx.settings.budget.saturating_sub(read));
     let mut made = cx.metered(&mut left, |cx| {
-        blend_ends_read(body, asks, opts, charged, cx)
+        blend_ends_read(body, asks, opts, earlier, charged, cx)
     })?;
     made.done.report.work += read;
     Ok(made)
@@ -6483,6 +6483,7 @@ fn blend_ends_read(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    earlier: Earlier<'_>,
     charged: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
