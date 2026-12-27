@@ -116,7 +116,7 @@ pub use draft::{
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
 };
-pub use engulfed::without_engulfed;
+pub use engulfed::{without_engulfed, without_engulfed_on};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{
