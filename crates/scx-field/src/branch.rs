@@ -41,7 +41,8 @@ pub struct Supports {
 /// zeros as the input in real arithmetic. In particular, difference uses
 /// negation on **values**: negating a zero leaves a zero. A box at a Boolean
 /// operand becomes six half spaces, but a box in arithmetic retains its
-/// distance formula. Neither magnitudes nor gradients are promised to match.
+/// distance formula, and so does a box under a [`Node::Rigid`] or [`Node::Neg`].
+/// Neither magnitudes nor gradients are promised to match.
 ///
 /// Evaluate **all** supports and propagate errors before combining signs.
 /// A lifted arithmetic operation can fail on a branch that would not win

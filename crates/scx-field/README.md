@@ -71,7 +71,7 @@ of unknown monotonicity stay intact. Splitting preserves arithmetic order within
 It may expose overflow in a branch that previously lost a comparison.
 
 The program represents signs only. A box in a Boolean operand splits into six planes, while
-a box used in arithmetic keeps its distance formula. Reverse comparisons can reuse a field
+a box used in arithmetic, moved by a rigid node or negated keeps its distance formula. Reverse comparisons can reuse a field
 by taking its difference from an everywhere-negative field. Neither a unique normal nor a
 regular surface is guaranteed, and the original graph remains the source for distance queries.
 
