@@ -25,44 +25,57 @@ use super::star::dot;
 use super::{DomeDefect, DomeRefusal, DomeUnsupported, Profile};
 use crate::error::{LocalDefect, LocalError};
 
-/// A meridian point `(x, y, w)`: `x` scales the outline about the centre, `y` is the height
-/// along the normal, `w` the weight.
-pub(super) type Meridian = [[f64; 3]; 3];
+/// One or two quadratic spans. Each point holds the outline's scale about the centre,
+/// the height along the normal and the weight.
+pub(super) enum Meridian {
+    One([[f64; 3]; 3]),
+    Two([[f64; 3]; 4]),
+}
 
-/// The knots of the cap's rational quadratic meridian.
-const MERIDIAN_KNOTS: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+impl Meridian {
+    /// The seam and the surface use the same points and knots on [0, 1].
+    fn parts(&self) -> (&[[f64; 3]], &'static [f64]) {
+        match self {
+            Self::One(p) => (p, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            Self::Two(p) => (p, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]),
+        }
+    }
+}
 
 /// The meridian of the elliptical dome: the quarter ellipse from the rim to the apex.
 pub(super) fn elliptical_meridian(height: f64) -> Meridian {
-    [
+    Meridian::One([
         [1.0, 0.0, 1.0],
         [1.0, height, core::f64::consts::FRAC_1_SQRT_2],
         [0.0, height, 1.0],
-    ]
+    ])
 }
 
 /// The meridian of the spherical dome on a circle of radius `radius`: the arc of the sphere
 /// through the rim and the apex, as a rational quadratic whose middle weight is `cos(alpha/2)`
 /// for the arc's span `alpha`.
 pub(super) fn spherical_meridian(radius: f64, height: f64) -> Meridian {
-    // the sphere through the rim (radius, 0) and the apex (0, height), centred on the axis
-    let big = (radius * radius + height * height) / (2.0 * height);
-    let centre = [0.0, height - big];
-    let v0 = [radius, -centre[1]];
-    let v1 = [0.0, big];
-    let cos_span = ((v0[0] * v1[0] + v0[1] * v1[1]) / (big * big)).clamp(-1.0, 1.0);
-    let half = (0.5 * (1.0 + cos_span)).sqrt();
-    let mid = [v0[0] / big + v1[0] / big, v0[1] / big + v1[1] / big];
-    let mid_len = (mid[0] * mid[0] + mid[1] * mid[1]).sqrt();
-    let control = [
-        centre[0] + big * mid[0] / mid_len / half,
-        centre[1] + big * mid[1] / mid_len / half,
-    ];
-    [
-        [1.0, 0.0, 1.0],
-        [control[0] / radius, control[1], half],
-        [0.0, height, 1.0],
-    ]
+    let rim = [1.0, 0.0, 1.0];
+    let apex = [0.0, height, 1.0];
+    // tan(alpha/2) = height / radius. The end tangents meet at the apex height
+    // and at radius (radius² + height²) / (2 radius), i.e. scale 1/(2 w²).
+    let w = radius / fmath::hypot(radius, height);
+    if height <= radius {
+        return Meridian::One([rim, [0.5 / (w * w), height, w], apex]);
+    }
+
+    // Beyond a quarter turn that intersection can be far outside the ball and
+    // make the net turn back (#744). Insert the single knot 1/2: average the
+    // homogeneous middle point (1/(2 w), w h, w) with each end, then divide.
+    // This halves the angle without changing the parameter or making a crease.
+    let x = 0.5 / w;
+    let sum = 1.0 + w;
+    Meridian::Two([
+        rim,
+        [(1.0 + x) / sum, w * height / sum, 0.5 * sum],
+        [x / sum, height, 0.5 * sum],
+        apex,
+    ])
 }
 
 /// The meridian for `profile`, or why the outline cannot take it.
@@ -199,7 +212,7 @@ pub(super) fn build(
         let (curve, uses) = run_curve_and_uses(&pieces)?;
         let top = curve.domain().max();
         let surface = cap_surface(&curve, centre, normal, meridian)?;
-        control_points += curve.points().len() * 3;
+        control_points += surface.points().points().len();
         let down = meridians.get(r).copied().ok_or(DomeDefect::Absent)?;
         let up = meridians
             .get((r + 1) % runs.len())
@@ -298,10 +311,12 @@ fn cap_surface(
     meridian: &Meridian,
 ) -> Result<NurbsSurface<3>, DomeDefect> {
     let rows = outline.points().len();
-    let mut weighted = Vec::with_capacity(rows * 3);
-    let mut weights = Vec::with_capacity(rows * 3);
+    let (points, knots) = meridian.parts();
+    let cols = points.len();
+    let mut weighted = Vec::with_capacity(rows * cols);
+    let mut weights = Vec::with_capacity(rows * cols);
     for (p, w) in spline::cartesian(outline) {
-        for &m in meridian {
+        for &m in points {
             let (h, weight) = cap_point(p, w, centre, normal, m);
             weighted.push(h);
             weights.push(weight);
@@ -309,12 +324,12 @@ fn cap_surface(
     }
     let u =
         KnotVector::new(outline.degree(), outline.knots().to_vec()).map_err(DomeDefect::Nurbs)?;
-    let v = KnotVector::new(2, MERIDIAN_KNOTS.to_vec()).map_err(DomeDefect::Nurbs)?;
+    let v = KnotVector::new(2, knots.to_vec()).map_err(DomeDefect::Nurbs)?;
     NurbsSurface::from_homogeneous(
         u,
         v,
-        Net::new(rows, 3, weighted).map_err(DomeDefect::Surface)?,
-        Net::new(rows, 3, weights).map_err(DomeDefect::Surface)?,
+        Net::new(rows, cols, weighted).map_err(DomeDefect::Surface)?,
+        Net::new(rows, cols, weights).map_err(DomeDefect::Surface)?,
     )
     .map_err(DomeDefect::Surface)
 }
@@ -327,9 +342,10 @@ fn meridian_curve(
     normal: [f64; 3],
     meridian: &Meridian,
 ) -> Result<NurbsCurve<3>, DomeDefect> {
-    let points: Vec<Hom> = meridian
+    let (controls, knots) = meridian.parts();
+    let points: Vec<Hom> = controls
         .iter()
         .map(|&m| cap_point(p, 1.0, centre, normal, m))
         .collect();
-    spline::from_homogeneous(2, MERIDIAN_KNOTS.to_vec(), &points).map_err(DomeDefect::Nurbs)
+    spline::from_homogeneous(2, knots.to_vec(), &points).map_err(DomeDefect::Nurbs)
 }

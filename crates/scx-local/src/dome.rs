@@ -4,7 +4,7 @@
 //!
 //! The cap is exact and rational, one face per smooth run of the outline, each on the full box
 //! of its own surface. With `C` the face's centroid, `n` its outward unit normal, `B(t)` the
-//! outline (the face's edges chained end to end) and a meridian of three weighted points
+//! outline (the face's edges chained end to end) and a quadratic meridian of weighted points
 //! `(x_j, y_j, w_j)`, the cap is
 //!
 //! ```text
@@ -16,13 +16,14 @@
 //! collapsed edge at the apex. The meridian is the quarter ellipse `(1, 0) (1, h) (0, h)`
 //! for [`Profile::Elliptical`] (on a circle, the half ellipsoid), and the arc from the rim
 //! to the apex of the sphere through them for [`Profile::Spherical`] (on a circle, a spherical
-//! cap).
+//! cap, in two spans when taller than a hemisphere).
 //!
 //! The star proof ([`star`]) is the pin's: the outline must be star-shaped about `C`, decided
 //! by the sign of `((B - C) x B') . n` along every edge, in closed form per Bezier span. Its
 //! subdivision limit is fixed ([`MAX_SUBDIVISIONS`]); a span still undecided is
-//! [`DomeUnsupported::Unproven`], not "not star-shaped" as the pin said. The volume of a dome is
-//! `(2/3) A h` for any star-shaped outline.
+//! [`DomeUnsupported::Unproven`], not "not star-shaped" as the pin said. The elliptical dome's
+//! volume is `(2/3) A h` for any star-shaped outline. The spherical cap on a circle of radius
+//! `r` has volume `π h (3 r² + h²) / 6`.
 //!
 //! The result is one new body made in one [`Draft`] of the input: the face goes, the cap's
 //! faces take the outline's edges and vertices (no stitch). A circle's or ellipse's edge, whose
