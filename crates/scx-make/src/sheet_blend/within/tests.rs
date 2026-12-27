@@ -1,0 +1,773 @@
+// Written for solidcorex. Apache-2.0.
+//! The side of a trimmed edge a sheet blend reads, on sheets whose spans are known polynomials.
+
+use std::sync::Arc;
+
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
+use scx_num::extent1d::Extent1d;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+
+use super::first_term;
+use crate::sheet_blend::{
+    BlendSide, ChainLine, Leave, blend_edges, section_frames, section_frames_across,
+    section_frames_outward,
+};
+use crate::{Bound, EndOrder, SectionFrame, face};
+
+/// The bend's size: `z = BEND (u - 1)^q` past the knot `u = 1`.
+const BEND: f64 = 3.0;
+
+fn doc() -> Document {
+    Document::default()
+}
+
+/// A bicubic sheet over `u, v in [0, 2]`, each with a knot of multiplicity `times` at 1:
+/// `x = 10 u + skew v`, `y = 10 v` and `z` the sum of `BEND (u - 1)^q` past `u = 1` and the same
+/// in `v`, `q = 4 - times` the first power that such a knot lets past it. The part `u, v <= 1`
+/// is flat. `rational` gives the net weights, the flat part flat still.
+fn sheet(times: usize, skew: f64, rational: bool) -> Surface {
+    sheet_over([1.0; 2], times, skew, rational)
+}
+
+/// [`sheet`] with its parameters from 0 to twice `wide`, the knots at `wide`.
+fn sheet_over(wide: [f64; 2], times: usize, skew: f64, rational: bool) -> Surface {
+    let mut knots = vec![0.0; 4];
+    knots.extend(vec![1.0; times]);
+    knots.extend(vec![2.0; 4]);
+    let n = knots.len() - 4;
+    // the control values are the blossoms at three knots in a row
+    let three = |i: usize| [knots[i + 1], knots[i + 2], knots[i + 3]];
+    let at: Vec<f64> = (0..n).map(|i| three(i).iter().sum::<f64>() / 3.0).collect();
+    let past: Vec<f64> = (0..n)
+        .map(|i| {
+            let [a, b, c] = three(i).map(|k| k - 1.0);
+            if knots[i + 1] < 1.0 {
+                return 0.0;
+            }
+            match times {
+                1 => a * b * c,
+                2 => (a * b + b * c + c * a) / 3.0,
+                _ => (a + b + c) / 3.0,
+            }
+        })
+        .collect();
+    let mut points = Vec::new();
+    for (u, zu) in at.iter().zip(&past) {
+        for (v, zv) in at.iter().zip(&past) {
+            points.push([10.0 * u + skew * v, 10.0 * v, BEND * (zu + zv)]);
+        }
+    }
+    let weights = rational.then(|| {
+        let w = (0..n * n).map(|i| [1.0, 1.25, 1.5][i % 3]).collect();
+        Net::new(n, n, w).unwrap()
+    });
+    let k = |wide: f64| KnotVector::new(3, knots.iter().map(|k| k * wide).collect()).unwrap();
+    let net = Net::new(n, n, points).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k(wide[0]), k(wide[1]), net, weights).unwrap(),
+    ))
+}
+
+/// The face of `s` inside the straight loop through `outer`, less those through `holes`.
+fn trimmed(s: &Surface, outer: &[[f64; 2]], holes: &[&[[f64; 2]]]) -> Brep {
+    let lines = |c: &[[f64; 2]]| -> Vec<Segment> {
+        let at = |i: usize| Point2::from_array(c[i % c.len()]);
+        (0..c.len())
+            .map(|i| Segment::line(at(i), at(i + 1)))
+            .collect()
+    };
+    let holes = holes.iter().map(|h| lines(h)).collect();
+    let r = Region::new(lines(outer), holes, doc().resolution()).unwrap();
+    face(s, &Bound::Region(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The edge whose middle is the point of `s` at `uv`.
+fn edge(body: &Brep, s: &Surface, uv: [f64; 2]) -> EdgeId {
+    let at = s.point(Point2::from_array(uv));
+    let near = |e: &EdgeShape| match e {
+        EdgeShape::Curve { curve, interval } => curve
+            .point(0.5 * (interval.min() + interval.max()))
+            .distance(at),
+        EdgeShape::Collapsed => f64::INFINITY,
+    };
+    let e = body
+        .edges()
+        .min_by(|a, b| near(a.shape()).total_cmp(&near(b.shape())))
+        .unwrap();
+    assert!(near(e.shape()) < 0.2, "no edge at {uv:?}");
+    e.id()
+}
+
+fn v(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+/// The frames of an edge read each way: square out of the face, along `out` and against it.
+fn all_ways(b: &Brep, e: &[EdgeId], out: Vec3) -> Vec<SectionFrame> {
+    let mut f = section_frames_outward(b, e, out, 7).unwrap();
+    f.extend(section_frames(b, e, out, 7, 0.1).unwrap());
+    f.extend(section_frames(b, e, -out, 7, 0.1).unwrap());
+    f.extend(section_frames_across(b, e, out, 7, 0.1).unwrap());
+    f.extend(section_frames_across(b, e, -out, 7, 0.1).unwrap());
+    f
+}
+
+/// The frames leave in the plane `z = 0` and do not bend off it.
+fn is_flat(frames: &[SectionFrame], what: &str) {
+    for (i, f) in frames.iter().enumerate() {
+        let off = [f.leave.z, f.bend.z, f.bend_change.z];
+        assert!(
+            off.iter().all(|z| z.abs() < 1e-12),
+            "{what}, frame {i}: leaves, bends and changes its bend off the plane by {off:?}"
+        );
+    }
+}
+
+/// The flat quarter keeps its own plane, bend and change of bend past the knots at 1 in `u` and
+/// `v` that it is trimmed at, whatever their multiplicity (a crease at 3), for a trim on the
+/// knot, a rounding short of it or half the resolution short of it, both directions of the net
+/// and rational nets; its corner on both knots included.
+#[test]
+fn a_trim_on_a_knot_is_read_on_the_face_s_side() {
+    let half = 0.5 * doc().resolution().zone().mm() / 10.0;
+    for times in 1..=3 {
+        for rational in [false, true] {
+            for skew in [0.0, -5.0, 5.0] {
+                for off in [0.0, -f64::EPSILON, -half] {
+                    let s = sheet(times, skew, rational);
+                    let k = 1.0 + off;
+                    let b = trimmed(&s, &[[0.0, 0.0], [k, 0.0], [k, k], [0.0, k]], &[]);
+                    let what =
+                        format!("times {times}, rational {rational}, skew {skew}, off {off:e}");
+                    let on_u = edge(&b, &s, [1.0, 0.5]);
+                    is_flat(&all_ways(&b, &[on_u], v(1.0, 0.0, 0.0)), &what);
+                    let on_v = edge(&b, &s, [0.5, 1.0]);
+                    is_flat(&all_ways(&b, &[on_v], v(0.0, 1.0, 0.0)), &what);
+                }
+            }
+        }
+    }
+}
+
+/// The bent part beside the same knot keeps its bend: `2 BEND / 100` a mm for a double knot, where
+/// the sheet runs level into it.
+#[test]
+fn the_part_past_the_knot_keeps_its_bend() {
+    let s = sheet(2, 0.0, false);
+    let b = trimmed(&s, &[[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]], &[]);
+    let e = edge(&b, &s, [1.0, 0.5]);
+    for f in all_ways(&b, &[e], v(-1.0, 0.0, 0.0)) {
+        assert!(
+            (f.bend - v(0.0, 0.0, 2.0 * BEND / 100.0)).length() < 1e-12,
+            "{f:?}"
+        );
+    }
+}
+
+/// A strip of the bent part wider than the resolution is the face's, and what a blend goes on
+/// from.
+#[test]
+fn a_trim_past_the_resolution_reads_its_own_strip() {
+    let s = sheet(2, 0.0, false);
+    let k = 1.0 + 3.0 * doc().resolution().zone().mm() / 10.0;
+    let b = trimmed(&s, &[[0.0, 0.0], [k, 0.0], [k, 1.0], [0.0, 1.0]], &[]);
+    let e = edge(&b, &s, [1.0, 0.5]);
+    for f in section_frames_outward(&b, &[e], v(1.0, 0.0, 0.0), 5).unwrap() {
+        assert!((f.bend.length() - 2.0 * BEND / 100.0).abs() < 1e-6, "{f:?}");
+    }
+}
+
+/// A hole's edges on the knots, and a corner of the face that turns inward there.
+#[test]
+fn a_hole_and_an_inward_corner_are_read_on_the_face_s_side() {
+    for times in 1..=3 {
+        let s = sheet(times, 0.0, false);
+        // the hole's right and top edges lie on the bent parts' sides of the knots
+        let hole: &[[f64; 2]] = &[[1.0, 0.25], [1.0, 0.75], [1.5, 0.75], [1.5, 0.25]];
+        let b = trimmed(
+            &s,
+            &[[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]],
+            &[hole],
+        );
+        let e = edge(&b, &s, [1.0, 0.5]);
+        is_flat(&all_ways(&b, &[e], v(1.0, 0.0, 0.0)), "hole");
+        // an L about the bent quarter: along u = 1, v in [0.5, 1] it is flat to the left
+        let l = [
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 0.5],
+            [1.0, 0.5],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let b = trimmed(&s, &l, &[]);
+        let e = edge(&b, &s, [1.0, 0.75]);
+        let f = section_frames_outward(&b, &[e], v(1.0, 0.0, 0.0), 5).unwrap();
+        is_flat(&f, "inward corner");
+    }
+}
+
+/// Edges that touch the knot line at one end, and a chain that runs along it for a part and
+/// slants off it: the flat part throughout, walked either way.
+#[test]
+fn slanting_edges_that_meet_the_knot_are_read_on_the_face_s_side() {
+    for times in 1..=3 {
+        let s = sheet(times, 3.0, false);
+        let b = trimmed(&s, &[[0.0, 0.0], [1.0, 0.5], [0.0, 1.0]], &[]);
+        for uv in [[0.5, 0.25], [0.5, 0.75]] {
+            let e = edge(&b, &s, uv);
+            is_flat(&all_ways(&b, &[e], v(1.0, 0.0, 0.0)), "one end on the knot");
+        }
+        let b = trimmed(
+            &s,
+            &[[0.0, 0.0], [1.0, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 1.0]],
+            &[],
+        );
+        let e = [edge(&b, &s, [1.0, 0.25]), edge(&b, &s, [0.75, 0.75])];
+        is_flat(&all_ways(&b, &e, v(1.0, 0.0, 0.0)), "a part on the knot");
+        is_flat(
+            &all_ways(&b, &[e[1], e[0]], v(1.0, 0.0, 0.0)),
+            "the same backwards",
+        );
+    }
+}
+
+/// A frame that runs over the face, but from its corner out past the trim beside the edge.
+#[test]
+fn a_frame_from_a_corner_past_the_next_trim_reads_the_face() {
+    for times in 1..=3 {
+        let s = sheet(times, 0.0, false);
+        let b = trimmed(&s, &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[]);
+        let e = edge(&b, &s, [1.0, 0.5]);
+        let f = section_frames(&b, &[e], v(-2.0, 1.0, 0.0), 5, 0.1).unwrap();
+        is_flat(&f, "over the face and past v = 1");
+    }
+}
+
+/// An edge whose curve starts at rest has no direction there; its frames are still read.
+#[test]
+fn an_edge_at_rest_at_its_end_is_read() {
+    let at = |x, y| Point2::new(x, y);
+    let start = at(0.0, 0.0);
+    let r = Region::new(
+        vec![
+            Segment::cubic(start, start, at(6.0, -2.0), at(10.0, 0.0)),
+            Segment::line(at(10.0, 0.0), at(10.0, 10.0)),
+            Segment::line(at(10.0, 10.0), at(0.0, 10.0)),
+            Segment::line(at(0.0, 10.0), start),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let b = face(&plane, &Bound::Region(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let e = b
+        .edges()
+        .find(|e| {
+            matches!(e.shape(), EdgeShape::Curve { curve, interval }
+            if curve.point(interval.max()).distance(Point3::new(10.0, 0.0, 0.0)) < 1e-9
+                && curve.point(interval.min()).distance(Point3::new(0.0, 0.0, 0.0)) < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let f = section_frames(&b, &[e], v(0.0, -1.0, 0.0), 5, 0.1).unwrap();
+    is_flat(&f, "an edge at rest");
+}
+
+/// The reversed sheet: its natural normal and its loops the other way round.
+#[test]
+fn a_reversed_face_is_read_on_its_own_side() {
+    for times in 1..=3 {
+        let s = sheet(times, -5.0, false);
+        let b = trimmed(&s, &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[]);
+        let mut d = b.edit();
+        d.reverse_sheet(&doc()).unwrap();
+        let (b, _) = d.finish(&doc()).unwrap();
+        let e = edge(&b, &s, [1.0, 0.5]);
+        is_flat(&all_ways(&b, &[e], v(1.0, 0.0, 0.0)), "u = 1 reversed");
+        let e = edge(&b, &s, [0.5, 1.0]);
+        is_flat(&all_ways(&b, &[e], v(0.0, 1.0, 0.0)), "v = 1 reversed");
+    }
+}
+
+/// The face of the sheet whose uv is its `x, y` in mm (knots at 10), inside `outer`: made on the
+/// plane and laid on the sheet, so its curved edges are exact where the sheet is flat.
+fn curved(s: &Surface, outer: Vec<Segment>) -> Brep {
+    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let r = Region::new(outer, vec![], doc().resolution()).unwrap();
+    let made = face(&plane, &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
+    let mut d = made.body.edit();
+    d.edit_face(made.faces, |f| f.surface = s.clone()).unwrap();
+    d.finish(&doc()).unwrap().0
+}
+
+/// A curved edge that touches the knot line at its middle, and an arc that runs on from a part on
+/// it.
+#[test]
+fn curved_edges_that_touch_the_knot_are_read_on_the_face_s_side() {
+    let at = |x, y| Point2::new(x, y);
+    for times in 1..=3 {
+        let s = sheet_over([10.0; 2], times, 0.0, false);
+        // x = 5 + 5 * 4 t (1 - t): on the knot at t = 1/2 alone
+        let far = 5.0 + 20.0 / 3.0;
+        let b = curved(
+            &s,
+            vec![
+                Segment::cubic(at(5.0, 0.0), at(far, 3.0), at(far, 7.0), at(5.0, 10.0)),
+                Segment::line(at(5.0, 10.0), at(0.0, 5.0)),
+                Segment::line(at(0.0, 5.0), at(5.0, 0.0)),
+            ],
+        );
+        let e = edge(&b, &s, [10.0, 5.0]);
+        is_flat(
+            &all_ways(&b, &[e], v(1.0, 0.0, 0.0)),
+            "touching at the middle",
+        );
+
+        let b = curved(
+            &s,
+            vec![
+                Segment::line(at(0.0, 0.0), at(10.0, 0.0)),
+                Segment::line(at(10.0, 0.0), at(10.0, 5.0)),
+                Segment::arc(
+                    at(5.0, 5.0),
+                    at(10.0, 5.0),
+                    at(5.0, 10.0),
+                    scx_num::frame::Sense::Forward,
+                ),
+                Segment::line(at(5.0, 10.0), at(0.0, 0.0)),
+            ],
+        );
+        let on = edge(&b, &s, [10.0, 2.5]);
+        let h = 5.0 + 12.5_f64.sqrt();
+        let arc = edge(&b, &s, [h, h]);
+        for chain in [vec![on], vec![arc], vec![on, arc], vec![arc, on]] {
+            is_flat(
+                &all_ways(&b, &chain, v(1.0, 0.5, 0.0)),
+                "an arc off the knot",
+            );
+        }
+    }
+}
+
+/// A tube closed along `u`, a flat strip `z = 0, x in [0, 10]` first or last on its net and two
+/// bent spans, 10 high. Cut at the strip's sides, one of which is the seam: the strip leaves flat
+/// either way, and the seam's far side is a bent span.
+#[test]
+fn a_strip_beside_the_seam_does_not_read_across_it() {
+    let strip = [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]];
+    let bent = [[30.0, 0.0], [40.0, 0.0], [40.0, 20.0]];
+    let back = [[15.0, 20.0], [-10.0, 20.0], [-10.0, 0.0]];
+    for (first, spans) in [(0.0, [strip, bent, back]), (2.0, [bent, back, strip])] {
+        let mut ring: Vec<[f64; 2]> = spans.concat();
+        ring.push(ring[0]);
+        let points = ring
+            .iter()
+            .flat_map(|p| [[p[0], 0.0, p[1]], [p[0], 10.0, p[1]]])
+            .collect();
+        let u = KnotVector::new(
+            3,
+            [[0.0; 4].as_slice(), &[1.0; 3], &[2.0; 3], &[3.0; 4]].concat(),
+        )
+        .unwrap();
+        let w = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(10, 2, points).unwrap();
+        let n = NurbsSurface::new(u, w, net, None)
+            .and_then(|n| n.with_period(ParamAxis::U))
+            .unwrap();
+        let s = Surface::Nurbs(Arc::new(n));
+        let last = first + 1.0;
+        let b = trimmed(
+            &s,
+            &[[first, 0.0], [last, 0.0], [last, 1.0], [first, 1.0]],
+            &[],
+        );
+        for (u, out) in [(first, -1.0), (last, 1.0)] {
+            let e = edge(&b, &s, [u, 0.5]);
+            is_flat(&all_ways(&b, &[e], v(out, 0.0, 0.0)), "a side of the strip");
+        }
+    }
+}
+
+/// The side does not hang on the scale of a parameter: the same corner on the knot, and the same
+/// trim, with either parameter stretched ten thousand million times.
+#[test]
+fn a_stretched_parameter_is_read_on_the_face_s_side() {
+    for times in 1..=3 {
+        for wide in [[1e-3, 1e7], [1e7, 1e-3]] {
+            let s = sheet_over(wide, times, 3.0, false);
+            let at = |u: f64, v: f64| [u * wide[0], v * wide[1]];
+            let b = trimmed(&s, &[at(0.0, 0.0), at(1.0, 0.5), at(0.0, 1.0)], &[]);
+            for uv in [at(0.5, 0.25), at(0.5, 0.75)] {
+                let e = edge(&b, &s, uv);
+                is_flat(
+                    &all_ways(&b, &[e], v(1.0, 0.0, 0.0)),
+                    "a corner on the knot",
+                );
+            }
+            let b = trimmed(
+                &s,
+                &[at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)],
+                &[],
+            );
+            let e = edge(&b, &s, at(1.0, 0.5));
+            is_flat(&all_ways(&b, &[e], v(1.0, 0.0, 0.0)), "a trim on the knot");
+        }
+    }
+}
+
+/// Trimmed at a crease, the face meets a tangent blend to a face level with it in its own plane:
+/// the angle told at the seam is none, not the crease's.
+#[test]
+fn a_blend_from_a_face_trimmed_at_a_crease_meets_it_level() {
+    let s = sheet(3, 0.0, false);
+    let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let b = trimmed(&s, &square, &[]);
+    let level = sheet(1, 0.0, false);
+    let mut far = trimmed(&level, &square, &[]).edit();
+    let moved = scx_num::math::Affine::translation(v(30.0, 0.0, 0.0));
+    far.transform(&moved, &doc()).unwrap();
+    let (far, _) = far.finish(&doc()).unwrap();
+    let to = far
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let mid = curve.point(0.5 * (interval.min() + interval.max()));
+                mid.distance(Point3::new(30.0, 5.0, 0.0)) < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let side = |body, edge| BlendSide {
+        body,
+        edge,
+        order: EndOrder::G1,
+    };
+    let made = blend_edges(
+        side(&b, edge(&b, &s, [1.0, 0.5])),
+        side(&far, to),
+        5,
+        [0.0; 2],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    for seam in made.seams {
+        assert!(seam.angle_at_stations < 1e-7, "{seam:?}");
+    }
+}
+
+/// An edge whose curve turns off at the end of its interval: the last station leaves square to
+/// the edge as it arrives, not to the way its curve goes on past it.
+#[test]
+fn an_edge_s_end_is_read_from_inside_it() {
+    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let made = trimmed(&plane, &square, &[]);
+    let f = made.faces().next().unwrap().id();
+    let e = edge(&made, &plane, [5.0, 0.0]);
+    // on to (10, 5) past the corner at parameter 1
+    let turns = |forward: bool| {
+        let at = [0.0, 1.0, 2.0];
+        let k = KnotVector::new(1, [[0.0].as_slice(), &at, &[2.0]].concat()).unwrap();
+        let from = if forward { [0.0, 10.0] } else { [10.0, 0.0] };
+        (k, [[from[0], 0.0], [from[1], 0.0], [from[1], 5.0]])
+    };
+    let forward = {
+        let EdgeShape::Curve { curve, interval } = made.edge(e).unwrap().shape() else {
+            panic!("no curve")
+        };
+        curve.point(interval.min()).x < 5.0
+    };
+    let (k, points) = turns(forward);
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let in_space = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+    let mut d = made.edit();
+    d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        curve: NurbsCurve::new(k.clone(), in_space, None).unwrap().into(),
+        interval: over,
+    };
+    d.edit_face(f, |f| {
+        for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if u.edge == e {
+                u.geom = UseGeom::Pcurve {
+                    curve: NurbsCurve::new(k.clone(), points.to_vec(), None)
+                        .unwrap()
+                        .into(),
+                    interval: over,
+                };
+            }
+        }
+    })
+    .unwrap();
+    let (b, _) = d.finish(&doc()).unwrap();
+    for f in section_frames_outward(&b, &[e], v(0.0, -1.0, 0.0), 5).unwrap() {
+        assert!((f.leave - v(0.0, -1.0, 0.0)).length() < 1e-12, "{f:?}");
+    }
+}
+
+/// A sheet of degree 3 across its rows and 1 along them, from its rows' `x, z` at `y = -1` and 1,
+/// knots `[-1, 0, 0, 0, 1]`.
+fn rows(points: Vec<[f64; 3]>, along_v: bool) -> Surface {
+    let long = KnotVector::new(3, [[-1.0; 4].as_slice(), &[0.0; 3], &[1.0; 4]].concat()).unwrap();
+    let (short, n) = if along_v {
+        ([0.0, 0.0, 1.0, 1.0], [2, 7])
+    } else {
+        ([-1.0, -1.0, 1.0, 1.0], [7, 2])
+    };
+    let short = KnotVector::new(1, short.to_vec()).unwrap();
+    let net = Net::new(n[0], n[1], points).unwrap();
+    let (u, w) = if along_v {
+        (short, long)
+    } else {
+        (long, short)
+    };
+    Surface::Nurbs(Arc::new(NurbsSurface::new(u, w, net, None).unwrap()))
+}
+
+/// The pin's `outward_frames_read_material_span_at_interior_knot_on_trimmed_face`: `z = x^2 + x^3`
+/// kept for `x` in `[0, 1]` beside a flat part cut away; the fold `z = |x|` kept there; and the sheet
+/// `(u + v, v, v^2 + v^3)` over the unit square, whose sheared corner leaves past the flat part cut
+/// away below `v = 0`.
+#[test]
+fn the_pin_s_outward_frames_beside_a_part_cut_away() {
+    let bend = [
+        [-1.0, 0.0],
+        [-2.0 / 3.0, 0.0],
+        [-1.0 / 3.0, 0.0],
+        [0.0, 0.0],
+        [1.0 / 3.0, 0.0],
+        [2.0 / 3.0, 1.0 / 3.0],
+        [1.0, 2.0],
+    ];
+    let square = |lo: f64| [[0.0, lo], [1.0, lo], [1.0, 1.0], [0.0, 1.0]];
+    let s = rows(
+        bend.iter()
+            .flat_map(|&[x, z]| [[x, -1.0, z], [x, 1.0, z]])
+            .collect(),
+        false,
+    );
+    let b = trimmed(&s, &square(-1.0), &[]);
+    let e = edge(&b, &s, [0.0, 0.0]);
+    for f in section_frames_outward(&b, &[e], v(-1.0, 0.0, 0.0), 3).unwrap() {
+        assert!((f.leave - v(-1.0, 0.0, 0.0)).length() < 1e-12, "{f:?}");
+        assert!((f.bend.z - 2.0).abs() < 1e-9, "{f:?}");
+        assert!((f.bend_change.z + 6.0).abs() < 1e-9, "{f:?}");
+    }
+
+    let k = |t: &[f64]| KnotVector::new(1, t.to_vec()).unwrap();
+    let points = [-1.0_f64, 0.0, 1.0]
+        .iter()
+        .flat_map(|&x| [[x, -1.0, x.abs()], [x, 1.0, x.abs()]])
+        .collect();
+    let fold = NurbsSurface::new(
+        k(&[-1.0, -1.0, 0.0, 1.0, 1.0]),
+        k(&[-1.0, -1.0, 1.0, 1.0]),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    );
+    let s = Surface::Nurbs(Arc::new(fold.unwrap()));
+    let b = trimmed(&s, &square(-1.0), &[]);
+    let e = edge(&b, &s, [0.0, 0.0]);
+    let down = v(-1.0, 0.0, -1.0) * 0.5_f64.sqrt();
+    for f in section_frames_outward(&b, &[e], v(-1.0, 0.0, 0.0), 3).unwrap() {
+        assert!((f.leave - down).length() < 1e-12, "{f:?}");
+        assert!(
+            f.bend.length() < 1e-9 && f.bend_change.length() < 1e-9,
+            "{f:?}"
+        );
+    }
+
+    let s = rows(
+        [0.0, 1.0]
+            .iter()
+            .flat_map(|u| bend.map(|[v, z]| [u + v, v, z]))
+            .collect(),
+        true,
+    );
+    let b = trimmed(&s, &square(0.0), &[]);
+    let e = edge(&b, &s, [0.0, 0.5]);
+    let frames = section_frames_outward(&b, &[e], v(-1.0, 1.0, 0.0), 3).unwrap();
+    let corner = frames
+        .iter()
+        .find(|f| f.p.distance(Point3::new(0.0, 0.0, 0.0)) < 1e-9)
+        .unwrap();
+    let leave = v(-1.0, 1.0, 0.0) * 0.5_f64.sqrt();
+    assert!((corner.leave - leave).length() < 1e-12, "{corner:?}");
+    assert!((corner.bend.z - 1.0).abs() < 1e-9, "{corner:?}");
+    assert!(
+        (corner.bend_change.z - 3.0 * 0.5_f64.sqrt()).abs() < 1e-9,
+        "{corner:?}"
+    );
+}
+
+/// An edge that ends at rest on the knot: its way there is that of its second derivative, and the
+/// flat part is read.
+#[test]
+fn an_edge_at_rest_on_the_knot_is_read_on_the_face_s_side() {
+    let at = |x, y| Point2::new(x, y);
+    for times in 1..=3 {
+        let s = sheet_over([10.0; 2], times, 0.0, false);
+        let tip = at(10.0, 5.0);
+        let b = curved(
+            &s,
+            vec![
+                Segment::cubic(at(0.0, 0.0), at(6.0, 1.0), tip, tip),
+                Segment::cubic(tip, tip, at(6.0, 9.0), at(0.0, 10.0)),
+                Segment::line(at(0.0, 10.0), at(0.0, 0.0)),
+            ],
+        );
+        for e in b.edges().filter(|e| {
+            matches!(e.shape(), EdgeShape::Curve { curve, interval }
+                if [interval.min(), interval.max()]
+                    .iter()
+                    .any(|&t| curve.point(t).distance(Point3::new(10.0, 5.0, 0.0)) < 1e-9))
+        }) {
+            let f = section_frames(&b, &[e.id()], v(1.0, 0.0, 0.0), 5, 0.1).unwrap();
+            is_flat(&f, "at rest on the knot");
+        }
+    }
+}
+
+/// A station a few resolutions from where a slanting edge leaves the knot is read where it is,
+/// not on the knot from the other side.
+#[test]
+fn a_slanting_edge_beside_the_knot_is_read_where_it_is() {
+    let zone = doc().resolution().zone().mm();
+    for times in 1..=3 {
+        let s = sheet_over([10.0; 2], times, 0.0, false);
+        let b = trimmed(&s, &[[0.0, 0.0], [10.0, 5.0], [0.0, 10.0]], &[]);
+        for uv in [[5.0, 2.5], [5.0, 7.5]] {
+            let e = edge(&b, &s, uv);
+            let line = ChainLine::new(
+                &b,
+                &[e],
+                false,
+                v(1.0, 0.0, 0.0),
+                Leave::Across,
+                0.1,
+                doc().resolution(),
+            )
+            .unwrap();
+            for off in [0.5, 0.9, 1.05, 1.1, 2.0, 10.0].map(|n| n * zone) {
+                for along in [off, line.length() - off] {
+                    let f = line.frame_of(&line.at(along).unwrap()).unwrap();
+                    is_flat(&[f], "beside the knot");
+                }
+            }
+        }
+    }
+}
+
+/// Edges that stay on the flat side, near the knot: one that ends a hundredth of the resolution
+/// short of it, leaning towards it, and one that touches it just after its start and turns back.
+#[test]
+fn edges_just_short_of_the_knot_read_the_flat_side() {
+    for times in 1..=3 {
+        let s = sheet(times, 0.0, false);
+        for [low, high] in [[3e-7, 1e-7], [1e-7, 3e-7]] {
+            let outer = [[0.0, 0.0], [1.0 - low, 0.0], [1.0 - high, 0.8], [0.0, 0.8]];
+            let b = trimmed(&s, &outer, &[]);
+            let e = edge(&b, &s, [1.0, 0.4]);
+            let f = section_frames_outward(&b, &[e], v(1.0, 0.0, 0.0), 5).unwrap();
+            is_flat(&f, "leaning towards the knot");
+        }
+        let s = sheet_over([10.0; 2], times, 0.0, false);
+        for a in [0.001, 0.0025] {
+            let at = |t: f64| 10.0 - 2.0 * (t - a) * (t - a);
+            let p = |x, y| Point2::new(x, y);
+            let [first, last] = [p(at(0.0), 1.0), p(at(1.0), 9.0)];
+            let mid = at(0.0) + 4.0 * a / 3.0;
+            let next = at(0.0) + 8.0 * a / 3.0 - 2.0 / 3.0;
+            let b = curved(
+                &s,
+                vec![
+                    Segment::cubic(first, p(mid, 3.0), p(next, 7.0), last),
+                    Segment::line(last, p(0.0, 5.0)),
+                    Segment::line(p(0.0, 5.0), first),
+                ],
+            );
+            let e = edge(&b, &s, [at(0.5), 5.0]);
+            let f = section_frames_outward(&b, &[e], v(1.0, 0.0, 0.0), 5).unwrap();
+            is_flat(&f, "touching the knot and turning back");
+        }
+    }
+}
+
+/// A trim well past a fold, on a panel whose parameter all but stands still at the trim: the
+/// panel is left along itself, as it is where the parameter runs evenly.
+#[test]
+fn a_slow_parameter_past_a_fold_reads_its_own_panel() {
+    let u = KnotVector::new(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+    )
+    .unwrap();
+    let even = [0.0, 0.160_001 / 3.0, 0.320_002 / 3.0, 0.160_001];
+    // (t - 0.4)^3 + 0.064 + 1e-6 t
+    let slow = [
+        0.0,
+        0.160_000_333_333_333_33,
+        -0.079_999_333_333_333_33,
+        0.280_001,
+    ];
+    let want = v(1.0, 0.0, 1.0) * 0.5_f64.sqrt();
+    for past in [even, slow] {
+        let flat = [-1.0, -2.0 / 3.0, -1.0 / 3.0].map(|x| [x, 0.0]);
+        let points = (flat.into_iter().chain(past.map(|x| [x, x])))
+            .flat_map(|[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let w = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(u.clone(), w, Net::new(7, 2, points).unwrap(), None).unwrap();
+        let s = Surface::Nurbs(Arc::new(s));
+        let b = trimmed(&s, &[[0.0, 0.0], [1.4, 0.0], [1.4, 1.0], [0.0, 1.0]], &[]);
+        let e = edge(&b, &s, [1.4, 0.5]);
+        for f in section_frames_outward(&b, &[e], want, 5).unwrap() {
+            assert!((f.leave - want).length() < 1e-9, "{past:?}: {f:?}");
+        }
+    }
+}
+
+/// The way of a curve at rest at its start is that of its first span however short that is, with
+/// the parameters in either order and on any scale.
+#[test]
+fn a_curve_at_rest_runs_the_way_of_its_first_span() {
+    let poles = [
+        [1.0, 0.0],
+        [1.0, 0.0],
+        [0.9, 0.1],
+        [0.8, 0.2],
+        [1.2, 0.3],
+        [1.6, 0.4],
+        [1.6, 0.9],
+    ];
+    for h in [0.25, 1.0 / 4096.0] {
+        for swap in [false, true] {
+            for wide in [1.0, 1e10, 1e-10] {
+                let turned = |[x, y]: [f64; 2]| if swap { [y, x] } else { [x, y] };
+                let points = poles.map(|[x, y]| turned([x * wide, y]));
+                let knots = vec![0.0, 0.0, 0.0, h, h, 2.0 * h, 2.0 * h, 1.0, 1.0, 1.0];
+                let k = KnotVector::new(2, knots).unwrap();
+                let c = NurbsCurve::<2>::new(k, points.to_vec(), None).unwrap();
+                let d = scx_curve::Curve2::Nurbs(Arc::new(c))
+                    .jet::<3>(0.0, Approach::Above)
+                    .d
+                    .map(Vec2::to_array);
+                let speed = turned([1.0 / wide, 1.0]);
+                let [x, y] = turned(first_term(d, Approach::Above, h, speed));
+                assert!(x < 0.0 && y > 0.0, "{h} {swap} {wide}: {x}, {y}");
+            }
+        }
+    }
+}

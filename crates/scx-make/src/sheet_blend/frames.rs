@@ -29,6 +29,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
+use super::within::way;
 use crate::blend::{MIN_STATIONS, SectionFrame};
 
 /// Pieces of an edge's interval its arc length is summed over.
@@ -419,7 +420,7 @@ impl On<'_> {
 /// loop runs with its face on the left there, whatever the surface does across the edge.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Within {
-    /// The derivative of the edge's pcurve, in the use's sense.
+    /// The way of the edge's pcurve ([`way`]), in the use's sense.
     pub(super) along: [f64; 2],
     /// At an end of the edge, the way along it that the face lies: 1 on along `along`, -1 back.
     /// `None` between the ends.
@@ -467,7 +468,7 @@ const AT_END: f64 = 1e-9;
 
 /// The least part of an edge's way in one parameter that says a side, as lengths in space (a
 /// parameter's own scale says nothing): below it the edge runs along the other parameter.
-const PART: f64 = 1e-9;
+pub(super) const PART: f64 = 1e-9;
 
 /// One edge of a walked chain.
 #[derive(Debug, Clone)]
@@ -685,8 +686,8 @@ impl Walk {
         let u = found.ok_or(refused(SheetBlendRefusal::NoFace))?;
         let (uv, along) = match u.geom() {
             UseGeom::Pcurve { curve, .. } => {
-                let d = curve.jet::<1>(s.t, run.inside(s.t)).d[0];
-                (curve.point(s.t), [d.x, d.y])
+                let uv = curve.point(s.t);
+                (uv, way(curve, s.t, run.inside(s.t), f.surface(), uv))
             }
             UseGeom::Point(p) => (*p, [0.0; 2]),
         };

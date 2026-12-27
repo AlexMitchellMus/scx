@@ -318,6 +318,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`circles-cross-near-centres`](#circles-cross-near-centres): two circles of nearly one radius with near centres are said to cross up to half the centres' distance off.
 - [`bridge-offset-inward-broken-loop`](#bridge-offset-inward-broken-loop): a sheet closed on itself with a slight corner across its seam, offset to the corner's hollow side, has a loop that does not close and no area.
 - [`offset-quadric-ignores-its-bases-lean`](#offset-quadric-ignores-its-bases-lean): an offset face whose base lies within the tolerance of a plane is taken for the plane's offset, though the base leans at its end and the offset lies 8e-4 from it, 160 times the tolerance.
+- [`section-frames-read-past-a-trim-on-a-knot`](#section-frames-read-past-a-trim-on-a-knot): the frames of a blend out of a face trimmed at a knot of its surface take the bend of the part cut away.
 
 **Solver, boxes and queries**
 
@@ -3241,6 +3242,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: bounds that term over the face's box when it plans and again when it reads a record (PF6442), and takes no plane for the offset by 100; it takes it for the offset by 0.1.
 - Row: PF6442. Evidence: the test named above.
 - Seen: pin 784a872481.
+
+### `section-frames-read-past-a-trim-on-a-knot`
+
+**The frames of a blend out of a face trimmed at a knot of its surface take the bend of the part cut away.**
+
+- Input: a bicubic sheet, `x = 10 u - 5 v`, `y = 10 v`, `u, v` in `[0, 2]` with a double knot at 1 in each, flat for `u <= 1` and `v >= 1` and bent past them; the face `u` in `[0, 1]`, `v` in `[1, 2]`; its edge `u = 1` left along (2, 1, 0).
+- Truth: 0, the face is flat.
+- solidcore (pin e1f9a0303d, every fix on, run): `section_frames` bends by 0.375 /mm at each of five stations. `section_frames_outward` gives 0 (fixed there by #36048), and 0.375 again for the face trimmed 2.2e-16 past the knot.
+- scx (PF10452): 0 from both for a trim on the knot. A trim a rounding past it still gives 0.375 (open, PF10515).
+- Evidence: scx-make `sheet_blend::within::tests::a_trim_on_a_knot_is_read_on_the_face_s_side`. Seen: pin e1f9a0303d.
 
 ## Solver, boxes and queries
 
