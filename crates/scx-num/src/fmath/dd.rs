@@ -26,6 +26,9 @@ pub(super) fn pow2(k: i32) -> f64 {
 /// `x * 2^k` for any `k`, rounding once: exact whenever the result is normal, correctly
 /// rounded when it is subnormal, infinite when it overflows. Zero, infinities and NaN come
 /// back unchanged (no sign is read from a NaN).
+// perf: exact sums (`expansion`) call it tens of millions of times in one sweep, where a call
+// instead of the few operations of `scale_normal` is 1.5% of the whole sweep.
+#[inline]
 pub(crate) fn scale(x: f64, k: i32) -> f64 {
     match scale_normal(x, k) {
         Some(r) => r,
@@ -34,7 +37,8 @@ pub(crate) fn scale(x: f64, k: i32) -> f64 {
 }
 
 /// [`scale`] in full.
-#[inline]
+#[cold]
+#[inline(never)]
 fn scale_far(x: f64, k: i32) -> f64 {
     // y is exact, so only the product rounds.
     if k < 0 {
