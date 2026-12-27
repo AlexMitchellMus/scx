@@ -174443,3 +174443,12 @@ Faults of nets met while PR #602 (row `PF9581`) was judged and reviewed. All are
 - Left: rods on nets that are not read as cylinders and cones leaning a hair (refused as before); near-coincident rods joined in turn with their seams on top (`Defect(Seeds)`); an edge exactly one zone beside the touch.
 - pin (d917cbe37f): two parallel rods with a seam 0.001 beside the touch are refused (status 1001); leaning 0.1 to 0.5 degrees, some unions fail its own check.
 - Tests: scx-boolean `seam_beside_touch`; `seam_strip` unit tests for the renumbering and the stretches.
+
+## PF7284 as built (12-27): a star of spindles, its Full check and its rounded valleys
+
+User instructions, one thread, Sample; "check" is the Full check of the saved body.
+
+- **Flat, asked once.** Whether a net's patch is flat is kept in the store beside its cells, by surface, frame and extent. The star of four: 598.8 to 256.7 G, the same work and the same entries.
+- **The ball's foot from the last one.** `Surface::foot_near` on a wall of revolution or a blend takes Newton's foot from the last foot where it is proved the whole surface's only nearest point; otherwise it searches as before. The rounded star builds in 81.1 G instead of 107.4.
+- **The search certifies the foot's distance, not its place.** On the rounded star the proved foot is within 7.3e-11 mm of the true one at the three places where the two differ most, the searched one 3.5e-8 to 3.7e-8 mm off, its distance right to 8e-16 (60 digits). The body moves by up to 1.35e-8 mm for it.
+- **Not cured here.** The crossing search between the walls near the shared pole, 256.7 G on the star of four. Two spindles 0.02 degrees apart: the general crossing search is the wrong method for them (row PF8661). The speed they had before PF7502 was a proof about the wrong surface.
