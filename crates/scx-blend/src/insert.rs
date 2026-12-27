@@ -23919,6 +23919,24 @@ impl Insert<'_> {
         touched.retain(|f| !self.gone.contains(f));
         let mut pinched: Vec<(FaceId, VertexId)> =
             knots.iter().map(|k| (k.support, k.vertex)).collect();
+        // Two closed circular rails can meet at both their seams (#641). The rail ends
+        // already share a vertex, so neither rail was split and there is no knot to
+        // join the support's loops. Use that same vertex, just as for an interior touch.
+        if all.len() > 1 {
+            let mut seams = BTreeSet::new();
+            for (f, pair) in all.iter().flatten().zip(rails.iter().flatten()) {
+                for (rail, pieces) in f.rails().iter().zip(pair) {
+                    if let [(_, [a, b], _)] = pieces.as_slice()
+                        && a == b
+                        && matches!(rail.curve(), Curve::Circle(_))
+                        && !seams.insert((rail.face(), *a))
+                        && !self.gone.contains(&rail.face())
+                    {
+                        pinched.push((rail.face(), *a));
+                    }
+                }
+            }
+        }
         pinched.sort_unstable();
         pinched.dedup();
         for (face, v) in pinched {

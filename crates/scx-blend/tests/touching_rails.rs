@@ -564,3 +564,77 @@ fn two_rounds_meeting_at_a_corner_split_nothing() {
         );
     }
 }
+
+/// Two posts on a plate, with the cylinder seams at the given angles in degrees.
+/// Round both feet in one operation (#641).
+fn post_feet(gap: f64, seams: [f64; 2], r: f64) -> Result<Brep, scx_blend::InsertError> {
+    let mut body = boxed([-20.0, -10.0, -10.0], [40.0, 20.0, 10.0]);
+    let x = 5.0 + gap / 2.0;
+    for (at, angle) in [-x, x].into_iter().zip(seams) {
+        let (s, c) = fmath::sin_cos(angle.to_radians());
+        let frame = Frame::new(
+            Point3::new(at, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(c, s, 0.0),
+        )
+        .unwrap();
+        let post = with_cx(|cx| cylinder(&frame, mm(5.0), mm(8.0), cx))
+            .unwrap()
+            .body;
+        body = with_cx(|cx| boolean(&body, &post, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+    }
+    let edges = edges_where(&body, |p| {
+        p.z.abs() < 1e-9 && (fmath::hypot(p.x.abs() - x, p.y) - 5.0).abs() < 1e-9
+    });
+    assert_eq!(edges.len(), 2);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| scx_blend::blend(&body, &[ask], cx)).map(|out| out.done.body)
+}
+
+#[test]
+fn two_post_feet_touch_even_when_both_seams_start_at_the_contact() {
+    let seams = [
+        [0.0, 180.0],
+        [0.0, 0.0],
+        [180.0, 180.0],
+        [1.0, 179.0],
+        [37.0, 37.0],
+        [90.0, 90.0],
+    ];
+    for (gap, r) in [(2.0, 1.0), (4.0, 2.0), (2.0, 0.9999)] {
+        // Pappus: the area and first moment about the post wall of a square
+        // less a quarter disc, swept about an axis 5 mm from the wall.
+        let area = r * r * (1.0 - PI / 4.0);
+        let moment = r * r * r * (5.0 / 6.0 - PI / 4.0);
+        let want = 8000.0 + 400.0 * PI + 4.0 * PI * (5.0 * area + moment);
+        for pair in seams {
+            let case = format!("gap {gap}, r {r}, seams {pair:?}");
+            let b = post_feet(gap, pair, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(b.regions().filter(|v| v.is_solid()).count(), 1, "{case}");
+            assert_eq!(b.faces().count(), 12, "{case}");
+            assert!(loops_apart(&b), "{case}");
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            assert!(report.is_clean(), "{case}: {report:?}");
+            with_cx(|cx| scx_check::contract(&b, cx, Contacts::Manifold)).unwrap();
+            let got = vol(&b);
+            assert!((got - want).abs() < 1e-6, "{case}: {got} vs {want}");
+        }
+    }
+}
+
+#[test]
+fn overlapping_post_feet_name_the_radius_that_fits() {
+    let gap = 1.9998;
+    let seams = [0.0, 180.0];
+    let Err(scx_blend::InsertError::TooLarge { fits, .. }) = post_feet(gap, seams, 1.0) else {
+        panic!("overlapping rounds should report the size that fits");
+    };
+    assert!((fits - gap / 2.0).abs() < 1e-9, "fits {fits}");
+    post_feet(gap, seams, fits).unwrap();
+}
