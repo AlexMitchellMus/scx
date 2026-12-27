@@ -174189,3 +174189,67 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - sampled: none new. retries: none new (PF1216's fallback stays, better written).
 - slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
   Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.
+
+### PF10476 as built (12-27), `tan`
+
+**`fmath`'s `tan` has a fast path** (outside PR #754 by Mattias Grönlund): the quotient of the fast sine and cosine, up to 2,048 in size. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.3, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: an argument above 2,048 in size pays 2 to 10 cycles; one that the test leaves (1 in 127) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `sind`, `cosd` and `sincosd`
+
+**`fmath`'s `sind`, `cosd` and `sincosd` have a fast path** (outside PR #755 by Mattias Grönlund): the table and the sum of `sin`, up to `2^17` degrees, with the multiples of 90 from a table of four entries. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.3, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: an argument below `2^-27` in size, but 0, pays 32 cycles, one above `2^17` degrees 8 to 12, `sincosd` of a multiple of 90 up to 9; one that the test leaves (1 in 128) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `asin` and `acos`
+
+**`fmath`'s `asin` and `acos` have a fast path** (outside PR #756 by Mattias Grönlund): the ratio of `|x|` and `sqrt(1 - x^2)`, then the table step of `atan`. The older fast path of `acos` is gone. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.4, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: `acos` is not faster everywhere: calls that wait for each other take 165 to 170 cycles on x86-64 and 135 to 143 on x86-64-v3, and a first call after 6 MB of other data 522 to 624. Independent calls go from 128 to 108 and from 76 to 68. `asin` of 0 or 1 pays 3 to 9 cycles.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `cbrt`
+
+**`fmath`'s `cbrt` has a fast path** (outside PR #757 by Mattias Grönlund, from his Fushimi and through it from CORE-MATH): a start from the bits, its cube with the rounding error, and four terms of a series. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.5, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: a size below `2^-290` or above `2^800` pays 28 cycles, 0 pays 2; one that the test leaves (1 in 2,000) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1`
+
+**`fmath`'s `sinh`, `cosh`, `sinh_cosh`, `tanh` and `exp_m1` have a fast path** (outside PR #758 by Mattias Grönlund): from the fast path of `exp`, for `|x|` from `1/32` to 40 (`cosh`: from 0, `tanh`: to 20). A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.1, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: an argument from `2^-27` to `1/32` pays 5 to 11 cycles (`cosh` gains 32), one above 40 (`tanh`: 20) 6 to 12; one that the test leaves (1 in 130) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `ln_1p` and `log`
+
+**`fmath`'s `ln_1p` and `log` have a fast path** (outside PR #759 by Mattias Grönlund): from the fast path of `ln`; `log` divides two of them. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.2a, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: 0, infinity and a NaN pay 1 to 3 cycles; one that the test leaves (1 in 2,000, `log` 1 in 1,000) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `asinh`, `acosh` and `atanh`
+
+**`fmath`'s `asinh`, `acosh` and `atanh` have a fast path** (outside PR #760 by Mattias Grönlund, from his Fushimi and Rattle): one logarithm, that of the fast path of `ln`, of a pair of doubles. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.2a, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs of each on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: an argument below the range of the fast path pays 2 to 6 cycles; one that the test leaves (1 in 2,000) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10476 as built (12-27), `powf`
+
+**`fmath`'s `powf` has a fast path** (outside PR #761 by Mattias Grönlund, from his Fushimi): `e^(y ln x)` from the fast paths of `ln` and `exp`, with a test that widens with `|y ln x|`. A rounding test decides, and what it leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.6, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 34 to 38 million on wasm32 and aarch64, no difference.
+- slow-downs: a negative `x` pays up to 14 cycles, an overflow or an underflow 44; one that the test leaves (1 in 390 for usual arguments) pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
