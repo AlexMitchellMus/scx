@@ -142,6 +142,19 @@ fn a_ridge_just_longer_than_the_zone_stays() {
     }
 }
 
+/// Past the end by less than the zone along the lid, though by more along the ridge.
+#[test]
+fn an_arc_shorter_than_the_zone_is_no_edge() {
+    let (doc, mut plain) = (Document::default(), PlainCx::new());
+    let cx = &mut plain.cx(&doc);
+    for faces in [false, true] {
+        let by = -0.4 - 9e-6;
+        let out = moved(&stock(20., 2.4, cx), mm(by), faces, cx);
+        is(&out, [20. + by, 2.4 + by], 17, cx);
+        is(&moved(&out, mm(-by), faces, cx), [20., 2.4], 18, cx);
+    }
+}
+
 /// What else moves on the body has no part in it.
 #[test]
 fn a_far_wall_moved_with_the_lid() {

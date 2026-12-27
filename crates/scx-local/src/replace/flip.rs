@@ -890,7 +890,9 @@ impl Work<'_, '_> {
                     else {
                         continue;
                     };
+                    // An arc no longer than the zone is no edge either.
                     if p.distance(q) <= zone {
+                        out.squeezed.push((e, v0, v1));
                         continue;
                     }
                     let rails = [x, y];
