@@ -122,6 +122,7 @@ use crate::replace::{
 };
 use crate::roof::{Roof, roof_draft, solid_behind};
 
+mod apex;
 pub(crate) mod contract;
 mod covered;
 mod rim;
@@ -606,6 +607,9 @@ fn draft_made(
     // drafted plane (`rim`).
     if let Some(r) = rim::choose(body, &with)? {
         return rim::build(body, &r, cx);
+    }
+    if let Some(end) = apex::closing(body, &with, draft) {
+        return end.build(body, &with, cx);
     }
     // A whole round wall contracting: the body less its radial sweep (`contract`).
     if let Some(c) = contract::choose(body, &with)? {

@@ -1947,3 +1947,121 @@ fn a_side_drafted_just_under_a_right_angle_is_refused() {
         Err(LocalError::Unsupported(_))
     ));
 }
+
+/// #646. Integrate the shrinking circular sectors separately from the strips.
+mod closing_arcs {
+    use super::*;
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_check::Scope;
+
+    fn run(body: &Brep, z: f64, slope: f64, proofs: Proofs) -> Result<Done<Drafted>, LocalError> {
+        let picked: Vec<_> = body
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Cylinder(_) => true,
+                Surface::Plane(p) => z == 0.0 && p.frame().z().z.abs() < 1e-12,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        let plane = neutral([0.0, 0.0, z], [0.0, 0.0, 1.0]);
+        let settings = Settings::new().with_proofs(proofs);
+        let mut scratch = Scratch::new();
+        let doc = doc();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        draft_faces(body, &picked, &plane, up(), fmath::atan(slope), &mut cx)
+    }
+
+    fn check(body: &Brep, z: f64, slope: f64, want: f64, faces: usize) {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let b = run(body, z, slope, proofs).unwrap().body;
+            assert_eq!(b.faces().len(), faces);
+            close(vol(&b), want);
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            assert_eq!(report.class, Class::Solid, "{report:?}");
+        }
+    }
+
+    fn post(x: f64, seam: f64) -> Brep {
+        let (s, c) = fmath::sin_cos(seam * DEG);
+        let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(5.0), mm(10.0), cx))
+            .unwrap()
+            .body
+    }
+
+    #[test]
+    fn post_and_stadium_end_at_a_point_and_a_ridge() {
+        check(&cube().body, 0.0, 0.5, 1000.0 / 3.0, 5);
+        check(
+            &block_at([0.0; 3], [16.0, 10.0, 10.0]).body,
+            0.0,
+            0.5,
+            1900.0 / 3.0,
+            5,
+        );
+        for seam in [0.0, 37.0, 90.0, 180.0] {
+            let pin = post(0.0, seam);
+            let mut slot = block_at([-10.0, -5.0, 0.0], [20.0, 10.0, 10.0]).body;
+            for x in [10.0, -10.0] {
+                slot = with_cx(|cx| boolean(&slot, &post(x, seam), BooleanOp::Union, cx))
+                    .unwrap()
+                    .body;
+            }
+            let cone = PI * 250.0 / 3.0;
+            check(&pin, 0.0, 0.5, cone, 2);
+            check(&slot, 0.0, 0.5, 1000.0 + cone, 5);
+            let r = 0.0001;
+            check(
+                &pin,
+                0.0,
+                0.49999,
+                PI * 10.0 * (25.0 + 5.0 * r + r * r) / 3.0,
+                3,
+            );
+            for b in [&pin, &slot] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    assert!(matches!(
+                        run(b, 0.0, 0.51, proofs),
+                        Err(LocalError::Refused(LocalRefusal::Replace(
+                            ReplaceRefusal::ConePastApex { .. }
+                        )))
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shrinking_hole_and_four_round_corners() {
+        let stock = block_at([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+        let (s, c) = fmath::sin_cos(37.0 * DEG);
+        let frame = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let tool = with_cx(|cx| scx_make::cylinder(&frame, mm(2.0), mm(12.0), cx)).unwrap();
+        let hole = with_cx(|cx| boolean(&stock.body, &tool.body, BooleanOp::Subtract, cx)).unwrap();
+        let cone = 40.0 * PI / 3.0;
+        check(&hole.body, 10.0, 0.2, 4000.0 - cone, 7);
+        let p = Point2::new;
+        let mut outline = Vec::new();
+        for (c, a, b, q) in [
+            (p(18.0, 2.0), p(18.0, 0.0), p(20.0, 2.0), p(20.0, 18.0)),
+            (p(18.0, 18.0), p(20.0, 18.0), p(18.0, 20.0), p(2.0, 20.0)),
+            (p(2.0, 18.0), p(2.0, 20.0), p(0.0, 18.0), p(0.0, 2.0)),
+            (p(2.0, 2.0), p(0.0, 2.0), p(2.0, 0.0), p(18.0, 0.0)),
+        ] {
+            outline.extend([Segment::arc(c, a, b, Sense::Forward), Segment::line(b, q)]);
+        }
+        let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+        let block =
+            with_cx(|cx| scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(10.0)), cx))
+                .unwrap();
+        check(
+            &block.body,
+            0.0,
+            0.2,
+            16.0 * 16.0 * 10.0 + 4.0 * 16.0 * 10.0 + cone,
+            10,
+        );
+    }
+}
