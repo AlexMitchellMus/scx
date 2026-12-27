@@ -9,6 +9,7 @@ mod bend_drill;
 mod blended_revolve;
 mod block;
 mod boolean_a_hair_apart;
+mod cam_slot;
 mod circle_hull;
 mod circle_seam;
 mod closed_form;
