@@ -50,7 +50,8 @@ same two vertices, the mesher bisects from the face center toward each
 opposite-sign corner to give each arc a distinct vertex. This prevents
 four triangles from sharing one indexed edge. The field must stay stable
 throughout the call. These choices are for display. Cells with disconnected
-corner signs remain unresolved, even when all triangle edges pair up.
+corner signs remain unresolved, even when all triangle edges pair up. The
+fans of two cycles in one cell can still touch or cross each other.
 
 Use `Mesh::is_closed_preview` before displaying a mesh as closed. It rejects
 empty data, unresolved cells, invalid indices, degenerate triangles,
