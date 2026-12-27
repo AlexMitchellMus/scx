@@ -844,6 +844,7 @@ mod fan;
 mod fitted;
 mod narrow;
 mod necked;
+mod node;
 mod opposite;
 mod parted;
 mod rims;
@@ -3157,7 +3158,26 @@ fn pair<'n, 'b: 'n>(
             Some((s, bx)) => (Cow::Owned(s), bx),
             None => (Cow::Borrowed(b.surface()), eb),
         };
-        match over_faces(a.surface(), &ea, &sb, &eb_on, reach, res) {
+        // A ball and a cylinder a rounding off touching inside it (`node` module doc, row
+        // PF10173): the reading that leaves out what the walls share about the touch, taken only
+        // where the faces there are proved to lie side by side. That says nothing of how near two
+        // faces come that share a corner alone: a pair scored for that is asked as any other.
+        let mut near = None;
+        if !check_contact || by_distance {
+            near = analytic::near_node(a.surface(), &ea, b.surface(), &eb, reach, res);
+        }
+        if let Some(n) = &near {
+            match node::side_by_side(body, [a, b], n, (allowed, zone), budget, stop) {
+                Ok(true) => {}
+                Ok(false) => near = None,
+                Err(h) => return halt(h, open, out),
+            }
+        }
+        let met = match near {
+            Some(n) => Closed::Solved(n.answer),
+            None => over_faces(a.surface(), &ea, &sb, &eb_on, reach, res),
+        };
+        match met {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
             Closed::Solved(Intersection::Mixed { .. }) => None,

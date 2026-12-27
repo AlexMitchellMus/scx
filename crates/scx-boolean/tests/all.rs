@@ -265,6 +265,7 @@ mod traced_mass;
 mod trim;
 mod trim_dropped;
 mod trough_touch;
+mod turned_ball_and_rod;
 mod turned_cubes;
 mod void_cut;
 mod wedge_tip;
