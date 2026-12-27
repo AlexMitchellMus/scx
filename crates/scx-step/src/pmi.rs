@@ -32,7 +32,7 @@
 //! - a datum system is a `DATUM_SYSTEM` of `DATUM_REFERENCE_COMPARTMENT`s, primary first,
 //!   named by its references (UR1 is name and shape); equal systems are one; a common datum
 //!   (`A-B`) is a compartment whose base is a `COMMON_DATUM_LIST` of datum reference elements
-//!   (RP 4.1 §6.9.8);
+//!   (RP 4.1 §6.9.8). Each element and the compartment can have their own modifiers.
 //! - a zone that is no plain width is a `TOLERANCE_ZONE` with its `TOLERANCE_ZONE_FORM`; its
 //!   projections and that it is not uniform are zone definitions, the planes it lies by shape
 //!   aspects related to it (RP 4.1 §6.9.2);
@@ -229,8 +229,8 @@ pub enum Skip {
     /// A tolerance with no length magnitude.
     NoMagnitude,
     /// A datum reference this reader does not read: one not on a `DATUM`, a nested common
-    /// datum, a common datum with a modifier of its own, or a datum of another part where the
-    /// tolerance's own has one of the same letters, which they would name.
+    /// datum, a common datum with fewer than two elements, or a datum of another part
+    /// where the tolerance's own has one of the same letters, which they would name.
     DatumReference,
     /// A dimension in an assembly whose ends are not placed by chains that hold together (RP 4.1
     /// §9.3.4): a chain is missing or empty, an occurrence in it is not of a part in the one before
@@ -1602,13 +1602,14 @@ impl<'a> Reader<'a> {
                 let c = self.get(c)?;
                 let reference = losses::reference(c);
                 // One datum, or a common datum: a `COMMON_DATUM_LIST` of datum reference
-                // elements, each on one datum, with no modifier of the compartment's own.
+                // elements. The compartment's modifiers apply to the whole list.
                 let compartment = match reference.first() {
                     Some(Param::Typed { name, value }) if name == "COMMON_DATUM_LIST" => {
-                        if !losses::members(reference.get(1)).is_empty() {
+                        let elements = value.as_list().ok_or(Skip::DatumReference)?;
+                        if elements.len() < 2 {
                             return Err(Skip::DatumReference);
                         }
-                        let elements = value.as_list().ok_or(Skip::DatumReference)?;
+                        room.take(Self::looked_at(c, ""))?;
                         room.take(elements.len())?;
                         let datums = elements
                             .iter()
@@ -1617,7 +1618,10 @@ impl<'a> Reader<'a> {
                                 self.datum_ref(self.get(e)?, &mut ids, room)
                             })
                             .collect::<Why<Vec<_>>>()?;
-                        Compartment(datums)
+                        Compartment {
+                            references: datums,
+                            modifiers: self.held_datum_modifiers(c),
+                        }
                     }
                     _ => self.datum_ref(c, &mut ids, room)?.into(),
                 };

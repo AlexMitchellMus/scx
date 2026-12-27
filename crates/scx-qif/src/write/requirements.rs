@@ -256,7 +256,7 @@ impl<'a> Lost<'a> {
                 let mut all = frames
                     .iter()
                     .flat_map(|t| t.datums.iter())
-                    .flat_map(|c| &c.0);
+                    .flat_map(|c| &c.references);
                 all.any(|d| of.contains(d.letters.as_str()))
             };
             if named(&datums) {
@@ -560,10 +560,13 @@ impl<'a> Work<'a, '_> {
         let mut said = Vec::with_capacity(datums.len());
         for c in datums {
             let mut each = BTreeSet::new();
-            if c.0.is_empty() || !c.0.iter().all(|d| each.insert(&d.letters)) {
+            if c.references.is_empty() || !c.references.iter().all(|d| each.insert(&d.letters)) {
                 return Err(RequirementCause::Compartment.into());
             }
-            for d in &c.0 {
+            if !c.modifiers.is_empty() {
+                return Err(Omission::Unsaid(Unsaid::DatumModifier).into());
+            }
+            for d in &c.references {
                 let DatumRef {
                     letters: _,
                     modifiers,
@@ -578,9 +581,10 @@ impl<'a> Work<'a, '_> {
                     return Err(Omission::Datum.into());
                 }
             }
-            let each =
-                c.0.iter()
-                    .map(|d| (d.letters.as_str(), material(d.material())));
+            let each = c
+                .references
+                .iter()
+                .map(|d| (d.letters.as_str(), material(d.material())));
             said.push(each.collect::<Vec<_>>());
         }
         let id = if let Some(id) = self.stated.get(&said) {
@@ -1231,7 +1235,7 @@ fn frame_el(of: &BTreeMap<String, DatumOut>, datums: &[Compartment]) -> El {
         .iter()
         .zip(["PRIMARY", "SECONDARY", "TERTIARY"])
         .map(|(c, rank)| {
-            let datum = match c.0.as_slice() {
+            let datum = match c.references.as_slice() {
                 [one] => simple(one),
                 all => El::new("CompoundDatum")
                     .with("n", all.len().to_string())

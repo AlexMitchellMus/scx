@@ -485,7 +485,7 @@ fn a_position_refers_to_its_datums_in_order() {
         deviation: "H".to_owned(),
         grade: "7".to_owned(),
     });
-    let common = Compartment(vec![DatumRef::new("B"), DatumRef::new("C")]);
+    let common = Compartment::new(vec![DatumRef::new("B"), DatumRef::new("C")]);
     let mut position = tolerance(ToleranceKind::Position, vec![p.hole.clone()], 0.2);
     position.name = " Position  1 ".to_owned();
     position.zone = Zone::Diameter;
@@ -1139,7 +1139,7 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
     };
     let twice = [plain("A"), plain("A")]
         .into_iter()
-        .flat_map(|c| c.0)
+        .flat_map(|c| c.references)
         .collect();
     let mut basic = size(Size::Diameter, vec![p.hole.clone()], 8.0);
     basic.qualifier = Some(Qualifier::Theoretical);
@@ -1200,8 +1200,8 @@ fn a_requirement_that_is_wrong_is_left_out_by_name() {
         (with(fit), "qif_fit"),
         (framed(vec![plain("Z")]), "qif_unknown_datum"),
         (framed(vec![plain("A"); 4]), "qif_too_many_datums"),
-        (framed(vec![Compartment(vec![])]), "qif_compartment"),
-        (framed(vec![Compartment(twice)]), "qif_compartment"),
+        (framed(vec![Compartment::new(vec![])]), "qif_compartment"),
+        (framed(vec![Compartment::new(twice)]), "qif_compartment"),
         (with(basic), "qif_basic_toleranced"),
         (with(patterned), "qif_datum_not_on_a_size"),
         (with(turned(90.0)), "qif_value"),
@@ -1669,6 +1669,15 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         ),
         (
             with(&|t| {
+                t.datums = vec![Compartment {
+                    references: vec![DatumRef::new("A"), DatumRef::new("B")],
+                    modifiers: vec![DatumModifier::Translation],
+                }];
+            }),
+            Unsaid::DatumModifier,
+        ),
+        (
+            with(&|t| {
                 t.items = vec![On {
                     body: 0,
                     item: Item::CentreOf(vec![match p.hole.item {
@@ -1736,7 +1745,10 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             .zip(tolerances.iter().map(|t| t.1)),
     );
     let pmi = Pmi {
-        datums: vec![datum("A", vec![p.bottom.clone()])],
+        datums: vec![
+            datum("A", vec![p.bottom.clone()]),
+            datum("B", vec![p.left.clone()]),
+        ],
         dimensions: dimensions.into_iter().map(|d| d.0).chain([shown]).collect(),
         tolerances: tolerances
             .into_iter()
@@ -1753,8 +1765,8 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         .map(|(r, what)| (r, Omission::Unsaid(what)))
         .collect();
     assert_eq!(got, want);
-    // The datum, the size with a format alone, and the plain position.
-    assert_eq!(w.requirements.len(), 3);
+    // The two datums, the size with a format alone, and the plain position.
+    assert_eq!(w.requirements.len(), 4);
 }
 
 /// A standard of neither ASME nor ISO is named in its own words.

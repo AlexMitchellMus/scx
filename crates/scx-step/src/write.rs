@@ -607,7 +607,8 @@ pub enum Omitted {
     Modifier {
         /// The dimension, or the tolerance, also where the modifier is of a frame below it.
         record: crate::pmi::Record,
-        /// The letters of the datum reference; none for the record's own modifier.
+        /// The letters of the datum reference, empty for a common datum's own modifier.
+        /// `None` for the record's own modifier.
         datum: Option<String>,
         /// The modifier's word.
         word: String,
