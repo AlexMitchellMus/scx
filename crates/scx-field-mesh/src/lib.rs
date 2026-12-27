@@ -12,6 +12,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod adaptive;
+pub mod annular;
 mod contour;
 #[cfg(test)]
 mod contour_tests;

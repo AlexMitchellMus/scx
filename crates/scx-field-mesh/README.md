@@ -67,6 +67,20 @@ the maximum distance from any triangle point to the surface by querying
 each triangle's enclosing box. This can overestimate the error and cannot
 bound the reverse distance. General fields are unsupported for this query.
 
+## Thin annular walls
+
+Use `annular::preview` for a through bore in a Z cylinder or a linear
+annular taper described by the literal graph forms in its API. It reads
+the wall radii from the graph. A cut that stops inside the cylinder, a
+clip that cuts into its side or a graph outside those forms is refused.
+
+Every rim uses the same angles. For a chord on a circle of radius R with
+n equal stations the sag is R(1 − cos(π/n)), at most 5R/n². The station
+count targets both the requested sag and one sixteenth of the radial
+wall at both ends. If both walls meet at one apex, `Preview::pinched`
+is true. The two fans there have distinct indices at the same point.
+Treat that as self-contact even when the indexed closure check passes.
+
 ## Shared work limits
 
 Use `mesh_with_budget`, `mesh_refined_with_budget` or
