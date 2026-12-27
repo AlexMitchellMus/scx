@@ -2,9 +2,7 @@
 //! A countersink shifted sideways can run out on one side of the
 //! hole. Its two closed rims then become two arcs meeting at their
 //! ends. The old seam cannot be stretched into that boundary.
-use super::super::flat::support::{
-    V, add, between, cross, dot, length, mul, plus, scaled, stored, sub,
-};
+use super::super::flat::support::{V, add, cross, dot, length, mul, plus, scaled, stored, sub};
 use super::{Brep, EdgeId, FaceId, FaceSide, Surface};
 use scx_num::expansion::Expansion;
 use scx_num::fmath::hypot;
@@ -103,7 +101,14 @@ pub(super) fn read(
 /// cap changes the cone radius across the rim. Bound that change
 /// over the whole disk, including the offset of the axes. Resolve
 /// a close call by bounding the extreme point on the bore.
-fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring> {
+fn target(
+    w: &Cylinder,
+    c: &Cone,
+    p: &Plane,
+    n: Vec3,
+    zone: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Ring> {
     let z = c.frame().z().as_vec();
     let m = p.frame().z().as_vec();
     let k = c.slope() * c.sense().sign();
@@ -144,11 +149,16 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     if far.lo > radius.hi + band {
         return Some(Ring::Open);
     }
+    // The rounding of the stored places counts, or far from the origin no
+    // move would ever meet the bore.
+    let placed = meet.rounding(w, c, p);
     if lean > 64. * f64::EPSILON {
+        // Along a leaning cap the axes' distance counts by its slope too.
+        let placed = placed * (1. + k.abs() * lean);
         let square = |v| scaled(cross(z, v), Ivl::from(1.).div_ulp(dot(z, z)));
         let q = square(meet.across);
         let t = scaled(square(cross(m, z)), Ivl::from(k).div_ulp(dot(m, z)));
-        let reach = reach(q, t, r)?;
+        let reach = reach(q, t, r, tick)?;
         if add(reach, clearance.into()).hi < radius.lo {
             return Some(Ring::Full);
         }
@@ -156,9 +166,9 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
             return Some(Ring::Open);
         }
         if reach.hi - reach.lo <= slack
-            && reach.lo <= radius.hi
-            && reach.hi >= radius.lo
-            && slack < zone
+            && reach.lo <= radius.hi + placed
+            && reach.hi >= radius.lo - placed
+            && slack + placed < zone
         {
             return Some(Ring::Touch);
         }
@@ -166,10 +176,8 @@ fn target(w: &Cylinder, c: &Cone, p: &Plane, n: Vec3, zone: f64) -> Option<Ring>
     }
     // The projected end is a circle. Do not turn a small overlap
     // into a contact by comparing with the modelling resolution.
-    // The rounding of the stored places counts, or far from the origin no
-    // move would ever meet the bore. What the two lengths are not known
-    // by must be less than that, or their overlap says nothing.
-    let placed = meet.rounding(w, c, p);
+    // What the two lengths are not known by must be less than the rounding
+    // of the places, or their overlap says nothing.
     let known = (far.hi - far.lo) + (radius.hi - radius.lo) <= placed;
     let meets = far.lo <= radius.hi + placed && far.hi >= radius.lo - placed;
     if known && meets && slack + placed < zone {
@@ -186,6 +194,8 @@ struct Meet {
     height: Ivl,
     /// From the cone's point to the meeting place, crossed with the cone's axis.
     across: V,
+    /// From the cone's point to the meeting place.
+    gap: V,
     /// The meeting place itself.
     at: [f64; 3],
 }
@@ -215,11 +225,13 @@ impl Meet {
             |a: &Expansion, b: &Expansion, c: &Expansion, d: &Expansion| a.mul(b).sub(&c.mul(d));
         let across = [minor(y, l, u, j), minor(u, i, x, l), minor(x, j, y, i)];
         let by = by.enclosure();
-        let [x, y, u] = gap.map(|g| g.enclosure().div_ulp(by).mid());
+        let gap = gap.map(|g| g.enclosure().div_ulp(by));
+        let [x, y, u] = gap.map(|g| g.mid());
         let o = cone.origin();
         Self {
             height,
             across: across.map(|g| g.enclosure().div_ulp(by)),
+            gap,
             at: [o.x + x, o.y + y, o.z + u],
         }
     }
@@ -256,12 +268,13 @@ impl Meet {
 /// maximum from above. Evaluating the original function at that same
 /// direction bounds it from below. Iteration just tightens the bounds:
 /// no decision relies on convergence.
-fn reach(q: V, t: V, r: Ivl) -> Option<Ivl> {
+fn reach(q: V, t: V, r: Ivl, tick: &mut dyn FnMut() -> Option<()>) -> Option<Ivl> {
     let constant = add(1.0.into(), dot(t, t));
     let offset = dot(q, t);
     let mut s = Ivl::from(1.);
     let mut best = Ivl::whole();
     for _ in 0..12 {
+        tick()?;
         let axis = plus(q, scaled(t, r.div_ulp(s)));
         let size = length(axis);
         if !size.is_finite() || size.lo <= 0. {
@@ -311,15 +324,13 @@ fn split_at_seam(b: &Brep, mouth: &Mouth, tick: &mut dyn FnMut() -> Option<()>) 
 /// cone to meeting the cylinder directly, even with both rims open.
 /// The lower chain must then split or rejoin at the seam.
 fn seam_on_cone(w: &Cylinder, c: &Cone, p: &Plane, zone: f64) -> Option<bool> {
-    let base = c.frame().origin();
     let z = stored(c.frame().z().as_vec());
     let m = stored(p.frame().z().as_vec());
     let axis = stored(w.frame().z().as_vec());
-    let at = plus(
-        between(base, w.frame().origin()),
-        scaled(stored(w.frame().x().as_vec()), w.radius().mm().into()),
-    );
-    let h = sub(dot(between(base, p.frame().origin()), m), dot(at, m)).div_ulp(dot(axis, m));
+    // From where the axis meets the cap, out to the seam and along it.
+    let out = scaled(stored(w.frame().x().as_vec()), w.radius().mm().into());
+    let at = plus(Meet::new(w, c, p).gap, out);
+    let h = sub(0.0.into(), dot(out, m)).div_ulp(dot(axis, m));
     let point = plus(at, scaled(axis, h));
     let k = c.slope() * c.sense().sign();
     let radius = add(c.radius().mm().into(), mul(dot(point, z), k.into()));
@@ -368,7 +379,7 @@ pub(super) fn event(
         return None;
     }
     let (_, n) = crate::thin::outward_plane(b.face(lid)?)?;
-    let next = target(w, c, p, n, b.resolution().zone().mm())?;
+    let next = target(w, c, p, n, b.resolution().zone().mm(), tick)?;
     if mouth.state == next {
         if next != Ring::Open || wall.is_none() {
             return None;
@@ -412,7 +423,7 @@ mod tests {
                 Sense::Forward,
             );
             let p = Plane::new(at(cap, 0.));
-            target(&w, &c.unwrap(), &p, Vec3::Z, 1e-5)
+            target(&w, &c.unwrap(), &p, Vec3::Z, 1e-5, &mut || Some(()))
         };
         let far = 1_073_741_824.;
         for (step, places) in [
@@ -442,7 +453,7 @@ mod tests {
             let at = |x: f64| Frame::new(Point3::new(x, 0., 0.), Vec3::Z, Vec3::X).unwrap();
             let turn = core::f64::consts::FRAC_PI_4;
             let c = Cone::new(at(d), mm(3.5), turn, Sense::Forward).unwrap();
-            target(&w, &c, &Plane::new(at(0.)), Vec3::Z, 1e-5)
+            target(&w, &c, &Plane::new(at(0.)), Vec3::Z, 1e-5, &mut || Some(()))
         };
         assert!(told(0.5).is_none());
         assert!(matches!(told(0.5 + step), Some(Ring::Touch)));
@@ -473,7 +484,7 @@ mod tests {
             let turn = core::f64::consts::FRAC_PI_4;
             let c = Cone::new(at(Point3::new(0., 0., d)), mm(3.5), turn, Sense::Forward).unwrap();
             let p = Plane::new(at(cap));
-            target(&w, &c, &p, p.frame().z().as_vec(), 1e-5)
+            target(&w, &c, &p, p.frame().z().as_vec(), 1e-5, &mut || Some(()))
         };
         let o = Point3::ORIGIN;
         let (a, b) = (1_073_741_824., 1_048_576.);
@@ -513,7 +524,7 @@ mod tests {
                 let turn = core::f64::consts::FRAC_PI_4;
                 let c = Cone::new(put(x * d, 1.), mm(3.5), turn, Sense::Forward).unwrap();
                 let p = Plane::new(put(cap, flip(i % 3 == 1)));
-                target(&w, &c, &p, z, 1e-5)
+                target(&w, &c, &p, z, 1e-5, &mut || Some(()))
             };
             let near = Vec3::new(0., 0., 0.);
             // As stored: a frame makes its axis unit again.
