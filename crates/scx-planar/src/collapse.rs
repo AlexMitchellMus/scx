@@ -61,163 +61,321 @@ pub fn is_short(s: &Segment, near: f64) -> bool {
     }
 }
 
+/// A segment that is left, as the walk over a loop's joints has it.
+#[derive(Clone, Copy)]
+struct Kept {
+    /// As it is now: one a sliver was cut from, or whose end met such a cut, is no longer as given.
+    now: Segment,
+    /// As it was given.
+    was: Segment,
+    /// A removed run follows it: its joint is still to be looked at.
+    run: bool,
+    /// The joint after it is where a sliver was, whose two ends may have stood too far apart.
+    sliver: bool,
+}
+
 /// `loop_`'s segments less those no longer than `near` (the chains of them whole), and less the
 /// sliver such a removal leaves: where the two lines either side of what was removed run back
 /// along each other within `near`, the shorter is gone and the longer is cut where the shorter
 /// began (a strip no wider than `near` and its short end are both within the resolution, and
-/// a region could not hold the two sides touching). Where both go, their neighbours are made to
-/// meet if the sliver's ends stood further apart than `near`, where that leaves every point within
-/// `near` of the loop as it was ([`met`]); else the joint stays open. A loop of no short segment
-/// comes back as it is.
+/// a region could not hold the two sides touching). Where the sliver's ends stood further apart
+/// than `near`, its neighbours are then made to meet if that is within `near` of the loop as given
+/// ([`meet`]); else the joint stays open. A loop of no short segment comes back as it is.
 #[must_use]
 pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
     if !loop_.iter().any(|s| is_short(s, near)) {
         return loop_;
     }
-    // (segment, whether a removed run follows it)
-    let mut kept: Vec<(Segment, bool)> = Vec::new();
+    let mut kept: Vec<Kept> = Vec::new();
     let loop_first_short = loop_.first().is_some_and(|s| is_short(s, near));
     for s in loop_ {
         if is_short(&s, near) {
             if let Some(last) = kept.last_mut() {
-                last.1 = true;
+                last.run = true;
             }
         } else {
-            kept.push((s, false));
+            kept.push(Kept {
+                now: s,
+                was: s,
+                run: false,
+                sliver: false,
+            });
         }
     }
     // The loop is cyclic: a run removed before the first kept segment follows the last.
     if loop_first_short && let Some(last) = kept.last_mut() {
-        last.1 = true;
+        last.run = true;
     }
-    while let Some(k) = kept.iter().position(|x| x.1) {
+    while let Some(k) = kept.iter().position(|x| x.run) {
         // turned so that the joint's two segments are the last and the first
         kept.rotate_left(k + 1);
-        let (Some(&(a, _)), Some(&(b, _))) = (kept.last(), kept.first()) else {
+        let (Some(&a), Some(&b)) = (kept.last(), kept.first()) else {
             break;
         };
-        let found = (kept.len() > 2).then(|| sliver(&a, &b, near)).flatten();
+        let found = (kept.len() > 2)
+            .then(|| sliver(&a.now, &b.now, near))
+            .flatten();
         match found {
             Some(Sliver::A(cut)) => {
                 // `a` goes and `b` starts where it began; the joint before `a` is one now
                 kept.pop();
                 if let Some(first) = kept.first_mut() {
-                    first.0 = cut;
+                    first.now = cut;
                 }
-                if let Some((before, _)) = kept.pop() {
+                if let Some(before) = kept.pop() {
                     // the joint, made to meet where `b` now starts
-                    let moved = before.moved_to([before.start(), cut.start()]);
-                    kept.extend(moved.segments().iter().map(|&s| (s, false)));
+                    let moved = before.now.moved_to([before.now.start(), cut.start()]);
+                    kept.extend(moved.segments().iter().map(|&now| Kept {
+                        now,
+                        run: false,
+                        sliver: false,
+                        ..before
+                    }));
                 }
                 if let Some(before) = kept.last_mut() {
-                    before.1 = true;
+                    before.run = true;
                 }
             }
-            Some(Sliver::B(mut cut)) => {
+            Some(Sliver::B(cut)) => {
                 kept.remove(0);
-                if let Some(first) = kept.first_mut() {
-                    if let Segment::Line { end, .. } = first.0 {
-                        first.0 = Segment::line(cut.end(), end);
-                    } else if let Some((met, _)) = met(&cut, &first.0, near) {
-                        // a curved neighbour stays as it is, and the cut meets its start
-                        cut = met;
-                    }
+                // (a curved neighbour stays as it is, and the cut may have to meet its start)
+                if let Some(first) = kept.first_mut()
+                    && let Segment::Line { end, .. } = first.now
+                {
+                    first.now = Segment::line(cut.end(), end);
                 }
                 if let Some(last) = kept.last_mut() {
-                    *last = (cut, true);
+                    *last = Kept {
+                        now: cut,
+                        run: true,
+                        sliver: true,
+                        ..a
+                    };
                 }
             }
             Some(Sliver::Both) => {
                 kept.pop();
                 kept.remove(0);
-                if kept.len() >= 2
-                    && let Some(&(last, _)) = kept.last()
-                    && let Some((first, _)) = kept.first_mut()
-                    && let Some((moved, next)) = met(&last, first, near)
-                {
-                    *first = next;
-                    if let Some(last) = kept.last_mut() {
-                        last.0 = moved;
-                    }
-                }
                 if let Some(before) = kept.last_mut() {
-                    before.1 = true;
+                    before.run = true;
+                    before.sliver = true;
                 }
             }
             None => {
                 if let Some(last) = kept.last_mut() {
-                    last.1 = false;
+                    last.run = false;
                 }
             }
         }
     }
-    kept.into_iter().map(|(s, _)| s).collect()
+    meet(&mut kept, near);
+    kept.into_iter().map(|x| x.now).collect()
 }
 
-/// `last` and `first` made to meet, where the sliver between them left them apart by more than
+/// Makes the segments beside each dropped sliver meet, where it left them apart by more than
 /// [`Region::new`] closes and no more than its own two ends can be, `near` along it and `near`
-/// across. `None` where they are as they should be: joined by [`Region::new`] itself, or further
-/// apart than that, or not to be joined with every point of the segment that moves proved within
-/// `near` of the loop. Those stay open, and [`Region::new`] names the joint.
+/// across ([`joined`] says how).
 ///
-/// - Two lines meet half way, so each end moves by at most `near / sqrt(2)`.
-/// - Beside a curve a line alone moves, to the curve's end, by up to `sqrt(2) near` but at most
-///   `near` across itself ([`line_reaches`]).
-/// - Of an arc and the curve after it the arc's end moves, about its own centre
-///   ([`arc_reaches`]).
-/// - Any other curve before a curve stays, and the joint open: its end would move by more than
-///   `near`, and its end tangent says nothing of how far the rest of it goes.
-fn met(last: &Segment, first: &Segment, near: f64) -> Option<(Segment, Segment)> {
-    let (from, to) = (last.end(), first.start());
+/// A segment may have such a joint at both its ends. So the joints are all answered from the
+/// segments as they stand, whichever is first in the loop, and every segment that moves is then
+/// held to the loop as given, with both its ends moved ([`stays`]). One not proved within `near` of
+/// it over its whole length keeps its ends, and the joints there stay open for [`Region::new`] to
+/// name.
+fn meet(kept: &mut [Kept], near: f64) {
+    let n = kept.len();
+    if n < 2 {
+        return;
+    }
     let reach = near * (1.0 + 1e-9);
+    let mut joints: Vec<Option<Joined>> = kept
+        .iter()
+        .zip(kept.iter().cycle().skip(1))
+        .map(|(last, first)| {
+            last.sliver
+                .then(|| joined(last, first, near, reach))
+                .flatten()
+        })
+        .collect();
+    // Each round opens a joint, so there are no more rounds than joints.
+    while joints.iter().any(Option::is_some) {
+        let before = joints.iter().cycle().skip(n - 1);
+        let next = kept
+            .iter()
+            .cycle()
+            .skip(1)
+            .zip(joints.iter().cycle().skip(1));
+        let off: Vec<bool> = kept
+            .iter()
+            .zip(before.zip(&joints))
+            .zip(next)
+            .map(|((k, (before, after)), (next, _))| {
+                let start = before.and_then(|j| j.start);
+                let end = after.and_then(|j| j.end);
+                if start.is_none() && end.is_none() {
+                    return false;
+                }
+                // the reader's own move at the other end, which comes after
+                let read = || {
+                    let to = next.now.start();
+                    (after.is_none() && joint_closes(k.now.end(), to, near)).then_some(End {
+                        at: to,
+                        given: false,
+                    })
+                };
+                !stays(k, start, end.or_else(read), reach)
+            })
+            .collect();
+        if !off.contains(&true) {
+            break;
+        }
+        for (i, _) in off.iter().enumerate().filter(|(_, off)| **off) {
+            for k in [i, (i + n - 1) % n] {
+                if let Some(j) = joints.get_mut(k) {
+                    *j = None;
+                }
+            }
+        }
+    }
+    let starts: Vec<Option<End>> = (0..n)
+        .map(|i| joints.get((i + n - 1) % n).copied().flatten()?.start)
+        .collect();
+    for ((k, start), after) in kept.iter_mut().zip(starts).zip(&joints) {
+        let ends = [
+            start.map_or_else(|| k.now.start(), |e| e.at),
+            after
+                .and_then(|j| j.end)
+                .map_or_else(|| k.now.end(), |e| e.at),
+        ];
+        if ends != [k.now.start(), k.now.end()] {
+            k.now = k.now.with_ends(ends);
+        }
+    }
+}
+
+/// Where an end is put.
+#[derive(Clone, Copy)]
+struct End {
+    at: Point2,
+    /// Whether that is a point of the loop as given.
+    given: bool,
+}
+
+/// How a joint is closed: where the segment before it ends and the one after it starts, `None` for
+/// one that stays.
+#[derive(Clone, Copy)]
+struct Joined {
+    end: Option<End>,
+    start: Option<End>,
+}
+
+/// How `last` and `first` are made to meet; `None` where [`Region::new`] closes them itself, where
+/// they are further apart than a sliver's two ends, and where neither can move:
+///
+/// - two lines meet half way;
+/// - beside a curve a line alone moves, to the curve's end;
+/// - of an arc and the curve after it the arc's end moves, about its own centre;
+/// - any other curve before a curve stays: its end would move by more than `near`, and its end
+///   tangent says nothing of how far the rest of it goes.
+fn joined(last: &Kept, first: &Kept, near: f64, reach: f64) -> Option<Joined> {
+    let (from, to) = (last.now.end(), first.now.start());
     if joint_closes(from, to, near) || from.distance(to) > core::f64::consts::SQRT_2 * reach {
         return None;
     }
-    match (*last, *first) {
-        (Segment::Line { start, .. }, Segment::Line { end, .. }) => {
-            let mid = from + (to - from) * 0.5;
-            Some((Segment::line(start, mid), Segment::line(mid, end)))
+    let (end, start) = match (last.now, first.now) {
+        (Segment::Line { .. }, Segment::Line { .. }) => {
+            let mid = End {
+                at: from + (to - from) * 0.5,
+                given: false,
+            };
+            (Some(mid), Some(mid))
         }
-        (_, Segment::Line { end, .. }) => {
-            line_reaches(end, to, from, reach).then(|| (*last, Segment::line(from, end)))
+        (_, Segment::Line { .. }) => {
+            let given = from == last.was.end();
+            (None, Some(End { at: from, given }))
         }
-        (Segment::Line { start, .. }, _) => {
-            line_reaches(start, from, to, reach).then(|| (Segment::line(start, to), *first))
+        (Segment::Line { .. } | Segment::Arc { .. }, _) => {
+            let given = to == first.was.start();
+            (Some(End { at: to, given }), None)
         }
-        (
-            Segment::Arc {
-                centre,
-                start,
-                sense,
-                ..
-            },
-            _,
-        ) => arc_reaches(centre, [start, from, to], sense, reach)
-            .then(|| (Segment::arc(centre, start, to, sense), *first)),
-        _ => None,
+        _ => return None,
+    };
+    Some(Joined { end, start })
+}
+
+/// Whether every point of `k`, its ends put at `start` and `end` where there is one, is proved
+/// within `reach` of `k` as given or of a point of the loop as given.
+fn stays(k: &Kept, start: Option<End>, end: Option<End>, reach: f64) -> bool {
+    let own = |at| End { at, given: false };
+    let ends = [
+        start.unwrap_or_else(|| own(k.now.start())),
+        end.unwrap_or_else(|| own(k.now.end())),
+    ];
+    match (k.was, k.now) {
+        (Segment::Line { start, end }, Segment::Line { .. }) => {
+            line_stays([start, end], ends, reach)
+        }
+        (Segment::Arc { .. }, Segment::Arc { .. }) => {
+            let [s, e] = ends;
+            s.at == k.was.start() && e.given && arc_stays(&k.was, e.at, reach)
+        }
+        _ => false,
     }
 }
 
-/// Whether the line from `held` to `from`, its end put at `to` instead, stays within `reach` of
-/// where it was and of `to`, no further from `from` than `sqrt(2) reach`: `to` is within `reach`
-/// of the line. Past the old end a point of the new line is in the box of `from` and `to` along
-/// and across the line, and no point of that box is further than `reach` from both.
-fn line_reaches(held: Point2, from: Point2, to: Point2, reach: f64) -> bool {
-    let along = from - held;
-    (to - from).cross(along).abs() <= reach * along.length()
+/// [`stays`] of the line `was`, put between `ends`. In the frame of `was`, its start the origin, the
+/// line is no further across than its two ends are. Where it runs on past an end of `was`, its points
+/// are within `reach` of that end if the new end is; else the new end has to be a point of the loop,
+/// and the point as far from the one as from the other is the furthest from both.
+fn line_stays(was: [Point2; 2], ends: [End; 2], reach: f64) -> bool {
+    let [origin, far] = was;
+    let along = far - origin;
+    let len = along.length();
+    if len <= 0.0 {
+        return false;
+    }
+    let u = along * (1.0 / len);
+    let [a, b] = ends.map(|e| {
+        let d = e.at - origin;
+        Vec2::new(d.dot(u), u.cross(d))
+    });
+    if a.y.abs() > reach || b.y.abs() > reach || a.x >= b.x || a.x > len || b.x < 0.0 {
+        return false;
+    }
+    let past = |old: Vec2, new: Vec2, other: Vec2, given: bool| {
+        let w = new - old;
+        if w.length() <= reach {
+            return true;
+        }
+        // where the line passes the old end
+        let q = new + (other - new) * ((new.x - old.x) / (new.x - other.x));
+        let (half, at) = (0.5 * w.dot(w), (q - old).dot(w));
+        given
+            && (at >= half
+                || (q - old + (new - q) * ((half - at) / (2.0 * half - at))).length() <= reach)
+    };
+    let [ga, gb] = ends.map(|e| e.given);
+    (a.x >= 0.0 || past(Vec2::new(0.0, 0.0), a, b, ga))
+        && (b.x <= len || past(Vec2::new(len, 0.0), b, a, gb))
 }
 
-/// Whether the arc about `centre` from `start` to `from`, its end put at `to` instead, stays within
-/// `reach` of where it was and of `to`, and turns the way it did: it neither loses its sweep nor
-/// gains a whole turn.
+/// [`stays`] of the arc `was`, its end put at `to`, a point of the loop: it turns about its centre
+/// the way it did, and neither loses its sweep nor gains a whole turn.
 ///
 /// Over the angles it had, a point moves by no more than the radii differ. Past them the arc is in
-/// the box `[0, l] x [0, h]` of angle and radius that has `from` and `to` at opposite corners (`l`
-/// the angle at the greatest radius, so no distance is longer than it is in the box), and no point
-/// of a box is further than `(l^2 + h^2) / (2 max(l, h))` from the nearer of the two.
-fn arc_reaches(centre: Point2, ends: [Point2; 3], sense: Sense, reach: f64) -> bool {
-    let [start, from, to] = ends;
-    let [r0, r1, r2] = ends.map(|q| q.distance(centre));
+/// the box `[0, l] x [0, h]` of angle and radius that has its old end and `to` at opposite corners
+/// (`l` the angle at the greatest radius, so no distance is longer than it is in the box), and no
+/// point of a box is further than `(l^2 + h^2) / (2 max(l, h))` from the nearer of the two.
+fn arc_stays(was: &Segment, to: Point2, reach: f64) -> bool {
+    let Segment::Arc {
+        centre,
+        start,
+        end: from,
+        sense,
+    } = *was
+    else {
+        return false;
+    };
+    let [r0, r1, r2] = [start, from, to].map(|q| q.distance(centre));
     let (u, v) = (from - centre, to - centre);
     let turn = sense.sign() * scx_num::fmath::atan2(u.cross(v), u.dot(v));
     let sweep = |end| sense.sign() * arc_sweep(centre, start, end, sense);
@@ -316,6 +474,20 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    /// The two either side of a sliver, made to meet; `None` where they stay as they are.
+    fn met(last: &Segment, first: &Segment, near: f64) -> Option<(Segment, Segment)> {
+        let kept = |s: &Segment, sliver| Kept {
+            now: *s,
+            was: *s,
+            run: false,
+            sliver,
+        };
+        let mut pair = [kept(last, true), kept(first, false)];
+        meet(&mut pair, near);
+        let [a, b] = pair.map(|k| k.now);
+        ((a, b) != (*last, *first)).then_some((a, b))
     }
 
     #[test]
@@ -707,5 +879,69 @@ mod tests {
         let whole = Segment::arc(p(0.0, r), at(0.5, 0.0), at(-0.7, 0.0), Sense::Forward);
         let on = Segment::cubic(at(0.6, 0.2), p(1.0, -3.0), p(2.0, -5.0), p(5.0, -9.0));
         assert!(met(&whole, &on, near).is_none());
+    }
+
+    /// Two slivers with one line between them, the reviewer's loop: its left end meets an arc 0.995
+    /// zones above it, its right end another 1.12 above. Each is within the zone of the line the
+    /// other move leaves, but its middle would be 1.0575 off the line as given. It stays open from
+    /// every start and both ways round; with the right arc at 0.995 too it is read from each.
+    #[test]
+    fn a_line_moved_at_both_ends_is_held_to_where_it_was() {
+        let res = Resolution::DEFAULT;
+        let t = res.zone().mm();
+        let q = |x: f64, y: f64| p(x * t, y * t);
+        for (h, read) in [(1.12, false), (0.995, true)] {
+            let corners = [
+                q(0.8, 0.995),
+                q(-10.0, 0.995),
+                q(-10.0, 0.0),
+                q(0.0, 0.0),
+                q(6.0, 0.0),
+                q(15.8, -1.9),
+                q(15.8 + 0.18, -1.9 + 0.93),
+                q(5.2, h),
+            ];
+            let mut loop_ = vec![Segment::arc(
+                q(-4.2, 0.995),
+                q(-4.2, 5.995),
+                corners[0],
+                Sense::Reversed,
+            )];
+            loop_.extend(corners.windows(2).map(|c| Segment::line(c[0], c[1])));
+            let top = q(10.2, h + 5.0);
+            loop_.push(Segment::arc(q(10.2, h), corners[7], top, Sense::Reversed));
+            loop_.push(Segment::line(top, q(-4.2, 5.995)));
+            assert_eq!(loop_.len(), 10);
+            let back: Vec<Segment> = loop_.iter().rev().map(Segment::reversed).collect();
+            for l in [loop_, back] {
+                for k in 0..l.len() {
+                    let mut l = l.clone();
+                    l.rotate_left(k);
+                    let got = Region::new_collapsing(l, Vec::new(), res);
+                    if !read {
+                        assert!(matches!(got, Err(PlanarError::Open { .. })), "{k}: {got:?}");
+                        continue;
+                    }
+                    let region = got.expect("closes");
+                    let ends = [corners[0], corners[7]];
+                    let between =
+                        |s: &&Segment| ends.contains(&s.start()) && ends.contains(&s.end());
+                    assert_eq!(region.outer().segments().iter().filter(between).count(), 1);
+                }
+            }
+        }
+    }
+
+    /// Far off, the point half way between two ends can round onto one of them, and the other line
+    /// would take the whole gap: it is the stored point that is asked.
+    #[test]
+    fn a_middle_that_rounds_onto_an_end_leaves_the_joint_open() {
+        let near = 1e-5;
+        let o = f64::from(2_u32.pow(31)) * 16.0 + 100.0;
+        let ulp = f64::from(2_u32.pow(17)).recip();
+        let last = Segment::line(p(o - 10.0, o), p(o, o));
+        let first = Segment::line(p(o - ulp, o + ulp), p(o - ulp, o + 10.0));
+        assert!(last.end().distance(first.start()) > near);
+        assert!(met(&last, &first, near).is_none());
     }
 }
