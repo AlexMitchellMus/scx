@@ -16,7 +16,7 @@ use scx_curve::{Circle, Curve};
 use scx_make::{
     FrameError, MakeError, Path, PathFrame, Piece, Rotation, Shape, is_smooth_joint, sweep,
 };
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -77,7 +77,8 @@ impl Disc {
     ///
     /// # Errors
     ///
-    /// The fault of a curve; [`BuildError::Directrix`] at the curve that a disc is not swept along,
+    /// The fault of a curve; [`BuildError::Exhausted`] past `work` and [`BuildError::Cancelled`] once
+    /// the caller's stop is set; [`BuildError::Directrix`] at the curve that a disc is not swept along,
     /// that starts at a corner, or that the disc reaches the centre of; and [`BuildError::Solid`]
     /// where the curves are apart, or too many, or come back so near that the solid would meet
     /// itself.
@@ -96,6 +97,8 @@ impl Disc {
         let (radius, _) = self.radii;
         let (mut stretches, ends) =
             directrix::part(ex, context, self.directrix, self.span, radius, cx, work)?;
+        // Each is gone through a few times more, and then no more than a path has.
+        charge(stretches.len(), cx.stop, work)?;
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.
         let mut passed = 0.0;
@@ -163,8 +166,11 @@ impl Disc {
                 return Err(fault(of(0), corner));
             }
             if pieces.len() > 1 {
-                let clear = closed::keeps_clear(&pieces, radius, zone);
-                clear.map_err(|why| solid(MakeError::Refused(why)))?;
+                for third in 0..closed::THIRDS {
+                    charge(pieces.len(), cx.stop, work)?;
+                    let clear = closed::keeps_clear(&pieces, radius, zone, third);
+                    clear.map_err(|why| solid(MakeError::Refused(why)))?;
+                }
             }
         }
         Ok((path, moved))
@@ -191,6 +197,13 @@ impl Disc {
         let plain = PathFrame::Shaped(Shape::PLAIN);
         Ok(sweep(&region, &start, path, &plain, cx)?.body)
     }
+}
+
+/// Charges `n` things to `work` before they are gone through, unless the caller has set `stop`.
+fn charge(n: usize, stop: &Stop, work: &mut Budget) -> Result<(), BuildError> {
+    stop.check().map_err(|_| BuildError::Cancelled)?;
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    work.charge(n).map_err(BuildError::Exhausted)
 }
 
 /// How far any point of a disc of `radius` goes along `piece` at most (mm), where that is straight or

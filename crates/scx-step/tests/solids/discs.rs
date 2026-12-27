@@ -1010,3 +1010,107 @@ fn a_disc_that_is_none() {
 #42=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#41)";
     assert_eq!(fault(&beside(own)).name(), "cycle");
 }
+
+/// Out in all three directions, with ends; and round a cube back to the start, where the walls meet
+/// although the way there turns the disc about itself.
+#[test]
+fn a_tube_out_of_any_plane() {
+    /// The lines `long` and the quarters of radius 5 between them, each on the next of the ways.
+    fn ways(d: &mut Drawing, long: &[f64], closed: bool) -> (u64, [f64; 2]) {
+        let back = |v: [f64; 3]| v.map(|c| -c);
+        let all = [X, Y, Z, back(X), back(Y), back(Z)];
+        let on = |p: [f64; 3], v: [f64; 3], by: f64| [0, 1, 2].map(|k| p[k] + by * v[k]);
+        let (mut at, mut of, mut to) = ([0.0; 3], Vec::new(), 0.0);
+        for (k, &long) in long.iter().enumerate() {
+            let (way, next) = (all[k], all[(k + 1) % 6]);
+            let end = on(at, way, long);
+            of.push((d.polyline(&[at, end]), true));
+            to += 1.0;
+            if closed || k + 1 < 3 {
+                let centre = on(end, next, 5.0);
+                let circle = d.circle(centre, back(next), way, 5.0);
+                of.push((d.trimmed(circle, 0.0, FRAC_PI_2), true));
+                to += FRAC_PI_2;
+                at = on(centre, way, 5.0);
+            }
+        }
+        (d.composite(&of, closed), [0.0, to])
+    }
+    let mut d = Drawing::new(PLAIN);
+    let (of, span) = ways(&mut d, &[10.0, 7.0, 15.0], false);
+    let got = read(&spoilt(&d, of, TUBE, span));
+    let b = got.built.iter().find(|b| b.entity == 40).unwrap();
+    let full = run(|cx| check(&b.body, cx, Scope::Full)).unwrap();
+    assert!(
+        full.list.is_empty() && b.notes.is_empty(),
+        "{full:?} {:?}",
+        b.notes
+    );
+    let volume = 3.0 * PI * (32.0 + 5.0 * PI);
+    near(measure(&b.body).volume, volume, volume, "three ways");
+
+    // The cube is 20 wide, its corner (-5, 0, 0).
+    let round = Known {
+        faces: 24,
+        along: 60.0 + 15.0 * PI,
+        ends: false,
+        centroid: [5.0, 10.0, 10.0],
+    };
+    swept("round a cube", |d| ways(d, &[10.0; 6], true), TUBE, &round);
+}
+
+/// Lines that each lean from the one before by less than is a corner, but by 1e-3 mm at the rim in all:
+/// they are not made one line, as that moves the last too far, and the solid is refused. Its last wall
+/// would not be square to its end.
+#[test]
+fn many_that_lean_a_little() {
+    let mut d = Drawing::new(PLAIN);
+    let (mut points, mut way) = (vec![[0.0; 3]], 0.0);
+    for k in 0..100 {
+        let [x, y, z] = points[k];
+        points.push([x + cos(way), y + sin(way), z]);
+        way += 4.9e-6;
+    }
+    let of = d.polyline(&points);
+    let why = unbuilt(&spoilt(&d, of, (2.0, None), [0.0, 100.0]));
+    assert!(
+        matches!(why, BuildError::Solid { entity: 40, .. }),
+        "{why:?}"
+    );
+    assert_eq!(why.name(), "pcurve");
+}
+
+/// The curves a disc is swept along are gone through on the budget of the build, and not at all once
+/// the caller has set its stop: 4,000 lines, more than a path has.
+#[test]
+fn a_directrix_on_the_budget() {
+    let mut d = Drawing::new(PLAIN);
+    let line = d.polyline(&[[0.0; 3], [1.0, 0.0, 0.0]]);
+    let of = d.composite(&vec![(line, true); 4000], false);
+    let ex = exchange(&part(
+        Unit::Mm,
+        "#40",
+        &(PLAIN.records() + &d.disc(40, of, TUBE, [0.0, 4000.0])),
+    ));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let body = read.bodies.iter().find(|b| b.entity == 40).unwrap();
+    let build = |budget: u64, stopped: bool| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(budget));
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let why = scx_step::build(&ex, body, cx).unwrap_err();
+        (why.kind(), scratch.charged())
+    };
+    let (kind, spent) = build(u64::MAX, false);
+    assert_eq!(kind, ErrorKind::Refused);
+    assert!(spent >= 8000, "{spent}");
+    for budget in [1, 100, 3999, 6000] {
+        let (kind, spent) = build(budget, false);
+        assert_eq!(kind, ErrorKind::Exhausted, "{budget}");
+        assert!(spent > budget, "{budget}: {spent}");
+    }
+    assert_eq!(build(u64::MAX, true).0, ErrorKind::Cancelled);
+}

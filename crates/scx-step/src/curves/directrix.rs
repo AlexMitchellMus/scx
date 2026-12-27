@@ -92,7 +92,8 @@ impl Stretch {
 ///
 /// # Errors
 ///
-/// The fault of a curve that is not made, or [`BuildError::Directrix`].
+/// The fault of a curve that is not made, or [`BuildError::Directrix`]; [`BuildError::Exhausted`] past
+/// the budget, and [`BuildError::Cancelled`] once the caller's stop is set.
 pub(crate) fn part(
     ex: &Exchange,
     context: &Resolved,
@@ -146,6 +147,20 @@ fn under(mut c: &FileCurve) -> (&FileCurve, bool) {
 }
 
 impl Directrix<'_> {
+    /// Charges `n` more things that are gone through, before they are.
+    fn step(&mut self, n: usize, cx: &Cx<'_>) -> Made<()> {
+        if cx.stop.is_set() {
+            return Err(BuildError::Cancelled.into());
+        }
+        let Some(budget) = &mut self.work.budget else {
+            return Ok(());
+        };
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        budget
+            .charge(n)
+            .map_err(|e| BuildError::Exhausted(e).into())
+    }
+
     fn part(&mut self, id: u64, span: [f64; 2], cx: &mut Cx<'_>) -> Made<(Vec<Stretch>, f64)> {
         let e = get(self.work.ex, id)?;
         // Whether it counts from its first knot. All that is made of others counts from zero.
@@ -239,11 +254,14 @@ impl Directrix<'_> {
     ) -> Made<f64> {
         let ex = self.work.ex;
         let e = get(ex, id)?;
+        self.step(1, cx)?;
         if let Some(name) = COMPOSITE.into_iter().find(|n| e.has(n)) {
             if depth >= MAX_DEPTH {
                 let why = wrong(e, id, DEEP);
                 return Err(Fault::Deep(BuildError::Malformed(Box::new(why))));
             }
+            let listed = e.record(name).and_then(|p| p.get(1)?.as_list());
+            self.step(listed.map_or(0, <[_]>::len), cx)?;
             let mut segments = self.work.list(id, name, 1)?;
             if !up {
                 segments.reverse();
@@ -292,6 +310,7 @@ impl Directrix<'_> {
         for Drawn { piece, .. } in run {
             self.work.follow(weight(bounded::made_of(&piece)))?;
             for range in straight(&piece) {
+                self.step(1, cx)?;
                 self.work.follow(1)?;
                 let params = range.length() * rate;
                 length += params;

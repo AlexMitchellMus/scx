@@ -18,13 +18,21 @@ use scx_num::vector3d::Vec3;
 /// The corners of the regular polygon round the disc that stands for it.
 const CORNERS: u8 = 16;
 
-/// Whether no two sections of a disc of `radius` meet on its way along `pieces`, lines and arcs that
-/// go on without a corner and end where they start.
+/// How many parts are asked, one after another ([`keeps_clear`]): so a stop is seen between them.
+pub(super) const THIRDS: u8 = 3;
+
+/// Whether no two sections of a disc of `radius` meet on the part from this `third` on of its way along
+/// `pieces`, lines and arcs that go on without a corner and end where they start.
 ///
 /// # Errors
 ///
 /// [`Refusal::MeetsItself`], at fractions of the way, where that is not proved.
-pub(super) fn keeps_clear(pieces: &[Piece], radius: f64, zone: f64) -> Result<(), Refusal> {
+pub(super) fn keeps_clear(
+    pieces: &[Piece],
+    radius: f64,
+    zone: f64,
+    third: u8,
+) -> Result<(), Refusal> {
     let round: f64 = pieces.iter().map(Piece::length).sum();
     let sections = Sections {
         reach: radius,
@@ -33,20 +41,17 @@ pub(super) fn keeps_clear(pieces: &[Piece], radius: f64, zone: f64) -> Result<()
         lean: 1.0,
         spread: None,
     };
-    for third in 0..3_u8 {
-        let from = f64::from(third) / 3.0;
-        let (stretches, corners) = part(pieces, radius, round, [from, from + 2.0 / 3.0]);
-        stretches
-            .clear_where_it_comes_back(&sections, zone, &corners)
-            .map_err(|why| match why {
-                Refusal::MeetsItself { first, second } => {
-                    let [first, second] = [first, second].map(|f| f % 1.0);
-                    Refusal::MeetsItself { first, second }
-                }
-                why => why,
-            })?;
-    }
-    Ok(())
+    let from = f64::from(third) / f64::from(THIRDS);
+    let (stretches, corners) = part(pieces, radius, round, [from, from + 2.0 / 3.0]);
+    stretches
+        .clear_where_it_comes_back(&sections, zone, &corners)
+        .map_err(|why| match why {
+            Refusal::MeetsItself { first, second } => {
+                let [first, second] = [first, second].map(|f| f % 1.0);
+                Refusal::MeetsItself { first, second }
+            }
+            why => why,
+        })
 }
 
 /// The part of `pieces`, `round` long, between two fractions of the way, the second past 1 where it
