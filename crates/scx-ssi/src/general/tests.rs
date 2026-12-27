@@ -2671,8 +2671,10 @@ fn a_common_normal_at_an_extreme_is_taken_in_skew_parameters() {
         let s = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None);
         Surface::Nurbs(Arc::new(s.unwrap()))
     };
-    let (d, h) = (3.0 * 2.0_f64.powi(-28), 2.0_f64.powi(-14));
-    let wide = 2.0_f64.powi(21);
+    // 3 / 2^28 and 1 / 2^14.
+    let (d, h) = (3.0 / 268_435_456.0, 1.0 / 16_384.0);
+    // 2^21.
+    let wide = 2_097_152.0;
     let a = sheet(1.0, &|[x, xx], [y, yy]| [x, y, h + (yy - xx) / 2.0]);
     let b = sheet(wide, &|[u, _], [v, vv]| [u + v, d * v, d * d * vv]);
     let over = |w: f64| Extent2d::from_bounds(-w, -w, w, w).unwrap();
