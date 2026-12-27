@@ -144,6 +144,39 @@ fn inches_and_degrees() {
     near(volume(turned), turns, turns, "turned");
 }
 
+/// A swept disc has its radii in millimetres, and what it is swept along by its entity: from where to
+/// where is as the file has it, here in degrees on a circle.
+#[test]
+fn a_swept_disc() {
+    let records = format!(
+        "{}#40=SWEPT_DISK_SOLID('',#42,2.,1.,30.,120.);
+#42=CIRCLE('',#30,10.);",
+        PLAIN.records()
+    );
+    let got = read(&in_degrees(&part(Unit::Inch, "#40", &records)));
+    assert_eq!(got.built.len(), 1, "{:?}", got.unbuilt);
+    for b in &got.built {
+        let source = b.source_solid.as_deref().unwrap();
+        assert_eq!(source.entity, 40);
+        let Solid::SweptDisk {
+            directrix,
+            radius,
+            inner_radius: Some(inner),
+            span,
+        } = source.solid
+        else {
+            panic!("{source:?}");
+        };
+        assert_eq!((directrix, span), (42, [30.0, 120.0]));
+        near(radius, 50.8, 50.8, "radius");
+        near(inner, 25.4, 25.4, "inner radius");
+        // Pappus, on what is kept.
+        let ring = PI * (radius * radius - inner * inner);
+        let volume = ring * 254.0 * FRAC_PI_2;
+        near(measure(&b.body).volume, volume, volume, "volume");
+    }
+}
+
 /// A primitive listed by itself and in two trees is what three bodies were made from: each says so
 /// with the primitive's number, and keeps its own.
 #[test]

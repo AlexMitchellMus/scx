@@ -48,7 +48,6 @@
 
 mod beyond;
 pub mod blend;
-mod corner_ahead;
 mod corner_stop;
 mod crevice;
 mod crossing;
@@ -89,7 +88,6 @@ mod untrim;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
-pub use corner_ahead::{Meter, Post, Sides, posts, side_of};
 pub use crevice::split_lobes;
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,

@@ -740,6 +740,12 @@ fn very_many_solids_of_one_list() {
     let all = |id: u64| vec![format!("#{id}"); LONG].join(",");
     let round = format!("{AREA}#73=EDGE_LOOP('',({}));\n", all(74));
     let face = "#70=FACE_SURFACE('',(#71),#72,.T.);\n#71=FACE_OUTER_BOUND('',#73,.T.);\n";
+    let along = format!(
+        "#70=COMPOSITE_CURVE('',({}),.F.);
+#71=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#72);\n#72=POLYLINE('',(#32,#73));
+#73=CARTESIAN_POINT('',(0.,0.,9.));\n",
+        all(71)
+    );
     type Solid = fn(usize) -> String;
     let one: Solid = |id| format!("#{id}=EXTRUDED_FACE_SOLID('',#70,#33,1.);\n");
     let own: Solid = |id| {
@@ -749,10 +755,12 @@ fn very_many_solids_of_one_list() {
 #{face}=FACE_SURFACE('',(#{bound}),#72,.T.);\n#{bound}=FACE_OUTER_BOUND('',#73,.T.);\n"
         )
     };
+    let disc: Solid = |id| format!("#{id}=SWEPT_DISK_SOLID('',#70,2.,$,0.,1.);\n");
     // What a further solid reads again: of a face that is read again too, its list of one bound.
     for (what, records, solid, again) in [
         ("one face", format!("{round}{face}"), one, LONG + 1),
         ("one loop of many faces", round, own, LONG),
+        ("one curve of many discs", along, disc, LONG),
     ] {
         let of = |solids: usize| {
             let mut more = records.clone();

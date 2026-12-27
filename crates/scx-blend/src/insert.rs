@@ -31643,7 +31643,7 @@ impl Insert<'_> {
                 if let Some((t, at)) = known {
                     aim = aim.from_known(t, at);
                 }
-                let (geom, bound) = on_net_as(
+                let mut placed = on_net_as(
                     &rec.surface,
                     &curve,
                     *interval,
@@ -31653,6 +31653,18 @@ impl Insert<'_> {
                     self.stop,
                 )
                 .ok_or_else(|| bad.clone())??;
+                if let Some(known) = known {
+                    placed = run_on_image::beside_known(
+                        &rec.surface,
+                        placed,
+                        known,
+                        (&curve, *interval),
+                        approx,
+                        budget,
+                        self.stop,
+                    )?;
+                }
+                let (geom, bound) = placed;
                 self.draft
                     .edit_face(face, |rec| {
                         if let Some(u) = rec.loops.get_mut(i).and_then(|l| l.uses.get_mut(j)) {

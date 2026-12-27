@@ -28,7 +28,7 @@ and changed as each file's header records. Every file derived from solidcore
 names the solidcore file it derives from, and keeps that file's own record of
 the upstream file it derives from.
 
-ln_table.rs and fast_ln in log.rs, both in crates/scx-num/src/fmath/, are derived
+exact_root.rs, ln_table.rs and fast_ln in log.rs, all in crates/scx-num/src/fmath/, are derived
 from Rattle (https://github.com/anthropics/rattle, commit
 3237c1496bb7566637d2bacf51c67d8c984d4e56), licensed under the Apache License,
 Version 2.0. Its NOTICE reads:

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Use};
-use scx_local::blend::{NotAFillet, Recognised, identify};
+use scx_local::blend::{NotAFillet, Recognised};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
@@ -27,7 +27,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::Surface;
 
-use super::{Carried, PIN_TANGENCY_DEG, normal_at_middle, rail_normal};
+use super::{Carried, PIN_TANGENCY_DEG, identified, normal_at_middle, rail_normal};
 use crate::error::OffsetError;
 use crate::margin::outward_sign;
 
@@ -286,7 +286,7 @@ impl<'b> Feet<'b> {
     /// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] where a reading was cut short, and a
     /// defect of one.
     ///
-    /// **Cost.** Two rail normals, and one `identify` for each curved face the round ends on.
+    /// **Cost.** Two rail normals, and one reading of the chain for each curved face the round ends on.
     pub(super) fn is_tip(&mut self, c: &Carried, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
         let normals = c.supports.map(|s| rail_normal(self.body, c.face, s, cx));
         if let Some(e) = normals
@@ -331,15 +331,15 @@ impl<'b> Feet<'b> {
     fn reads_as_blend(&mut self, g: FaceId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
         let before = cx.scratch.overruns();
         let body = self.body;
-        let read = cx.metered(&mut self.balance, |cx| identify(body, g, cx));
+        let read = cx.metered(&mut self.balance, |cx| identified(body, g, cx));
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         let short = cx.scratch.overruns() > before || self.balance.used() > self.balance.limit();
         match read {
-            Err(e) if e.spent() => Err(OffsetError::Local(e)),
+            Err(e) if e.spent() => Err(e),
             _ if short => Err(OffsetError::Exhausted),
             Ok(read) => self.may_be_blend(g, &read, cx.stop),
             Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(true),
-            Err(e) => Err(OffsetError::Local(e)),
+            Err(e) => Err(e),
         }
     }
 
@@ -574,7 +574,7 @@ mod tests {
         assert!(told(&net, foot, cx).unwrap());
         let loose = unclamped(&net, foot, doc);
         assert!(matches!(
-            identify(&loose, foot, cx).unwrap(),
+            identified(&loose, foot, cx).unwrap(),
             Recognised::NotRecognised {
                 why: NotAFillet::NoRails
             }

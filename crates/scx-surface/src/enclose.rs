@@ -439,14 +439,21 @@ impl Surface {
         self.over_pieces(uv, false, Patch::jet_tight, |a, b| a.hull(&b))
     }
 
-    /// Whether [`Surface::jet_over`] cuts `uv` into no more than `most` parts at a net's knot lines,
-    /// each copy of a period that `uv` reaches counted: told by a search of the knots, at most
-    /// `most` steps of it each way, before any part is made. True for any other surface, whose
-    /// arcs are few; false where a net's copies cannot be told, and it has no jet either.
+    /// Whether [`Surface::jet_over`] cuts `uv` into no more than `most` parts at a net's knot lines
+    /// ([`Surface::jet_parts`]).
     #[must_use]
     pub fn jet_parts_within(&self, uv: Extent2d, most: usize) -> bool {
+        self.jet_parts(uv, most).is_some()
+    }
+
+    /// How many parts [`Surface::jet_over`] cuts `uv` into at a net's knot lines, each copy of a
+    /// period that `uv` reaches counted: told by a search of the knots, at most `most` steps of it
+    /// each way, before any part is made. One for any other surface, whose arcs are few; `None` for
+    /// more than `most`, and where a net's copies cannot be told, and it has no jet either.
+    #[must_use]
+    pub fn jet_parts(&self, uv: Extent2d, most: usize) -> Option<usize> {
         let Self::Nurbs(n) = self else {
-            return true;
+            return Some(1);
         };
         let count = |axis: ParamAxis, lo: f64, hi: f64| {
             let knots = n.knot_vector(axis).knots();
@@ -465,9 +472,9 @@ impl Surface {
             Some(count)
         };
         let (lo, hi) = (uv.min(), uv.max());
-        let us = count(ParamAxis::U, lo.x, hi.x);
-        let vs = us.and_then(|_| count(ParamAxis::V, lo.y, hi.y));
-        (us.zip(vs)).is_some_and(|(us, vs)| us.saturating_mul(vs) <= most)
+        let us = count(ParamAxis::U, lo.x, hi.x)?;
+        let vs = count(ParamAxis::V, lo.y, hi.y)?;
+        Some(us.saturating_mul(vs)).filter(|&parts| parts <= most)
     }
 
     /// [`Surface::jet_over`]'s parts, not hulled: each piece's jet over its own part of the box.
@@ -2355,6 +2362,7 @@ mod tests {
         ] {
             assert!(s.jet_parts_within(over(lo, hi), parts), "{lo} {hi}");
             assert!(!s.jet_parts_within(over(lo, hi), parts - 1), "{lo} {hi}");
+            assert_eq!(s.jet_parts(over(lo, hi), 64), Some(parts), "{lo} {hi}");
             let made = s.jets_over(over(lo, hi)).unwrap().len();
             assert_eq!(made, parts, "{lo} {hi}");
         }
