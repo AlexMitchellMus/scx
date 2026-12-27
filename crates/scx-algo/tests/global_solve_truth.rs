@@ -470,6 +470,115 @@ fn projected_extremes_are_bounded_in_the_units_of_the_objective() {
     }
 }
 
+/// The three directed operations.
+fn directed_operations(normal: Vec3, direction: Vec3) -> [Operation; 3] {
+    [
+        Operation::DirectedMinimize { normal, direction },
+        Operation::SignedDirectedMinimize { normal, direction },
+        Operation::DirectedMaximize { normal, direction },
+    ]
+}
+
+/// Two cubes with a common corner have two points at the distance 0, so no directed test may
+/// refuse them, at any size and with the tolerance 0. The line of the centres is across the
+/// plane that the first test measures from, so the two spheres only touch there: the rounding
+/// alone decides.
+#[test]
+fn directed_tests_keep_cubes_that_share_a_corner() {
+    // the cross product of the two is along (1, 1, 1)
+    let (normal, direction) = (Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, -2.0));
+    for size in [1e-9, 1e-3, 1.0, 1e5, 1e6, 1e9, 1e12] {
+        for (k, op) in directed_operations(normal, direction).iter().enumerate() {
+            let mut refused = 0;
+            for i in 1..=200 {
+                let t = f64::from(i) * 0.37 / 74.0;
+                let c = [0.31 * t * size, -0.17 * t * size, 0.23 * size];
+                let (h, g) = (t * size, (1.0 - 0.7 * t) * size);
+                let a = boxed(c.map(|x| x - h), c);
+                let b = boxed(c, c.map(|x| x + g));
+                refused += u32::from(!may_contain(op, &[a, b], 0.0, 0.0));
+            }
+            assert_eq!(refused, 0, "operation {k}, size {size:e}");
+        }
+    }
+}
+
+/// Two points `k d` apart along a whole direction `d`, seen along a whole normal across it: the
+/// square of their distance is the whole number `k^2 |d|^2`. At the tolerance 0 no directed
+/// test may refuse the pair at that best, and each refuses it at a best 1% better.
+#[test]
+fn directed_tests_keep_a_pair_at_the_best_distance() {
+    let mut refused = [0; 4];
+    for i in 1..=500_i32 {
+        let whole = |x: i32| Vec3::new(f64::from(x), f64::from(x * 7 % 101 - 50), 3.0);
+        let direction = whole(i % 89 - 44);
+        let normal = direction.cross(whole(i % 97 + 50));
+        let k = f64::from(i % 8 + 1);
+        let at = |t: f64| {
+            let p = Point3::new(f64::from(i * 1000), -77_777.0, f64::from(i * 31)) + direction * t;
+            boxed([p.x, p.y, p.z], [p.x, p.y, p.z])
+        };
+        let (a, b) = (at(0.0), at(k));
+        let square = k * k * direction.length_squared();
+        let [min, signed, max] = directed_operations(normal, direction);
+        for (r, (op, boxes, best, better)) in refused.iter_mut().zip([
+            (min, [a, b], square, 0.99),
+            (signed, [a, b], square, 0.99),
+            (signed, [b, a], -square, 1.01),
+            (max, [a, b], square, 1.01),
+        ]) {
+            *r += i32::from(!may_contain(&op, &boxes, 0.0, best));
+            assert!(!may_contain(&op, &boxes, 0.0, best * better), "{op:?} {i}");
+        }
+    }
+    assert_eq!(refused, [0; 4]);
+}
+
+/// The directed tests read the tolerance: a distance within it of the best is kept, and so is a
+/// pair that misses the direction by less; farther ones are refused, also for small boxes.
+#[test]
+fn directed_tests_widen_by_the_tolerance() {
+    let at = |x: f64, y: f64| boxed([x, y, 0.0], [x, y, 0.0]);
+    let [min, signed, max] = directed_operations(Vec3::Z, Vec3::X);
+    let may =
+        |op: &Operation, x: f64, y: f64| may_contain(op, &[at(0.0, 0.0), at(x, y)], 1e-3, 1.0);
+    for op in [min, signed] {
+        assert!(may(&op, 1.0005, 0.0));
+        assert!(!may(&op, 1.0015, 0.0));
+    }
+    assert!(may(&max, 0.9995, 0.0));
+    assert!(!may(&max, 0.9985, 0.0));
+    for op in [min, signed, max] {
+        assert!(may(&op, 1.0, 0.0005));
+        assert!(!may(&op, 1.0, 0.0015));
+        // a miss of 1e-4, with no tolerance
+        let small = [at(0.0, 0.0), at(0.0, 1e-4)];
+        assert!(!may_contain(&op, &small, 0.0, 0.0));
+    }
+}
+
+/// A box of one rounding step whose middle rounds to its high corner: each sphere test keeps
+/// it with its low corner, a point of the box.
+#[test]
+fn sphere_tests_keep_a_box_of_one_rounding_step_with_its_corner() {
+    let e = f64::EPSILON;
+    let whole = boxed([1.0 + e; 3], [1.0 + 2.0 * e; 3]);
+    let corner = boxed([1.0 + e; 3], [1.0 + e; 3]);
+    let across = Vec3::new(1.0, -1.0, 0.0).normalized().unwrap();
+    for op in [
+        Operation::ProjectedMinimize { normal: *across },
+        Operation::ProjectedIntersect { normal: across },
+        Operation::Signed3dDirectedMinimize { direction: *across },
+        Operation::Rayfire { direction: *across },
+        Operation::DirectedMinimize {
+            normal: Vec3::Z,
+            direction: *across,
+        },
+    ] {
+        assert!(may_contain(&op, &[corner, whole], 0.0, 0.0), "{op:?}");
+    }
+}
+
 /// A maximising search keeps the true maximum whichever of two nearly equal candidates arrives
 /// first, and the best squared value is that maximum's square. The candidates differ in value
 /// by less than the tolerance and in parameter by less than a ten thousandth of the interval, so

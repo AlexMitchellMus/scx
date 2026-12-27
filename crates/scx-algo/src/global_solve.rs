@@ -21,7 +21,9 @@
 // split, and failed for a leaf there); the two-tree orderings leave a third tree's children in
 // order (the pin failed). `SolutionRequested::FindAmbiguities` and
 // `SolverOperation::{SurfaceProjectedIntersect}`'s curve-on-surface test stay out: the first
-// is unused, the second reads curves (the curve crate's hook).
+// is unused, the second reads curves (the curve crate's hook). The directed tests use the
+// tolerance, and a margin that grows with the size (the pin: 1e-6 on a square, no tolerance);
+// the spheres are sure to hold their boxes.
 //! A global solver: a depth-first search over the branches of up to [`MAX_OBJECTS`]
 //! [`SplitTree`]s (one node of each), which culls a branch by its boxes, solves it locally
 //! once every node is a leaf, and otherwise splits its largest node and visits the two
@@ -60,7 +62,7 @@ use crate::solution::{
 };
 use crate::split_tree::{Node, NodeId, SplitTree};
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent3d::Extent3d;
+use scx_num::extent3d::{Extent3d, SphereBound};
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::is_zero;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
@@ -1020,6 +1022,39 @@ pub fn may_contain(op: &Operation, boxes: &[Extent3d], tolerance: f64, best_sq: 
     }
 }
 
+/// The share of the size that [`enclosing_sphere`] adds to a radius: `32 u`, `u = 2^-53`.
+const RADIUS_PAD: f64 = 16.0 * f64::EPSILON;
+
+/// The share of the size, times the spread, that [`directed`] keeps for its own rounding:
+/// `512 u`, `u = 2^-53`.
+const DIRECTED_PAD: f64 = 256.0 * f64::EPSILON;
+
+/// The least size of a margin, so that the margin is more than the loss of a square that
+/// underflows (a length below 1e-161).
+const LEAST_SIZE: f64 = 1e-135;
+
+/// The size from which [`directed`] prunes nothing.
+const LARGEST_SIZE: f64 = 1e150;
+
+/// The size that bounds the rounding of a test of `b`: its largest coordinate, and at least
+/// [`LEAST_SIZE`].
+fn rounding_size(b: &Extent3d) -> f64 {
+    b.max_dimension().max(LEAST_SIZE)
+}
+
+/// [`Extent3d::sphere_bound`] with a radius that is sure to hold the box: the rounded radius
+/// can be too small, and is 0 for `[1 + e, 1 + 2 e]^3` and `[0, 1e-170]^3`.
+///
+/// With `u = 2^-53` and `S` the size, the rounded centre is at most `3.5 u S` from the middle,
+/// so the farthest corner is at most `7 u S` farther than the corner that gives the radius.
+/// The rounding of the radius is at most `7 u S`, and that of the sum here `2 u S`. The sum
+/// is less than `32 u S` ([`RADIUS_PAD`]).
+fn enclosing_sphere(b: &Extent3d) -> SphereBound {
+    let mut s = b.sphere_bound();
+    s.radius += RADIUS_PAD * rounding_size(b);
+    s
+}
+
 /// The minimise test: the boxes' nearest points may be within the tolerance of the best.
 #[inline]
 fn nearest_may_beat(b0: &Extent3d, b1: &Extent3d, tol: f64, best_sq: f64) -> bool {
@@ -1080,21 +1115,21 @@ fn may_contain_two(
         Operation::DirectedMinimize { normal, direction }
         | Operation::SignedDirectedMinimize { normal, direction }
         | Operation::DirectedMaximize { normal, direction } => {
-            directed(op, normal, direction, b0, b1, best_sq)
+            directed(op, normal, direction, b0, b1, tol, best_sq)
         }
         Operation::SignedPivotMinimize { axis, pivot } => {
             // the distances of the sphere centres from the pivot axis differ by more than
             // the radii: no pivot brings one sphere onto the other
-            let s1 = b0.sphere_bound();
-            let s2 = b1.sphere_bound();
+            let s1 = enclosing_sphere(b0);
+            let s2 = enclosing_sphere(b1);
             let v1 = axis.cross(s1.center - pivot).cross(axis);
             let v2 = axis.cross(s2.center - pivot).cross(axis);
             !((v1.length() - v2.length()).abs() - tol > s1.radius + s2.radius)
         }
         Operation::Rayfire { direction } => rayfire(direction, b0, b1, tol, best_sq),
         Operation::Signed3dDirectedMinimize { direction } => {
-            let s1 = b0.sphere_bound();
-            let s2 = b1.sphere_bound();
+            let s1 = enclosing_sphere(b0);
+            let s2 = enclosing_sphere(b1);
             let t = closest_t(s1.center, direction, s2.center);
             let closest = s1.center + t * direction;
             // the spheres do not meet along the direction
@@ -1135,8 +1170,8 @@ fn projected_extreme(
     tol: f64,
     best_sq: f64,
 ) -> bool {
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     let scale = normal.dot(normal);
     if scale <= 0.0 || !scale.is_finite() {
         return true;
@@ -1167,8 +1202,8 @@ fn projected_extreme(
 /// The projected, rotated and perspective intersection tests: the spheres projected to a
 /// common plane do not meet.
 fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -> bool {
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     // the tolerance goes on one radius
     let mut r1 = s1.radius + tol;
     let mut r2 = s2.radius;
@@ -1222,27 +1257,44 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
 }
 
 /// The directed tests: the sphere centres project apart along the direction by more than
-/// the radii, or nearer or farther than the best allows.
+/// the radii and the tolerance, or nearer or farther than the best allows.
+///
+/// The margin for the rounding: with `u = 2^-53`, `S` the size and `k >= 1` the spread, a
+/// centre projected two times is wrong by at most `74 u S`, and `10 u S k` for the rounded
+/// cross product. A wrong sign of the signed distance adds at most `170 u S k`. The lengths,
+/// the sums and the squares add at most `76 u S`. The sum is less than `512 u S k`
+/// ([`DIRECTED_PAD`]). When `u k` is not small, that margin is more than each distance here.
+/// The radii carry their own margin ([`enclosing_sphere`]).
 fn directed(
     op: &Operation,
     normal: Vec3,
     direction: Vec3,
     b0: &Extent3d,
     b1: &Extent3d,
+    tol: f64,
     best_sq: f64,
 ) -> bool {
     // a plane through one centre whose normal is across the direction: the other centre is
     // farther from it than the radii
     let plane_normal = direction.cross(normal);
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     // a direction along the normal, or a normal too short, prunes nothing (upstream's NaN
     // projection fails every test below)
     let Some(proj) = point_project_to_plane(s2.center, s1.center, plane_normal) else {
         return true;
     };
-    let sum = s1.radius + s2.radius;
-    if proj.distance_squared(s2.center) > sum * sum + EFF_ZERO_SQRT {
+    // one over the sine of the angle between the direction and the normal: the rounding of
+    // the cross product turns the plane by up to this many roundings
+    let spread =
+        sqrt(direction.length_squared() * normal.length_squared() / plane_normal.length_squared());
+    let size = rounding_size(b0).max(rounding_size(b1)).max(tol);
+    // a spread below 1 is an underflow, and the squares of a larger size can overflow
+    if !(spread > 0.5 && size < LARGEST_SIZE) {
+        return true;
+    }
+    let reach = s1.radius + s2.radius + tol + DIRECTED_PAD * size * spread;
+    if proj.distance_squared(s2.center) > reach * reach {
         return false;
     }
     // then onto the projection plane through the first centre
@@ -1257,15 +1309,15 @@ fn directed(
             } else {
                 v.length()
             };
-            let min = along - s1.radius - s2.radius;
+            let min = along - reach;
             !(min * min.abs() > best_sq)
         }
         Operation::DirectedMinimize { .. } => {
-            let min = proj.distance(s1.center) - s1.radius - s2.radius;
+            let min = proj.distance(s1.center) - reach;
             !(min > 0.0 && min * min > best_sq)
         }
         Operation::DirectedMaximize { .. } => {
-            let max = proj.distance(s1.center) + s1.radius + s2.radius;
+            let max = proj.distance(s1.center) + reach;
             !(max * max < best_sq)
         }
         _ => true,
@@ -1276,7 +1328,7 @@ fn directed(
 /// box, starts past it, or reaches it only beyond the best.
 fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: f64, best_sq: f64) -> bool {
     let start = b0.min();
-    let s = b1.sphere_bound();
+    let s = enclosing_sphere(b1);
     let t = closest_t(start, direction, s.center);
     let closest = start + t * direction;
     // the sphere misses the line
@@ -1481,6 +1533,36 @@ mod tests {
             let boxes = [point(0.0), point(x)];
             let may = may_contain(&Operation::AtDistance(1.0), &boxes, 1e-3, f64::INFINITY);
             assert_eq!(may, kept, "{x}");
+        }
+    }
+
+    /// The sphere holds its box where the rounded radius is 0 or too small, near the origin
+    /// and far from it.
+    #[test]
+    fn the_enclosing_sphere_holds_the_box() {
+        let cube = |lo: f64, hi: f64| {
+            Extent3d::spanning(Point3::new(lo, lo, lo), Point3::new(hi, hi, hi)).expect("finite")
+        };
+        let e = f64::EPSILON;
+        let mut boxes = vec![
+            cube(1.0 + e, 1.0 + 2.0 * e),
+            cube(0.0, 1e-170),
+            cube(0.0, 0.0),
+        ];
+        assert!(boxes.iter().all(|b| b.sphere_bound().radius == 0.0));
+        for i in 1..200 {
+            let t = f64::from(i) * 0.37;
+            for size in [1e-9, 1.0, 1e12] {
+                let corner = Point3::new(t * size, -2.0 * t * size, 0.3 * t * size);
+                let sides = Vec3::new(1.0 / t, 0.01 * t, 0.7) * size;
+                boxes.extend(Extent3d::spanning(corner, corner + sides));
+            }
+        }
+        assert_eq!(boxes.len(), 600);
+        for b in boxes {
+            let s = enclosing_sphere(&b);
+            // `radius_upper` is rounded outward: at least the distance of each corner
+            assert!(s.radius >= b.radius_upper(s.center), "{b:?}");
         }
     }
 
