@@ -18748,3 +18748,25 @@ Not run: the ribbed lid and the edge between two rounds of #41701, 18 more cases
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 55 pin bodies changed, 42 of their rows annotated, 4 of them from ported to partial. 25 rows are added, unmapped, 4 re-keyed and 26 marked stale, most of them functions that c34 added.
 
 **Tests.** 56 `#[test]` functions under `solidcore/` (15 added, 24 changed, 17 removed) and 212 in SolidCraft outside it (157 added, 47 changed, 8 removed), 57 of them on the 14 PRs.
+
+## repin-c36 as built (pin 58b1877ee3, 12-27)
+
+The pin moves from SolidCraft e1f9a0303d to 58b1877ee3, whose `solidcore/` is the public mirror at 1d68667e10 (tree ac8a3eba62). 75 first-parent PRs touch `solidcore/` in the range. None takes an earlier one out whole: #38170 brings back a part of #34151, #41177 a pulled change under a narrower rule, and #39348 replaces #37511. No kernel code changes here: recordings, ledger, references, tests and notes.
+
+**Rows.** Wrong or refused in scx, by the PRs' plain values: PF10428 (#41185), PF10429 (#39428), PF10470 (#38783), PF10432 (#41177), PF10433 (#41059), PF10434 (#41300, #41163), PF10435 (#34310, #41156), PF10436 (#39006), PF10437 (#40066), PF10438 (#38240), PF10439 (#40700), PF10440 (#38454), PF10441 (#41145), PF10442 (#41036), PF10443 (#41468), PF10162 (#41790). Not there yet: PF10444 (#36014), PF10445 (#35900, #40240, not run). Tests PF10446, speed PF10447 (14 PRs), helpers PF10448.
+
+**Differs on purpose: #35687** (docs/12, `short-arc-between-rounds-rounded-unasked`). The pin now rounds a short arc between two picked edges on leaning walls. scx rounds the edges picked. In 12 cases scx's volume equals a sum over levels worked out apart from it to 1e-6; the test (scx-blend `short_arc_left_sharp.rs`) holds a thirteenth. Where the two rounds cover the whole arc it goes without a warning, PF10453.
+
+**Re-record.** All 45 suites at the new pin, through the recorder's boolean, which follows the application's but for two decisions (it calls `settling_contacts_held` directly, not `settling_splits_held` with `whole`, and has no `settling_poles` with `integrates`: PF10501): SolidCraft now tries a boolean again where two edges cross by a hair (`settling_short_lines`) and where an edge grazes a face (`settling_grazes`, held against up to 512 points of each body's faces, #37299 and #39348), and `scx-lab-pin` follows it. No answer goes from refused to built or back. 15 move in their numbers: 13 Boolean calls, volumes by one or two units in the last place and areas by up to 3.0e-9 of themselves, one slab's area in the last place, and one slice where two readings stood 6e-7 and nothing off 5 and 10 and now stand nothing and 5.3e-8 off. They were not traced to single PRs. Three cases enter: #41685's two rings, cut and intersected (3943.622083, 220.117273), and #34310's rib near a block's rim (`32426-round-rib-near-block-rim`, 8843.365548). scx builds both ring cases at the truth, and refuses the rib's round (`blend_unrolled`), which is PF10435.
+
+**Shapes of the PRs, run on scx from plain values, in Sample.** They ran on the mains before this move, beside a pin older than e1f9a0303d.
+
+- Right, now tests: #39948 (15 of 15), #41639 (24), #39060 (48), #41570 and #41685 (32), #41626 (9) in scx-boolean `sc_repin_c36_booleans.rs`; #41417 (2), #40117 (10), #39628 (16) in scx-blend `sc_repin_c36_blends.rs`. The tests hold a part of each table.
+- Right, tests to come with PF10446: #38170, #36376, #41093, #41504, #35558, #35858, #41256; #41235 and #41384, where one step and two agree and no figure was worked out by hand.
+- Wrong without a word: #38783. A loft through circles at z 0, 10, 11, 21 of radii 4, 5, 20, 18 builds 12990.17 with an empty Full list, though its wall runs out and back down past the section at 10. Two others of the kind are refused by name (`BackThroughEnd`, `WallsCross`), and a gentle one is right. PF10470.
+- #40059, a Delete Face that closes over a hole: 3 of 5 refused by name, 2 right to 1e-9. No gap; tests with PF10446.
+- Not asked: #41368 (none of 9 plates has the narrow corner or the hole the PR is about), the trimmed sheet of #39348, #41524 (the lab shells inwards only), #41192, #39117, #38346, and #41036's extruded face. PF10446 runs their tests.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 271 pin bodies changed, 190 of their rows annotated, 42 of them from ported to partial. 623 rows are added, unmapped, 1 re-keyed and 9 marked stale. The PR and its row stand on 728 of them.
+
+**Tests.** 276 `#[test]` functions under `solidcore/` (252 added, 23 changed, 1 removed) and 885 in SolidCraft outside it (634 added, 233 changed, 18 removed), about 73 of them kernel geometry.

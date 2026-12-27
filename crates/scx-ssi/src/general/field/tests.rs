@@ -723,7 +723,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
         }
         let end = vs[4].p;
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
-        let got = super::branch(&o, vs, ends, false, &c, claim, &nodes);
+        let got = super::branch(&o, (vs, Vec::new()), ends, false, &c, claim, &nodes);
         let past = x > 1001.2;
         match got {
             Ok(Some(b)) => {
@@ -2379,4 +2379,223 @@ fn a_point_no_branch_holds_stands_or_is_proved_off_the_face() {
             Err(SsiError::Unresolved { .. })
         ));
     }
+}
+
+/// A run of the plane `z = 0`'s curve on `fs` through `vs`, its chain's sag `sag`, put through
+/// [`super::bent_through`]; with the units of the budget it took.
+fn bent(fs: &Surface, fe: &Extent2d, vs: &[Placed], sag: f64) -> (Vec<Placed>, u64) {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let o = out(&ns, &e, fs, fe);
+    let chain = Chain {
+        verts: Vec::new(),
+        ends: None,
+        sag,
+        net: f64::INFINITY,
+        d2: 0.0,
+    };
+    let mut budget = Budget::unlimited();
+    let (got, halves) =
+        super::bent_through(&o, vs.to_vec(), false, &chain, &mut budget, &Stop::new()).unwrap();
+    // the spans told apart: every one that is not a half joins two neighbours of the run
+    let traced = |a: &Placed, b: &Placed| {
+        vs.windows(2)
+            .any(|w| matches!(w, [x, y] if x.p == a.p && y.p == b.p))
+    };
+    let spans: Vec<bool> = got.windows(2).map(|w| !traced(&w[0], &w[1])).collect();
+    if got.len() == vs.len() {
+        assert!(halves.is_empty());
+    } else {
+        assert_eq!(halves, spans);
+    }
+    (got, budget.used())
+}
+
+/// Row PF4051: a run whose vertices stand 40 degrees apart round a bend of radius `2e-5` is
+/// given points of the curve there, each on both surfaces and its bound no less than its way
+/// from the bend, until no chord is left where the run turns; the vertices it had stay. One
+/// that turns by less than a degree takes no work.
+#[test]
+fn a_tight_bend_s_chords_are_halved_on_the_curve() {
+    let r = 2e-5;
+    let fs =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let fe = Extent2d::from_bounds(0.0, -1.0, core::f64::consts::TAU * r, 1.0).unwrap();
+    let run = |step: f64, n: u32| -> Vec<Placed> {
+        (0..n)
+            .map(|i| {
+                let q = Point2::new((0.5 + step * f64::from(i)) * r, 0.0);
+                let p = fs.point(q);
+                Placed {
+                    uv: Point2::new(p.x, p.y),
+                    p,
+                    q,
+                    inside: true,
+                    past: 0,
+                    err: 0.0,
+                    residual: 0.0,
+                    apart: 0.0,
+                }
+            })
+            .collect()
+    };
+    let vs = run(40_f64.to_radians(), 5);
+    let (got, work) = bent(&fs, &fe, &vs, 1e-8);
+    assert!(got.len() > vs.len(), "{} vertices", got.len());
+    assert!(
+        work <= 2 * vs.len() as u64 * super::BEND_ROUNDS as u64,
+        "{work}"
+    );
+    let mut old = vs.iter().peekable();
+    for v in &got {
+        if old.next_if(|o| o.p == v.p).is_none() {
+            // solved to the march's coincidence, an eighth of the bar, and no farther from the
+            // field side than its residual says
+            let off = (scx_num::fmath::hypot(v.p.x, v.p.y) - r).abs();
+            assert!(off <= 1e-6 / super::PROVED_SHARE, "{off}");
+            assert!(off <= v.residual + 1e-15, "{off} {v:?}");
+            assert!(v.p.z == 0.0 && v.err > 0.0, "{v:?}");
+        }
+    }
+    assert!(old.next().is_none());
+    // a vertex known no nearer than its chord is long gives no turn to follow
+    let mut wide = run(40_f64.to_radians(), 3);
+    wide[2].err = 2.0 * r;
+    let (kept, work) = bent(&fs, &fe, &wide, 1e-8);
+    assert_eq!((kept.len(), work), (wide.len(), 0));
+    let (same, work) = bent(&fs, &fe, &run(0.9_f64.to_radians(), 9), 1e-8);
+    assert_eq!((same.len(), work), (9, 0));
+}
+
+/// A vertex where the surface itself turns by a right angle is no bend: its spans are solved
+/// once each and the run is left as it was (row PF4051).
+#[test]
+fn a_crease_s_vertex_is_left() {
+    let wall = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(
+            3,
+            2,
+            vec![
+                [-0.5, 0.0, -0.5],
+                [-0.5, 0.0, 0.5],
+                [0.0, 0.0, -0.5],
+                [0.0, 0.0, 0.5],
+                [0.0, 0.5, -0.5],
+                [0.0, 0.5, 0.5],
+            ],
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let fs = Surface::Nurbs(Arc::new(wall));
+    let fe = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+    let vs: Vec<Placed> = [0.9, 0.95, 1.0, 1.05, 1.1]
+        .iter()
+        .map(|&u| {
+            let q = Point2::new(u, 0.5);
+            let p = fs.point(q);
+            Placed {
+                uv: Point2::new(p.x, p.y),
+                p,
+                q,
+                inside: true,
+                past: 0,
+                err: 0.0,
+                residual: 0.0,
+                apart: 0.0,
+            }
+        })
+        .collect();
+    let (got, work) = bent(&fs, &fe, &vs, 1e-8);
+    assert_eq!(got.len(), vs.len());
+    assert_eq!(work, 2);
+}
+
+/// Row PF4051: a pcurve's controls are rounded where they lie on the chart. The flat net
+/// `(u - H, v, 0)` at `H = 2^39`, where `u` steps by `2^-13`, and a unit straight run along it:
+/// the written pcurve, read off its stored controls, stands `3 / (32 * 8192)` from its curve a
+/// quarter along, and the branch says no less. At `H = 0` it says next to nothing.
+#[test]
+fn a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound() {
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let wall = Frame::new(Point3::new(0.0, 0.0, 0.0), y, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let fs = Surface::Plane(Plane::new(wall));
+    let fe = Extent2d::from_bounds(-1.0, -1.0, 2.0, 1.0).unwrap();
+    for h in [0.0, 549_755_813_888.0] {
+        let pts = vec![
+            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let ku = KnotVector::new(1, vec![h, h, h + 1.0, h + 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(2, 2, pts).unwrap(), None).unwrap();
+        let ns = Surface::Nurbs(Arc::new(net));
+        let ne = Extent2d::from_bounds(h, -1.0, h + 1.0, 1.0).unwrap();
+        let o = out(&ns, &ne, &fs, &fe);
+        let at = |x: f64| Placed {
+            uv: Point2::new(h + x, 0.0),
+            p: Point3::new(x, 0.0, 0.0),
+            q: Point2::new(x, 0.0),
+            inside: true,
+            past: 0,
+            err: 0.0,
+            residual: 0.0,
+            apart: 0.0,
+        };
+        assert_eq!(fs.point(at(1.0).q), at(1.0).p);
+        let c = Chain {
+            verts: Vec::new(),
+            ends: Some([Open::Rim; 2]),
+            sag: 0.0,
+            net: f64::INFINITY,
+            d2: 0.0,
+        };
+        let ends = [super::End::Rim(crate::general::Rim::A); 2];
+        let run = (vec![at(0.0), at(1.0)], Vec::new());
+        let claim = super::CurveBound::ToSurfaces;
+        let got = super::branch(&o, run, ends, false, &c, claim, &[None; 2]);
+        let b = got.unwrap().unwrap();
+        let (Curve2::Nurbs(pc), super::OnSurface::Within(said)) =
+            (&b.pcurves[0], b.certificate.on_surface[0])
+        else {
+            panic!("a written pcurve and its bound")
+        };
+        // the cubic at a quarter from its controls less `h`, exact in these numbers
+        let u: Vec<f64> = pc.points().iter().map(|p| p[0] - h).collect();
+        let x: Vec<f64> = b.curve.points().iter().map(|p| p[0]).collect();
+        let quarter = |c: &[f64]| (27.0 * c[0] + 27.0 * c[1] + 9.0 * c[2] + c[3]) / 64.0;
+        assert_eq!((u.len(), x.len()), (4, 4));
+        let off = (quarter(&u) - quarter(&x)).abs();
+        assert!(said.mm() >= off - 1e-15, "h {h}: {said:?} against {off}");
+        if h == 0.0 {
+            assert!(said.mm() < 1e-13, "{said:?}");
+        } else {
+            assert!((off - 1.144_409_179_687_5e-5).abs() < 1e-12, "{off}");
+            assert!(said.mm() < 1e-4, "{said:?}");
+        }
+    }
+}
+
+/// Row PF4051: a vertex a double knot implies is the mean of the inner controls beside it by the
+/// spans' lengths, so the span's way from its chord counts it, on uneven spans too.
+#[test]
+fn a_vertex_a_double_knot_implies_is_in_the_span_s_bound() {
+    let one = |c: [f64; 2], h: f64, before: Option<(f64, f64)>| {
+        let before = before.map(|(p, by)| ([p], Ivl::from(by)));
+        super::swerve_of([[0.0], [3.0]], c.map(|x| [x]), Ivl::from(h), [before, None])[0]
+    };
+    assert!(one([1.0, 2.0], 1.0, None) < 1e-15);
+    // on the line: the vertex stands where it did
+    assert!(one([1.0, 2.0], 1.0, Some((-1.0, 1.0))) < 1e-15);
+    assert!(one([1.0, 2.0], 1.0, Some((-2.0, 2.0))) < 1e-15);
+    // off it by a mean of 1 at length 3 and -2 at length 1: (3 * 1 + 1 * -2) / 4
+    let off = one([1.0, 2.0], 1.0, Some((-2.0, 3.0)));
+    // no less than that, and over it by the enclosure's own rounding: some ten steps on numbers
+    // up to 7, each within two ulps
+    assert!((0.25..0.25 + 1e-14).contains(&off), "{off}");
 }
