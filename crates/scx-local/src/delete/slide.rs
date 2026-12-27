@@ -101,7 +101,7 @@ impl Slid {
                 let on = match met(work, c, &far, v, corners) {
                     Ok(on) => on,
                     // no crossing decided there: none to hold the edges to
-                    Err(e) if e.declines() => continue,
+                    Err(e) if e.refused() => continue,
                     Err(e) => return Err(e),
                 };
                 for p in on {
@@ -155,7 +155,7 @@ impl Slid {
             match work.clear_of(&given.curve, (given.over, given.to), &s, corners) {
                 Ok(true) => {}
                 Ok(false) => return Ok(true),
-                Err(e) if e.declines() => return Ok(true),
+                Err(e) if e.refused() => return Ok(true),
                 Err(e) => return Err(e),
             }
         }
@@ -270,7 +270,7 @@ fn handed(
     let e = on.0;
     let new = match extend(work, from_ref(on), moved, prior) {
         Ok(all) => all.and_then(|mut all| all.remove(&e)),
-        Err(e) if e.declines() => None,
+        Err(e) if e.refused() => None,
         Err(e) => return Err(e),
     };
     let g = work

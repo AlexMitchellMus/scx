@@ -7229,7 +7229,7 @@ fn collapse_runs(
             meet_point(work, &runs, &spokes, &corners, &prior)
         }) {
             Ok(cand) => found.extend(cand),
-            Err(e) if !slides.is_empty() && e.declines() => failed = Some(e),
+            Err(e) if !slides.is_empty() && e.refused() => failed = Some(e),
             Err(e) => return Err(e),
         }
     } else {
@@ -7246,7 +7246,7 @@ fn collapse_runs(
                     found.clear();
                     break;
                 }
-                Err(e) if !slides.is_empty() && e.declines() => {
+                Err(e) if !slides.is_empty() && e.refused() => {
                     found.clear();
                     failed = Some(e);
                     break;

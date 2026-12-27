@@ -265,17 +265,10 @@ impl LocalError {
         matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
-    /// Whether it is an answer on the input, a refusal or a case not built: another way to
-    /// close the same gap may still be asked for. A defect may not be passed over, nor may an
-    /// answer that was [`spent`](Self::spent).
-    #[must_use]
-    pub(crate) const fn declines(&self) -> bool {
-        matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
-    }
-
     /// Whether the operation refused, or does not support, what was asked: another way of making
-    /// the result may be asked past it. A stop, a spent budget and a defect are the answer (row
-    /// PF9764).
+    /// the result, or of closing the same gap, may be asked past it. A stop, a spent budget and a
+    /// defect are the answer (rows PF9764, PF9491).
+    #[must_use]
     pub(crate) const fn refused(&self) -> bool {
         matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
     }

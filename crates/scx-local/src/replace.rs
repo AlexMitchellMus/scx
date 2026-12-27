@@ -6337,7 +6337,7 @@ impl Work<'_, '_> {
     /// joint is C0 at the shared point; the joined curve's deviation is the largest of its
     /// pieces' where they were sampled. `None` where no such run holds both ends. A stop or
     /// exhausted budget ends the whole search, in the walks and joins ([`Joints`]) as in the
-    /// locating of the ends.
+    /// reading of a piece, and is an error, not a run that does not hold.
     fn across_joint(
         &mut self,
         pieces: &[IntersectionCurve],
@@ -6345,12 +6345,9 @@ impl Work<'_, '_> {
     ) -> Result<Option<(Curve, Option<Taken>)>, LocalError> {
         let tol = self.tol;
         let holds = |w: &mut Self, c: &Curve, p: Point3| -> Result<bool, LocalError> {
-            match w.feet.invert(c, p, None, w.budget, w.stop) {
-                Ok(i) => Ok(i.foot().distance <= tol),
-                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => Err(e.into()),
-                // A piece with no foot misses the end.
-                Err(_) => Ok(false),
-            }
+            // A piece with no foot misses the end.
+            let foot = w.feet.nearest(c, p, w.budget, w.stop)?;
+            Ok(foot.is_some_and(|f| f.distance <= tol))
         };
         // The whole pieces holding each end, each foot taken once.
         let mut at: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
