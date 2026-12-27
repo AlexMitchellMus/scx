@@ -174467,3 +174467,34 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - Where a copy is, mirrored or scaled, is in `ProductTree::placements_of`. A sweep names its area or face by entity id: the caller keeps the `Exchange`.
 - The writer isn't touched: it writes the faces. The pin's reader knows none of these solids.
 - Tests: scx-step `solids/source.rs`, and in every row of `solids/primitives.rs` and `solids/swept.rs`; `solids/files.rs`; `heal.rs`. sampled: none. retries: none. slow-downs: none; one small record a body by construction.
+
+## PF9787 / PF9780 as built (12-26): a loop that crosses inner knot lines only keeps its starts under Sample
+
+- **PF9787, what was wrong.** PF9670 asked for a pair's inner edges where a critical point of its survey had a ray that met nothing. The survey's critical points are those of the height along each
+  pair's own direction, the middle of its normals. With the contact on a corner of the pieces, each pair's point lies just outside it, in the next piece, whose own lies outside that: no pair has one,
+  each pair's own proof is right, and the lens about the corner crosses inner edges only, which Sample does not solve. Net balls on a net cylinder or ball lost it in silence.
+- **Now** (`interior::common_normal`, `Survey::plan`): the place where one line is normal to both surfaces is solved for itself, from the pair's middles. It does not depend on the pair, and one on
+  an edge or a corner of the pieces is counted in each. A pair has its inner edges solved, as under Prove, for either reason: PF9670's (a critical point a loop may surround, with a ray that meets
+  nothing), or such a place found. Neither stands in for the other: the solve may miss a place the critical points show (a leaning bump over a flat sheet lost its loop with the solve alone, 18 of 18
+  asks). A point solve is no proof: the answer owes `Owed::InteriorStart`, as before.
+- **Not at a saddle** (`interior::saddle`). A loop surrounds an extreme of the height between the surfaces. Where they touch at a saddle two curves cross, and the edges solved beside it gave the
+  march a start it stalled on: two spindle tori that touch were refused (`near_spindles`). So such a place is no reason.
+  It is told by enclosures: each surface's second derivatives as a height over one plane square to the normal (`touch_end::height_hessian_over`), the change of parameters included, over a small box
+  about the place: the scale of the solve's last step over each tangent's length, cut to the extents. The determinant of their difference must be below zero by more than 1e-6 of its largest terms,
+  squared, all rounded outward. What is not told keeps the inner edges solved: a box over more than sixteen parts of a net, counted first, copies too (one place read all 513 spans of a crowded net), tangents too nearly parallel for the change of parameters to be proved (worked out in numbers, through the squares of tangents 1.1e-8 apart in direction, it made a saddle of a strict
+  maximum), a knot the curvature jumps at, surfaces nearly tangent along a line. The box bounds neither the solve's error nor a ball in space, and a saddle rules out no other loop, not even one around it: it is a sampled answer's reason to look, with its debt.
+- **PF9780, what was wrong.** Where the search takes over from the plans, all pairs are set aside with none. A small loop beside another curve then had no start, and as the answer was not empty
+  nothing asked again. Now each such pair that holds a common normal gets the starts on the ray from it and on its edges (`Survey::loop_starts`), at most 256 boxes for each of the two.
+  A place counted in from just past the first piece's edge gives no ray: past a knot the piece's own formula is another surface's, and the root was up to 1.6e-4 mm off the one asked.
+  No wrong body is known: asked in the ordinary way, no pair tried lost a loop (672 rows), and the search seldom gives the answer at all. Sent through the search by a probe, 228 of 288 asks with
+  another curve lost the loop before.
+- **Measured** in Sample, all operations. Contacts on inner knot lines, 1.5e-5 to 1e-4 mm deep: 66 of 3888 rows were wrong, 44 of them silent; none is. PF9670's rods: 2880 of 2880 right, as before.
+  Rods 0.5e-5 to 1.0001e-5 deep: 864 of 1440 were right, all are. Nine pairs of other shapes, 1.5e-5 to 0.1 mm deep: all 9720 right; of the 5832 asked before, 96 of a torus and a ball were refused.
+  Shallower, 1e-6 to 1.1e-5 mm, 10,368 rows: 369 more keep their lens with no finding, and none is lost.
+- **Not changed:** a lens no deeper than the coincidence may be a touch (PF9950); two net tori 1.001e-5 and 1.1e-5 deep still lose theirs in eight rows (PF9951).
+- **Given up:** with a saddle counted as a reason the slot loft's shell 2 thick, open at its bottom, built under Sample at the integrated volume. Its saddles are touches too (gaps 5e-7 and 1.3e-6 mm), as
+  the spindles' are, so no rule of the place tells the two apart. It is refused there as before (the march stalls), and builds under Prove.
+- **Cost,** eight ordinary cuts of nets, instructions of the operation alone: a leaning cylinder +1.2 %, two balls +1.1 %, ball and rod +0.6 %, the other five within 0.1 %.
+- Tests: scx-boolean `net_lenses.rs`; scx-ssi `a_search_that_finds_one_curve_keeps_the_small_loop_beside_it`, `a_leaning_bump_keeps_its_small_loop_beside_a_long_curve`,
+  `a_ray_from_a_common_normal_stays_on_its_own_piece`, `a_common_normal_is_passed_over_at_a_clear_saddle_only`, `a_common_normal_at_an_extreme_is_taken_in_skew_parameters` and
+  `a_common_normal_on_a_crowded_net_reads_none_of_its_spans`, each of which fails without its part of the cure. sampled: none new. retries: none.

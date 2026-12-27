@@ -739,10 +739,11 @@ pub(super) enum Seeding {
     /// ([`interior::start`]) instead, after the march of the proved seeds and unless a curve
     /// found so far runs through the pair (`settled`, the pin's order, row PF4331). A curve
     /// that crosses a rim keeps its proved seed, and a loop around a critical point its
-    /// ray's, or where the ray meets nothing in the pair, those of its pair's inner edges, which
-    /// a loop leaving the pair crosses (row PF9670); any other loop that crosses inner edges only
-    /// is found where some pair's local solve lands on it, which is not proved, so an answer
-    /// seeded so owes `Owed::InteriorStart`.
+    /// ray's. Where that ray meets nothing in the pair (row PF9670), or a point solve finds a
+    /// common normal of the two surfaces in it (row PF9787), a loop there leaves the pair and has
+    /// the seeds of the pair's inner edges, which are solved too. Any other loop that crosses
+    /// inner edges only is found where some pair's local solve lands on it. Neither that solve nor
+    /// the common normal's is a proof, so an answer seeded so owes `Owed::InteriorStart`.
     Sampled,
 }
 
@@ -1353,7 +1354,7 @@ impl<'s> Survey<'s> {
             }
             for c in points.iter_mut() {
                 if c.may_surround() {
-                    c.ray = self.ray(p, &pa, &pb, c, budget, stop)?;
+                    c.ray = self.ray(p, &pa, &pb, c.uv[0], budget, stop)?;
                 }
             }
         }
@@ -1372,15 +1373,29 @@ impl<'s> Survey<'s> {
         // one at a time after the march of these seeds, passing over those a curve found runs
         // through, as the pin's `find_interior_curves_from_node_pairs` does (row PF4331).
         //
-        // A loop around a critical point that the point's ray does not meet leaves the pair, so
-        // it crosses an edge of one of its pieces: there the inner edges are solved too, as under
-        // [`Seeding::Proved`]. No local solve from the pieces' middles need land on such a loop: a
-        // lens two rods share across a knot line, a millimetre wide in pieces of twenty, was
-        // answered as no intersection (row PF9670).
-        // perf: eight edge solves for such a pair, those the Prove arm makes for every pair.
-        let leaves = matches!(&loops, Loops::Critical { points, .. }
-            if points.iter().any(|c| c.may_surround() && c.ray.is_empty()));
-        let seeding = if leaves { Seeding::Proved } else { seeding };
+        // A loop no pair holds whole crosses their edges alone, and no local solve from the pieces'
+        // middles need land on it. The pair's inner edges are solved too, as under
+        // [`Seeding::Proved`], for either of two reasons, as each misses loops the other finds:
+        // - A critical point a loop may surround has a ray that meets nothing in the pair, so a
+        //   loop about it leaves the pair: a lens two rods share across a knot line, a millimetre
+        //   wide in pieces of twenty (row PF9670).
+        // - A point solve finds a common normal of the surfaces in the pair. The critical points
+        //   are of the height along each pair's own direction, and where the common normal is on
+        //   a corner of the pieces each pair's lies just outside it, in the next, whose own lies
+        //   outside that: a lens of a ball and a cylinder at a corner of the ball's pieces (row
+        //   PF9787). The solve may miss a place the critical points show.
+        // perf: a few point solves for each pair whose normals may be parallel and whose rays do
+        // not tell already, and eight edge solves for one with either reason, those the Prove arm
+        // makes for every pair.
+        let leaves = || {
+            matches!(&loops, Loops::Critical { points, .. }
+                if points.iter().any(|c| c.may_surround() && c.ray.is_empty()))
+        };
+        let holds = || !matches!(loops, Loops::Monotone { .. }) && self.common_normal(p).is_some();
+        let seeding = match seeding {
+            Seeding::Sampled if leaves() || holds() => Seeding::Proved,
+            s => s,
+        };
         let seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
         Ok(Ok(Some(Plan {
             pair: *p,
@@ -1388,6 +1403,78 @@ impl<'s> Survey<'s> {
             seeds,
             about: false,
         })))
+    }
+
+    /// The place in the pair where one line is normal to both surfaces, on its edges included
+    /// and those within the tolerance of them ([`interior::common_normal`], a point solve: `None`
+    /// is no proof that there is none). Not sought where the normals are proved nowhere parallel.
+    fn common_normal(&self, p: &PiecePair) -> Option<[Point2; 2]> {
+        if self.cones(p).is_some_and(|(.., apart)| apart) {
+            return None;
+        }
+        let e = [self.found.extent(0)?, self.found.extent(1)?];
+        interior::common_normal(self.surfaces, e, p, self.found.tolerance())
+    }
+
+    /// The starts of a loop about the common normal of the two surfaces in a pair set aside with
+    /// no plan ([`Survey::common_normal`]; none where it holds none): on the ray from it, which a
+    /// loop inside the pair crosses, and on the edges of both pieces, which one leaving it
+    /// crosses. A place just past an edge of the first piece has no ray: the ray is of the piece's
+    /// own formula, which past a knot is not the surface. No solve from the pieces' middles need
+    /// land on either, and where the pair's search finds another curve nothing tells that a loop
+    /// beside it was lost (row PF9780).
+    /// Neither the place nor what a solve leaves undecided is a proof: the answer owes
+    /// `Owed::InteriorStart`.
+    // perf: a few point solves for each pair whose normals may be parallel, and a ray's and the
+    // edges' solves, at most [`TRIAL`] boxes each, for one that holds such a place; only in the
+    // search of pairs set aside.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    pub(super) fn loop_starts(
+        &self,
+        p: &PiecePair,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Seed>, SsiError> {
+        let [sa, sb] = self.surfaces;
+        let (Some([from, _]), Some(pa), Some(pb)) = (
+            self.common_normal(p),
+            Patch::new(sa, &p.a.uv),
+            Patch::new(sb, &p.b.uv),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for on_ray in [true, false] {
+            let on_piece = (p.a.uv.x_min()..=p.a.uv.x_max()).contains(&from.x)
+                && (p.a.uv.y_min()..=p.a.uv.y_max()).contains(&from.y);
+            if on_ray && !on_piece {
+                continue;
+            }
+            // A caller's budget below the trial's is the trial's limit, so running out there is
+            // the caller's.
+            let mut own = Budget::new(TRIAL.min(budget.remaining()));
+            let capped = own.limit() == TRIAL;
+            let got = if on_ray {
+                self.ray(p, &pa, &pb, from, &mut own, stop)
+            } else {
+                self.edges(p, &pa, &pb, &[], Seeding::Proved, &mut own, stop)
+            };
+            if capped && matches!(got, Err(SsiError::Budget(_))) {
+                budget.charge(TRIAL)?;
+                continue;
+            }
+            // The caller's budget names its own limit where it ran out.
+            budget.charge(own.used())?;
+            match got {
+                Ok(seeds) => out.extend(seeds),
+                Err(SsiError::Unresolved { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
     }
 
     /// `Ok` when every part of `pair` is proved apart by halving it (the larger piece first)
@@ -2403,17 +2490,17 @@ impl<'s> Survey<'s> {
         Ok(out)
     }
 
-    /// The seeds on the ray from `c` along the first surface's `u` to its piece's edge.
+    /// The seeds on the ray from `from` along the first surface's `u` to its piece's edge.
     fn ray(
         &self,
         p: &PiecePair,
         pa: &Patch<'_>,
         pb: &Patch<'_>,
-        c: &Critical,
+        from: Point2,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Seed>, SsiError> {
-        let [u, v] = [c.uv[0].x, c.uv[0].y];
+        let [u, v] = [from.x, from.y];
         let end = p.a.uv.max().x;
         if u.partial_cmp(&end) != Some(core::cmp::Ordering::Less) {
             return Ok(Vec::new());
