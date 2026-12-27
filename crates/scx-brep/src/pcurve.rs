@@ -4074,7 +4074,8 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 
 /// `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact
 /// move here (one `pcurve_of` gives only on a plane, which has no period). A NURBS
-/// pcurve (a fitted one) moves its control points, exact up to their rounding.
+/// pcurve (a fitted one) moves its control points, exact up to their rounding, and stays as
+/// stored along a direction it does not move ([`NurbsCurve::moved`]).
 pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
     let d = Vec2::new(
@@ -4155,20 +4156,7 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
         }
         // The chart's periods are the surface's.
         Curve2::OnChart(o) => o.shifted(m).ok().map(Curve2::from),
-        Curve2::Nurbs(n) => {
-            let points = n
-                .points()
-                .iter()
-                .map(|&[x, y]| [x + d.x, y + d.y])
-                .collect();
-            NurbsCurve::new(
-                n.knot_vector().clone(),
-                points,
-                n.weights().map(<[f64]>::to_vec),
-            )
-            .ok()
-            .map(|c| Curve2::Nurbs(Arc::new(c)))
-        }
+        Curve2::Nurbs(n) => n.moved([d.x, d.y]).ok().map(|c| Curve2::Nurbs(Arc::new(c))),
         _ => None,
     }
 }

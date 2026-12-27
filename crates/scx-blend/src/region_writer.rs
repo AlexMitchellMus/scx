@@ -151,11 +151,15 @@ fn moved_whole(
     }
 }
 
-/// Whether the stored numerators `w P` of `now` are those of `was` moved by `by` whole `periods`, to
-/// [`MOVE_ROUNDINGS`] of the weight's share: a rational curve's points are read from them, and each
-/// is rounded by itself, which for a weight near the smallest numbers is part of a period (review
-/// 1329J). Along an axis with no period the share is of the numerator itself, which is only rounded
-/// again. A curve with no weights has none.
+/// Whether the stored numerators `w P` of `now` are those of `was` moved by `by` whole `periods`: a
+/// rational curve's points are read from them, and each is rounded by itself, which for a weight
+/// near the smallest numbers is part of a period (review 1329J).
+///
+/// Each may be off by [`MOVE_ROUNDINGS`] of `p w`, its weight's share of the period `p`, whatever
+/// its own size. The curve is then off by the sum of `N e` over the sum of `N w`, a mean of the
+/// `e / w`, so by no more than that share of `p`, also where large numerators cancel. A share of
+/// the numerator itself would say nothing there (review 1329Z): along an axis with no period they
+/// have to be the same numbers. A curve with no weights has none.
 fn numerators_moved(
     was: &NurbsCurve<2>,
     now: &NurbsCurve<2>,
@@ -175,10 +179,11 @@ fn numerators_moved(
             .zip(b)
             .zip(by.iter().zip(periods))
             .all(|((&a, &b), (&k, period))| {
-                let step = Ivl::from(k) * Ivl::from(period.unwrap_or(0.0)) * Ivl::from(w);
-                let share = period.map_or_else(|| a.abs(), |p| p * w);
-                (Ivl::from(b) - Ivl::from(a) - step).mag() <= MOVE_ROUNDINGS * share
-                    || (a == b && k == 0.0)
+                let moved = |p: f64| {
+                    let step = Ivl::from(k) * Ivl::from(p) * Ivl::from(w);
+                    (Ivl::from(b) - Ivl::from(a) - step).mag() <= MOVE_ROUNDINGS * p * w
+                };
+                (a == b && k == 0.0) || period.is_some_and(moved)
             })
     })
 }
@@ -1132,28 +1137,81 @@ mod tests {
         for got in round(0.5, None, [0.0, 1.0 + f64::EPSILON]) {
             assert_eq!(got.err(), refused);
         }
-        // a numerator that is not its point's product to the last bit, as a cut curve's may be, is
-        // rounded again along the axis that does not move, and no more
+        // a numerator that is not its point's product to the last bit, as a cut curve's may be, stays
+        // as it is along the axis that does not move
         let by_parts = |v: f64| {
             let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
             let h = vec![[0.3, v], [0.4, 2.0 * v]];
-            let c = NurbsCurve::from_homogeneous(knots, h, vec![0.7, 1.1]).unwrap();
-            Curve2::Nurbs(Arc::new(c))
+            NurbsCurve::from_homogeneous(knots, h, vec![0.7, 1.1]).unwrap()
         };
         let periods = [Some(1.0), None];
-        let mut again = 0;
+        let mut apart = 0;
         for n in 1..200 {
-            let was = by_parts(0.01 * f64::from(n));
+            let c = by_parts(0.01 * f64::from(n));
+            let v = |c: &NurbsCurve<2>| c.weighted_points().unwrap()[0][1];
+            apart += usize::from(v(&c) != c.points()[0][1] * 0.7);
+            let was = Curve2::Nurbs(Arc::new(c));
             let now = shifted(&was, [1.0, 0.0], periods).unwrap();
             let over = Extent1d::new(0.0, 1.0).unwrap();
             assert!(moved_whole(&was, &now, [1.0, 0.0], periods, over), "{n}");
             let (Curve2::Nurbs(a), Curve2::Nurbs(b)) = (&was, &now) else {
                 panic!("a spline moves to a spline");
             };
-            let v = |c: &NurbsCurve<2>| c.weighted_points().unwrap()[0][1];
-            again += usize::from(v(a) != v(b));
+            assert_eq!(v(a).to_bits(), v(b).to_bits(), "{n}");
         }
-        assert!(again > 0);
+        assert!(apart > 0);
+    }
+
+    /// Review 1329Z: large numerators that cancel on the short part a side uses. Made again from
+    /// the points, one of them differs by a rounding and the side's middle rises by 1.7e-5 mm; kept,
+    /// the side moves round and nowhere else, run both ways. The same numerators round the turn do
+    /// not take a period whole, and are refused.
+    #[test]
+    fn numerators_that_cancel_do_not_move_a_side_along_its_wall() {
+        let (big, half) = (151_182_848_820.300_57, 0.5_f64.powi(38));
+        let one = [0.0, 1.0];
+        let over = [0.5 - half, 0.5 + half];
+        let spline = |h: Vec<[f64; 2]>| {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::from_homogeneous(knots, h, vec![0.7, 1.1]).unwrap();
+            assert!(
+                c.weighted_points()
+                    .unwrap()
+                    .iter()
+                    .zip(c.points())
+                    .zip([0.7, 1.1])
+                    .any(|((h, p), w)| h[0] != p[0] * w || h[1] != p[1] * w)
+            );
+            Curve2::Nurbs(Arc::new(c))
+        };
+        let round = |side: &Curve2| {
+            let [a, z] = over.map(|t| side.point(t).y);
+            let forward = [
+                (straight([0.75, a], [1.0, a]), one, Sense::Forward),
+                (side.clone(), over, Sense::Forward),
+                (straight([1.0, z], [0.75, z]), one, Sense::Forward),
+                (straight([0.75, z], [0.75, a]), one, Sense::Forward),
+            ];
+            let [a, b, c, d] = forward
+                .clone()
+                .map(|(pc, over, _)| (pc, over, Sense::Reversed));
+            [placed(&cone(), &forward), placed(&cone(), &[c, b, a, d])]
+        };
+        let side = spline(vec![[0.0, -big], [0.0, big]]);
+        for got in round(&side) {
+            let (got, open) = got.unwrap();
+            assert_eq!(open, None);
+            for t in [over[0], 0.5, over[1]] {
+                let (was, now) = (side.point(t), got[1].point(t));
+                assert_eq!(was.y.to_bits(), now.y.to_bits(), "{t}");
+                assert!((now.x - 1.0).abs() < 1e-15, "{t}: {now:?}");
+            }
+        }
+        let side = spline(vec![[-big, -1.0], [big, 1.0]]);
+        let periods = [Some(1.0), None];
+        let now = shifted(&side, [1.0, 0.0], periods).unwrap();
+        let used = Extent1d::new(over[0], over[1]).unwrap();
+        assert!(!moved_whole(&side, &now, [1.0, 0.0], periods, used));
     }
 
     #[test]
