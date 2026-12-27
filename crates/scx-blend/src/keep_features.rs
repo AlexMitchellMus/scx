@@ -55,7 +55,12 @@
 //! the band misses the footprint the Boolean's set is the blend's). A boss astride a convex
 //! constant round's contact line, its near side inside the strip, is kept the same way, whole
 //! on its column (row PF5551, the pin's figure at 6ead6f50ca); a cut astride it, or anything
-//! astride a convex chamfer's, takes the blend as it is. Any other law's band (on a rim, on a curved support, or along an edge
+//! astride a convex chamfer's, takes the blend as it is. Across a convex rim's contact circle, under
+//! [`crate::WallFoot::Stop`], an upright boss is kept so too, beside a round or a chamfer, wherever
+//! round the axis it stands, one that holds the axis among them (row PF9334). Where the rim's faces or
+//! the boss's are nets, the boss is left to the insert, chosen here before the blend: it fills under it
+//! or is refused ([`crate::gap_under`]). One that touches the contact circle is told by the same tests as
+//! one across it. Any other law's band (on a rim, on a curved support, or along an edge
 //! `LawWidth` does not read) is read per footprint as the band of the round of the law's
 //! greatest value over the footprint's span (along a straight edge, or of angle about a rim's
 //! axis; [`widest`]: the band widens with the size), its contact read at the edge as for one
@@ -170,8 +175,8 @@ use scx_curve::{Curve, Meeting};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
-use scx_num::expansion::Expansion as X;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -179,6 +184,7 @@ use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::{Aim, CurveSurfaceHit, Surface, curve_surface_gap, intersect_curve};
 
@@ -188,7 +194,7 @@ use crate::flat::line_of;
 use crate::insert::{reported, step_within};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
-use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
+use crate::{BlendAsk, Blended, Chamfer, InsertError, MadeFace, Size, TraceError};
 
 /// Why a feature kept in a band was not built.
 #[derive(Debug, Clone, PartialEq)]
@@ -493,14 +499,27 @@ struct Slopes {
     /// The depth below the foot at which the sides come together, where that is read: a cone's
     /// apex, a sphere's lowest point, the end of a foot edge between two straight ones.
     meet: Option<f64>,
+    /// Whether a side is not read upright: `false` where only the foot's outline is not read (a net's).
+    aslant: bool,
 }
 
 /// The features `asks` keep on `body` (module docs), decided before the blend.
 pub(crate) struct Kept {
     features: Vec<Feature>,
     /// The rims whose ball stands still on the bar's axis inside the foot of a boss that goes round
-    /// the axis: that foot is a far edge the round rolls past ([`goes_round`], row `PF9074`).
-    past: Vec<scx_brep::EdgeId>,
+    /// the axis, with one of the boss's faces: that foot is a far edge the round rolls past
+    /// ([`goes_round`], row `PF9074`), unless it ends there ([`Self::at_feet`]).
+    past: Vec<(scx_brep::EdgeId, FaceId)>,
+}
+
+impl Kept {
+    /// The features left where the round ends at the feet it passes else (row `PF9277`): such a boss
+    /// stays on the body, as under a narrower round. `None` where that is all of them.
+    pub(crate) fn at_feet(mut self) -> Option<Self> {
+        let feet: Vec<FaceId> = self.past.drain(..).map(|(_, f)| f).collect();
+        (self.features).retain(|k| !k.faces.iter().any(|f| feet.contains(f)));
+        (!self.features.is_empty()).then_some(self)
+    }
 }
 
 /// [`Kept`] for `asks` on `body`, `None` where no feature lies whole in a band of an asked
@@ -524,7 +543,7 @@ pub(crate) fn ahead(
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     // the edge whose band each feature was found in
     let mut of_edge: Vec<scx_brep::EdgeId> = Vec::new();
-    let mut past: Vec<scx_brep::EdgeId> = Vec::new();
+    let mut past: Vec<(scx_brep::EdgeId, FaceId)> = Vec::new();
     let mut budget = cx.budget();
     for ask in asks {
         for &edge in &ask.edges {
@@ -789,6 +808,14 @@ pub(crate) fn ahead(
                         (Along::Line(dir), Some(_)) if law.is_none() && (concave || stops) => {
                             Some(Band::strip(a, b, dir, foot, Across::Near(false)))
                         }
+                        // across a rim's contact circle too, wherever on it the boss stands (row
+                        // PF9334: trimmed by the insert, the round was cut away under the boss at
+                        // some angles)
+                        (Along::Ring { centre, axis }, Some(_))
+                            if law.is_none() && !concave && stops =>
+                        {
+                            Some(Band::ring(centre, axis, a, foot, true))
+                        }
                         _ => None,
                     };
                     let whole = in_band(l, band, zone, &mut budget, cx)?;
@@ -805,7 +832,7 @@ pub(crate) fn ahead(
                         None => false,
                     };
                     // (on a net it is the wall's foot route's, which puts the faces on their
-                    // planes: row PF7037)
+                    // planes: row PF7037; across a rim's contact circle, the insert's)
                     let stored = matches!(face.surface(), Surface::Plane(_));
                     let astride = !whole
                         && !touches
@@ -851,7 +878,7 @@ pub(crate) fn ahead(
                         None => None,
                     };
                     let foot = (planar, footbox);
-                    let Some(mut feature) = feature(
+                    let read = feature(
                         body,
                         support,
                         &rim,
@@ -860,20 +887,52 @@ pub(crate) fn ahead(
                         (size, concave, stops && !concave),
                         &mut budget,
                         cx,
-                    )?
-                    else {
-                        continue;
+                    );
+                    let mut feature = match read {
+                        Ok(Some(feature)) => feature,
+                        Ok(None) => continue,
+                        // across a rim's contact circle a boss not told to stand on its own side of
+                        // the flat is the insert's, as one that leans is
+                        Err(InsertError::Kept {
+                            cause: KeepError::SidesNotTold { .. },
+                            ..
+                        }) if (astride || touches) && matches!(along, Along::Ring { .. }) => {
+                            continue;
+                        }
+                        Err(e) => return Err(e),
                     };
                     // so a blind hole alone is kept there. A boss stops the blend at its foot, or
                     // lets it roll past, as [`crate::EdgeOverflow`] says (Brett D134 to D136), and
                     // the insert carries the blend over a through bore's walls: neither is a
-                    // feature of the band
-                    if about && (feature.column.is_some() || feature.open) {
+                    // feature of the band. A boss that holds the axis and crosses the contact circle
+                    // has no such foot: the round ends on the flat beside it (row PF9334)
+                    if about && !astride && (feature.column.is_some() || feature.open) {
                         continue;
                     }
                     // astride a convex round a cut takes the blend as it is (the same body
                     // either way), and so does what neither a column nor a prism keeps
                     let kept = feature.column.is_some() || (concave && feature.through.is_some());
+                    // a boss that leans, across a rim's contact circle, is no column of its foot: the
+                    // round's rail runs into it, which the insert reads (row PF1375)
+                    let leans = matches!(along, Along::Ring { .. })
+                        && (feature.column.as_ref()).is_some_and(|c| {
+                            c.over.is_some() || c.slopes.as_ref().is_some_and(|s| s.aslant)
+                        });
+                    // and beside a net, the bar's wall or the boss's own, the boss is the insert's: that
+                    // the column's Boolean meets it is not known before it is tried
+                    let nets = || {
+                        let beside = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
+                        (beside.map(|x| x.face))
+                            .chain(feature.faces.iter().copied())
+                            .filter_map(|f| body.face(f))
+                            .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                    };
+                    // one that touches the contact circle answers to the same (1313C)
+                    let across = astride || (touches && feature.column.is_some());
+                    if across && matches!(along, Along::Ring { .. }) && (!stored || leans || nets())
+                    {
+                        continue;
+                    }
                     if astride && !kept {
                         continue;
                     }
@@ -925,7 +984,7 @@ pub(crate) fn ahead(
                         && feature.column.is_some()
                         && goes_round(&face, at, foot_at, zone, &mut budget, cx)?
                     {
-                        past.push(edge);
+                        past.extend(feature.faces.first().map(|&f| (edge, f)));
                     }
                     features.push(feature);
                     features.extend(bores);
@@ -1267,7 +1326,8 @@ fn goes_round(
 
 /// The feet, on `faces` in turn, of the ball of a convex rim's round as wide as
 /// the bar it goes round, to `tol`: its centre stands still on the bar's axis, so the trace has no
-/// station of it (row `PF9074`). On the flat it touches the axis's point alone, and the band is
+/// station of it (row `PF9074`), and so of an equal chamfer as wide, a cone with its apex on the axis
+/// (row `PF9444`). On the flat it touches the axis's point alone, and the band is
 /// all of the flat; on the wall it touches the circle its size along the bar from the flat. `a`
 /// is on `edge`. `None` for any other rim or size, a hole's among them: the flat's other loops
 /// cross no edge, so one point of each says that it lies inside the rim.
@@ -1283,7 +1343,7 @@ fn still_feet(
     let Along::Ring { centre, axis } = along else {
         return None;
     };
-    let Size::Radius(r) = size else {
+    let (Size::Radius(r) | Size::Chamfer(Chamfer::Equal(r))) = size else {
         return None;
     };
     let r = r.mm();
@@ -2509,10 +2569,10 @@ fn feature(
         .map(|c| (c - o).dot(up).abs())
         .fold(footbox.max_length(), f64::max);
     let tilt = zone / reach.max(zone);
-    let leaning = own
-        && (segs.is_none()
-            || !walls.iter().all(|&w| upright(body, w, up, tilt))
+    let aslant = own
+        && (!walls.iter().all(|&w| upright(body, w, up, tilt))
             || corners_lean(body, &rims, up, tilt));
+    let leaning = aslant || (own && segs.is_none());
     let within = faces
         .iter()
         .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone));
@@ -2582,6 +2642,7 @@ fn feature(
         meet: sides_meet(body, &walls, &rims, &frame),
         walls: walls.iter().copied().collect(),
         rim: rim.to_vec(),
+        aslant,
     });
     Ok(Some(Feature {
         support,
@@ -2815,7 +2876,7 @@ fn across_corner(
             let square =
                 near.len() == walls.len() && near.iter().all(|(_, s)| runs_along(s, normal, tilt));
             if nets {
-                if square || !same && told && two_cuts([own_loop, l], zone) {
+                if square || !same && told && two_cuts(body, [own_loop, l], zone) {
                     continue;
                 }
                 return Err(not_carried(support, other, walls));
@@ -3106,7 +3167,7 @@ fn opposite(
         let same =
             told && near.iter().all(|a| in_other(a, &far)) && far.iter().all(|a| in_other(a, near));
         if !told || near.iter().chain(&far).any(net) {
-            if same || !told || !two_cuts([own, l], zone) {
+            if same || !told || !two_cuts(body, [own, l], zone) {
                 untold = Some(g);
             }
             continue;
@@ -3162,42 +3223,290 @@ fn opposite(
 
 /// Whether two mouths are proved to be of two cuts. A narrow sufficient case: `false` is no proof of one cut.
 ///
-/// Every wall of both runs exactly along one line, the same for all, in its stored numbers as they are ([`shared_way`]).
-/// The outline of a cut with such walls is carried along that line unchanged, so seen along it the two mouths of one cut
-/// are one outline; they are of two where the places of the two whole mouths ([`span`]) lie strictly apart on an axis across
-/// it. A part turned off its axes has its walls rounded each by itself, so they share no line exactly and
-/// nothing is claimed.
-fn two_cuts(mouths: [scx_brep::Loop<'_>; 2], zone: f64) -> bool {
-    let [Some(mut walls), Some(more)] = mouths.map(own_walls) else {
+/// Two things are shown. Each mouth is the open end of one closed ring of walls that ends by itself ([`ring_of`]), so no face
+/// between them is left uncounted: no step, no branch, no other cut they both run into. That alone does not make them
+/// two: one straight cut across the open corner leaves such a ring on either side of it. So each ring is also carried
+/// on, along its own corner lines and rulings, over all the way there is between the two along some direction, and
+/// the places it can come to ([`Ring::carried`]) lie strictly apart from the other's.
+///
+/// The convention: a cut goes on straight across the open corner. The body holds nothing of a cut there, so one that jogs in
+/// the open air between its mouths can not be known, and its mouths are taken for two cuts'.
+fn two_cuts(body: &Brep, mouths: [scx_brep::Loop<'_>; 2], zone: f64) -> bool {
+    let [Some(near), Some(far)] = mouths.map(|l| ring_of(body, l, zone)) else {
         return false;
     };
-    walls.extend(more);
-    let Some(way) = shared_way(&walls) else {
+    let rings = [near, far];
+    let [one, two] = &rings;
+    let shared = one
+        .walls
+        .iter()
+        .any(|w| (two.walls.iter()).any(|v| core::ptr::eq(w.surface(), v.surface())));
+    let ends_on_other = rings.iter().any(|r| {
+        mouths
+            .iter()
+            .any(|m| core::ptr::eq(m.face().surface(), r.end.face().surface()))
+    });
+    let [Some(p), Some(q)] = mouths.map(loop_box) else {
         return false;
     };
-    let [x, y, z] = way.map(Ivl::mid);
-    let run = Vec3::new(x, y, z);
-    let hint = if run.x.abs() < 0.6 * run.length() {
-        Vec3::X
-    } else {
-        Vec3::Y
-    };
-    let [one, two] = mouths;
-    let (Some(view), Some(about)) = (
-        Frame::new(Point3::ORIGIN, run, hint),
-        one.uses().next().map(|u| u.start().point()),
-    ) else {
+    if shared || ends_on_other {
         return false;
-    };
-    let run = exact(view.z().into());
-    [view.x(), view.y()].into_iter().any(|m| {
-        // the axis square to the line itself: a point and what the line carries it to have one place on it
-        let m = exact(m.into());
-        let off = dot_over(way, m) / dot_over(way, run);
-        let m = each(m, run, |m, r| m - r * off);
-        let places = [one, two].map(|l| span(l, m, about, zone));
-        matches!(places, [Some(p), Some(q)] if apart(p, q))
+    }
+    let middle = |b: Extent3d| b.min() + (b.max() - b.min()) * 0.5;
+    let about = middle(p);
+    let between = middle(q) - about;
+    let runs = ways(&one.walls).into_iter().chain(ways(&two.walls));
+    runs.into_iter().any(|run| {
+        // square to a straight side of either mouth, or from one middle to the other
+        let sides = mouths.into_iter().flat_map(|l| {
+            l.uses()
+                .map(|u| run.cross(u.end().point() - u.start().point()))
+                .collect::<Vec<_>>()
+        });
+        let along = exact(run);
+        let heights = [one, two].map(|r| r.span(along, (about, zone), false));
+        let [Some(h), Some(k)] = heights else {
+            return false;
+        };
+        let both = h.hull(k);
+        let way = round_up(both.hi - both.lo);
+        sides
+            .chain([between - run * (between.dot(run) / run.dot(run))])
+            .filter_map(Vec3::normalized)
+            .any(|m| {
+                let m = exact(m.into());
+                // perf: PF9064: the splines' own enclosures only where their control points do not tell the mouths apart
+                [false, true].into_iter().any(|fine| {
+                    let places =
+                        [one, two].map(|r| r.carried((m, along), way, (about, zone), fine));
+                    matches!(places, [Some(p), Some(q)] if apart(p, q))
+                })
+            })
     })
+}
+
+/// The walls of a cut from its mouth to where it ends ([`ring_of`]).
+struct Ring<'a> {
+    walls: Vec<scx_brep::Face<'a>>,
+    /// The edges two of the walls meet in, or one of them meets itself in.
+    corners: Vec<scx_brep::Edge<'a>>,
+    mouth: scx_brep::Loop<'a>,
+    /// The loop the walls end in: all of the cut's floor, or its way out of the body.
+    end: scx_brep::Loop<'a>,
+}
+
+/// The ring of walls the `mouth` opens, where the body shows all of it: the faces across the mouth's edges, each of whose
+/// other edges lies between two of them or on one loop of one face. That face is the cut's own floor, with no other
+/// loop, or a flat one with the whole body behind it ([`behind`]), so that what leaves there has left the body. `None` for
+/// anything else: a wall that meets a step or a branch, a ring that ends in another cut.
+fn ring_of<'a>(body: &'a Brep, mouth: scx_brep::Loop<'a>, zone: f64) -> Option<Ring<'a>> {
+    let own = mouth.face().id();
+    let rim: BTreeSet<_> = mouth.uses().map(|u| u.edge().id()).collect();
+    let mut faces = BTreeMap::new();
+    for u in mouth.uses() {
+        let mut across = u.edge().uses().filter(|w| w.face().id() != own);
+        let (Some(w), None) = (across.next(), across.next()) else {
+            return None;
+        };
+        faces.insert(w.face().id(), w.face());
+    }
+    let mut corners = BTreeMap::new();
+    let mut last: BTreeMap<_, _> = BTreeMap::new();
+    for (&id, face) in &faces {
+        for u in face.uses() {
+            let edge = u.edge();
+            if edge.uses().count() != 2 {
+                return None;
+            }
+            if rim.contains(&edge.id()) {
+                continue;
+            }
+            let other = edge.uses().find(|w| w.face().id() != id);
+            match other {
+                Some(w) if !faces.contains_key(&w.face().id()) => {
+                    last.insert(edge.id(), w);
+                }
+                _ => {
+                    corners.insert(edge.id(), edge);
+                }
+            }
+        }
+    }
+    let base = last.values().next()?.face();
+    let end = base
+        .loops()
+        .find(|l| l.uses().any(|u| last.contains_key(&u.edge().id())))?;
+    let ends: BTreeSet<_> = end.uses().map(|u| u.edge().id()).collect();
+    let whole = ends.iter().eq(last.keys());
+    // a floor of any shape closes the ring; a way out is told on a flat face
+    let floor = base.loops().count() == 1;
+    (whole && (floor || behind(body, base, zone))).then(|| Ring {
+        walls: faces.into_values().collect(),
+        corners: corners.into_values().collect(),
+        mouth,
+        end,
+    })
+}
+
+/// Whether the whole body lies on one side of the flat face `base`: no edge known to the `zone` is stored more than the
+/// zone past it. One known less well ([`loose`]) must stand clear of the face by all it may be off, so
+/// one along the face itself, or by an obstruction, leaves the exit untold, however little looser it is. Every
+/// face must be flat, a cylinder's or a net's of straight rulings: each of its points lies between two of its
+/// edges' on such a line, so the edges tell.
+fn behind(body: &Brep, base: scx_brep::Face<'_>, zone: f64) -> bool {
+    let Surface::Plane(p) = base.surface() else {
+        return false;
+    };
+    let ruled = |f: scx_brep::Face<'_>| match f.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => true,
+        Surface::Nurbs(n) => !rulings(n, f.uv_cover()).is_empty(),
+        _ => false,
+    };
+    if !body.faces().all(ruled) {
+        return false;
+    }
+    let (n, o) = (exact(p.frame().z().into()), p.frame().origin());
+    let mut all = Some(Ivl::from(0.0));
+    for e in body.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let off = loose(e, zone);
+        let spare = Ivl::from(if off > zone { -off } else { zone });
+        let at = curve_span(curve, *interval, (n, o), false);
+        all = all.zip(at).map(|(all, at)| {
+            let (lo, hi) = (Ivl::from(at.lo) + spare, Ivl::from(at.hi) - spare);
+            all.hull(Ivl::new(lo.lo.min(0.0), hi.hi.max(0.0)))
+        });
+    }
+    all.is_some_and(|x| x.lo >= 0.0 || x.hi <= 0.0)
+}
+
+/// How far the edge, its ends and the pcurves of its faces may lie from each other: the largest of their records, no less than the
+/// `zone`.
+fn loose(e: scx_brep::Edge<'_>, zone: f64) -> f64 {
+    let ends = [e.start().accuracy(), e.end().accuracy()];
+    let own = [e.accuracy()].into_iter().chain(ends);
+    own.chain(e.uses().map(scx_brep::Use::bound))
+        .flatten()
+        .fold(zone, |most, r| most.max(r.acc.length().mm()))
+}
+
+impl Ring<'_> {
+    /// The places along `m`, counted from `about`, of the ring's two ends ([`span`]).
+    fn span(&self, m: [Ivl; 3], from: (Point3, f64), fine: bool) -> Option<Ivl> {
+        Some(span(self.mouth, m, from, fine)?.hull(span(self.end, m, from, fine)?))
+    }
+
+    /// The places along `m` that the ring comes to, carried on straight by up to `way` along `run` at either end: those of its
+    /// ends, and as much more as the steepest of its lines goes along `m` for `way` along `run`. Its lines are the edges its
+    /// walls meet in, from end to end with what they may be off ([`loose`]), a cylinder's axis and a net's rulings ([`lean`]);
+    /// a flat wall lies between the two edges at its sides. `None` where one does not run on along `run`.
+    fn carried(
+        &self,
+        (m, run): ([Ivl; 3], [Ivl; 3]),
+        way: f64,
+        from: (Point3, f64),
+        fine: bool,
+    ) -> Option<Ivl> {
+        let zone = from.1;
+        let mut most = 0.0_f64;
+        for e in &self.corners {
+            let EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            } = e.shape()
+            else {
+                return None;
+            };
+            let off = round_up(2.0 * loose(*e, zone));
+            let [p, q] = [e.start(), e.end()].map(|v| exact(v.point().to_vec()));
+            most = most.max(steep(each(q, p, |q, p| q - p), (m, run), off)?);
+        }
+        for w in &self.walls {
+            match w.surface() {
+                Surface::Plane(_) => {}
+                Surface::Cylinder(c) => {
+                    most = most.max(steep(exact(c.frame().z().into()), (m, run), 0.0)?);
+                }
+                Surface::Nurbs(n) => most = most.max(lean(n, w.uv_cover(), (m, run))?),
+                _ => return None,
+            }
+        }
+        let far = (Ivl::from(way) * Ivl::from(most)).hi;
+        let at = self.span(m, from, fine)? + Ivl::new(-far, far);
+        at.is_finite().then_some(at)
+    }
+}
+
+/// How far a line along `d` goes along `m` for one along `run`, each of its two parts off by up to `off`: the most, either way.
+/// `None` where it may not go along `run` at all.
+fn steep(d: [Ivl; 3], (m, run): ([Ivl; 3], [Ivl; 3]), off: f64) -> Option<f64> {
+    let pad = Ivl::new(-off, off);
+    let on = dot_over(d, run) + pad;
+    if on.lo <= 0.0 && on.hi >= 0.0 {
+        return None;
+    }
+    let s = (dot_over(d, m) + pad) / on;
+    s.is_finite().then(|| s.mag())
+}
+
+/// The most any ruling of the net over the box `uv` goes along `m` for one along `run`, either way. A ruling is a sum of those at the
+/// control points with weights not negative, so where these all go one way along `run`, how far it goes along `m` for
+/// one along `run` is an average of what they do, and the steepest of them bounds it. Where they do not, one between two
+/// may go along `run` hardly at all while each of them does, and that family of rulings tells nothing. A net straight both ways
+/// has rulings along the cut and across it: the smaller bound of the two holds. `None` where neither tells.
+fn lean(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    uv: Option<Extent2d>,
+    (m, run): ([Ivl; 3], [Ivl; 3]),
+) -> Option<f64> {
+    let most = |lines: Vec<[Ivl; 3]>| {
+        let on = |d: &[Ivl; 3]| dot_over(*d, run);
+        let one_way = lines.iter().all(|d| on(d).lo > 0.0) || lines.iter().all(|d| on(d).hi < 0.0);
+        let mut each = lines.iter().map(|&d| steep(d, (m, run), 0.0));
+        let most = each.try_fold(0.0_f64, |most, s| Some(most.max(s?)));
+        most.filter(|_| one_way)
+    };
+    let families = rulings(n, uv).into_iter();
+    families.filter_map(most).min_by(f64::total_cmp)
+}
+
+/// Each family of straight rulings the net has over the box `uv` ([`NurbsSurface::ruling_pairs`], of the net and of it
+/// [`NurbsSurface::swapped`]): the rulings at its control points, from one end to the other, times their weight. The two ends of each
+/// have one positive weight, and `uv` keeps to the knots' domain across them, where the basis is nowhere negative; so every ruling is
+/// straight and evenly run, along a sum of these with weights not negative.
+///
+/// [`NurbsSurface::ruling_pairs`]: scx_nurbs_surface::NurbsSurface::ruling_pairs
+/// [`NurbsSurface::swapped`]: scx_nurbs_surface::NurbsSurface::swapped
+fn rulings(n: &scx_nurbs_surface::NurbsSurface<3>, uv: Option<Extent2d>) -> Vec<Vec<[Ivl; 3]>> {
+    let Some(uv) = uv else { return vec![] };
+    let (u, v) = ((uv.x_min(), uv.x_max()), (uv.y_min(), uv.y_max()));
+    let family = |n: &scx_nurbs_surface::NurbsSurface<3>, [u, v]: [(f64, f64); 2]| {
+        let points = n.weighted_points().unwrap_or_else(|| n.points());
+        // as `ruling_pairs` chooses
+        let in_u = n.degree(ParamAxis::U) == 1 && points.nrows() == 2;
+        let (across, (lo, hi)) = if in_u {
+            (ParamAxis::V, v)
+        } else {
+            (ParamAxis::U, u)
+        };
+        let (from, to) = n.knot_vector(across).ends();
+        if lo < from || hi > to {
+            return None;
+        }
+        let weight = |i, j| n.weights().map_or(Some(1.0), |w| w.get(i, j).copied());
+        n.ruling_pairs()?
+            .into_iter()
+            .map(|[(i, j), (k, l)]| {
+                let (p, q) = (*points.get(i, j)?, *points.get(k, l)?);
+                let (w, v) = (weight(i, j)?, weight(k, l)?);
+                (w == v && w > 0.0).then(|| each(q.map(Ivl::from), p.map(Ivl::from), |q, p| q - p))
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let both = [family(n, [u, v]), family(&n.swapped(), [v, u])];
+    both.into_iter().flatten().collect()
 }
 
 /// Whether the places `p` and `q` lie strictly apart.
@@ -3219,115 +3528,60 @@ fn exact(v: Vec3) -> [Ivl; 3] {
     v.to_array().map(Ivl::from)
 }
 
-/// The surfaces of the faces across the mouth's edges. `None` where an edge has no one other face.
-fn own_walls(l: scx_brep::Loop<'_>) -> Option<Vec<&Surface>> {
-    let own = l.face().id();
-    l.uses()
-        .map(|u| {
-            let mut walls = u.edge().uses().filter(|w| w.face().id() != own);
-            match (walls.next(), walls.next()) {
-                (Some(w), None) => Some(w.face().surface()),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
-/// The way each ruling of a net runs that has them ([`NurbsSurface::ruling_pairs`]), exactly as stored, the two ends of
-/// each of one positive weight.
-///
-/// [`NurbsSurface::ruling_pairs`]: scx_nurbs_surface::NurbsSurface::ruling_pairs
-fn rulings(n: &scx_nurbs_surface::NurbsSurface<3>) -> Option<Vec<[X; 3]>> {
-    let points = n.weighted_points().unwrap_or_else(|| n.points());
-    let weight = |i, j| n.weights().map_or(Some(1.0), |w| w.get(i, j).copied());
-    n.ruling_pairs()?
-        .into_iter()
-        .map(|[(i, j), (k, l)]| {
-            let ([a, b, c], [d, e, f]) = (*points.get(i, j)?, *points.get(k, l)?);
-            let (w, v) = (weight(i, j)?, weight(k, l)?);
-            (w == v && w > 0.0).then(|| {
-                [
-                    X::difference(d, a),
-                    X::difference(e, b),
-                    X::difference(f, c),
-                ]
-            })
-        })
-        .collect()
-}
-
-/// The one line that every one of `walls` runs along, exactly, in its stored numbers: a plane's normal is square to it, a
-/// cylinder's axis and each ruling of a net are parallel to it. It is one of those numbers itself, a cylinder's axis or a
-/// net's ruling, else the cross product of two flat walls' normals; enclosed only once it is proved. `None` where a wall is not
-/// along it, or is of another kind.
-fn shared_way(walls: &[&Surface]) -> Option<[Ivl; 3]> {
-    let of = |v: Vec3| v.to_array().map(X::of);
-    let cross = |[a, b, c]: &[X; 3], [p, q, r]: &[X; 3]| {
-        [
-            b.mul(r).sub(&c.mul(q)),
-            c.mul(p).sub(&a.mul(r)),
-            a.mul(q).sub(&b.mul(p)),
-        ]
-    };
-    let none = |v: &[X; 3]| v.iter().all(|x| x.sign() == 0);
-    let square =
-        |[a, b, c]: &[X; 3], [p, q, r]: &[X; 3]| a.mul(p).add(&b.mul(q)).add(&c.mul(r)).sign() == 0;
+/// The ways the `walls` may run, to be tried: each cylinder's axis, the line of the two flat walls nearest to square, and
+/// each net's first step along either of its parameters.
+fn ways(walls: &[scx_brep::Face<'_>]) -> Vec<Vec3> {
     let normals = || {
-        walls.iter().filter_map(|s| match s {
+        walls.iter().filter_map(|w| match w.surface() {
             Surface::Plane(p) => Some(Vec3::from(p.frame().z())),
             _ => None,
         })
     };
-    let way = walls
-        .iter()
-        .find_map(|s| match s {
-            Surface::Cylinder(c) => Some(of(c.frame().z().into())),
-            Surface::Nurbs(n) => rulings(n)?.into_iter().next(),
-            _ => None,
-        })
-        .or_else(|| {
-            normals()
-                .flat_map(|n| normals().map(move |m| (n, m)))
-                .max_by(|(a, b), (c, d)| a.cross(*b).length().total_cmp(&c.cross(*d).length()))
-                .map(|(n, m)| cross(&of(n), &of(m)))
-        })
-        .filter(|way| !none(way))?;
-    let along = |v: &[X; 3]| !none(v) && none(&cross(v, &way));
-    let follows = |s: &Surface| match s {
-        Surface::Plane(p) => square(&of(p.frame().z().into()), &way),
-        Surface::Cylinder(c) => along(&of(c.frame().z().into())),
-        Surface::Nurbs(n) => rulings(n).is_some_and(|all| all.iter().all(along)),
-        _ => false,
-    };
-    walls
-        .iter()
-        .all(|s| follows(s))
-        .then(|| way.each_ref().map(X::enclosure))
+    let flats = normals()
+        .flat_map(|n| normals().map(move |m| n.cross(m)))
+        .max_by(|a, b| a.length().total_cmp(&b.length()));
+    let others = walls.iter().flat_map(|w| match w.surface() {
+        Surface::Cylinder(c) => vec![c.frame().z().into()],
+        Surface::Nurbs(n) => {
+            let points = n.points();
+            let (first, up, along) = (points.get(0, 0), points.get(1, 0), points.get(0, 1));
+            let step = |to: Option<&[f64; 3]>| {
+                let ([a, b, c], [d, e, f]) = (*first?, *to?);
+                Some(Vec3::new(d - a, e - b, f - c))
+            };
+            [step(up), step(along)].into_iter().flatten().collect()
+        }
+        _ => vec![],
+    });
+    flats
+        .into_iter()
+        .chain(others)
+        .filter_map(|v| v.normalized().map(Vec3::from))
+        .collect()
 }
 
-/// The places along `m`, counted from `about`, of the whole mouth `l`: every edge and its ends, each with its accuracy.
+/// The places along `m`, counted from `about`, of the whole mouth `l`: every edge and its ends, with what they may be off ([`loose`]).
 /// `None` where an edge is not enclosed.
-fn span(l: scx_brep::Loop<'_>, m: [Ivl; 3], about: Point3, zone: f64) -> Option<Ivl> {
+fn span(
+    l: scx_brep::Loop<'_>,
+    m: [Ivl; 3],
+    (about, zone): (Point3, f64),
+    fine: bool,
+) -> Option<Ivl> {
     let mut all: Option<Ivl> = None;
     let mut add = |x: Ivl, off: f64| {
         let x = x + Ivl::new(-off, off);
         all = Some(all.map_or(x, |a| a.hull(x)));
     };
-    let off = |acc: Option<Accuracy>| acc.map_or(zone, |a| a.length().mm().max(zone));
     for u in l.uses() {
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
         };
-        add(
-            curve_span(curve, *interval, m, about)?,
-            off(edge.accuracy().map(|r| r.acc)),
-        );
+        let off = loose(edge, zone);
+        add(curve_span(curve, *interval, (m, about), fine)?, off);
         for v in [u.start(), u.end()] {
-            add(
-                place(exact(v.point().to_vec()), m, about),
-                off(v.accuracy().map(|r| r.acc)),
-            );
+            add(place(exact(v.point().to_vec()), m, about), off);
         }
     }
     all.filter(|x| x.is_finite())
@@ -3341,12 +3595,20 @@ fn place(p: [Ivl; 3], m: [Ivl; 3], about: Point3) -> Ivl {
 
 /// The places along `m`, counted from `about`, of `curve` over `interval`: a line's ends, a whole circle or ellipse, and a
 /// spline's every stored control point, the homogeneous one over its weight, however little of the spline is
-/// asked: the points computed for a piece may lose the one that carries its bulge. `None` for a weight not positive, an
+/// asked (the points computed for a piece may lose the one that carries its bulge), cut down where `fine` to what the spline's own
+/// enclosures over the interval's pieces hold. `None` for a weight not positive, an
 /// interval past the knots' domain, and any other curve.
-fn curve_span(curve: &Curve, interval: Extent1d, m: [Ivl; 3], about: Point3) -> Option<Ivl> {
-    let round = |centre: Point3, r: f64| {
-        let m2 = dot_over(m, m).sqrt();
-        place(exact(centre.to_vec()), m, about) + Ivl::new(-r, r) * m2
+fn curve_span(
+    curve: &Curve,
+    interval: Extent1d,
+    (m, about): ([Ivl; 3], Point3),
+    fine: bool,
+) -> Option<Ivl> {
+    // as far along `m` as the two half axes go together
+    let round = |f: &Frame, [a, b]: [f64; 2]| {
+        let go = |axis: Vec3, r: f64| (dot_over(exact(axis), m) * Ivl::from(r)).square();
+        let r = (go(f.x().into(), a) + go(f.y().into(), b)).sqrt().hi;
+        place(exact(f.origin().to_vec()), m, about) + Ivl::new(-r, r)
     };
     match curve {
         Curve::Line(l) => {
@@ -3356,11 +3618,8 @@ fn curve_span(curve: &Curve, interval: Extent1d, m: [Ivl; 3], about: Point3) -> 
             };
             Some(at(interval.min()).hull(at(interval.max())))
         }
-        Curve::Circle(c) => Some(round(c.frame().origin(), c.radius().mm())),
-        Curve::Ellipse(c) => Some(round(
-            c.frame().origin(),
-            c.semi_x().mm().max(c.semi_y().mm()),
-        )),
+        Curve::Circle(c) => Some(round(c.frame(), [c.radius().mm(); 2])),
+        Curve::Ellipse(c) => Some(round(c.frame(), [c.semi_x().mm(), c.semi_y().mm()])),
         Curve::Nurbs(n) => {
             let domain = n.domain();
             if !(domain.min() <= interval.min() && interval.max() <= domain.max()) {
@@ -3379,7 +3638,36 @@ fn curve_span(curve: &Curve, interval: Extent1d, m: [Ivl; 3], about: Point3) -> 
                 }
                 all = Some(all.map_or(at, |a| a.hull(at)));
             }
-            all
+            if !fine {
+                return all;
+            }
+            // enough pieces to tell mouths a hundredth of their size apart
+            let pieces = 256;
+            let at = |k: u32| {
+                let t = f64::from(k) / f64::from(pieces);
+                interval.min() * (1.0 - t) + interval.max() * t
+            };
+            let mut own = place(
+                n.point_over(Ivl::from(interval.min()), scx_nurbs::Approach::Above),
+                m,
+                about,
+            )
+            .hull(place(
+                n.point_over(Ivl::from(interval.max()), scx_nurbs::Approach::Below),
+                m,
+                about,
+            ));
+            for k in 0..pieces {
+                let u = Ivl::new(at(k), at(k + 1));
+                let over = place(n.point_over(u, scx_nurbs::Approach::Above), m, about);
+                if !over.is_finite() {
+                    return all;
+                }
+                own = own.hull(over);
+            }
+            // both hold all of it, so what they share does
+            all.map(|a| Ivl::new(a.lo.max(own.lo), a.hi.min(own.hi)))
+                .filter(|x| x.lo <= x.hi)
         }
         _ => None,
     }
@@ -4403,7 +4691,7 @@ fn lowest_point(s: &Surface, up: Vec3) -> Option<(Point3, f64)> {
 /// A spent budget or a stop.
 fn level_below(
     s: &Surface,
-    uv: scx_num::extent2d::Extent2d,
+    uv: Extent2d,
     frame: &Frame,
     floor: f64,
     budget: &mut scx_num::budget::Budget,
@@ -4438,7 +4726,7 @@ fn level_below(
             [[lo.x, lo.y, mid.x, hi.y], [mid.x, lo.y, hi.x, hi.y]]
         };
         for [x0, y0, x1, y1] in halves {
-            match scx_num::extent2d::Extent2d::from_bounds(x0, y0, x1, y1) {
+            match Extent2d::from_bounds(x0, y0, x1, y1) {
                 Some(half) => left.push((half, !across)),
                 None => return Ok(true),
             }
@@ -4609,18 +4897,34 @@ fn opened_void(
     let void = boolean(without, body, BooleanOp::Subtract, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let mouths = mouths(&void.body, &void.changes, cuts);
-    let out = Length::from_mm(PAST_MOUTH * body.resolution().zone().mm());
-    let moved = scx_local::move_faces(&void.body, &mouths, scx_local::Motion::Offset(out), cx)
-        .map_err(|e| refuse(KeepError::Mouth(e)))?;
+    let out = PAST_MOUTH * body.resolution().zone().mm();
+    // a ball that hardly stands past the mouth has no wall to trim one moved out, or a sliver of
+    // one: its void is run on by taking the mouth away, to the ball's own far side (row PF9820)
+    let (whole, on): (Vec<FaceId>, Vec<FaceId>) = mouths
+        .iter()
+        .partition(|&&m| ball_past(&void.body, m).is_some_and(|t| t <= 2.0 * out));
+    let mut spent = 0;
+    let (mut moved, mut to) = (None, Changes::default());
+    if !whole.is_empty() {
+        let next = scx_local::delete_faces(&void.body, &whole, cx)
+            .map_err(|e| refuse(KeepError::Mouth(e)))?;
+        spent += next.report.work;
+        to = next.changes;
+        moved = Some(next.body);
+    }
+    if !on.is_empty() || moved.is_none() {
+        let on: Vec<FaceId> = on.iter().flat_map(|&m| to.faces.kept(m)).collect();
+        let far = scx_local::Motion::Offset(Length::from_mm(out));
+        let next = scx_local::move_faces(moved.as_ref().unwrap_or(&void.body), &on, far, cx)
+            .map_err(|e| refuse(KeepError::Mouth(e)))?;
+        spent += next.report.work;
+        to = to.then(next.changes, &next.body, |o| o);
+        moved = Some(next.body);
+    }
+    let moved = moved.unwrap_or_else(|| void.body.clone());
     // perf: SD91: the run is mostly told clear by its boxes, and the same body comes of the
     // Booleans below: they are 0.82G of 1.54G instructions for a hole down a shaft's wall
-    let boxes = run_boxes(
-        &void.body,
-        &void.changes,
-        &moved.body,
-        &moved.changes,
-        &mouths,
-    );
+    let boxes = run_boxes(&void.body, &void.changes, &moved, &to, &mouths, out);
     let clear = boxes.as_ref().is_some_and(|boxes| {
         boxes.iter().all(|(on, held)| {
             without.faces().all(|f| {
@@ -4633,9 +4937,9 @@ fn opened_void(
     // stand in the run besides
     let filled = round.adds_in(without, boxes.as_deref(), cx)?;
     let mut open = Void {
-        work: void.report.work + moved.report.work,
-        changes: void.changes.then(moved.changes, &moved.body, |o| o),
-        body: moved.body,
+        work: void.report.work + spent,
+        changes: void.changes.then(to, &moved, |o| o),
+        body: moved,
     };
     if clear && !filled {
         return Ok(open);
@@ -4662,12 +4966,23 @@ fn opened_void(
 /// rim to rim. So the box of the two mouths, being convex, holds the strips and what they bound. A
 /// plane, or a cylinder the part is inside of, is left once by a ruling going out, so the
 /// strips, and with them the run, lie outside it.
+///
+/// A ball's run has no rulings: it is what of the ball lies past the mouth's surface, no farther
+/// off it than `h`: the ball's own end ([`ball_past`]) up to twice `out`, where the ball is taken
+/// whole, and `out` above that, where the mouth is moved. The solid under the
+/// surface is convex, and the ball's centre lies in it or `d` outside it, a zone at most. Move a
+/// point of the run by `d` towards the centre. If that crosses the surface, it does so in the ball,
+/// so in the mouth. If not, the point is now `r - d` from the centre at most, and so its nearest
+/// place on the surface from the centre's: that place is within `r` of the centre, in the mouth
+/// too, and within `d` of the nearest place of the point not moved. So the run keeps within
+/// `h + d` of the mouth: `h` and a zone, and a second zone is for where the mouth's rim is drawn.
 fn run_boxes(
     void: &Brep,
     from: &Changes,
     moved: &Brep,
     to: &Changes,
     mouths: &[FaceId],
+    out: f64,
 ) -> Option<Vec<(FaceId, Extent3d)>> {
     mouths
         .iter()
@@ -4687,6 +5002,13 @@ fn run_boxes(
                 })?,
             };
             let old = void.face(m)?;
+            if let Some(past) = ball_past(void, m) {
+                let height = if past <= 2.0 * out { past } else { out };
+                let held = old
+                    .bounding_box()?
+                    .expanded(height + 2.0 * void.resolution().zone().mm());
+                return Some((on, held?));
+            }
             let mut now = to.faces.kept(m).into_iter().filter_map(|f| moved.face(f));
             let (Some(new), None) = (now.next(), now.next()) else {
                 return None;
@@ -4732,6 +5054,72 @@ fn run_boxes(
             Some((on, old.bounding_box()?.union(new.bounding_box()?)))
         })
         .collect()
+}
+
+/// How far past the mouth `m` of `void` the one ball round it goes, at most: its whole rim is that
+/// ball's, and the ball's centre is proved on the void's side of the mouth, a plane or a cylinder
+/// the void is inside of, or within the zone past it. `None` for any other mouth, and where the
+/// numbers do not tell it (a cylinder's origin far down its axis).
+fn ball_past(void: &Brep, m: FaceId) -> Option<f64> {
+    let mouth = void.face(m)?;
+    let mut ball: Option<(Point3, f64)> = None;
+    for u in mouth.uses() {
+        for f in u.edge().fins().map(|f| f.face).filter(|&f| f != m) {
+            let Surface::Sphere(s) = void.face(f)?.surface() else {
+                return None;
+            };
+            let is = (s.frame().origin(), s.radius().mm());
+            if *ball.get_or_insert(is) != is {
+                return None;
+            }
+        }
+    }
+    let (centre, r) = ball?;
+    let up = match mouth.surface() {
+        Surface::Plane(_) => {
+            let p = scx_bodyq::outward_plane(void, m).ok()?;
+            over_plane(centre, p.point, p.outward)
+        }
+        Surface::Cylinder(_) => {
+            let c = scx_bodyq::cylinder_face(void, m).ok()?;
+            if !c.material_toward_axis {
+                return None;
+            }
+            over_cylinder(centre, c.axis_point, c.axis, c.radius.mm())
+        }
+        _ => return None,
+    };
+    let past = (up + Ivl::from(r)).hi;
+    (up.hi <= void.resolution().zone().mm() && past.is_finite()).then_some(past)
+}
+
+/// The way from `b` to `a`, enclosed.
+fn from_to(b: Point3, a: Point3) -> [Ivl; 3] {
+    [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| Ivl::difference(a, b))
+}
+
+fn squares([x, y, z]: [Ivl; 3]) -> Ivl {
+    x.square() + y.square() + z.square()
+}
+
+/// How far `p` stands off the plane through `on` on the side `n` points to, enclosed, whatever
+/// rounding left of `n`'s length.
+fn over_plane(p: Point3, on: Point3, n: Vec3) -> Ivl {
+    let ([x, y, z], n) = (from_to(on, p), [n.x, n.y, n.z].map(Ivl::from));
+    (x * n[0] + y * n[1] + z * n[2]) / squares(n).sqrt()
+}
+
+/// How far `p` stands outside the cylinder of radius `r` about the axis through `on` along `z`,
+/// enclosed, as [`over_plane`]. The axis may be given from a point of it far off: the enclosure is then
+/// wide, where one rounded difference would only be wrong.
+fn over_cylinder(p: Point3, on: Point3, z: Vec3, r: f64) -> Ivl {
+    let ([a, b, c], z) = (from_to(on, p), [z.x, z.y, z.z].map(Ivl::from));
+    let across = [
+        b * z[2] - c * z[1],
+        c * z[0] - a * z[2],
+        a * z[1] - b * z[0],
+    ];
+    (squares(across) / squares(z)).sqrt() - Ivl::from(r)
 }
 
 /// The mouths of the voids `void` = `without \ body` (`c` its changes) of the cuts whose faces in
@@ -5462,7 +5850,7 @@ pub(crate) fn blend_kept(
     }
     // asked to keep the far edge, the round rolled past it: the pick is named
     if opts.edge_overflow == crate::EdgeOverflow::KeepEdges {
-        for &e in &kept.past {
+        for &(e, _) in &kept.past {
             cx.scratch.note_warning(crate::insert::rolled_past(e));
         }
     }
@@ -6711,8 +7099,8 @@ impl scx_brep::Located for KeepError {
 mod tests {
     use super::*;
 
-    /// The prism over the polygon `p`, 1 high along `up` from `at`.
-    fn prism_of(p: &[[f64; 2]], at: Point3, up: Vec3) -> Brep {
+    /// The prism over the polygon `p`, `high` along `up` from `at`.
+    fn prism_of(p: &[[f64; 2]], at: Point3, up: Vec3, high: f64) -> Brep {
         let doc = scx_brep::Document::default();
         let q = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
         let segs = (0..p.len())
@@ -6720,24 +7108,54 @@ mod tests {
             .collect();
         let region = Region::new(segs, vec![], doc.resolution()).unwrap();
         let to = Frame::new(at, up, Vec3::new(up.z, 0.0, -up.x)).unwrap();
-        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(high));
         let mut plain = scx_brep::op::PlainCx::new();
         extrude(&region, &to, span, &mut plain.cx(&doc))
             .unwrap()
             .body
     }
 
-    /// The loop of an end of the prism `b` along `up`.
-    fn end_of(b: &Brep, up: Vec3) -> scx_brep::Loop<'_> {
-        let end = b.faces().find(|f| match f.surface() {
-            Surface::Plane(s) => Vec3::from(s.frame().z()).cross(up).length() < 1e-6,
-            _ => false,
-        });
-        end.unwrap().loops().next().unwrap()
+    /// The loops of the ends of the prism `b` along `up`, the lower first.
+    fn ends_of(b: &Brep, up: Vec3) -> Vec<scx_brep::Loop<'_>> {
+        let mut ends: Vec<_> = b
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(s) => Vec3::from(s.frame().z()).cross(up).length() < 1e-6,
+                _ => false,
+            })
+            .map(|f| f.loops().next().unwrap())
+            .collect();
+        let at = |l: &scx_brep::Loop<'_>| l.uses().next().unwrap().start().point().to_vec().dot(up);
+        ends.sort_by(|a, b| at(a).total_cmp(&at(b)));
+        ends
+    }
+
+    fn two(body: &Brep, mouths: [scx_brep::Loop<'_>; 2]) -> bool {
+        two_cuts(body, mouths, 1e-5)
+    }
+
+    /// A ball beside a cylinder whose axis is given from a point ever farther down it (row PF9820, review
+    /// 1325O): the true height, 0.00129 to 1e-7, is always held. Rounded, it read 0.00111 from 1.5 * 2^41.
+    #[test]
+    fn a_ball_s_height_over_a_cylinder_is_held_wherever_its_axis_is_given_from() {
+        let z = Frame::new(Point3::ORIGIN, Vec3::new(1.0, 32.0, 0.0), Vec3::Z);
+        let z = Vec3::from(z.unwrap().z());
+        let centre = Point3::new(10.004_571_469_658_575, 0.0, 0.0);
+        let home = over_cylinder(centre, Point3::ORIGIN, z, 10.0) + Ivl::from(0.0016);
+        assert!(home.hi - home.lo < 1e-13, "{home:?}");
+        assert!((home.mid() - 0.00129).abs() < 1e-7, "{home:?}");
+        for k in [1.0, 1024.0, 1_073_741_824.0, 3_298_534_883_328.0] {
+            let far = Point3::new(k, 32.0 * k, 0.0);
+            let h = over_cylinder(centre, far, z, 10.0) + Ivl::from(0.0016);
+            // the stored axis is a rounded one, so its line passes the origin by up to k * 32 * 2^-53
+            let off = k * 32.0 * f64::EPSILON;
+            assert!(h.lo <= home.hi + off && h.hi >= home.lo - off, "{k}: {h:?}");
+            assert!(h.hi > 0.00128, "{k}: {h:?}");
+        }
     }
 
     /// Mouths of straight prisms with one corner on one line, 3 up it, are not two cuts, and 3 across it they are,
-    /// along an axis of the part, near home and far out, in either order. Along any other line two may be claimed or not.
+    /// near home and far out, in either order.
     #[test]
     fn mouths_on_one_line_are_not_two_cuts_wherever_the_part_stands() {
         let tip = [[0.0, 0.0], [-1.0, 0.5], [-1.0, -0.5]];
@@ -6753,17 +7171,15 @@ mod tests {
             let unit = up.normalized().unwrap().as_vec();
             let across = Vec3::new(up.z, 0.0, -up.x).normalized().unwrap().as_vec();
             let told = |by: Vec3| {
-                let made = [p, p + by].map(|at| prism_of(&tip, at, up));
-                let [a, b] = made.each_ref().map(|b| end_of(b, unit));
-                let found = two_cuts([a, b], 1e-5);
-                assert_eq!(found, two_cuts([b, a], 1e-5), "{up:?} {home} {by:?}");
+                let made = [p, p + by].map(|at| prism_of(&tip, at, up, 1.0));
+                let [a, b] = made.each_ref().map(|b| ends_of(b, unit)[0]);
+                let found = two(&made[0], [a, b]);
+                assert_eq!(found, two(&made[0], [b, a]), "{up:?} {home} {by:?}");
                 found
             };
             assert!(!told(unit * 3.0), "{up:?} {home}");
-            // the walls of a slanted prism are rounded each by itself and may share no line exactly
-            if up == Vec3::Z {
-                assert!(told(across * 3.0), "{home}");
-            }
+            // the walls of a slanted prism are rounded each by itself and share no line exactly
+            assert!(told(across * 3.0), "{up:?} {home}");
         }
     }
 
@@ -7295,8 +7711,9 @@ mod tests {
     }
 
     /// Two needles that run off z by a few thousandths, one along its own length and one across the axes, move by
-    /// more than their length over 1000: their two mouths lie apart seen along z and are of one cut. With an upright mouth of
-    /// the same outline there is no one line, though each wall leans by less than 1e-5.
+    /// more than their length over 1400. A piece of each below and one above, each closed at its far end, are what one cut
+    /// leaves on either side of an open corner: not two, though their mouths lie apart seen along z. Nor is a piece
+    /// below that stands upright told from the leaning one above.
     #[test]
     fn a_needle_that_leans_along_itself_is_one_cut() {
         let a = 0.0022 / core::f64::consts::SQRT_2;
@@ -7312,15 +7729,89 @@ mod tests {
                 [[c, d], [-h * d, h * c], [-c, -d], [h * d, -h * c]],
             ),
         ] {
-            let slanted = [0.0, 1000.0].map(|z| prism_of(&needle, Point3::ORIGIN + up * z, up));
-            let upright = prism_of(&needle, Point3::ORIGIN, Vec3::Z);
-            let [low, high] = slanted.each_ref().map(|b| end_of(b, up));
-            let other = end_of(&upright, Vec3::Z);
-            let place = |l| span(l, exact(Vec3::X), Point3::ORIGIN, 1e-5).unwrap();
+            let below = prism_of(&needle, Point3::ORIGIN, up, 100.0);
+            let above = prism_of(&needle, Point3::ORIGIN + up * 1400.0, up, 100.0);
+            let upright = prism_of(&needle, Point3::ORIGIN, Vec3::Z, 100.0);
+            let unit = up.normalized().unwrap().as_vec();
+            let (low, high) = (ends_of(&below, unit)[1], ends_of(&above, unit)[0]);
+            let other = ends_of(&upright, Vec3::Z)[1];
+            let place = |l| span(l, exact(Vec3::X), (Point3::ORIGIN, 1e-5), false).unwrap();
             assert!(apart(place(low), place(high)) && apart(place(other), place(high)));
             for (p, q) in [(low, high), (other, high)] {
-                assert!(!two_cuts([p, q], 1e-5) && !two_cuts([q, p], 1e-5), "{up:?}");
+                assert!(!two(&below, [p, q]) && !two(&below, [q, p]), "{up:?}");
             }
+        }
+    }
+
+    /// A tool that jogs between its two ends, two ramps of it meeting neither: one cut, whatever its shoulder is off by, in
+    /// either order, and with the caps written as nets.
+    #[test]
+    fn a_cut_that_jogs_between_its_mouths_is_not_two() {
+        for dx in [0.0, 1e-14, 1e-13, 1e-12] {
+            let jog = [
+                [0.0, 0.0],
+                [1.0, 1.0],
+                [1.0 + dx, 2.0],
+                [4.0, 3.0],
+                [4.0, 5.0],
+                [3.0, 6.0],
+                [3.0, 4.0],
+                [0.0, 3.0],
+            ];
+            let plain = prism_of(&jog, Point3::ORIGIN, Vec3::Z, 1.0);
+            let sides: Vec<_> = plain
+                .faces()
+                .filter(|f| match f.surface() {
+                    Surface::Plane(s) => Vec3::from(s.frame().z()).z.abs() < 0.5,
+                    _ => false,
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            let nets = scx_bodyq::nurbs_twin(&plain, &sides).unwrap().body;
+            for b in [&plain, &nets] {
+                let ends: Vec<_> = b
+                    .faces()
+                    .filter(|f| match f.surface() {
+                        Surface::Plane(s) => {
+                            (0.6..0.8).contains(&Vec3::from(s.frame().z()).x.abs())
+                        }
+                        _ => false,
+                    })
+                    .map(|f| f.loops().next().unwrap())
+                    .collect();
+                let [p, q] = ends[..] else {
+                    panic!("{} ends", ends.len())
+                };
+                assert!(!two(b, [p, q]) && !two(b, [q, p]), "{dx}");
+            }
+        }
+    }
+
+    /// Two prisms 0.01 apart are two cuts, and not where an edge of one may be off by as much.
+    #[test]
+    fn an_edge_that_is_loose_keeps_two_mouths_from_being_told() {
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let one = prism_of(&square, Point3::ORIGIN, Vec3::Z, 1.0);
+        let other = prism_of(&square, Point3::new(1.01, 0.0, 3.0), Vec3::Z, 1.0);
+        let far = ends_of(&other, Vec3::Z)[0];
+        let mouth = ends_of(&one, Vec3::Z)[1];
+        assert!(two(&one, [mouth, far]) && two(&one, [far, mouth]));
+        let rim = mouth.uses().next().unwrap().edge().id();
+        let side = one
+            .edges()
+            .find(|e| (e.end().point() - e.start().point()).z.abs() > 0.5)
+            .unwrap()
+            .id();
+        for loose in [rim, side] {
+            let (doc, mut draft) = (scx_brep::Document::default(), one.clone().into_draft());
+            let record = scx_num::cert::Recorded {
+                acc: Accuracy::new(Length::from_mm(0.02)).unwrap(),
+                basis: scx_num::cert::Basis::Stated,
+            };
+            draft.edge_mut(loose).unwrap().accuracy = Some(std::sync::Arc::new(record));
+            let b = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let mouth = ends_of(&b, Vec3::Z)[1];
+            assert!(!two(&b, [mouth, far]) && !two(&b, [far, mouth]));
         }
     }
 
@@ -7339,48 +7830,150 @@ mod tests {
         Surface::Nurbs(std::sync::Arc::new(net))
     }
 
-    /// Walls share a line only exactly: not with a flank that leans off it by 1e-9, nor with a net that does under a
-    /// spline steep at both ends.
-    #[test]
-    fn walls_that_lean_share_no_line() {
-        let plane = |n: Vec3| {
-            let frame = Frame::new(Point3::new(21.0, -1.0, 0.0), n, Vec3::Z).unwrap();
-            Surface::Plane(scx_surface::Plane::new(frame))
-        };
-        let shared = |flank: f64, by: [f64; 3]| {
-            let row = [
-                [0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [1.0, 1.0, 0.0],
-                [1.0, 2.0, 0.0],
-            ];
-            let walls = [
-                plane(Vec3::X),
-                plane(Vec3::new(0.002, 1.0, flank)),
-                swept(&row, by),
-            ];
-            shared_way(&walls.each_ref()).is_some()
-        };
-        assert!(shared(0.0, [0.0, 0.0, 1.0]));
-        assert!(!shared(-1e-9, [0.0, 0.0, 1.0]));
-        assert!(!shared(0.0, [1e-9, 0.0, 1.0]));
-        assert!(!shared(0.0, [0.0, 0.0, 0.0]));
+    /// The whole of a net on the unit square.
+    fn unit() -> Option<Extent2d> {
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)
     }
 
-    /// A channel that runs along (0.00036, 0, 1) between two flat nets whose own rulings run along z: no one line for
-    /// their stored rulings, at home and 2^35 up, where the short rulings of the curved walls are a few roundings long.
+    fn net(s: Surface) -> std::sync::Arc<scx_nurbs_surface::NurbsSurface<3>> {
+        match s {
+            Surface::Nurbs(n) => n,
+            _ => panic!("a net"),
+        }
+    }
+
+    /// Every ruling of a net counts as it is, however far out it stands: 0.00036 to 1 off z at home and 2^35 up, where it is a
+    /// few roundings long. Two rows in one place are no way to go on.
     #[test]
-    fn nets_whose_rulings_differ_share_no_line_however_far_out() {
+    fn a_net_s_rulings_are_read_as_they_are() {
+        let to = (exact(Vec3::X), exact(Vec3::Z));
         for h in [0.0, 34_359_738_368.0] {
-            let flat = |y: f64| swept(&[[-1.0, y, h], [0.0, y, h], [1.0, y, h]], [0.0, 0.0, 100.0]);
-            let bent = |x: f64| {
-                let row = [[x, 0.0, h], [x + 0.000_06, 0.5, h], [x, 1.0, h]];
-                swept(&row, [0.000_36, 0.0, 1.0])
+            let row = [[0.0, 0.0, h], [0.000_06, 0.5, h], [0.0, 1.0, h]];
+            let n = net(swept(&row, [0.000_36, 0.0, 1.0]));
+            let got = lean(&n, unit(), to).unwrap();
+            assert!((got - 0.000_36).abs() < 1e-9, "{h}: {got}");
+            assert!(lean(&n, unit(), (exact(Vec3::Y), to.1)).unwrap() < 1e-12);
+            assert_eq!(lean(&n, unit(), (to.0, exact(Vec3::Y))), None);
+        }
+        let flat = net(swept(&[[0.0; 3], [1.0, 0.0, 0.0]], [0.0; 3]));
+        assert_eq!(lean(&flat, unit(), to), None);
+    }
+
+    /// A smooth patch whose rulings at its control points go 1, -8/7 and 1 along x for one along z, and the one in the middle 16:
+    /// they do not all go one way along z, so the steepest of them bounds nothing and the patch does not tell. Raised until they
+    /// do, it tells, and holds every ruling; asked past its knots, where the basis goes negative, it does not.
+    /// As stored and with its parameters swapped, along z and back.
+    #[test]
+    fn a_net_whose_rulings_turn_between_its_control_points_does_not_tell() {
+        let patch = |mid: f64| {
+            let low = [[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]];
+            let high = [[1.0, 0.0, 1.0], [1.0, 0.5, mid], [1.0, 1.0, 1.0]];
+            let points = scx_nurbs_surface::Net::new(2, 3, [low, high].concat()).unwrap();
+            let knots = |p: usize| {
+                let ends = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+                scx_nurbs::KnotVector::new(p, ends).unwrap()
             };
-            let walls = [flat(0.0), bent(0.0), flat(1.0), bent(0.000_12)];
-            assert!(shared_way(&walls.each_ref()).is_none(), "{h}");
-            let [a, b, c, d] = walls.each_ref();
-            assert!(shared_way(&[b, a, d, c]).is_none(), "{h}");
+            scx_nurbs_surface::NurbsSurface::new(knots(1), knots(2), points, None).unwrap()
+        };
+        let past = |lo, hi| Extent2d::from_bounds(0.0, lo, 1.0, hi);
+        let turned = |b: Option<Extent2d>| {
+            b.and_then(|b| Extent2d::from_bounds(b.y_min(), b.x_min(), b.y_max(), b.x_max()))
+        };
+        for run in [Vec3::Z, -Vec3::Z] {
+            let to = (exact(Vec3::X), exact(run));
+            let both = |mid: f64, uv: Option<Extent2d>| {
+                let n = patch(mid);
+                let got = lean(&n, uv, to);
+                assert_eq!(got, lean(&n.swapped(), turned(uv), to), "{mid} {run:?}");
+                got
+            };
+            assert_eq!(both(-0.875, unit()), None);
+            // a ruling that stands still along z between two that go on
+            assert_eq!(both(0.0, unit()), None);
+            // in the middle 1 along x for 0.5625 along z
+            let told = both(0.125, unit()).unwrap();
+            assert!((8.0..8.000_001).contains(&told), "{told}");
+            for uv in [past(-0.01, 1.0), past(0.0, 1.01), None] {
+                assert_eq!(both(0.125, uv), None);
+            }
+        }
+    }
+
+    /// What of an edge has the loose record.
+    #[derive(Clone, Copy, Debug)]
+    enum Part {
+        Edge,
+        End,
+        Pcurve,
+    }
+
+    /// A flat face with a foot 0.01 past it beside it is no way out of the body, also where the foot's edges may be off by more than
+    /// that. Without the foot it is one, unless an edge along it, its end or its pcurve on one face may be off by
+    /// more than the zone, be it by half of it; an edge that stands clear of it all along may. The part as drawn and turned.
+    #[test]
+    fn a_face_with_a_loose_foot_beside_it_is_no_way_out() {
+        let square = [[0.0, 0.0], [3.0, 0.0], [3.0, 1.0], [0.0, 1.0]];
+        let foot = [
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, -0.01],
+            [3.0, -0.01],
+            [3.0, 1.0],
+            [0.0, 1.0],
+        ];
+        for (up, acc) in [Vec3::X, Vec3::new(1.0, 2.0, 3.0)]
+            .into_iter()
+            .flat_map(|up| [0.02, 1.5e-5].map(|acc| (up, acc)))
+        {
+            let stand = |p: &[[f64; 2]]| prism_of(p, Point3::ORIGIN, up, 1.0);
+            let record = || {
+                Some(std::sync::Arc::new(scx_num::cert::Recorded {
+                    acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+                    basis: scx_num::cert::Basis::Stated,
+                }))
+            };
+            // the way of the drawing's y
+            let y = up
+                .cross(Vec3::new(up.z, 0.0, -up.x))
+                .normalized()
+                .unwrap()
+                .as_vec();
+            let lies = |e: scx_brep::Edge<'_>, at: f64| {
+                let ends = [e.start(), e.end()].map(|v| v.point().to_vec().dot(y));
+                ends.iter().all(|h| (h - at).abs() < 1e-9)
+            };
+            let told = |b: &Brep| {
+                let base = |f: &scx_brep::Face<'_>| f.uses().all(|u| lies(u.edge(), 0.0));
+                behind(b, b.faces().find(base).unwrap(), 1e-5)
+            };
+            let with = |b: &Brep, at: f64, part: Part| {
+                let pick: Vec<_> = (b.edges().filter(|e| lies(*e, at)))
+                    .map(|e| (e.id(), e.start().id(), e.uses().next().unwrap().face().id()))
+                    .collect();
+                assert!(!pick.is_empty());
+                let (doc, mut d) = (scx_brep::Document::default(), b.clone().into_draft());
+                for (edge, end, face) in pick {
+                    match part {
+                        Part::Edge => d.edge_mut(edge).unwrap().accuracy = record(),
+                        Part::End => d.vertex_mut(end).unwrap().accuracy = record(),
+                        Part::Pcurve => {
+                            let loops = &mut d.face_mut(face).unwrap().loops;
+                            let mut uses = loops.iter_mut().flat_map(|l| &mut l.uses);
+                            uses.find(|u| u.edge == edge).unwrap().bound = record();
+                        }
+                    }
+                }
+                d.finish(&doc).map_err(|u| u.cause).unwrap().0
+            };
+            let (plain, footed) = (stand(&square), stand(&foot));
+            assert!(told(&plain) && !told(&footed));
+            for part in [Part::Edge, Part::End, Part::Pcurve] {
+                assert!(!told(&with(&footed, -0.01, part)), "{up:?} {acc} {part:?}");
+                assert!(!told(&with(&plain, 0.0, part)), "{up:?} {acc} {part:?}");
+                // an end's record holds for the whole of each edge there, the ones up from the face too
+                let clear = told(&with(&plain, 1.0, part));
+                assert_eq!(clear, !matches!(part, Part::End), "{up:?} {acc} {part:?}");
+            }
         }
     }
 
@@ -7398,22 +7991,24 @@ mod tests {
             let n = scx_nurbs::NurbsCurve::new(knots.clone(), points, weights).unwrap();
             Curve::Nurbs(std::sync::Arc::new(n))
         };
-        let part = |c: &Curve, a: f64, b: f64| {
+        let part = |c: &Curve, a: f64, b: f64, fine: bool| {
             curve_span(
                 c,
                 Extent1d::new(a, b).unwrap(),
-                exact(Vec3::X),
-                Point3::ORIGIN,
+                (exact(Vec3::X), Point3::ORIGIN),
+                fine,
             )
         };
         let (floor, wall) = (mouth(0.0), mouth(-3.0));
-        let whole = part(&floor, -32.0, 0.0).unwrap();
-        for (a, b) in [(-32.0, -1.0), (-1.0, 0.0)] {
-            let half = part(&wall, a, b).unwrap();
-            assert!(half.hi > 21.0 && whole.hi > 21.0);
-            assert!(!apart(whole, half) && !apart(half, whole));
+        for fine in [false, true] {
+            let whole = part(&floor, -32.0, 0.0, fine).unwrap();
+            for (a, b) in [(-32.0, -1.0), (-1.0, 0.0)] {
+                let half = part(&wall, a, b, fine).unwrap();
+                assert!(half.hi >= 21.0 && whole.hi >= 21.0);
+                assert!(!apart(whole, half) && !apart(half, whole));
+            }
         }
-        assert!(part(&floor, -1.0, 1.0).is_none());
+        assert!(part(&floor, -1.0, 1.0, false).is_none());
     }
 
     /// A bore's mouth, square to it or slanted, turns by one whole turn about its axis, in one edge or in two
@@ -7977,5 +8572,76 @@ mod tests {
             to: third,
         };
         scx_make::revolve(&region, &f, turn, cx).unwrap().body
+    }
+
+    /// Which bosses beside a rim's contact circle are the band's own, by how many zones the foot keeps
+    /// inside the circle (1313C on row `PF9334`). One that touches it is told as one that crosses it:
+    /// the band's on planes, the insert's where the bar's wall or the boss's is a net. Farther in than
+    /// a zone it is whole in the band, and the band's on nets too.
+    #[test]
+    fn a_boss_that_touches_a_rims_contact_circle_is_told_as_one_across_it() {
+        use scx_surface::blend::Section;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let zone = doc.resolution().zone().mm();
+        let mut post = |x: f64, z: f64, r: f64, h: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let [r, h] = [r, h].map(Length::from_mm);
+            scx_make::cylinder(&f, r, h, &mut cx).unwrap().body
+        };
+        let bar = post(0.0, 0.0, 12.0, 24.0);
+        let cases: Vec<_> = [-1000.0, -3.0, -1.0, 0.0, 0.99, 1.01, 3.0, 1000.0]
+            .into_iter()
+            .map(|k| (k, post(10.0 + k * zone, 21.0, 1.0, 6.0)))
+            .collect();
+        for (k, boss) in cases {
+            let mut plain = scx_brep::op::PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let made = boolean(&bar, &boss, BooleanOp::Union, cx).unwrap().body;
+            let sides = |low: bool| {
+                let round = made.faces().find(|f| {
+                    matches!(f.surface(), Surface::Cylinder(_))
+                        && (f.bounding_box().unwrap().z_min() < 1.0) == low
+                });
+                let only = [round.unwrap().id()];
+                scx_bodyq::nurbs_twin_of(&made, &only).unwrap().body
+            };
+            let (post, wall) = (sides(false), sides(true));
+            let nets = scx_bodyq::nurbs_twin(&made, &[]).unwrap().body;
+            for (what, b) in [
+                ("planes", &made),
+                ("a net boss", &post),
+                ("a net wall", &wall),
+                ("nets", &nets),
+            ] {
+                let rim = b.edges().find(|e| {
+                    e.start().point().z > 23.9
+                        && e.start().point().z < 24.1
+                        && e.fins()
+                            .any(|f| b.face(f.face).unwrap().bounding_box().unwrap().z_min() < 1.0)
+                });
+                for (size, section) in [
+                    (Size::Radius(Length::from_mm(3.0)), Section::Circle),
+                    (
+                        Size::Chamfer(Chamfer::Equal(Length::from_mm(3.0))),
+                        Section::Chord,
+                    ),
+                ] {
+                    let asks = [BlendAsk {
+                        edges: vec![rim.unwrap().id()],
+                        size,
+                        section,
+                    }];
+                    let kept = ahead(b, &asks, crate::WallFoot::Stop, cx).unwrap().value;
+                    let whole = k > 1.0;
+                    assert_eq!(
+                        kept.is_some(),
+                        whole || what == "planes",
+                        "{what} {k} {section:?}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -87,7 +87,7 @@ mod turns;
 mod untrim;
 mod wedge;
 
-pub use beyond::{BEYOND_PIECES, beyond_surface, outward_normal};
+pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
 pub use crevice::split_lobes;
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
@@ -114,7 +114,7 @@ pub use draft::{
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
 };
-pub use engulfed::without_engulfed;
+pub use engulfed::{without_engulfed, without_engulfed_on};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{

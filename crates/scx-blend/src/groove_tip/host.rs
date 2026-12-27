@@ -1774,7 +1774,7 @@ fn held(made: &MadeFace) -> bool {
     use scx_surface::blend::Size;
     made.blend
         .rolled()
-        .is_some_and(|b| matches!(b.size(), Size::Setbacks(_) | Size::Chords(_)))
+        .is_some_and(|b| matches!(b.size(), Size::Setbacks(_)) || b.size().from_edge())
 }
 
 /// The solid of `body` that `host` bounds, by itself, its ids and its voids kept; `None` where it is

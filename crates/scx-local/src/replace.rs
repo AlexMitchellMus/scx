@@ -81,7 +81,9 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
-use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
+use scx_brep::{
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, PcurveWriteError, VertexId,
+};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Cert, Claim, Mark, Method, Owed, Proofs, Reads, Recorded};
@@ -1115,7 +1117,9 @@ fn seams_turned_clear(
     };
     let (done, touched) = match replace_parting(&cleared.body, &aligned, known, cx) {
         Ok(made) => made,
-        Err(e) if e.spent() => return Err(e),
+        // a defect of the rerun, a stop or a spent budget is not hidden by the first refusal
+        // (PF9764)
+        Err(e) if !e.refused() => return Err(e),
         Err(_) => return Ok(None),
     };
     cx.scratch.owe(Owed::PinRetry, None);
@@ -1169,8 +1173,9 @@ fn replace_parting(
     };
     match replace_parted(body, parted, with, known, cx) {
         Err(e @ LocalError::Refused(_)) => Err(e),
-        // a stop or a spent budget is the rerun's answer, never the first refusal (PF6291)
-        Err(e) if e.spent() => Err(e),
+        // a stop, a spent budget (PF6291) or a defect (PF9764) is the rerun's answer, never the
+        // first refusal
+        Err(e) if !e.refused() => Err(e),
         Err(_) => Err(refused),
         held => {
             cx.scratch.owe(Owed::ScxRetry, None);
@@ -1801,42 +1806,66 @@ fn replace_core(
     }
     // So too a plane face at a corner closed beside a tangent edge ([`cap`]) or on an arc of a
     // closed section ([`split`]), whoever asks.
-    // perf: the meetings of each pair of edges of each such face, only at those corners.
+    // A flipped edge's faces are asked of the loops its new edge's ends stand on.
+    // perf: the meetings of each pair of edges of each such loop, once, only at those corners.
     let beside = (plan.splits.iter().filter(|s| s.beside).map(|s| s.v))
-        .chain(caps.iter().filter(|c| c.step).map(|c| c.v));
-    for v in beside {
+        .chain(caps.iter().filter(|c| c.step).map(|c| c.v))
+        .map(|v| (v, None));
+    let flipped = plan.reshape.curved_ends();
+    let flipped = flipped.flat_map(|ends| ends.map(|v| (v, Some(ends))));
+    let mut asked = BTreeSet::new();
+    for (v, flip) in beside.chain(flipped) {
         let at = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let fins = at.edges().flat_map(|e| e.fins().map(|u| u.face));
         for f in fins.collect::<BTreeSet<_>>() {
             let Some(face) = draft.face(f) else {
                 continue;
             };
-            if matches!(face.surface(), Surface::Plane(_))
-                && crate::crossing::draft_loop_crosses(face, res, &mut budget, cx.stop)?
-            {
-                return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+            if !matches!(face.surface(), Surface::Plane(_)) {
+                continue;
+            }
+            let loops = flip.map_or_else(
+                || vec![0],
+                |ends| crate::crossing::draft_loops_at(face, ends),
+            );
+            for i in loops {
+                if asked.insert((f, i))
+                    && crate::crossing::draft_loop_crosses(face, i, res, &mut budget, cx.stop)?
+                {
+                    return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+                }
             }
         }
     }
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
+    // A loop that does not wind, where the ends of one of its edges passed each other and the
+    // flip was not proved, is that edge's refusal and no defect (row PF10226).
+    let unwound = |f: FaceId, cause: PcurveWriteError| -> LocalError {
+        match (&cause, plan.reshape.passed(body, f)) {
+            (PcurveWriteError::Winds { .. }, Some(edge)) => {
+                ReplaceRefusal::EndsPassed { edge }.into()
+            }
+            _ => LocalDefect::Pcurves(cause).into(),
+        }
+    };
     for f in faces.iter().chain(&capping) {
         let ridge = plan.splits.iter().filter(|s| s.fits());
         let ridge = ridge.flat_map(|s| &s.ridge).any(|(g, _, _)| g == f);
         let near = ridge || stepped.contains(f) || through.contains(f);
-        if near || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
+        if near || plan.reshape.bends(*f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
-                    Ok(()) => LocalDefect::Pcurves(e).into(),
+                    Ok(()) => unwound(*f, e),
                 })?;
             raised.extend(fitted.into_iter().filter_map(|u| u.raise));
         } else {
             draft
                 .write_pcurves(*f, cx.doc)
-                .map_err(LocalDefect::Pcurves)?;
+                .map_err(|e| unwound(*f, e))?;
         }
     }
     faces.extend(capping);
@@ -3680,14 +3709,15 @@ impl Work<'_, '_> {
             };
             vertices.insert(v, p);
         }
-        // Edges between planes whose new ends meet or cross (the pin's #1126, [`flip`]).
+        // Edges whose new ends meet or cross (the pin's #1126, [`flip`]).
         vertices.extend(steps.iter().flat_map(step::Step::places));
         // A vertex a split or a step places is decided there: no edge it ends is squeezed
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
         self.came_back(&vertices)?;
-        let reshape = self.reshape(&touched, &changed, &mut vertices, &decided)?;
+        let found = (&curves, corners.as_ref());
+        let reshape = self.reshape(&touched, &changed, &mut vertices, &decided, found)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // A far end not originally moved can now be part of a
         // squeeze or a flip. Recut just its incident edges.
@@ -6252,13 +6282,9 @@ impl Work<'_, '_> {
             let mut d = [f64::INFINITY; 2];
             let mut on = [f64::NAN; 2];
             for ((dk, tk), &p) in d.iter_mut().zip(&mut on).zip(&ends) {
-                match self.feet.invert(&pc.curve, p, None, self.budget, self.stop) {
-                    Ok(i) => (*dk, *tk) = (i.foot().distance, i.foot().at),
-                    Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
-                        return Err(e.into());
-                    }
-                    // A piece with no foot misses the end.
-                    Err(_) => {}
+                // A piece with no foot misses the end.
+                if let Some(f) = self.feet.nearest(&pc.curve, p, self.budget, self.stop)? {
+                    (*dk, *tk) = (f.distance, f.at);
                 }
             }
             let [d0, d1] = d;
@@ -6688,26 +6714,11 @@ impl Work<'_, '_> {
                     let mut fits = |pc: &IntersectionCurve, r: [f64; 2]| {
                         let mut feet = [0.0; 2];
                         for ((p, r), at) in [p0, p1].into_iter().zip(r).zip(&mut feet) {
-                            let (d, t) = match self.feet.invert(
-                                &pc.curve,
-                                p,
-                                None,
-                                self.budget,
-                                self.stop,
-                            ) {
-                                Ok(i) => {
-                                    let f = i.foot();
-                                    (f.distance, f.at)
-                                }
-                                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
-                                    return Err(e.into());
-                                }
-                                Err(_) => return Ok(false),
-                            };
-                            if d > r {
+                            let foot = self.feet.nearest(&pc.curve, p, self.budget, self.stop)?;
+                            let Some(f) = foot.filter(|f| f.distance <= r) else {
                                 return Ok(false);
-                            }
-                            *at = t;
+                            };
+                            *at = f.at;
                         }
                         Ok(
                             !(goes_on_at_both_ends(all, &pc.curve, OTHER_PIECE_END * tol)
@@ -6745,13 +6756,8 @@ impl Work<'_, '_> {
                         let Some((c, _)) = two.get(k) else {
                             return Ok(None);
                         };
-                        match self.feet.invert(c, p, None, self.budget, self.stop) {
-                            Ok(i) => Ok(Some(i.foot().distance)),
-                            Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
-                                Err(e.into())
-                            }
-                            Err(_) => Ok(None),
-                        }
+                        let foot = self.feet.nearest(c, p, self.budget, self.stop)?;
+                        Ok(foot.map(|f| f.distance))
                     })?;
                     match nearer.and_then(|k| two.get(k)) {
                         Some(&(c, _)) => Ok(Some(c.clone())),
@@ -8173,7 +8179,7 @@ mod riding_tests {
 }
 
 #[cfg(test)]
-mod reach_extent_tests {
+pub(crate) mod reach_extent_tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
@@ -8322,7 +8328,7 @@ mod reach_extent_tests {
     }
 
     /// The work of moving the faces `new` of `body` beside a shell's open face `open`.
-    pub(super) fn beside_open<'a, 'b>(
+    pub(crate) fn beside_open<'a, 'b>(
         body: &'a Brep,
         new: BTreeMap<FaceId, Surface>,
         open: FaceId,

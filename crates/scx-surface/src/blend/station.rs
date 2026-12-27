@@ -101,6 +101,17 @@ pub(super) enum SizeAt<T> {
         /// The foot whose tangent plane holds the chord.
         bind: usize,
     },
+    /// A chamfer's distance and angle held at the station ([`Size::Angled`], [`angled`]).
+    Angled {
+        /// The straight distance of foot `on` from the spine's point.
+        d: T,
+        /// The angle's cosine.
+        cos: T,
+        /// Its sine, negative where the heading by foot `on`'s normal runs away from the edge.
+        sin: T,
+        /// The foot the distance and the angle are held at.
+        on: usize,
+    },
 }
 
 /// Which of a held chamfer's two systems a read solves (row `PF5703`, the coordinator's 12-19
@@ -128,6 +139,19 @@ pub(super) fn size_at<T: Ranged>(size: &Size, t: T) -> SizeAt<T> {
         Size::Offsets([l1, l2]) => SizeAt::Radii(T::lift(l1.mm()), T::lift(l2.mm())),
         Size::Setbacks([d1, d2]) => SizeAt::Setbacks(T::lift(d1.mm()), T::lift(d2.mm())),
         Size::Chords([d1, d2]) => SizeAt::Chords(T::lift(d1.mm()), T::lift(d2.mm())),
+        Size::Angled {
+            distance,
+            angle,
+            on,
+        } => {
+            let (sin, cos) = scx_num::fmath::sin_cos(angle);
+            SizeAt::Angled {
+                d: T::lift(distance.mm()),
+                cos: T::lift(cos),
+                sin: T::lift(sin),
+                on,
+            }
+        }
         Size::Law(ref law) => {
             let v = law.at(t);
             match law.measure() {
@@ -149,6 +173,15 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
     if let SizeAt::Tapered { d: ds, short, bind } = size {
         return tapered(a, b, ds, short, bind, c, d);
     }
+    if let SizeAt::Angled {
+        d: ask,
+        cos,
+        sin,
+        on,
+    } = size
+    {
+        return angled(a, b, (ask, cos, sin), on, c, d);
+    }
     // the change of m_1 - m_2 along each unknown
     let dm = [a.mu, a.mv, -b.mu, -b.mv];
     // each support's offset and their changes along each unknown
@@ -162,8 +195,10 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
             let dr = dm.map(|k| -(r * gap.dot(k)) / q);
             (r, r, dr, dr)
         }
-        // the feet alone ([`chords`], [`tapered`], above)
-        SizeAt::Chords(..) | SizeAt::Tapered { .. } => (zero, zero, [zero; 4], [zero; 4]),
+        // the feet alone ([`chords`], [`tapered`], [`angled`], above)
+        SizeAt::Chords(..) | SizeAt::Tapered { .. } | SizeAt::Angled { .. } => {
+            (zero, zero, [zero; 4], [zero; 4])
+        }
         SizeAt::Setbacks(d1, d2) => {
             // q = m_1 . m_2, s^2 = 1 - q^2: r_1 = (d_2 + d_1 q) / s, r_2 = (d_1 + d_2 q) / s,
             // and r_1' = q' r_2 / s^2, r_2' = q' r_1 / s^2
@@ -222,6 +257,65 @@ fn chords<T: Trig>(a: &Foot<T>, b: &Foot<T>, ds: [T; 2], c: Vec3<T>, d: Vec3<T>)
         columns,
         centres: [c, c],
         radii: [d1, d2],
+    }
+}
+
+/// The station's system of a chamfer held by a distance and an angle ([`Size::Angled`], row
+/// `PF9077`): each foot `F_k` in the station's plane, `(F_k - c) . D = 0`; foot `on` `ask` from
+/// `c`, as in [`chords`]; and the chord `C` from it to the other foot at the angle `a` to its
+/// section's tangent, `C . (sin a (D x m) / |D| - cos a m) = 0`. With `m` the foot's unit normal
+/// towards the wedge, `D x m` runs along the section (`sin` carries the sign that points it to
+/// the edge), as long as `|D|` times `m`'s part in the plane, so in the plane the row is the
+/// chord's part across the angle's line whatever `m`'s part along `D`. The row of the other
+/// foot holds the angle, so each distance's row stays its own foot's. The offset points are the
+/// spine's point; the offsets, `ask` and the other foot's straight distance, are read by no
+/// row.
+fn angled<T: Trig>(
+    a: &Foot<T>,
+    b: &Foot<T>,
+    (ask, cos, sin): (T, T, T),
+    on: usize,
+    c: Vec3<T>,
+    d: Vec3<T>,
+) -> Value<T> {
+    let zero = T::lift(0.0);
+    let half = T::lift(0.5);
+    let (own, far) = if on == 0 { (a, b) } else { (b, a) };
+    let (e, g) = (own.p - c, far.p - c);
+    let chord = far.p - own.p;
+    let across = sin / d.dot(d).sqrt();
+    let turned = |m: Vec3<T>| d.cross(m) * across - m * cos;
+    let line = turned(own.m);
+    let length = (e.dot(e) - ask * ask) * half;
+    let angle = chord.dot(line);
+    // each foot's columns: its plane row, its distance's and the angle's
+    let near = [(own.su, own.mu), (own.sv, own.mv)]
+        .map(|(s, m)| (s.dot(d), e.dot(s), chord.dot(turned(m)) - s.dot(line)));
+    let past = [far.su, far.sv].map(|s| (s.dot(d), zero, s.dot(line)));
+    let (f, columns) = if on == 0 {
+        (
+            [e.dot(d), length, g.dot(d), angle],
+            [
+                near.map(|(p, l, q)| [p, l, zero, q]),
+                past.map(|(p, l, q)| [zero, l, p, q]),
+            ],
+        )
+    } else {
+        (
+            [g.dot(d), angle, e.dot(d), length],
+            [
+                past.map(|(p, l, q)| [p, q, zero, l]),
+                near.map(|(p, l, q)| [zero, q, p, l]),
+            ],
+        )
+    };
+    let [[c0, c1], [c2, c3]] = columns;
+    let reach = g.dot(g).sqrt();
+    Value {
+        f,
+        columns: [c0, c1, c2, c3],
+        centres: [c, c],
+        radii: if on == 0 { [ask, reach] } else { [reach, ask] },
     }
 }
 
@@ -616,6 +710,21 @@ fn held_at<T: Ring>(
     held: Held,
     work: &mut Work<'_>,
 ) -> Result<SizeAt<T>, usize> {
+    if let SizeAt::Angled {
+        d: ask,
+        cos,
+        sin,
+        on,
+    } = size
+    {
+        let (short, slope) = held_length(blend, on, t, c, d, uv, work)?;
+        return Ok(SizeAt::Angled {
+            d: ask - T::lift(short),
+            cos,
+            sin: sin * T::lift(edgeward(blend, on, uv, slope, d)?),
+            on,
+        });
+    }
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
@@ -648,19 +757,46 @@ fn held_lengths(
     uv: [Point2; 2],
     work: &mut Work<'_>,
 ) -> Result<[(f64, Vec3); 2], usize> {
-    let [s1, s2] = blend.supports();
-    let mut short = |k: usize, s: &Support, uv: Point2| -> Result<(f64, Vec3), usize> {
-        let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
-        let length = match s.lead_at(t) {
-            None => {
-                section_arc(s.surface(), c, d, c, uv, work).zip(arc_slope(s.surface(), d, c, uv))
-            }
-            Some(lead) => led_arc(lead, s.surface(), t, c, d, uv, work),
-        };
-        length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
+    Ok([
+        held_length(blend, 0, t, c, d, uv, work)?,
+        held_length(blend, 1, t, c, d, uv, work)?,
+    ])
+}
+
+/// [`held_lengths`] of support `k` alone.
+fn held_length(
+    blend: &Blend,
+    k: usize,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    work: &mut Work<'_>,
+) -> Result<(f64, Vec3), usize> {
+    let s = blend.supports().get(k).ok_or(k)?;
+    let uv = *uv.get(k).ok_or(k)?;
+    let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
+    let length = match s.lead_at(t) {
+        None => section_arc(s.surface(), c, d, c, uv, work).zip(arc_slope(s.surface(), d, c, uv)),
+        Some(lead) => led_arc(lead, s.surface(), t, c, d, uv, work),
     };
-    let [k1, k2] = uv;
-    Ok([short(0, s1, k1)?, short(1, s2, k2)?])
+    length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
+}
+
+/// The sign that points `d x m` along support `k`'s section to the edge, at its foot at `uv`
+/// ([`angled`]), `m` the normal towards the support's side: its length's gradient `slope`
+/// ([`held_lengths`]) runs away from the edge. `Err(k)` where there is no normal or the two are
+/// square.
+fn edgeward(blend: &Blend, k: usize, uv: [Point2; 2], slope: Vec3, d: Vec3) -> Result<f64, usize> {
+    let s = blend.supports().get(k).ok_or(k)?;
+    let uv = *uv.get(k).ok_or(k)?;
+    let m = foot(&jet_at(s.surface(), uv).ok_or(k)?, s.side().sign()).m;
+    let away = d.cross(m).dot(slope);
+    if away != 0.0 && away.is_finite() {
+        Ok(-away.signum())
+    } else {
+        Err(k)
+    }
 }
 
 /// How many points along the run [`held_to`] looks for the station nearest a point among.
@@ -1370,12 +1506,20 @@ fn wedge_accepts(
     held: [(f64, Vec3); 2],
     work: &mut Work<'_>,
 ) -> bool {
-    let Size::Chords([d1, d2]) = blend.size() else {
-        return false;
-    };
     if leaves_behind(blend, t, c, d, uv, work) {
         return false;
     }
+    if let Size::Angled {
+        distance,
+        angle,
+        on,
+    } = *blend.size()
+    {
+        return angle_accepts(blend, (distance.mm(), angle, on), c, d, uv, held);
+    }
+    let Size::Chords([d1, d2]) = blend.size() else {
+        return false;
+    };
     let (d1, d2) = (d1.mm(), d2.mm());
     let tol = (1024.0 * f64::EPSILON * (c.length() + d1 + d2)).min(crate::health::NET_TOL);
     if blend.narrows() == [false; 2] {
@@ -1429,6 +1573,42 @@ fn wedge_accepts(
             .any(|(g, shut)| g.abs() <= tol && shut == Some(true))
     };
     clear && within && (full || (fraction && limited()))
+}
+
+/// Whether a root of [`angled`] is the chamfer asked: foot `on` its distance along its section,
+/// and the other foot on the angle's line ahead of it (the row holds behind it too), both to the
+/// rounding of [`wedge_accepts`]. A chord that comes out of a face is the run's to refuse
+/// ([`super::Blend::chord_crosses`]).
+fn angle_accepts(
+    blend: &Blend,
+    (distance, angle, on): (f64, f64, usize),
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    held: [(f64, Vec3); 2],
+) -> bool {
+    let read = || {
+        let [s1, s2] = blend.supports();
+        let [k1, k2] = uv;
+        let a = foot(&jet_at(s1.surface(), k1)?, s1.side().sign());
+        let b = foot(&jet_at(s2.surface(), k2)?, s2.side().sign());
+        let across = b.p - a.p;
+        let (own, chord) = if on == 0 { (a, across) } else { (b, -across) };
+        let (_, slope) = held.get(on)?;
+        let to_edge = edgeward(blend, on, uv, *slope, d).ok()?;
+        let length = *lengths(blend, c, uv, held)?.get(on)?;
+        let (sin, cos) = scx_num::fmath::sin_cos(angle);
+        let d = unit(d)?;
+        // along the section to the edge, and square to it towards the wedge
+        let along = unit(d.cross(own.m))? * to_edge;
+        let up = unit(own.m - d * own.m.dot(d))?;
+        let ahead = chord.dot(along * cos + up * sin);
+        let off = chord.dot(along * sin - up * cos);
+        let reach = c.length() + distance + chord.length();
+        let tol = (1024.0 * f64::EPSILON * reach).min(crate::health::NET_TOL);
+        Some((length - distance).abs() <= tol && off.abs() <= tol && ahead > tol)
+    };
+    read().unwrap_or(false)
 }
 
 /// Each section's whole length to the foot at `uv`, its chord from the spine's point `c` and
@@ -1929,7 +2109,7 @@ pub(super) fn held_near<T: Ring>(
     uv: [Point2; 2],
     held: Held,
 ) -> Result<SizeAt<T>, usize> {
-    if !matches!(size, SizeAt::Chords(..)) {
+    if !matches!(size, SizeAt::Chords(..) | SizeAt::Angled { .. }) {
         return Ok(size);
     }
     let (c, d) = heading(blend, t);
@@ -1939,7 +2119,7 @@ pub(super) fn held_near<T: Ring>(
 /// The system [`held_at`] picks at the feet `x` at `t` ([`Held::Read`] for any other size,
 /// and where the held lengths have no answer there: the read that follows refuses as before).
 pub(super) fn held_picked(blend: &Blend, t: f64, x: [f64; 4]) -> Held {
-    if !matches!(blend.size(), Size::Chords(_)) {
+    if !blend.size().from_edge() {
         return Held::Read;
     }
     match held_near::<f64>(blend, size_at(blend.size(), t), t, uvs(x), Held::Read) {
@@ -1951,7 +2131,7 @@ pub(super) fn held_picked(blend: &Blend, t: f64, x: [f64; 4]) -> Held {
 /// The system `size` names ([`Held`]).
 fn held_of<T>(size: &SizeAt<T>) -> Held {
     match size {
-        SizeAt::Chords(..) => Held::Chords,
+        SizeAt::Chords(..) | SizeAt::Angled { .. } => Held::Chords,
         SizeAt::Tapered { bind, .. } => Held::Tapered(*bind),
         SizeAt::Radii(..) | SizeAt::Width(..) | SizeAt::Setbacks(..) => Held::Read,
     }
@@ -2017,10 +2197,12 @@ fn left(size: &Size, f: [f64; 4], radii: [f64; 2], d: Vec3) -> Option<f64> {
         // both lengths are zero: no distance between them
         if sum == 0.0 { 0.0 } else { 2.0 * f / sum }
     };
-    let entries = if matches!(size, Size::Chords(_)) {
-        [plane(f0), chord(f1, h1), plane(f2), chord(f3, h2)]
-    } else {
-        [f0, f1, f2, plane(f3)]
+    let entries = match size {
+        Size::Chords(_) => [plane(f0), chord(f1, h1), plane(f2), chord(f3, h2)],
+        // the angle's row is a length already ([`angled`])
+        Size::Angled { on: 0, .. } => [plane(f0), chord(f1, h1), plane(f2), f3],
+        Size::Angled { .. } => [plane(f0), f1, plane(f2), chord(f3, h2)],
+        _ => [f0, f1, f2, plane(f3)],
     };
     entries
         .iter()
@@ -2033,7 +2215,7 @@ fn left(size: &Size, f: [f64; 4], radii: [f64; 2], d: Vec3) -> Option<f64> {
 /// solves it too, and there the section's length `L` is `d + 2 |F - c|`, not the held `d`. `radii`
 /// are the two `h`; no root of any other size.
 fn other_root<T: Ranged>(size: &Size, radii: [T; 2]) -> bool {
-    matches!(size, Size::Chords(_)) && radii.iter().any(|h| h.ends().0 < 0.0)
+    size.from_edge() && radii.iter().any(|h| h.ends().0 < 0.0)
 }
 
 /// The pair of points of `x = [u1, v1, u2, v2]`.
@@ -2134,7 +2316,7 @@ fn root_near(
     // `PF3837`), not at the first step that does not shrink (a knot 1.3e-3 short of the root on
     // the leaning wall's run on past its end, when the Jacobian still held the distances fixed;
     // row PF5609 put their change in it, [`held_columns`])
-    let settle = if matches!(size, Size::Chords(_)) {
+    let settle = if size.from_edge() {
         Settle::Residual
     } else {
         settle
@@ -2172,7 +2354,7 @@ fn root_near(
     let root = root.ok_or(StationError::Undecided { t, residual: None })?;
     // row PF5703 (t2 1218zzEJ): a held chamfer's root is the wedge's law's, not only its
     // chosen system's
-    if matches!(size, Size::Chords(_)) {
+    if size.from_edge() {
         let held = held_lengths(blend, t, c, d, uvs(root), work)
             .map_err(|support| unread(t, support, work))?;
         let accepted = wedge_accepts(blend, t, c, d, uvs(root), held, work);
@@ -2236,6 +2418,33 @@ fn linearised_with(
         ok.then_some(((v.f, v.columns), system, [a.p, b.p]))
             .ok_or(None)
     };
+    if let SizeAt::Angled {
+        d: ask,
+        cos,
+        sin,
+        on,
+    } = at
+    {
+        // the distance and the angle's own way to the edge, read on the foot they are held at
+        let (short, g) =
+            held_length(blend, on, t, c, d, uvs(x), work).map_err(|k| Some(Missing::Section(k)))?;
+        let to_edge = edgeward(blend, on, uvs(x), g, d).map_err(|k| Some(Missing::Section(k)))?;
+        let h = ask - short;
+        let at = SizeAt::Angled {
+            d: h,
+            cos,
+            sin: sin * to_edge,
+            on,
+        };
+        let mut v = system(&a, &b, at, c, d);
+        let own = if on == 0 {
+            (&a, h, g, 0)
+        } else {
+            (&b, h, g, 2)
+        };
+        held_columns(&mut v.columns, [own], c);
+        return read(v, 1);
+    }
     let SizeAt::Chords(d1, d2) = at else {
         return read(system(&a, &b, at, c, d), 0);
     };
@@ -2289,6 +2498,7 @@ const FOOT_ULPS: f64 = 8.0;
 /// by where each foot's point `F_k` is off by [`FOOT_ULPS`] of the numbers it is summed from, `q_k`:
 ///
 /// - `(F_k - c) . D` by `q_k |D|`, `(|F_k - c|^2 - h^2) / 2` by `q_k |F_k - c|`;
+/// - the angle's row of [`Size::Angled`], `C . m` over a unit line, by `q_1 + q_2`;
 /// - the taper's `L_1 d_2 - L_2 d_1` by `q_1 d_2 + q_2 d_1`, and its `(F_2 - F_1) . m` by
 ///   `q_1 + q_2`.
 ///
@@ -2298,8 +2508,11 @@ const FOOT_ULPS: f64 = 8.0;
 /// near each other. No such reading of another size (0), nor where the system is singular, as at the
 /// closing point itself.
 pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4]) {
-    let SizeAt::Chords(d1, d2) = size_at(blend.size(), t) else {
-        return (Held::Read, [0.0; 4]);
+    // the two distances, which only the taper's rows read; a distance and angle never tapers
+    let (d1, d2, angle_on) = match size_at(blend.size(), t) {
+        SizeAt::Chords(d1, d2) => (d1, d2, None),
+        SizeAt::Angled { on, .. } => (0.0, 0.0, Some(on)),
+        _ => return (Held::Read, [0.0; 4]),
     };
     let (c, d) = heading(blend, t);
     let read = alone(|work| linearised_with(blend, t, x, (c, d), [ABOVE; 2], work));
@@ -2318,15 +2531,22 @@ pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4
             Held::Tapered(usize::from(system != 2)),
             [q1 * plane, q1 * d2 + q2 * d1, q2 * plane, q1 + q2],
         ),
-        _ => (
-            Held::Chords,
-            [
-                q1 * plane,
-                q1 * (p1 - c).length(),
-                q2 * plane,
-                q2 * (p2 - c).length(),
-            ],
-        ),
+        _ => {
+            // the angle's row is the chord across a unit line ([`angled`]), off by both feet
+            let row = |k: usize, by: f64| match angle_on {
+                Some(on) if on != k => q1 + q2,
+                _ => by,
+            };
+            (
+                Held::Chords,
+                [
+                    q1 * plane,
+                    row(0, q1 * (p1 - c).length()),
+                    q2 * plane,
+                    row(1, q2 * (p2 - c).length()),
+                ],
+            )
+        }
     };
     let unsettled = columns.inverse_of_columns().map(|inverse| {
         inverse.map(|row| row.iter().zip(rows).map(|(a, r)| a.abs() * r).sum::<f64>())
@@ -2340,7 +2560,7 @@ pub(super) fn held_reading(blend: &Blend, t: f64, x: [f64; 4]) -> (Held, [f64; 4
 /// jet. With `C'` and `D'` the changes of the spine's point and heading, `r_k'` the
 /// offsets' and `v_k = p_k + m_k r_k` the offset points, the rows are
 /// `m_1 r_1' - m_2 r_2'` and `(m_1 r_1' - C') . D + (v_1 - C) . D'`. `None` where a foot or a
-/// value is missing, and for a chamfer held by its feet's distances ([`Size::Chords`]): what
+/// value is missing, and for a chamfer held from the edge ([`Size::from_edge`]): what
 /// the bend takes off each distance changes along `t` too, by no closed form, and its rate is
 /// read between solved feet ([`Blend::sampled_dx`], row `PF1992`).
 pub(super) fn drift(
@@ -2351,7 +2571,7 @@ pub(super) fn drift(
     side: Approach,
 ) -> Option<[f64; 4]> {
     let size = blend.size();
-    if !t.is_finite() || matches!(size, Size::Chords(_)) {
+    if !t.is_finite() || size.from_edge() {
         return None;
     }
     let sj = blend.spine().jet::<2>(t, side);
@@ -2406,7 +2626,11 @@ fn tapered_columns(
 /// point and the foot's first unknown), the distance's row `(|e|^2 - h^2) / 2` gains
 /// `-h dh = h (g - e / |e|) . dF` with `e = F - c`. Without it Newton held the distances fixed
 /// over a step and diverged from starts 0.02 or more along the run.
-fn held_columns(columns: &mut [[f64; 4]; 4], feet: [(&Foot<f64>, f64, Vec3, usize); 2], c: Vec3) {
+fn held_columns<const N: usize>(
+    columns: &mut [[f64; 4]; 4],
+    feet: [(&Foot<f64>, f64, Vec3, usize); N],
+    c: Vec3,
+) {
     for (foot, h, g, k) in feet {
         let e = foot.p - c;
         let ee = e.dot(e);
@@ -3263,7 +3487,7 @@ pub(super) fn uncertainty(blend: &Blend, t: f64, x: [f64; 4]) -> [f64; 4] {
         let (f, columns) = linearised(blend, t, x, [Approach::Above; 4], Approach::Above)?;
         // a held chamfer's is not read in closed form: `t`'s rounding is left out of its
         let ft = match blend.size() {
-            Size::Chords(_) => [0.0; 4],
+            size if size.from_edge() => [0.0; 4],
             _ => drift(blend, t, x, [Approach::Above; 4], Approach::Above)?,
         };
         Some((f, columns, columns.inverse_of_columns()?, ft))
@@ -3669,6 +3893,12 @@ pub(super) fn beside(
         SizeAt::Chords(p, q) => SizeAt::Chords(fixed(p), fixed(q)),
         SizeAt::Setbacks(p, q) => SizeAt::Setbacks(fixed(p), fixed(q)),
         SizeAt::Width(p) => SizeAt::Width(fixed(p)),
+        SizeAt::Angled { d, cos, sin, on } => SizeAt::Angled {
+            d: fixed(d),
+            cos: fixed(cos),
+            sin: fixed(sin),
+            on,
+        },
         SizeAt::Tapered { d, short, bind } => SizeAt::Tapered {
             d: d.map(fixed),
             short: short.map(fixed),
@@ -4346,7 +4576,10 @@ pub(super) fn crossing_feet(
             let g = m1 - m2;
             w / g.dot(g).sqrt()
         }
-        SizeAt::Setbacks(..) | SizeAt::Chords(..) | SizeAt::Tapered { .. } => Ivl::whole(),
+        SizeAt::Setbacks(..)
+        | SizeAt::Chords(..)
+        | SizeAt::Tapered { .. }
+        | SizeAt::Angled { .. } => Ivl::whole(),
     };
     let c = p1 + m1 * r;
     let out = CrossingFeet {

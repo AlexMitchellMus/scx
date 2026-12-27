@@ -554,6 +554,44 @@ impl Draft {
         })
     }
 
+    /// [`Draft::restate_surface`] for a face whose pcurves need not be exact: what the face's edges
+    /// state of their distance from its surface grows by `by` too. A record of nothing says "within
+    /// the resolution", which leaves no room to grow, and to call it `by` would be less than the
+    /// truth. So every use must state its bound, and an edge that states no accuracy stays so only
+    /// where each of its uses here is still within `zone`, the body's resolution (row `PF9058`).
+    ///
+    /// `None`, with nothing changed, where that does not hold, and as [`Draft::restate_surface`].
+    #[must_use]
+    pub fn recut_surface(
+        &mut self,
+        face: FaceId,
+        surface: Surface,
+        by: f64,
+        zone: Length,
+    ) -> Option<()> {
+        let mut edges: BTreeMap<EdgeId, Option<Arc<Recorded>>> = BTreeMap::new();
+        if by > 0.0 {
+            for u in self.face(face)?.record().loops.iter().flat_map(|l| &l.uses) {
+                let stated = |r: Option<&Recorded>| r.and_then(Recorded::stated).is_some();
+                let bound = u.bound.as_deref().filter(|r| stated(Some(*r)))?;
+                let grown = widened(Some(bound), by)?;
+                let edge = self.edge(u.edge)?.accuracy();
+                if stated(edge) {
+                    edges.insert(u.edge, Some(widened(edge, by)?));
+                } else if grown.acc.length() > zone {
+                    return None;
+                }
+            }
+        }
+        self.restate_surface(face, surface, by)?;
+        for (id, accuracy) in edges {
+            if let Some(g) = self.edge_mut(id) {
+                g.accuracy = accuracy;
+            }
+        }
+        Some(())
+    }
+
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
     /// keeping those it resolves: the same records. A caller rewriting one face after each
     /// change to a few of its edges calls [`KeptUses::take`] on each edge it changed (its
@@ -2154,7 +2192,9 @@ fn common_ends(
 /// `to`: its geometry, its ends and how far its image moved ([`lifted`]). `Some(None)` where
 /// there is nothing to move; `None` where the move cannot be written or bounded. A stub of a
 /// span at that end goes first ([`without_end_stub`], within the `zone`), where that changes the
-/// curve by no more than the move does.
+/// curve by no more than the move does; and so does one at the other end where the move reaches
+/// it, since [`end_moved`] then cuts the curve there too (row PF9058: a use ending 8e-15 past a
+/// knot kept that much of a span).
 #[allow(clippy::option_option)]
 fn end_move(
     surface: &Surface,
@@ -2170,11 +2210,22 @@ fn end_move(
         return Some(None);
     }
     let t = end_param(over, sense, last);
-    let (whole, off) = without_end_stub(surface, pc, over, t, zone, (to - from).length())?;
-    let pc2 = end_moved(whole.as_ref().unwrap_or(pc), over, sense, last, to)?;
+    let by = (to - from).length();
+    let (near, off) = without_end_stub(surface, pc, over, t, zone, by)?;
+    let near = near.as_ref().unwrap_or(pc);
+    let far = end_param(over, sense, !last);
+    let (both, more) = if let Curve2::Nurbs(n) = near
+        && ramp_end(n, t, far).is_none()
+    {
+        without_end_stub(surface, near, over, far, zone, by)?
+    } else {
+        (None, 0.0)
+    };
+    let pc2 = end_moved(both.as_ref().unwrap_or(near), over, sense, last, to)?;
     // The curve without its stub stands within `off` of `pc`, and its end moves by at most `off`
     // more than `pc`'s would.
-    let off = Ivl::from(off).add_ulp(Ivl::from(off));
+    let off = Ivl::from(off).add_ulp(Ivl::from(more));
+    let off = off.add_ulp(off);
     let grown = |d: f64| off.add_ulp(Ivl::from(d.abs())).hi;
     let d = to - from;
     let by = lifted(surface, pc, &pc2, over, Vec2::new(grown(d.x), grown(d.y)))?;
@@ -2307,6 +2358,20 @@ fn clamped_end(n: &NurbsCurve<2>, t: f64) -> Option<usize> {
     }
 }
 
+/// The knot where a move of `n`'s end at `t` falls off to none ([`end_moved`]): the second from
+/// `t`, towards the use's other end `far`; `None` where that is no nearer than `far`.
+fn ramp_end(n: &NurbsCurve<2>, t: f64, far: f64) -> Option<f64> {
+    let kv = n.knot_vector();
+    let second = if far < t {
+        let inward = kv.breakpoints_down_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k < t).nth(1)
+    } else {
+        let inward = kv.breakpoints_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k > t).nth(1)
+    };
+    second.filter(|k| (k - t).abs() < (far - t).abs())
+}
+
 /// `pc` with the end [`movable`] names moved to `to`, the same over `over` elsewhere as far
 /// as the kind allows: a line turned about its other end over the same parameters (each
 /// point moves by its share of the move), a NURBS curve's end control point moved and the
@@ -2336,26 +2401,12 @@ fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) 
             // point stays; where that end is no clamped end even so (an unclamped domain end),
             // the end control point moves alone, as before.
             let far = if below { over.min() } else { over.max() };
-            let next = if below {
-                n.knot_vector()
-                    .breakpoints_down_from(t)
-                    .map(|(k, _)| k)
-                    .filter(|&k| k < t)
-                    .nth(1)
+            let (n, reach) = if let Some(k) = ramp_end(&n, t, far) {
+                (n, Some(k))
             } else {
-                n.knot_vector()
-                    .breakpoints_from(t)
-                    .map(|(k, _)| k)
-                    .filter(|&k| k > t)
-                    .nth(1)
-            };
-            let (n, reach) = match next {
-                Some(k) if (k - t).abs() < (far - t).abs() => (n, Some(k)),
-                _ => {
-                    let cut = cut_at(&n, far, !below)?;
-                    let held = clamped_end(&cut, far).is_some();
-                    (cut, held.then_some(far))
-                }
+                let cut = cut_at(&n, far, !below)?;
+                let held = clamped_end(&cut, far).is_some();
+                (cut, held.then_some(far))
             };
             let i = clamped_end(&n, t)?;
             let mut points = n.points().to_vec();
@@ -3514,7 +3565,7 @@ pub struct Projected {
 
 /// The share of the zone within which two distances of a circle from a pole are one: above the
 /// rounding of a place at a part's size.
-const POLE_ROUNDING: f64 = 1e-5;
+pub(crate) const POLE_ROUNDING: f64 = 1e-5;
 
 /// Whether an end of `curve` over `interval` lies within `reach` of a pole of `surface`
 /// ([`poles`]).
