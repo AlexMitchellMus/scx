@@ -35,7 +35,8 @@ pub struct Flattened {
     /// How many were put onto their planes.
     pub flattened: usize,
     /// How many were left as measured: farther than the tolerance from their plane, without
-    /// area, too large for the arithmetic of their plane, or not settling onto a plane together with the loops they share corners with.
+    /// area, too large for the arithmetic of their plane, or not settling onto a plane together
+    /// with the loops they share corners with.
     pub left: usize,
 }
 
