@@ -18,7 +18,10 @@
 //!   (`profiles::halves`, at most `profiles::HALVINGS` deep) until each
 //!   part is proved to turn less, the parts meeting exactly at the cuts. A part still not
 //!   proved past that (a cusp, where the tangent vanishes inside) is kept and refused by
-//!   name ([`Degenerate::Turns`](crate::Degenerate::Turns)), as before.
+//!   name ([`Degenerate::Turns`](crate::Degenerate::Turns)), as before. A cubic that crosses
+//!   itself is refused before it is halved ([`PlanarError::Touching`], the segment named
+//!   twice): a small loop at the cut is within the reach of the halves' joint, which their
+//!   contact does not look into (issue #738).
 //!
 //! A whole circle of the outer loop that lies outside it (a disc touching the outline from
 //! outside, an outward lobe) is taken out the same way, and proved by the same checks to
@@ -37,6 +40,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::error::{LoopId, PlanarError, SegmentRef};
+use crate::own_crossing::crosses_itself;
 use crate::region::{Pending, Region, check_numbers, close};
 use crate::segment::Segment;
 
@@ -170,7 +174,8 @@ impl Region {
     ///
     /// # Errors
     ///
-    /// As [`Region::new`], naming the segments and loops as given;
+    /// As [`Region::new`], naming the segments and loops as given: a cubic that crosses itself
+    /// is [`PlanarError::Touching`] with that cubic as both segments;
     /// [`PlanarError::CircleWithOthers`] for a loop of circles only, a circle next to
     /// another, or a circle taken out that is neither a hole of the region touching its loop
     /// nor a lobe outside the outer loop.
@@ -285,7 +290,7 @@ impl Region {
             });
         }
         for l in &mut loops {
-            halved(l, r);
+            halved(l, r)?;
         }
         let from: Vec<Vec<SegmentRef>> = loops.iter().map(|l| l.from.clone()).collect();
         let all: Vec<Vec<Segment>> = loops.into_iter().map(|l| l.segments).collect();
@@ -632,8 +637,10 @@ fn isolated_pairs(segs: &[(Segment, SegmentRef)], near: f64, zone: f64) -> Vec<P
 /// that kept their feet run on, past their ends, to meet at the corner; the two that were moved do
 /// not. So the point is where the two arriving sides meet or the two leaving ones, whichever do so
 /// beyond both their ends (by more than a hundredth of the zone, and within `near`). `None` where
-/// neither pair does or both do. A side that bends is read by its tangent there, off by less than the
-/// square of `near` over its radius.
+/// neither pair does or both do. A side that bends is read by its tangent there. The side departs from
+/// that by less than the square of `near` over its radius, which is the local deviation of one side and
+/// no bound on the point: where the two sides cross at a small angle, the point's error can grow by the
+/// reciprocal of the angle's sine.
 ///
 /// Each end was taken back as far off its two sides as the other, so how far a side ran back and
 /// the angle at its end say how far the other's did. Where that is off by more than the zone the four
@@ -765,26 +772,48 @@ fn touch_at(loops: &[Vec<Segment>], p: Point2) -> PlanarError {
 
 /// Each general segment of `l` that is not a line or arc within `r` and not proved to turn
 /// less than a half turn, halved until its parts are (`profiles::halves`), each part
-/// keeping the given segment it came from.
-fn halved(l: &mut Built, r: f64) {
-    halve_turning(&mut l.segments, &mut l.from, r);
+/// keeping the given segment it came from. [`touches_itself`] for one that crosses itself.
+fn halved(l: &mut Built, r: f64) -> Result<(), PlanarError> {
+    halve_turning(&mut l.segments, &mut l.from, r)
+        .map(|_| ())
+        .map_err(touches_itself)
+}
+
+/// The refusal of the segment `at`, as given, that crosses itself: what the contact of its halves
+/// says where the loop is large enough for them to find it.
+pub(crate) const fn touches_itself(at: SegmentRef) -> PlanarError {
+    PlanarError::Touching { a: at, b: at }
 }
 
 /// Each of `segments` that is a cubic or Bézier, not a line or arc within `r` and not proved to
 /// turn less than a half turn, halved until its parts are (`profiles::halves`), each part with
 /// the entry of `from` of the segment it is of. Whether any was.
+///
+/// # Errors
+///
+/// The entry of `from` of the first of them that crosses itself in a loop larger than `r`
+/// ([`crosses_itself`]), nothing halved: where the cut falls in a small loop, the crossing is
+/// within the reach of the halves' joint, and no later check looks there.
 pub(crate) fn halve_turning<T: Copy>(
     segments: &mut Vec<Segment>,
     from: &mut Vec<T>,
     r: f64,
-) -> bool {
+) -> Result<bool, T> {
     let turns = |s: &Segment| {
         matches!(s, Segment::Cubic { .. } | Segment::Bezier(_))
             && s.exact_form(r).is_general()
             && !crate::general::cubic_turns_less_than_half(s)
     };
     if !segments.iter().any(turns) {
-        return false;
+        return Ok(false);
+    }
+    // One that turns less than a half turn cannot meet itself again.
+    if let Some((_, &at)) = segments
+        .iter()
+        .zip(from.iter())
+        .find(|&(s, _)| turns(s) && crosses_itself(s, r))
+    {
+        return Err(at);
     }
     let mut parts = Vec::with_capacity(segments.len() + 1);
     let mut of = Vec::with_capacity(segments.len() + 1);
@@ -800,7 +829,7 @@ pub(crate) fn halve_turning<T: Copy>(
     let any = parts.len() > segments.len();
     *segments = parts;
     *from = of;
-    any
+    Ok(any)
 }
 
 /// The loops as built, with the given segment each segment came from; holes past
