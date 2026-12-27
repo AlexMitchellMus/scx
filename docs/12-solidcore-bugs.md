@@ -78,6 +78,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-step-edge-on-a-curved-wall-not-rolled`](#pin-step-edge-on-a-curved-wall-not-rolled): a step's concave edge rounded with its neighbours gets a patch that is no ball's where it ends on a sphere, a torus or a twisted wall.
 - [`pin-tight-corner-not-a-ball`](#pin-tight-corner-not-a-ball): a round past a corner that is rounded smaller gets a patch there that is no ball's and cuts up to 0.13 mm too deep.
 - [`unequal-corner-on-nets-filled`](#unequal-corner-on-nets-filled): rounds of 2, 2 and 3 (or 1) at a cube's corner whose faces are stored as nets are closed by a setback fill, another solid than on planes, with nothing said.
+- [`unequal-corner-beside-equal-corner-filled`](#unequal-corner-beside-equal-corner-filled): an upright rounded in one call with a rim of its own radius at one end and a larger one at the other is refused, or its unlike corner is a setback fill, 1.03 mm3 over at 90 degrees, with nothing said.
 - [`unequal-foot-corner-beside-asked-cap-filled`](#unequal-foot-corner-beside-asked-cap-filled): the foot corner of a concave upright rounded larger than its foot edges is a setback fill, 0.0532 mm3 over at 1 and 0.5, where the upright's top corner is asked too.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`variable-round-law-by-parameter-speed`](#variable-round-law-by-parameter-speed): a radius law along a chain of a line and arcs is laid out by the curves' end speeds, not by length, so the radius is off all along it.
@@ -8219,6 +8220,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0711cd35e3, all fixes on): four `Coincident` sides and no crossing, in both orders. The same for this one ramp at (W, h) = (160, 0.75), (64, 0.45) and (32, 0.15) e-6. Several ramps in a row were not run.
 - scx (PF4990, PF6815): the crossing is found, or the pair refused at a place beside it. Under the limit (W, h) = (320, 0.45) e-6 it answers one region and no crossing, as the pin does.
 - Row: none (scx right). Evidence: scx-ssi `general/tests/region.rs` `a_crossing_beside_an_ordinary_stretch_is_found_or_refused`.
+
+### `unequal-corner-beside-equal-corner-filled`
+
+**An upright rounded in one call with a rim of its own radius at one end and a larger one at the other is refused, or its unlike corner is a setback fill, another solid than the ball rolled there.**
+
+- Input: a prism 20 high, an upright of 1.5 at a wedge of 45, 70, 90 or 110 degrees, all four top edges 3 and all four bottom edges 1.5, one blend.
+- Truth: the upright takes 51.0504, 19.3978, 8.9063 and 3.7125 mm3 off the prism with its rims rounded (a quadrature of the ball rolled along the larger rims' mitre).
+- solidcore (pin d3f0f86edc, run): `NoRoom` at 45, `CornerEdgesNotComputed` at 70 (so with the bottom rim larger, or a top rim of 1); 9.9331 at 90 and 5.0269 at 110, 22 faces, its check finds nothing. Four such uprights at 90 degrees take 39.7325 for 35.6250.
+- scx (PF10347): the upright goes first with the rim it closes on, 17 faces, the truth to 1e-5 mm3.
+- Evidence: crates/scx-blend/tests/upright_between_rims.rs. Row: none (scx right). Seen: pin d3f0f86edc.
 
 ### `unequal-corner-on-nets-filled`
 

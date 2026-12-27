@@ -14445,7 +14445,12 @@ fn saddle_ahead(
     let found = match plan {
         // a corner the passes refuse beside nets does not go ahead (row PF7566)
         Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
-            .map(|s| s.is_some_and(|s| corner::saddle::larger_first(body, &plan, asks, s).is_ok())),
+            .map(|s| s.is_some_and(|s| corner::saddle::larger_first(body, &plan, asks, s).is_ok()))
+            .or_else(|e| match e {
+                // nor corners no order of the passes meets (row PF10347)
+                InsertError::MixedOrder { .. } => Ok(false),
+                e => Err(e),
+            }),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(false),
@@ -14630,7 +14635,8 @@ fn disputed_refusal(
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input);
 /// [`InsertError::RollRefused`] where a rolled corner's is, or that of a corner beside nets;
 /// [`InsertError::ViaSetback`] at a corner refused beside a net
-/// ([`corner::saddle::larger_first`]).
+/// ([`corner::saddle::larger_first`]); [`InsertError::MixedOrder`] where the corners ask for
+/// orders no one order meets.
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
