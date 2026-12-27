@@ -1618,6 +1618,62 @@ mod tests {
         assert!(owed_at(&[face(&[two, (0, 1, along, 0.0)])], &both));
     }
 
+    /// Row `PF9192` (t2 1329B): a rim's chamfer of two unlike distances is one blend with itself,
+    /// from whichever face it is asked; with its distances exchanged and its supports as they were
+    /// it is another.
+    #[test]
+    fn unlike_distances_exchanged_are_another_blend() {
+        use scx_brep::op::PlainCx;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_surface::blend::Section;
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let mut cx = PlainCx::new();
+        let made = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &mut cx.cx(&doc)).unwrap();
+        let (top, wall) = (made.faces.top, made.faces.wall);
+        let body = made.body;
+        let rim = body
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                [interval.min(), interval.mid()]
+                    .iter()
+                    .all(|t| (curve.point(*t).z - 20.0).abs() < 1e-9)
+            })
+            .unwrap()
+            .id();
+        let plan = |first: f64, second: f64, along| {
+            let size = crate::Chamfer::Distances {
+                first: mm(first),
+                second: mm(second),
+                along,
+            };
+            let ask = crate::BlendAsk {
+                edges: vec![rim],
+                size: crate::Size::Chamfer(size),
+                section: Section::Chord,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let proofs = Proofs::Sample.into();
+            crate::plan::plan_under(&body, &[ask], mm(1e-5), &mut budget, &stop, proofs).unwrap()
+        };
+        let [one, same, other] = [
+            plan(0.4, 0.8, top),
+            plan(0.8, 0.4, wall),
+            plan(0.8, 0.4, top),
+        ];
+        let run = |p: &'_ crate::Plan| p.chains()[0].trace().unwrap().runs()[0].clone();
+        let [one, same, other] = [run(&one), run(&same), run(&other)];
+        let sides = |r: &crate::Run| r.blend().supports().each_ref().map(|s| s.side());
+        assert_eq!(one.faces(), other.faces());
+        assert_eq!(sides(&one), sides(&other));
+        assert!(super::one_blend(&one, &same) && super::one_blend(&same, &one));
+        assert!(!super::one_blend(&one, &other) && !super::one_blend(&other, &one));
+    }
+
     /// A member of a group over `[lo, hi]` of the joined spine, ending at the joins `vs`.
     fn member([lo, hi]: [f64; 2], vs: [VertexId; 2]) -> Ready {
         let along = Extent1d::new(lo, hi).unwrap();
