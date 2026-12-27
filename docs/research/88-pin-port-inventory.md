@@ -172606,6 +172606,54 @@ A flat end slid along its wall keeps the trims at the wall's other end (`direct/
 - Test: `direct::rim::the_other_end_can_slide_above_a_traced_conical_cut` (the author's).
 - sampled: none. retries: none. slow-downs: none known.
 
+### PF10098 as built (12-26), `atan` and `atan2`
+
+**`fmath::atan` and `fmath::atan2` have a fast path of their own** (outside PR #732 by Mattias Grönlund, written for this repository): one step in a table of 65 rows (2 KB), one division and a rounding test. Where the test fails (1 call in 130) or the arguments are outside its limits, the functions of before answer, unchanged. No result changes. Research 70, section 4.4, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 33 million on wasm32, no difference.
+- slow-downs: an argument the fast path does not take pays one more test and a call, 1 to 3 ns: `atan` of 0 or below `2^-27` or above `2^60`, `atan2` where a side is 0 or the ratio is below `2^-60`.
+- pin: nothing to port. Its `det::atan2` is stated to one unit in the last place. sampled: none. retries: none new.
+
+### PF10098 as built (12-26), `ln`, `log2` and `log10`
+
+**`fmath::ln`, `log2` and `log10` have a fast path of their own** (outside PR #733 by Mattias Grönlund, after the logarithm of Rattle, Apache-2.0; `NOTICE`): a table of 128 rows (3 KB), a series to `r^9` and a rounding test, with no fused multiply-add in `fast_ln`. Where the test fails (1 call in 2,000), and for an argument that is subnormal, 0, negative or not finite, the functions of before answer, unchanged. No result changes. Research 70, section 4.2, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 34 million on wasm32, no difference. The numbers `c` are those of the file named in docs/06.
+- slow-downs: an argument the fast path does not take pays about 1 ns.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-26), `exp2`
+
+**`fmath::exp2` takes the fast path of `exp`** (outside PR #734 by Mattias Grönlund, from his Fushimi), with `x ln(2)` in two parts. What the rounding test leaves goes to `accurate::exp2`, which is unchanged. No result changes. Research 70, section 4.1, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 36 million on wasm32, among them every whole number of the domain, no difference.
+- slow-downs: none that matters (an `x` of 1024 or more pays 1 to 2 ns).
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-26), `sin`, `cos` and `sin_cos`
+
+**`fmath::sin`, `cos` and `sin_cos` have a fast path of their own** (outside PR #731 by Mattias Grönlund, written for this repository) for arguments up to 2048: a multiple of `pi/128` comes off, its sine and cosine come from one table of 256 rows (4 KB), short series add the rest, and a rounding test decides. Where the test fails (under 1 call in 100) or the argument is larger, the functions of before answer, unchanged. An argument below `2^-27`, 0 among them, has its result at once, as before. No result changes. Research 70, section 4.3, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 34 million on wasm32, no difference.
+- slow-downs: an argument above 2048 pays about 2 cycles, and one that the test leaves pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-27), `hypot`
+
+**`fmath::hypot` has a fast path** (outside PR #735 by Mattias Grönlund, from his Fushimi): the root of the sum of the squares, one correction step in double-double, and a rounding test. What the test leaves goes to the function of before, unchanged. A side of 0, and a side too small to matter beside the other, have their result at once. No result changes. Research 70, section 4.5, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million pairs on x86-64 and x86-64-v3 together and 33 million on wasm32, and 24 million pairs at the limits of the early results on x86-64, x86-64-v3, wasm32 and aarch64, no difference.
+- slow-downs: a pair of zeros pays 1.5 ns, a ratio below the limit 2.5 ns, a pair outside the range 3 ns; one that the test leaves pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-27), `powi`
+
+**`fmath::powi` has a fast path** (outside PR #736 by Mattias Grönlund, with the squaring loop of his Fushimi) for `|n|` up to 4,096: repeated squaring in double-double, a reciprocal for a negative `n`, and a rounding test. What the test leaves goes to the function of before, unchanged. No result changes. Research 70, section 4.6, has the details and the bound.
+
+- Compared with the function before, bit for bit: 2,000 million powers on x86-64 and x86-64-v3 together and 32 million on wasm32, and 3.5 million at the limits of the early results on x86-64, x86-64-v3, wasm32 and aarch64, no difference.
+- slow-downs: a base of 0 pays 2 ns, a power outside `2^-900` to `2^900` 10 ns; one that the test leaves pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.
+
 ## PF10023 as built (12-26): a patch of a spindle torus with its flag turned
 
 - **Before:** a quarter of a lemon (R 3, r 8, heights -2 to 2) between two flats and two walls through the axis, the round face's `same_sense` turned. It came in as all of the lemon but that quarter, 620.770032 mm3 for 75.936888, with a note that the shell was turned and none about the face. Since PF9292: turned, the face says entity for entity that it is all the rest of its surface, and the faces beside it agree with its loop.
