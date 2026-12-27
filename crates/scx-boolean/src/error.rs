@@ -1208,7 +1208,7 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Interference(c)) => match c {
                 InterferenceUnsupported::AtCoincidence { gap } => write!(
                     f,
-                    "the gap [{}, {}] mm is the coincidence to within the floating point",
+                    "the gap [{}, {}] mm is too near the coincidence to tell on which side of it",
                     gap.lower(),
                     gap.upper()
                 ),
