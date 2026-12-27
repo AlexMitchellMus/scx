@@ -1189,20 +1189,18 @@ impl Under {
             let [Some([high, low]), Some(places)] =
                 self.spans(curve, [lo, hi], spans, budget, stop)?
             else {
-                if hi - lo <= least {
+                let Some(two) = halves(lo, hi).filter(|_| hi - lo > least) else {
                     return Ok(None);
-                }
-                pieces.extend(halves(lo, hi));
+                };
+                pieces.extend(two);
                 continue;
             };
             if low < depth - self.near || high > depth + self.near {
                 continue;
             }
-            let half = 0.5 * (lo + hi);
-            if low - high <= self.near || half <= lo || half >= hi {
-                out.push(places);
-            } else {
-                pieces.extend(halves(lo, hi));
+            match halves(lo, hi).filter(|_| low - high > self.near) {
+                Some(two) => pieces.extend(two),
+                None => out.push(places),
             }
         }
         Ok(Some(out))
@@ -1255,10 +1253,10 @@ impl Under {
             let [Some([left, right]), Some([high, low])] =
                 self.spans(curve, [lo, hi], spans, budget, stop)?
             else {
-                if hi - lo <= shortest {
+                let Some(two) = halves(lo, hi).filter(|_| hi - lo > shortest) else {
                     return Ok(None);
-                }
-                pieces.extend(halves(lo, hi));
+                };
+                pieces.extend(two);
                 continue;
             };
             if right < from || left > to {
@@ -1269,22 +1267,22 @@ impl Under {
             }
             let inside = left >= from && right <= to;
             let point = right - left <= self.near && low - high <= self.near;
-            let half = 0.5 * (lo + hi);
-            if inside || point || half <= lo || half >= hi {
+            if let Some(two) = halves(lo, hi).filter(|_| !inside && !point) {
+                pieces.extend(two);
+            } else {
                 least = least.min(high);
                 greatest = greatest.max(low);
-            } else {
-                pieces.extend(halves(lo, hi));
             }
         }
         Ok(Some([least, greatest]))
     }
 }
 
-/// The two halves of a stretch of a curve.
-fn halves(lo: f64, hi: f64) -> [[f64; 2]; 2] {
+/// The two halves of a stretch of a curve. `None` where no number lies between its ends: one of
+/// the halves would be the stretch again.
+fn halves(lo: f64, hi: f64) -> Option<[[f64; 2]; 2]> {
     let half = 0.5 * (lo + hi);
-    [[lo, half], [half, hi]]
+    (lo < half && half < hi).then_some([[lo, half], [half, hi]])
 }
 
 /// Why the middle face `top` and `wall` share no edge: a face between the two, such as a
@@ -1314,6 +1312,7 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_num::frame::Frame;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_planar::{Region, Segment, Sense};
     use scx_testkit::bodies::made;
 
@@ -1405,6 +1404,48 @@ mod tests {
         assert!((found[0][1] - 20.0_f64.sqrt()).abs() < 0.05, "{found:?}");
         assert!(left(&found, 4.0), "a tail is left");
         assert!(!left(&found, 5.0), "the tail is taken");
+    }
+
+    /// The edge `y = 19.9 + 10 (u - 1/6)^2` over `x = 10 u`, read over three knot vectors: it
+    /// passes 20 down at the places 2/3 and 8/3. Three ulps of knots hold no parameter near its
+    /// least depth, so it is not read there, and the search for a piece that is ends.
+    #[test]
+    fn a_curved_edge_of_a_few_ulps_is_not_read() {
+        let under = Under {
+            at: Point3::ORIGIN,
+            along: Vec3::new(1.0, 0.0, 0.0),
+            down: Vec3::new(0.0, 1.0, 0.0),
+            stretch: [0.0, 10.0],
+            near: NEAR * ZONE,
+        };
+        let far = 34_359_738_368.0; // 2^35
+        for (a, b, is_read) in [
+            (0.0, 1.0, true),
+            (1.0, 1.0 + 3.0 * f64::EPSILON, false),
+            (far, far + 3.0 / 131_072.0, false),
+        ] {
+            let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+            let points = [(0.0, 10.0), (5.0, -50.0), (10.0, 250.0)]
+                .map(|(x, over)| [x, 19.9 + over / 36.0, 0.0]);
+            let curve = Curve::from(NurbsCurve::<3>::new(knots, points.to_vec(), None).unwrap());
+            let over = Extent1d::new(a, b).unwrap();
+            let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+            let depths = under.curve_depths(&curve, &over, &mut budget, &stop);
+            let level = under.curve_level(&curve, &over, 20.0, &mut budget, &stop);
+            let (depths, level) = (depths.unwrap(), level.unwrap());
+            if !is_read {
+                assert_eq!((depths, level), (None, None), "[{a}, {b}]");
+                continue;
+            }
+            let [least, greatest] = depths.unwrap();
+            assert!((least - 19.9).abs() < 1e-9, "{least}");
+            assert!((greatest - 19.9 - 250.0 / 36.0).abs() < 1e-9, "{greatest}");
+            let met = joined(level.unwrap());
+            assert_eq!(met.len(), 2, "{met:?}");
+            for (got, place) in met.iter().zip([2.0 / 3.0, 8.0 / 3.0]) {
+                assert!(got.iter().all(|x| (x - place).abs() < 1e-6), "{met:?}");
+            }
+        }
     }
 
     /// Strips that overlap, lie in each other, or go on over several pieces.
