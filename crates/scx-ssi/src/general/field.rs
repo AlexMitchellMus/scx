@@ -5347,8 +5347,7 @@ struct SeamPoint {
 /// or would move further than the march lets a traced point (a curve near tangent to the
 /// seam line), stays.
 fn on_seams(
-    out: &Out<'_>,
-    over: &Extent2d,
+    (out, over): (&Out<'_>, &Extent2d),
     mut vs: Vec<Placed>,
     ends: [End; 2],
     nodes: &[Node],
@@ -5439,8 +5438,7 @@ fn on_seams(
 /// 163630). Where they cross steeply the floor is far under the bar and the bar decides
 /// alone (a saddle's gap of 3e-7 read as its hyperbola: there the cubic stays the closer).
 fn proved(
-    out: &Out<'_>,
-    over: &Extent2d,
+    (out, over): (&Out<'_>, &Extent2d),
     vs: &[Placed],
     ends: [End; 2],
     closed: bool,
@@ -5891,8 +5889,7 @@ fn knots_missed(ns: &Surface, vs: &[Placed]) -> Option<f64> {
 /// vertex is farther from it than the bound: a crossing, not placed, is no contact.
 #[allow(clippy::needless_pass_by_value)] // Built for its own run, as `prepared` hands it on.
 fn branch(
-    out: &Out<'_>,
-    over: &Extent2d,
+    (out, over): (&Out<'_>, &Extent2d),
     (vs, halves): (Vec<Placed>, Vec<bool>),
     ends: [End; 2],
     closed: bool,
@@ -9079,8 +9076,15 @@ pub(super) fn traced(
                 continue;
             }
             let over = over?;
-            let refused = match proved(&out, &over, &vs, ends, closed, &traced.nodes, budget, stop)?
-            {
+            let refused = match proved(
+                (&out, &over),
+                &vs,
+                ends,
+                closed,
+                &traced.nodes,
+                budget,
+                stop,
+            )? {
                 Proof::Proved(mut b) => {
                     // A branch with a span the march's sampled arm took is no proof of its own:
                     // the samples hold it near both surfaces, as the cubic's bounds do below.
@@ -9098,8 +9102,7 @@ pub(super) fn traced(
             // The march solved its ends on the seam itself (PF1528); the cubic's are moved
             // there the same way, so the arcs either side of a seam node meet.
             let mut vs = on_seams(
-                &out,
-                &over,
+                (&out, &over),
                 vs,
                 ends,
                 &traced.nodes,
@@ -9149,8 +9152,7 @@ pub(super) fn traced(
             }
             let kept = refuted.as_ref().map(|_| form_run(&vs, nside, closed, true));
             let written = branch(
-                &out,
-                &over,
+                (&out, &over),
                 (vs, halves),
                 ends,
                 closed,
@@ -9212,8 +9214,7 @@ pub(super) fn traced(
                     collapse_pole_spans(&mut vs, out.bar, chain.sag);
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
                     branch(
-                        &out,
-                        &over?,
+                        (&out, &over?),
                         (vs, Vec::new()),
                         ends,
                         closed,

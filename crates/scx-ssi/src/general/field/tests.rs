@@ -723,7 +723,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
         }
         let end = vs[4].p;
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
-        let got = super::branch(&o, (vs, Vec::new()), ends, false, &c, claim, &nodes);
+        let got = super::branch((&o, o.fe), (vs, Vec::new()), ends, false, &c, claim, &nodes);
         let past = x > 1001.2;
         match got {
             Ok(Some(b)) => {
@@ -2559,7 +2559,7 @@ fn a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound() {
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
         let run = (vec![at(0.0), at(1.0)], Vec::new());
         let claim = super::CurveBound::ToSurfaces;
-        let got = super::branch(&o, run, ends, false, &c, claim, &[None; 2]);
+        let got = super::branch((&o, o.fe), run, ends, false, &c, claim, &[None; 2]);
         let b = got.unwrap().unwrap();
         let (Curve2::Nurbs(pc), super::OnSurface::Within(said)) =
             (&b.pcurves[0], b.certificate.on_surface[0])
@@ -2623,7 +2623,7 @@ fn rounds() -> [(Surface, bool, f64, [f64; 2], Surface); 2] {
     );
     [
         (c, true, pc, [-1.0, 1.0], net(Frame::WORLD, 20.0)),
-        (t, false, pt, [-1.0, 1.0], net(side, 20.0)),
+        (t, false, pt, [-0.25, 0.25], net(side, 20.0)),
     ]
 }
 
@@ -2678,11 +2678,13 @@ fn a_seam_cut_on_an_extent_wider_than_a_turn_names_one_point_twice() {
                 o.place(uv, 0.0, &mut budget, &stop).unwrap()
             };
             let along = |v: &Placed| if along_u { v.q.x } else { v.q.y };
-            let mut cuts = 0;
-            // All round in steps the seam's chord is found among, both ways.
+            // Once round in steps of a twentieth, both ways, with a step across the surface's seam
+            // of its own a hundred thousandth each side.
             for sense in [1.0, -1.0] {
-                let near =
-                    [-0.1, -0.05, -0.000_01, 0.000_01, 0.05, 0.1].map(|t: f64| at(sense * t));
+                let mut cuts = 0;
+                let mut round: Vec<f64> = (-10..=10).map(|k| 0.05 * f64::from(k)).collect();
+                round.splice(10..11, [-0.000_01, 0.000_01]);
+                let near: Vec<Placed> = round.iter().map(|t| at(sense * t)).collect();
                 let middle = [0.45, 0.5, 0.55].map(|t: f64| at(sense * t));
                 assert!(super::seam_jumps(&o, &middle, periods, 1e-8).is_empty());
                 for (k, w) in near.windows(2).enumerate() {
@@ -2702,7 +2704,7 @@ fn a_seam_cut_on_an_extent_wider_than_a_turn_names_one_point_twice() {
                         "{label}: {step}"
                     );
                     // Off the chord's point by no more than the chord's own sag.
-                    let sag = (b.p - a.p).length().powi(2) / 8.0 / 3.0 + 1e-12;
+                    let sag = (b.p - a.p).length_squared() / 24.0 + 1e-12;
                     for v in [end, start] {
                         let off = (fs.point(v.q) - end.p).length();
                         assert!(fe.contains_point(v.q, 0.0) && off <= sag, "{label}: {off}");
@@ -2718,8 +2720,8 @@ fn a_seam_cut_on_an_extent_wider_than_a_turn_names_one_point_twice() {
                         assert_eq!(back.unwrap(), over, "{label}");
                     }
                 }
+                assert_eq!(cuts, 1, "{along_u} [{lo}, {hi}] {sense}");
             }
-            assert!(cuts > 0 || lo > 0.0, "{along_u} [{lo}, {hi}]");
         }
     }
 }

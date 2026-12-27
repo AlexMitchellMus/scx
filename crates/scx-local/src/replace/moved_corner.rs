@@ -62,8 +62,12 @@
 //!
 //! **On a seam** (row `PF9743`). Where an edge crosses the seam of a face, two faces meet and the
 //! seam is the third: it goes out along its face's normal, so it stays in the plane of that normal
-//! and its own direction, a side that does not move. The seam is left where it lies. One that
-//! leaves the plane (a net's) puts no crossing at the place, and the old corner decides.
+//! and its own direction, a side that does not move. For a bore, whose seam is a straight ruling,
+//! that plane holds the whole seam before and after. The seam is left where it lies. On a general
+//! net the plane is the seam's at the old corner alone: the moved seam may leave it, and may meet it
+//! again elsewhere, so the place it gives proves nothing of the seam. It still only chooses among
+//! the crossings found, as above, each of which lies on its surfaces: with none as near the place,
+//! the old corner decides.
 //!
 //! The pin takes the crossing nearest the old corner (`trim_extended_edge_ends`), and has this
 //! rule for the corners of a rounded thread alone (`thread_land_end_on_original_turn`: "use this
@@ -1129,8 +1133,8 @@ fn followed(
 
 impl Work<'_, '_> {
     /// Where the moves of `faces` point their corner `v`, at `old`: where it would go if the faces
-    /// were flat. A face named twice stands for itself and its seam at `v`. It decides nothing: where the crossing chosen without the path is the nearest to
-    /// it too, the path is not asked for.
+    /// were flat. A face named twice stands for itself and its seam at `v`. It decides nothing: where
+    /// the crossing chosen without the path is the nearest to it too, the path is not asked for.
     ///
     /// # Errors
     ///
@@ -1228,7 +1232,8 @@ impl Work<'_, '_> {
     }
 
     /// The plane the seam of `f` at the vertex `v` moves in: through `old`, along the seam and the
-    /// face's normal there. `None` where `f` has no seam at `v`.
+    /// face's normal there. It holds a straight seam whole, any other to first order at `old` only
+    /// (module docs, "On a seam"). `None` where `f` has no seam at `v`.
     fn seam_plane(
         &mut self,
         v: VertexId,
