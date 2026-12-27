@@ -554,6 +554,27 @@ impl BrepSolid {
             {
                 continue;
             }
+            // At a cone tip the longitude is arbitrary. The closed-form
+            // foot can land in the trim band even when the independently
+            // searched rim attained that same numerical minimum. Require
+            // the pole itself in both reads, on the admitted nappe.
+            if hit.member == Entity::Face(id)
+                && foot.side == Some(UvSide::Near)
+                && let Surface::Cone(c) = face.surface()
+                && *self.round_domains.get(pos).ok_or(Error::Defect)?
+                && foot.uv.y == c.pole().v
+                && foot.point == c.pole().point
+                && hit.point == foot.point
+                && hit.distance == foot.gap
+                && hit.distance.mm() > zone
+            {
+                for _ in face.uses() {
+                    scx_field::charge(budget, stop, 1)?;
+                }
+                if face.rim_accuracy().is_none() {
+                    continue;
+                }
+            }
             // Never use a face's own upper estimate to dismiss that face.
             if hit.member == Entity::Face(id) {
                 return Ok(Some(id));
@@ -565,6 +586,9 @@ impl BrepSolid {
                 Surface::Cylinder(wall) => {
                     let c = cylinder_face(&self.body, id).map_err(query_error)?;
                     support::cylinder(c, wall.frame(), p)
+                }
+                Surface::Cone(c) if foot.side == Some(UvSide::Near) => {
+                    support::cone(c, p, budget, stop)?
                 }
                 Surface::Torus(t) if exterior || foot.side == Some(UvSide::Near) => {
                     support::torus(t, p, budget, stop)?

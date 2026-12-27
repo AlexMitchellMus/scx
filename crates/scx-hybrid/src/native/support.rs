@@ -164,10 +164,67 @@ pub(super) fn cylinder(c: CylinderFace, frame: &scx_num::frame::Frame, p: Point3
 }
 
 // A frame can store slightly non-unit, non-orthogonal axes. For the
-// matrix A of its columns, B = adj(A) maps the torus to a circular one
-// scaled by det(A), since B A = det(A) I. Reversing the sense changes
-// only the parametrisation. In these coordinates a closest point shares
-// the query's longitude, including the axis tie and the horn pole.
+// matrix A of its columns, B = adj(A) maps the query to frame coordinates
+// scaled by det(A), since B A = det(A) I. Lengths under B change by a
+// factor in stretch. These bounds also apply after minimising distance.
+struct Meridian {
+    rho: Ivl,
+    h: Ivl,
+    det: Ivl,
+    stretch: Ivl,
+}
+
+fn meridian(f: &scx_num::frame::Frame, p: Point3) -> Option<Meridian> {
+    let [x, y, z] = [f.x(), f.y(), f.z()].map(|a| a.as_vec().to_array().map(Ivl::from));
+    let [a, b, c] = [cross(y, z), cross(z, x), cross(x, y)];
+    let det = dot(x, a);
+    if !det.is_positive() {
+        return None;
+    }
+    // Every squared length ratio under B lies between the extreme
+    // eigenvalues of B B^T. Enclose them by the three Gershgorin discs.
+    let stretch = gram_bounds([a, b, c]).sqrt_ulp();
+    let delta = offset(p, f.origin());
+    let [u, v, h] = [a, b, c].map(|row| dot(row, delta));
+    let rho = u.square().add_ulp(v.square()).sqrt_ulp();
+    Some(Meridian {
+        rho,
+        h,
+        det,
+        stretch,
+    })
+}
+
+// A lower bound for both nappes, even if the face runs past the apex.
+// In scaled frame coordinates the residual rho - |det r + k h| vanishes
+// on the cone and is sqrt(1 + k^2)-Lipschitz. The upper end of stretch
+// bounds the operator norm of the adjugate.
+pub(super) fn cone(
+    c: &scx_surface::Cone,
+    p: Point3,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Ivl, scx_field::Error> {
+    scx_field::charge(budget, stop, 1)?;
+    let Some(m) = meridian(c.frame(), p) else {
+        return Ok(Ivl::whole());
+    };
+    let k = Ivl::from(c.slope() * c.sense().sign());
+    let radius = m
+        .det
+        .mul_ulp(Ivl::from(c.radius().mm()))
+        .add_ulp(k.mul_ulp(m.h));
+    let scale = m
+        .stretch
+        .mul_ulp(Ivl::from(1.).add_ulp(k.square()).sqrt_ulp());
+    Ok(m.rho
+        .sub_ulp(Ivl::new(radius.mig(), radius.mag()))
+        .div_ulp(scale))
+}
+
+// In the scaled frame the torus is circular. Reversing the sense changes
+// only the parametrisation. A closest point shares the query's longitude,
+// including the axis tie and the horn pole.
 pub(super) fn torus(
     t: &scx_surface::Torus,
     p: Point3,
@@ -175,27 +232,16 @@ pub(super) fn torus(
     stop: &scx_num::budget::Stop,
 ) -> Result<Ivl, scx_field::Error> {
     scx_field::charge(budget, stop, 1)?;
-    let f = t.frame();
-    let [x, y, z] = [f.x(), f.y(), f.z()].map(|a| a.as_vec().to_array().map(Ivl::from));
-    let [a, b, c] = [cross(y, z), cross(z, x), cross(x, y)];
-    let det = dot(x, a);
-    if !det.is_positive() {
+    let Some(m) = meridian(t.frame(), p) else {
         return Ok(Ivl::whole());
-    }
-    // Every squared length ratio under B lies between the extreme
-    // eigenvalues of B B^T. Enclose them by the three Gershgorin discs.
-    // The same bounds on lengths apply after minimising over the torus.
-    let stretch = gram_bounds([a, b, c]).sqrt_ulp();
-    let delta = offset(p, f.origin());
-    let [u, v, h] = [a, b, c].map(|row| dot(row, delta));
-    let rho = u.square().add_ulp(v.square()).sqrt_ulp();
-    Ok(rho
-        .sub_ulp(det.mul_ulp(Ivl::from(t.major().mm())))
+    };
+    Ok(m.rho
+        .sub_ulp(m.det.mul_ulp(Ivl::from(t.major().mm())))
         .square()
-        .add_ulp(h.square())
+        .add_ulp(m.h.square())
         .sqrt_ulp()
-        .sub_ulp(det.mul_ulp(Ivl::from(t.minor().mm())))
-        .div_ulp(stretch))
+        .sub_ulp(m.det.mul_ulp(Ivl::from(t.minor().mm())))
+        .div_ulp(m.stretch))
 }
 
 // Exact squared distance transverse to a coordinate axis. With the

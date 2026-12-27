@@ -1259,3 +1259,113 @@ fn a_torus_foot_on_the_first_meridian_cannot_beat_a_nearer_plane() -> Result<(),
     );
     Ok(())
 }
+
+#[test]
+fn a_conical_seam_cannot_hide_the_nearer_cap() -> Result<(), Error> {
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &Frame::WORLD,
+        [Length::from_mm(4.), Length::from_mm(3.)],
+        Length::from_mm(5.),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let solid = BrepSolid::metered_only(made.body)?;
+    let wall = solid
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .ok_or(Error::Defect)?;
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let p = Point3::new(0., 0., 2.);
+    let foot = face_uv(&solid.body, wall.id(), p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut used = Budget::unlimited();
+    assert_eq!(solid.query(p.to_array(), &mut used, &stop)?, -2.);
+    let run = |n| solid.query(p.to_array(), &mut Budget::new(n), &stop);
+    assert_eq!(run(used.used()), Ok(-2.));
+    assert_eq!(run(used.used() - 1), Err(Error::Limit));
+    stop.set();
+    assert_eq!(run(used.used()), Err(Error::Cancelled));
+    Ok(())
+}
+
+#[test]
+fn the_cone_bound_includes_the_opposite_nappe() -> Result<(), Error> {
+    use scx_num::frame::Sense;
+    for sign in [-1., 1.] {
+        let c = scx_surface::Cone::new(
+            Frame::WORLD,
+            Length::from_mm(3.),
+            sign * core::f64::consts::FRAC_PI_4,
+            Sense::Reversed,
+        )
+        .map_err(|_| Error::Invalid)?;
+        let ask = |p| support::cone(&c, p, &mut Budget::unlimited(), &Stop::new());
+        let gap = ask(Point3::new(0., 0., -sign))?;
+        assert!(gap.mig() <= 4. / hypot(1., c.slope()));
+        assert!(gap.mig() > 2.82);
+        let reflected = Point3::new(2., 0., 5. / c.slope());
+        assert!(ask(reflected)?.mig() < 1e-13);
+        assert!(ask(c.pole().point)?.mig() < 1e-13);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_cone_bound_accounts_for_a_short_transverse_axis() -> Result<(), Error> {
+    use scx_num::{frame::Sense, vector2d::Point2};
+    let r = 1_099_511_627_776.; // 2^40
+    let x = Axis::X * (1. - 4. * f64::EPSILON);
+    let frame = Frame::from_axes(Point3::ORIGIN, x, Axis::Z).map_err(|_| Error::Invalid)?;
+    let cone = scx_surface::Cone::new(frame, Length::from_mm(r), 0.01, Sense::Forward)
+        .map_err(|_| Error::Invalid)?;
+    // A unit x axis would put the closest point almost 1 mm away.
+    // The stored axis brings even the base circle closer by 1/1024 mm.
+    let p = Point3::new(r - 1., 0., 0.);
+    let d = cone.point(Point2::new(0., 0.)).distance(p);
+    let gap = support::cone(&cone, p, &mut Budget::new(1), &Stop::new())?;
+    assert!(
+        gap.is_finite() && gap.mig() > 0.99 && gap.mig() <= d,
+        "{gap:?} {d}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_collapsed_cone_rim_attains_the_supporting_apex() -> Result<(), Error> {
+    let doc = Document::default();
+    let made = scx_make::cone(
+        &Frame::WORLD,
+        [Length::from_mm(0.), Length::from_mm(3.)],
+        Length::from_mm(6.),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|_| Error::Invalid)?;
+    let mut solid = BrepSolid::metered_only(made.body)?;
+    let p = Point3::new(0.25, 0., -1.);
+    let stop = Stop::new();
+    let mut work = Budget::unlimited();
+    let hit = solid.nearest(p, &mut work, &stop)?.hit;
+    assert!(!hit.exact);
+    assert_eq!(hit.point, Point3::ORIGIN);
+    let foot = face_uv(&solid.body, made.faces.wall, p, &mut work, &stop).map_err(query_error)?;
+    assert_eq!(foot.side, Some(UvSide::Near));
+    let mut used = Budget::unlimited();
+    assert_eq!(
+        solid.query(p.to_array(), &mut used, &stop)?,
+        p.distance(Point3::ORIGIN)
+    );
+    assert_eq!(
+        solid.query(p.to_array(), &mut Budget::new(used.used() - 1), &stop),
+        Err(Error::Limit)
+    );
+    solid.round_domains.fill(false);
+    assert_eq!(
+        solid.query(p.to_array(), &mut work, &stop),
+        Err(Error::Unknown)
+    );
+    Ok(())
+}
