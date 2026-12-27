@@ -20,7 +20,9 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::{Moved, PlanarError, Region, Segment};
+use crate::region::joint_closes;
+use crate::winding::arc_sweep;
+use crate::{PlanarError, Region, Segment};
 
 /// Whether every point of `s` lies within `near` of its start, by a bound that holds for the
 /// whole segment.
@@ -64,9 +66,9 @@ pub fn is_short(s: &Segment, near: f64) -> bool {
 /// along each other within `near`, the shorter is gone and the longer is cut where the shorter
 /// began (a strip no wider than `near` and its short end are both within the resolution, and
 /// a region could not hold the two sides touching). Where both go, their neighbours are made to
-/// meet if the sliver's ends stood further apart than `near`, no point moved by more than `near`
-/// ([`met`]). A loop of no short segment comes back as
-/// it is.
+/// meet if the sliver's ends stood further apart than `near`, where that leaves every point within
+/// `near` of the loop as it was ([`met`]); else the joint stays open. A loop of no short segment
+/// comes back as it is.
 #[must_use]
 pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
     if !loop_.iter().any(|s| is_short(s, near)) {
@@ -116,7 +118,7 @@ pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
                 if let Some(first) = kept.first_mut() {
                     if let Segment::Line { end, .. } = first.0 {
                         first.0 = Segment::line(cut.end(), end);
-                    } else if let Some((Moved::One(met), _)) = met(&cut, &first.0, near) {
+                    } else if let Some((met, _)) = met(&cut, &first.0, near) {
                         // a curved neighbour stays as it is, and the cut meets its start
                         cut = met;
                     }
@@ -134,8 +136,9 @@ pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
                     && let Some((moved, next)) = met(&last, first, near)
                 {
                     *first = next;
-                    kept.pop();
-                    kept.extend(moved.segments().iter().map(|&s| (s, false)));
+                    if let Some(last) = kept.last_mut() {
+                        last.0 = moved;
+                    }
                 }
                 if let Some(before) = kept.last_mut() {
                     before.1 = true;
@@ -152,40 +155,84 @@ pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
 }
 
 /// `last` and `first` made to meet, where the sliver between them left them apart by more than
-/// `near` and no more than its own two ends can be, `near` along it and `near` across. `None`
-/// where they are as they should be: within `near`, which every reader of the loop closes, or
-/// further apart than that, or not to be joined with no point moved further than `near`. Those stay
-/// open, and [`Region::new`] names the joint.
+/// [`Region::new`] closes and no more than its own two ends can be, `near` along it and `near`
+/// across. `None` where they are as they should be: joined by [`Region::new`] itself, or further
+/// apart than that, or not to be joined with every point of the segment that moves proved within
+/// `near` of the loop. Those stay open, and [`Region::new`] names the joint.
 ///
 /// - Two lines meet half way, so each end moves by at most `near / sqrt(2)`.
-/// - Beside a curve the line alone moves, to the curve's end: an arc keeps its centre and radius.
-///   Of two curves the first one's end moves along or off itself, as [`Region::new`] closes a joint.
-///   Such an end may go up to `sqrt(2) near`, but at most `near` square to its own direction: the
-///   rest is along itself, where its new end is one the loop had.
-fn met(last: &Segment, first: &Segment, near: f64) -> Option<(Moved, Segment)> {
+/// - Beside a curve a line alone moves, to the curve's end, by up to `sqrt(2) near` but at most
+///   `near` across itself ([`line_reaches`]).
+/// - Of an arc and the curve after it the arc's end moves, about its own centre
+///   ([`arc_reaches`]).
+/// - Any other curve before a curve stays, and the joint open: its end would move by more than
+///   `near`, and its end tangent says nothing of how far the rest of it goes.
+fn met(last: &Segment, first: &Segment, near: f64) -> Option<(Segment, Segment)> {
     let (from, to) = (last.end(), first.start());
     let reach = near * (1.0 + 1e-9);
-    let gap = from.distance(to);
-    if gap <= near * (1.0 - 1e-9) || gap > core::f64::consts::SQRT_2 * reach {
+    if joint_closes(from, to, near) || from.distance(to) > core::f64::consts::SQRT_2 * reach {
         return None;
     }
-    let beside = |s: &Segment, at: f64| {
-        let along = s.derivative_at(at);
-        ((to - from).cross(along)).abs() <= reach * along.length()
-    };
-    match (last, first) {
+    match (*last, *first) {
         (Segment::Line { start, .. }, Segment::Line { end, .. }) => {
             let mid = from + (to - from) * 0.5;
-            Some((
-                Moved::One(Segment::line(*start, mid)),
-                Segment::line(mid, *end),
-            ))
+            Some((Segment::line(start, mid), Segment::line(mid, end)))
         }
         (_, Segment::Line { end, .. }) => {
-            beside(first, 0.0).then(|| (Moved::One(*last), Segment::line(from, *end)))
+            line_reaches(end, to, from, reach).then(|| (*last, Segment::line(from, end)))
         }
-        _ => beside(last, 1.0).then(|| (last.moved_to([last.start(), to]), *first)),
+        (Segment::Line { start, .. }, _) => {
+            line_reaches(start, from, to, reach).then(|| (Segment::line(start, to), *first))
+        }
+        (
+            Segment::Arc {
+                centre,
+                start,
+                sense,
+                ..
+            },
+            _,
+        ) => arc_reaches(centre, [start, from, to], sense, reach)
+            .then(|| (Segment::arc(centre, start, to, sense), *first)),
+        _ => None,
     }
+}
+
+/// Whether the line from `held` to `from`, its end put at `to` instead, stays within `reach` of
+/// where it was and of `to`, no further from `from` than `sqrt(2) reach`: `to` is within `reach`
+/// of the line. Past the old end a point of the new line is in the box of `from` and `to` along
+/// and across the line, and no point of that box is further than `reach` from both.
+fn line_reaches(held: Point2, from: Point2, to: Point2, reach: f64) -> bool {
+    let along = from - held;
+    (to - from).cross(along).abs() <= reach * along.length()
+}
+
+/// Whether the arc about `centre` from `start` to `from`, its end put at `to` instead, stays within
+/// `reach` of where it was and of `to`, and turns the way it did: it neither loses its sweep nor
+/// gains a whole turn.
+///
+/// Over the angles it had, a point moves by no more than the radii differ. Past them the arc is in
+/// the box `[0, l] x [0, h]` of angle and radius that has `from` and `to` at opposite corners (`l`
+/// the angle at the greatest radius, so no distance is longer than it is in the box), and no point
+/// of a box is further than `(l^2 + h^2) / (2 max(l, h))` from the nearer of the two.
+fn arc_reaches(centre: Point2, ends: [Point2; 3], sense: Sense, reach: f64) -> bool {
+    let [start, from, to] = ends;
+    let [r0, r1, r2] = ends.map(|q| q.distance(centre));
+    let (u, v) = (from - centre, to - centre);
+    let turn = sense.sign() * scx_num::fmath::atan2(u.cross(v), u.dot(v));
+    let sweep = |end| sense.sign() * arc_sweep(centre, start, end, sense);
+    // the same angle but for whole turns
+    if (sweep(to) - (sweep(from) + turn)).abs() > 1.0 {
+        return false;
+    }
+    let (l, h) = (r0.max(r1).max(r2) * turn.max(0.0), (r2 - r1).abs());
+    let past = if l > 0.0 {
+        (l * l + h * h) / (2.0 * l.max(h))
+    } else {
+        0.0
+    };
+    // (an arc given with its ends on two circles is that much nearer neither)
+    past.max(h) + (r1 - r0).abs() <= reach
 }
 
 /// What of two lines running back along each other is left.
@@ -361,7 +408,11 @@ mod tests {
                                     end,
                                     sense,
                                 } => Segment::arc(to(centre), to(start), to(end), sense),
-                                s => Segment::line(to(s.start()), to(s.end())),
+                                Segment::Cubic { start, c1, c2, end } => {
+                                    Segment::cubic(to(start), to(c1), to(c2), to(end))
+                                }
+                                Segment::Line { start, end } => Segment::line(to(start), to(end)),
+                                _ => unreachable!("no loop here has another kind"),
                             })
                             .collect();
                         turned.rotate_left(k);
@@ -484,7 +535,7 @@ mod tests {
         assert!(met(&last, &arc(at(0.5, 0.5)), near).is_none());
         // along the line and across it, each within `near`: the line meets the arc
         let (moved, first) = met(&last, &arc(at(0.9, 0.9)), near).expect("met");
-        assert_eq!(moved.segments(), [line(p(-10.0, 0.0), at(0.9, 0.9))]);
+        assert_eq!(moved, line(p(-10.0, 0.0), at(0.9, 0.9)));
         assert_eq!(first, arc(at(0.9, 0.9)));
         // the same gap all across the line
         assert!(met(&last, &arc(at(0.0, 1.2)), near).is_none());
@@ -492,5 +543,169 @@ mod tests {
         assert!(met(&last, &line(at(0.0, 1.2), p(0.0, 9.0)), near).is_some());
         // too far for a sliver no wider than `near`
         assert!(met(&last, &line(at(1.1, 1.1), p(0.0, 9.0)), near).is_none());
+    }
+
+    /// The reviewer's loop on PR #921: a cubic into the origin, a sliver `d` by `d`, and an arc from
+    /// its end. The cubic's end tangent is along the sliver, so its end moves by `d` across it, but
+    /// with the end the curve goes 1.22 zones off just before it: it stays open, as it does where
+    /// the last inner control is the end and there is no tangent. The same loop backwards moves the
+    /// arc, which has a bound, and a line in the arc's place meets the cubic's end.
+    #[test]
+    fn a_cubic_before_a_curve_is_left_open() {
+        let res = Resolution::DEFAULT;
+        let near = res.zone().mm();
+        let d = 0.95 * near;
+        let rest = |end: Point2| {
+            [
+                Segment::line(end, p(0.0, 17.0)),
+                Segment::line(p(0.0, 17.0), p(-10.0, 10.0)),
+            ]
+        };
+        let arc = Segment::arc(
+            p(10.0 + d, d),
+            p(d, d),
+            p(10.0 + d, 10.0 + d),
+            Sense::Reversed,
+        );
+        let line = Segment::line(p(d, d), p(5.0, 12.0));
+        // the second is straight: a region holds it as a line
+        for (c1, c2, straight) in [
+            (p(-5.0, 5.0), p(-near, 0.0), false),
+            (p(-5.0, 5.0), p(0.0, 0.0), true),
+            (p(-5.0, 6.0), p(0.0, 0.0), false),
+        ] {
+            let cubic = Segment::cubic(p(-10.0, 10.0), c1, c2, p(0.0, 0.0));
+            let loops = between(cubic, d, arc, &rest(arc.end()));
+            let half = loops.len() / 2;
+            for (i, (l, _)) in loops.into_iter().enumerate() {
+                let had = arcs(&l);
+                let got = Region::new_collapsing(l, Vec::new(), res);
+                if i < half {
+                    assert!(matches!(got, Err(PlanarError::Open { .. })), "{got:?}");
+                    continue;
+                }
+                let region = got.expect("the arc moves");
+                let now = arcs(region.outer().segments());
+                let ([(c, [r, _])], [(k, ends)]) = (had.as_slice(), now.as_slice()) else {
+                    panic!("one arc, {had:?}, {now:?}");
+                };
+                assert_eq!(c, k);
+                assert!(ends.iter().all(|q| (q - r).abs() <= 1.001 * d), "{ends:?}");
+            }
+            for (l, _) in between(cubic, d, line, &rest(line.end())) {
+                let had = cubics(&l);
+                let region = Region::new_collapsing(l, Vec::new(), res).expect("the line moves");
+                // a region turns its outer loop counter-clockwise
+                let got = cubics(region.outer().segments());
+                let back: Vec<Segment> = got.iter().map(Segment::reversed).collect();
+                let kept = if straight {
+                    got.is_empty()
+                } else {
+                    got == had || back == had
+                };
+                assert!(kept, "{got:?}, {had:?}");
+            }
+        }
+    }
+
+    fn cubics(segments: &[Segment]) -> Vec<Segment> {
+        let cubic = |s: &&Segment| matches!(s, Segment::Cubic { .. });
+        segments.iter().filter(cubic).copied().collect()
+    }
+
+    /// The reviewer's second loop: a gap [`Region::new`] closes is that reader's, to the bit, and
+    /// one just over the zone is met half way.
+    #[test]
+    fn a_gap_within_the_zone_is_the_readers() {
+        let res = Resolution::DEFAULT;
+        let near = res.zone().mm();
+        let a = 0.6 * near;
+        for (d, own) in [
+            (0.799_999_999_5 * near, true),
+            (0.800_000_000_5 * near, false),
+        ] {
+            let corners = [
+                p(-a, d),
+                p(-a, 10.0),
+                p(-10.0, 10.0),
+                p(-10.0, 0.0),
+                p(0.0, 0.0),
+                p(10.0, 0.0),
+                p(10.0, d),
+            ];
+            let line = |i: usize| Segment::line(corners[i], corners[(i + 1) % 7]);
+            let loop_: Vec<Segment> = (0..7).map(line).collect();
+            let bare: Vec<Segment> = (0..4).map(line).collect();
+            let back =
+                |l: &[Segment]| -> Vec<Segment> { l.iter().rev().map(Segment::reversed).collect() };
+            // the joint is where the segment after it starts
+            for (l, bare, at) in [
+                (back(&loop_), back(&bare), corners[4]),
+                (loop_, bare, corners[0]),
+            ] {
+                let plain = Region::new(bare, Vec::new(), res);
+                assert_eq!(plain.is_ok(), own);
+                let region = Region::new_collapsing(l, Vec::new(), res).expect("closes");
+                let starts: Vec<Point2> = region
+                    .outer()
+                    .segments()
+                    .iter()
+                    .map(Segment::start)
+                    .collect();
+                assert_eq!(starts.contains(&at), own);
+                assert_eq!(starts.contains(&p(-0.5 * a, 0.5 * d)), !own);
+                if let Ok(plain) = plain {
+                    assert!(
+                        plain
+                            .outer()
+                            .segments()
+                            .iter()
+                            .all(|s| starts.contains(&s.start()))
+                    );
+                }
+            }
+        }
+        // ulp by ulp at the border, what one leaves the other takes
+        let last = Segment::line(p(-10.0, 0.0), p(0.0, 0.0));
+        for ulp in 0..9_u64 {
+            let gap = f64::from_bits(near.to_bits() - 4 + ulp);
+            let first = Segment::line(p(0.0, gap), p(-5.0, 9.0));
+            let bare = vec![last, first, Segment::line(p(-5.0, 9.0), p(-10.0, 0.0))];
+            let open = Region::new(bare, Vec::new(), res).is_err();
+            assert_eq!(met(&last, &first, near).is_some(), open, "{ulp}");
+        }
+    }
+
+    /// Of the curves only an arc has its end moved, and only where it keeps the way it turns: the
+    /// other kinds are held, before a line or after one.
+    #[test]
+    fn only_a_line_or_an_arc_moves() {
+        let near = 1e-5;
+        let at = |x: f64, y: f64| p(x * near, y * near);
+        let o = p(0.0, 0.0);
+        let next = Segment::arc(p(0.0, 5.0), at(0.9, 0.9), p(5.0, 5.0), Sense::Forward);
+        let up = Segment::line(at(0.9, 0.9), p(0.0, 9.0));
+        let start = p(-4.0, 1.0);
+        let curves = [
+            Segment::cubic(start, p(-3.0, 0.0), p(-1.0, 0.0), o),
+            Segment::conic(start, p(-2.0, 0.0), o, 0.7).expect("conic"),
+        ];
+        for c in curves {
+            assert!(met(&c, &next, near).is_none(), "{c:?}");
+            let (held, line) = met(&c, &up, near).expect("the line moves");
+            assert_eq!((held, line), (c, Segment::line(o, p(0.0, 9.0))));
+            let (line, held) = met(&up.reversed(), &c.reversed(), near).expect("the line moves");
+            assert_eq!((line.end(), held), (o, c.reversed()));
+        }
+        // an arc a little longer than the gap: its end would pass its start and turn all but once
+        let tiny = |sense| Segment::arc(p(-0.55 * near, -9.0), at(-1.1, 0.0), o, sense);
+        let behind = Segment::line(at(-1.2, 0.5), p(-5.0, 9.0));
+        let back = Segment::cubic(behind.start(), p(-1.0, 3.0), p(-2.0, 5.0), p(-5.0, 9.0));
+        assert!(met(&tiny(Sense::Reversed), &back, near).is_none());
+        // one that turns all but once, its end past its start
+        let r = 9.0;
+        let whole = Segment::arc(p(0.0, r), at(0.5, 0.0), at(-0.7, 0.0), Sense::Forward);
+        let on = Segment::cubic(at(0.6, 0.2), p(1.0, -3.0), p(2.0, -5.0), p(5.0, -9.0));
+        assert!(met(&whole, &on, near).is_none());
     }
 }
