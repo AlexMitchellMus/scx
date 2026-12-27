@@ -600,7 +600,10 @@ impl Extent1d {
 
     /// `v` wrapped into the interval, treating its length as the period; values
     /// within `EFF_ZERO` of an end snap to it. Returns `v` for a (near) zero-length
-    /// interval or when `v` is too large to wrap (`PeriodicWrap`).
+    /// interval or when `v` is too large to wrap (`PeriodicWrap`): one period does not change it.
+    ///
+    /// A `v` outside of the interval gives a NaN when the length of the interval overflows. It
+    /// gives an infinity when the length of the periods between `v` and the interval overflows.
     #[must_use]
     pub fn periodic_wrap(&self, v: f64) -> f64 {
         wrap(self.min, self.max, v)
@@ -823,9 +826,26 @@ fn wrap(min: f64, max: f64, v: f64) -> f64 {
     if v + period == v {
         return v;
     }
-    // The whole periods to the interval in one step: a value below lands in
-    // `[min, max)`, one above in `(min, max]`, as upstream's one-period-a-time loop
-    // leaves them, which never ended for a value many periods out.
+    v = turned_in(min, max, period, v);
+    // Near `2^52` periods out, the count and the product round by a period or more, and `v`
+    // can still be outside. It is near the interval now, so a second count is right.
+    if v.is_finite() && (v < min - EFF_ZERO || v > max + EFF_ZERO) {
+        v = turned_in(min, max, period, v);
+    }
+    if (v - min).abs() < EFF_ZERO {
+        v = min;
+    }
+    if (v - max).abs() < EFF_ZERO {
+        v = max;
+    }
+    v
+}
+
+/// `v` moved by the whole periods to `[min, max]`, in one step: a value below lands in
+/// `[min, max)`, one above in `(min, max]`, as upstream's one-period-a-time loop leaves them,
+/// which never ended for a value many periods out.
+fn turned_in(min: f64, max: f64, period: f64, v: f64) -> f64 {
+    let mut v = v;
     // The count is the fewest periods that reach the interval to within `EFF_ZERO`, where
     // the loop stopped: the quotient's rounding can make its ceiling one too many.
     if v < min {
@@ -846,12 +866,6 @@ fn wrap(min: f64, max: f64, v: f64) -> f64 {
         v += period;
     } else if v > max + EFF_ZERO {
         v -= period;
-    }
-    if (v - min).abs() < EFF_ZERO {
-        v = min;
-    }
-    if (v - max).abs() < EFF_ZERO {
-        v = max;
     }
     v
 }
@@ -953,6 +967,24 @@ impl ExtentNd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Near `2^52` periods out one count of the periods is not exact, and one period still
+    /// changes the value: the answer is in the interval all the same.
+    #[test]
+    fn periodic_wrap_ends_in_the_interval_from_far_out() {
+        let e = Extent1d::new(-0.626_880_570_431_004_4, 0.626_880_570_431_004_4).unwrap();
+        let far = 5_646_439_963_011_533.0;
+        assert_ne!(far + e.length(), far);
+        for v in [far, -far, far + 1.0, far - 1.0] {
+            let w = e.periodic_wrap(v);
+            assert!(e.contains_value(w, EFF_ZERO), "{v} gives {w}");
+        }
+        // One period does not change this value: it comes back.
+        assert_eq!(e.periodic_wrap(1e19), 1e19);
+        // The periods up to this value are longer than the largest double.
+        let long = Extent1d::new(0.0, 1e300).unwrap();
+        assert_eq!(long.periodic_wrap(f64::MIN), f64::INFINITY);
+    }
 
     #[test]
     fn construct_and_access() {
