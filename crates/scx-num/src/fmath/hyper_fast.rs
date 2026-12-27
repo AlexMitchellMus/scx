@@ -15,10 +15,8 @@
 //! `sinh_cosh` 47 ns and 27 ns, `tanh` 42 ns and 22 ns, `exp_m1` 27 ns and 16 ns (wasm32: 46 ns and
 //! 29 ns, 42 ns and 29 ns, 54 ns and 32 ns, 48 ns and 31 ns, 29 ns and 24 ns). An argument below
 //! `2^-27` in size (`exp_m1`: `2^-54`), also 0, has its result at once. This takes 2 to 3 ns, as
-//! before, and the proof covers it. Where the fast path gives no result, the functions are slower
-//! than before: 1 to 5 ns outside its range, and 20 ns where the rounding test of `tanh` fails.
-//!
-//! The slowest call seen, for `sinh_cosh`: 22 µs, as before. For the other four: 11 µs, as before.
+//! before, and the proof covers it. Research note 70, section 4.1, has the times where the fast path
+//! gives no result, and the time of the slowest calls.
 
 use super::dd::pow2;
 use super::exp::fast_exp;
@@ -198,13 +196,13 @@ mod tests {
     use crate::hash::Rng;
     use scx_testkit::mp;
 
-    /// One function: with the fast path, as it was before (now its `*_rare`), its last phase, and
-    /// where the last phase and the fast path have a value.
+    /// One function: with the fast path, its rare path alone, its last phase, and where the last
+    /// phase and the fast path have a value.
     struct Hyper {
         /// The name in CORE-MATH.
         name: &'static str,
         now: fn(f64) -> f64,
-        before: fn(f64) -> f64,
+        rare: fn(f64) -> f64,
         last: fn(f64) -> f64,
         /// The reference of the test kit, which shares no code with `fmath`.
         mp: fn(f64) -> Option<f64>,
@@ -227,7 +225,7 @@ mod tests {
         Hyper {
             name: "sinh",
             now: sinh,
-            before: sinh_rare,
+            rare: sinh_rare,
             last: accurate::sinh,
             mp: mp::sinh,
             ends: (-711.0, 711.0),
@@ -237,7 +235,7 @@ mod tests {
         Hyper {
             name: "cosh",
             now: cosh,
-            before: cosh_rare,
+            rare: cosh_rare,
             last: accurate::cosh,
             mp: mp::cosh,
             ends: (-711.0, 711.0),
@@ -247,7 +245,7 @@ mod tests {
         Hyper {
             name: "tanh",
             now: tanh,
-            before: tanh_rare,
+            rare: tanh_rare,
             last: accurate::tanh,
             mp: mp::tanh,
             ends: (-22.0, 22.0),
@@ -262,7 +260,7 @@ mod tests {
         Hyper {
             name: "expm1",
             now: exp_m1,
-            before: exp_m1_rare,
+            rare: exp_m1_rare,
             last: accurate::exp_m1,
             mp: mp::exp_m1,
             ends: (-38.0, 710.0),
@@ -284,7 +282,7 @@ mod tests {
             (self.range.0..=self.range.1).contains(&x.abs())
         }
 
-        /// Whether the fast path leaves `x` to the function before.
+        /// Whether the fast path leaves `x` to the rare path.
         fn is_left(&self, x: f64) -> bool {
             !self.in_range(x) || {
                 let (h, l) = (self.pair)(x);
@@ -302,12 +300,11 @@ mod tests {
         }
     }
 
-    /// Checks the five functions bit for bit, at `x` and at `-x`, against the functions as they
-    /// were before the fast path.
+    /// Checks the five functions bit for bit, at `x` and at `-x`, against their rare paths.
     fn check(x: f64) {
         for x in [x, -x] {
             for f in &ALL {
-                let (got, want) = ((f.now)(x), (f.before)(x));
+                let (got, want) = ((f.now)(x), (f.rare)(x));
                 assert_eq!(got.to_bits(), want.to_bits(), "{}({x:e})", f.name);
             }
             let (s, c) = sinh_cosh(x);
@@ -359,8 +356,8 @@ mod tests {
             check(log_uniform(&mut r, -1074.0, 1023.0));
         }
         let fast = [SMALLEST, 20.0, LARGEST];
-        // Where the functions before go from one method to the next, and their ends.
-        let before = [
+        // Where the rare paths go from one method to the next, and their ends.
+        let rare = [
             5.551115123125783e-17,
             7.450580596923828e-9,
             0.125,
@@ -369,13 +366,15 @@ mod tests {
             36.0,
             38.0,
             64.0,
+            354.5,
+            707.0,
             709.0,
             709.782_712_893_384,
             710.0,
             710.475_860_073_943_9,
             711.0,
         ];
-        for limit in fast.into_iter().chain(before) {
+        for limit in fast.into_iter().chain(rare) {
             for i in -100..=100 {
                 let x = ulps(limit, i);
                 if i % 10 == 0 { check_all(x) } else { check(x) }
@@ -410,7 +409,7 @@ mod tests {
     }
 
     /// The vendored worst cases of CORE-MATH, with both signs, for each of the functions: the
-    /// function before, the last phase and the reference of the test kit give one result.
+    /// rare path, the last phase and the reference of the test kit give one result.
     #[test]
     fn the_worst_cases_agree_with_the_last_phase() {
         let texts = [
