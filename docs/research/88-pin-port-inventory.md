@@ -172980,3 +172980,16 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF10048 as built (12-27): a Newton step that goes round
+A fault of nets met while PR #602 (row `PF9581`) was judged. It is main's own, and which places show it hangs on the last bits. The PR itself is not in here.
+- Beside a line of a net the residual's last bits alternate, so `krawczyk::newton_back`, which stops where neither the step nor the residual falls, went round a few points for all its 40 steps, some 1,900 units each,
+  and a held chamfer's station ran out of work at a root it had after three: `NoBox` or `Exhausted` at a quarter turn. Where two consecutive iterates since the last halving come again, compared by their bits, the point
+  the 40th step would end on is given at once: the same answer. It takes `F` to give one reading at one point.
+- **Tables** against main a581cb6c70, results by place to 5e6 mm, `Prove` and `Sample` counted apart; what is gained is right and clean, and none is lost. Of 14,330 results 32 rims and 48 tilted pockets of balls on nets,
+  chamfered, are gained, and the 13,406 main gives are the same. Of 480 more rims at the origin main refuses 72; 55 of them build, and of the 408 main builds one reads another volume (2.17e-5 mm3 off for 2.18e-5).
+- One 3 mm chamfer along an S-shaped wall is built under `Sample`, where main refused it, in its case's own range and with six kinds of debt (docs/12 `equal-chamfer-distance-held-at-one-station`); `Prove` refuses it
+  (row `PF8076`).
+- **Still refused:** 17 of the 480 rims, whose stations beside a net's line run out of work reading their sections (held back with row `PF9581`).
+- Tests: scx-algo `newton_that_goes_round_ends_where_all_its_steps_would_and_asks_once_round`, scx-blend `sc_d3_ball_rims` (four more places). sampled: none new. retries: none. slow-downs: none known (at most 780 pairs
+  of iterates compared in a Newton of forty steps).
