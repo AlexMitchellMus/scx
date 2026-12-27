@@ -766,21 +766,18 @@ fn searched(
         // perf: a call with a run of roots on a side line of the extent that neither a
         // stretch along the side nor the curve's drop explains pays the seeds, the drop and
         // then the certified search (PF3756, PF4388).
-        if let Some((hits, dropped)) = search
+        if let Some(found) = search
             .seeded(licence, proofs, budget)
             .map_err(SurfaceError::from)?
         {
-            let hits = search
-                .touches_to_sides(hits, budget)
-                .map_err(SurfaceError::from)?;
-            return Ok((hits, dropped));
+            return Ok(found);
         }
     }
     search.run(budget).map_err(SurfaceError::from)?;
     let hits = search.answer(budget).map_err(SurfaceError::from)?;
     // perf: one nearest approach per side line of the extent for each touch (row PF5365).
     let hits = search
-        .touches_to_sides(hits, budget)
+        .touches_to_sides(hits, &[], budget)
         .map_err(SurfaceError::from)?;
     Ok((hits, false))
 }
