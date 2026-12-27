@@ -3,7 +3,11 @@
 use super::*;
 
 fn stock(cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
-    let stock = scx_make::cylinder(&frame(0., 0., 0.), mm(10.), mm(17.), cx)
+    stock_of(17., cx)
+}
+
+fn stock_of(tall: f64, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+    let stock = scx_make::cylinder(&frame(0., 0., 0.), mm(10.), mm(tall), cx)
         .unwrap()
         .body;
     let edges = stock
@@ -23,7 +27,7 @@ fn stock(cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
     .unwrap()
     .done
     .body;
-    let ids = [0., 17.].map(|z| {
+    let ids = [0., tall].map(|z| {
         b.faces()
             .find(
                 |f| matches!(f.surface(), Surface::Plane(p) if (p.frame().origin().z - z).abs() < 1e-8),
@@ -797,5 +801,37 @@ fn the_other_end_can_slide_above_a_traced_conical_cut() {
         }
         let expected = before + 100. * core::f64::consts::PI * dz;
         assert!((valid(&moved.body, cx) - expected).abs() < 1e-7);
+    }
+}
+
+/// Moving the wall alone along its own axis changes nothing, however far: the ends stay where
+/// they were, to the last of the part's own digits (t2 1349N: a cap came back 0.00004 short).
+#[test]
+fn a_wall_moved_along_itself_leaves_the_ends_where_they_stand() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let tall = 17.00004;
+    let (b, _) = stock_of(tall, cx);
+    let far = 1_099_511_627_776.;
+    let ends = |b: &Brep| {
+        let mut z: Vec<_> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .map(|f| f.uses().next().unwrap().start().point().z)
+            .collect();
+        z.sort_by(f64::total_cmp);
+        z
+    };
+    for along in [0., far, -far] {
+        let by = Motion::Translate(Vec3::new(-0.3, 0., along));
+        let got = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+        let z = ends(&got.body);
+        assert_eq!(z.len(), 2);
+        assert!(
+            z[0].abs() < 1e-9 && (z[1] - tall).abs() < 1e-9,
+            "{along}: {z:?}"
+        );
+        assert!((valid(&got.body, cx) - 5_335.483_444_558_848).abs() < 1e-6);
     }
 }
