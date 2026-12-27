@@ -734,6 +734,104 @@ fn a_closed_piece_with_an_opening_behind_it_is_refused_by_name() {
     }
 }
 
+/// The pad's column over the block's inset, a square millimetre a millimetre of height: its side
+/// at y 22 open left of the slot at x 25 (its axis at y 22.7) and closed right of it, its back at
+/// y 28, `left` its moved left side and `right` where its cavity ends, wall 1.
+fn cut_column(left: f64, right: f64) -> f64 {
+    let g = R + 1.0;
+    let past = (g * g - 0.09).sqrt();
+    let edge = 0.3 * (g - past) - (half(g, g) - half(g, past));
+    let middle = 2.0 * g * (27.0 - 22.7) - 2.0 * half(g, g) - edge;
+    (25.0 - g - left) * 5.0 + middle + (right - 25.0 - g) * 4.0
+}
+
+/// The closed piece's end leans back by four in one, so its wall under the block's top runs on 4
+/// past the piece's foot. A post in a hole of the block there, open on top: where its cavity comes
+/// into that corner the shell is refused by name, for 0.405 of the post would be lost, and where it
+/// only stands beside the corner it is as by hand, as it is with no post.
+#[test]
+fn a_closed_piece_with_a_skew_end_keeps_out_of_an_opening_past_its_foot() {
+    let f = frame([0.0, 28.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let side = [
+        [15.0, TOP],
+        [41.0, TOP],
+        [29.0, TOP + HIGH],
+        [15.0, TOP + HIGH],
+    ];
+    let pad = extrude_in(&f, polygon(&side), Vec::new(), 0.0, 6.0);
+    let whole = union(&block([0.0; 3], [70.0, 40.0, TOP]), &pad);
+    let plain = cut(&whole, &slot_tool(-0.7, TOP - DEEP));
+    let closed_at = [32.0, 22.0, 21.0];
+    // The leaning end moves in by `sqrt(17)` along x; the mean over the column is at z 20.5.
+    let column = cut_column(16.0, 39.0 - 17f64.sqrt()) * HIGH;
+    let want = 68.0 * 38.0 * 18.0 - section(Hole::Slot, 1.0) * DEEP + column;
+    let mut cases = vec![(false, plain.clone(), vec![[20.0, 22.0, 21.0]], want)];
+    for (from, lost) in [(42.2, true), (44.1, false)] {
+        let hole = cut(&plain, &block([42.0, 15.0, 10.0], [12.0, 18.0, 30.0]));
+        let body = union(&hole, &block([from, 18.0, 10.0], [5.0, 12.0, 9.6]));
+        let want = want - 14.0 * 20.0 * 10.0 + 3.0 * 10.0 * 10.6;
+        let open = vec![[20.0, 22.0, 21.0], [from + 2.0, 24.0, 19.6]];
+        cases.push((lost, body, open, want));
+    }
+    for (lost, body, open, want) in cases {
+        let closed = face_at(&body, closed_at);
+        let case = Case {
+            name: format!("skew end, open at {open:?}"),
+            body,
+            open,
+            wall: 1.0,
+            skins: 1,
+            want,
+            near: 1e-6,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            if !lost {
+                shells(std::slice::from_ref(&case), proofs);
+                continue;
+            }
+            let made = made(&case, proofs);
+            let named = matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::OpeningLost { face }
+                ))) if face == closed
+            );
+            let got = made.map(|b| vol(&case.body) - vol(&b));
+            assert!(named, "{got:?}, by hand {}", case.want);
+        }
+    }
+}
+
+/// The closed piece stands on the block and against a boss: its wall runs on past both and into the
+/// corner between them, with the boss closed and with its top open.
+#[test]
+fn a_closed_piece_between_two_feet_keeps_its_wall_round_the_corner() {
+    let pad = block([20.0, 22.0, TOP], [9.0, 6.0, HIGH]);
+    let boss = block([29.0, 17.0, TOP], [7.0, 13.0, 6.0]);
+    let whole = union(&union(&block([0.0; 3], [50.0, 40.0, TOP]), &pad), &boss);
+    let body = cut(&whole, &slot_tool(-0.7, TOP - DEEP));
+    let below = inner(1.0, TOP - 2.0) - section(Hole::Slot, 1.0) * DEEP;
+    let column = cut_column(21.0, 30.0) * HIGH;
+    for (top, high) in [(false, 6.0), (true, 7.0)] {
+        let mut open = vec![[21.0, 22.0, 21.0]];
+        if top {
+            open.push([32.0, 23.0, TOP + 6.0]);
+        }
+        let case = Case {
+            name: format!("two feet, the boss's top open: {top}"),
+            body: body.clone(),
+            open,
+            wall: 1.0,
+            skins: 1,
+            want: below + column + 5.0 * 11.0 * high,
+            near: 1e-6,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            shells(std::slice::from_ref(&case), proofs);
+        }
+    }
+}
+
 /// A closed piece not square to the block's top: its wall there is not read, and the shell is
 /// refused by name.
 #[test]

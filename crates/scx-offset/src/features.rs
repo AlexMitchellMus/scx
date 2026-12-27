@@ -91,10 +91,20 @@
 //! Nor does the prism take more than the piece's wall, however near another part of the body
 //! stands. From a point of the cavity in the prism go straight to the piece, from one in a foot
 //! first square to the neighbour. A way inside `A` is through the piece's own material. One that
-//! leaves `A` leaves it by an open face that looks the same way, inside the prism's box or the
-//! foot's, as a closed face would be within `t`. Where an open face may do that the piece is refused
-//! ([`Reach`]). All of this is read from the body before anything is built, and any other piece is
-//! refused by name.
+//! leaves `A` leaves it by an open face that looks the same way, inside the prism or what the
+//! foot added to it, as a closed face would be within `t`. Where an open face may do that the piece
+//! is refused by name ([`Reach`]). What a foot adds is read from the prism as made, for it runs on
+//! past the ends of the foot's edge, to the plane of a leaning end or the moved side of the next
+//! foot ([`Piece::added`]). From the corner of two feet the way square to the one leads into what
+//! the other adds, and from there square to that one. Past a leaning end that stays the way leaves
+//! the prism with `A` going on, but the point is behind both moved planes, the piece's and the
+//! neighbour's, whose corner runs on to that end as in the body's own offset.
+//!
+//! An open face is told apart from such a part along one direction, square to a side of the part. The
+//! rim's own faces share planes with those sides, so touching counts as apart, and so does reaching
+//! in by up to a zone, the body's resolution, within which two places are one. An opening that
+//! does so may be narrowed by that much and is not closed. Any other piece is refused by name
+//! before its wall is built.
 //!
 //! **A landed floor** (row `PF5723`). Where a slot's moved floor lands on the face below it, or
 //! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
@@ -607,18 +617,17 @@ fn split(
     // perf: a prism, an offset and a Boolean for each closed piece of a side open in part, and
     // nothing for any other body.
     let wall = -thickness.mm();
-    let (pieces, scanned) = cx.own_budget(|budget, cx| {
+    let (walls, scanned) = cx.own_budget(|budget, cx| {
         let work = &mut CapWork {
             budget,
             stop: cx.stop,
         };
-        let read = sides.pieces(body, opened, &gone, &filled.body, wall, work)?;
-        Ok::<_, Unsplit>((read, budget.used()))
+        let mut walls: Vec<Done<Offset>> = Vec::new();
+        for piece in sides.pieces(body, opened, &gone, &filled.body, wall, work)? {
+            walls.push(piece.wall((&filled.body, &sides), wall, work, cx)?);
+        }
+        Ok::<_, Unsplit>((walls, budget.used()))
     })?;
-    let mut walls: Vec<Done<Offset>> = Vec::new();
-    for piece in &pieces {
-        walls.push(piece.wall(wall, cx)?);
-    }
     // From here on the faces are the filled body's.
     let opened = &sides.open;
     let filled: Done<Offset> = filled.kind();
@@ -766,6 +775,22 @@ impl Sides {
             .map(|&f| Piece::read(body, f, opened, gone, (a, self), t, work))
             .collect()
     }
+
+    /// Whether every open face of the filled body `a` is [`Reach::free_of`] `part`.
+    fn clear_of(
+        &self,
+        a: &Brep,
+        part: &Reach,
+        zone: f64,
+        work: &mut CapWork<'_>,
+    ) -> Result<bool, OffsetError> {
+        for f in self.open.iter().filter_map(|&f| a.face(f)) {
+            if !part.free_of(f, zone, work)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// A closed face of the body that the filling joined to an open one, read for its wall (module
@@ -777,26 +802,62 @@ struct Piece<'a> {
     /// Its outward normal.
     normal: Vec3,
     /// The edges its wall runs on past, by loop and use.
-    feet: Vec<Vec<bool>>,
+    feet: Vec<Vec<Option<Foot>>>,
 }
 
-/// A box in which only a face looking along `to` could let a wall into another opening: the span
-/// along each of three directions from `at`.
+/// A concave edge of a piece, where its wall runs on to the neighbour's.
+#[derive(Clone, Copy)]
+struct Foot {
+    /// The edge's ends.
+    ends: [Point3; 2],
+    /// The outward normal of the neighbour.
+    out: Vec3,
+}
+
+/// A convex part of a piece's wall from which a way along `to` leads to the piece, or nearer to
+/// it: the span along each of some directions, measured from `at`.
 struct Reach {
     at: Point3,
     to: Vec3,
-    spans: [(Vec3, [f64; 2]); 3],
+    spans: Vec<(Vec3, [f64; 2])>,
 }
 
 impl Reach {
-    /// Whether no part of the open face `f` that looks along `to` is proved to lie in the box.
-    fn free_of(&self, f: Face<'_>, zone: f64) -> bool {
-        outward_plane(f).is_some_and(|(_, m)| m.dot(self.to) <= EFF_ZERO_RAD)
-            || self.spans.iter().any(|&(u, [from, to])| {
-                extent_from(f, self.at, u)
-                    .is_some_and(|(lo, hi)| hi <= from + zone || lo >= to - zone)
-            })
+    /// Whether the open face `f` is shown to let no such way into another opening: it does not look
+    /// along `to`, or along one of the directions it ends at the part's side, give or take a zone
+    /// (module docs, **A side in pieces**).
+    fn free_of(&self, f: Face<'_>, zone: f64, work: &mut CapWork<'_>) -> Result<bool, OffsetError> {
+        if outward_plane(f).is_some_and(|(_, m)| m.dot(self.to) <= EFF_ZERO_RAD) {
+            return Ok(true);
+        }
+        for &(u, [from, to]) in &self.spans {
+            if span_of(f, self.at, u, work)?
+                .is_some_and(|[lo, hi]| hi <= from + zone || lo >= to - zone)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
+}
+
+/// [`extent_from`], paid for by the edges and control points it reads.
+fn span_of(
+    f: Face<'_>,
+    from: Point3,
+    u: Vec3,
+    work: &mut CapWork<'_>,
+) -> Result<Option<[f64; 2]>, OffsetError> {
+    work.stop.check().map_err(|_| OffsetError::Stopped)?;
+    let net = match f.surface() {
+        Surface::Nurbs(s) => s.points().points().len(),
+        _ => 0,
+    };
+    let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net;
+    (work.budget)
+        .charge(u64::try_from(read).unwrap_or(u64::MAX))
+        .map_err(|_| OffsetError::Exhausted)?;
+    Ok(extent_from(f, from, u).map(|(lo, hi)| [lo, hi]))
 }
 
 impl<'a> Piece<'a> {
@@ -824,20 +885,15 @@ impl<'a> Piece<'a> {
         let Surface::Plane(plane) = face.surface() else {
             return Err(named());
         };
-        let across = |u: Vec3| {
-            let (lo, hi) = extent_from(face, at, u)?;
-            Some((u, [lo, hi]))
-        };
-        let (x, y) = (plane.frame().x().as_vec(), plane.frame().y().as_vec());
-        let mut reaches = vec![Reach {
-            at,
-            to: n,
-            spans: [
-                (n, [-t, 0.0]),
-                across(x).ok_or_else(named)?,
-                across(y).ok_or_else(named)?,
-            ],
-        }];
+        let mut spans = vec![(n, [-t, 0.0])];
+        for u in [plane.frame().x().as_vec(), plane.frame().y().as_vec()] {
+            spans.push((u, span_of(face, at, u, work)?.ok_or_else(named)?));
+        }
+        let zone = body.resolution().zone().mm();
+        let behind = Reach { at, to: n, spans };
+        if !sides.clear_of(a, &behind, zone, work)? {
+            return Err(named());
+        }
         let mut feet = Vec::new();
         for lp in face.loops() {
             let mut of = Vec::new();
@@ -857,39 +913,20 @@ impl<'a> Piece<'a> {
                 let beside = body.face(other).and_then(outward_plane).map(|(_, m)| m);
                 let open = opened.contains(&other);
                 match (turn, beside) {
-                    (ConvexAlong::Convex, _) if !open => of.push(false),
-                    (ConvexAlong::Convex, Some(m)) if m.dot(n) <= EFF_ZERO_RAD => of.push(false),
+                    (ConvexAlong::Convex, _) if !open => of.push(None),
+                    (ConvexAlong::Convex, Some(m)) if m.dot(n) <= EFF_ZERO_RAD => of.push(None),
                     (ConvexAlong::Concave, Some(m))
                         if !open && !gone.contains(&other) && m.dot(n).abs() <= EFF_ZERO_RAD =>
                     {
-                        let (at, end) = (edge.start().point(), edge.end().point());
-                        let along = n.cross(m);
-                        let far = (end - at).dot(along);
-                        reaches.push(Reach {
-                            at,
-                            to: m,
-                            spans: [
-                                (n, [-t, 0.0]),
-                                (m, [-t, 0.0]),
-                                (along, [far.min(0.0), far.max(0.0)]),
-                            ],
-                        });
-                        of.push(true);
+                        of.push(Some(Foot {
+                            ends: [edge.start().point(), edge.end().point()],
+                            out: m,
+                        }));
                     }
                     _ => return Err(named()),
                 }
             }
             feet.push(of);
-        }
-        let zone = body.resolution().zone().mm();
-        for f in sides.open.iter().filter_map(|&f| a.face(f)) {
-            for reach in &reaches {
-                work.stop.check().map_err(|_| OffsetError::Stopped)?;
-                work.budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-                if !reach.free_of(f, zone) {
-                    return Err(named());
-                }
-            }
         }
         Ok(Self {
             face,
@@ -900,13 +937,20 @@ impl<'a> Piece<'a> {
     }
 
     /// The wall `t` thick behind the piece: the prism over it, inwards, run on by `t` past each of
-    /// its feet.
+    /// its feet, with `a` and `sides` as for [`Piece::read`].
     ///
     /// # Errors
     ///
-    /// [`Unsplit::Named`] where its outline makes no prism; a spent table, a stop and a defect as
+    /// [`Unsplit::Named`] where its outline makes no prism, or an open face of `a` may let what a
+    /// foot adds into another opening; a spent budget or spent table, a stop and a defect as
     /// such; those of the offset that runs it on.
-    fn wall(&self, t: f64, cx: &mut Cx<'_>) -> Result<Done<Offset>, Unsplit> {
+    fn wall(
+        &self,
+        (a, sides): (&Brep, &Sides),
+        t: f64,
+        work: &mut CapWork<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<Offset>, Unsplit> {
         let named = || {
             Unsplit::Named(ShellWhy::OpeningLost {
                 face: self.face.id(),
@@ -943,16 +987,74 @@ impl<'a> Piece<'a> {
             (ErrorKind::Exhausted, _) => OffsetError::Exhausted.into(),
             (_, e) => OffsetError::Local(LocalError::from(LocalDefect::Make(e))).into(),
         })?;
-        let asks: BTreeSet<FaceId> = (prism.faces.walls.iter().flatten())
+        let feet: Vec<(FaceId, Foot)> = (prism.faces.walls.iter().flatten())
             .zip(self.feet.iter().flatten())
-            .filter_map(|(&wall, &foot)| foot.then_some(wall))
+            .filter_map(|(&wall, foot)| foot.map(|foot| (wall, foot)))
             .collect();
+        let asks: BTreeSet<FaceId> = feet.iter().map(|&(wall, _)| wall).collect();
         let asks: Vec<(FaceId, Length)> = asks.into_iter().map(|f| (f, mm(t))).collect();
         if asks.is_empty() {
             let changes = Changes::made(&prism.body);
             return Ok(Done::new(prism.body, changes, Report::empty(0)));
         }
-        Ok(offset_body_by(&prism.body, &asks, Join::Extend, cx)?)
+        let made = offset_body_by(&prism.body, &asks, Join::Extend, cx)?;
+        for (wall, foot) in feet {
+            let moved = made.changes.faces.kept(wall);
+            let part = self.added(&made.body, &moved, foot, work)?;
+            if !sides.clear_of(a, &part.ok_or_else(named)?, res.zone().mm(), work)? {
+                return Err(named());
+            }
+        }
+        Ok(made)
+    }
+
+    /// What `foot` adds to the piece's wall `prism`: the hull of the edge and of
+    /// the side `moved` from it, so with the corners where that side meets the next ones, and of
+    /// the whole of a next side that is not flat. `None` where one of these can't be read.
+    fn added(
+        &self,
+        prism: &Brep,
+        moved: &[FaceId],
+        foot: Foot,
+        work: &mut CapWork<'_>,
+    ) -> Result<Option<Reach>, OffsetError> {
+        let ([at, end], m) = (foot.ends, foot.out);
+        let mut along = vec![self.normal, m, self.normal.cross(m)];
+        let mut of: BTreeSet<FaceId> = moved.iter().copied().collect();
+        for f in moved.iter().filter_map(|&f| prism.face(f)) {
+            for u in f.uses() {
+                (work.budget.charge(1)).map_err(|_| OffsetError::Exhausted)?;
+                let beside = (u.edge().fins().map(|x| x.face)).filter(|x| !moved.contains(x));
+                for next in beside.filter_map(|x| prism.face(x)) {
+                    match outward_plane(next) {
+                        Some((_, n)) => along.push(n),
+                        None => {
+                            of.insert(next.id());
+                        }
+                    }
+                }
+            }
+        }
+        if moved.is_empty() {
+            return Ok(None);
+        }
+        let mut spans = Vec::new();
+        for u in along {
+            let far = (end - at).dot(u);
+            let mut span = [far.min(0.0), far.max(0.0)];
+            for &f in &of {
+                let read = match prism.face(f) {
+                    Some(f) => span_of(f, at, u, work)?,
+                    None => None,
+                };
+                let Some([lo, hi]) = read else {
+                    return Ok(None);
+                };
+                span = [span[0].min(lo), span[1].max(hi)];
+            }
+            spans.push((u, span));
+        }
+        Ok(Some(Reach { at, to: m, spans }))
     }
 }
 
@@ -1964,10 +2066,14 @@ mod tests {
             .ok()
             .unwrap();
         assert_eq!(sides.closed.len(), 2);
-        let read = |limit: u64, stop: &Stop| {
+        let mut read = |limit: u64, stop: &Stop| {
             let budget = &mut Budget::new(limit);
             let work = &mut CapWork { budget, stop };
-            let made = sides.pieces(&body, &opened, &gone, &filled.body, 1.0, work);
+            let a = &filled.body;
+            let made = (sides.pieces(&body, &opened, &gone, a, 1.0, work)).and_then(|pieces| {
+                let walls = (pieces.iter()).map(|p| p.wall((a, &sides), 1.0, work, cx));
+                walls.collect::<Result<Vec<_>, _>>()
+            });
             (made.map(|p| p.len()), work.budget.used())
         };
         let go = Stop::new();
@@ -1983,6 +2089,93 @@ mod tests {
         stop.set();
         let stopped = read(u64::MAX, &stop).0;
         assert!(matches!(stopped, Err(Unsplit::Step(OffsetError::Stopped))));
+    }
+
+    /// Row PF10232: past the end of a foot the wall has a corner, to a leaning end's plane or to the
+    /// wall of a second foot beside the first. An opening that looks up in it is found, one a
+    /// zone into it stands at its side, and one below the wall is outside.
+    #[test]
+    fn an_opening_in_the_corner_a_foot_adds_is_found() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let frame = Frame::new(at.into(), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&frame, size.map(mm), cx).unwrap().body
+        };
+        let slope = 10f64.sqrt();
+        for leans in [true, false] {
+            let base = block([0.0; 3], [50.0, 40.0, 20.0], cx);
+            let pad = block([20.0, 22.0, 20.0], [11.0, 6.0, 3.0], cx);
+            let mut body = boolean(&base, &pad, BooleanOp::Union, cx).unwrap().body;
+            // An end that leans back by one in three, or a boss across it.
+            if leans {
+                let out = Vec3::new(3.0 / slope, 0.0, 1.0 / slope);
+                let frame = Frame::new([31.0, 10.0, 20.0].into(), out, Vec3::Y).unwrap();
+                let end = scx_make::block(&frame, [30.0, 9.0, 9.0].map(mm), cx).unwrap();
+                body = (boolean(&body, &end.body, BooleanOp::Subtract, cx).unwrap()).body;
+            } else {
+                let boss = block([31.0, 17.0, 20.0], [6.0, 13.0, 6.0], cx);
+                body = boolean(&body, &boss, BooleanOp::Union, cx).unwrap().body;
+            }
+            let slot = block([24.0, 15.0, 12.0], [2.0, 9.0, 30.0], cx);
+            body = boolean(&body, &slot, BooleanOp::Subtract, cx).unwrap().body;
+            let side = |right: bool| {
+                (body.faces())
+                    .find(|&f| {
+                        let ends = |u: Vec3| extent_from(f, Point3::ORIGIN, u).unwrap();
+                        outward_plane(f).is_some_and(|(at, n)| n.y < -0.9 && at.y == 22.0)
+                            && (ends(Vec3::X).0 > 25.0) == right
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let (opened, none) = ([side(false)].into(), BTreeSet::new());
+            let sides = |open: BTreeSet<FaceId>| Sides {
+                open,
+                closed: vec![side(true)],
+            };
+            let budget = &mut Budget::unlimited();
+            let work = &mut CapWork {
+                budget,
+                stop: &Stop::new(),
+            };
+            let pieces = sides(none.clone()).pieces(&body, &opened, &none, &body, 1.0, work);
+            let piece = pieces.ok().unwrap().remove(0);
+            let zone = body.resolution().zone().mm();
+            // How far the opening, at `high`, reaches past the corner's side at that height.
+            let mut found = |reaches: f64, high: f64| {
+                let from = if leans {
+                    31.0 + (20.0 - high) / 3.0 - reaches * slope / 3.0
+                } else {
+                    32.0 - reaches
+                };
+                let other = block([from, 22.2, 10.0], [3.0, 0.6, high - 10.0], cx);
+                let top = (other.faces())
+                    .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z > 0.9))
+                    .unwrap();
+                match piece.wall((&other, &sides([top.id()].into())), 1.0, work, cx) {
+                    Ok(_) => false,
+                    Err(Unsplit::Named(ShellWhy::OpeningLost { face })) => {
+                        assert_eq!(face, piece.face.id());
+                        true
+                    }
+                    Err(e) => panic!("not named, a step: {}", matches!(e, Unsplit::Step(_))),
+                }
+            };
+            for (reaches, high, want) in [
+                (0.1, 19.5, true),
+                (2.0 * zone, 19.5, true),
+                (0.5 * zone, 19.5, false),
+                (-0.5 * zone, 19.5, false),
+                (-0.1, 19.5, false),
+                (0.1, 18.9, false),
+                (0.1, 19.0 + 2.0 * zone, true),
+                (0.1, 19.0 + 0.5 * zone, false),
+            ] {
+                assert_eq!(found(reaches, high), want, "{leans} {reaches} {high}");
+            }
+        }
     }
 
     fn sized(b: &Brep) -> f64 {
