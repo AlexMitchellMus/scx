@@ -221,6 +221,11 @@ pub(crate) fn planar_offset(
     }
     let slabs = Slabs::of(body, &ins, asks);
     let built = assemble(body, &outs, tol, asks, slabs.as_ref(), budget, cx)?;
+    if let Some(slabs) = &slabs
+        && slabs.lost_unsaid(body, &outs, asks, budget, cx.stop)?
+    {
+        return Err(topology(asks));
+    }
     noted(built, &joins, cx).map(Some)
 }
 
@@ -310,10 +315,12 @@ const SLAB_PAD: f64 = 10.0;
 /// thinner wall has no slab that holds a point, so no shell is dropped for it.
 const SLAB_PROBE: f64 = 100.0;
 
-/// The inward faces' removal slabs, for an offset with no outward distance: the points over
-/// a face, within its distance of it on the material's side. No point of the offset lies
-/// in one, so a shell of the winding's result inside one is a cell turned inside out twice
-/// (winding one again), not solid.
+/// The inward faces' removal slabs, for an offset with no outward distance: the points a face
+/// passes over on its way, its corners going where its neighbours' planes, moved or kept, lead
+/// them. No point of the offset lies in one, so a shell of the winding's result inside one is a
+/// cell turned inside out twice (winding one again), not solid. Beside a kept wall that leans, the
+/// points square under the face are not those: the wall runs on through them, with the body
+/// behind it (row `PF10121`).
 struct Slabs {
     faces: Vec<Slab>,
     /// The solid each face of the body bounds.
@@ -321,8 +328,15 @@ struct Slabs {
     tol: f64,
 }
 
-/// A face's plane (outward `n . x = h`), depth, frame and loops in its frame.
+/// A face's plane (outward `n . x = h`), depth, frame and loops in its frame, each corner with how
+/// far it goes in the frame by the whole depth.
+///
+/// A corner's place at a depth is read by the share of the whole depth, which is right for the meet of
+/// three independent planes until their order round it changes. A corner of any other number of planes, or of three
+/// that meet in no one point, is held square under itself, as every corner was before row `PF10121`:
+/// beside a kept wall that leans, the slab there may still take in points the face does not pass over.
 struct Slab {
+    face: FaceId,
     /// The solid it takes from.
     of: RegionId,
     n: Vec3,
@@ -331,7 +345,74 @@ struct Slab {
     o: Vec3,
     x: Vec3,
     y: Vec3,
-    loops: Vec<Vec<Point2>>,
+    loops: Vec<Vec<(Point2, Vec2)>>,
+}
+
+impl Slab {
+    /// Whether the face, one loop, still winds the way it did at the end of its way, by more than its
+    /// corners are held to.
+    fn left(&self, tol: f64) -> bool {
+        let [ring] = self.loops.as_slice() else {
+            return false;
+        };
+        let around = |part: f64| {
+            let at: Vec<Point2> = ring.iter().map(|&(p, by)| p + by * part).collect();
+            let from = at.first().copied().unwrap_or(Point2::ORIGIN);
+            let sides = at.iter().zip(at.iter().cycle().skip(1));
+            sides.fold((0.0, 0.0), |(area, long), (&p, &q)| {
+                let (a, b) = (p - from, q - from);
+                (
+                    area + 0.5 * (a.x * b.y - a.y * b.x),
+                    long + (q - p).length(),
+                )
+            })
+        };
+        let ((was, _), (area, long)) = (around(0.0), around(1.0));
+        area * was.signum() > long * tol * 1e-3
+    }
+
+    /// Whether two of the face's neighbours that share no edge in `body` meet, along the
+    /// plane it goes to, in the faces `made` of each.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]: every pair of sides on the plane is charged.
+    fn closed_over(
+        &self,
+        body: &Brep,
+        made: &BTreeMap<FaceId, Vec<&Out>>,
+        tol: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, OffsetError> {
+        let round = |f: FaceId| -> BTreeSet<FaceId> {
+            let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
+            uses.flat_map(|u| u.edge().fins().map(|x| x.face))
+                .filter(|&g| g != f)
+                .collect()
+        };
+        let on = |v: Vec3| (self.h - self.n.dot(v) - self.depth).abs() <= tol;
+        // The sides each neighbour has on the plane.
+        let mut sides: Vec<(FaceId, Vec3, Vec3)> = Vec::new();
+        for f in round(self.face) {
+            for l in made.get(&f).into_iter().flatten().flat_map(|o| &o.loops) {
+                budget.charge(l.len() as u64).map_err(exhausted)?;
+                let ends = l.iter().zip(l.iter().cycle().skip(1));
+                let ends = ends.filter(|e| on(*e.0) && on(*e.1));
+                sides.extend(ends.map(|(&a, &b)| (f, a, b)));
+            }
+        }
+        let pairs = sides.len() * sides.len().saturating_sub(1) / 2;
+        budget.charge(pairs as u64).map_err(exhausted)?;
+        let same = |a: Vec3, b: Vec3| (a - b).length() <= tol;
+        Ok(sides.iter().enumerate().any(|(i, &(p, a, b))| {
+            sides.iter().skip(i + 1).any(|&(q, c, d)| {
+                p != q
+                    && !same(a, b)
+                    && (same(a, d) && same(b, c) || same(a, c) && same(b, d))
+                    && !round(p).contains(&q)
+            })
+        }))
+    }
 }
 
 impl Slabs {
@@ -340,9 +421,20 @@ impl Slabs {
         if asks.iter().any(|a| a.1.mm() > 0.0) || asks.iter().all(|a| a.1.mm() == 0.0) {
             return None;
         }
+        let planes: BTreeMap<FaceId, &In> = ins.iter().map(|i| (i.id, i)).collect();
+        let goes = |v: scx_brep::Vertex<'_>| {
+            let round = v.edges().flat_map(|e| e.fins().map(|x| x.face));
+            let round: BTreeSet<FaceId> = round.collect();
+            let round: Vec<&In> = round
+                .iter()
+                .filter_map(|f| planes.get(f).copied())
+                .collect();
+            let [a, b, c] = round[..] else { return ZERO };
+            meet3((a.n, a.d), (b.n, b.d), (c.n, c.d)).unwrap_or(ZERO)
+        };
         let mut faces = Vec::new();
         for face in body.faces() {
-            let Some(me) = ins.iter().find(|i| i.id == face.id()) else {
+            let Some(me) = planes.get(&face.id()) else {
                 continue;
             };
             if me.d >= 0.0 {
@@ -362,12 +454,15 @@ impl Slabs {
                     l.uses()
                         .map(|u| {
                             let p = u.start().point().to_vec() - o;
-                            Point2::new(p.dot(x), p.dot(y))
+                            let by = goes(u.start());
+                            let by = Vec2::new(by.dot(x), by.dot(y));
+                            (Point2::new(p.dot(x), p.dot(y)), by)
                         })
                         .collect()
                 })
                 .collect();
             faces.push(Slab {
+                face: face.id(),
                 of: me.of,
                 n: me.n,
                 h: me.h,
@@ -385,6 +480,47 @@ impl Slabs {
         })
     }
 
+    /// Whether a face that has something left at the plane it was asked to go to is in none of
+    /// `outs`, its neighbours closed over it there: a strip thinner than the resolution, which
+    /// nothing names, as the face does not close by the end of the move
+    /// ([`crate::used_up::closing`]). Read off its corners, so that it does not count where a loop
+    /// starts.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn lost_unsaid(
+        &self,
+        body: &Brep,
+        outs: &[Out],
+        asks: &[(FaceId, Length)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let far = crate::used_up::farthest(asks);
+        let mut made: BTreeMap<FaceId, Vec<&Out>> = BTreeMap::new();
+        for o in outs {
+            for s in &o.srcs {
+                if let Src::Face(f) = s {
+                    made.entry(*f).or_default().push(o);
+                }
+            }
+        }
+        for f in &self.faces {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            if !made.contains_key(&f.face)
+                && f.left(self.tol)
+                && f.closed_over(body, &made, self.tol, budget)?
+                && body.face(f.face).is_some_and(|face| {
+                    crate::used_up::closing(body, face, asks, far, false).is_none()
+                })
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether `q` lies inside some face's removal slab, clear of its bounds: of a face of one of the
     /// solids `of`, as a solid beside it loses nothing there (row PF9262), or of any where `of` has none.
     fn holds(&self, q: Vec3, of: &BTreeSet<RegionId>) -> bool {
@@ -397,7 +533,11 @@ impl Slabs {
             }
             let p = q - f.o;
             let at = Point2::new(p.dot(f.x), p.dot(f.y));
-            f.loops.iter().map(|l| wind(l, at)).sum::<i32>() != 0
+            let part = depth / f.depth;
+            let there = |l: &Vec<(Point2, Vec2)>| -> Vec<Point2> {
+                l.iter().map(|&(p, by)| p + by * part).collect()
+            };
+            f.loops.iter().map(|l| wind(&there(l), at)).sum::<i32>() != 0
         })
     }
 }

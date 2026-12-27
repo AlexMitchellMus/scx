@@ -202,6 +202,86 @@ fn an_l_offset_inward_past_its_short_arm_keeps_the_long_one() {
     ));
 }
 
+/// The same L, 20 deep, its ends in by more than half of that and both sides of its short arm by more
+/// than half of its 4: both ways the faces have passed each other, so the raw offset's block between
+/// them winds once, as a solid does. It is none: nothing of the L lies between its ends.
+#[test]
+fn a_block_turned_inside_out_both_ways_is_no_solid() {
+    let (b, caps, w) = side_profile(&[
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 4.0],
+        [10.0, 4.0],
+        [10.0, 20.0],
+        [0.0, 20.0],
+    ]);
+    for (ends, sides) in [(-10.5, -5.0), (-10.1, -4.5)] {
+        let mut asks = all(&caps, ends);
+        asks.extend([(w[0], sides), (w[2], sides)]);
+        assert!(off(&b, &asks).is_err(), "{ends}, {sides}");
+    }
+}
+
+/// An arm's upper side, falling 1 in 5 toward a riser that leans, in past the floor at its inner end
+/// first: a wedge is left at the arm's end, then nothing. The riser's plane runs on down to the
+/// floor, through the points square under the upper side, and the body behind it stays.
+#[test]
+fn an_arm_pushed_through_the_floor_leaves_the_body_behind_a_leaning_riser() {
+    let arm = [
+        [0.0, 0.0],
+        [26.0, 0.0],
+        [26.0, 3.0],
+        [21.0, 2.0],
+        [20.5, 2.5],
+        [0.0, 2.5],
+    ];
+    let mirrored: Vec<_> = arm.iter().rev().map(|p| [26.0 - p[0], p[1]]).collect();
+    let ((b, _, w), (m, _, v)) = (side_profile(&arm), side_profile(&mirrored));
+    for (b, upper) in [(b, w[2]), (m, v[2])] {
+        // The riser's line, `x + z = 23`, down to the floor: 23 and 20.5 wide, 2.5 high. The upper side
+        // `down` lower is at `(x - 11) / 5 - down`: 0 at 24 and 0.4 at the arm's end for 2.6.
+        for (down, wedge, faces) in [(2.6, 0.5 * 2.0 * 0.4, 11), (3.2, 0.0, 6)] {
+            let by = [(upper, -down / 1.04_f64.sqrt())];
+            let made = offset(&b, &by, (0.5 * (23.0 + 20.5) * 2.5 + wedge) * 20.0);
+            assert_eq!(made.faces().len(), faces, "{down}");
+        }
+    }
+}
+
+/// A post of 6 x 8 on a plate, its four sides in by 5: both ways they have passed each other.
+#[test]
+fn a_post_turned_inside_out_both_ways_is_gone() {
+    let block = |o: [f64; 3], s: [f64; 3]| {
+        let frame = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&frame, s.map(mm), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let plate = block([0.0; 3], [30.0, 30.0, 5.0]);
+    let post = block([10.0, 10.0, 5.0], [6.0, 8.0, 10.0]);
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(&plate, &post, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let upright = |f: &scx_brep::Face<'_>| {
+        let z =
+            |g: fn(f64, f64) -> f64, from: f64| f.uses().map(|u| u.start().point().z).fold(from, g);
+        (z(f64::min, 9.0), z(f64::max, 0.0)) == (5.0, 15.0)
+    };
+    let sides: Vec<FaceId> = b.faces().filter(upright).map(scx_brep::Face::id).collect();
+    assert_eq!(sides.len(), 4);
+    offset(&b, &all(&sides, -2.0), 4500.0 + 2.0 * 4.0 * 10.0);
+    // No post stands on the plate again: the plate is left, and what became of the post is said.
+    let plain = offset(&b, &all(&sides, -5.0), 4500.0);
+    assert_eq!(plain.faces().len(), 6);
+    let report = off(&b, &all(&sides, -5.0)).unwrap().report;
+    assert!(
+        !report.warnings.is_empty() || !report.closed.is_empty(),
+        "{report:?}"
+    );
+}
+
 /// A block 40 x 30 x 10 less a pocket 4 x 10 x 5 deep from its top, `wall` from its side
 /// `x = 40`, and the block's top: a Boolean's body, whose pocket faces have their material on
 /// their surfaces' normal side.
