@@ -9,10 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_blend::MadeCorner;
+use scx_blend::BlendAsk;
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Use, VertexId};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{PIN_TANGENCY_DEG, rules};
@@ -22,53 +23,51 @@ use crate::features::{full_round, hollow_round};
 /// between parallel faces, which blends no edge either way (`at_an_angle`).
 const PARALLEL: f64 = 1e-6;
 
-/// A round that met two others or more at one point of `body`, no face between them, and now has a patch
-/// between itself and them, one of `corners`: another shape than the part had. Two rims mitred over an
-/// upright edge's round were made after it, and all three made again in one blend give the corner of
-/// three rounds, which is less than they left. `owners` has the rounds each edge asked of `sharp` is the
-/// edge of. A round of the corner is named, for the refusal.
+/// A round that meets two others or more at one point of `body`, no other face there, where all their edges
+/// asked of `sharp` meet in one vertex again. Two rims mitred over an upright edge's round are such a point:
+/// the rims and the upright were made one after the other, either first. One blend of all three gives the corner of three rounds, another shape, so the
+/// edit is refused by this round before it is made. Told from the part and the asks alone. Chamfers meet in
+/// a point by themselves and are left out. `owners` has the blends each asked edge is the edge of.
 pub(super) fn parted(
     body: &Brep,
     sharp: &Brep,
     owners: &BTreeMap<EdgeId, Vec<FaceId>>,
-    corners: &[MadeCorner],
+    asks: &[BlendAsk],
 ) -> Option<FaceId> {
-    let round = |v: VertexId, b: &Brep| -> BTreeSet<EdgeId> {
-        let at = b.edges().filter(|e| e.ends().contains(&v));
-        at.map(scx_brep::Edge::id).collect()
+    // each asked edge of a round, with the rounds it may be of
+    let edges = || {
+        asks.iter()
+            .filter(|a| a.section != Section::Chord)
+            .flat_map(|a| &a.edges)
+            .filter_map(|e| Some((*e, owners.get(e)?)))
     };
-    corners
-        .iter()
-        .filter(|c| !c.faces().is_empty())
-        .find_map(|c| {
-            let of: BTreeSet<FaceId> = round(c.vertex(), sharp)
-                .iter()
-                .filter_map(|e| owners.get(e))
-                .flatten()
-                .copied()
-                .collect();
-            if of.len() < 3 {
-                return None;
+    let mut met: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
+    for &f in edges().flat_map(|(_, of)| of) {
+        for v in body.face(f)?.uses().flat_map(|u| u.edge().ends()) {
+            met.entry(v).or_default().insert(f);
+        }
+    }
+    met.retain(|_, rounds| rounds.len() > 2);
+    for e in body.edges() {
+        for v in e.ends() {
+            if met
+                .get(&v)
+                .is_some_and(|rounds| e.fins().any(|n| !rounds.contains(&n.face)))
+            {
+                met.remove(&v);
             }
-            // perf: only at a corner that got a patch of three rounds
-            let mut met: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
-            for &f in &of {
-                for v in body.face(f)?.uses().flat_map(|u| u.edge().ends()) {
-                    met.entry(v).or_default().insert(f);
-                }
+        }
+    }
+    met.values().find_map(|rounds| {
+        let mut again: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
+        for (e, of) in edges() {
+            let of = of.iter().filter(|f| rounds.contains(f));
+            for v in sharp.edge(e)?.ends() {
+                again.entry(v).or_default().extend(of.clone());
             }
-            let bare = |v: VertexId, rounds: &BTreeSet<FaceId>| {
-                rounds.len() > 2
-                    && body
-                        .edges()
-                        .filter(|e| e.ends().contains(&v))
-                        .flat_map(|e| e.fins().map(|n| n.face).collect::<Vec<_>>())
-                        .all(|f| rounds.contains(&f))
-            };
-            met.iter()
-                .find(|(v, rounds)| bare(**v, rounds))
-                .and_then(|(_, rounds)| rounds.first().copied())
-        })
+        }
+        again.values().find(|r| r.len() > 2)?.first().copied()
+    })
 }
 
 /// Whether the cylinder face `f` is a round end of a link: it turns through more than half a

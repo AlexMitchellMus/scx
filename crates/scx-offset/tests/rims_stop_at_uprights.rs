@@ -701,3 +701,62 @@ fn rims_mitred_over_an_upright_keep_their_mitre_or_are_refused() {
         "{refused} refused, {right} right"
     );
 }
+
+/// The same mitre with the front drafted, on planes too: refused by name both ways. The part drafted sharp
+/// and rounded after, in the order it was, holds 7831.215701 and 8109.083109 at 2 degrees in and out; one
+/// blend of the three rounds gives 0.31 and 0.34 less.
+#[test]
+fn a_front_drafted_under_rims_mitred_over_an_upright_is_refused() {
+    let doc = Document::default();
+    let foot = Frame::new(Point3::new(0.0, 0.0, -H), Vec3::Z, Vec3::X);
+    let foot = Plane::new(foot.unwrap());
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let at = Frame::new(Point3::new(-H, -H, -H), Vec3::Z, Vec3::X).unwrap();
+        let mut b = scx_make::block(&at, [mm(2.0 * H); 3], cx).unwrap().body;
+        let up = edge(&b, |p| (p.x + H).abs() + (p.y + H).abs());
+        for (edges, r) in [(vec![up], 2.0), (Vec::new(), 1.25)] {
+            let edges = if edges.is_empty() {
+                vec![
+                    edge(&b, |p| (p.y + H).abs() + (p.z - H).abs()),
+                    edge(&b, |p| (p.x + H).abs() + (p.z - H).abs()),
+                ]
+            } else {
+                edges
+            };
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            b = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+            b = b.compact().0;
+        }
+        let front = side(&b, Vec3::new(0.0, -1.0, 0.0));
+        for degrees in [2.0_f64, -2.0] {
+            let got = draft_faces(
+                &b,
+                &[front],
+                &foot,
+                foot.frame().z(),
+                degrees.to_radians(),
+                cx,
+            );
+            assert!(
+                matches!(
+                    got,
+                    Err(scx_offset::OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::Blend {
+                            why: scx_offset::BlendWhy::Chain,
+                            ..
+                        }
+                    ))
+                ),
+                "{proofs:?} {degrees}: {:?}",
+                got.map(|d| d.body.faces().count())
+            );
+        }
+    }
+}

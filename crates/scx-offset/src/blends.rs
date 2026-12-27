@@ -3051,6 +3051,10 @@ fn rebuild<K>(
         cx.metered(&mut budget, |cx| gate_as(&mut moved, offsetting, cx))?;
         Done::new(moved, changes, report)
     } else {
+        // before the blend: one blend of rounds made one after another is another corner
+        if let Some(f) = link::parted(body, &moved, &owners, &blend_asks) {
+            return Err(unsupported(f, BlendWhy::Chain));
+        }
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let whose = |e: EdgeId| owners.get(&e).or_else(|| stretched.get(&e));
@@ -3082,9 +3086,6 @@ fn rebuild<K>(
             },
             |m| Some(&m.done.report),
         )?;
-        if let Some(f) = link::parted(body, &moved, &owners, &made.corners) {
-            return Err(unsupported(f, BlendWhy::Chain));
-        }
         let unasked = ends.said(&moved, &made, cx)?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {
