@@ -9701,3 +9701,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Where the second wall leans back instead, so that the corner stands out, all 32 are right.
 - scx: refuses the 32 at the inside corner by name (`TopologyChange`, row `PF10432`), right on the other 32.
 - Row: PF10432.
+
+### `rounds-that-cross-beside-an-off-centre-hole-refused`
+
+**solidcore refuses to round both rims of an off-centre hole where the wall is thinner than two radii.**
+
+- Input: a disc of radius 15 and height 5, a through hole of radius 5 whose axis is 9.9 or 9.4 off the disc's; both top rims rounded 0.5. Seams of disc and hole at 0/0, 180/0, 180/180, 0/180, 90/90, 37/37 and 0/90 degrees.
+- Truth: 3135.087086 at 9.9, by quadrature over the height of the disc's area less what the hole takes of it, in closed form.
+- solidcore (pin 58b1877ee3, every fix on, run): 9.9 fails at six pairs (status 1001, a blend past its faces does not sew) and is `TooLarge` with size 0 at 37/37; 9.4 is `TooLarge` with size 0 at all seven. 9 and 5 are right at all.
+- scx: 9.9 right at all; 9.4 right at some seams, `TooLarge` naming 0.3 at others.
+- Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9841.

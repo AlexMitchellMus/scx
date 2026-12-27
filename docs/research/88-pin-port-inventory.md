@@ -175172,3 +175172,14 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - **Not changed:** the held loft and network (`patch/across.rs`) and the G2 fill (`scx-repair` `patch.rs`) read the span above the knot whatever side the face is on.
 - Tests: scx-make `sheet_blend::within::tests` (knots of multiplicity 1 to 3, both parameters, both sides, rational nets, a hole, an inward corner, slanting and curved edges, edges just short of the knot, an edge at rest, a reversed face, a seam, the pin's own test) and the author's.
 - sampled: none. retries: none. slow-downs: a station on a NURBS pcurve reads one more first-order jet of the surface and three derivatives of the pcurve; not measured.
+
+## PF9841 as built (12-27): both rims of an off-centre hole, rounds that cross, at every seam
+
+- PR #954 (maxwxyz). A disc r 15, 5 high, a hole r 5 set 9.9 off its centre, both top rims rounded 0.5: built with the seams at the thin end, refused `Interacts` with either seam opposite. A closed rail that starts off the flat is an `Off`, one that starts on it a `Leaves`; only the first had to prove its two regions apart, and these cross on purpose.
+- **Now** `returning_rims` (`crease.rs`) shows on intervals that two whole rims of one radius cross at the thin end (`R - H - d < r`) and leave flat at the wide end (`R - H + d > 2 r`), and the pair is taken as with the other seams: the body less each region. No region, order or trim is new.
+- `walls_past`: both walls reach down past the round's foot all round, read from their edges' heights, once a flat; a unit and a look at the stop for each use of either wall. The PR asked for a body of four faces instead; so a blind hole, a counterbore, another hole, a boss, a cavity or a slanted bottom kept the fault.
+- **Table** (d 3 to 9.99999, r 0.05 to 6, four seam pairs, Sample; 13 rows of it under Prove; eight more pairs with the four-face rule alone): no body main builds is lost or changed, every body made new is Full clean and within 2e-5 of an own integral.
+- One body main refuses at every seam builds now: a small hole under the disc's round (3099.746175).
+- Still by the seam, as before (row PF10717): a wall between `r` and `2 r` (`TooLarge`, naming half the wall), two radii, chamfers, a conical bore, a third round in the same request.
+- The pin refuses 9.9 at each of seven seam pairs.
+- Tests: scx-blend `arched_top_taken`. sampled: none. retries: none. slow-downs: none, a read of the two walls' edges where a round is off its face from the start.
