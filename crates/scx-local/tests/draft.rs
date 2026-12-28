@@ -2171,6 +2171,16 @@ mod closing_arcs {
                 }
             }
         }
+        // A top as wide as the resolution is not taken out (D190): at this slope no replacement
+        // makes so small a one, and the draft is refused.
+        for (left, closes) in [(4.999e-6, true), (5e-6, false), (5.001e-6, false)] {
+            for (body, cones) in [(&post(0.0, 37.0), 1), (&slot, 2), (&square, 4)] {
+                match run(body, 0.0, (5.0 - left) / 10.0, Proofs::Prove) {
+                    Ok(done) => assert!(closes && collapsed(&done) == cones, "{left}"),
+                    Err(e) => assert!(!closes && !matches!(e, LocalError::Defect(_)), "{e:?}"),
+                }
+            }
+        }
         // Exact to rounding: nothing is left out. Past the resolution: refused by name.
         let exact = run(&slot, 0.0, 0.5, Proofs::Prove).unwrap();
         assert_eq!((collapsed(&exact), exact.body.removed().len()), (0, 0));
@@ -2248,7 +2258,7 @@ mod closing_arcs {
     }
 
     /// Where on the neutral plane its origin lies says nothing of the draft, nor does where the
-    /// part stands: a top wider than the resolution stays, a pole further short of the cap than
+    /// part stands: a top as wide as the resolution is not taken out (D190), a wider one stays, a pole further short of the cap than
     /// it is refused, and between the two the tip is on the cap and named.
     #[test]
     fn the_origin_of_the_neutral_plane_does_not_decide_what_closes() {
@@ -2261,7 +2271,7 @@ mod closing_arcs {
                         let z = b.vertices().map(|v| v.point().z);
                         z.fold(f64::NEG_INFINITY, f64::max)
                     };
-                    for left in [0.0, 1e-6, 4e-6, -1e-7, -4e-7] {
+                    for left in [0.0, 1e-6, 4e-6, 4.999e-6, -1e-7, -4e-7] {
                         let done = run(left).unwrap();
                         let faces = done.body.faces().len();
                         assert_eq!(faces, 2, "{x} {o:?} {left}");
@@ -2274,6 +2284,19 @@ mod closing_arcs {
                         assert_eq!(done.body.faces().len(), 3, "{x} {o:?} {left}");
                         assert!((peak(&done.body) - 100.0).abs() < 1e-9);
                         assert_eq!(collapsed(&done), 0);
+                    }
+                    // as wide as the resolution: left as it is, or refused until the replacement
+                    // makes so small a one (row PF10945), but never taken for a point
+                    for left in [5e-6, 5.001e-6] {
+                        match run(left) {
+                            Ok(done) => assert_eq!(
+                                (done.body.faces().len(), collapsed(&done)),
+                                (3, 0),
+                                "{x} {o:?} {left}"
+                            ),
+                            Err(LocalError::Refused(LocalRefusal::Replace(_))) => {}
+                            Err(e) => panic!("{x} {o:?} {left}: {e:?}"),
+                        }
                     }
                     for left in [-7e-6, -1e-6] {
                         let got = run(left);

@@ -5,9 +5,10 @@
 //! of the cap bound a smaller polygon, coincide along a ridge, or disappear.
 //!
 //! The route is chosen from the body and the draft before anything is built, and asks two
-//! lengths, each against the resolution: the rim left on the cap is no wider than it, and the
-//! poles are no further than it short of the cap, along the pull. Beyond either the ordinary
-//! replacement decides. Within them the asked angle and the closing one cannot be told apart,
+//! lengths, each against the resolution. A cap that is left, a pole at or past it, goes only where
+//! it is narrower than the resolution by more than its reading may be off: one exactly that wide
+//! stays (D190). Poles short of the cap leave none, and may be up to the resolution short of it
+//! along the pull. Beyond either the ordinary replacement decides. Within them the asked angle and the closing one cannot be told apart,
 //! and the walls take the closing angle: the sliver between is recorded and named by a
 //! [`WarningKind::FeatureRemoved`] warning on each cone. Only where both lengths are nothing but
 //! rounding ([`NIL`]) is the asked angle kept, and nothing said.
@@ -41,6 +42,9 @@ const NIL: f64 = 1e-3;
 
 /// What the roundings of a coordinate's making come to, of its size.
 const GRAIN: f64 = 64.0 * f64::EPSILON;
+
+/// What a stored number's own rounding and one step taken with it come to, of its size.
+const STEP: f64 = 4.0 * f64::EPSILON;
 
 /// The part of a zone the poles that become one tip may lie apart, however large the coordinates.
 /// Two axes further apart are two.
@@ -89,12 +93,15 @@ pub(super) fn closing(
     let slope = fmath::tan(d.angle.abs());
     let left = rims.radius - slope * rims.height;
     let before = rims.height - rims.radius / slope;
-    // A wider top, or a pole further short, is the ordinary replacement's.
-    if 2.0 * left > zone || before > zone {
-        return Ok(None);
-    }
     let rounding = GRAIN * rims.radius + slope * rims.along;
     let exact = left.abs() <= rounding.min(NIL * zone) && before.abs() <= NIL * zone;
+    // A top as wide as the resolution, or not told from one that is, is the ordinary
+    // replacement's, whatever that makes of it.
+    let kept = !exact && 2.0 * (left + rims.doubt(slope, d.angle.abs())) >= zone;
+    // So is a pole further short of the cap, which leaves no top at all.
+    if kept || before > zone {
+        return Ok(None);
+    }
     let angle = if exact {
         d.angle
     } else {
@@ -138,6 +145,15 @@ struct Rims {
 }
 
 impl Rims {
+    /// How far the radius left at the cap, `radius - slope * height`, may be off: the two lengths
+    /// as stored and the slope of the angle each to [`STEP`]. Not the wide [`GRAIN`], by which
+    /// no far cap could be told narrow.
+    fn doubt(&self, slope: f64, angle: f64) -> f64 {
+        let height = self.along * (STEP / GRAIN);
+        let turn = (1.0 + slope * slope) * angle * self.height;
+        STEP * (self.radius + turn) + slope * height
+    }
+
     /// The film between the walls as asked and as closed: nowhere thicker than `left`, since
     /// both turn about the fixed rim, and no section of either is longer round than that rim.
     fn sliver(&self, left: f64) -> Removed {
@@ -764,6 +780,14 @@ mod tests {
             .body
     }
 
+    /// Whether the round walls of `body` close at `slope` up from `foot`.
+    fn closes(body: &Brep, foot: Point3, slope: f64) -> bool {
+        asked_from(body, foot, slope, u64::MAX, false)
+            .0
+            .unwrap()
+            .is_some()
+    }
+
     /// Whether the walls of `body` close at `slope` on a grant of `limit` units, and what the
     /// reading spent.
     fn asked(
@@ -772,9 +796,20 @@ mod tests {
         limit: u64,
         halted: bool,
     ) -> (Result<Option<usize>, LocalError>, u64) {
+        asked_from(body, Point3::ORIGIN, slope, limit, halted)
+    }
+
+    /// [`asked`] about the plane of `foot`.
+    fn asked_from(
+        body: &Brep,
+        foot: Point3,
+        slope: f64,
+        limit: u64,
+        halted: bool,
+    ) -> (Result<Option<usize>, LocalError>, u64) {
         let pull = Pull {
             normal: Vec3::Z,
-            origin: Point3::ORIGIN,
+            origin: foot,
             dir: Vec3::Z,
             angle: fmath::atan(slope),
             tol: body.resolution().xsect().mm(),
@@ -802,6 +837,45 @@ mod tests {
                 .len()
         };
         (got.map(|c| c.map(tips)), budget.used())
+    }
+
+    /// A top exactly as wide as the resolution is not taken for a point, on whichever side of it
+    /// the rounding of the two lengths leaves it (D190). One narrower by 1e-9 mm is.
+    #[test]
+    fn a_top_as_wide_as_the_resolution_is_left() {
+        let doc = Document::default();
+        let half = doc.resolution().zone().mm() / 2.0;
+        let mm = Length::from_mm;
+        let mut small = 0;
+        for z in [0.0, 0.1, -1234.567, 1e5 + 0.3] {
+            for (r, h) in [
+                (5.0, 10.0),
+                (5.0, 100.0),
+                (3.3, 7.7),
+                (0.7, 0.9),
+                (12.1, 4.3),
+            ] {
+                let foot = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+                let body = scx_make::cylinder(&foot, mm(r), mm(h), &mut PlainCx::new().cx(&doc))
+                    .unwrap()
+                    .body;
+                let ask = |left: f64| {
+                    let slope = (r - left) / h;
+                    // what the plain comparison would have read
+                    let top = body.vertices().map(|v| v.point().z).fold(z, f64::max);
+                    let read = 2.0 * (r - fmath::tan(fmath::atan(slope)) * (top - z));
+                    (closes(&body, foot.origin(), slope), read)
+                };
+                let (closed, read) = ask(half);
+                assert!(!closed, "{z} {r} {h}");
+                small += usize::from(read < 2.0 * half);
+                assert!(!ask(half + 1e-9).0, "{z} {r} {h}");
+                for left in [half - 1e-9, 1e-6, 0.0, -1e-7] {
+                    assert!(ask(left).0, "{z} {r} {h} {left}");
+                }
+            }
+        }
+        assert!(small > 0);
     }
 
     /// Two stored axes are one line only where their numbers say so: a separation of one step of
