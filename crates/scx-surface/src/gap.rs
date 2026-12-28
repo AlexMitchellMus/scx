@@ -806,7 +806,7 @@ struct Search<F: Field> {
 /// from the origin a point is read only to rounding there ([`point_floor`]), which can be wider
 /// than the width asked, and then no cut decides the gap: a spline half a zone off an arc at
 /// z 10,000 ran to its budget on the bracket it had after 2,000 units. So such a point is read
-/// finer, but only once it alone holds the bracket's upper end: most searches end first, on a
+/// finer, but only once it holds the bracket's upper end: most searches end first, on a
 /// lower end past the allowance.
 struct Open<M> {
     /// Each a piece of no length, bounded by the point's upper end.
