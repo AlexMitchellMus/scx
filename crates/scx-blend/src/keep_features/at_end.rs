@@ -19,12 +19,13 @@
 //! Read between two planes, or nets proved planes (with promotion off a boss on a net is put back as it stands,
 //! [`super::Column::alone`], row `PF10851`), for a blend of one size. Not read, and left to the blend as it is: a law's
 //! size, a corner with a curved wall, a boss that touches a wall or reaches a ceiling (its foot
-//! is no loop of its own, or its faces are not cut off), and a hole.
+//! is no loop of its own, or its faces are not cut off), a hole, and every boss where a face the edges end on
+//! has a loop too long to be read in one go ([`super::LOOP_MOST`]).
 
 use super::{
     Along, BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Character, Curve, Cx, EdgeShape, FaceId,
-    Feature, Frame, InsertError, KeepError, Lines, Point3, Surface, TraceError, Vec2, Vec3, Walk,
-    feature, footprint, loop_box,
+    Feature, Frame, InsertError, KeepError, Lines, Outer, Point3, Surface, TraceError, Vec2, Vec3,
+    Walk, feature, footprint, loop_box,
 };
 use std::collections::btree_map::Entry;
 
@@ -399,6 +400,7 @@ pub(super) fn plane_of(
 
 /// The inner loops of `f`, which an asked edge ends on, that hold no asked edge, each with its place. The only
 /// loop of a face is the one that edge ends on, and no boss's foot: it is not asked whether it is an outer one.
+/// `None` where a loop is too long to be read ([`Outer::Unread`]): a boss may stand on it.
 ///
 /// # Errors
 ///
@@ -408,13 +410,13 @@ fn inner<'b>(
     f: FaceId,
     asked: &BTreeSet<EdgeId>,
     walk: &mut Walk<'_>,
-) -> Result<Vec<(usize, Loop<'b>)>, InsertError> {
+) -> Result<Option<Vec<(usize, Loop<'b>)>>, InsertError> {
     let mut found = Vec::new();
     let Some(face) = body.face(f) else {
-        return Ok(found);
+        return Ok(Some(found));
     };
     if face.record().loops.len() < 2 {
-        return Ok(found);
+        return Ok(Some(found));
     }
     for (at, (l, record)) in face.loops().zip(&face.record().loops).enumerate() {
         let mut free = true;
@@ -422,15 +424,22 @@ fn inner<'b>(
             walk.step()?;
             free &= !asked.contains(&u.edge().id());
         }
-        if free && walk.is_outer(record, face.surface())? == Some(false) {
-            found.push((at, l));
+        if !free {
+            continue;
+        }
+        match walk.is_outer(record, face.surface())? {
+            Outer::Read(Some(false)) => found.push((at, l)),
+            Outer::Read(_) => {}
+            Outer::Unread => return Ok(None),
         }
     }
-    Ok(found)
+    Ok(Some(found))
 }
 
 /// The bosses on the faces the concave straight edges of `asks` end on that the fill runs into (module
-/// docs), each with its edge, and whether a contact read took a refusal as none.
+/// docs), each with its edge, and whether a contact read took a refusal as none. None at all where a loop of
+/// such a face is too long to be read: the floor is not known to be clear but for the bosses found, so the
+/// blend is left to take them as they are.
 ///
 /// # Errors
 ///
@@ -458,7 +467,14 @@ pub(super) fn standing(
             let mut on = ends(body, edge, lines, &mut Walk::new(budget, cx.stop))?;
             for (f, _) in &on {
                 if let Entry::Vacant(e) = loops.entry(*f) {
-                    e.insert(inner(body, *f, asked, &mut Walk::new(budget, cx.stop))?);
+                    let mut walk = Walk::new(budget, cx.stop);
+                    let Some(read) = inner(body, *f, asked, &mut walk)? else {
+                        return Ok(Retried {
+                            value: Vec::new(),
+                            retried,
+                        });
+                    };
+                    e.insert(read);
                 }
             }
             on.retain(|(f, _)| loops.get(f).is_some_and(|l| !l.is_empty()));
@@ -624,6 +640,7 @@ mod tests {
     use super::*;
     use scx_num::budget::Stop;
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
 
     /// A blend of 8 in the corner of two walls, its edge along z, and a round post r 6 as far from both.
     fn meets(gap: f64, round: bool) -> bool {
@@ -818,6 +835,165 @@ mod tests {
             Ok(())
         };
         assert!(at_every_unit(&read) >= (200 + 2 * 160) / 16);
+    }
+
+    /// The straight pcurve from `a` over `[0, 1]` to `a + way`, on `n` poles that go on by `way` each: only the
+    /// first piece of it is used. With `chart`, of a plane's chart, the poles are its 3-D curve's.
+    fn long_drawn(a: Point2, way: Vec2, n: u32, chart: bool) -> scx_brep::UseGeom {
+        use std::sync::Arc;
+        let mut knots = vec![0.0];
+        knots.extend((0..n).map(f64::from));
+        knots.push(f64::from(n - 1));
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let at = |i: u32| [a.x + way.x * f64::from(i), a.y + way.y * f64::from(i)];
+        let interval = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let curve = if chart {
+            let poles = (0..n).map(|i| [at(i)[0], at(i)[1], 0.0]).collect();
+            let curve = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+            let forward = scx_num::frame::Sense::Forward;
+            let plane = scx_curve::ChartKind::Plane;
+            let chart = scx_curve::Chart::new(Frame::WORLD, forward, plane).unwrap();
+            let curve = Curve::Nurbs(Arc::new(curve));
+            let on = scx_curve::OnChart::new(curve, chart, interval, [a, a + way]).unwrap();
+            scx_curve::Curve2::OnChart(Arc::new(on))
+        } else {
+            let curve = scx_nurbs::NurbsCurve::new(knots, (0..n).map(at).collect(), None).unwrap();
+            scx_curve::Curve2::Nurbs(Arc::new(curve))
+        };
+        scx_brep::UseGeom::Pcurve { curve, interval }
+    }
+
+    /// A square hole's loop with one side on a curve of many poles, of which it takes the first piece: the
+    /// poles are paid for before the loop is enclosed, stopped or spent at any unit on the way, and past the
+    /// most a loop may come to it is not read, at no cost. The same loop on few poles is told a hole.
+    #[test]
+    fn a_dense_pcurve_is_paid_for_or_not_read() {
+        use super::super::{LOOP_MOST, alone::tests::at_every_unit};
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let square = |n: u32, chart: bool| {
+            let sides = [
+                ([0.0, 0.0], [0.0, 1.0], n),
+                ([0.0, 1.0], [1.0, 0.0], 2),
+                ([1.0, 1.0], [0.0, -1.0], 2),
+                ([1.0, 0.0], [-1.0, 0.0], 2),
+            ];
+            let uses = sides.map(|([x, y], [dx, dy], n)| {
+                let geom = long_drawn(Point2::new(x, y), Vec2::new(dx, dy), n, chart);
+                scx_brep::EdgeUse::new(EdgeId::from_raw(0), scx_num::frame::Sense::Forward, geom)
+            });
+            scx_brep::LoopRecord::new(uses.to_vec())
+        };
+        let hole = Outer::Read(Some(false));
+        for chart in [false, true] {
+            // four uses, and a unit for four poles, the short sides' six among them
+            for (n, work) in [(10, 8), (2000, 506)] {
+                let l = square(n, chart);
+                let whole = at_every_unit(&|w| {
+                    assert_eq!(w.is_outer(&l, &plane)?, hole);
+                    Ok(())
+                });
+                assert_eq!(whole, work, "{n} {chart}");
+            }
+            let stop = Stop::new();
+            for (n, read, paid) in [
+                (16_362, hole, LOOP_MOST as u64),
+                (16_363, Outer::Unread, 0),
+                (200_000, Outer::Unread, 0),
+            ] {
+                let mut budget = Budget::unlimited();
+                let mut walk = Walk::new(&mut budget, &stop);
+                let told = walk.is_outer(&square(n, chart), &plane).unwrap();
+                assert_eq!((told, budget.used()), (read, paid), "{n} {chart}");
+            }
+        }
+    }
+
+    /// A post in the corner of two walls, whose foot has one side on a pcurve of `n` poles: with few of them
+    /// it is taken, and where they are too many to be read no post is, for the floor is not known to be clear.
+    #[test]
+    fn a_foot_too_long_to_read_leaves_the_blend_as_it_is() {
+        use scx_boolean::{BooleanOp, boolean};
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut body: Option<Brep> = None;
+        // the floor, the walls, the post by the corner and one clear of it
+        for (o, size) in [
+            ([-4.0, -4.0, -4.0], [34.0, 34.0, 4.0]),
+            ([-4.0, -4.0, -4.0], [4.0, 34.0, 14.0]),
+            ([-4.0, -4.0, -4.0], [34.0, 4.0, 14.0]),
+            ([1.0, 1.0, -1.0], [4.0, 4.0, 15.0]),
+            ([20.0, 20.0, -1.0], [4.0, 4.0, 15.0]),
+        ] {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let frame = Frame::new(Point3::new(o[0], o[1], o[2]), up, Vec3::new(1.0, 0.0, 0.0));
+            let size = size.map(Length::from_mm);
+            let part = scx_make::block(&frame.unwrap(), size, &mut plain.cx(&doc));
+            let part = part.unwrap().body;
+            body = Some(match body {
+                None => part,
+                Some(b) => {
+                    let both = boolean(&b, &part, BooleanOp::Union, &mut plain.cx(&doc));
+                    both.unwrap().body
+                }
+            });
+        }
+        let body = body.unwrap();
+        let near = |p: Point3, q: Point3| (p - q).length() < 1e-9;
+        let corner = [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 10.0)];
+        let edge = body.edges().find(|e| {
+            let ends = e.ends().map(|v| body.vertex(v).unwrap().point());
+            corner.iter().all(|c| ends.iter().any(|p| near(*p, *c)))
+        });
+        let edge = edge.unwrap().id();
+        let floor = body.faces().find(|f| f.loops().count() == 3).unwrap().id();
+        let foot = |x: f64| {
+            let q = Point3::new(x, x, 0.0);
+            let mut loops = body.face(floor).unwrap().loops();
+            loops.position(|l| l.uses().any(|u| near(u.start().point(), q)))
+        };
+        // one side of a foot redrawn by the same parameter
+        let drawn = |at: usize, n: u32| {
+            let mut draft = body.edit();
+            draft.edit_face(floor, |f| {
+                let u = &mut f.loops[at].uses[0];
+                let scx_brep::UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("no pcurve")
+                };
+                let (lo, len) = (interval.min(), interval.length());
+                let (a, b) = (curve.point(lo), curve.point(interval.max()));
+                let mut knots = vec![lo];
+                knots.extend((0..n).map(|i| lo + len * f64::from(i)));
+                knots.push(lo + len * f64::from(n - 1));
+                let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+                let pole = |i: u32| a + (b - a) * f64::from(i);
+                let poles = (0..n).map(|i| [pole(i).x, pole(i).y]).collect();
+                let long = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+                u.geom = scx_brep::UseGeom::Pcurve {
+                    curve: scx_curve::Curve2::Nurbs(std::sync::Arc::new(long)),
+                    interval: *interval,
+                };
+            });
+            draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let asks = [BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(8.0)),
+            section: Section::Circle,
+        }];
+        let asked = BTreeSet::from([edge]);
+        let mut taken = |b: &Brep| {
+            let mut budget = Budget::unlimited();
+            let cx = plain.cx(&doc);
+            let mut lines = Lines::of(b);
+            let found = standing(b, &asks, &asked, &mut lines, &mut budget, &cx).unwrap();
+            found.value.len()
+        };
+        let (by, clear) = (foot(1.0).unwrap(), foot(20.0).unwrap());
+        assert_eq!(taken(&body), 1);
+        for at in [by, clear] {
+            assert_eq!(taken(&drawn(at, 10)), 1, "{at}");
+            assert_eq!(taken(&drawn(at, 20_000)), 0, "{at}");
+        }
     }
 
     /// The reads before the blend, too: the faces an edge ends on, their loops, and how far a boss reaches.

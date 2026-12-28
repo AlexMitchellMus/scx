@@ -171,9 +171,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqDefect, BodyqError, PointClass};
 use scx_boolean::{BooleanError, BooleanOp, Membership, NoItems, boolean, merge};
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins, UseGeom};
 use scx_check::{Finding, Undecided};
-use scx_curve::{Curve, Meeting};
+use scx_curve::{Curve, Curve2, Meeting};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::budget::{Budget, Stop};
@@ -206,6 +206,41 @@ use alone::Alone;
 
 /// How many entities one unit of work reads, a unit being about a microsecond.
 const READ_PER_UNIT: u32 = 16;
+
+/// The most units a loop enclosed in one go may come to ([`Walk::is_outer`]): some 4 ms of straight uses. A
+/// loop past it is not read.
+const LOOP_MOST: usize = 4096;
+
+/// How many stored poles of a loop's pcurves make a unit. The enclosure reads the poles twice and the weights
+/// twice, so this is a quarter of [`READ_PER_UNIT`].
+const POLES_PER_UNIT: usize = 4;
+
+/// What enclosing `l` comes to, in units: one for each use, and its pcurves' stored poles, those of a curve
+/// seen through a chart too, whatever part of them the use takes.
+fn loop_work(l: &scx_brep::LoopRecord) -> usize {
+    let poles = |u: &scx_brep::EdgeUse| match &u.geom {
+        UseGeom::Pcurve { curve, .. } => match curve {
+            Curve2::Nurbs(n) => n.points().len(),
+            Curve2::OnChart(on) => match on.curve() {
+                Curve::Nurbs(n) => n.points().len(),
+                _ => 0,
+            },
+            _ => 0,
+        },
+        UseGeom::Point(_) => 0,
+    };
+    let poles: usize = l.uses.iter().map(poles).sum();
+    l.uses.len() + poles.div_ceil(POLES_PER_UNIT)
+}
+
+/// Whether a loop is an outer one, as [`Walk::is_outer`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outer {
+    /// What [`scx_brep::LoopRecord::is_outer`] says.
+    Read(Option<bool>),
+    /// Past [`LOOP_MOST`]: nothing is known of it.
+    Unread,
+}
 
 /// A walk over a body's entities that does nothing dearer than read them: a unit of `budget` for each
 /// [`READ_PER_UNIT`] of them, taken before they are read, and `stop` polled with it.
@@ -259,8 +294,10 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Whether `l`, a loop on `surface`, is an outer one ([`scx_brep::LoopRecord::is_outer`]). It encloses the
-    /// loop afresh in one go, so that is paid before it begins: a unit for each use, `stop` polled with it.
+    /// Whether `l`, a loop on `surface` whose uses are walked already, is an outer one
+    /// ([`scx_brep::LoopRecord::is_outer`]). It encloses the loop afresh in one go, so all of its
+    /// [`loop_work`] is paid before it begins, `stop` polled with each unit, and a loop past [`LOOP_MOST`] is
+    /// neither paid for nor read.
     ///
     /// # Errors
     ///
@@ -269,11 +306,15 @@ impl<'a> Walk<'a> {
         &mut self,
         l: &scx_brep::LoopRecord,
         surface: &Surface,
-    ) -> Result<Option<bool>, InsertError> {
-        for _ in &l.uses {
+    ) -> Result<Outer, InsertError> {
+        let work = loop_work(l);
+        if work > LOOP_MOST {
+            return Ok(Outer::Unread);
+        }
+        for _ in 0..work {
             self.pay()?;
         }
-        Ok(l.is_outer(surface))
+        Ok(Outer::Read(l.is_outer(surface)))
     }
 }
 
@@ -4487,7 +4528,7 @@ fn to_other_mouths(
 fn winds(l: &scx_brep::LoopRecord, surface: &Surface) -> bool {
     let mut run = Vec2::new(0.0, 0.0);
     for u in &l.uses {
-        if let scx_brep::UseGeom::Pcurve { curve, interval } = &u.geom {
+        if let UseGeom::Pcurve { curve, interval } = &u.geom {
             run += (curve.point(interval.max()) - curve.point(interval.min())) * u.sense.sign();
         }
     }

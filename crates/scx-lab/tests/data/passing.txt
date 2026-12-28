@@ -35,8 +35,6 @@ pin acid_11_orrery just_over_shallow
 pin acid_9_twisted_loft bore_ball_nurbs
 pin foot_over_split_lines square_inside_the_lines
 pin foot_over_split_lines square_inside_the_lines_nurbs
-pin post_in_walls feet_and_corners_chamfer
-pin post_in_walls four_walls_nurbs
 pin post_pushed_back under_7_push_nurbs
 pin ramped_groove_disc uprights
 pin ramped_groove_disc uprights_straight
