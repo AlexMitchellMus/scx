@@ -507,11 +507,10 @@ fn supported(
         let tip = [q.a, q.b]
             .iter()
             .find_map(|&k| match w.legs.get(k)?.surface {
-                Surface::Cone(c) => Some(c.pole().point),
+                Surface::Cone(c) => Some(c),
                 _ => None,
             })?;
-        let [at_first, at_last] =
-            ends.map(|p| within_contact_tol((p - tip).length(), contact, size));
+        let [at_first, at_last] = ends.map(|p| within_contact_tol(off_tip(tip, p), contact, size));
         if at_first == at_last || tip_last.is_some_and(|l| l != at_last) {
             return None;
         }
@@ -519,7 +518,11 @@ fn supported(
     }
     // From the middle to the end away from the tip the bends settle the order and hold the line to
     // both faces; from there to the tip it is held to them by its two ends.
-    let away = if tip_last? { first } else { last };
+    let (away, end) = if tip_last? {
+        (first, last)
+    } else {
+        (last, first)
+    };
     let Over::Read(angles) = over(w, contact, [mid, away]) else {
         return None;
     };
@@ -530,6 +533,11 @@ fn supported(
             (Surface::Cone(c), Surface::Plane(p)) => (c, q.a, p, -b.sense.lo),
             _ => return None,
         };
+        // The line's own end: the tip may stand off it and off the plane, each by the tolerance.
+        let gap = off_plane(plane, end);
+        if !(gap.is_finite() && within_contact_tol(gap.mag(), contact, size)) {
+            return None;
+        }
         let id = w.legs.get(i)?.fin.face;
         let mut faces = edge.uses().map(scx_brep::Use::face);
         let uv = faces.find(|f| f.id() == id)?.uv_cover()?;
@@ -541,6 +549,22 @@ fn supported(
         }
     }
     Some(angles)
+}
+
+/// How far `p` stands from the cone's tip at most, enclosed: a tip far along the axis from the
+/// frame's origin is no surer than its numbers. Not finite where nothing bounds it.
+fn off_tip(c: &scx_surface::Cone, p: Point3) -> f64 {
+    let f = c.frame();
+    let up = -(Ivl::from(c.radius().mm()) / Ivl::from(c.slope())) * Ivl::from(c.sense().sign());
+    let d = from_to(p, f.origin()) + f.z().as_vec().map(Ivl::from) * up;
+    d.dot(d).sqrt().mag()
+}
+
+/// The signed distance of `p` from the plane along its normal, enclosed.
+fn off_plane(plane: &scx_surface::Plane, p: Point3) -> Ivl {
+    let g = plane.frame();
+    let n = g.z().as_vec().map(Ivl::from);
+    n.dot(from_to(g.origin(), p)) / n.dot(n).sqrt()
 }
 
 /// Which side of the plane holds the cone. At height v its centre has signed

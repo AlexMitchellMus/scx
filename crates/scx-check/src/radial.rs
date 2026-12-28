@@ -1881,8 +1881,10 @@ mod tests {
     /// is changed. So for steep, flat and tiny cones, the
     /// tip at either end, a cone as wide at its foot as it is high, the plane's normal either way,
     /// and the plane tilted within the contact tolerance over the ruling. The edge's line may stand
-    /// off the ruling, along the normal or across, its accuracy stating how far: past three times
-    /// the contact tolerance the order is left open.
+    /// off the ruling, along the normal or across, its accuracy stating how far: at thirty times
+    /// the contact tolerance the order is left open. So it is where the plane leaves the tip and the
+    /// line leaves the ruling, each by less than the tolerance and the line's end by more off the
+    /// plane, and is read where that end is within it.
     #[test]
     fn four_fins_put_out_of_order_round_a_ruling_to_the_tip_are_not_kept() {
         use super::{Finding, Found, Leg, Pair, Proofs, Scope, settle, sides};
@@ -1952,13 +1954,21 @@ mod tests {
                     (30.0 * c, out),
                     (-30.0 * c, out),
                     (30.0 * c, out.cross(tan)),
+                    (0.06 * c, out),
+                    (-0.06 * c, out),
                 ]
                 .map(|(off, way)| {
                     let line = Line::new(seam.curve.point(0.0) + way * off, tan * speed);
                     (off, Curve::Line(line.unwrap()))
                 });
+                let mut tilts = vec![0.0, 1e-9, -1e-9];
+                // the plane leaves the tip by nearly the contact tolerance, and the line both
+                let long = speed * (hi - lo);
+                if !tip_first && r == 5.0 {
+                    tilts.extend([0.985, -0.985, 0.9, -0.9].map(|share| share * c / long));
+                }
                 for flip in [1.0, -1.0] {
-                    for tilt in [0.0, 1e-9, -1e-9] {
+                    for tilt in tilts.iter().copied() {
                         let m = (out + tan * tilt).normalized().unwrap().as_vec() * flip;
                         let plane = Surface::Plane(Plane::new(Frame::new(foot, m, tan).unwrap()));
                         let pc = Curve2::Line(
@@ -2039,12 +2049,17 @@ mod tests {
                             [0, 3, 2, 1],
                         ] {
                             for (off, line) in &lines {
+                                let leaves = tilt.abs() > 1e-8;
+                                let slight = off.abs() == 0.06 * c;
+                                if leaves != slight || (leaves && off.signum() != tilt.signum()) {
+                                    continue;
+                                }
                                 let what = format!("{r} {h} {tip_first} {flip} {tilt} {off} {p:?}");
                                 let mut w = ring(p.map(|k| kept[k]));
                                 if *off != 0.0 {
                                     w.curve = line;
                                     for leg in &mut w.legs {
-                                        leg.lift = leg.lift.max(off.abs());
+                                        leg.lift = leg.lift.max(off.abs()).max(2.0 * c);
                                     }
                                 }
                                 for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -2066,6 +2081,11 @@ mod tests {
                                     if p == [0, 1, 2, 3] {
                                         let read = sides::tie_angles(&w, edge, zone, contact);
                                         assert!(!found, "{what}: {read:?}");
+                                        if leaves {
+                                            // 1.045 of the tolerance off the plane at the tip, or 0.96
+                                            let far = (tilt * long + off).abs() > c;
+                                            assert_eq!(open, far, "{what}: {read:?}");
+                                        }
                                         assert!(!open || *off != 0.0, "{what}: {read:?}");
                                         assert!(open || off.abs() < c, "{what}: {read:?}");
                                     } else {
