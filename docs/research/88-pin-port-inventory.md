@@ -176740,3 +176740,10 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - Of an id that two DATA sections define, the instance is the first, as everywhere in the crate.
 - Not here: `scx-step`, value names, signatures. solidcore keeps neither section.
 - Tests: scx-p21 `tests/links.rs`, and `src/links/tests.rs`, which counts the bytes compared. sampled: none. retries: none. slow-downs: none.
+
+## PF10842, the ellipse, as built (2026-12-28), PR #2303 (maxwxyz), part of #1024: a disc swept along a closed ellipse
+- A solid `SWEPT_DISK_SOLID` along one whole ellipse is built by `scx-make`'s sweep through stations (`sweep_stations`, joined), 128, 256 or 512 of them. The wall's distance from the true tube, both ways, is proved from its control net in intervals, and the first count within the zone is taken. The note `DirectrixMoved` always says the bound.
+- A disc that reaches the least radius of curvature (b²/a, at the ends of the longer axis) within the zone is refused as `Tight`, as for an arc. A wall not proved within the zone is `DirectrixFault::Wall`; a spent budget and a stop are told as such.
+- An ellipse of equal axes is a circle: the ring is exact, and may be hollow or a part of a turn.
+- Refused by name: a part of an ellipse and a hollow disc along one (`Kind`), and paths too long or too flat for 512 stations (`Wall`: of 1 m by 0.6 m, or 10 mm by 1 mm).
+- Tests: scx-step `tests/solids/discs.rs`. sampled: none. retries: none (a denser net is tried where the bound of the one before is too wide; nothing else changes). slow-downs: none, these files were refused.

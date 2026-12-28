@@ -1388,3 +1388,326 @@ fn a_segment_that_is_lost() {
     near(m.volume, 90.0 * PI, 90.0 * PI, "from 5 to 35");
     near(m.centroid().unwrap().x, 20.0, 30.0, "from 5 to 35");
 }
+
+fn ellipse_file(place: Place, radius: f64, seam: f64, reversed: bool) -> String {
+    let mut d = Drawing::new(place);
+    let y = if reversed { [0.0, -1.0, 0.0] } else { Y };
+    let frame = d.frame([0.0; 3], X, y);
+    let path = d.add(&format!("ELLIPSE('',#{frame},10.,6.)"));
+    let records = place.records() + &d.disc(40, path, (radius, None), [seam, seam + TAU]);
+    part(Unit::Mm, "#40", &records)
+}
+
+#[test]
+fn ellipse_tube() {
+    // Composite Simpson integration of the speed, independent of the sweep.
+    let n = 4096;
+    let h = TAU / f64::from(n);
+    let speed = |t: f64| {
+        let (s, c) = (10. * sin(t), 6. * cos(t));
+        (s * s + c * c).sqrt()
+    };
+    let length = (0..n)
+        .map(|i| {
+            let t = f64::from(i) * h;
+            h * (speed(t) + 4. * speed(t + 0.5 * h) + speed(t + h)) / 6.
+        })
+        .sum::<f64>();
+    for r in [1., 2.] {
+        for (place, seam, rev) in [
+            (PLAIN, 0., false),
+            (PLAIN, 0., true),
+            (PLAIN, FRAC_PI_2, false),
+            (TURNED, 0.38, true),
+        ] {
+            let got = read(&ellipse_file(place, r, seam, rev));
+            assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+            let [b] = got.built.as_slice() else {
+                panic!("one body")
+            };
+            assert_eq!(b.body.lumps().count(), 1);
+            assert_eq!(b.body.faces().len(), 1, "one wall, no caps");
+            assert_eq!(b.findings.class, scx_check::Class::Solid);
+            assert!(
+                b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+                "{:?}",
+                b.findings
+            );
+            let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
+                panic!("{:?}", b.notes)
+            };
+            assert!(
+                by > 0. && by <= Document::default().resolution().zone().mm(),
+                "{by}"
+            );
+            let t = if rev { -seam } else { seam };
+            let centre = Point3::from(place.point([10. * cos(t), 6. * sin(t), 0.]));
+            check_ellipse_wall(&b.body, place, r, by, centre);
+            let m = measure(&b.body);
+            let volume = PI * r * r * length;
+            let area = TAU * r * length;
+            assert!(
+                (m.volume - volume).abs() < 1e-7 * volume,
+                "{} vs {volume}",
+                m.volume
+            );
+            assert!((m.area - area).abs() < 1e-7 * area, "{} vs {area}", m.area);
+        }
+    }
+}
+
+/// Check the seams, normal orientation and distance to the true ellipse independently
+/// of the control-net bound. Newton's equation is (C-p) dot C' = 0.
+fn check_ellipse_wall(body: &Brep, place: Place, r: f64, by: f64, seam: Point3) {
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::Approach;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Surface;
+    let face = body.faces().next().unwrap();
+    let wall = face.surface();
+    let Surface::Nurbs(n) = wall else {
+        panic!("expected a free-form wall")
+    };
+    let side = if face.shell(scx_brep::FaceSide::Front).region().id() == body.outside().id() {
+        1.
+    } else {
+        -1.
+    };
+    let [x, y] = [X, Y].map(|d| Vec3::from(place.direction(d)));
+    let origin = Point3::from(place.at);
+    let point = |u, v| wall.point(Point2::new(u, v));
+    let pole = point(0., 0.);
+    assert!((pole + (point(0.5, 0.) - pole) * 0.5).distance(seam) < 1e-10);
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.;
+        assert!(point(t, 0.).distance(point(t, 1.)) < 1e-10);
+        assert!(point(0., t).distance(point(1., t)) < 1e-10);
+    }
+    for k in n.knots(ParamAxis::V).windows(2).filter(|k| k[0] < k[1]) {
+        let v = (k[0] + k[1]) * 0.5;
+        for i in 0..8 {
+            let u = f64::from(i) / 8.;
+            let p = point(u, v);
+            let (a, b) = ((p - origin).dot(x), (p - origin).dot(y));
+            let mut t = atan2(b / 6., a / 10.);
+            for _ in 0..8 {
+                let (s, c) = (sin(t), cos(t));
+                let f = 10. * a * s - 6. * b * c - 64. * s * c;
+                t -= f / (10. * a * c + 6. * b * s - 64. * (c * c - s * s));
+            }
+            let radial = p - (origin + x * (10. * cos(t)) + y * (6. * sin(t)));
+            assert!(
+                (radial.length() - r).abs() <= by,
+                "{u} {v}: {} vs {r} ± {by}",
+                radial.length()
+            );
+            let normal = wall
+                .normal(Point2::new(u, v), [Approach::Above; 2])
+                .unwrap();
+            assert!(
+                normal.as_vec().dot(radial) * side > 0.999 * r,
+                "inward at {u} {v}"
+            );
+        }
+    }
+}
+
+fn ellipse_refusal(radius: f64, budget: u64) -> BuildError {
+    let ex = exchange(&ellipse_file(PLAIN, radius, 0., false));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(budget));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_step::build(&ex, &read.bodies[0], &mut cx).unwrap_err()
+}
+
+#[test]
+fn ellipse_first_pinch() {
+    let why = ellipse_refusal(3.6, u64::MAX);
+    assert!(
+        matches!(
+            why,
+            BuildError::Directrix {
+                cause: DirectrixFault::Tight(3.6),
+                ..
+            }
+        ),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn ellipse_beyond_the_first_pinch() {
+    let why = ellipse_refusal(4., u64::MAX);
+    assert!(
+        matches!(
+            why,
+            BuildError::Directrix {
+                cause: DirectrixFault::Tight(3.6),
+                ..
+            }
+        ),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn ellipse_work_limit() {
+    assert!(matches!(ellipse_refusal(1., 100), BuildError::Exhausted(_)));
+}
+
+/// A disc of `radii` swept along the part `span` of an ellipse of semi-axes `axes`, in `unit`.
+fn along_ellipse(axes: [f64; 2], radii: Radii, span: [f64; 2], unit: Unit) -> String {
+    let mut d = Drawing::new(PLAIN);
+    let frame = d.frame([0.0; 3], X, Y);
+    let [a, b] = axes;
+    let path = d.add(&format!("ELLIPSE('',#{frame},{a:?},{b:?})"));
+    let records = PLAIN.records() + &d.disc(40, path, radii, span);
+    part(unit, "#40", &records)
+}
+
+/// Why the one solid of `text` is not built.
+fn why_not(text: &str) -> BuildError {
+    let got = read(text);
+    assert!(got.built.is_empty());
+    let [unbuilt] = &got.unbuilt[..] else {
+        panic!("{:?}", got.unbuilt)
+    };
+    unbuilt.why.clone()
+}
+
+/// The length of an ellipse, by the trapezoid rule, which is exact here to rounding: the speed is
+/// smooth and comes back to where it began.
+fn length_of_ellipse([a, b]: [f64; 2]) -> f64 {
+    let n = 1 << 14;
+    let speed = |i: i32| {
+        let t = TAU * f64::from(i) / f64::from(n);
+        let (x, y) = (a * sin(t), b * cos(t));
+        (x * x + y * y).sqrt()
+    };
+    (0..n).map(speed).sum::<f64>() * TAU / f64::from(n)
+}
+
+/// An ellipse of equal axes is a circle: the ring is exact, and may be hollow or a part of a turn.
+#[test]
+fn an_ellipse_of_equal_axes_is_a_circle() {
+    use scx_surface::Surface;
+    let turn = [0.0, TAU];
+    for (radii, span, faces) in [
+        ((2.0, None), turn, 1),
+        ((2.0, Some(1.0)), turn, 2),
+        ((2.0, None), [0.5, 0.5 + PI], 3),
+    ] {
+        let got = read(&along_ellipse([10.0, 10.0], radii, span, Unit::Mm));
+        let [b] = got.built.as_slice() else {
+            panic!("{radii:?} {span:?}: {:?}", got.unbuilt)
+        };
+        assert_eq!(b.body.faces().len(), faces);
+        let flat = |s: &Surface| matches!(s, Surface::Plane(_));
+        let round = |s: &Surface| matches!(s, Surface::Torus(_));
+        assert!(
+            b.body
+                .faces()
+                .all(|f| round(f.surface()) || flat(f.surface()))
+        );
+        assert!(b.notes.is_empty(), "{:?}", b.notes);
+        let inner = radii.1.unwrap_or(0.0);
+        // Pappus.
+        let volume = PI * (radii.0 * radii.0 - inner * inner) * 10.0 * (span[1] - span[0]);
+        near(measure(&b.body).volume, volume, volume, "a ring");
+    }
+}
+
+/// The pinch is told within the document's zone, as that of an arc is: 3.6 mm written in inches
+/// comes back a digit less. Clear of it the tube is built.
+#[test]
+fn the_pinch_is_told_within_the_zone() {
+    let inch = 25.4;
+    for (axes, radius, unit) in [
+        ([10.0 / inch, 6.0 / inch], 3.6 / inch, Unit::Inch),
+        ([10.0, 6.0], 3.6_f64.next_down(), Unit::Mm),
+        ([10.0, 6.0], 3.6_f64.next_up(), Unit::Mm),
+        ([6.0, 10.0], 3.6 - 5e-6, Unit::Mm),
+    ] {
+        let why = why_not(&along_ellipse(axes, (radius, None), [0.0, TAU], unit));
+        let BuildError::Directrix {
+            cause: DirectrixFault::Tight(bend),
+            ..
+        } = why
+        else {
+            panic!("{radius}: {why:?}")
+        };
+        near(bend, 3.6, 3.6, "the least radius");
+    }
+    let got = read(&along_ellipse(
+        [10.0, 6.0],
+        (3.59, None),
+        [0.0, TAU],
+        Unit::Mm,
+    ));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let volume = PI * 3.59 * 3.59 * length_of_ellipse([10.0, 6.0]);
+    assert!((measure(&b.body).volume - volume).abs() < 1e-7 * volume);
+}
+
+/// Axes that are nearly equal are still those of an ellipse, and the wall is within what is said.
+#[test]
+fn an_ellipse_of_nearly_equal_axes() {
+    let axes = [10.0, 9.999];
+    let got = read(&along_ellipse(axes, (2.0, None), [0.0, TAU], Unit::Mm));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    let [Note::DirectrixMoved { by, .. }] = b.notes[..] else {
+        panic!("{:?}", b.notes)
+    };
+    assert!(by > 0.0 && by <= Document::default().resolution().zone().mm());
+    let length = length_of_ellipse(axes);
+    // No farther off than a tube thicker or thinner by that much all round.
+    let off = (measure(&b.body).volume - 4.0 * PI * length).abs();
+    assert!(off <= 2.0 * TAU * 2.0 * length * by, "{off}");
+}
+
+/// A path so long that the wall is not proved within the zone is refused with that reason.
+#[test]
+fn a_wall_that_is_not_proved_near_is_refused() {
+    let why = why_not(&along_ellipse(
+        [10_000.0, 6000.0],
+        (20.0, None),
+        [0.0, TAU],
+        Unit::Mm,
+    ));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(*cause, DirectrixFault::Wall);
+    assert_eq!(why.kind(), ErrorKind::Refused);
+}
+
+/// A budget that ends within the sweep, past the reading of the curve, is told as one; so is a stop.
+#[test]
+fn an_ellipse_tube_that_is_stopped() {
+    let why = ellipse_refusal(1.0, 1000);
+    assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}");
+    let ex = exchange(&ellipse_file(PLAIN, 1.0, 0.0, false));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let why = scx_step::build(&ex, &read.bodies[0], &mut cx).unwrap_err();
+    assert_eq!(why.kind(), ErrorKind::Cancelled, "{why:?}");
+}
+
+/// The tube written to a file and read again is the same solid.
+#[test]
+fn an_ellipse_tube_written_and_read_again() {
+    let got = read(&ellipse_file(TURNED, 2.0, 0.38, true));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    comes_back(&b.body, 1, "a tube along an ellipse");
+}

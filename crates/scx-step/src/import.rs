@@ -672,15 +672,16 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DirectrixFault {
-    /// It is neither made of lines and circular arcs nor a spline that is such an arc; or the disc
-    /// is swept along a part of such a spline, whose parameter does not run evenly.
+    /// The path is not a chain of lines and circular arcs or a single full ellipse for a solid disc.
     Kind,
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
     Corner(f64),
-    /// The disc reaches past the centre of this arc of it, of this radius (mm), or up to it in half
-    /// a turn or more: the solid would meet itself there.
+    /// The disc reaches the minimum radius of curvature (mm) of an ellipse, or goes past
+    /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
+    /// The swept wall could not be bounded within the allowed distance.
+    Wall,
     /// The parameters that the disc is swept between are not all on it, or are more than a whole
     /// turn of a circle apart.
     Outside,
@@ -695,7 +696,9 @@ impl DirectrixFault {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Kind => ErrorKind::Unsupported,
-            Self::Corner(_) | Self::Tight(_) | Self::Outside | Self::Unsure => ErrorKind::Refused,
+            Self::Corner(_) | Self::Tight(_) | Self::Wall | Self::Outside | Self::Unsure => {
+                ErrorKind::Refused
+            }
         }
     }
 
@@ -706,6 +709,7 @@ impl DirectrixFault {
             Self::Kind => "step_directrix_kind",
             Self::Corner(_) => "step_directrix_corner",
             Self::Tight(_) => "step_directrix_tight",
+            Self::Wall => "step_directrix_wall",
             Self::Outside => "step_directrix_outside",
             Self::Unsure => "step_directrix_unsure",
         }
@@ -715,7 +719,9 @@ impl DirectrixFault {
 impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Kind => f.write_str("a disc is swept along lines and circular arcs only"),
+            Self::Kind => f.write_str(
+                "expected lines and circular arcs, or one full ellipse for a solid disc",
+            ),
             Self::Corner(angle) => write!(
                 f,
                 "a disc is not swept round a corner, and it turns by {angle} rad there"
@@ -723,9 +729,12 @@ impl fmt::Display for DirectrixFault {
             Self::Tight(radius) => {
                 write!(
                     f,
-                    "the disc reaches the centre of an arc of radius {radius} mm"
+                    "the disc reaches or exceeds the path’s radius of curvature of {radius} mm"
                 )
             }
+            Self::Wall => f.write_str(
+                "the distance to the true swept wall could not be bounded within tolerance",
+            ),
             Self::Outside => f.write_str("the disc is swept past its end"),
             Self::Unsure => f.write_str("its parameters do not tell where the disc starts or ends"),
         }
@@ -1264,7 +1273,8 @@ pub enum Note {
     /// What a disc (`SWEPT_DISK_SOLID`) is swept along is a little off what it can be, as rounded
     /// numbers put it, and is moved there: a parameter to the end of the curve, or to where the
     /// circle is whole; and what follows a joint to go on where, and the way, what is before it ends.
-    /// Said where that is farther than the document's zone.
+    /// Said where that is farther than the document's zone. For a full ellipse this always
+    /// includes the bound on the distance from the fitted wall to the true swept wall.
     DirectrixMoved {
         /// The solid.
         solid: u64,

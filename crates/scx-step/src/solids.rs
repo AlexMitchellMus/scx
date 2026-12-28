@@ -266,7 +266,7 @@ pub(crate) fn source(ex: &Exchange, body: &ImportedBody) -> Option<SourceSolid> 
 ///
 /// [`BuildError::Malformed`] for an axis that leaves the plane along an area as large as the one it
 /// turns ([`Area::off_plane`]); the faults of the curves round a swept area and of that
-/// ([`Area::region`]), and of the curve of a disc ([`Disc::path`]); [`BuildError::RingCloses`]; and
+/// ([`Area::region`]), and of the curve of a disc ([`Disc::build`]); [`BuildError::RingCloses`]; and
 /// [`BuildError::Solid`] with the constructor's refusal: a size within the document's resolution, an
 /// area on both sides of the axis it turns about, a disc that reaches past the centre of an arc it is
 /// swept along.
@@ -329,23 +329,20 @@ fn made(
             }
             made
         }
-        Plan::Swept(disc) => {
-            let (path, by) = disc.path(ex, node, context, cx, work)?;
-            if by > cx.doc.resolution().zone().mm() {
-                notes.push(Note::DirectrixMoved { solid: node, by });
-            }
-            cx.metered(work, |cx| disc.swept(&path, cx))
-        }
+        Plan::Swept(disc) => return disc.build(ex, node, context, cx, work),
     };
-    made.map(|made| (made, notes)).map_err(|cause| {
-        if cause.kind() == ErrorKind::Cancelled {
-            return BuildError::Cancelled;
-        }
-        BuildError::Solid {
-            entity: node,
-            cause: Box::new(cause),
-        }
-    })
+    made.map(|made| (made, notes))
+        .map_err(|cause| solid_error(node, cause))
+}
+
+fn solid_error(node: u64, cause: MakeError) -> BuildError {
+    if cause.kind() == ErrorKind::Cancelled {
+        return BuildError::Cancelled;
+    }
+    BuildError::Solid {
+        entity: node,
+        cause: Box::new(cause),
+    }
 }
 
 /// A note for each point at which `made`, the solid `#solid` of `area` turned, touches itself alone.
