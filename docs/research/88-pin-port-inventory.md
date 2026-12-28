@@ -176083,3 +176083,24 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Still refused by name, by both: the pocket of a slope that leaves the riser at one corner only, and an end without a second lean that starts exactly at the corner.
 - Tests: scx-offset `ends_run_on.rs`, scx-local `runs_on/tests.rs`. sampled: none. retries: none. slow-downs: every direct move of flat faces into the stock reads the corners of the faces moved, and every edit reads them once more for the warning.
 - Measured on 13,824 pushes into a notch, against main: 124 refusals are bodies now, and nothing else changes. All 124 have a lip. In 14 of them it is 4.7e-10 mm³, which both volume tests accept (the one for an end that stops flush, and the one for an end that runs on). By volume 740 of the pushes leave a lip, and 716 of them say so.
+
+## PF11295 as built (12-28: a chamfer whose rail stands just past a wall)
+
+Not a port: scx's own grazing rule (row PF2434) held to what the chamfer does below the edge.
+
+- **Cause.** A foot within the tolerance of its face's boundary is held on the face, so a rail that dips that little past a
+  wall's top edge ran on as if it stayed. The strip left out is measured across the edge. A round's section leaves its foot
+  along the face, so its strip is that thin all over; a chamfer's chord meets the wall `d / tan(a)` below the edge for an
+  overhang `d` and an angle `a` to the wall. On the rim of a ball pocket (9 degrees) `1e-5` past the wall is a notch
+  `6.3e-5` deep and `0.012` long, left standing. A plain bore with an unequal chamfer shows the same. Two crossings nearer
+  than the resolution tells apart also read as one touch, so rails up to `1.5e-5` past the wall went the same way.
+- **The rule** (`graze::breaks_wall`): a held foot of a chord section is off its face where the chord goes through the wall's
+  own face a resolution or more below the edge (exactly the resolution counts as more, D190). The closed form
+  (`closed::stands_past`, `left_past_tolerance`) and the general trace (`Tracer::held_by`) ask the same question.
+- **Told apart** (`closed::told_apart`): a touch, or a hit at the run's end, whose rail is off by that rule is read again at a
+  quarter of its distance, which gives the two crossings; the chamfer is then trimmed by the wall as for a larger size.
+- **At the rail's own vertex** (`insert::to_the_vertex`): a closed rail whose vertex lies in a dip thinner than that was met
+  on both sides of the vertex and refused `LeavesFace`. It is one touch there, and the edge is joined to that vertex.
+- **`insert::cut_where_it_leaves`**: a trimmed body with no corner where a rail leaves its face is refused `RunsOff`.
+- **Open:** the split of the sheet by the walls ends in a defect where the notch is within about a fifth of the resolution of
+  it, or where the chamfer's seam runs through a notch less than two resolutions deep.
