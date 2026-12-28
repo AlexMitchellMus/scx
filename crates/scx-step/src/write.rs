@@ -1568,7 +1568,7 @@ fn instances(
                 item: construction_left,
             },
         )?;
-        construction::write(&mut w, pi, &p.construction, srep, ctx)?;
+        construction::write(&mut w, pi, &p.construction, srep, ctx, cx.stop)?;
         identified.part(pi, d, pds);
         for slot in [
             (&mut pd, d),
@@ -1873,12 +1873,18 @@ fn instances(
             } else {
                 pmi::write(&mut w, &anchors, records, validation)?
             };
-            construction_left = construction_left.checked_sub(done.supplemental).ok_or(
-                WriteError::ConstructionLimit {
-                    part: pi,
-                    item: p.construction.len() + construction_left,
-                },
-            )?;
+            construction_left = match construction_left.checked_sub(done.supplemental) {
+                Some(left) => left,
+                // The PMI names its items itself, so a file without a list of its own loses
+                // nothing where the reader's list ends.
+                None if !has_construction => 0,
+                None => {
+                    return Err(WriteError::ConstructionLimit {
+                        part: pi,
+                        item: p.construction.len() + construction_left,
+                    });
+                }
+            };
             identified.records(pi, done.entities);
             anchored.records(pi, done.others);
             out.pmi_owed = out.pmi_owed.or(done.owed);

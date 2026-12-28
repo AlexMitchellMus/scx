@@ -28,8 +28,14 @@ fn the_definition_owns_three_items_and_both_uses_place_them() {
         origin: Point3::new(2.0, 3.0, 0.0),
         direction: at([0.0; 3]).z(),
     };
-    for edition in [Ap242Edition::Second, Ap242Edition::Third] {
+    for edition in [
+        Ap242Edition::First,
+        Ap242Edition::Second,
+        Ap242Edition::Third,
+        Ap242Edition::Fourth,
+    ] {
         let opts = WriteOptions::default().in_edition(edition);
+        let mut texts = Vec::new();
         for z in [2.0, 1.0] {
             let assembly = Part {
                 name: "pair",
@@ -99,7 +105,14 @@ fn the_definition_owns_three_items_and_both_uses_place_them() {
             assert_eq!(line.name(), "AXIS1_PLACEMENT");
             assert_eq!(coords(&ex, rid(&line.params()[1])), [2.0, 3.0, 0.0]);
             assert_eq!(coords(&ex, rid(&line.params()[2])), [0.0, 0.0, 1.0]);
+            texts.push(text);
         }
+        // Moving the plane changes its origin's record and nothing else of the file.
+        assert_eq!(texts[0].lines().count(), texts[1].lines().count());
+        let lines = texts[0].lines().zip(texts[1].lines());
+        let changed: Vec<_> = lines.filter(|(a, b)| a != b).collect();
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert!(changed[0].0.contains("CARTESIAN_POINT"), "{changed:?}");
     }
 }
 
@@ -224,4 +237,122 @@ fn the_pmi_axis_and_the_child_share_the_files_construction_limit() {
     let refused = WriteError::ConstructionLimit { part: 1, item: 0 };
     assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(), refused);
     assert_eq!(run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(), refused);
+}
+
+/// An item as its kind, name and numbers: a plane's origin, normal and x axis, an axis's origin
+/// and direction, a point's position.
+type Listed = (ConstructionKind, String, Vec<V>);
+
+/// The items of the file's one part, as its records state them.
+fn listed(text: &str) -> Vec<Listed> {
+    let (ex, imp) = read_back(text);
+    assert!(imp.built.is_empty());
+    let tree = imp.read.products;
+    let items = tree.construction.iter().map(|item| {
+        assert_eq!(item.part, Some(0));
+        let p = get(&ex, item.entity).params();
+        let numbers = match item.kind {
+            ConstructionKind::Surface => {
+                let (o, z, x) = placement(&ex, rid(&p[1]));
+                vec![o, z, x]
+            }
+            ConstructionKind::Placement => {
+                vec![coords(&ex, rid(&p[1])), coords(&ex, rid(&p[2]))]
+            }
+            ConstructionKind::Point => vec![coords(&ex, item.entity)],
+            kind => panic!("{kind:?}"),
+        };
+        (item.kind, item.name.clone(), numbers)
+    });
+    items.collect()
+}
+
+/// The items `listed` gave, as the writer takes them.
+fn given(list: &[Listed]) -> Vec<Construction<'_>> {
+    let point = |v: V| Point3::new(v[0], v[1], v[2]);
+    let items = list.iter().map(|(kind, name, n)| match kind {
+        ConstructionKind::Surface => Construction::Plane {
+            name,
+            frame: frame(n[0], n[1], n[2]),
+        },
+        ConstructionKind::Placement => Construction::Axis {
+            name,
+            origin: point(n[0]),
+            direction: Vec3::new(n[1][0], n[1][1], n[1][2]).normalized().unwrap(),
+        },
+        _ => Construction::Point {
+            name,
+            position: point(n[0]),
+        },
+    });
+    items.collect()
+}
+
+fn alone(construction: Vec<Construction<'_>>) -> String {
+    let part = Part {
+        name: "layout",
+        construction,
+        ..Part::default()
+    };
+    let file = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+    file.into_parts().0.text
+}
+
+/// Read, written and read again, the list is the same, also off the axes, with a quote in a
+/// name and with no name. The first read is held to the numbers given.
+#[test]
+fn a_list_read_and_written_again_reads_the_same() {
+    let (z, x) = (
+        [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0],
+        [6.0 / 7.0, 2.0 / 7.0, -3.0 / 7.0],
+    );
+    let want: Vec<Listed> = vec![
+        (
+            ConstructionKind::Surface,
+            "tilted 'A'".into(),
+            vec![[1.0, -2.0, 0.125], z, x],
+        ),
+        (
+            ConstructionKind::Placement,
+            "back".into(),
+            vec![[5.0, 0.0, -7.5], [0.0, -0.6, -0.8]],
+        ),
+        (
+            ConstructionKind::Point,
+            String::new(),
+            vec![[1e-3, 2e4, -1.0 / 3.0]],
+        ),
+    ];
+    let same = |a: &[Listed], b: &[Listed]| {
+        assert_eq!(a.len(), b.len());
+        for ((kind, name, n), (kind_b, name_b, m)) in a.iter().zip(b) {
+            assert_eq!((kind, name, n.len()), (kind_b, name_b, m.len()));
+            for (u, v) in n.iter().flatten().zip(m.iter().flatten()) {
+                // The unit vectors are made unit again on each way: a rounding or two.
+                close(*u, *v, 1e-15);
+            }
+        }
+    };
+    let first = listed(&alone(given(&want)));
+    same(&first, &want);
+    same(&listed(&alone(given(&first))), &first);
+}
+
+/// A stop is heard before the next item: the bad one after it is not reached.
+#[test]
+fn a_stop_ends_the_list() {
+    let bad = Construction::Point {
+        name: "pin",
+        position: Point3::new(f64::NAN, 0.0, 0.0),
+    };
+    let part = Part {
+        construction: vec![bad],
+        ..Part::default()
+    };
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    stop.set();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let err = write(&[part], 0, &WriteOptions::default(), &mut cx).unwrap_err();
+    assert!(matches!(err, WriteError::Cancelled), "{err:?}");
 }

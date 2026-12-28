@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Supplemental geometry of a part, in its own frame (CAx-IF Supplemental Geometry 1.3).
 
+use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_p21::exchange::{Instance, Param};
@@ -76,12 +77,16 @@ pub(super) fn write(
     items: &[Construction<'_>],
     shape: u64,
     ctx: u64,
+    stop: &Stop,
 ) -> Result<(), WriteError> {
     if items.is_empty() {
         return Ok(());
     }
     let mut ids = Vec::with_capacity(items.len());
     for (item, entry) in items.iter().enumerate() {
+        if stop.is_set() {
+            return Err(WriteError::Cancelled);
+        }
         ids.push(entry.write(w).map_err(|error| WriteError::Construction {
             part,
             item,
