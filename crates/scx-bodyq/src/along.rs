@@ -1518,6 +1518,9 @@ impl Field {
     }
 }
 
+/// Asked for the units of a step before it is worked: a caller's budget and stop, or nothing.
+pub(crate) type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), BodyqError>;
+
 impl<'a> Side<'a> {
     /// Face `fin.face`'s use of `edge` read through its NURBS form ([`NetUse`]): its
     /// pcurve on the face's net, its natural normal times `sign`. `Unsupported` for a face
@@ -1528,32 +1531,49 @@ impl<'a> Side<'a> {
         fin: scx_brep::Fin,
         sign: f64,
     ) -> Result<Self, BodyqError> {
+        Self::net_paid(body, edge, fin, sign, &mut |_| Ok(()))
+    }
+
+    /// [`Side::net`], `pay` asked before each step of what it walks: the face's uses up to the edge's,
+    /// the lines of the face's form and the pieces of the pcurve.
+    pub(crate) fn net_paid(
+        body: &'a Brep,
+        edge: EdgeId,
+        fin: scx_brep::Fin,
+        sign: f64,
+        pay: Pay<'_>,
+    ) -> Result<Self, BodyqError> {
         let nurbs = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
             at: Entity::Face(fin.face),
         });
-        let surface =
-            body.face(fin.face)
-                .map(scx_brep::Face::surface)
-                .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
-                    entity: Entity::Face(fin.face),
-                }))?;
-        let net = Form::of(surface).ok_or(nurbs)?;
-        let e = body
-            .edge(edge)
-            .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+        let face = (body.face(fin.face)).ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(fin.face),
+        }))?;
+        pay(Form::lines_most(face.surface()))?;
+        let net = Form::of(face.surface()).ok_or(nurbs)?;
+        if body.edge(edge).is_none() {
+            return Err(BodyqError::Refused(BodyqRefusal::NoEntity {
                 entity: Entity::Edge(edge),
-            }))?;
-        let (pcurve, interval) = e
-            .uses()
-            .find(|u| u.fin() == fin)
-            .and_then(|u| match u.geom() {
-                UseGeom::Pcurve { curve, interval } => Some((curve, *interval)),
-                UseGeom::Point(_) => None,
-            })
-            .ok_or(nurbs)?;
-        Ok(Side::Net(NetUse::new(
-            net, pcurve, interval, fin.sense, sign,
-        )))
+            }));
+        }
+        let mut on = None;
+        'loops: for l in face.loops() {
+            pay(1)?;
+            for u in l.uses() {
+                pay(1)?;
+                if u.edge().id() == edge && u.fin() == fin {
+                    on = Some(u);
+                    break 'loops;
+                }
+            }
+        }
+        let Some(UseGeom::Pcurve { curve, interval }) = on.map(scx_brep::Use::geom) else {
+            return Err(nurbs);
+        };
+        let mut pay = |n| pay(n);
+        Ok(Side::Net(NetUse::paid(
+            net, curve, *interval, fin.sense, sign, &mut pay,
+        )?))
     }
 }
 

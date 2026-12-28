@@ -98,6 +98,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void outward fills the void in (inward fixed by #32578).
+- [`strip-beside-a-flush-notch-shelled-refused`](#strip-beside-a-flush-notch-shelled-refused): a closed shell of a block with a notch a hair clear of its side is refused; scx builds it.
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
@@ -2020,6 +2021,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe): `Err(NoEffect)`.
 - scx: the wall is a procedural revolution; it is continued along its generator by a quarter of its span each way, then offset as the revolution of its offset meridian, which meets both end planes: built to the truth within 1e-8 relative. Test: `crates/scx-local/tests/move_faces.rs`, `a_revolved_parabola_wall_offset_in_runs_on_past_its_ends`.
 - Evidence: research 88, "PF2964 as built"; umbrella-scan-1 (PF2959).
+
+### `strip-beside-a-flush-notch-shelled-refused`
+
+**A block with a blind half-round notch 5e-5 or more clear of its side is refused a closed shell.**
+
+- Input: a block 20 x 20 x 10, a half bore of radius 1.5 out of its front edge from z 6 up, 1e-4 and 1e-3 clear of the side, shelled closed by 0.1 and 1.2; 5e-5, 0.01 and 0.1 clear by 1.2.
+- Truth: closed form, the block's void less the bore grown by the wall where it reaches past the moved side and front. 1643.862721 at 1e-5 clear, wall 1.2.
+- solidcore (`scx-lab-pin`): `OffsetRefused` at all of these. It builds 0, 1e-6, 1e-5 and 1.01e-5 clear at both walls, and 1.2e-5 and 2e-5 at 1.2; those at 1e-5 and 1.01e-5 agree with the closed form.
+- scx: builds all of these at the closed form, Full clean; those whose strip the cut takes away since row `PF11003`.
+- Evidence: research 88, "PF11003 as built"; scx-offset `tests/flush_notch.rs`.
 
 ### `slot-loft-shell-tangent-corner-ends-refused`
 

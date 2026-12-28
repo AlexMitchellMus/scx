@@ -60,6 +60,19 @@ impl<'a> Form<'a> {
         }
     }
 
+    /// No fewer than the lines [`Form::of`] lists of `surface` and one reading of the form looks
+    /// through: what a caller pays before the two.
+    pub(crate) fn lines_most(surface: &Surface) -> usize {
+        if let Surface::Procedural(p) = surface
+            && p.exact_net().is_none()
+        {
+            return p.pieces_most();
+        }
+        (surface.exact_net()).map_or(0, |n| {
+            n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len()
+        })
+    }
+
     /// Whether a caller that proves or samples ([`crate::proof_reads`]) is to prove along
     /// `surface`: it has a form and is no screw's sweep, whose edges such a caller samples and
     /// owes, as it did before a sweep had one. One that asks for the proof gets it.

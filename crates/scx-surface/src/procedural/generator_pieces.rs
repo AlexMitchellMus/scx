@@ -207,6 +207,20 @@ impl Profile {
         }
     }
 
+    /// No fewer than the lines [`Profile::pieces`] lists, counted without listing them.
+    fn pieces_most(&self) -> usize {
+        match &self.shape {
+            Shape::Closed(Closed::Line { .. }) => 2,
+            Shape::Closed(Closed::Conic { .. }) => {
+                let past = 1.0 + 2.0 * TURN.span();
+                // four quarters a turn, and the ends
+                (4.0 * (self.range.max() - self.range.min() + 2.0 * past)).ceil() as usize + 2
+            }
+            Shape::Nurbs(n) => 3 * n.knots().len() + 2,
+            Shape::Meridian(m) => m.source().knots().len() + 2,
+        }
+    }
+
     /// [`Profile::pieces`] of a generator that does not repeat, a stored list not copied.
     fn lines(&self) -> Lines<'_> {
         match &self.shape {
@@ -300,6 +314,20 @@ impl Procedural {
                 Motion::Path(_) => None,
             },
             _ => None,
+        }
+    }
+
+    /// No fewer than the lines [`Procedural::pieces`] makes a list of, counted without making it:
+    /// what a caller pays before it asks for them. A list looked up where it is stored counts 0.
+    #[must_use]
+    pub fn pieces_most(&self) -> usize {
+        match &self.def {
+            Definition::DraftWall(w) => w.profile.pieces_most(),
+            Definition::Sweep(s) => match (&s.motion, &s.profile.shape) {
+                (Motion::Screw(_), Shape::Closed(Closed::Conic { .. })) => s.profile.pieces_most(),
+                _ => 0,
+            },
+            _ => 0,
         }
     }
 
