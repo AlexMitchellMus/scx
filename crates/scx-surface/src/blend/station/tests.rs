@@ -2190,6 +2190,32 @@ fn a_turn_told_far_from_zero_is_not_closed() {
     }
 }
 
+/// Row PF11352, t2's ellipse (1372X): semi-axes 1 and 0.00025, a turn from `2^50` on, 0.033 of it left
+/// open near the end of the long axis. There the curve is slow at its start and leaves 5.5e-4 mm
+/// open: neither end is a crossing, though the start is 1.9e-6 off the plane. The one inside the
+/// span is on the far side.
+#[test]
+fn a_slender_ellipse_is_not_closed_by_its_slow_end() {
+    use core::f64::consts::TAU;
+    let (high, a) = (536_870_912.0, 1_125_899_906_842_624.0 + 19325.0 / 4.0);
+    let (mut lead, flat, _) = ring_lead(0, 0.0, [a, a + TAU]);
+    let frame = Frame::new(Point3::new(0.0, high, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let [long, short] = [1.0, 0.00025].map(Length::from_mm);
+    lead.seam =
+        Curve::Ellipse(scx_curve::Ellipse::new(frame, long, short, Sense::Forward).unwrap());
+    let [p, q] = lead.span.map(|t| lead.seam.point(t));
+    assert!((p.x - q.x).abs() > 5.5e-4 && p.x > 0.9, "{p:?} {q:?}");
+    let at = high - 1.0 / 524_288.0;
+    let c = Vec3::new(0.5, at, 0.0);
+    let off = [p, q].map(|x| x.y - at);
+    assert!(off[0] > 0.0 && off[0] < 2e-6 && off[1] < 0.0, "{off:?}");
+    for d in [Vec3::Y, -Vec3::Y] {
+        let met = super::seam_met(&lead, &flat, 0.0, c, d, Point2::new(1.5, at));
+        let (x, _) = met.unwrap().unwrap();
+        assert!(x.x < -0.9, "{x:?}");
+    }
+}
+
 /// Row PF11352, t2's net (1372F): a square's quadratic, its control points repeated, on knots `2^40 +
 /// i` but for the eighth, `2^-10` later. Its ends stand 2.4e-4 apart, and the plane between them
 /// crosses it once, on the far side. A NURBS seam is read over its span alone, as it always was.
