@@ -222,7 +222,18 @@ pub(super) trait Walk {
                 out.push(q);
                 last = q;
                 x = nx;
-                step *= 1.5;
+                // Sag and lift grow roughly as the square of the step. Growing a full
+                // step by half, then halving on failure, leaves only three quarters
+                // of that step (#2385). Aim at nine tenths of the bar next time.
+                // Keep the old growth where a crossing needs a separate reserve.
+                // Let a step too small to move the point grow again as well.
+                // This only proposes a step: the bounds above still decide it.
+                let used = b.on[0].max(b.on[1]).max(b.to);
+                step *= if self.told() && used > 0.0 && d != Vec3::ZERO {
+                    (0.9 * self.bar() / used).sqrt().clamp(1.0, 1.5)
+                } else {
+                    1.5
+                };
             } else {
                 step = 0.5 * (nx - x);
                 if step.abs() < min {

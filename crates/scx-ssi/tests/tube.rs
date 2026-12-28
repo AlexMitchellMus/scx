@@ -277,6 +277,68 @@ fn tangent_node_splits() {
     assert_eq!(at_node, 4);
 }
 
+/// #2385: the cylinder touches the outside equator and cuts back through the
+/// inside one. Every extra span on the four arms is a knot for the check and
+/// for integration, even far from the node. Count spans, not elapsed time.
+#[test]
+fn the_arms_at_an_outer_node_use_their_span_allowance() {
+    let ring = torus(world(), 12.0, 2.0, Sense::Forward, [0.0, TAU], [0.0, TAU]);
+    let tol = Resolution::DEFAULT.zone().mm();
+    let bar = Resolution::DEFAULT.approx().mm();
+    for x in [-5.0, 5.0] {
+        let wall = post(x, 0.0, 9.0, Sense::Forward);
+        let Answer::Traced(t) = ask(&ring, &wall, tol) else {
+            panic!("expected a crossing node at offset {x}");
+        };
+        assert!(t.owed.is_none() && t.touches.is_empty());
+        let mut nodes = t.nodes.iter().filter(|n| n.kind == NodeKind::Crossing);
+        let node = nodes.next().unwrap();
+        assert!(nodes.next().is_none());
+        assert!((node.point - p(x.signum() * 14.0, 0.0, 0.0)).length() <= 1e-12);
+        let mut arms = 0;
+        let mut spans = 0;
+        let mut reaches = [[false; 2]; 2];
+        for b in &t.branches {
+            let Ends::Open { start, end } = b.ends else {
+                panic!("unexpected closed branch at offset {x}");
+            };
+            for e in [start, end] {
+                if let End::Node(i) = e {
+                    arms += usize::from(t.nodes[i].kind == NodeKind::Crossing);
+                }
+            }
+            let CurveBound::ToIntersection(bound) = b.certificate.curve else {
+                panic!("missing intersection bound at offset {x}");
+            };
+            assert!(bound.mm() <= bar);
+            let edge = Curve::Nurbs(b.curve.clone());
+            for w in b.curve.knots().windows(2).filter(|w| w[0] < w[1]) {
+                spans += 1;
+                let mid = 0.5 * (w[0] + w[1]);
+                let q = edge.point(mid);
+                let rho = hypot(q.x, q.y);
+                // All four arms have to reach the inside of the tube.
+                if rho < 11.0 {
+                    reaches[usize::from(q.y > 0.0)][usize::from(q.z > 0.0)] = true;
+                }
+                assert!((hypot(rho - 12.0, q.z) - 2.0).abs() <= bound.mm());
+                assert!((hypot(q.x - x, q.y) - 9.0).abs() <= bound.mm());
+                for (i, side) in [&ring, &wall].into_iter().enumerate() {
+                    let OnSurface::Within(limit) = b.certificate.on_surface[i] else {
+                        panic!("expected a bounded spline trim");
+                    };
+                    assert!(limit.mm() <= bar);
+                    let uv = b.pcurves[i].point(mid);
+                    assert!((side.surface.point(uv) - q).length() <= limit.mm());
+                }
+            }
+        }
+        assert_eq!(arms, 4);
+        assert_eq!(reaches, [[true; 2]; 2]);
+        assert!(spans <= 9_000, "{spans} spans at offset {x}");
+    }
+}
+
 /// Outside the torus, touching the outer equator: one touch, no curve.
 #[test]
 fn single_tangent_point() {
