@@ -175704,3 +175704,17 @@ line with a flat triangle and past its end is at its distance, where both copies
 - Turned back, 1,793 of the turned bodies give the first one. 123 are refused, none is wrong: they end in the ordinary local edit, for the most part where an edge vanishes.
 - A ball kept as nets with promotion off is as before in the 6,832 of 12,000 edits compared; the run was stopped there by time.
 - solidcore refuses the tilts asked: docs/12 `walls-moved-past-a-recess-at-a-ridge-refused`.
+
+## PF10987 as built (12-28), #1101: two separate flats leave a round bar in one edit
+
+- `end::paired` closes the flat that goes by the plan for a single flat. The other then takes that plan on the closed bar, or moves as it is. `flat::apart` decides it first: the first flat misses both end disks at its target, and the deepest cuts of the two strokes have a common separating direction at both ends.
+- Ours on top: flats that face each other were turned away before the plan was read, and a wall written as nets was not looked at, though either flat alone could leave. The circles of the rims now give the cylinder for the test; the single plan proves the nets to be that cylinder, as before.
+- Counted against the disk less its segments: 29,052 edits, 9,486 right before and after, 10,297 refused before and right now (9,002 without the opposite flats), none lost, volumes to 3.8e-6 mm3 (the sliver of a flat gone within the resolution). Every gained body has the faces, edges, history and number of warnings that moving one after the other gives. On a turned bar the edges left when both go depend on which goes first; the pair takes them in the order of their ids.
+- Turned in space, two flats 75 degrees apart sent 1e-5 to 1e-3 past the wall gave a body 114 mm3 larger than the bar, without a warning. They give the bar.
+- **Exactly the resolution stays (D190).** One test, `Wall::thinner`, says in `apart` and in the single plan that a flat is gone: its height, from above, plus the roundoff of the stored points it is read from, is under 1e-5 mm. A plane asked for at 9 + (1 - 1e-5) on a bar of 10 is stored where 9.9999999996e-6 is left, so a strict comparison alone would drop it. A flat moved alone stays too; before, it went with a warning.
+- Where a flat of exactly that height stays, the cut must find its edges. On a bar leaning by 0.01 to 0.04 it does not, and with both flats left there on a wall of nets it does not either: refused, as before.
+- Counted again round that limit, 1e-9 to each side: 10,512 edits, 2,913 gained, no volume lost. In a pair `main` kept every flat it built, however thin: 1,282 edits now lose one under 1e-5, and say so. The same on a turned bar, 1e5 mm out, and on 318 edits of a wall of nets.
+- Flats that meet or all but touch (up to 1e-6 rad) go by another route. It still drops one of exactly 1e-5 in 203 of those edits, as before (PF10945).
+- The records of the first step are read once for the second flat (`kept_index`), each entry charged and polled.
+- Left: three flats moved in one selection past a contact are refused, one after the other they build. Flats whose cuts would meet on the way stay refused.
+- solidcore builds up to the first contact and exactly there, and refuses beyond: docs/12 `two-flats-moved-past-a-round-bar-refused`.
