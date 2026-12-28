@@ -244,6 +244,7 @@ mod thin_intersect;
 mod thin_lens;
 mod thin_ring;
 mod thin_ring_slant_cut;
+mod thin_trims;
 mod thin_wall;
 mod tight_ring_slant_cut;
 mod tilt_area;
