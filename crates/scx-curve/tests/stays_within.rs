@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -140,6 +141,43 @@ fn a_walk_gives_the_hull_and_ends_with_its_budget_or_a_stop() {
         true
     });
     assert_eq!((cut, n), (Err(CurveError::Stopped), 3));
+}
+
+/// [`Curve::near_segment`] halves a piece whose hull reaches too far, and pays for the cuts
+/// before they are listed and for each piece before its hull is made.
+#[test]
+fn near_a_segment_is_told_by_halving_and_paid_for_before() {
+    // a parabola: its middle pole 1 off the segment, its middle 0.5
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+    let bow = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap()));
+    let ends = [Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)];
+    let (over, go) = (Extent1d::new(0.0, 1.0).unwrap(), Stop::new());
+    let near = |radius| bow.near_segment(&over, ends, radius, &mut Budget::unlimited(), &go);
+    assert!(near(1.1).unwrap().is_some_and(|d| (1.0..1.1).contains(&d)));
+    assert!(near(0.6).unwrap().is_some_and(|d| (0.5..0.6).contains(&d)));
+    assert_eq!(near(0.49), Ok(None));
+    assert_eq!(near(f64::NAN), Ok(None));
+
+    // a long one: 13 knots inside, two ends, 14 pieces, none halved
+    let (c, over) = (zigzag(TOL), Extent1d::new(0.1, 0.9).unwrap());
+    let ends = [
+        Point3::new(VERTEX.x, VERTEX.y, VERTEX.z - 1.0),
+        Point3::new(VERTEX.x, VERTEX.y, VERTEX.z + 1.0),
+    ];
+    let mut all = Budget::unlimited();
+    let whole = c.farthest_from_segment(0.1, 0.9, ends[0], ends[1]);
+    assert_eq!(c.near_segment(&over, ends, 1.0, &mut all, &go), Ok(whole));
+    assert_eq!(all.used(), 29);
+    for (limit, used) in [(0, 15), (14, 15), (15, 16), (28, 29)] {
+        let mut budget = Budget::new(limit);
+        let cut = c.near_segment(&over, ends, 1.0, &mut budget, &go);
+        assert_eq!(cut, Err(CurveError::Exhausted(Exhausted { limit })));
+        assert_eq!(budget.used(), used);
+    }
+    go.set();
+    let cut = c.near_segment(&over, ends, 1.0, &mut Budget::unlimited(), &go);
+    assert_eq!(cut, Err(CurveError::Stopped));
 }
 
 /// A piece with no hull has been paid for, with those before it.

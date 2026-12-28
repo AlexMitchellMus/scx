@@ -12,14 +12,14 @@
 //! divide the straight section at the same vertex before folding. A remaining face
 //! still needs the ordinary certified signed area in the loop walk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::Contact;
 use scx_surface::{Plane, Surface, Torus};
@@ -32,6 +32,147 @@ use crate::geom::Side;
 use crate::mouth::Pinch;
 
 type Face = (Side, FaceId);
+
+/// How many entries of a list are looked at for one unit: a section, a cut or a fin is a few
+/// words, where a unit is about a surface's enclosure.
+const ENTRIES: u64 = 64;
+
+/// The entries looked at so far, whatever list they are in. Each block of [`ENTRIES`] is paid
+/// for, and the stop asked for, before its first is read. The first block is free.
+struct Reads<'r> {
+    seen: u64,
+    budget: &'r mut Budget,
+    stop: &'r Stop,
+}
+
+impl<'r> Reads<'r> {
+    const fn new(budget: &'r mut Budget, stop: &'r Stop) -> Self {
+        Self {
+            seen: 0,
+            budget,
+            stop,
+        }
+    }
+
+    /// Asked before `n` more entries are read.
+    fn read(&mut self, n: usize) -> Result<(), BooleanError> {
+        let blocks = |seen: u64| seen.div_ceil(ENTRIES).max(1);
+        let after = self.seen.saturating_add(n as u64);
+        let units = blocks(after) - blocks(self.seen);
+        if units > 0 || self.seen == 0 {
+            self.stop.check()?;
+            self.budget.charge(units)?;
+        }
+        self.seen = after;
+        Ok(())
+    }
+}
+
+/// A torus section on a cutting face, seen from one of its ends.
+struct Arc {
+    ring: FaceId,
+    edge: EdgeId,
+    to: VertexId,
+}
+
+/// The torus sections on one cutting face, by each vertex they end at, in order.
+#[derive(Default)]
+struct Arcs(BTreeMap<VertexId, Vec<Arc>>);
+
+impl Arcs {
+    fn add(&mut self, ring: FaceId, edge: EdgeId, [a, b]: [VertexId; 2]) {
+        self.0.entry(a).or_default().push(Arc { ring, edge, to: b });
+        if a != b {
+            self.0.entry(b).or_default().push(Arc { ring, edge, to: a });
+        }
+    }
+
+    fn at(&self, v: VertexId) -> &[Arc] {
+        self.0.get(&v).map_or(&[], Vec::as_slice)
+    }
+
+    /// The rings with a section at both `ends`, ascending.
+    fn rings(
+        &self,
+        ends: [VertexId; 2],
+        reads: &mut Reads<'_>,
+    ) -> Result<BTreeSet<FaceId>, BooleanError> {
+        let [first, last] = ends.map(|v| self.at(v));
+        let mut found = [BTreeSet::new(), BTreeSet::new()];
+        if !first.is_empty() && !last.is_empty() {
+            for (set, list) in found.iter_mut().zip([first, last]) {
+                for arc in list {
+                    reads.read(1)?;
+                    set.insert(arc.ring);
+                }
+            }
+        }
+        let [first, last] = found;
+        Ok(first.intersection(&last).copied().collect())
+    }
+
+    /// The sections of `ring` from `ends[0]` to `ends[1]`: the one that joins them, else the
+    /// only way along them, each vertex inside it one that
+    /// `passes`. `None` where
+    /// there is none.
+    fn chain(
+        &self,
+        ring: FaceId,
+        ends: [VertexId; 2],
+        passes: impl Fn(VertexId) -> bool,
+        reads: &mut Reads<'_>,
+    ) -> Result<Option<Vec<EdgeId>>, BooleanError> {
+        let starts = self.at(ends[0]);
+        let mut only = None;
+        let mut several = false;
+        for arc in starts {
+            reads.read(1)?;
+            if arc.ring != ring {
+                continue;
+            }
+            if arc.to == ends[1] {
+                return Ok(Some(vec![arc.edge]));
+            }
+            several |= only.is_some();
+            only = Some(arc);
+        }
+        let (Some(mut arc), false) = (only, several) else {
+            return Ok(None);
+        };
+        let mut chain = vec![arc.edge];
+        while arc.to != ends[1] {
+            reads.read(1)?;
+            // Two sections end here, so the walk never comes back to a vertex but the first.
+            if arc.to == ends[0] || !passes(arc.to) {
+                return Ok(None);
+            }
+            let next = self.at(arc.to).iter();
+            let Some(on) = next.filter(|a| a.ring == ring).find(|a| a.edge != arc.edge) else {
+                return Ok(None);
+            };
+            arc = on;
+            chain.push(arc.edge);
+        }
+        Ok(Some(chain))
+    }
+}
+
+/// What meets at the vertices of the cutting faces: how many ends of each face's cuts, by
+/// whatever wall, and whether an operand's edge is divided there.
+#[derive(Default)]
+struct Meeting {
+    cuts: BTreeMap<Face, BTreeMap<VertexId, usize>>,
+    split: BTreeSet<VertexId>,
+}
+
+impl Meeting {
+    /// Whether a chain on the face passes through `v`: an operand's edge is divided there (the
+    /// ring's seam), and the chain's own two sections are all the cuts of the face that
+    /// end there. Another wall's cut would branch the face there.
+    fn passes(&self, on: Face, v: VertexId) -> bool {
+        self.split.contains(&v) && self.cuts.get(&on).and_then(|c| c.get(&v)) == Some(&2)
+    }
+}
 
 /// The inside branch of the tube, measured from its tangent plane. The section is a
 /// graph over the straight cut. At distance s along it from the axis's projection,
@@ -84,6 +225,11 @@ impl Strip {
             minor,
             error,
         })
+    }
+
+    /// [`Self::height`], `None` where it is not below `zone`: a strip exactly as high stays (D190).
+    fn below(&self, a: Point3<Ivl>, b: Point3<Ivl>, zone: f64) -> Option<f64> {
+        self.height(a, b).filter(|&h| h < zone)
     }
 
     /// The least radius is at the closest approach to the axis, possibly inside
@@ -152,8 +298,10 @@ impl Build<'_> {
         if self.sections.len() < 2 || Side::BOTH.iter().all(|&s| kept(s).is_none()) {
             return Ok(());
         }
-        let mut arcs: BTreeMap<Face, BTreeMap<FaceId, Vec<_>>> = BTreeMap::new();
+        let reads = &mut Reads::new(budget, stop);
+        let mut arcs: BTreeMap<Face, Arcs> = BTreeMap::new();
         for (s, &edge) in ff.sections.iter().zip(&self.sections) {
+            reads.read(1)?;
             if s.contact != Contact::Transversal || self.folded.binary_search(&edge).is_ok() {
                 continue;
             }
@@ -170,17 +318,15 @@ impl Build<'_> {
                 continue;
             }
             if let Some(ends) = self.geometry(edge).map(|g| g.ends) {
-                arcs.entry(cut)
-                    .or_default()
-                    .entry(ring)
-                    .or_default()
-                    .push((edge, ends));
+                arcs.entry(cut).or_default().add(ring, edge, ends);
             }
         }
         if arcs.is_empty() {
             return Ok(());
         }
+        let mut meeting: Option<Meeting> = None;
         for (i, s) in ff.sections.iter().enumerate() {
+            reads.read(1)?;
             if s.contact != Contact::Transversal || !matches!(s.curve, Curve::Line(_)) {
                 continue;
             }
@@ -189,39 +335,38 @@ impl Build<'_> {
             };
             let [a, b] = s.faces;
             for (on, other) in [((Side::A, a), (Side::B, b)), ((Side::B, b), (Side::A, a))] {
-                let (Some(rings), Some(inside)) = (arcs.get(&on), kept(on.0)) else {
+                let (Some(list), Some(inside)) = (arcs.get(&on), kept(on.0)) else {
                     continue;
                 };
-                for (&ring, parts) in rings {
-                    stop.check()?;
-                    budget.charge(1 + parts.len() as u64)?;
+                let Some(ends) = self.geometry(edge).map(|g| g.ends) else {
+                    continue;
+                };
+                if ends[0] == ends[1] || self.folded.binary_search(&edge).is_ok() {
+                    continue;
+                }
+                for ring in list.rings(ends, reads)? {
+                    let meeting = match &mut meeting {
+                        Some(m) => m,
+                        none => none.insert(self.meeting(arcs.keys(), reads)?),
+                    };
+                    let passes = |v| meeting.passes(on, v);
+                    let Some(chain) = list.chain(ring, ends, passes, reads)? else {
+                        continue;
+                    };
                     let line = Listed {
                         edge,
                         on,
                         other,
                         faces: s.faces,
                     };
-                    let Some(spans) = self.strip(&line, ring, inside, parts, budget, stop)? else {
+                    let Some(spans) = self.strip(&line, ring, inside, chain, reads)? else {
                         continue;
                     };
                     let apart = spans.iter().filter(|p| p.gap.is_none()).count();
                     if apart == spans.len() || (apart > 0 && mixed == Mixed::Left) {
                         continue;
                     }
-                    let mut current = edge;
-                    for (i, span) in spans.iter().enumerate() {
-                        let part = current;
-                        // Never split at a vertex of a retained arc away from the flat.
-                        if let Some(next) = spans.get(i + 1)
-                            && (span.gap.is_some() || next.gap.is_some())
-                        {
-                            current = self.cut_section(&line, part, span.chord.max(), span.end)?;
-                        }
-                        if let Some(d) = span.gap {
-                            self.fold(part, span.edge)?;
-                            record_gap(&mut self.draft, span.edge, d)?;
-                        }
-                    }
+                    self.fold_strip(&line, &spans, meeting, reads)?;
                     break;
                 }
             }
@@ -229,14 +374,100 @@ impl Build<'_> {
         Ok(())
     }
 
+    /// What meets at the vertices of the cutting faces `on`, each list read once.
+    fn meeting<'f>(
+        &self,
+        on: impl Iterator<Item = &'f Face>,
+        reads: &mut Reads<'_>,
+    ) -> Result<Meeting, BooleanError> {
+        let mut found = Meeting::default();
+        for face in on {
+            let list = self.cut.get(face).map_or(&[][..], Vec::as_slice);
+            let count = found.cuts.entry(*face).or_default();
+            for &edge in list {
+                reads.read(1)?;
+                for v in self.geometry(edge).into_iter().flat_map(|g| g.ends) {
+                    *count.entry(v).or_default() += 1;
+                }
+            }
+        }
+        for pieces in self.edges.values() {
+            reads.read(1)?;
+            for piece in pieces {
+                reads.read(1)?;
+                found.split.extend(piece.ends);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Folds the parts of `line` proved within the resolution, `line` cut between a part that
+    /// is and one that is not. Each fold and cut looks through the draft's lists of cuts, paid
+    /// for before it.
+    fn fold_strip(
+        &mut self,
+        line: &Listed,
+        spans: &[Span],
+        meeting: &mut Meeting,
+        reads: &mut Reads<'_>,
+    ) -> Result<(), BooleanError> {
+        // a cut adds a few entries
+        let entries = self.cut_entries(reads)? + 8 * spans.len();
+        let mut current = line.edge;
+        for (i, span) in spans.iter().enumerate() {
+            let part = current;
+            // Never split at a vertex of a retained arc away from the flat.
+            if let Some(next) = spans.get(i + 1)
+                && (span.gap.is_some() || next.gap.is_some())
+            {
+                reads.read(entries)?;
+                current = self.cut_section(line, part, span.chord.max(), span.end)?;
+                for face in [line.on, line.other] {
+                    if let Some(count) = meeting.cuts.get_mut(&face) {
+                        *count.entry(span.end).or_default() += 2;
+                    }
+                }
+            }
+            if let Some(d) = span.gap {
+                let ends = self.geometry(part).map(|g| g.ends);
+                reads.read(entries)?;
+                self.fold(part, span.edge)?;
+                record_gap(&mut self.draft, span.edge, d)?;
+                // The torus's edge stands in for the part on the flat, and was on the cutting
+                // face before.
+                if let Some(count) = meeting.cuts.get_mut(&line.on) {
+                    for v in ends.into_iter().flatten() {
+                        if let Some(n) = count.get_mut(&v) {
+                            *n = n.saturating_sub(1);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How many entries the lists hold that [`Build::fold`] and [`Build::cut_section`] rewrite.
+    fn cut_entries(&self, reads: &mut Reads<'_>) -> Result<usize, BooleanError> {
+        let mut n = self.cuts.len() + self.sections.len() + self.folded.len() + self.made.len();
+        for list in self.cut.values() {
+            reads.read(1)?;
+            n += list.len();
+        }
+        for list in self.given.values() {
+            reads.read(1)?;
+            n += list.len();
+        }
+        Ok(n)
+    }
+
     fn strip(
         &self,
         line: &Listed,
         ring: FaceId,
         inside: bool,
-        parts: &[(EdgeId, [VertexId; 2])],
-        budget: &mut Budget,
-        stop: &Stop,
+        chain: Vec<EdgeId>,
+        reads: &mut Reads<'_>,
     ) -> Result<Option<Vec<Span>>, BooleanError> {
         let (side, base) = line.other;
         let body = self.ops.of(side);
@@ -254,18 +485,7 @@ impl Build<'_> {
         };
         // The ring bounds material outside the tube, ending on this flat along
         // their common circle. A neighbouring face at the same height is not enough.
-        if material_back(body, ring)? == (torus.sense().sign() > 0.0)
-            || !g.uses().any(|u| {
-                let e = u.edge();
-                matches!(
-                    e.shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Circle(_),
-                        ..
-                    }
-                ) && e.fins().any(|fin| fin.face == base)
-            })
-        {
+        if material_back(body, ring)? == (torus.sense().sign() > 0.0) {
             return Ok(None);
         }
         let Some(strip) = Strip::new(
@@ -277,7 +497,12 @@ impl Build<'_> {
         ) else {
             return Ok(None);
         };
-        let Some(mut spans) = self.strip_spans(line.edge, parts, &strip) else {
+        if !share_a_circle(body, ring, base, reads)? {
+            return Ok(None);
+        }
+        // one enclosure for each part
+        reads.budget.charge(chain.len() as u64)?;
+        let Some(mut spans) = self.strip_spans(line.edge, chain, &strip) else {
             return Ok(None);
         };
         // Prove the bound on the actual trace, too. The analytic surface alone
@@ -297,45 +522,21 @@ impl Build<'_> {
             let EdgeShape::Curve { curve, interval } = &g.shape else {
                 return Ok(None);
             };
-            let a = span.chord.min();
-            let b = span.chord.max();
-            let (p, q) = if span.forward {
-                (lc.point(a), lc.point(b))
-            } else {
-                (lc.point(b), lc.point(a))
-            };
-            let endpoint = |t, p| curve.point_about(Ivl::from(t), p).norm().hi;
-            let ends = endpoint(interval.min(), p).max(endpoint(interval.max(), q));
-            // Continuity covers every projection between the ends. For a missed
-            // end the corresponding curve endpoint bounds the remaining tail.
             let had = recorded(g.accuracy.as_deref()).map_or(0.0, |a| a.length().mm());
-            span.gap = if ends > zone || !ends.is_finite() {
-                None
-            } else if let Some(d) =
-                curve.farthest_from_segment(interval.min(), interval.max(), p, q)
-                && d <= zone
-            {
-                Some(d.max(ends).max(height).max(had))
-            } else if curve
-                .proved_near(interval, lc, &span.chord, zone, &[], budget, stop)
-                .map_err(|e| curve_error(e, line))?
-            {
-                // A control point outside the zone need not put the curve outside.
-                // The subdivided proof certifies only the requested upper bound.
-                Some(zone.max(had))
-            } else {
-                None
-            };
+            span.gap = trace_gap(
+                (curve, interval),
+                (lc, span),
+                zone,
+                reads.budget,
+                reads.stop,
+            )
+            .map_err(|e| curve_error(e, line))?
+            .map(|d| d.max(height).max(had));
         }
         Ok(Some(spans))
     }
 
-    fn strip_spans(
-        &self,
-        edge: EdgeId,
-        parts: &[(EdgeId, [VertexId; 2])],
-        strip: &Strip,
-    ) -> Option<Vec<Span>> {
+    fn strip_spans(&self, edge: EdgeId, chain: Vec<EdgeId>, strip: &Strip) -> Option<Vec<Span>> {
         let g = self.geometry(edge)?;
         let EdgeShape::Curve {
             curve: Curve::Line(l),
@@ -345,10 +546,6 @@ impl Build<'_> {
             return None;
         };
         let [mut v, last] = g.ends;
-        if v == last || self.folded.binary_search(&edge).is_ok() {
-            return None;
-        }
-        let chain = self.chain(parts, g.ends)?;
         let zone = self.doc.resolution().zone().mm();
         if zone >= strip.minor.lo {
             return None;
@@ -369,13 +566,12 @@ impl Build<'_> {
                 return None;
             }
             let (a, b) = (l.point_over(Ivl::from(from)), l.point_over(Ivl::from(to)));
-            let gap = strip.height(a, b).filter(|&h| h <= zone);
             spans.push(Span {
                 edge,
                 end,
                 chord: Extent1d::new(from, to)?,
                 forward,
-                gap,
+                gap: strip.below(a, b, zone),
             });
             v = end;
             from = to;
@@ -384,14 +580,97 @@ impl Build<'_> {
     }
 }
 
+/// Whether a circle of `ring`'s boundary is `base`'s too.
+fn share_a_circle(
+    body: &Brep,
+    ring: FaceId,
+    base: FaceId,
+    reads: &mut Reads<'_>,
+) -> Result<bool, BooleanError> {
+    let Some(face) = body.face(ring) else {
+        return Ok(false);
+    };
+    for l in face.loops() {
+        reads.read(1)?;
+        for u in l.uses() {
+            reads.read(1)?;
+            let e = u.edge();
+            let EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            for fin in e.fins() {
+                reads.read(1)?;
+                if fin.face == base {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// How far the trace `curve` over `interval` is proved to stand from the part `span` of the
+/// straight section `line`, the ends included. `None` where that is not proved within `zone`.
+///
+/// The hull is measured against the segment between the line's rounded ends. The true part
+/// stands no farther from that segment than its own ends do from their roundings, which is
+/// added. Continuity covers every projection between the ends. For a missed end the
+/// corresponding curve endpoint bounds the remaining tail.
+fn trace_gap(
+    (curve, interval): (&Curve, &Extent1d),
+    (line, span): (&Curve, &Span),
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let mut at = [span.chord.min(), span.chord.max()];
+    if !span.forward {
+        at.reverse();
+    }
+    let rounded = at.map(|t| line.point(t));
+    let (mut ends, mut off) = (0.0_f64, 0.0_f64);
+    for ((s, t), p) in [interval.min(), interval.max()]
+        .into_iter()
+        .zip(at)
+        .zip(rounded)
+    {
+        let on = line.point_about(Ivl::from(t), p);
+        let end = (curve.point_about(Ivl::from(s), p) - on).norm().hi;
+        let on = on.norm().hi;
+        if !(end <= zone && on < zone) {
+            return Ok(None);
+        }
+        ends = ends.max(end);
+        off = off.max(on);
+    }
+    let near = curve.near_segment(interval, rounded, round_down(zone - off), budget, stop)?;
+    Ok(near.map(|d| round_up(d + off).min(zone).max(ends)))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::sync::Arc as Shared;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use scx_brep::{Document, EdgeGeom, VertexRecord};
+    use scx_curve::Line;
+    use scx_num::cert::Proofs;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_testkit::bodies::made::block;
 
-    use super::{Ivl, Plane, Point3, Strip, Torus, Vec3};
+    use super::*;
+    use crate::cells::{Faces, Membership, Rule};
+    use crate::faceface::Section;
+    use crate::geom::Operands;
+    use crate::imprint::Piece;
 
     #[test]
     fn a_height_not_proved_within_the_zone_cannot_fold() {
@@ -420,5 +699,240 @@ mod tests {
         assert!(upper(limit - 1e-8) < zone);
         assert!(upper(limit) > zone);
         assert!(upper(limit + 1e-8) > zone);
+        // exactly as high as the zone is not below it (D190)
+        let clip = Plane::new(Frame::new(Point3::new(5.99, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap());
+        let strip = Strip::new(&ring, &Plane::new(Frame::WORLD), false, &clip, true).unwrap();
+        let ends = [-0.1, 0.1].map(|s| Point3::new(5.99, s, 0.0).map(Ivl::from));
+        let h = strip.height(ends[0], ends[1]).unwrap();
+        assert_eq!(strip.below(ends[0], ends[1], h), None);
+        assert_eq!(strip.below(ends[0], ends[1], h.next_up()), Some(h));
+    }
+
+    fn go() -> (Budget, Stop) {
+        (Budget::unlimited(), Stop::new())
+    }
+
+    fn line(a: Point3, b: Point3) -> Curve {
+        Curve::Line(Line::through(a, b).unwrap())
+    }
+
+    /// Two arcs of one ring meet at `v1`, where the ring's seam ends. With nothing else there
+    /// they are one chain. Another wall's section of the cutting face from `v1` branches it,
+    /// though the ring has two arcs there and the operand's edge is divided there all the same.
+    #[test]
+    fn a_chain_passes_a_seam_but_no_vertex_another_wall_s_cut_ends_at() {
+        let doc = Document::default();
+        let unit = || {
+            let sides = [Length::from_mm(1.0); 3];
+            block(&Frame::WORLD, sides, &doc).unwrap().body
+        };
+        let (a, other) = (unit(), unit());
+        let on = (Side::A, a.faces().next().unwrap().id());
+        let ring = other.faces().next().unwrap().id();
+        for (branch, split) in [(false, true), (true, true), (false, false)] {
+            let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+            let at = [0.0, 1.0, 2.0, 1.0].map(|x| Point3::new(x, x * (2.0 - x), 0.0));
+            let at = [at[0], at[1], at[2], Point3::new(1.0, 5.0, 0.0)];
+            let v = at.map(|p| b.draft.add_vertex(VertexRecord::new(p)).unwrap());
+            let mut cut = |i: usize, j: usize| {
+                let (p, q) = (*at.get(i).unwrap(), *at.get(j).unwrap());
+                let ends = [*v.get(i).unwrap(), *v.get(j).unwrap()];
+                let shape = EdgeShape::Curve {
+                    curve: line(p, q),
+                    interval: Extent1d::new(0.0, (q - p).length()).unwrap(),
+                };
+                let e = b.draft.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+                b.cut.entry(on).or_default().push(e);
+                (e, ends)
+            };
+            // one along the chain, one against it, and the straight section over both
+            let (first, second) = (cut(0, 1), cut(2, 1));
+            cut(0, 2);
+            if branch {
+                cut(1, 3);
+            }
+            if split {
+                let piece = Piece {
+                    edge: EdgeId::from_raw(8),
+                    reversed: false,
+                    shared: false,
+                    t: None,
+                    ends: [v[1], v[3]],
+                };
+                b.edges.insert((Side::B, EdgeId::from_raw(7)), vec![piece]);
+            }
+            let mut arcs = Arcs::default();
+            arcs.add(ring, first.0, first.1);
+            arcs.add(ring, second.0, second.1);
+            let ends = [v[0], v[2]];
+            let (mut budget, stop) = go();
+            let reads = &mut Reads::new(&mut budget, &stop);
+            let meeting = b.meeting([on].iter(), reads).unwrap();
+            // each cut, each operand edge and its piece
+            assert_eq!(reads.seen, 3 + u64::from(branch) + 2 * u64::from(split));
+            let rings = arcs.rings(ends, reads).unwrap();
+            assert_eq!(rings, BTreeSet::from([ring]));
+            let passes = |v| meeting.passes(on, v);
+            let chain = arcs.chain(ring, ends, passes, reads).unwrap();
+            let want = (split && !branch).then(|| vec![first.0, second.0]);
+            assert_eq!(chain, want, "branch {branch}, split {split}");
+        }
+    }
+
+    /// A chain of many arcs is paid for as it is walked, and a stop inside the walk ends it.
+    #[test]
+    fn a_long_chain_ends_with_its_budget_or_a_stop() {
+        let (n, ring) = (500_u32, FaceId::from_raw(1));
+        let mut arcs = Arcs::default();
+        for i in 0..n {
+            let ends = [i, i + 1].map(VertexId::from_raw);
+            arcs.add(ring, EdgeId::from_raw(i), ends);
+        }
+        let ends = [0, n].map(VertexId::from_raw);
+        // What the walk answers, the units it took and the vertices it asked about; a stop is
+        // asked for at the `halt`th.
+        let walk = |limit: u64, halt: u64| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let asked = AtomicU64::new(0);
+            let passes = |_| {
+                if asked.fetch_add(1, Ordering::Relaxed) + 1 == halt {
+                    stop.set();
+                }
+                true
+            };
+            let got = arcs.chain(ring, ends, passes, &mut Reads::new(&mut budget, &stop));
+            (got, budget.used(), asked.into_inner())
+        };
+        let (got, used, _) = walk(u64::MAX, 0);
+        assert_eq!((got.unwrap().unwrap().len(), used), (500, 7));
+        // One block of 64 is free: the start and 63 vertices. Each unit is another 64.
+        for limit in [0, 1, 6] {
+            let (got, _, asked) = walk(limit, 0);
+            assert!(
+                matches!(got, Err(BooleanError::Exhausted { .. })),
+                "{got:?}"
+            );
+            assert_eq!(asked, 63 + 64 * limit, "{limit}");
+        }
+        let (got, _, asked) = walk(u64::MAX, 3);
+        assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        assert_eq!(asked, 63);
+    }
+
+    /// Many sections and no torus among them: they are paid for a block at a time before they
+    /// are read, and a stop asked before ends it with nothing charged.
+    #[test]
+    fn sections_that_make_no_strip_are_paid_for() {
+        let doc = Document::default();
+        let sides = [Length::from_mm(1.0); 3];
+        let made = block(&Frame::WORLD, sides, &doc).unwrap().body;
+        let ops = Operands { a: &made, b: &made };
+        let face = made.faces().next().unwrap().id();
+        let section = Section {
+            faces: [face, face],
+            curve: line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+            t: Extent1d::new(0.0, 1.0).unwrap(),
+            contact: Contact::Transversal,
+            ends: None,
+            pcurves: [None, None],
+            stated: None,
+            gaps: [None, None],
+            near: Length::from_mm(0.0),
+            near_faces: false,
+            sampled: None,
+        };
+        let n = 2 * ENTRIES as usize + 5;
+        let ff = FaceFace {
+            sections: vec![section; n],
+            ..FaceFace::default()
+        };
+        let both = |m| m == Membership::BOTH;
+        let pinch = Pinch::of(&Rule {
+            solid: &both,
+            faces: Faces::Boundary,
+        });
+        let mut b = Build::new(ops, doc, Proofs::Prove);
+        b.sections = vec![made.edges().next().unwrap().id(); n];
+        let mut run = |budget: &mut Budget, stop: &Stop| {
+            b.ring_strips(&ff, pinch, Mixed::Parts, budget, stop)
+        };
+        let (mut budget, stop) = go();
+        run(&mut budget, &stop).unwrap();
+        assert_eq!(budget.used(), 2);
+        for (limit, used) in [(0, 1), (1, 2)] {
+            let mut budget = Budget::new(limit);
+            let e = run(&mut budget, &stop);
+            assert!(matches!(e, Err(BooleanError::Exhausted { .. })), "{e:?}");
+            // the block refused, and none after it
+            assert_eq!(budget.used(), used);
+        }
+        stop.set();
+        let mut budget = Budget::unlimited();
+        let e = run(&mut budget, &stop);
+        assert!(matches!(e, Err(BooleanError::Cancelled)), "{e:?}");
+        assert_eq!(budget.used(), 0);
+    }
+
+    /// `x(t) = far + t` from `t = 1e-6`: far out its point there is rounded by as much, so a
+    /// trace within the zone of the rounded segment may stand past it from the line.
+    #[test]
+    fn a_trace_is_measured_from_the_line_and_not_from_its_rounded_ends() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        // The gap, and how far the trace's hull is from the segment of the rounded ends.
+        let measured = |far: f64, start: f64, bow: f64, zone: f64| {
+            let at = |x: f64| Point3::new(x, 0.0, 0.0);
+            let (o, end) = (at(far), 8.0);
+            // one along x for each unit of its parameter
+            let straight = line(o, at(far + 1.0));
+            let span = Span {
+                edge: EdgeId::from_raw(1),
+                end: VertexId::from_raw(1),
+                chord: Extent1d::new(1e-6, end).unwrap(),
+                forward: true,
+                gap: None,
+            };
+            let net = [
+                [start, 0.0, 0.0],
+                [far + 4.0, bow, 0.0],
+                [far + end, 0.0, 0.0],
+            ];
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let trace = NurbsCurve::new(knots, net.to_vec(), None).unwrap();
+            let trace = Curve::Nurbs(Shared::new(trace));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let ends = [1e-6, end].map(|t| straight.point(t));
+            let hull = trace.farthest_from_segment(0.0, 1.0, ends[0], ends[1]);
+            let (mut budget, stop) = go();
+            let gap = trace_gap(
+                (&trace, &over),
+                (&straight, &span),
+                zone,
+                &mut budget,
+                &stop,
+            );
+            (gap.unwrap(), hull.unwrap())
+        };
+        let gap = |far, start, bow| measured(far, start, bow, zone).0;
+        // Five steps below the rounded start is within the zone of it, 1.054e-5 from the true
+        // one.
+        let far = f64::from(1_u32 << 17) * f64::from(1_u32 << 17);
+        let step = far - far.next_down();
+        assert_eq!((far + 1e-6, 5.0 * step), (far, 9.536_743_164_062_5e-6));
+        assert_eq!(gap(far, far - 5.0 * step, 0.0), None);
+        // With room for the rounding of the hull out there, the start's own rounding is added to
+        // the hull's distance from the segment.
+        let (d, hull) = measured(far, far - 5.0 * step, 0.0, 1e-3);
+        assert!(d.unwrap() >= hull + 1e-6, "{d:?} {hull}");
+        // near the origin the start is where it is said to be
+        let d = gap(0.0, 1e-6 - 9.5e-6, 0.0).unwrap();
+        assert!((d - 9.5e-6).abs() < 1e-12, "{d}");
+        assert_eq!(gap(0.0, 1e-6 - 1.05e-5, 0.0), None);
+        // The middle pole stands past the zone, the curve half as far: told by halving, near
+        // and far. Past the zone itself it is not.
+        for far in [0.0, 1e6] {
+            let d = gap(far, far, 1.5 * zone).unwrap();
+            assert!(d >= 0.75 * zone && d <= zone, "{d}");
+            assert_eq!(gap(far, far, 2.1 * zone), None);
+        }
     }
 }

@@ -291,6 +291,18 @@ fn check_post(both: bool) {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// How many edges say the order of the walls beside them was read by samples.
+fn walls_owed(body: &Brep) -> usize {
+    use scx_num::cert::Owed;
+
+    body.edges()
+        .filter(|e| {
+            let basis = e.accuracy().map(|r| r.basis);
+            basis.and_then(|b| b.owes()) == Some(Owed::WallsOrder)
+        })
+        .count()
+}
+
 fn cut_ends(body: &Brep, x: f64, over: f64, case: &str) {
     let y = (over * (12.0 - over)).sqrt();
     for end in [-y, y] {
@@ -437,6 +449,15 @@ fn a_ring_strip_is_one_edge_below_the_resolution_whichever_way_it_is_cut() {
                     if ratio < 1.0 {
                         assert_eq!(cut.faces().count(), 3, "{case}");
                     }
+                    // A seam inside the strip leaves a part of it lower than the resolution.
+                    // Sampling decides the whole as one edge, and the edge says so.
+                    let whole = proofs == Proofs::Sample
+                        && ratio == 1.01
+                        && [179.0, 179.6].contains(&degrees);
+                    assert_eq!(walls_owed(&cut), usize::from(whole), "{case}");
+                    if whole {
+                        assert_eq!(cut.faces().count(), 3, "{case}");
+                    }
                 }
             }
         }
@@ -451,8 +472,8 @@ fn a_ring_strip_is_one_edge_below_the_resolution_whichever_way_it_is_cut() {
 #[test]
 fn a_foot_whose_strip_is_partly_lower_than_the_resolution_is_cut_in_both_modes() {
     use crate::sc::{block, edge_at, sound, union};
-    use scx_brep::op::{NoTrace, Settings};
-    use scx_num::cert::Proofs;
+    use scx_brep::op::{NoTrace, Settings, WarningKind};
+    use scx_num::cert::{Owed, Proofs};
 
     let zone = Document::default().resolution().zone().mm();
     let over = 1.01 * (zone * (2.0 - zone)).sqrt();
@@ -481,12 +502,21 @@ fn a_foot_whose_strip_is_partly_lower_than_the_resolution_is_cut_in_both_modes()
             let settings = Settings::new().with_proofs(proofs);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let got = blend(&b, std::slice::from_ref(&ask), &mut cx)
+            let made = blend(&b, std::slice::from_ref(&ask), &mut cx)
                 .unwrap_or_else(|e| panic!("{case}: {e:?}"))
-                .done
-                .body;
+                .done;
+            let got = made.body;
             sound(&case, &got);
             assert_eq!(got.faces().count(), 9, "{case}");
+            // The whole strip is read by samples. The edge goes with the ring's cut, its debt
+            // stays in the report.
+            let walls = made.report.warnings.iter().any(|w| {
+                w.kind
+                    == WarningKind::Decided {
+                        owed: Owed::WallsOrder,
+                    }
+            });
+            assert_eq!(walls, proofs == Proofs::Sample, "{case}: {:?}", made.report);
             assert!((vol(&got) - want).abs() < 1e-7, "{case}");
             cut_ends(&got, -d, over, &case);
         }

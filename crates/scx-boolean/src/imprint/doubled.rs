@@ -244,11 +244,7 @@ impl Build<'_> {
     /// them, else the chain of them that does, each vertex inside it the end of exactly two
     /// of them and of an operand edge's piece (where the other operand's face met that edge).
     /// `None` where there is none, or more than one way on.
-    pub(super) fn chain(
-        &self,
-        found: &[(EdgeId, [VertexId; 2])],
-        ends: [VertexId; 2],
-    ) -> Option<Vec<EdgeId>> {
+    fn chain(&self, found: &[(EdgeId, [VertexId; 2])], ends: [VertexId; 2]) -> Option<Vec<EdgeId>> {
         let mut want = ends;
         want.sort_unstable();
         if let Some(&(s, _)) = found.iter().find(|(_, se)| {
