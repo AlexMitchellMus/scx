@@ -67,7 +67,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 
-use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
+use super::{Blend, Law, LawRound, Measure, RolledOff, Section, Side, Size, Support};
 use crate::invert::Closest;
 use crate::{
     Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, SpindleView, StandInError, Surface,
@@ -154,6 +154,13 @@ impl Blend {
             && law.varies()
         {
             return law_cone(&self.supports, self.spine.single()?, law, self.section);
+        }
+        // chords held over a face rolled off start on that face: the two supports read here meet
+        // elsewhere than at the spine, and the distances from there are others (row PF11236)
+        if matches!(self.size, Size::Chords(_))
+            && (self.supports.iter()).any(|s| s.leads().iter().any(RolledOff::throughout))
+        {
+            return None;
         }
         let a = analyse_as(self, held)?;
         match (a.class, self.section) {
