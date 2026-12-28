@@ -6757,7 +6757,12 @@ fn common_pieces(
         return Err("a period of 0".to_owned());
     }
     let length = &b1 - &exact(b[0])?;
-    let circle = length >= &turn - &place_slack(&[b[0], b[1], period])?;
+    // By the exact length, told as closed, or a turn as it is stored: one end is the other a turn
+    // on, rounded. The size of ends far out alone is no part of it: an interval in the gap that one
+    // just short of a turn leaves meets nothing.
+    let p = period.abs();
+    let stored = (b[0] + p == b[1] || b[1] - p == b[0]) && &turn - &length <= &turn * &exact(1e-6)?;
+    let circle = length >= turn || scx_num::tol::are_same(b[1] - b[0], p) || stored;
     let long = &a1 - &a0 > &turn + &slack;
     let copy = |from: &Rat| first_place(&b1, &turn, from).ok_or("a period of 0");
     let mut got = Rat::zero();
@@ -6806,5 +6811,31 @@ fn common_pieces(
             got.to_f64(),
             want.to_f64()
         ))
+    }
+}
+
+/// An interval in the gap that one just short of a turn leaves, far out, meets nothing: neither the
+/// check nor scx gives it back, at both seam modes and both signs of the period.
+#[test]
+fn a_gap_far_out_is_no_part_of_the_circle() {
+    let h = 1.0 / (1_u64 << 20) as f64;
+    for scale in [1.0, 1.0 / 1024.0] {
+        let out = 4_294_967_296.0;
+        let (a, b) = (
+            [0.25 * h * scale, 0.5 * h * scale],
+            [(out + h) * scale, (out + 1.0) * scale],
+        );
+        let ext = |e: [f64; 2]| scx_num::extent1d::Extent1d::new(e[0], e[1]).unwrap();
+        for period in [scale, -scale] {
+            assert!(common_pieces(&a, &b, period, &[ext(a)]).is_err());
+            assert_eq!(common_pieces(&a, &b, period, &[]), Ok(()));
+            for at in [
+                scx_num::extent1d::AtSeam::Join,
+                scx_num::extent1d::AtSeam::Split,
+            ] {
+                let got = ext(a).intersect_periodic(&ext(b), period, at).unwrap();
+                assert!(got.is_empty(), "{got:?}");
+            }
+        }
     }
 }

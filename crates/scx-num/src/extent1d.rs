@@ -614,7 +614,8 @@ impl Extent1d {
     /// `period` (`0`: not periodic, as [`Extent1d::intersect`]): 0, 1 or 2 intervals,
     /// contiguous where possible. With [`AtSeam::Split`], results are split at this
     /// interval's boundaries (`IntersectPeriodic`; upstream default [`AtSeam::Join`]). The sign
-    /// of `period` has no meaning, but where the period is lost in the start or overflows from it.
+    /// of `period` has no meaning, but where it is no more than about the zero, is lost in the
+    /// start or overflows from it.
     ///
     /// Of an interval longer than the period, only the part in the period from its start is
     /// intersected, unless `other` covers the circle: then all of it is.
@@ -650,13 +651,17 @@ impl Extent1d {
         }
 
         let turn = period.abs();
-        // A turn or more, to the rounding of its ends where that is little beside a turn, holds a
-        // copy of every value: the places of its ends do not say so. One turn told as closed is
+        // A turn or more, by the exact length between its ends, holds a copy of every value: the
+        // places of its ends do not say so. So does a turn as it is stored: one end is the other a
+        // turn on, rounded, and what the rounding took is little beside a turn. The size of the ends
+        // alone tells nothing: one just short of a turn leaves a gap. One turn told as closed is
         // split at its seam below.
-        let far = other.min.abs().max(other.max.abs());
-        let rounding = (f64::EPSILON * far).min(1e-6 * turn);
-        let whole = other.length() >= turn - rounding;
-        // (at a period of about the zero, a point is told as closed too)
+        let (length, rest) = two_sum(other.max, -other.min);
+        let stored = (other.min + turn == other.max || other.max - turn == other.min)
+            && turn - length <= 1e-6 * turn;
+        let whole = length > turn || length == turn && rest >= 0.0 || stored;
+        // (at a period of about the zero, a point is told as closed too: below, all of `self` is
+        // the answer, cut at the point's place where it is split)
         let closed = other.is_closed(turn) && turn > EFF_ZERO && other.length() > 0.5 * turn;
         let longer = self.length() > turn && !self.is_closed(turn);
         if whole && !other.is_closed(turn) || closed && longer {
@@ -756,7 +761,8 @@ impl Extent1d {
     /// Whether `v`, accounting for a period of length `period` (`0`: not periodic),
     /// lies in the interval to within `tol` (`tol <= 0`: `EFF_ZERO_DEG`), with the
     /// periodic value and its distances to the ends (`ContainsPeriodicValue`). The sign of
-    /// `period` has no meaning, but where the period is lost in the start or overflows from it.
+    /// `period` has no meaning, but where it is no more than about the zero, is lost in the
+    /// start or overflows from it.
     ///
     /// `v` itself is told as [`Extent1d::contains_value`] tells it, by the rounded limits, and a
     /// copy beside a limit by its distance, to that number's last bit: a value past `tol` by less
@@ -838,7 +844,7 @@ impl Extent1d {
         }
     }
 
-    /// `period` by its size. One that is lost in the start, or overflows from it, turns nothing
+    /// `period` by its size. One that is no more than the zero, is lost in the start, or overflows from it, turns nothing
     /// and is left as given.
     fn turning(&self, period: f64) -> f64 {
         let turn = period.abs();
@@ -1316,8 +1322,42 @@ mod tests {
     }
 
     /// An interval of more than a turn meets all of any other, wherever its ends' places fall.
+    /// Less than a turn by its exact length leaves a gap, however far out its ends lie: an interval
+    /// in the gap meets nothing, one across it is cut by it. Every number here is exact.
+    #[test]
+    fn an_interval_just_short_of_a_turn_leaves_its_gap() {
+        let ext = |e: [f64; 2]| Extent1d::new(e[0], e[1]).unwrap();
+        let h = 1.0 / (1_u64 << 20) as f64;
+        for scale in [1.0, 1.0 / 1024.0] {
+            for out in [0.0, 4_294_967_296.0, -4_294_967_296.0] {
+                let arc = ext([(out + h) * scale, (out + 1.0) * scale]);
+                let turn = ext([out * scale, (out + 1.0) * scale]);
+                for period in [scale, -scale] {
+                    for at in [AtSeam::Join, AtSeam::Split] {
+                        let met = |a: [f64; 2], b: &Extent1d| {
+                            let a = ext(a.map(|x| x * scale));
+                            a.intersect_periodic(b, period, at).unwrap()
+                        };
+                        assert!(met([0.25 * h, 0.5 * h], &arc).is_empty(), "{out} {period}");
+                        let part = ext([h * scale, 2.0 * h * scale]);
+                        assert_eq!(met([0.5 * h, 2.0 * h], &arc), [part], "{out} {period}");
+                        let all = ext([0.25 * h * scale, 0.5 * h * scale]);
+                        assert_eq!(met([0.25 * h, 0.5 * h], &turn), [all], "{out} {period}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_interval_of_whole_turns_meets_all_of_another() {
+        // one turn as it is stored, a little short, and one longer than that
+        let p = 1.258_398_462_913_338_7;
+        let a = Extent1d::new(-6.090_013_149_061_908, -4.610_334_765_190_664_5).unwrap();
+        let b = Extent1d::new(148_492.594_698_756_47, 148_493.853_097_219_37).unwrap();
+        for at in [AtSeam::Join, AtSeam::Split] {
+            assert_eq!(a.intersect_periodic(&b, p, at).unwrap(), [a]);
+        }
         // one turn, far out, whose ends round apart
         let p = 33.732_620_373_346_03;
         let a = Extent1d::new(89.794_645_537_261_26, 98.227_800_630_597_77).unwrap();
@@ -1332,7 +1372,7 @@ mod tests {
             arc.intersect_periodic(&point, 5.0, AtSeam::Join),
             Ok(vec![])
         );
-        // nor is it the circle at a period that is no more than the zero
+        // at a period of about the zero it is told as closed, and cuts where it is split
         let point = Extent1d::new(0.5, 0.5).unwrap();
         let cut = arc.intersect_periodic(&point, 1e-24, AtSeam::Split);
         let halves = [[0.0, 0.5], [0.5, 1.0]].map(|e| Extent1d::new(e[0], e[1]).unwrap());
