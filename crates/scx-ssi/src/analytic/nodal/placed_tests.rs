@@ -118,7 +118,9 @@ fn held(got: &Closed<Intersection>, [a, b]: [&Face; 2], nodes: usize, slack: f64
 
 /// A ball and a post that touches it inside, built on the class and stored where it stands: one
 /// node and two lobes at every place, both orders, and so for one off the class by a gap its walls
-/// are proved to touch at, wherever it stands. Past that the pair is the general path's.
+/// are proved to touch at, wherever it stands. Past that, up to twice the tolerance, there is no node
+/// and the walls meet in the curves of `ball_post`, or the pair is the general path's where those
+/// would turn too tightly beside the touch; farther off it is always the general path's.
 #[test]
 fn a_ball_and_its_post_turned_and_far_out_meet_in_the_node() {
     for (big, r) in [
@@ -148,7 +150,13 @@ fn a_ball_and_its_post_turned_and_far_out_meet_in_the_node() {
             for gap in [1e-8, -1e-8, 1e-6, -1e-6, 1e-3, -1e-3] {
                 let beside = post_at(gap);
                 let got = solve(&sphere, &beside);
-                assert!(matches!(got, Closed::General), "{what}, {gap} off: {got:?}");
+                let what = format!("{what}, {gap} off");
+                let general = matches!(got, Closed::General);
+                assert!(general || gap.abs() < 1e-5, "{what}: {got:?}");
+                assert!(!general || gap.abs() != 1e-6 || r != 0.5 * big, "{what}");
+                if !general {
+                    held(&got, [&sphere, &beside], 0, slack, &what);
+                }
             }
         }
     }
@@ -461,8 +469,8 @@ fn a_caller_that_only_asks_is_told_a_section_proved_near_the_touch() {
         (10.0, -2e-12, false),
         (10.0, 8e-12, false),
         (10.0, -8e-12, false),
-        (10.0, 2e-5, false),
-        (10.0, -2e-5, false),
+        (10.0, 5e-5, false),
+        (10.0, -5e-5, false),
     ] {
         let (r, what) = (big / 2.0, format!("{big} {gap}"));
         let d = r + gap;
