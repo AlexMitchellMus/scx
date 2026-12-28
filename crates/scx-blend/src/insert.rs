@@ -9648,6 +9648,21 @@ fn blend_turned(
     answered(built, body, asks, opts, cx)
 }
 
+/// Whether `asks` are equal chamfers of two closed edges, the pair
+/// [`crate::crease::chamfer_rims_meet`] may let past the band check.
+fn two_rim_chamfers(body: &Brep, asks: &[BlendAsk]) -> bool {
+    let equal = |a: &BlendAsk| {
+        matches!(a.size, crate::Size::Chamfer(crate::Chamfer::Equal(_)))
+            && a.section == scx_surface::blend::Section::Chord
+    };
+    let closed = |e: &EdgeId| {
+        body.edge(*e)
+            .is_some_and(|e| e.start().id() == e.end().id())
+    };
+    let edges: Vec<&EdgeId> = asks.iter().flat_map(|a| &a.edges).collect();
+    edges.len() == 2 && asks.iter().all(equal) && edges.into_iter().all(closed)
+}
+
 /// What [`blend_turned`] answers for `built`: a failed build that the pin names a size for is
 /// refused with that size, any other as it is.
 fn answered(
@@ -9660,6 +9675,18 @@ fn answered(
     let carry = opts.taken_whole == TakenWhole::Carry;
     match built {
         Err(e) if bound_read_short(&e) => Err(e),
+        // two whole rims' chamfers that overlap, let past [`bands_before`] for the crease trim to
+        // cut (#649), and the trim did not: the size at which their bands meet, as it names there
+        Err(
+            e @ (InsertError::Corner { .. }
+            | InsertError::Crease { .. }
+            | InsertError::Geom { .. }
+            | InsertError::Unrolled { .. }),
+        ) if two_rim_chamfers(body, asks) => Err(match bands_fit(body, asks, carry, opts, cx) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         // row PF4468: a face's loop that does not close (pt-5c7dea35bcda192d under Sample,
         // its chain traced sampled from a vanishing end; the pin refuses it at its fit in
         // every mode) is a failed build as these are, and takes the same fits

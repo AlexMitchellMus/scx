@@ -1369,3 +1369,63 @@ fn two_chamfers_that_cross_on_the_flat_meet_in_a_ridge() {
         }
     }
 }
+
+/// Two rims' chamfers the trim cannot cut are refused with the size at which their bands meet, half
+/// the narrow place: over a bore 0.3 deep, whose floor lies above the chamfer's foot, and beside a third
+/// hole 0.1 from the disc's rim at the wide end that the disc's chamfer runs over. The second is built
+/// where the seams let the trim do it, and then it takes what it should (the volume by quadrature
+/// over slices, outside the kernel).
+#[test]
+fn two_rim_chamfers_the_trim_does_not_cut_name_where_their_bands_meet() {
+    let ask = Blend {
+        size: 0.5,
+        round: false,
+    };
+    let post = |[x, r]: [f64; 2], [low, high]: [f64; 2], seam: f64| {
+        let f = Frame::new(Point3::new(0., 0., low), Vec3::Z, Vec3::X).unwrap();
+        part(&f, &[Side::Post([x, 0.], r)], high - low, seam)
+    };
+    let shallow = cut(
+        &post([0., 15.], [0., HIGH], 180.),
+        &post([9.9, 5.], [HIGH - 0.3, 6.], 0.),
+    );
+    let holed = |outer: f64, inner: f64| {
+        cut(
+            &bored_disc(9.9, outer, inner),
+            &post([-12.9, 2.], [-1., 6.], 20.),
+        )
+    };
+    let mut named = 0;
+    for (tag, b, want) in [
+        ("shallow", shallow, None),
+        ("holed, 0/0", holed(0., 0.), Some(3_063.975_240)),
+        ("holed, 180/0", holed(180., 0.), Some(3_063.975_240)),
+    ] {
+        let rims: Vec<EdgeId> = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z)
+            .into_iter()
+            .filter(|&e| match b.edge(e).unwrap().shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } => c.radius().mm() > 3.,
+                _ => false,
+            })
+            .collect();
+        assert_eq!(rims.len(), 2, "{tag}");
+        for proofs in BOTH {
+            match (made_by(proofs, &b, &rims, ask), want) {
+                (Ok(out), Some(want)) => {
+                    sound(tag, &out);
+                    let got = vol(&out);
+                    assert!((got - want).abs() < 1e-5, "{tag}, {proofs:?}: {got} {want}");
+                }
+                (r, _) => {
+                    let size = fits(tag, r);
+                    assert!((size - 0.05).abs() < 1e-6, "{tag}, {proofs:?}: {size}");
+                    named += 1;
+                }
+            }
+        }
+    }
+    assert!(named >= 2, "{named}");
+}
