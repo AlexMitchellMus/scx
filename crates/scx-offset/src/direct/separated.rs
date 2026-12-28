@@ -1,9 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Two disjoint strokes, at least one of which needs a new section.
+use super::end::Clipped;
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, end};
 use crate::thin::outward_plane;
 use scx_brep::{EdgeShape, FaceSide};
 use scx_curve::Curve;
+use scx_num::math::Affine;
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::Point3;
 
@@ -54,10 +56,13 @@ pub(super) fn pair(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let [a, b] = faces else { return Ok(None) };
-    if !matches!(
-        request,
-        Request::Supports(_) | Request::Motion(Motion::Offset(_))
-    ) {
+    let slides = matches!(request, Request::Motion(Motion::Translate(_)));
+    if !slides
+        && !matches!(
+            request,
+            Request::Supports(_) | Request::Motion(Motion::Offset(_))
+        )
+    {
         return Ok(None);
     }
     let plane = |id| outward_plane(body.face(id)?);
@@ -72,9 +77,12 @@ pub(super) fn pair(
     };
     let (d, h) = (left.mm(), right.mm());
     let zone = body.resolution().zone().mm();
-    let inward = d < -zone && h < -zone;
+    // Each stroke is on its own side of the gap between the ends, so one may
+    // go in while the other goes out, as in a translation of both.
+    let inward = !slides && d < -zone && h < -zone;
     let opposed = n.dot(m) < 0. && n.cross(m).length() <= 64. * f64::EPSILON;
-    if !(inward || (opposed && d > zone && h > zone)) {
+    let opposed = opposed && d.abs() > zone && h.abs() > zone;
+    if !(inward || opposed) {
         return Ok(None);
     }
     // The sum of the two clearances is affine, so it is least at
@@ -97,20 +105,48 @@ pub(super) fn pair(
     let mut budget = cx.budget();
     let mut order = [(*a, d), (*b, h)];
     order.sort_by_key(|&(id, _)| id);
+    // The planes a translation puts the two in, as they are stored.
+    let slid = match request {
+        Request::Motion(Motion::Translate(v)) => {
+            let to = |id| {
+                let new = body
+                    .face(id)?
+                    .surface()
+                    .transformed(&Affine::translation(v));
+                Some((id, new.ok()?.0))
+            };
+            match (to(*a), to(*b)) {
+                (Some(x), Some(y)) => Some([x, y]),
+                _ => return Ok(None),
+            }
+        }
+        _ => None,
+    };
+    let request = slid.as_ref().map_or(request, |to| Request::Supports(to));
     let target = |id| match request {
         Request::Supports(with) => with.iter().find(|(f, _)| *f == id),
         Request::Motion(_) => None,
     };
     let mut first = None;
-    for (id, by) in order {
-        if (inward && end::scan(cx, &mut budget, |tick| opens(body, id, by, tick))? == Some(true))
-            || (opposed
-                && end::scan(cx, &mut budget, |tick| {
-                    end::clipped_end(body, id, by, target(id).map(|(_, s)| s), tick)
-                })? == Some(true))
-        {
-            first = Some(id);
-            break;
+    if inward {
+        for (id, by) in order {
+            if end::scan(cx, &mut budget, |tick| opens(body, id, by, tick))? == Some(true) {
+                first = Some(id);
+                break;
+            }
+        }
+    }
+    if first.is_none() && opposed {
+        for (id, by) in order {
+            let to = target(id).map(|(_, s)| s);
+            match end::scan(cx, &mut budget, |tick| {
+                end::clipped_end(body, id, by, to, tick)
+            })? {
+                // The faces' own move takes the two at once.
+                Some(Clipped::Beside) => return Ok(None),
+                Some(Clipped::Cut) => first = first.or(Some(id)),
+                None => {}
+            }
         }
     }
     let Some(id) = first else { return Ok(None) };
