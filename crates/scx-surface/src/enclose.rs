@@ -460,16 +460,20 @@ impl Surface {
 
     /// How many pieces [`Surface::normal_over`] reads `uv` from: a net's patches, each copy of a
     /// period counted, or the definition's own pieces, a generator's spans and a path's legs. Told
-    /// by a search before any is read. `None` for more than `most`, and where the box cannot be
-    /// enclosed. A patch whose weights are not proved positive is read again in halves, to a fixed
-    /// depth, which is not counted.
+    /// by a search before any is read. `None` for more than `most`, and where the pieces cannot be
+    /// told.
+    ///
+    /// An estimate of the work, not the parts themselves: a knot of a generator that repeats may
+    /// count each time, and a patch whose weights are not proved positive is read again in halves,
+    /// to a fixed depth, which is not counted. `Some` does not promise an enclosure: an offset has
+    /// a count, and [`Surface::normal_over`] none for it.
     #[must_use]
     pub fn normal_pieces(&self, uv: Extent2d, most: usize) -> Option<usize> {
         if let Some(n) = self.exact_net() {
             return net_parts(n, uv, most);
         }
         let Self::Procedural(p) = self else {
-            return Some(1);
+            return Some(1).filter(|&pieces| pieces <= most);
         };
         let (u, v) = ((uv.min().x, uv.max().x), (uv.min().y, uv.max().y));
         let home = match p.definition() {
@@ -2388,6 +2392,19 @@ mod tests {
         let points = scx_nurbs_surface::Net::new(5, 2, points).unwrap();
         let net = NurbsSurface::new(u, v, points, None).unwrap();
         Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// No surface is read from fewer pieces than one, so none keeps to a limit of 0.
+    #[test]
+    fn the_pieces_of_a_normal_keep_to_their_limit() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let uv = Extent2d::from_bounds(0.25, 0.25, 0.75, 0.5).unwrap();
+        for s in [plane, ring(0.0)] {
+            assert_eq!(
+                [0, 1].map(|most| s.normal_pieces(uv, most)),
+                [None, Some(1)]
+            );
+        }
     }
 
     /// Row PF9787: the parts are counted over the knots and over each copy the box reaches, a
