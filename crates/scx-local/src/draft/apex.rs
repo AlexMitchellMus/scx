@@ -13,7 +13,8 @@
 //! rounding ([`NIL`]) is the asked angle kept, and nothing said.
 //!
 //! All of it is read from the body's own fixed rim. Where on the neutral plane its origin lies
-//! says nothing of the draft, and a coordinate square to the pull nothing of a height.
+//! says nothing of the draft, a coordinate square to the pull nothing of a height, and one along
+//! it nothing of where an axis stands: the poles that become one tip are held to each apart.
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +40,10 @@ const NIL: f64 = 1e-3;
 /// What the roundings of a coordinate's making come to, of its size.
 const GRAIN: f64 = 64.0 * f64::EPSILON;
 
+/// The part of a zone the poles that become one tip may lie apart, however large the coordinates.
+/// Two axes further apart are two.
+const ONE: f64 = 1.0 / 16.0;
+
 /// What the recognition reads, a unit a use or a wall, on the caller's budget.
 pub(super) struct Reading<'a> {
     pub(super) budget: &'a mut Budget,
@@ -50,6 +55,12 @@ impl Reading<'_> {
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         let units = u64::try_from(units).unwrap_or(u64::MAX);
         Ok(self.budget.charge(units).map_err(CurveError::Exhausted)?)
+    }
+
+    /// A poll inside a walk already paid for: `None` once stopped. The flag stays set, so the
+    /// next `pay` says so.
+    fn on(&self) -> Option<()> {
+        self.stop.check().ok()
     }
 }
 
@@ -144,6 +155,12 @@ fn seen(p: Point3, n: Vec3) -> f64 {
     (p.x * n.x).abs() + (p.y * n.y).abs() + (p.z * n.z).abs()
 }
 
+/// The size of `p` square to unit `n`, each coordinate at its own share: one along `n` has none.
+fn aside(p: Point3, n: Vec3) -> f64 {
+    let share = |c: f64| (1.0 - c * c).max(0.0).sqrt();
+    (p.x * share(n.x)).abs() + (p.y * share(n.y)).abs() + (p.z * share(n.z)).abs()
+}
+
 /// `None` where the walls' arcs away from the fixed rim are not of one radius at one height, or
 /// the fixed rim is not on the neutral plane.
 fn rims(
@@ -168,10 +185,9 @@ fn rims(
             };
             let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
             let h = ends.map(|p| (p - d.origin).dot(d.normal).abs());
-            let far = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
             for p in ends {
                 along = along.max(seen(p, d.dir));
-                across = across.max(far(p));
+                across = across.max(aside(p, d.dir));
             }
             if h[0] <= zone && h[1] <= zone {
                 low = low.max(h[0]).max(h[1]);
@@ -258,7 +274,9 @@ fn arranged(
         uses += body.face(*id).ok_or_else(defect)?.uses().count();
     }
     read.pay(uses.saturating_mul(2))?;
-    let Some(found) = walls(body, with, d, rims) else {
+    let found = walls(body, with, d, rims, read);
+    read.pay(0)?;
+    let Some(found) = found else {
         return Ok(None);
     };
     // The cap may have any number of other loops.
@@ -279,11 +297,9 @@ fn arranged(
             break;
         }
     }
-    Ok(ring.and_then(|ring| found.closed(body, with, ring, zone_of(body))))
-}
-
-fn zone_of(body: &Brep) -> f64 {
-    body.resolution().zone().mm()
+    let shape = ring.and_then(|ring| found.closed(body, with, ring, read));
+    read.pay(0)?;
+    Ok(shape)
 }
 
 /// What the walls have at the cap.
@@ -296,7 +312,13 @@ struct Found {
 }
 
 /// The walls one by one: each from the fixed rim to one cap, the pole of each cone on it.
-fn walls(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> Option<Found> {
+fn walls(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    d: &Pull,
+    rims: &Rims,
+    read: &Reading<'_>,
+) -> Option<Found> {
     let zone = body.resolution().zone().mm();
     let height = |p: Point3| (p - d.origin).dot(d.dir);
     // How far a pole made here may stand off its arc's centre, along the pull and across it.
@@ -322,6 +344,7 @@ fn walls(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> Opti
         let mut has_base = false;
         let mut has_top = false;
         for u in wall.uses() {
+            read.on()?;
             let e = u.edge();
             let EdgeShape::Curve { curve, .. } = e.shape() else {
                 return None;
@@ -387,22 +410,31 @@ fn walls(body: &Brep, with: &[(FaceId, Surface)], d: &Pull, rims: &Rims) -> Opti
     Some(Found {
         cap: cap?,
         arcs,
-        tips: tips(&closed, across + along)?,
+        tips: tips(
+            &closed,
+            d.dir,
+            [along, across].map(|w| w.min(ONE * zone)),
+            read,
+        )?,
         lines,
         top,
     })
 }
 
 /// The one tip of each run of arcs that share an end, whichever walls they are on: the end first
-/// met, at its arc's pole. `None` where the poles of a run are not one point to `within`.
+/// met, at its arc's pole. `None` where a pole of the run is further than `within` from that very
+/// one, along the pull `dir` or across it: the arcs are about two axes.
 fn tips(
     arcs: &[([VertexId; 2], Point3)],
-    within: f64,
+    dir: Vec3,
+    within: [f64; 2],
+    read: &Reading<'_>,
 ) -> Option<BTreeMap<VertexId, (VertexId, Point3)>> {
     let mut at = BTreeMap::new();
     let mut first = Vec::new();
     let mut sets = Vec::new();
     for (ends, pole) in arcs {
+        read.on()?;
         let [a, b] = ends.map(|v| {
             *at.entry(v).or_insert_with(|| {
                 first.push((v, *pole));
@@ -414,14 +446,18 @@ fn tips(
     }
     let mut out = BTreeMap::new();
     for (&v, &i) in &at {
+        read.on()?;
         out.insert(v, *first.get(root(&mut sets, i))?);
     }
-    arcs.iter()
-        .all(|(ends, pole)| {
-            let tip = out.get(&ends[0]);
-            tip.is_some_and(|(_, p)| (*pole - *p).length() <= within)
-        })
-        .then_some(out)
+    for (ends, pole) in arcs {
+        read.on()?;
+        let off = *pole - out.get(&ends[0])?.1;
+        let up = off.dot(dir);
+        if up.abs() > within[0] || (off - dir * up).length() > within[1] {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 impl Found {
@@ -431,8 +467,9 @@ impl Found {
         body: &Brep,
         with: &[(FaceId, Surface)],
         ring: usize,
-        zone: f64,
+        read: &Reading<'_>,
     ) -> Option<Shape> {
+        let zone = body.resolution().zone().mm();
         let Self {
             cap,
             arcs,
@@ -443,7 +480,9 @@ impl Found {
         let face = body.face(cap)?;
         let ring = face.loops().find(|l| l.index() == ring)?;
         if ring.uses().len() != arcs.len() + top.len()
-            || !ring.uses().all(|u| tips.contains_key(&u.start().id()))
+            || !ring
+                .uses()
+                .all(|u| read.on().is_some() && tips.contains_key(&u.start().id()))
             || (ring.index() == 0 && face.loops().len() != 1)
             || (ring.index() != 0 && !top.is_empty())
         {
@@ -452,6 +491,7 @@ impl Found {
         for (id, surface) in with {
             if let Surface::Plane(p) = surface {
                 for u in body.face(*id)?.uses() {
+                    read.on()?;
                     let point = tips
                         .get(&u.start().id())
                         .map_or_else(|| u.start().point(), |v| v.1);
@@ -468,6 +508,7 @@ impl Found {
         // Every straight side must retain a positive length and direction.
         // The ruled strip then cannot turn inside out before the limiting cap.
         for &e in &top {
+            read.on()?;
             let edge = body.edge(e)?;
             let [a, b] = ends(e)?;
             let old = edge.end().point() - edge.start().point();

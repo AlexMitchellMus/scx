@@ -2287,20 +2287,50 @@ mod closing_arcs {
         }
     }
 
-    /// Two arcs about different axes that share their ends do not close at one tip.
+    /// Two arcs about axes `gap` apart that share their ends close at one tip only where the axes
+    /// are one, wherever the part stands along the pull or across it, and whichever wall comes
+    /// first. Two axes are refused before anything is written.
     #[test]
     fn a_lens_is_no_cone() {
         let p = Point2::new;
-        let (a, b) = (p(0.0, -4.0), p(0.0, 4.0));
-        let outline = vec![
-            Segment::arc(p(-3.0, 0.0), a, b, Sense::Forward),
-            Segment::arc(p(3.0, 0.0), b, a, Sense::Forward),
-        ];
-        let region = Region::new(outline, vec![], doc().resolution()).unwrap();
-        let span = Span::new(mm(0.0), mm(10.0));
-        let lens = with_cx(|cx| scx_make::extrude(&region, &plain(), span, cx)).unwrap();
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            assert!(run(&lens.body, 0.0, 0.5, proofs).is_err());
+        let far = f64::from(1_u32 << 29);
+        let lens = |gap: f64, at: Point3, turned: bool| {
+            let (a, b) = (p(0.0, -5.0), p(0.0, 5.0));
+            let mut outline = vec![
+                Segment::arc(p(-gap / 2.0, 0.0), a, b, Sense::Forward),
+                Segment::arc(p(gap / 2.0, 0.0), b, a, Sense::Forward),
+            ];
+            if turned {
+                outline.reverse();
+            }
+            let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+            let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let span = Span::new(mm(0.0), mm(10.0));
+            with_cx(|cx| scx_make::extrude(&region, &frame, span, cx))
+                .unwrap()
+                .body
+        };
+        for at in [[0.0; 3], [0.0, 0.0, far], [far, 0.0, 0.0], [far, -far, far]] {
+            let at = Point3::new(at[0], at[1], at[2]);
+            for (turned, proofs) in [
+                (false, Proofs::Prove),
+                (true, Proofs::Prove),
+                (false, Proofs::Sample),
+                (true, Proofs::Sample),
+            ] {
+                let one = run(&lens(0.0, at, turned), at.z, 0.5, proofs).unwrap();
+                let top = one.body.vertices().map(scx_brep::Vertex::point);
+                let top: Vec<_> = top.filter(|p| p.z > at.z + 5.0).collect();
+                assert_eq!((one.body.faces().len(), top.len()), (3, 1), "{at:?}");
+                assert!((top[0] - at - Vec3::Z * 10.0).length() < 1e-6, "{top:?}");
+                for gap in [1e-6, 7e-6, 1.1e-5, 1.5e-5, 2.1e-5, 6.0] {
+                    let got = run(&lens(gap, at, turned), at.z, 0.5, proofs);
+                    assert!(
+                        matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_))),
+                        "{at:?} {turned} {gap}: {got:?}"
+                    );
+                }
+            }
         }
     }
 

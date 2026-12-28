@@ -446,8 +446,9 @@ pub enum DraftUnsupported {
 /// drafts across an edge with no point proved a crease (module docs, "A face with no draft
 /// among others", row `PF3130`).
 ///
-/// The work in the report is the roof's reading, [`replace_faces`]' and the break-through check's
-/// surface and curve-surface intersections.
+/// The work in the report is the reading of round walls that may meet in a point at their cap (one
+/// unit a wall and an edge use, more where they do; `apex` module docs), the roof's reading,
+/// [`replace_faces`]' and the break-through check's surface and curve-surface intersections.
 ///
 /// # Errors
 ///
