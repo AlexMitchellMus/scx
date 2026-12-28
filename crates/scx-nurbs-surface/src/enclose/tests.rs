@@ -2027,3 +2027,181 @@ fn a_box_off_knots_the_period_does_not_reach_is_refused() {
         }
     }
 }
+
+/// The partial less the travel holds the exact partial at a 7 x 7 grid of random boxes, on
+/// random rational surfaces with weights within a factor `10^decades` of 1, for the travel
+/// it picks and for ones far off it. The boxes proved, and those declined for their weights.
+fn less_travel_against_truth(seed: u64, surfaces: usize, decades: f64) -> [usize; 2] {
+    let mut rng = Mix(seed);
+    let [mut proved, mut declined] = [0usize; 2];
+    for _ in 0..surfaces {
+        let mut d = random_surface(&mut rng);
+        d.weights = Some(
+            (0..d.points.len())
+                .map(|_| scx_num::fmath::powf(10.0, rng.range(-decades, decades)))
+                .collect(),
+        );
+        let s = build(&d);
+        let t = stored(&s);
+        let (p, q) = d.degrees;
+        let spans = |k: &[f64], p: usize| -> Vec<usize> {
+            (p..k.len() - p - 1).filter(|&i| k[i] < k[i + 1]).collect()
+        };
+        let (us, vs) = (spans(&d.knots_u, p), spans(&d.knots_v, q));
+        for _ in 0..6 {
+            let (ku, kv) = (us[rng.below(us.len())], vs[rng.below(vs.len())]);
+            let (ua, ub) = (d.knots_u[ku], d.knots_u[ku + 1]);
+            let (va, vb) = (d.knots_v[kv], d.knots_v[kv + 1]);
+            let uv = [
+                random_range(ua, ub, &mut rng),
+                random_range(va, vb, &mut rng),
+            ];
+            let e = s.expansion::<1>([ku, kv], uv, About::Middle).unwrap();
+            let far = core::array::from_fn(|_| rng.range(-1e3, 1e3));
+            for across in AXES {
+                let mut all = Vec::new();
+                match (e.partials_over(uv), e.partial_less_travel(across, uv)) {
+                    (Ok(_), Ok(Some(x))) => {
+                        all.push(x);
+                        all.push(e.less_travel(across, uv, far).unwrap());
+                        proved += 1;
+                    }
+                    (Ok(_), Ok(None)) => {
+                        assert!(e.flat[usize::from(across == ParamAxis::U)]);
+                    }
+                    // the same weights over the same box: declined in both but for rounding
+                    (Err(_), Err(_) | Ok(None)) => declined += 1,
+                    (a, b) => panic!("{uv:?}: {a:?} against {b:?}"),
+                }
+                let side = |x: f64, a: f64| {
+                    if x == a {
+                        tk::Side::Above
+                    } else {
+                        tk::Side::Below
+                    }
+                };
+                for x in dense(uv[0], 7) {
+                    for y in dense(uv[1], 7) {
+                        if all.is_empty() {
+                            continue;
+                        }
+                        let want = t.derivs((x, y), (side(x, ua), side(y, va)), 1).unwrap();
+                        let (a, b) = if across == ParamAxis::U {
+                            (1, 0)
+                        } else {
+                            (0, 1)
+                        };
+                        let want = &want.get(a, b).unwrap().exact;
+                        for got in &all {
+                            for (g, w) in got.iter().zip(want) {
+                                assert!(
+                                    holds(*g, w),
+                                    "{across:?} ({x}, {y}): {g:?} {}",
+                                    w.to_f64()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    [proved, declined]
+}
+
+#[test]
+fn a_partial_less_the_travel_holds_the_truth() {
+    let [mild, _] = less_travel_against_truth(0x10743, 24, 0.5);
+    let [steep, declined] = less_travel_against_truth(0x10744, 24, 3.0);
+    assert!(
+        mild > 24 && steep > 24 && declined > 0,
+        "{mild} {steep} {declined}"
+    );
+}
+
+/// A quarter round of radius 0.01 along a straight edge 1 long, one span: its partial across
+/// is the same all along the edge, so the box's length must not widen it. The quotient's
+/// own enclosure is a hundred times the radius wide.
+#[test]
+fn a_long_round_is_as_narrow_across_as_at_one_point() {
+    let r = 0.01;
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = [[r, 0.0], [r, r], [0.0, r]];
+    let points = [0.0, 1.0]
+        .into_iter()
+        .flat_map(|z| arc.map(|[x, y]| [x, y, z]))
+        .collect();
+    let line = vec![0.0, 0.0, 1.0, 1.0];
+    let turn = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let s = build(&SurfaceData {
+        degrees: (1, 2),
+        knots_u: line,
+        knots_v: turn,
+        points,
+        weights: Some([1.0, h, 1.0, 1.0, h, 1.0].to_vec()),
+    });
+    let width = |d: [Ivl; 3]| d.iter().fold(0.0f64, |m, x| m.max(x.hi - x.lo));
+    let band = Ivl::new(0.0, 0.25);
+    let across = |u: Ivl| {
+        let e = s.expansion::<1>([1, 2], [u, band], About::Middle).unwrap();
+        let whole = e.partials_over([u, band]).unwrap().get(0, 1).unwrap();
+        let less = e.partial_less_travel(ParamAxis::V, [u, band]).unwrap();
+        (width(whole), less.map(width))
+    };
+    let (point, none) = across(Ivl::from(0.5));
+    assert!(none.is_none(), "{none:?}");
+    let (whole, less) = across(Ivl::new(0.0, 1.0));
+    let less = less.unwrap();
+    assert!(less <= point * (1.0 + 1e-9), "{less} against {point}");
+    assert!(whole > 20.0 * less, "{whole} against {less}");
+    // on the rim, one point wide across
+    let rim = [Ivl::new(0.0, 1.0), Ivl::from(1.0)];
+    let e = s.expansion::<1>([1, 2], rim, About::Middle).unwrap();
+    let whole = width(e.partials_over(rim).unwrap().get(0, 1).unwrap());
+    let less = width(e.partial_less_travel(ParamAxis::V, rim).unwrap().unwrap());
+    assert!(
+        whole > 0.1 && less < 1e-9,
+        "on the rim {whole} against {less}"
+    );
+}
+
+#[test]
+fn a_polynomial_net_has_no_travel_to_take_out() {
+    let s = build(&data(false, false));
+    let uv = [Ivl::new(0.0, 0.5), Ivl::new(0.0, 0.25)];
+    let e = s.expansion::<1>([2, 3], uv, About::Middle).unwrap();
+    for across in AXES {
+        assert_eq!(e.partial_less_travel(across, uv).unwrap(), None);
+    }
+}
+
+/// `S = (2 u / (1 + u), v, 0)`. An expansion of order 0 one point wide across holds no first
+/// partial there, so it has none to give; one of order 1 holds the truth, 1 along `v` and 8/9
+/// along `u` at `u = 1/2`.
+#[test]
+fn an_order_zero_expansion_has_no_partial_across() {
+    let ends = vec![0.0, 0.0, 1.0, 1.0];
+    let s = build(&SurfaceData {
+        degrees: (1, 1),
+        knots_u: ends.clone(),
+        knots_v: ends,
+        points: vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+        weights: Some(vec![1.0, 1.0, 2.0, 2.0]),
+    });
+    let (all, half) = (Ivl::new(0.0, 1.0), Ivl::from(0.5));
+    for (across, uv, entry, want) in [
+        (ParamAxis::V, [all, half], 1, 1.0),
+        (ParamAxis::U, [half, all], 0, 8.0 / 9.0),
+    ] {
+        let e = s.expansion::<0>([1, 1], uv, About::Middle).unwrap();
+        assert_eq!(e.partial_less_travel(across, uv).unwrap(), None);
+        let e = s.expansion::<1>([1, 1], uv, About::Middle).unwrap();
+        let got = e.partial_less_travel(across, uv).unwrap().unwrap()[entry];
+        assert!(got.lo <= want && want <= got.hi, "{across:?}: {got:?}");
+    }
+}
