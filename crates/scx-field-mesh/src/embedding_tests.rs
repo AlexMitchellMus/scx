@@ -99,6 +99,22 @@ fn genus_audit_requires_closed_links_and_a_complete_walk() -> Result<(), MeshErr
     Ok(())
 }
 
+// One tilted face and three along the axes on each shell.
+#[test]
+fn genus_does_not_depend_on_the_size() -> Result<(), MeshError> {
+    use scx_num::budget::{Budget, Stop};
+    let least = f64::from_bits(1);
+    for size in [1., least, f64::MIN_POSITIVE, 1e300] {
+        let mut m = tetrahedra(2.);
+        for p in &mut m.vertices {
+            *p = p.map(|x| x * size);
+        }
+        let counts = m.shell_genera_with_budget(&mut Budget::unlimited(), &Stop::new())?;
+        assert_eq!(counts.into_iter().collect::<Vec<_>>(), [(0, 2)], "{size:e}");
+    }
+    Ok(())
+}
+
 #[test]
 fn shell_winding_and_contact_are_independent() -> Result<(), MeshError> {
     let mut m = tetrahedra(2.);
