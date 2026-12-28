@@ -28,15 +28,17 @@ fn interior(b: &Brep, target: &Surface, tick: &mut dyn FnMut() -> Option<()>) ->
         if !h.is_finite() || h.abs() <= acc {
             return None;
         }
-        // A tip within contact distance along the chord
-        // belongs to the splitter's contact decision. Only handle a
-        // resolved chord between two planes on a curved wall.
+        // Putting the plane back joins corners nearer than the
+        // intersection tolerance, and the splitter keeps them apart
+        // down to the contact distance. So a chord or an arc that
+        // ends within it is the splitter's. Only handle a resolved
+        // chord between two planes on a curved wall.
         if h.abs() <= 2. * band {
             let mut chord = false;
             let mut arc = false;
             for e in v.edges() {
                 tick()?;
-                let scx_brep::EdgeShape::Curve { curve, .. } = e.shape() else {
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
                     return None;
                 };
                 if let scx_curve::Curve::Line(l) = curve {
@@ -45,12 +47,15 @@ fn interior(b: &Brep, target: &Surface, tick: &mut dyn FnMut() -> Option<()>) ->
                             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
                     }) {
                         let rate = l.direction().dot(n).abs();
-                        if rate == 0. || h.abs() <= b.resolution().contact().mm() * rate + acc {
+                        if rate == 0. || h.abs() <= band * rate + acc {
                             return None;
                         }
                         chord = true;
                     }
                 } else {
+                    if near_end(curve, *interval, q, (p, n), band, acc)? {
+                        return None;
+                    }
                     arc = true;
                 }
             }
@@ -110,6 +115,33 @@ fn interior(b: &Brep, target: &Surface, tick: &mut dyn FnMut() -> Option<()>) ->
         return None;
     }
     Some(target.transformed(&Affine::translation(dir * step)).ok()?.0)
+}
+
+/// Whether `curve` may meet the plane within `band` of its end at `q`: the heights of
+/// that much of it are enclosed, and one of them may be nought.
+fn near_end(
+    curve: &scx_curve::Curve,
+    t: scx_num::extent1d::Extent1d,
+    q: scx_num::vector3d::Point3,
+    (p, n): (scx_num::vector3d::Point3, scx_num::vector3d::Vec3),
+    band: f64,
+    acc: f64,
+) -> Option<bool> {
+    let least = match curve {
+        scx_curve::Curve::Circle(c) => c.radius().mm(),
+        scx_curve::Curve::Ellipse(e) => e.semi_x().mm().min(e.semi_y().mm()),
+        _ => return None,
+    };
+    // At least `band` of length, or all of the edge.
+    let step = (band / least).min(t.max() - t.min());
+    let [a, z] = [t.min(), t.max()].map(|s| curve.point(s).distance(q));
+    let piece = if a <= z {
+        scx_num::extent1d::Extent1d::new(t.min(), t.min() + step)?
+    } else {
+        scx_num::extent1d::Extent1d::new(t.max() - step, t.max())?
+    };
+    let held = scx_curve::circle_gap::conic_range(curve, piece, p, n)?.holds;
+    Some(held.lo <= acc && held.hi >= -acc)
 }
 
 pub(super) fn recut(
