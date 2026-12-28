@@ -339,7 +339,7 @@ fn closed_with(
     let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
     work.held = Held::of(&body, &[cut]);
     let gone = BTreeSet::from([cut]);
-    let cycles = super::super::cycles(&super::super::bounds(&work, &gone).unwrap()).unwrap();
+    let cycles = super::super::cycles(&super::super::bounds(work.body, &gone).unwrap()).unwrap();
     let mut plan = Plan::default();
     let reach = BTreeMap::new();
     let given = (&reach, true);

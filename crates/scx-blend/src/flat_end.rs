@@ -89,7 +89,9 @@ pub fn flat_ends(
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`] alone. A round or an end that is not read adds nothing.
+/// [`LocalError::Stopped`]; [`Ambiguous`](scx_local::DeleteUnsupported::Ambiguous) for a gap that one
+/// band alone could close, left by a blend whose support passes for its end but for the smooth way
+/// between them. A round or an end that is not read adds nothing.
 pub fn with_flat_ends(
     body: &Brep,
     faces: &[FaceId],
@@ -108,7 +110,7 @@ pub fn with_flat_ends(
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`]; for a pick with a chord chamfer in it a spent budget too.
+/// Those of [`with_flat_ends`]; for a pick with a chord chamfer in it a spent budget too.
 pub fn with_flat_ends_covered(
     body: &Brep,
     faces: &[FaceId],
@@ -227,15 +229,40 @@ fn cut_straight(body: &Brep, end: &crate::SquareEnd, tol: f64) -> bool {
 }
 
 /// [`with_flat_ends`], of the square ends those that `goes` tells.
+///
+/// A blend that only the smooth way it leaves its flat support tells from one that ends there keeps the
+/// support. Where a single band could close its gap then, nothing tells a right one from a false one,
+/// and it is refused (row `PF11365`, until `PF11418` tells them apart).
 fn with_ends_that(
     body: &Brep,
     faces: &[FaceId],
+    goes: impl FnMut(&crate::SquareEnd) -> bool,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
+    let mut on_supports = Vec::new();
+    let out = ends_read(body, faces, goes, &mut on_supports, cx)?;
+    let mut alone = on_supports
+        .iter()
+        .filter_map(|&blend| scx_local::one_band_alone(body, &out, blend));
+    match alone.next() {
+        Some(faces) => Err(scx_local::DeleteUnsupported::Ambiguous { faces }.into()),
+        None => Ok(out),
+    }
+}
+
+/// `faces` with their flat ends and those square ends that `goes` tells, and in `on_supports` the
+/// blends that keep a support which passes for their end ([`square_end`](crate::square_end)).
+fn ends_read(
+    body: &Brep,
+    faces: &[FaceId],
     mut goes: impl FnMut(&crate::SquareEnd) -> bool,
+    on_supports: &mut Vec<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
     let mut out = faces.to_vec();
-    match crate::square_ends_of(body, faces, &mut cx.budget(), cx.stop) {
-        Ok(ends) => {
+    match crate::square_end::ends_and_supports_of(body, faces, &mut cx.budget(), cx.stop) {
+        Ok((ends, supports)) => {
+            *on_supports = supports;
             for face in ends
                 .iter()
                 .filter(|e| goes(e))

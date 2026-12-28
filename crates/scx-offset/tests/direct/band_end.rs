@@ -181,3 +181,46 @@ fn a_round_deleted_leaves_the_cap_it_stands_on() {
         }
     });
 }
+
+/// Along this drum's cap one band alone could close the round's gap, and the body it leaves has a face
+/// that the check finds at fault (row PF11418). The round is refused by name until that band is told
+/// from a right one, on whichever side of its support rounding puts the round's last arcs. The rounds
+/// are made under Sample, and deleted under either.
+#[test]
+fn a_round_deleted_is_refused_where_one_band_alone_could_close_it() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let stock = drum_in_block((-0.2, Vec3::X), Point3::new(0.5, 2., 0.4), 10.6, cx);
+    let on_top = |e: &scx_brep::Edge<'_>| {
+        let [a, b] = [e.start().point(), e.end().point()];
+        // the drum's wall runs between the same two corners
+        let flat = |f: FaceId| matches!(stock.face(f).unwrap().surface(), Surface::Plane(_));
+        a.z.min(b.z) > 9.4 && (a.x - b.x).abs() < 1e-6 && e.fins().all(|f| flat(f.face))
+    };
+    let edge = stock.edges().find(on_top).unwrap().id();
+    let rounded = [0.5, 0.8, 1.3].map(|size| {
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(size)),
+            section: Section::Circle,
+        };
+        let made = scx_blend::blend(&stock, &[ask], cx);
+        let body = made.unwrap_or_else(|e| panic!("{size}: {e:?}")).done.body;
+        // the round itself, and not the small piece it ends in
+        let new = |f: &scx_brep::Face<'_>| stock.face(f.id()).is_none();
+        let round = body.faces().filter(new).max_by_key(|f| f.uses().count());
+        let round = round.unwrap().id();
+        (size, body, round)
+    });
+    in_both(|cx| {
+        for (size, body, round) in &rounded {
+            let refused = direct::delete_faces(body, &[*round], cx).unwrap_err();
+            let faces = vec![*round];
+            let why = scx_local::DeleteUnsupported::Ambiguous { faces };
+            let named = scx_offset::OffsetError::Local(why.into());
+            assert_eq!(refused, named, "{size}");
+        }
+    });
+}
