@@ -679,7 +679,7 @@ place leaves that table in the change that does.
 
 ### `RuledCorner`
 
-- Proof owed: a bound within the zone between the face and the drafted wall over the face, or the face replaced by the drafted walls trimmed by their certified intersection (the SSI seam). Since row `PF8846` a wall whose crossed corners all meet lines is no longer ruled: it is the drafted wall trimmed by the curve it meets the line's plane in. What still owes this is a wall that crosses an arc's, a cubic's or a Bézier's, an arc's own ruled wall, one that folds at the joint (row `PF2845`), and one whose trimmed corner is not proved. The departure grows with the square of the offset and the profile's curvature: 0.0092 mm on an arch 8 wide and 3 high drafted 5 degrees over 5 mm.
+- Proof owed: a bound within the zone between the face and the drafted wall over the face, or the face replaced by the drafted walls trimmed by their certified intersection (the SSI seam). Since row `PF8846` a wall whose crossed corners all meet lines is no longer ruled: it is the drafted wall trimmed by the curve it meets the line's plane in. What still owes this is a wall that crosses an arc's, a cubic's or a Bézier's, an arc's own ruled wall, and one whose trimmed corner is not proved. A wall that folds is refused (row `PF7924`). The departure grows with the square of the offset and the profile's curvature: 0.0092 mm on an arch 8 wide and 3 high drafted 5 degrees over 5 mm.
 - Pin method: `solidcore::primitive::primitive_creation::p3::ruled::ruled_surface_from_offset` (`solidcore-kernel/src/primitive/primitive_creation/p3/ruled.rs:81`)
 - Sites: 1: `scx-taper/src/extrude/general.rs (draft_face)`
 - Cases: none

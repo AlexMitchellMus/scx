@@ -39,7 +39,7 @@
 //! on the piece's middle (the generator read in a dual of a dual of a dual), and bisects: a
 //! piece proved positive at both heights is clear; a piece whose middle is not proved positive
 //! even as a point is refused, [`ProceduralError::SelfIntersecting`] with the least radius of
-//! curvature there; past [`MAX_DRAFT_PIECES`] the wall is kept with [`Fold::Undecided`]. A
+//! curvature on that side and where it is ([`tightest`], searched, not proved the least); past [`MAX_DRAFT_PIECES`] the wall is kept with [`Fold::Undecided`]. A
 //! generator whose tangent runs along `k` (or vanishes) at a piece's middle has no wall there,
 //! [`ProceduralError::NoNormal`]. Nothing is sampled. A self-intersection that is not local
 //! (two far parts of the wall meeting, as a taper's walls do at an event) is not decided here.
@@ -728,6 +728,52 @@ fn above(f: D1<Ivl>, mid: Ivl, h: Ivl) -> bool {
     f.v.lo > 0.0 || (mid + f.du * h).lo > 0.0
 }
 
+/// The points [`tightest`] reads on each piece of the generator between its breaks.
+const TIGHTEST_SAMPLES: u32 = 128;
+
+/// Where a wall found to fold at `found` folds first, moved to the side of `lean`: the generator's
+/// parameter of the least radius of curvature on that side, and the radius there, read at
+/// [`TIGHTEST_SAMPLES`] points of each piece between `cuts` and closed in on between the best
+/// one's neighbours. Only what the refusal says of the fold: that there is one is proved at
+/// `found`, whose radius is no less than the one returned.
+fn tightest(profile: &Profile, up: UnitVec3, cuts: &[f64], lean: f64, found: f64) -> (f64, f64) {
+    let bend = |u: f64, near: f64| {
+        let (c2, w) = shape(profile, up, u, near);
+        let bend = w * lean.signum() / (c2 * c2.sqrt());
+        if bend.is_finite() { bend } else { f64::MIN }
+    };
+    let mut best = (found, bend(found, found));
+    for piece in cuts.windows(2) {
+        let &[a, b] = piece else { continue };
+        // read on the piece's own side of its ends
+        let near = a + (b - a) / 2.0;
+        let step = (b - a) / f64::from(TIGHTEST_SAMPLES);
+        let sampled = (0..=TIGHTEST_SAMPLES).map(|i| (a + step * f64::from(i)).min(b));
+        let Some((u, _)) = sampled
+            .map(|u| (u, bend(u, near)))
+            .max_by(|x, y| x.1.total_cmp(&y.1))
+        else {
+            continue;
+        };
+        let (mut lo, mut hi) = ((u - step).max(a), (u + step).min(b));
+        for _ in 0..64 {
+            let third = (hi - lo) / 3.0;
+            if bend(lo + third, near) < bend(hi - third, near) {
+                lo += third;
+            } else {
+                hi -= third;
+            }
+        }
+        for u in [u, lo, hi] {
+            let k = bend(u, near);
+            if k > best.1 {
+                best = (u, k);
+            }
+        }
+    }
+    (best.0, 1.0 / best.1)
+}
+
 /// The fold check over the generator's range and the heights (module docs).
 fn fold(
     profile: &Profile,
@@ -768,10 +814,10 @@ fn fold(
             });
         }
         if let Some(&v) = ends.iter().find(|&&v| phi(at, slope, v).lo <= 0.0) {
-            let (c2, w) = shape(profile, up, um, um);
+            let (at, radius) = tightest(profile, up, &cuts, v * slope, um);
             return Err(ProceduralError::SelfIntersecting {
-                at: Point2::new(um, v),
-                radius: c2 * c2.sqrt() / w.abs(),
+                at: Point2::new(at, v),
+                radius,
                 owed: None,
             });
         }

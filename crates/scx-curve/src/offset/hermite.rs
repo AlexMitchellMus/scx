@@ -45,7 +45,8 @@
 //! `c = B' x B''`, so `O` runs the way `B` does while that factor stays positive. A fit is
 //! refused unless the factor is proved at least [`MIN_SPEED_RATIO`] everywhere. Below that,
 //! the offset folds (the distance passes a radius of curvature on the concave side) and is
-//! not one curve.
+//! not one curve. The distance bound does not use the factor: a caller that has proved the
+//! offset regular itself says so ([`Regular::Known`]) and has a fit right up to the fold.
 //!
 //! | solidcore at the pin (`nurbs::planar_offset`) | here |
 //! |---|---|
@@ -70,6 +71,16 @@ pub type P2 = [f64; 2];
 
 /// The least `|O'| / |B'|` a fitted offset may have anywhere (the pin's `MIN_SPEED_RATIO`).
 pub const MIN_SPEED_RATIO: f64 = 0.1;
+
+/// How a fit knows that the offset runs the way the profile does (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Regular {
+    /// Proved with the fit: its speed is at least [`MIN_SPEED_RATIO`] of the profile's.
+    Prove,
+    /// The caller has proved it, down to any speed above zero: only the distance is proved here,
+    /// which does not need it (row `PF7924`: a drafted wall short of its fold by its own check).
+    Known,
+}
 
 /// The most spans a fit may have (the pin's `MAX_OFFSET_SPANS`).
 pub const MAX_OFFSET_SPANS: usize = 1024;
@@ -291,15 +302,22 @@ fn dot_poly(a: &[P2], b: &[P2]) -> Option<Vec<f64>> {
 /// on the same span (their own `[0, 1]`), offset `d`, split while over `tol` up to
 /// `max_depth`; `None` where `F` is not proved on the offset's side or the offset regular
 /// within the splits (the pin's `piece_bound`).
-fn piece_bound(bz: &[P2], fz: &[P2], d: f64, tol: f64, depth: u32, max_depth: u32) -> Option<f64> {
+fn piece_bound(
+    bz: &[P2],
+    fz: &[P2],
+    d: f64,
+    (tol, known): (f64, Regular),
+    depth: u32,
+    max_depth: u32,
+) -> Option<f64> {
     let try_split = |bz: &[P2], fz: &[P2]| -> Option<f64> {
         if depth >= max_depth.min(MAX_BOUND_SPLITS) {
             return None;
         }
         let (bl, br) = split(bz, 0.5).ok()?;
         let (fl, fr) = split(fz, 0.5).ok()?;
-        let l = piece_bound(&bl, &fl, d, tol, depth + 1, max_depth)?;
-        let r = piece_bound(&br, &fr, d, tol, depth + 1, max_depth)?;
+        let l = piece_bound(&bl, &fl, d, (tol, known), depth + 1, max_depth)?;
+        let r = piece_bound(&br, &fr, d, (tol, known), depth + 1, max_depth)?;
         Some(l.max(r))
     };
     // the two on one degree: the profile's piece raised to the fit's, or the other way
@@ -321,7 +339,7 @@ fn piece_bound(bz: &[P2], fz: &[P2], d: f64, tol: f64, depth: u32, max_depth: u3
     // the offset regular: 1 + d c / |B'|^3 >= MIN_SPEED_RATIO, c = B' x B''. Where d c >= 0
     // it is at least 1; elsewhere (1 - m)^2 s^3 - d^2 c^2 > 0 proves it
     let c = cross_poly(&b1, &b2).unwrap_or_else(|| vec![0.0]);
-    let regular = coeff_min(&scale(&c, d)) >= 0.0 || {
+    let regular = known == Regular::Known || coeff_min(&scale(&c, d)) >= 0.0 || {
         let s3 = product(&product(&s, &s)?, &s)?;
         let c2 = product(&c, &c)?;
         let m = (1.0 - MIN_SPEED_RATIO) * (1.0 - MIN_SPEED_RATIO);
@@ -365,15 +383,15 @@ pub fn certify_offset_piece(bz: &[P2], fz: &[P2], d: f64, tol: f64) -> Option<f6
     if bz.len() < 2 || fz.len() < 2 || !d.is_finite() || d == 0.0 || tol.is_nan() {
         return None;
     }
-    piece_bound(bz, fz, d, tol, 0, MAX_BOUND_SPLITS)
+    piece_bound(bz, fz, d, (tol, Regular::Prove), 0, MAX_BOUND_SPLITS)
 }
 
 /// The exact offset's point and its first two derivatives in `t` at the start (`end` false)
 /// or end of the profile piece `bz` on `[a, b]`: `O' = B' k`, `k = 1 + d kappa`,
 /// `O'' = B'' k + B' d kappa'`, `kappa = c / |B'|^3`, `c = B' x B''`,
 /// `kappa' = (B' x B''') / |B'|^3 - 3 c (B' . B'') / |B'|^5`. `None` where the offset folds
-/// there or the speed vanishes.
-fn offset_jet(bz: &[P2], a: f64, b: f64, end: bool, d: f64) -> Option<[P2; 3]> {
+/// there (within [`MIN_SPEED_RATIO`], unless it is known not to) or the speed vanishes.
+fn offset_jet(bz: &[P2], [a, b]: [f64; 2], end: bool, d: f64, known: Regular) -> Option<[P2; 3]> {
     let h = b - a;
     let b1 = hodograph(bz);
     let b2 = hodograph(&b1);
@@ -406,7 +424,7 @@ fn offset_jet(bz: &[P2], a: f64, b: f64, end: bool, d: f64) -> Option<[P2; 3]> {
     let c = v[0] * w[1] - v[1] * w[0];
     let kappa = c / (s * len);
     let k = 1.0 + d * kappa;
-    if k < MIN_SPEED_RATIO || k.is_nan() {
+    if k.is_nan() || (known == Regular::Prove && k < MIN_SPEED_RATIO) {
         return None;
     }
     let c1 = v[0] * z[1] - v[1] * z[0];
@@ -421,9 +439,9 @@ fn offset_jet(bz: &[P2], a: f64, b: f64, end: bool, d: f64) -> Option<[P2; 3]> {
 
 /// The quintic Hermite piece through the offset's jets at the ends of `[a, b]`:
 /// `P1 = P0 + h/5 O'`, `P2 = P0 + 2h/5 O' + h^2/20 O''`, mirrored at the end.
-fn hermite(bz: &[P2], a: f64, b: f64, d: f64) -> Option<Vec<P2>> {
-    let [p0, v0, a0] = offset_jet(bz, a, b, false, d)?;
-    let [p1, v1, a1] = offset_jet(bz, a, b, true, d)?;
+fn hermite(bz: &[P2], a: f64, b: f64, d: f64, known: Regular) -> Option<Vec<P2>> {
+    let [p0, v0, a0] = offset_jet(bz, [a, b], false, d, known)?;
+    let [p1, v1, a1] = offset_jet(bz, [a, b], true, d, known)?;
     let h = b - a;
     let (f, g) = (h / 5.0, h * h / 20.0);
     Some(vec![
@@ -470,7 +488,13 @@ pub fn split_at(pieces: &[Piece], breaks: &[f64]) -> Option<Vec<Piece>> {
 /// not proved. A fit written on more knots ([`NurbsCurve::embed`]) is proved again by it, its
 /// rounding counted.
 #[must_use]
-pub fn proved(pieces: &[Piece], curve: &NurbsCurve<2>, d: f64, tol: f64) -> Option<f64> {
+pub fn proved(
+    pieces: &[Piece],
+    curve: &NurbsCurve<2>,
+    d: f64,
+    tol: f64,
+    known: Regular,
+) -> Option<f64> {
     let stored = self::pieces(curve)?;
     let mut breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(u, _)| u).collect();
     breaks.dedup();
@@ -480,7 +504,14 @@ pub fn proved(pieces: &[Piece], curve: &NurbsCurve<2>, d: f64, tol: f64) -> Opti
     }
     let mut bound = 0.0_f64;
     for (sp, pc) in stored.iter().zip(&cut) {
-        bound = bound.max(piece_bound(&pc.cps, &sp.cps, d, tol, 0, MAX_BOUND_SPLITS)?);
+        bound = bound.max(piece_bound(
+            &pc.cps,
+            &sp.cps,
+            d,
+            (tol, known),
+            0,
+            MAX_BOUND_SPLITS,
+        )?);
         if bound > tol {
             return None;
         }
@@ -514,7 +545,7 @@ pub fn fit_offset(
     {
         return Err(NoFit::Refused(Refusal::Profile));
     }
-    let dense = hermite_offset(pieces, d, DENSE_SHARE * tol, budget)?;
+    let dense = hermite_offset(pieces, d, DENSE_SHARE * tol, Regular::Prove, budget)?;
     for (i, share) in COARSE_SHARES.iter().enumerate() {
         if let Some(fit) = coarsened(pieces, d, tol, &dense, share * (1.0 - DENSE_SHARE) * tol) {
             return Ok(OffsetFit {
@@ -545,6 +576,7 @@ pub fn fit_dense(
     pieces: &[Piece],
     d: f64,
     tol: f64,
+    known: Regular,
     budget: &mut Budget,
 ) -> Result<OffsetFit, NoFit> {
     if pieces.is_empty()
@@ -554,7 +586,7 @@ pub fn fit_dense(
     {
         return Err(NoFit::Refused(Refusal::Profile));
     }
-    hermite_offset(pieces, d, tol, budget)
+    hermite_offset(pieces, d, tol, known, budget)
 }
 
 /// [`fit_offset`]'s first step (the pin's `hermite_offset`): one quintic Hermite piece per
@@ -564,6 +596,7 @@ fn hermite_offset(
     pieces: &[Piece],
     d: f64,
     tol: f64,
+    known: Regular,
     budget: &mut Budget,
 ) -> Result<OffsetFit, NoFit> {
     let mut out: Vec<(f64, f64, Vec<P2>, f64)> = Vec::new();
@@ -582,8 +615,8 @@ fn hermite_offset(
             let bz = restrict(&pc.cps, u0, u1).ok_or(NoFit::Refused(Refusal::Profile))?;
             let a = pc.a + u0 * (pc.b - pc.a);
             let b = pc.a + u1 * (pc.b - pc.a);
-            let fz = hermite(&bz, a, b, d).ok_or(NoFit::Refused(Refusal::Folds))?;
-            match piece_bound(&bz, &fz, d, tol, 0, SEARCH_SPLITS) {
+            let fz = hermite(&bz, a, b, d, known).ok_or(NoFit::Refused(Refusal::Folds))?;
+            match piece_bound(&bz, &fz, d, (tol, known), 0, SEARCH_SPLITS) {
                 Some(e) if e <= tol => done.push((a, b, fz, e)),
                 _ => {
                     let m = 0.5 * (u0 + u1);
@@ -626,7 +659,7 @@ fn hermite_offset(
     let curve = KnotVector::new(FIT_DEGREE, knots)
         .and_then(|k| NurbsCurve::new(k, points, None))
         .map_err(|_| NoFit::Refused(Refusal::Profile))?;
-    let bound = proved(pieces, &curve, d, tol).ok_or(NoFit::Refused(Refusal::NotProved))?;
+    let bound = proved(pieces, &curve, d, tol, known).ok_or(NoFit::Refused(Refusal::NotProved))?;
     Ok(OffsetFit {
         curve,
         bound,
@@ -680,7 +713,7 @@ fn coarsened(
     if !profile_knots.iter().all(|u| breaks.contains(u)) {
         return None;
     }
-    let bound = proved(pieces, &curve, d, tol)?;
+    let bound = proved(pieces, &curve, d, tol, Regular::Prove)?;
     Some(OffsetFit {
         curve,
         bound,
@@ -718,7 +751,7 @@ mod tests {
             cps: vec![[0.0, 0.0], [10.0, 0.0]],
         }];
         for d in [0.5, -0.5] {
-            let fit = fit_dense(&pcs, d, 1.0e-9, &mut Budget::unlimited()).unwrap();
+            let fit = fit_dense(&pcs, d, 1.0e-9, Regular::Prove, &mut Budget::unlimited()).unwrap();
             assert!(fit.bound <= 1.0e-9);
             for t in [0.0, 0.3, 1.0] {
                 let q = fit.curve.point(2.0 * t, Approach::Above).unwrap();
@@ -817,7 +850,8 @@ mod tests {
             },
         ];
         for d in [2.0, -2.0] {
-            let dense = fit_dense(&pcs, d, 1.0e-6, &mut Budget::unlimited()).unwrap();
+            let dense =
+                fit_dense(&pcs, d, 1.0e-6, Regular::Prove, &mut Budget::unlimited()).unwrap();
             let fit = fit_offset(&pcs, d, 1.0e-6, &mut Budget::unlimited()).unwrap();
             for f in [&dense, &fit] {
                 assert!(f.bound <= 1.0e-6);
@@ -841,7 +875,7 @@ mod tests {
         // offset is once differentiable there and the joint drops, as before
         let mut c2 = pcs;
         c2[0].cps = vec![[0.0, 5.0], [10.0, 5.0], [20.0, 0.0], [30.0, 0.0]];
-        let fit = fit_dense(&c2, 2.0, 1.0e-6, &mut Budget::unlimited()).unwrap();
+        let fit = fit_dense(&c2, 2.0, 1.0e-6, Regular::Prove, &mut Budget::unlimited()).unwrap();
         assert_eq!(fit.curve.knot_vector().multiplicity(1.0), FIT_DEGREE - 1);
     }
 

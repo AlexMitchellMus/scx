@@ -31,13 +31,15 @@
 //! **Routing** ([`generator`]) is decided from the definition alone, before anything is
 //! fitted: a polynomial NURBS generator of degree at most the fit's, its control points within
 //! rounding of one plane square to the direction. Every other wall is fitted in two
-//! directions ([`super::fit_over`]). A row with no proved fit (an offset that folds within
-//! [`offset_hermite::MIN_SPEED_RATIO`], too many spans, a fit not proved) is refused by name,
-//! [`ProceduralError::DraftRow`]; nothing falls back to the two-direction fit.
+//! directions ([`super::fit_over`]). A wall whose fold check is clear is fitted up to its fold
+//! ([`Regular::Known`], row `PF7924`). A row with no proved fit (too many spans, a fit not proved,
+//! an offset within [`offset_hermite::MIN_SPEED_RATIO`] of a fold where the fold check is
+//! undecided) is refused by name, [`ProceduralError::DraftRow`]; nothing falls back to the
+//! two-direction fit.
 
 use std::sync::Arc;
 
-use scx_curve::offset_hermite::{self, NoFit, Piece};
+use scx_curve::offset_hermite::{self, NoFit, Piece, Regular};
 use scx_curve::{Curve, CurveError, OffsetError, plane_axes};
 use scx_num::budget::Budget;
 use scx_num::certified::gamma;
@@ -51,7 +53,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 
 use super::super::base::mapped_net;
 use super::super::{ProceduralError, Shape};
-use super::DraftWall;
+use super::{DraftWall, Fold};
 use crate::SurfaceError;
 use crate::approximate::Ended;
 
@@ -144,6 +146,11 @@ pub(super) fn fit(
         NurbsCurve::new(curve.knot_vector().clone(), flat, None).map_err(|e| row_err(e.into()))?;
     let pieces =
         offset_hermite::pieces(&plane).ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
+    // the wall's own fold check has every section's offset regular, however near its fold
+    let known = match wall.fold {
+        Fold::Clear => Regular::Known,
+        Fold::Undecided { .. } => Regular::Prove,
+    };
     // each row and its proved bound (the generator itself: 0)
     let mut rows: Vec<(NurbsCurve<2>, f64)> = Vec::with_capacity(2);
     for &d in &distances {
@@ -151,12 +158,10 @@ pub(super) fn fit(
             rows.push((plane.clone(), 0.0));
             continue;
         }
-        let fit =
-            offset_hermite::fit_dense(&pieces, d, aim, &mut Budget::unlimited()).map_err(|e| {
-                match e {
-                    NoFit::Refused(r) => refused(r),
-                    NoFit::Exhausted(x) => row_err(CurveError::Exhausted(x)),
-                }
+        let fit = offset_hermite::fit_dense(&pieces, d, aim, known, &mut Budget::unlimited())
+            .map_err(|e| match e {
+                NoFit::Refused(r) => refused(r),
+                NoFit::Exhausted(x) => row_err(CurveError::Exhausted(x)),
             })?;
         rows.push((fit.curve, fit.bound));
     }
@@ -179,7 +184,7 @@ pub(super) fn fit(
         let b = if d == 0.0 {
             generator_gap(&pieces, &on)
         } else {
-            offset_hermite::proved(&pieces, &on, d, aim)
+            offset_hermite::proved(&pieces, &on, d, aim, known)
         }
         .ok_or_else(|| refused(offset_hermite::Refusal::NotProved))?;
         bound = bound.max(b);

@@ -4456,10 +4456,10 @@ Evidence: research 88, "PF4563 slice 2 as built". Current pin, by reading.
 
 **A cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.** The G1 L-step profile (lines from (-10,-8) to (5,-8), a cubic (5,-8), (7,-8), (5+30/sqrt 241, 8-8/sqrt 241), (5,8) tangent to both lines, then (5,8) to (-10,12) to (-10,-8)), drafted 0.05 rad inward over 12 under the tangent corner rule (PF2046, ledger-blend-70's probe). The cubic's least radius of curvature is 0.3826 at t = 0.006 (and 0.401 at its end): its drafted wall folds from height 0.3826 / tan 0.05 = 7.65.
 - The truth: the section at height h is the region eroded by h tan 0.05; past 7.65 a swallowtail of the cubic's offset is cut off, and the wall is the drafted wall trimmed at the ridge where it meets itself (then the line's plane).
-- The pin (303f928276): the tangent rule with a cubic takes the offset route: `create_trimmed_offsets` trims the swallowtail from the top offset only, and each profile curve is ruled to its trimmed top piece. Away from the trim that ruled surface is the drafted wall exactly (a draft wall is ruled along `n(t) tan a + z`); near the trim it runs to the cut top, so it is off the true wall below the top. Not measured; read from the code.
-- scx: refuses `Folds` (the drafted wall's fold check), ruled 12-08 (coordinator); the true trimmed solid is PF2050 (tier L).
+- The pin (303f928276): the tangent rule with a cubic takes the offset route: `create_trimmed_offsets` trims the swallowtail from the top offset only, and each profile curve is ruled to its trimmed top piece. That stretches the cut top curve over the whole foot, so the wall leaves its draft from the foot up, not only near the trim. Its volumes at height 12 are 3227.406538 at 0.05 rad and 3057.723878 at 0.087; the eroded sections integrate to 3227.756534 and 3058.768953. The wall stands inside the true one by up to 0.0257 and 0.0736 mm (measured on scx's copy of that wall, whose volumes agree with the pin's to 1e-10).
+- scx: refuses `Folds` under every corner rule, with the height the fold starts at (row PF7924). From 12-15 to 12-28 it built solidcore's wall under the tangent and round rules. The true trimmed solid is PF2050.
 
-Evidence: research 88, "ledger-taper-1 slice 2 as built". Current pin, by reading.
+Evidence: issue #1244 (N3MI-DG's sections); research 88, "ledger-taper-1 slice 2 as built" and "PF7924 as built". The pin's volumes are of 22ba5d37ce, its code read at 303f928276.
 
 ### `oblique-g2-corner-weight`
 

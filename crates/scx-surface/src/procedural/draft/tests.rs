@@ -206,10 +206,10 @@ fn the_fold_is_refused_at_the_least_radius() {
     assert_eq!(draft(&kept).fold(), Fold::Clear);
     match wall(&g, ext(0.0, TAU), t, 1.05 * least / t) {
         Err(ProceduralError::SelfIntersecting { at, radius, .. }) => {
-            assert!((least..=1.05 * least).contains(&radius), "{radius}");
+            assert!((radius - least).abs() < 1e-12, "{radius}");
             // at a major vertex: u = 0 or a half turn
             let off = at.x.min((at.x - 0.5).abs()).min((1.0 - at.x).abs());
-            assert!(off < 0.1, "{at:?}");
+            assert!(off < 1e-6, "{at:?}");
         }
         other => panic!("{other:?}"),
     }
@@ -658,31 +658,34 @@ fn a_polynomial_walls_net_is_ruled_between_its_offset_rows() {
     )));
 }
 
-/// Row PF2469: a row the Hermite fit cannot prove is refused by name, with nothing fitted
-/// another way. The parabola's offset to its left by `0.475` stays short of its least radius
-/// `1/2`, so the wall does not fold (the fold check passes), but the offset's speed there is
-/// `1 - 0.475 * 2 = 0.05` of the generator's, under the fit's least
-/// (`offset_hermite::MIN_SPEED_RATIO`, the pin's); at `0.3` it builds.
+/// Row PF7924: a wall whose fold check is clear is fitted right up to its fold. The parabola's
+/// offset to its left by `0.475` and `0.4999` stays short of its least radius `1/2`, though its
+/// speed there is `1 - 2 d` of the generator's, 0.05 and 2e-4, under what the fit asks where it
+/// has to prove the offset regular itself (`offset_hermite::MIN_SPEED_RATIO`, the pin's): the
+/// net is within its bound of the wall. Past the radius the wall is refused as a fold.
 #[test]
-fn a_ruled_walls_row_with_no_proved_fit_is_refused_by_name() {
-    let w = DraftWall::new(
-        &parabola(),
-        ext(0.0, 1.0),
-        UP,
-        0.475,
-        ext(0.0, 1.0),
-        Length::from_mm(1e-8),
-    )
-    .unwrap();
-    assert_eq!(w.fold(), Fold::Clear);
-    match Procedural::new(w) {
-        Err(
-            e @ ProceduralError::DraftRow(scx_curve::CurveError::Offset(
-                scx_curve::OffsetError::Hermite(_),
-            )),
-        ) => assert_eq!(e.name(), "procedural_draft_row"),
-        other => panic!("{other:?}"),
+fn a_ruled_wall_is_fitted_up_to_its_fold() {
+    let at = |slope| {
+        DraftWall::new(
+            &parabola(),
+            ext(0.0, 1.0),
+            UP,
+            slope,
+            ext(0.0, 1.0),
+            Length::from_mm(1e-8),
+        )
+    };
+    for slope in [0.475, 0.4999] {
+        let w = at(slope).unwrap();
+        assert_eq!(w.fold(), Fold::Clear);
+        let s = Procedural::new(w).unwrap();
+        assert!(s.bound() <= 1e-8, "{}", s.bound());
+        net_within(&s);
     }
+    assert!(matches!(
+        at(0.501),
+        Err(ProceduralError::SelfIntersecting { .. })
+    ));
 }
 
 /// The uniform periodic cubic B-spline on (30, 0), (20, 15), (0, 20), (-20, 15), (-30, 0),

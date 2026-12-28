@@ -63,10 +63,10 @@ pub enum TaperRefusal {
     Folds {
         /// The segment.
         segment: SegmentRef,
-        /// About the height above the span's start where it folds: the radius over the
+        /// The height above the span's start where it begins to fold: the radius over the
         /// slope.
         at: Length,
-        /// The radius of curvature where the fold was found.
+        /// The segment's least radius of curvature on the side it leans to.
         radius: Length,
     },
     /// A direction not square to the profile's plane ([`span_along`](crate::span_along)):

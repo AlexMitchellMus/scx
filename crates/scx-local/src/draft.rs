@@ -286,8 +286,7 @@ pub enum DraftRefusal {
         face: FaceId,
     },
     /// The swept face's drafted wall has no net the wall's shape allows: a row with no proved
-    /// fit (its offset within [`scx_curve::offset_hermite::MIN_SPEED_RATIO`] of a fold, a fit
-    /// not proved within the aim), or a generator tangent along the pull. The cause is the
+    /// fit (too many spans, or not proved within the aim), or a generator tangent along the pull. The cause is the
     /// wall's own, of kind `Refused` (row `PF2645`).
     WallNet {
         /// The face.
