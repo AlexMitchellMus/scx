@@ -861,9 +861,15 @@ fn a_strip_beside_a_crease_states_its_own_sides_rounding() {
             let (mut value, mut rounding) = ([0.0; 2], [0.0; 2]);
             let above = Approach::Above;
             let at = if along_u {
-                (Point2::new(1.0, 0.5), [side, above], Vec2::new(1.0, 0.0))
+                (
+                    [StripPlace::at(1.0, side), StripPlace::at(0.5, above)],
+                    Vec2::new(1.0, 0.0),
+                )
             } else {
-                (Point2::new(0.5, 1.0), [above, side], Vec2::new(0.0, 1.0))
+                (
+                    [StripPlace::at(0.5, above), StripPlace::at(1.0, side)],
+                    Vec2::new(0.0, 1.0),
+                )
             };
             let r = Some(&mut rounding[..]);
             closure::strip_at(Set::Volume, (&rail, &edge), 1.0, at, 0.5, &mut value, r).unwrap();
@@ -902,8 +908,8 @@ fn a_strip_past_its_nets_end_states_the_grown_rail() {
         let read = Surface::from(beside_a_pole(r, off));
         let rail = FaceRail::of(&own, zero, Some((&read, zero, Vec3::new(off, off, off))));
         let (mut value, mut rounding) = ([0.0; 2], [0.0; 2]);
-        let above = [Approach::Above; 2];
-        let at = (q, above, Vec2::new(0.0, 0.0));
+        let above = [q.x, q.y].map(|x| StripPlace::at(x, Approach::Above));
+        let at = (above, Vec2::new(0.0, 0.0));
         let of = (&rail, &edge);
         let r = Some(&mut rounding[..]);
         closure::strip_at(Set::Volume, of, 1.0, at, t, &mut value, r).unwrap();

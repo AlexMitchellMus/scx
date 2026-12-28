@@ -66,7 +66,9 @@ use scx_surface::patch::Jet;
 use scx_surface::trace_refit::image_speed;
 use scx_surface::{Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
-use crate::face::{EVAL_ROUNDINGS, NetRead, POINT_ROUNDINGS, Terms, abs3, derivative_error_at};
+use crate::face::{
+    EVAL_ROUNDINGS, NetRead, POINT_ROUNDINGS, StripPlace, Terms, abs3, derivative_error_at,
+};
 use crate::integrand::{FIRST_MONOMIAL, MONOMIALS, Set};
 use crate::kronrod::{Fail, MAX_COMPONENTS};
 use crate::rounding::gamma;
@@ -785,7 +787,14 @@ pub(crate) struct FaceRail<'a> {
     whole: Vec3,
     /// The net read, for its derivatives' errors on the span each place is read on.
     net: Option<NetRead<'a>>,
+    /// The largest coordinate of the net's control points, zero where the surface has no net.
+    size: f64,
 }
+
+/// How far a strip's sample may be moved onto a line it stands a rounding off, of the net's size: a
+/// few roundings of a point where the parameters' base is far above their range. The move is
+/// measured, and stated ([`FaceRail::settled`]).
+const MOVED: f64 = 1.0 / (1_u64 << 42) as f64;
 
 impl<'a> FaceRail<'a> {
     /// The face's `own` surface with the reference `whole`, read as `read`: a moved surface,
@@ -797,15 +806,49 @@ impl<'a> FaceRail<'a> {
     ) -> Self {
         let world = Terms::of(own);
         let (surface, reference, off) = read.unwrap_or((own, whole, Vec3::new(0.0, 0.0, 0.0)));
+        // (a net's move rounds alike on every axis)
+        let net = NetRead::on(surface, off.x);
+        let largest = |n: &NurbsSurface<3>| {
+            (n.points().points().iter().flatten()).fold(0.0_f64, |m, x| m.max(x.abs()))
+        };
+        let size = match &net {
+            Some(n) => n.size(),
+            None => surface.net().map_or(0.0, largest),
+        };
         Self {
             surface,
             reference,
             off,
             world,
             whole,
-            // (a net's move rounds alike on every axis)
-            net: NetRead::on(surface, off.x),
+            net,
+            size,
         }
+    }
+
+    /// Where a sample at `places` is read, from which sides, and how far per axis that is from the
+    /// surface at the sample itself.
+    ///
+    /// A sample past its cell's line by a rounding of the parameter is read on the line, from the
+    /// cell's side, only where the surface's own point there is the sample's to [`MOVED`]: heavy
+    /// weights or a tiny span make any distance of the same rounding, and there the sample keeps
+    /// its place.
+    // perf: two points for each axis of a sample that left its cell, none for another
+    pub(crate) fn settled(&self, [u, v]: [StripPlace; 2]) -> (Point2, [Approach; 2], Vec3) {
+        let own = Point2::new(u.x, v.x);
+        let (mut uv, mut moved) = (own, Vec3::new(0.0, 0.0, 0.0));
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let to = match axis {
+                ParamAxis::U => u.line.map(|x| Point2::new(x, uv.y)),
+                ParamAxis::V => v.line.map(|y| Point2::new(uv.x, y)),
+            };
+            let Some(to) = to else { continue };
+            let by = abs3(self.surface.point(to) - self.surface.point(own));
+            if [by.x, by.y, by.z].iter().all(|&d| d <= MOVED * self.size) {
+                (uv, moved) = (to, by);
+            }
+        }
+        (uv, [u.side, v.side], moved)
     }
 
     /// The point at `uv` about the face's reference, and per axis how far it is from the exact
@@ -1000,12 +1043,12 @@ pub(crate) fn ruled_rounding(
 }
 
 /// The strip's integrand at `t`, into `out`: minus the flux through the ruled patch from the
-/// face's image at `uv` to the edge at `t`, taken along the loop (`duv` the pcurve's
+/// face's image at `places` ([`FaceRail::settled`]) to the edge at `t`, taken along the loop (`duv` the pcurve's
 /// derivative and `sign` the use's, in the loop's direction). Minus, because the patch lies
 /// beyond the face's boundary, on the side its normal does not point to.
 ///
 /// With `rounding`, also the value's rounding from the two points' and the two derivatives'
-/// ([`ruled_rounding`]) and the reference's subtraction. The points' is stated for the rails in
+/// ([`ruled_rounding`]), the sample's move onto a line and the reference's subtraction. The points' is stated for the rails in
 /// the world whichever way they are read, their moves' roundings added: the world's rounding is
 /// the floor of what a far face's closure claims. Where a net's rail is read past the net's end,
 /// its point's rounding and its move's are the grown ones, if larger. The derivatives' is that of the rails as read,
@@ -1017,11 +1060,12 @@ pub(crate) fn strip_at(
     set: Set,
     (face, edge): (&FaceRail<'_>, &EdgeRail<'_>),
     sign: f64,
-    (uv, sides, duv): (Point2, [Approach; 2], Vec2),
+    (places, duv): ([StripPlace; 2], Vec2),
     t: f64,
     out: &mut [f64],
     rounding: Option<&mut [f64]>,
 ) -> Result<(f64, f64), Fail> {
+    let (uv, sides, moved) = face.settled(places);
     let j = face.surface.jet::<1>(uv, sides);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);
@@ -1057,7 +1101,7 @@ pub(crate) fn strip_at(
         let turn = edge.slope(t, de);
         let slope = slope(eu, su, duv.x) + slope(ev, sv, duv.y) + Vec3::new(turn, turn, turn);
         let on = edge.world.rounding(e.point + (edge.whole - edge.reference));
-        let d = at + on + edge.off + (abs3(p) + abs3(c)) * gamma(1);
+        let d = at + moved + on + edge.off + (abs3(p) + abs3(c)) * gamma(1);
         ruled_rounding(set, facing, (p, dp), (c, de * sign), (d, slope), r);
     }
     let wide = (c - p).length();

@@ -1750,9 +1750,8 @@ impl Across {
     }
 
     /// Where, and from which sides, a sample `q` of such a window is read.
-    fn read([cu, cv]: [Beside; 2], q: Point2, [bu, bv]: [f64; 2]) -> (Point2, [Approach; 2]) {
-        let ((u, from), (v, up)) = (cu.read(q.x, bu), cv.read(q.y, bv));
-        (Point2::new(u, v), [from, up])
+    fn read([u, v]: [Beside; 2], q: Point2) -> [StripPlace; 2] {
+        [u.read(q.x), v.read(q.y)]
     }
 }
 
@@ -1760,42 +1759,68 @@ impl Across {
 #[derive(Clone, Copy)]
 struct Beside {
     cell: Cell,
-    /// How far below the cell's lower line and above its upper one a sample may lie by the rounding
-    /// of the face's extent. Near the parameter 0 a sample's own size says nothing of its rounding.
-    off: (f64, f64),
+    /// The face's extent.
+    extent: (f64, f64),
+    /// How far a sample may stand off a line by rounding: by the extent's, for near the parameter 0
+    /// its own size says nothing of it.
+    past: f64,
 }
 
 impl Beside {
-    /// The most of a span a sample is moved over by the extent's rounding.
-    const SHARE: f64 = 1.0 / (1_u64 << 40) as f64;
-
     /// Of the window at `u` of a face of `extent`, whose ends may stand `past` off a line.
     fn of(lines: &[f64], u: f64, extent: (f64, f64), past: f64) -> Self {
-        let cell = Cell::beside(lines, u, extent, past);
-        let own = cell.hi - cell.lo;
-        let i = lines.partition_point(|&k| k < cell.lo);
-        let before = i.checked_sub(1).and_then(|j| lines.get(j));
-        let after = lines.get(lines.partition_point(|&k| k <= cell.hi));
-        // past the net's end its end span runs on
-        let below = before.map_or(own, |k| own.min(cell.lo - k));
-        let above = after.map_or(own, |k| own.min(k - cell.hi));
         Self {
-            cell,
-            off: (past.min(Self::SHARE * below), past.min(Self::SHARE * above)),
+            cell: Cell::beside(lines, u, extent, past),
+            extent,
+            past,
         }
     }
 
-    /// As [`Cell::read`], for a sample at `x` of a piece of the size `build`.
-    fn read(self, x: f64, build: f64) -> (f64, Approach) {
-        let own = coordinate_rounding(x, build);
-        let du = if x > self.cell.hi {
-            larger(own, self.off.1)
-        } else if x < self.cell.lo {
-            larger(own, self.off.0)
+    /// The place of a sample at `x`: its own, on the cell's upper line and past it read from below,
+    /// else from above. One a rounding outside the cell has the line it left too: where the face ends
+    /// on that line to the bit, the sample is on it, and elsewhere it may be ([`StripPlace::line`]).
+    fn read(self, x: f64) -> StripPlace {
+        let Cell { lo, hi } = self.cell;
+        let (side, left) = if x > hi {
+            (Approach::Below, Some((hi, self.extent.1)))
+        } else if x < lo {
+            (Approach::Above, Some((lo, self.extent.0)))
+        } else if x >= hi {
+            (Approach::Below, None)
         } else {
-            own
+            (Approach::Above, None)
         };
-        self.cell.read(x, du)
+        match left.filter(|(line, _)| (x - line).abs() <= self.past) {
+            Some((line, end)) if line.to_bits() == end.to_bits() => StripPlace::at(line, side),
+            Some((line, _)) => StripPlace {
+                x,
+                side,
+                line: Some(line),
+            },
+            None => StripPlace::at(x, side),
+        }
+    }
+}
+
+/// Where a strip's sample is read along one axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StripPlace {
+    /// The parameter, and the side it is read from.
+    pub(crate) x: f64,
+    pub(crate) side: Approach,
+    /// The line a rounding away that the sample may stand for, where the surface is the same there
+    /// to rounding: only the surface can tell ([`FaceRail::settled`]).
+    pub(crate) line: Option<f64>,
+}
+
+impl StripPlace {
+    /// At `x` read from `side`, and nowhere else.
+    pub(crate) const fn at(x: f64, side: Approach) -> Self {
+        Self {
+            x,
+            side,
+            line: None,
+        }
     }
 }
 
@@ -2319,6 +2344,11 @@ impl<'n> NetRead<'n> {
     /// over its own span.
     pub(crate) fn on(surface: &'n Surface, off: f64) -> Option<Self> {
         net_of(surface).map(|n| Self::of(n, off, NOWHERE, NOWHERE))
+    }
+
+    /// The net's largest control-point coordinate.
+    pub(crate) const fn size(&self) -> f64 {
+        self.polygon.size
     }
 
     /// The terms at `uv` read from `sides`.
@@ -3649,8 +3679,7 @@ fn attempt(
                     |t, out, _| {
                         let rounding = out.rounds.then_some(out.rounding);
                         let (q, d) = p.at(t);
-                        let (uv, sides) = Across::read(cells, q, builds);
-                        let at = (uv, sides, d);
+                        let at = (Across::read(cells, q), d);
                         let (w, off) = closure::strip_at(
                             set,
                             (rail, &edge),
@@ -4014,33 +4043,62 @@ mod tests {
                 for (extent, own) in [((0.0, end), -1.0), ((end, 2.0), 0.0)] {
                     let over = (extent.0 - du, extent.1 + du);
                     let lines = strip_lines(&surface, dir, over, |_| Ok::<(), ()>(())).unwrap();
-                    let cell = Cell::beside(&lines, end, extent, du);
+                    let cell = Beside::of(&lines, end, extent, du);
+                    let zero = Vec3::new(0.0, 0.0, 0.0);
+                    let rail = FaceRail::of(&surface, zero, None);
                     for t in [end.next_down(), end, end.next_up()] {
-                        assert_eq!(slope(cell.read(t, du)), own, "{end:?} {extent:?} {t:?}");
+                        let other = StripPlace::at(0.5, Approach::Above);
+                        let (at, along) = (cell.read(t), usize::from(!along_u));
+                        let places = if along_u { [at, other] } else { [other, at] };
+                        let (uv, sides, _) = rail.settled(places);
+                        let read = (if along_u { uv.x } else { uv.y }, sides[along]);
+                        assert_eq!(slope(read), own, "{end:?} {extent:?} {t:?}");
                     }
                 }
             }
         }
     }
 
-    /// The roof `(i, height i)` over the knots `bent` of `dir`, level along the other direction, whose
-    /// parameter runs from 1 to 2: how the face up to `end`, or from it, reads a sample at `t` of the
-    /// strip along `end`. The point's place across the roof, and its slope there.
-    fn roof_read(bent: &[f64], dir: Dir, (extent, end): ((f64, f64), f64), t: f64) -> (f64, f64) {
+    /// The roof `(i, height i)` over the knots `bent` of `dir`, its rows across weighing `weights`, level
+    /// along the other direction, whose parameter runs from 1 to 2: how the face up to `end`, or from
+    /// it, reads a sample at `t` of the strip along `end`. The point's place across the roof, its slope
+    /// there, and how far the sample was moved.
+    fn weighed_read(
+        (bent, weights): (&[f64], Option<&[f64]>),
+        dir: Dir,
+        (extent, end): ((f64, f64), f64),
+        t: f64,
+    ) -> (f64, f64, f64) {
         let bent = KnotVector::new(1, bent.to_vec()).unwrap();
         let line = KnotVector::new(1, vec![1.0, 1.0, 2.0, 2.0]).unwrap();
         let along_u = matches!(dir, Dir::U);
         let n = bent.knots().len() - 2;
         let pole = |i: usize, j: usize| [i as f64, j as f64, if i == 0 { 1.0 } else { 0.0 }];
-        let (net, ku, kv) = if along_u {
-            let points = (0..n).flat_map(|i| [0, 1].map(|j| pole(i, j)));
-            (Net::new(n, 2, points.collect()).unwrap(), bent, line)
-        } else {
-            let points = [0, 1].map(|j| (0..n).map(move |i| pole(i, j)));
-            let points = points.into_iter().flatten().collect();
-            (Net::new(2, n, points).unwrap(), line, bent)
+        let weight = |i: usize| weights.map_or(1.0, |w| w[i]);
+        let (rows, cols) = if along_u { (n, 2) } else { (2, n) };
+        let across = |a: usize, b: usize| if along_u { (a, b) } else { (b, a) };
+        let each = |of: &dyn Fn(usize, usize) -> [f64; 4]| -> Vec<[f64; 4]> {
+            (0..rows)
+                .flat_map(|a| (0..cols).map(move |b| (a, b)))
+                .map(|(a, b)| {
+                    let (i, j) = across(a, b);
+                    of(i, j)
+                })
+                .collect()
         };
-        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        let all = each(&|i, j| {
+            let [x, y, z] = pole(i, j);
+            [x, y, z, weight(i)]
+        });
+        let points = all.iter().map(|&[x, y, z, _]| [x, y, z]).collect();
+        let points = Net::new(rows, cols, points).unwrap();
+        let weights = weights.map(|_| {
+            let w = all.iter().map(|&[.., w]| w).collect();
+            Net::new(rows, cols, w).unwrap()
+        });
+        let (ku, kv) = if along_u { (bent, line) } else { (line, bent) };
+        let net = NurbsSurface::new(ku, kv, points, weights).unwrap();
+        let surface = Surface::Nurbs(Arc::new(net));
         let place = |t: f64| {
             if along_u {
                 Point2::new(t, 1.5)
@@ -4055,14 +4113,61 @@ mod tests {
         };
         let none = [0.0; 2];
         let across = Across::of(&surface, whole, none, |_| Ok::<(), ()>(())).unwrap();
-        let (uv, sides) = Across::read(across.cells(place(end), none), place(t), none);
+        let rail = FaceRail::of(&surface, Vec3::new(0.0, 0.0, 0.0), None);
+        let places = Across::read(across.cells(place(end), none), place(t));
+        let (uv, sides, moved) = rail.settled(places);
         let jet = surface.jet::<1>(uv, sides);
         let d = if along_u {
             jet.get(1, 0)
         } else {
             jet.get(0, 1)
         };
-        (jet.point().x, d.unwrap().z)
+        (jet.point().x, d.unwrap().z, moved.length())
+    }
+
+    /// [`weighed_read`] of the roof without weights, less how far the sample was moved.
+    fn roof_read(bent: &[f64], dir: Dir, face: ((f64, f64), f64), t: f64) -> (f64, f64) {
+        let (x, slope, _) = weighed_read((bent, None), dir, face, t);
+        (x, slope)
+    }
+
+    /// PF11304: a rounding of the parameter is no rounding of the point where the weights or a tiny
+    /// span stretch the surface: such a sample is read where it is, and one beside a crease the
+    /// surface is level to is on it, by no more than it states.
+    #[test]
+    fn a_sample_is_moved_no_farther_than_the_surface_allows() {
+        let hair = f64::EPSILON;
+        for dir in [Dir::U, Dir::V] {
+            // a weight of 2^40 or 2^20 past a crease at 0, the face's end one float of 1 past it
+            for power in [40, 20] {
+                let k = 1.0 / 4096.0;
+                let (a, w) = (hair / k, (1_u64 << power) as f64);
+                let x = 1.0 + a * w / (1.0 - a + a * w);
+                let bent = [-1.0, -1.0, 0.0, k, k];
+                let weights = [1.0, 1.0, w];
+                let face = ((-1.0, hair), hair);
+                let got = weighed_read((&bent, Some(&weights)), dir, face, hair);
+                assert!((got.0 - x).abs() < 1e-14 * x, "2^{power} {dir:?}: {got:?}");
+                assert_eq!(got.2, 0.0, "2^{power} {dir:?}");
+            }
+            // spans of 2^-49 round 1 and, the same roof, round 0
+            let k = 1.0 / (1_u64 << 49) as f64;
+            for at in [1.0, 0.0] {
+                let bent = [at - k, at - k, at, at + k, at + k];
+                let end = at + k / 8.0;
+                let got = weighed_read((&bent, None), dir, ((at - k, end), end), end);
+                assert_eq!(got, (1.125, 0.0, 0.0), "at {at} {dir:?}");
+            }
+            // a span one float long at the face's start, inside it
+            let one = 1.0_f64;
+            let bent = [0.0, 0.0, one, one.next_up(), 2.0, 2.0];
+            assert_eq!(roof_read(&bent, dir, ((one, 2.0), one), one), (1.0, 0.0));
+            // moved, and by as much as is stated
+            let bent = [-1.0, -1.0, 0.0, 1.0, 1.0];
+            let got = weighed_read((&bent, None), dir, ((-1.0, hair), hair), hair);
+            assert_eq!((got.0, got.1), (1.0, -1.0), "{dir:?}");
+            assert!(got.2 >= hair && got.2 < 4.0 * hair, "{dir:?}: {got:?}");
+        }
     }
 
     /// PF11304: how far a sample may be moved onto a line is told per coordinate. A face whose `u` is
@@ -4090,8 +4195,9 @@ mod tests {
     }
 
     /// PF11304: on a crease at the parameter 0 a sample has no size of its own to round by. One off by
-    /// the rounding of the face's extent is read from the window's side, on the line; one an eighth of
-    /// a tiny span off it stays, though that is as little.
+    /// the rounding of the face's extent is read from the window's side, on the line. An eighth of a
+    /// tiny span past it is as little: a face that ends on the line has that sample on it, and one that
+    /// ends at the sample has it where it is.
     #[test]
     fn a_sample_beside_the_parameter_0_rounds_as_the_faces_extent() {
         let off = f64::EPSILON;
@@ -4104,8 +4210,11 @@ mod tests {
             }
             let k = 8.0 * off;
             let knots = [-1.0, -1.0, 0.0, k, 1.0, 1.0];
-            let (x, _) = roof_read(&knots, dir, ((-1.0, 0.0), 0.0), k / 8.0);
-            assert!((x - 1.125).abs() < 1e-12, "{dir:?}: {x}");
+            let past = k / 8.0;
+            let on = roof_read(&knots, dir, ((-1.0, 0.0), 0.0), past);
+            assert_eq!(on, (1.0, -1.0), "{dir:?}");
+            let (x, slope) = roof_read(&knots, dir, ((-1.0, past), past), past);
+            assert!((x - 1.125).abs() < 1e-12 && slope == 0.0, "{dir:?}: {x}");
         }
     }
 
@@ -4168,7 +4277,7 @@ mod tests {
         };
         assert_eq!(paid((-1.0, 3e4), 1000), (Ok(20_000), 16 * 4 + 14, 5));
         assert_eq!(paid((-1.0, 3e4), 20), (Err(()), 32, 2));
-        assert_eq!(paid((9_000.5, 9_010.5), 0), (Ok(12), 0, 1));
+        assert_eq!(paid((9_000.5, 9_010.5), 0), (Ok(10), 0, 1));
         // the meter it is paid from: a grant too short, and a stop
         let stop = scx_num::budget::Stop::new();
         let mut budget = Budget::new(20);
