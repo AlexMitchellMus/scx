@@ -17,6 +17,7 @@ mesh does and does not show.
 - `mesh_with_budget` and the other `_with_budget` forms, for a shared work limit.
 - `panel::preview` for a known grid of straight through-holes.
 - `sections::preview` for a tube along a known open path.
+- `radial::mesh_with_budget` for a star-shaped solid with a known interior point.
 - `branch::mesh_with_budget` and `branch::fitted_with_budget`, for Boolean creases on shared vertices.
 - `crease::refine_with_budget` to insert a crease across existing triangles.
 - `crease::refine_chords_with_budget` to refine smooth arcs.
@@ -191,6 +192,28 @@ count targets both the requested sag and one sixteenth of the radial
 wall at both ends. If both walls meet at one apex, `Preview::pinched`
 is true. The two fans there have distinct indices at the same point.
 Treat that as self-contact even when the indexed closure check passes.
+
+## Radial previews
+
+Use `radial::mesh_with_budget(field, settings, budget, stop)` when every
+ray from the given center exits the material once and stays outside. The
+field must be continuous along the ray, negative at the center and positive
+at the enclosing radius. A hollow part, a hidden component or a return
+through a fold can violate this contract. The sample checks catch some
+violations. They cannot establish the contract.
+
+The preview starts with an octahedron. Each new vertex comes from a
+bracketed root. Failed two-sided tests at a face center or near an edge
+trigger refinement in angular coordinates. Both incident faces split at
+the same vertex. Set `Coordinates::Binary32` to check the coordinates
+after rounding for a binary STL. The probe offset is in model units. It
+does not bound the error between samples.
+
+By default unresolved tests, ambiguous zeros and exhausted limits refuse
+the preview. With explicit diagnostic allowances inspect `misses`,
+`at_round_limit` and the zero-band counters before using the geometry.
+Reversed crossings cannot be accepted under a miss allowance. Check the
+embedding separately with `Mesh::self_contact`.
 
 ## Guided tube previews
 
