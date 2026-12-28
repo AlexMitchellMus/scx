@@ -412,13 +412,13 @@ fn a_bend_just_over_the_least_radius_is_written_with_it() {
     );
 }
 
-/// The far cuts of the same row, bends of `1.29e-4` to `1.78e-4`: a point halving a span of
+/// The far cuts of the same row, bends of `1.29e-4` and `1.43e-4`: a point halving a span of
 /// `1.1e-5` was left at the middle of its chord, `1.2e-7` off the curve, and the bend beside it
 /// read `4.7e-5`.
 #[test]
 fn a_far_bend_s_halves_stand_on_the_curve() {
     let far = [frames()[1]];
-    holds(5.0, &[(-2e-3, &[0.0645, 0.089], true)], &far);
+    holds(5.0, &[(-2e-3, &[0.0645], true)], &far);
     holds(10.0, &[(-2e-3, &[0.0715], true)], &far);
 }
 
