@@ -8,7 +8,12 @@ use scx_brep::op::Report;
 /// its intersection bands can overlap there even though the retained
 /// edges are distinct. Choose an interior station in the same interval
 /// of parallel sections. The exact requested plane is installed last.
-fn interior(b: &Brep, target: &Surface, tick: &mut dyn FnMut() -> Option<()>) -> Option<Surface> {
+fn interior(
+    b: &Brep,
+    target: &Surface,
+    behind: bool,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Surface> {
     use scx_num::{math::Affine, tol::rounding_of_copies, vector3d::Point3};
     let Surface::Plane(plane) = target else {
         return None;
@@ -28,37 +33,56 @@ fn interior(b: &Brep, target: &Surface, tick: &mut dyn FnMut() -> Option<()>) ->
         if !h.is_finite() || h.abs() <= acc {
             return None;
         }
-        // Putting the plane back joins corners nearer than the
-        // intersection tolerance, and the splitter keeps them apart
-        // down to the contact distance. So a chord or an arc that
-        // ends within it is the splitter's. Only handle a resolved
-        // chord between two planes on a curved wall.
+        // A chord or an arc that ends within the contact distance is the
+        // splitter's. Only handle a resolved chord between two planes on
+        // a curved wall.
         if h.abs() <= 2. * band {
-            let mut chord = false;
+            let contact = b.resolution().contact().mm();
+            let mut chords = Vec::new();
+            let mut ruling = None;
             let mut arc = false;
             for e in v.edges() {
                 tick()?;
                 let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
                     return None;
                 };
-                if let scx_curve::Curve::Line(l) = curve {
-                    if e.fins().all(|u| {
-                        b.face(u.face)
-                            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
-                    }) {
-                        let rate = l.direction().dot(n).abs();
-                        if rate == 0. || h.abs() <= band * rate + acc {
+                let flat = e.fins().all(|u| {
+                    b.face(u.face)
+                        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+                });
+                match curve {
+                    scx_curve::Curve::Line(l) if flat => chords.push(l.direction()),
+                    scx_curve::Curve::Line(l) => ruling = Some(l.direction()),
+                    _ => {
+                        if near_end(curve, *interval, q, (p, n), contact, acc)? {
                             return None;
                         }
-                        chord = true;
+                        arc = true;
                     }
-                } else {
-                    if near_end(curve, *interval, q, (p, n), band, acc)? {
-                        return None;
-                    }
-                    arc = true;
                 }
             }
+            for l in &chords {
+                let rate = l.dot(n);
+                if rate == 0. || h.abs() <= contact * rate.abs() + acc {
+                    return None;
+                }
+                // A corner the cut takes away leaves the short chord on the
+                // target itself, from the other plane to the ruling. Both
+                // its ends move as the target is put back, and that joins
+                // them within the intersection tolerance.
+                if (h < 0.) != behind {
+                    let a = ruling?;
+                    let along = a.dot(n);
+                    if along == 0. {
+                        return None;
+                    }
+                    let one = *l / rate - a / along;
+                    if (h.abs() - acc) * one.length() <= band {
+                        return None;
+                    }
+                }
+            }
+            let chord = !chords.is_empty();
             if !(arc && chord) {
                 return None;
             }
@@ -153,7 +177,10 @@ pub(super) fn recut(
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let Some(inside) = scan(cx, &mut budget, |tick| interior(&stock.body, target, tick))? else {
+    let Some(inside) = scan(cx, &mut budget, |tick| {
+        interior(&stock.body, target, behind, tick)
+    })?
+    else {
         return section(
             stock,
             id,

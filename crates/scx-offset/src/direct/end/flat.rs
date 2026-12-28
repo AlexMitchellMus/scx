@@ -1133,10 +1133,10 @@ fn lift(
         let at_seam = pair.iter().any(|v| seam.iter().any(|w| w.id() == v.id()));
         // Before the seam reaches the chord, it shortens an arc on
         // the wall. Only ask the splitter to resolve a near contact
-        // if the endpoints of that arc approach within a zone. The
-        // distance along the straight chord can be smaller.
+        // if the endpoints of that arc, or of the piece of the chord
+        // it meets, approach within a zone.
         let mut crossed = false;
-        for v in pair {
+        for (v, far) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
             let h = travel(v.point(), q, m);
             if h >= -zone {
                 continue;
@@ -1149,6 +1149,10 @@ fn lift(
             if over < -zone {
                 continue;
             }
+            // Where the partner is reached along the chord itself, what
+            // is left of the chord is the short edge.
+            let run = far.point() - v.point();
+            crossed |= -over * run.length() <= zone * run.dot(m);
             for e in v.edges() {
                 tick()?;
                 for u in e.fins() {
