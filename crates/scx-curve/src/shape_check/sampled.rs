@@ -44,7 +44,7 @@
 
 use std::sync::Arc;
 
-use scx_algo::global_solve::{Accumulator, HELD_A_UNIT, Join, Operation, SolveOptions};
+use scx_algo::global_solve::{Accumulator, Join, Looks, Operation, SolveOptions};
 use scx_algo::local_solve1d::{Goal, LocalSolve1d, Outcome, SolverAlgorithm};
 use scx_algo::solution::{Solution, SortKey};
 use scx_num::budget::{Budget, Stop};
@@ -369,6 +369,7 @@ fn least(
     };
     let domain = c.domain();
     let named = Named(domain);
+    let mut looks = Looks::new();
     let mut found = Accumulator::new(SolveOptions::new(Operation::Minimize, sep));
     let units = enclosure_units(curve);
     let cuts = pieces(curve, domain)?;
@@ -389,8 +390,6 @@ fn least(
         let f = |t: f64| objective(licence, c, which, t, b);
         let mut serendipities = 0;
         for (k, guess) in [at(0.5), a, b, at(0.25), at(0.75)].into_iter().enumerate() {
-            // each guess adds at most one answer
-            charge_units(budget, stop, (found.solutions().len() / HELD_A_UNIT) as u64)?;
             let (t, root) = match solve.solve(f, guess) {
                 Ok(Outcome::Root(t)) => (t, true),
                 Ok(Outcome::Best(t)) => (t, false),
@@ -410,11 +409,27 @@ fn least(
             }
             if serendipities >= 3 {
                 let range = Solution::range((value, [a]), (value, [b])).with_objects([Some(named)]);
-                found.add_sorted(&range, SortKey::ByFirstParameter, Join::Touching);
+                let key = SortKey::ByFirstParameter;
+                found.add_sorted_paid::<PropertyError>(
+                    &range,
+                    key,
+                    Join::Touching,
+                    &mut looks,
+                    budget,
+                    stop,
+                )?;
                 break;
             }
             let point = Solution::point(value, [t]).with_objects([Some(named)]);
-            found.add_sorted(&point, SortKey::ByValueWithParameter, Join::Touching);
+            let key = SortKey::ByValueWithParameter;
+            found.add_sorted_paid::<PropertyError>(
+                &point,
+                key,
+                Join::Touching,
+                &mut looks,
+                budget,
+                stop,
+            )?;
         }
     }
     Ok(found
