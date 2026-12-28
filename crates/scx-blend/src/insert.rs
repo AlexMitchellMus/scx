@@ -26055,6 +26055,9 @@ impl Insert<'_> {
         };
         // (rail, its parameter, edge, its parameter, gap, proved, support)
         let mut found: Vec<(EdgeId, f64, EdgeId, f64, f64, bool, FaceId)> = Vec::new();
+        // the touches at a closed rail's own vertex ([`to_the_vertex`]): the vertex, the edge, its
+        // parameter, the gap and whether that is proved
+        let mut at_vertex: Vec<(VertexId, EdgeId, f64, f64, bool)> = Vec::new();
         for &r in rails {
             let Some((rc, ri)) = curve_of(self.draft, r) else {
                 continue;
@@ -26134,8 +26137,27 @@ impl Insert<'_> {
                     let edge_ends = ends_of(self.draft, e);
                     let stretches =
                         touch_stretches(&met.meets, &rc, (&ec, ei), reach, budget, self.stop)?;
-                    let stretches = if rail_verts.is_some_and(|[v, w]| v == w) {
-                        to_the_vertex(stretches, (&rc, ri), (&ec, ei), reach, budget, self.stop)?
+                    let stretches = if let Some([v, w]) = rail_verts
+                        && v == w
+                    {
+                        let read = stretches.clone();
+                        let drawn = to_the_vertex(
+                            stretches,
+                            (&rc, ri),
+                            (&ec, ei),
+                            reach,
+                            budget,
+                            self.stop,
+                        )?;
+                        // one touch, met on either side of the vertex
+                        if !shares
+                            && let Some((_, &([_, [te, _]], gap))) =
+                                read.iter().zip(&drawn).find(|(a, b)| a != b)
+                            && coincide(gap, &ec.point(te))
+                        {
+                            at_vertex.push((v, e, te, gap, met.proved));
+                        }
+                        drawn
                     } else {
                         stretches
                     };
@@ -26251,6 +26273,41 @@ impl Insert<'_> {
                     found.push((r, tr, h.edge, te, gap, h.proved, face));
                 }
             }
+        }
+        for (v, e, te, gap, proved) in at_vertex {
+            let Some(ep) = self.piece_at(e, te) else {
+                continue;
+            };
+            let on = self.draft.edge(ep).map(scx_brep::Edge::ends);
+            if on.is_some_and(|ends| ends.contains(&v)) {
+                continue;
+            }
+            let face = self
+                .draft
+                .edge(ep)
+                .and_then(|g| g.fins().next().map(|f| f.face));
+            let Some(face) = face else {
+                continue;
+            };
+            let bad = InsertError::Loop { face };
+            let (ve, ne) = self.draft.split_edge(ep, te).map_err(|_| bad)?;
+            self.pieces.push((e, ne));
+            for run in &mut self.at_zone {
+                run.cut(ep, ne);
+            }
+            self.merge_vertex(v, ve)?;
+            if !proved {
+                self.owe(ve, gap, Owed::RailMeetings);
+            }
+            let mut faces: Vec<FaceId> = self.draft.vertex(ve).map_or_else(Vec::new, |v| {
+                v.edges().flat_map(|g| g.fins().map(|f| f.face)).collect()
+            });
+            faces.sort_unstable();
+            faces.dedup();
+            for &f in &faces {
+                self.part_at(f, ve, touched)?;
+            }
+            touched.extend(faces);
         }
         for (r, tr, e, te, gap, proved, face) in found {
             let (Some(rp), Some(ep)) = (self.piece_at(r, tr), self.piece_at(e, te)) else {

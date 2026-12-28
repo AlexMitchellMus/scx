@@ -28,8 +28,8 @@ use crate::leave::Candidate;
 const EXACT: f64 = 1e-3;
 
 /// Whether the chord of `blend` from the foot `p` to the other foot `q` goes through the face
-/// across `c`'s edge farther than the resolution (and `slack`, the edge's accuracy and the
-/// rail's) from that edge, where `p` stands past the edge within the
+/// across `c`'s edge farther than the edge's accuracy (never under the resolution) and
+/// the rail's own `bound` from that edge, where `p` stands past the edge within the
 /// grazing rule's reach of its point `on_edge`. The wall is read by its tangent plane at
 /// `on_edge`: over the few resolutions the answer turns on, a curved wall strays from it by the
 /// square of that over its radius. The point met must lie on the wall's face: past a concave
@@ -50,7 +50,7 @@ pub(crate) fn breaks_wall(
     c: &Candidate<'_>,
     [p, q]: [Point3; 2],
     on_edge: Point3,
-    slack: f64,
+    bound: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
@@ -75,7 +75,7 @@ pub(crate) fn breaks_wall(
     if !(s > 0.0 && s < 1.0) {
         return Ok(false);
     }
-    let within = body.resolution().zone().mm() * (1.0 - EXACT) + slack;
+    let within = c.accuracy * (1.0 - EXACT) + bound;
     let met = p + (q - p) * s;
     // `p` is within the tolerance of the edge, so most chords are done here
     if !(met.distance(on_edge) > within) {
