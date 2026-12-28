@@ -20,10 +20,10 @@
 //!
 //! **What is planned** ([`lines`]), from the topology alone and before any blend: the edges at `P`
 //! are these and no others, the touch line and the edge between `W`'s faces are smooth, the rims
-//! convex, the uprights concave, one of the rims asked, and at `P` itself the wall and the rounds
-//! have one tangent plane that both shelves' sides cross, each rim leaving `P` the way its upright
-//! does ([`closes`]; the edges' characters are read at their middles, which says nothing of `P`). No
-//! width or size is compared. The line's other end is opened too where it is such a point, and stays
+//! convex, the uprights concave, one of the rims asked, and at `P` itself each rim leaves along its
+//! upright and the same way, within what reading the two edges and their own records leave open, the
+//! sides crossing the wall and the rounds there ([`closes`]; the edges' characters are read at their
+//! middles, which says nothing of `P`). No width or size is compared. The line's other end is opened too where it is such a point, and stays
 //! one vertex, a slit's tip, where it is not. Every line the asks end on is planned first; all are
 //! opened in one body and blended once.
 //!
@@ -73,6 +73,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::SurfaceError;
 
+use crate::chain::ROUNDING;
 use crate::plan::{Bend, BlendAsk, Character, character};
 use crate::{Blended, InsertError, PlanError};
 
@@ -310,7 +311,13 @@ fn facing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Facing>, InsertError> {
-    const ABOVE: [Approach; 2] = [Approach::Above; 2];
+    use Approach::{Above, Below};
+    const SIDES: [[Approach; 2]; 4] = [
+        [Above, Above],
+        [Above, Below],
+        [Below, Above],
+        [Below, Below],
+    ];
     crate::insert::spend(budget, stop)?;
     let Some(face) = body.face(f) else {
         return Ok(None);
@@ -323,10 +330,25 @@ fn facing(
         Err(_) => return Ok(None),
     };
     Ok((|| {
-        let natural = s.normal(foot, ABOVE)?.as_vec();
-        let [a, b] = s.principal_curvatures(foot, ABOVE)?;
-        let off = reach + (s.point(foot) - p).length();
-        let swing = off * a.abs().max(b.abs());
+        // at a knot each side has a normal of its own, and nothing here says which the face is on:
+        // read only where they are one
+        let mut read: Option<(Vec3, f64)> = None;
+        for side in SIDES {
+            let (Some(n), Some([a, b])) = (
+                s.normal(foot, side).map(|n| n.as_vec()),
+                s.principal_curvatures(foot, side),
+            ) else {
+                continue;
+            };
+            let bend = a.abs().max(b.abs());
+            read = Some(match read {
+                None => (n, bend),
+                Some((m, _)) if n.dot(m) <= 0.0 || n.cross(m).length() > ROUNDING => return None,
+                Some((m, most)) => (m, most.max(bend)),
+            });
+        }
+        let (natural, bend) = read?;
+        let swing = (reach + (s.point(foot) - p).length()) * bend;
         swing.is_finite().then_some(Facing {
             out: crate::chain::outward(body, f, natural)?,
             swing,
@@ -334,18 +356,38 @@ fn facing(
     })())
 }
 
+/// Whether edges `a` and `b` leave their vertex `v` along one line and the same way: within the
+/// rounding of reading them and what their own records let their ends turn
+/// ([`crate::chain::leaving`]), and never past [`PARALLEL_ANGLE_RAD`], whatever the records say.
+/// Two edges with no record are held to the rounding. The record's part is a bound and a wide one, a
+/// fitted edge's last piece being short: on the shelves it is `4e-5` to the cap, and the edges
+/// themselves turn no more than `3e-9`.
+fn one_way(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
+    let leaving = |e: EdgeId| crate::chain::leaving(body, e, v);
+    let (Some((ta, ea)), Some((tb, eb))) = (leaving(a), leaving(b)) else {
+        return false;
+    };
+    let allowed = (ROUNDING + ea + eb).min(fmath::sin(PARALLEL_ANGLE_RAD));
+    ta.dot(tb) > 0.0 && ta.cross(tb).length() <= allowed
+}
+
 /// Whether both shelves' sides close to nothing at `c`'s vertex `P`, read there and not at the
-/// middles of the edges: the wall and the two rounds have one tangent plane at `P` and each side
-/// crosses it, so that a side's two edges, the cuts of that side with a round and with the wall,
-/// leave `P` along one line, that in which the side cuts the plane; and they leave it one way.
+/// middles of the edges: on each side the rim leaves `P` along its upright and the same way
+/// ([`one_way`]), read off the two edges themselves.
 ///
-/// The body has `P` within its record and the zone of the line the faces touch along, so their
-/// normals read at `P` may differ by what each turns over that distance, and by rounding. More than
-/// that is a corner, and a face or an edge that does not read there is no cusp.
+/// The faces at `P` are read beside that, only to refuse: the wall's and the two rounds' normals must
+/// be one within what each turns over the distance the body may have `P` off the line they touch along,
+/// and each side must cross them. On a tight round that allows a wide angle, so that they agree shows
+/// nothing by itself. A face or an edge that does not read there is no cusp.
 fn closes(body: &Brep, c: &Cusp, budget: &mut Budget, stop: &Stop) -> Result<bool, InsertError> {
     let Some(vertex) = body.vertex(c.at) else {
         return Ok(false);
     };
+    for s in c.sides {
+        if !one_way(body, s.rim, s.upright, c.at) {
+            return Ok(false);
+        }
+    }
     let p = vertex.point();
     let record = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
     let on = body.edge(c.touch).and_then(scx_brep::Edge::accuracy);
@@ -356,8 +398,7 @@ fn closes(body: &Brep, c: &Cusp, budget: &mut Budget, stop: &Stop) -> Result<boo
         return Ok(false);
     };
     let one = |x: Facing, y: Facing| {
-        x.out.dot(y.out) > 0.0
-            && x.out.cross(y.out).length() <= crate::chain::ROUNDING + x.swing + y.swing
+        x.out.dot(y.out) > 0.0 && x.out.cross(y.out).length() <= ROUNDING + x.swing + y.swing
     };
     if !one(ra, rb) {
         return Ok(false);
@@ -369,11 +410,7 @@ fn closes(body: &Brep, c: &Cusp, budget: &mut Budget, stop: &Stop) -> Result<boo
         let crosses = |x: Facing| {
             x.out.cross(side.out).length() > fmath::sin(PARALLEL_ANGLE_RAD) + x.swing + side.swing
         };
-        let leaving = |e: EdgeId| crate::runout::leaving(body, e, c.at);
-        let (Some(rim), Some(upright)) = (leaving(s.rim), leaving(s.upright)) else {
-            return Ok(false);
-        };
-        if !(one(round, wall) && crosses(round) && crosses(wall) && rim.dot(upright) > 0.0) {
+        if !(one(round, wall) && crosses(round) && crosses(wall)) {
             return Ok(false);
         }
     }
