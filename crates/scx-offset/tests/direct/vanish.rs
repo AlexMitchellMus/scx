@@ -4140,3 +4140,137 @@ fn a_wall_not_proved_at_the_end_of_a_round_is_refused() {
         assert!(edge.fins().any(|u| u.face == wall));
     }
 }
+
+/// Initially the two openings share a notch in the top ridge. Turning
+/// the side parts them. The volume is then a wedge less a ball with
+/// two disjoint caps, independent of how the intersection is traced.
+#[test]
+fn tilt_a_wall_past_a_spherical_notch_and_back() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let r = 5.5;
+    let ball = scx_make::sphere(&frame(0., 7., 6.), mm(r), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&cube(cx), &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let start = valid(&b, cx);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y > 0.99))
+        .unwrap()
+        .id();
+    let turn = |angle| Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::X.normalized().unwrap(),
+        angle,
+    };
+    let a: f64 = -0.12;
+    let (sn, cs) = scx_num::fmath::sin_cos(a);
+    let cap = |depth: f64| (r - depth) * (r - depth) * (2. * r + depth);
+    let missing =
+        std::f64::consts::PI / 3. * (4. * r * r * r - cap(4.) - cap(10. - 7. * cs - 6. * sn));
+    let expected = 4000. * (1. + 1. / cs) - missing;
+    let target = Surface::Plane(scx_surface::Plane::new(
+        Frame::new(
+            Point3::new(0., 10. * cs, 10. * sn),
+            Vec3::new(0., cs, sn),
+            Vec3::X,
+        )
+        .unwrap(),
+    ));
+    for by_support in [false, true] {
+        let out = if by_support {
+            direct::replace_faces(&b, &[(wall, target.clone())], cx)
+        } else {
+            direct::move_faces(&b, &[wall], turn(a), cx)
+        }
+        .unwrap();
+        no_tool(&out.changes);
+        assert!((valid(&out.body, cx) - expected).abs() < 1e-6);
+        let kept = out.changes.faces.kept(wall);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(out.body.face(kept[0]).unwrap().loops().count(), 2);
+        let back = direct::move_faces(&out.body, &kept, turn(-a), cx).unwrap();
+        no_tool(&back.changes);
+        assert!((valid(&back.body, cx) - start).abs() < 1e-6);
+        let next = back.changes.faces.kept(kept[0]);
+        assert_eq!(next.len(), 1);
+        assert_eq!(back.body.face(next[0]).unwrap().loops().count(), 1);
+    }
+}
+
+/// The side starts inclined, so it can turn through a right angle without
+/// losing any stock corner. Compare with cutting the ball after the turn.
+#[test]
+fn turn_a_notched_side_through_a_right_angle() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(&frame(-10., -30., -10.), [mm(20.), mm(40.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(0., -1., 6.), mm(5.5), cx)
+        .unwrap()
+        .body;
+    let side = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y > 0.6))
+            .unwrap()
+            .id()
+    };
+    let turn = |angle| Motion::Rotate {
+        point: Point3::new(0., 10., 0.),
+        axis: Vec3::X.normalized().unwrap(),
+        angle,
+    };
+    let notch = |angle, cx: &mut Cx<'_>| {
+        let tilted = direct::move_faces(&block, &[side(&block)], turn(angle), cx).unwrap();
+        scx_boolean::boolean(&tilted.body, &ball, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    // Rotating the original +Y normal about X gives (0, cos a, sin a).
+    // The plane must also contain the fixed axis through (0, 10, 0).
+    let check_side = |body: &Brep, id: FaceId, angle: f64| {
+        let face = body.face(id).unwrap();
+        let Surface::Plane(p) = face.surface() else {
+            panic!("expected a planar wall")
+        };
+        let z = p.frame().z().as_vec();
+        let outward = if face.shell(scx_brep::FaceSide::Front).region().is_solid() {
+            -z
+        } else {
+            z
+        };
+        let (s, c) = scx_num::fmath::sin_cos(angle);
+        let expected = Vec3::new(0., c, s);
+        assert!((outward - expected).length() < 1e-10);
+        assert!(
+            (p.frame().origin() - Point3::new(0., 10., 0.))
+                .dot(expected)
+                .abs()
+                < 1e-8
+        );
+    };
+    for angle in [std::f64::consts::FRAC_PI_4, 0.81] {
+        let b = notch(angle, cx);
+        let reference = notch(-angle, cx);
+        let id = side(&b);
+        check_side(&b, id, angle);
+        let out = direct::move_faces(&b, &[id], turn(-2. * angle), cx).unwrap();
+        no_tool(&out.changes);
+        assert!((valid(&out.body, cx) - valid(&reference, cx)).abs() < 1e-6);
+        let kept = out.changes.faces.kept(id);
+        assert_eq!(kept.len(), 1);
+        check_side(&out.body, kept[0], -angle);
+        let back = direct::move_faces(&out.body, &kept, turn(2. * angle), cx).unwrap();
+        no_tool(&back.changes);
+        let returned = back.changes.faces.kept(kept[0]);
+        assert_eq!(returned.len(), 1);
+        check_side(&back.body, returned[0], angle);
+        assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-6);
+    }
+}
