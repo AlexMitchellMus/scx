@@ -1862,7 +1862,7 @@ fn runs_on_past(
     if run.x / run.y * depth - to_edge.x <= zone {
         return Ok(false);
     }
-    let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
+    let mm = |a: Option<Accuracy>| a.map_or(0.0, |a| a.length().mm());
     let held = |b: &Brep, e: scx_brep::Edge<'_>| {
         e.ends()
             .into_iter()
