@@ -510,9 +510,22 @@ fn options() -> scx_blend::BlendOptions {
     }
 }
 
+/// The faces at the corners of `end` that are not the blend's own: what it stands on, and what the
+/// blend stopped at.
+fn around(body: &Brep, end: &SquareEnd) -> BTreeSet<FaceId> {
+    let uses = body
+        .face(end.face)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses);
+    uses.flat_map(|u| [u.edge().start(), u.edge().end()])
+        .flat_map(|v| v.edges().flat_map(|e| e.fins().map(|n| n.face)))
+        .filter(|f| *f != end.blend && end.faces().all(|x| x != *f))
+        .collect()
+}
+
 /// Names each square end of `out`, and its edges, for the one it was on `body`: that of the same
-/// blend made again, facing the same way. Gives the square ends of the blends made again, which are
-/// no blends themselves.
+/// blend made again, facing the same way, and where two do, the one at the same stop, or with the most
+/// of its faces around it. Gives the square ends of the blends made again, which are no blends themselves.
 pub(super) fn name_square<K>(
     body: &Brep,
     carried: &[Carried],
@@ -530,11 +543,29 @@ pub(super) fn name_square<K>(
                 .any(|(f, of)| *f == end.blend && of.contains(&c.face))
         };
         for old in was {
-            let mut on = now
+            let mut on: Vec<&SquareEnd> = now
                 .iter()
                 .filter(ours)
-                .filter(|n| n.away.dot(old.away) > 0.0);
-            let (Some(end), None) = (on.next(), on.next()) else {
+                .filter(|n| n.away.dot(old.away) > 0.0)
+                .collect();
+            if on.len() > 1 {
+                // both ends of a wide round on a long arc lean the same way, at different walls
+                let now_on = |f: &FaceId| out.changes.faces.kept(*f);
+                let by: BTreeSet<FaceId> = around(body, &old).iter().flat_map(now_on).collect();
+                let on_it: BTreeSet<FaceId> = old.supports.iter().flat_map(now_on).collect();
+                // the stop tells before the supports, which the two may share
+                let shared = |n: &SquareEnd| {
+                    let at = around(&out.body, n);
+                    let both = at.intersection(&by);
+                    let stops = both
+                        .clone()
+                        .filter(|f| !on_it.contains(*f) && !n.supports.contains(*f));
+                    (stops.count(), both.count())
+                };
+                let most = on.iter().map(|n| shared(n)).max();
+                on.retain(|n| Some(shared(n)) == most);
+            }
+            let &[end] = on.as_slice() else {
                 continue;
             };
             let edges = same_edges(body, out, (&old, end));

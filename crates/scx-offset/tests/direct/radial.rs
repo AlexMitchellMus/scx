@@ -206,3 +206,75 @@ fn the_two_radial_walls_of_a_sector_stay() {
     assert!(done.report.warnings.is_empty());
     same(&stock, &done.body, cx);
 }
+
+/// A wide round on the long arc: both its flats lean the same way, and the walls they stop at tell
+/// which is which after a turn.
+#[test]
+fn a_wide_rounds_two_flats_keep_their_names_through_a_turn() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = blank(0.04, cx);
+    let long = stock
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_) | Curve::Ellipse(_),
+                    ..
+                }
+            ) && [e.start(), e.end()]
+                .iter()
+                .all(|v| v.point().z < -6. && v.point().y < 0.)
+        })
+        .unwrap();
+    let wall = long
+        .fins()
+        .map(|f| f.face)
+        .find(|f| matches!(stock.face(*f).unwrap().surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let ask = BlendAsk {
+        edges: vec![long.id()],
+        size: Size::Radius(mm(3.)),
+        section: Section::Circle,
+    };
+    let b = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let flats: Vec<_> = b
+        .faces()
+        .filter(|f| stock.face(f.id()).is_none() && matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(flats.len(), 2);
+    let by = Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::Y.normalized().unwrap(),
+        angle: 0.002,
+    };
+    let away = Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::Y.normalized().unwrap(),
+        angle: -0.002,
+    };
+    // the turn is small: each flat stays by its own corner
+    let mid = |b: &Brep, f: FaceId| {
+        let uses = b.face(f).unwrap().uses();
+        uses.fold(Vec3::new(0., 0., 0.), |a, u| {
+            a + u.start().point().to_vec() * (1. / 3.)
+        })
+    };
+    let turned = direct::move_faces(&b, &[wall], by, cx).unwrap();
+    let back = direct::move_faces(&turned.body, &[wall], away, cx).unwrap();
+    same(&b, &back.body, cx);
+    let mut last = Vec::new();
+    for f in flats {
+        let kept = turned.changes.faces.kept(f);
+        assert_eq!(kept.len(), 1, "{f:?}");
+        assert!((mid(&turned.body, kept[0]) - mid(&b, f)).length() < 1.);
+        let again = back.changes.faces.kept(kept[0]);
+        assert_eq!(again.len(), 1, "{f:?} back");
+        assert!((mid(&back.body, again[0]) - mid(&b, f)).length() < 1e-6);
+        last.push(again[0]);
+    }
+    assert_ne!(last[0], last[1]);
+}
