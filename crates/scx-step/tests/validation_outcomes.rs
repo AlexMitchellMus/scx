@@ -510,7 +510,7 @@ fn a_pmi_elements_figures_need_a_unit_with_a_size() {
              #110=DATUM('','',#13,.F.,'A');\n\
              #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n"
         ));
-        let [stated] = &elements::stated(&ex)[..] else {
+        let [stated] = &elements::stated(&ex).stated[..] else {
             panic!("one element")
         };
         assert_eq!(stated.datum_references.as_deref(), Some("A"));
@@ -1063,6 +1063,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         expected.push(on(t.items.clone(), Some(datums)));
     }
     let mut stated: Vec<Figures> = elements::stated(&opened.ex)
+        .stated
         .into_iter()
         .map(|s| {
             (
@@ -1102,11 +1103,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
     }
     // The counts, those of the PMI given.
     let counted: Vec<(Count, u64)> = counts::stated(&opened.ex)
+        .stated
         .iter()
         .map(|c| (c.count, c.value))
         .collect();
     assert_eq!(counted, given.counts());
-    assert_eq!(counts::check(&opened.ex, &got), []);
+    assert_eq!(counts::check(&opened.ex, &got).mismatches, []);
 }
 
 /// [`check`] says of a file what [`compare`] says, but for what it passes over.
@@ -1209,4 +1211,82 @@ fn no_nist_value_that_matched_differs() {
     }
     assert_eq!(seen, 37);
     eprintln!("{items} values of items match, {boxes} boxes");
+}
+
+/// A property is a geometric validation property by its name or, where that is of what is checked,
+/// by its description, whatever the case and the spaces about it: a volume of 1000 mm³ matches and
+/// one of 2000 mm³ differs either way, for each reader of one.
+#[test]
+fn a_property_described_as_a_check_is_judged_like_one_named_so() {
+    let (parts, measured) = bodies();
+    let is = "'geometric validation property'";
+    for (name, description) in [
+        (is, "''"),
+        (is, "$"),
+        (is, "'volume of #20'"),
+        ("'volume of #20'", is),
+        ("''", is),
+        ("$", is),
+        ("'volume of #20'", "'  Geometric Validation PROPERTY '"),
+    ] {
+        for (v, outcome) in [
+            (1000.0, Outcome::Matches),
+            (
+                2000.0,
+                Outcome::Differs {
+                    stated: Value::Number(2000.0),
+                    found: Value::Number(1000.0),
+                },
+            ),
+        ] {
+            let what = format!("{name}, {description}: {v}");
+            let volume = format!(
+                "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE({v:?}),#40);\n"
+            );
+            let of = format!("({name},{description},");
+            let ex = part(&property(13, 5, "#102", &volume).replace(&format!("({is},'',"), &of));
+            let report = compare(&ex, &Found::new(&parts, &measured));
+            let on = On::Part(12);
+            assert_eq!(stated(&report), [(on, Kind::Volume, outcome)], "{what}");
+            assert_eq!(report.answers[0].property, Some(100), "{what}");
+            let read = read(&ex);
+            let quantities: Vec<_> = read.iter().map(|s| s.quantity).collect();
+            assert_eq!(quantities, [Quantity::Volume(v)], "{what}");
+            let off = check(&ex, &read, &parts, &measured);
+            assert_eq!(off.len(), usize::from(v > 1500.0), "{what}: {off:?}");
+            assert_eq!(needed(&ex, &parts, None), [0, 1], "{what}");
+        }
+    }
+}
+
+/// Where the name and the description are each of a kind of validation property the name decides,
+/// and a text that only has a kind's in it is of none.
+#[test]
+fn a_property_of_two_kinds_is_what_its_name_says() {
+    let (parts, measured) = bodies();
+    let volume = "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(2000.),#40);\n";
+    let kinds = |name: &str, description: &str| {
+        let of = format!("('{name}','{description}',");
+        let text = property(13, 5, "#102", volume);
+        let ex = part(&text.replace("('geometric validation property','',", &of));
+        let report = compare(&ex, &Found::new(&parts, &measured));
+        let kinds: Vec<Kind> = stated(&report).iter().map(|a| a.1).collect();
+        (kinds, read(&ex).len(), needed(&ex, &parts, None).len())
+    };
+    let geometric = "geometric validation property";
+    for other in ["assembly", "tessellated", "attribute", "pmi", "composite"] {
+        let other = format!("{other} validation property");
+        assert_eq!(kinds(geometric, &other), (vec![Kind::Volume], 1, 2));
+        let (of_other, read, needed) = kinds(&other, geometric);
+        assert!(!of_other.contains(&Kind::Volume), "{other}: {of_other:?}");
+        assert_eq!((read, needed), (0, 0), "{other}");
+    }
+    for text in [
+        "a geometric validation property",
+        "geometric validation property of #20",
+        "geometric validation",
+        "",
+    ] {
+        assert_eq!(kinds("volume of #20", text), (vec![], 0, 0), "{text}");
+    }
 }
