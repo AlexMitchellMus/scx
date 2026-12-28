@@ -39,7 +39,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chain, Size, TraceEnd, blend, trace};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::Scope;
@@ -499,6 +499,63 @@ fn a_march_ends_at_the_arc_s_end_at_every_size() {
         &[(5e-3, &[0.1457, 0.2392, 0.3174, 0.4245], false)],
         &[far],
     );
+}
+
+/// Row `PF9858`: a rail whose wall changes formula at the arc's end ends there, and its exit is
+/// still the measured one: from a foot on the face outward to one off it, one place to the
+/// tolerance. So at both ends of the arc, marched out from its middle.
+#[test]
+fn an_exit_at_the_arc_s_end_stays_as_measured() {
+    const TOL: f64 = 5e-6;
+    let mut at_end = [0; 2];
+    for f in &frames() {
+        for (rc, eps, r) in [
+            (5.0, 5e-3, 0.1797),
+            (5.0, -3e-3, 0.05),
+            (RC, 5e-3, 0.3174),
+            (RC, -1e-3, 0.3),
+        ] {
+            let b = plate(f, rc, eps);
+            let chain = Chain::new(&b, &[arc_top(&b, f, rc)]).unwrap();
+            let traced = trace(
+                &b,
+                &chain,
+                &Size::Radius(mm(r)),
+                Section::Circle,
+                mm(TOL),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let run = &traced.runs()[0];
+            for (j, (ends, rail)) in run.ends().iter().zip(run.rails()).enumerate() {
+                for (k, (end, to)) in ends.iter().zip(rail).enumerate() {
+                    let TraceEnd::Boundary { bracket: [on, off] } = *end else {
+                        continue;
+                    };
+                    let out = if k == 0 { -1.0 } else { 1.0 };
+                    let at = format!("rc {rc} eps {eps} r {r} rail {j} end {k}");
+                    assert!((off - on) * out > 0.0, "{at}: {on} to {off}");
+                    let seed = run
+                        .blend()
+                        .supports()
+                        .each_ref()
+                        .map(|s| s.rail().point(to));
+                    let foot = |t: f64| run.blend().station_from(t, seed).unwrap().feet()[j];
+                    let gap = (foot(off) - foot(on)).length();
+                    assert!(gap <= TOL, "{at}: {gap}");
+                    let vertex = [0.0, core::f64::consts::FRAC_PI_2][k];
+                    if to == on {
+                        assert_eq!(to, vertex, "{at}");
+                        at_end[k] += 1;
+                    } else {
+                        assert_eq!(to, off, "{at}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(at_end.iter().all(|&n| n > 0), "{at_end:?}");
 }
 
 /// Arcs of radius 5 and 7 step where their fins reach the zone (`eps = 2e-3` and `1.69e-3`)

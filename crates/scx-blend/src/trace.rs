@@ -223,8 +223,10 @@ const MAX_SPANS: usize = 65_536;
 #[non_exhaustive]
 pub enum TraceEnd {
     /// It leaves its face: the face holds the rail's point at the first parameter of
-    /// `bracket` (along the march) and not at the second, which is where the rail ends, its
-    /// foot within the tolerance of the first's.
+    /// `bracket` (along the march) and not at the second, its foot within the tolerance of the
+    /// first's. The rail ends at the second, or at the first where that is the edge's own end
+    /// and the wall's formula changes there (row PF9858): [`Run::rails`] says which. The
+    /// second is then past the rail's fitted curve, though the blend has its station.
     Boundary {
         /// The parameters inside and outside, in the order the march met them.
         bracket: [f64; 2],
@@ -448,8 +450,8 @@ impl Run {
                 .is_some_and(scx_surface::blend::RolledOff::throughout)
             && matches!(
                 (at(j), at(1 - j)),
-                (Some(TraceEnd::Boundary { bracket }), Some(TraceEnd::RunsOut { t }))
-                    if t == bracket[1]
+                (Some(TraceEnd::Boundary { .. }), Some(TraceEnd::RunsOut { t }))
+                    if self.rails.get(j).and_then(|r| r.get(end)) == Some(&t)
             )
     }
 
@@ -4999,12 +5001,74 @@ impl Short<'_> {
     }
 }
 
+/// Where a step of the march ends ([`Tracer::up_to_a_break`]), and why.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Aim {
+    t: f64,
+    /// The rail whose foot meets its wall's formula line at the edge's own end, `t`.
+    line_end: Option<usize>,
+}
+
+impl Aim {
+    /// A step that ends at `t` for any other reason.
+    const fn to(t: f64) -> Self {
+        Self { t, line_end: None }
+    }
+}
+
+/// Row `PF9858`: the march's knot at the edge's own end, where the formula of rail `rail`'s
+/// wall changes. Known of a knot the march took, never of a step it only tried.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AtLine {
+    t: f64,
+    rail: usize,
+}
+
+impl AtLine {
+    /// What the knot at `t`, taken by a step aimed at `aim`, is: `None` where the step was not
+    /// aimed at such an end or ended elsewhere.
+    fn reached(aim: Aim, t: f64) -> Option<Self> {
+        aim.line_end
+            .filter(|_| t == aim.t)
+            .map(|rail| Self { t, rail })
+    }
+
+    /// Whether rail `j`, whose exit was measured on its face at `on` and off it at the station
+    /// `off`, ends at this knot, `cur`: it is the rail whose wall changes here, its exit starts
+    /// here, and its foot here is one place with the one off the face, to `tol`. Any other exit
+    /// ends the rail at its outside parameter.
+    fn ends(self, j: usize, on: f64, off: &Station, cur: &RailKnot, tol: f64) -> bool {
+        self.rail == j
+            && on == self.t
+            && cur.t() == self.t
+            && matches!(
+                (cur.near().feet.get(j), off.feet().get(j)),
+                (Some(p), Some(q)) if (*q - *p).length() <= tol
+            )
+    }
+}
+
+impl Leg {
+    /// Where rail `j`, which left its face in `bracket`, ends.
+    fn rail_end(&self, j: usize, [on, off]: [f64; 2]) -> f64 {
+        if self.at_line.get(j) == Some(&true) {
+            on
+        } else {
+            off
+        }
+    }
+}
+
 /// One edge's leg in one direction: its spans in march order, each rail's exit, and the
 /// last parameter reached.
 #[derive(Clone)]
 struct Leg {
     spans: Vec<RailSpan>,
+    /// Each rail's measured exit: on its face at the first parameter, off it at the second.
     exits: [Option<[f64; 2]>; 2],
+    /// The rails that end at their exit's first parameter, not its second (row PF9858,
+    /// [`AtLine::ends`]).
+    at_line: [bool; 2],
     reached: f64,
     out: bool,
     joints: Vec<NetJoint>,
@@ -11201,6 +11265,7 @@ fn march_run<R: Reach>(
                 let ended = Leg {
                     spans: Vec::new(),
                     exits: [None, None],
+                    at_line: [false; 2],
                     reached: close.t()[1],
                     out: false,
                     joints: Vec::new(),
@@ -11256,7 +11321,7 @@ fn march_run<R: Reach>(
     };
     let end_of = |leg: &Leg, j: usize, join: Option<VertexId>, i: usize| -> (f64, TraceEnd) {
         match leg.exits.get(j).copied().flatten() {
-            Some(bracket) => (bracket[1], TraceEnd::Boundary { bracket }),
+            Some(bracket) => (leg.rail_end(j, bracket), TraceEnd::Boundary { bracket }),
             None if let Some((t, vertex)) = vanish(leg, i) => (t, TraceEnd::Vanishes { vertex }),
             None if let (Some(vertex), false) =
                 (tracer.zeros.get(i).copied().flatten(), leg.out) =>
@@ -15544,12 +15609,13 @@ impl<'a> Tracer<'a> {
         // piece (a valley's change-over behind `cur` cuts it back, row PF5338)
         let mut last: Option<RailKnot> = None;
         let mut h_prev: Option<Last> = None;
-        // the edge's end where a formula's line ended a step (row PF9858)
-        let mut line_end: Option<f64> = None;
+        // what `cur` is where it stands at the edge's end on a wall's line (row PF9858)
+        let mut line_end: Option<AtLine> = None;
         let mut open = [true, true];
         let mut leg = Leg {
             spans: Vec::new(),
             exits: [None, None],
+            at_line: [false; 2],
             reached: k0.t(),
             out: false,
             joints: Vec::new(),
@@ -15626,6 +15692,7 @@ impl<'a> Tracer<'a> {
             {
                 budget.charge(1)?;
                 last = None;
+                line_end = None;
                 cur = match here.rail_knot_across(&cur) {
                     Ok(k) => k,
                     // as a step that fails there
@@ -15679,6 +15746,10 @@ impl<'a> Tracer<'a> {
                     budget,
                     stop,
                 )?;
+                // crossed, not shortened: `cur` is the joint's knot
+                if shorter.is_none() {
+                    line_end = None;
+                }
                 continue;
             }
             if let Some(e) = crossed.as_ref()
@@ -15806,20 +15877,16 @@ impl<'a> Tracer<'a> {
             // roll-on piece past its edge's end crept to a stall about the knot), the
             // formula lines it reads across as anywhere (research 80 `SE1j`)
             let asked = (t1 - cur.t()).abs();
-            let t1 = if here.stops_at_spine_knots() {
+            let aim = if here.stops_at_spine_knots() {
                 let t1 = here.towards_spine_knot(cur.t(), t1, limit, true);
-                here.up_to_a_crease(&cur, t1, seen, budget)?
+                Aim::to(here.up_to_a_crease(&cur, t1, seen, budget)?)
             } else if here.sampled() {
-                t1
+                Aim::to(t1)
             } else {
                 here.up_to_a_break(&cur, t1, limit, budget)?
             };
+            let t1 = aim.t;
             let cut_short = (t1 - cur.t()).abs() < asked;
-            // a formula's line that is the edge's own end ([`Tracer::edge_end_at`]), not a knot of
-            // the spine, at which a march always stands exactly
-            if cut_short && here.edge_t.contains(&t1) && !here.blend.at_spine_knot(t1) {
-                line_end = Some(t1);
-            }
             // a sampled trace reads its stations in `f64`, across a knot line as anywhere
             // (research 80 `SE1j`): the crossing is not refused, and no joint is proved
             if !here.sampled()
@@ -15836,6 +15903,9 @@ impl<'a> Tracer<'a> {
                     budget,
                     stop,
                 )?;
+                if shorter.is_none() {
+                    line_end = None;
+                }
                 continue;
             }
             // a sampled step across a line its support turns across meets it at the pin's
@@ -15857,6 +15927,7 @@ impl<'a> Tracer<'a> {
                     Sampled::Crossed(far) => {
                         held = [None, None];
                         last = None;
+                        line_end = None;
                         seen = None;
                         here = *far;
                         continue;
@@ -15913,7 +15984,12 @@ impl<'a> Tracer<'a> {
                         budget,
                         stop,
                     ) {
-                        Ok(next) => here = next,
+                        Ok(next) => {
+                            here = next;
+                            if shorter.is_none() {
+                                line_end = None;
+                            }
+                        }
                         // toward a vanishing end the supports turn tangent and the station's
                         // box test widens past every step, until its box meets a knot line
                         // the feet never reach: no shorter step and no joint gets on, so the
@@ -16310,29 +16386,27 @@ impl<'a> Tracer<'a> {
             } else {
                 Some(Last::of(&span, asked, false))
             };
-            // an exit found from the edge's end, where a line ended the march, is at that end (row
-            // PF9858): the rail's foot there is one place with it, and the run past the end starts
-            // at its vertex. Cut at the bracket's outside end the leg had a span as short as the
-            // bracket, and the edge along it a bad first pole. The bracket is as wide as the one
-            // found, back on the face
-            if let Some(before) = last
-                && line_end == Some(cur.t())
-                && first.is_some_and(|(_, [on, _], _)| on == cur.t())
+            // the exit of the rail whose wall changes at the edge's end, found from the knot there
+            // (row PF9858): the rail ends at that knot, its vertex, and the exit stays as measured.
+            // Ended at the exit's outside parameter, the leg had a span as short as the bracket,
+            // and the edge along it a bad first pole. The span is given up and taken again for
+            // the other rail, which keeps its own exit
+            if let Some(at) = line_end
+                && !leg.spans.is_empty()
                 && rewound.iter().all(Option::is_none)
+                && let Some(Some(([on, off], st))) = found.get(at.rail)
+                && at.ends(at.rail, *on, st, &cur, here.tol)
+                && let (Some(x), Some(l), Some(o)) = (
+                    leg.exits.get_mut(at.rail),
+                    leg.at_line.get_mut(at.rail),
+                    open.get_mut(at.rail),
+                )
             {
-                for (j, f) in found.iter().enumerate() {
-                    let Some(([on, off], st)) = f else { continue };
-                    if *on != cur.t() {
-                        continue;
-                    }
-                    let back = (off - on).abs().min((cur.t() - before.t()).abs());
-                    if let (Some(x), Some(o)) = (leg.exits.get_mut(j), open.get_mut(j)) {
-                        *x = Some([cur.t() - dir * back, cur.t()]);
-                        *o = false;
-                    }
-                    if here.ends_off(j) && here.rolls_on_past(j, st, join, budget, stop)? {
-                        open = [false, false];
-                    }
+                *x = Some([*on, *off]);
+                *l = true;
+                *o = false;
+                if here.ends_off(at.rail) && here.rolls_on_past(at.rail, st, join, budget, stop)? {
+                    open = [false, false];
                 }
                 // what the span given up read of the other rail is read again
                 held = stood;
@@ -16394,11 +16468,14 @@ impl<'a> Tracer<'a> {
                 }
                 leg.spans.push(cut);
                 last = Some(cur);
+                // `cur` is the exit's knot, also after a rewind
+                line_end = None;
                 cur = kout;
             } else {
                 at_bound = bound.and_then(|(b, l)| (b == knot.t()).then_some(l));
                 leg.spans.push(span);
                 last = Some(cur);
+                line_end = AtLine::reached(aim, knot.t());
                 cur = knot;
             }
             leg.reached = cur.t();
@@ -16736,14 +16813,16 @@ impl<'a> Tracer<'a> {
     /// step ends at that end's parameter (row PF9545). The line's station is solved to 1e-10 of
     /// the arc, so its knot stood some 1e-14 to 1e-11 to one side or the other of an arc's end,
     /// which side being the rounding's, and what reads the trace against the vertex took the one
-    /// for a rail that stops short of it, the other for one that runs on past it.
+    /// for a rail that stops short of it, the other for one that runs on past it. Only this
+    /// end is told as [`Aim::line_end`]: a step may reach the same parameter on its way to a
+    /// knot of the spine, and says nothing of a line.
     fn up_to_a_break(
         &self,
         cur: &RailKnot,
         t1: f64,
         limit: f64,
         budget: &mut Budget,
-    ) -> Result<f64, TraceError> {
+    ) -> Result<Aim, TraceError> {
         let t1 = self.towards_spine_knot(cur.t(), t1, limit, false);
         let uvs = |[p, q]: [Point2; 2]| [p.x, p.y, q.x, q.y];
         let (x0, t0) = (cur.x(), cur.t());
@@ -16751,18 +16830,18 @@ impl<'a> Tracer<'a> {
             self.blend
                 .formula_line_between(x0, uvs(cur.ahead(t1 - t0)), LINE_CLEAR)
         else {
-            return Ok(t1);
+            return Ok(Aim::to(t1));
         };
         let at = |x: [f64; 4]| x.get(i).copied().unwrap_or(f64::NAN) - line;
         let (mut ta, mut ga) = (t0, at(x0));
         let mut t = t0 - ga / cur.velocity().get(i).copied().unwrap_or(f64::NAN);
         for _ in 0..LINE_STEPS {
             if !((t - t0) * (t1 - t) > 0.0) {
-                return Ok(t1);
+                return Ok(Aim::to(t1));
             }
             budget.charge(1)?;
             let Ok(st) = self.blend.station_from(t, cur.ahead(t - t0)) else {
-                return Ok(t1);
+                return Ok(Aim::to(t1));
             };
             let g = at(uvs(st.uv()));
             if g.abs() <= 1e-10 * arc {
@@ -16770,17 +16849,20 @@ impl<'a> Tracer<'a> {
                 let rate = cur.velocity().get(i).copied().unwrap_or(f64::NAN);
                 let past = g + rate * (t1 - t);
                 if self.blend.at_spine_knot(t1) && past.abs() <= LINE_CLEAR * arc {
-                    return Ok(t1);
+                    return Ok(Aim::to(t1));
                 }
                 if let Some(end) = self.edge_end_at((i, line, arc), cur, [t, t1], budget)? {
-                    return Ok(end);
+                    return Ok(Aim {
+                        t: end,
+                        line_end: Some(i / 2),
+                    });
                 }
-                return Ok(t);
+                return Ok(Aim::to(t));
             }
             let next = t - g * (t - ta) / (g - ga);
             (ta, ga, t) = (t, g, next);
         }
-        Ok(t1)
+        Ok(Aim::to(t1))
     }
 
     /// The edge's own end ahead of `cur`, no farther than `t1`, where the foot of the unknown `i`
@@ -22046,15 +22128,15 @@ mod tests {
         // a step over the wall's quarter turn is aimed to end on it, where the parameter
         // changes formula, and one that starts there or ends short of it is as asked
         let quarter = core::f64::consts::FRAC_PI_2;
-        let aimed = t.up_to_a_break(&start, 2.0, 10.0, &mut budget).unwrap();
+        let aimed = t.up_to_a_break(&start, 2.0, 10.0, &mut budget).unwrap().t;
         assert!((aimed - quarter).abs() < 1e-8, "{aimed}");
         let mut on = start;
         while on.t() < aimed {
             on = t.knot_at(&on, aimed, &mut budget).unwrap().0;
         }
-        assert_eq!(t.up_to_a_break(&on, 2.0, 10.0, &mut budget).unwrap(), 2.0);
+        assert_eq!(t.up_to_a_break(&on, 2.0, 10.0, &mut budget).unwrap().t, 2.0);
         assert_eq!(
-            t.up_to_a_break(&start, 1.5, 10.0, &mut budget).unwrap(),
+            t.up_to_a_break(&start, 1.5, 10.0, &mut budget).unwrap().t,
             1.5
         );
 
@@ -22158,13 +22240,22 @@ mod tests {
                 Point2::new(core::f64::consts::FRAC_PI_4 + delta, 0.1),
             ];
             let start = knot(&t, 0.5, seed);
-            let aimed = t.up_to_a_break(&start, 1.5, 10.0, &mut budget).unwrap();
+            let aimed = t.up_to_a_break(&start, 1.5, 10.0, &mut budget).unwrap().t;
             if passed {
                 assert_eq!(aimed, 1.0, "{delta}");
             } else {
                 assert!(aimed < 1.0 && aimed > 1.0 - 2.0 * delta, "{delta}: {aimed}");
             }
         }
+
+        // row PF9858: a step made even towards a knot of the spine may stop at the edge's end with
+        // no line there, and is not told as one that met a line
+        let mut t = kinked(1e-4);
+        t.edge_t = [0.0, 0.5];
+        let begin = knot(&t, 0.0, [Point2::new(0.0, 0.1), Point2::new(0.0, -0.1)]);
+        let aim = t.up_to_a_break(&begin, 0.8, 2.0, &mut budget).unwrap();
+        assert_eq!(aim, Aim::to(0.5));
+        assert_eq!(AtLine::reached(aim, 0.5), None);
 
         // row PF9545: so does a step that runs on past the edge's own end, both ways along it, the
         // edge's end `by` off the wall's quarter line on either side; a line that is only near the
@@ -22190,7 +22281,9 @@ mod tests {
                 let seed = [Point2::new(0.9 * c, 0.9 * s), Point2::new(from, 0.1)];
                 let start = knot(&t, from, seed);
                 let limit = from + 10.0 * (to - from);
-                let aimed = t.up_to_a_break(&start, to, limit, &mut budget).unwrap();
+                let aim = t.up_to_a_break(&start, to, limit, &mut budget).unwrap();
+                let aimed = aim.t;
+                assert_eq!(aim.line_end, at_end.then_some(1), "{by} from {from}");
                 if at_end {
                     assert_eq!(aimed, end, "{by} from {from}");
                 } else {
@@ -22198,6 +22291,64 @@ mod tests {
                     assert!(line < 1e-9 && aimed != end, "{by} from {from}: {aimed}");
                 }
             }
+        }
+
+        // row PF9858: a step aimed at the end but refused, and a shorter one taken for it, leave
+        // no mark; the step that does reach the end leaves one. There only the rail whose wall
+        // changes ends, at an exit measured from the end, its feet one place: over one step the
+        // wall's foot moves by 1 and the floor's by 0.9
+        for (from, short, to, edge_t) in [
+            (1.0, 1.3, 2.0, [0.0, quarter]),
+            (2.0, 1.8, 1.0, [quarter, 3.0]),
+        ] {
+            let wall = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+            let round = Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+            let mut t = tracer(Surface::Cylinder(wall), Side::Back, Curve::Circle(round));
+            t.edge_t = edge_t;
+            let at = |to: f64| {
+                let (s, c) = fmath::sin_cos(to);
+                knot(
+                    &t,
+                    to,
+                    [Point2::new(0.9 * c, 0.9 * s), Point2::new(to, 0.1)],
+                )
+            };
+            let limit = from + 10.0 * (to - from);
+            let aim = |from: f64, to: f64| {
+                t.up_to_a_break(&at(from), to, limit, &mut Budget::unlimited())
+                    .unwrap()
+            };
+            let hit = aim(from, to);
+            assert_eq!((hit.t, hit.line_end), (quarter, Some(1)));
+            assert_eq!(AtLine::reached(hit, short), None);
+            let shorter = aim(from, short);
+            assert_eq!(AtLine::reached(shorter, short), None);
+            let end = AtLine::reached(aim(short, to), quarter).unwrap();
+            assert_eq!(
+                end,
+                AtLine {
+                    t: quarter,
+                    rail: 1
+                }
+            );
+
+            let cur = at(quarter);
+            let dir = (to - from).signum();
+            let off = |tols: f64| {
+                let to = quarter + dir * tols * t.tol;
+                let (s, c) = fmath::sin_cos(to);
+                let seed = [Point2::new(0.9 * c, 0.9 * s), Point2::new(to, 0.1)];
+                t.blend.station_from(to, seed).unwrap()
+            };
+            let floor = AtLine { rail: 0, ..end };
+            assert!(end.ends(1, quarter, &off(0.9), &cur, t.tol));
+            assert!(!end.ends(1, quarter, &off(1.05), &cur, t.tol));
+            assert!(floor.ends(0, quarter, &off(1.05), &cur, t.tol));
+            assert!(!floor.ends(0, quarter, &off(1.2), &cur, t.tol));
+            // the floor's exit from the same knot is not of the wall's line
+            assert!(!end.ends(0, quarter, &off(0.9), &cur, t.tol));
+            // nor one measured from another station
+            assert!(!end.ends(1, short, &off(0.9), &cur, t.tol));
         }
 
         let up = Frame::new(Point3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
@@ -22964,6 +23115,7 @@ mod tests {
         let leg = |n: usize| Leg {
             spans: spans[..n].to_vec(),
             exits: [None; 2],
+            at_line: [false; 2],
             reached: 0.0,
             out: false,
             joints: Vec::new(),
