@@ -78,6 +78,14 @@ deterministic; see 01 §9.1).
   run; a defect that matches no input fails (`tests/diff/pin_defects.rs`; 04, 11-27). Otherwise the
   fault is ours and is fixed. A pin defect may be fixed in scx as soon as it is found; scx does not
   reproduce a known wrong answer to keep agreement.
+- **A wide truth only bounds a result** (12-28). Where the volumes a case accepts span more than 1e-4
+  of the volume (twice a symmetric tolerance; 1e-3 is taken where a case names none), a body that
+  meets them lands `built bounded`: it passed a coarse volume condition and is not counted as right.
+  A tighter independent reference (`TRUTHS`, `RESULT_TRUTHS`) lifts that; the pin's volume is none.
+  The limit is a reason to look, and a narrower truth is no proof by itself. `tests/diff/wide_truths.txt`
+  names every wide case and a test holds it to the cases both ways; those that were wide before the
+  rule keep `truth` until each is looked at (PF11372). A tolerance spelt so that no suite reads it
+  fails the run.
 - **Bodies are compared by outcome**, through the pin-record converter, from the vertical slice
   (01 §10.2 steps 2 to 4) on:
   - topology up to isomorphism;
@@ -801,8 +809,8 @@ starts after ordinary requests and is best effort: it can still hold a runner a 
 and never writes it.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-a892a8b7ea` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`65a7de030e`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-97225bb2a3` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`e0e1d5baaf`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

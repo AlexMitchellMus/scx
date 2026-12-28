@@ -16,6 +16,8 @@
 //! - `built truth+pin` / `built truth`: scx built a result whose volume is the case's
 //!   closed-form `expected.volume_mm3` within its tolerance (the rig's rule); `+pin` where the
 //!   pin's volume and area also agree with scx's at 1e-6;
+//! - `built bounded+pin` / `built bounded`: the same, where the closed form accepts a width of
+//!   more than 1e-4: a coarse volume condition passed ([`crate::wide_truths`]);
 //! - `built pin`: no closed form for the call, and scx's volume and area equal the pin's at 1e-6;
 //! - `built unchecked`: scx built, and nothing to judge it by (no closed form and the pin
 //!   refused or was not measurable);
@@ -75,6 +77,7 @@ mod application;
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
+use crate::wide_truths::within;
 
 const BLESS: &str = "SCX_BLESS_BOOLEANS";
 const COUNTS: Counts = counts!("booleans");
@@ -190,8 +193,6 @@ fn true_volume(name: &str, recorded: f64) -> f64 {
     *v
 }
 
-/// The rig's relative volume tolerance where a case names none.
-const DEFAULT_REL: f64 = 1e-3;
 /// The relative accuracy both sides' volumes and areas are asked for.
 const ACCURACY: f64 = 1e-8;
 /// The relative difference of scx's volume and area from the pin's that still counts as the
@@ -263,6 +264,8 @@ struct Call {
     bad: Option<String>,
     /// The hand-derived volume and its tolerance, where the call makes the case's one result.
     truth: Option<(f64, Json)>,
+    /// Meeting the truth only bounds the result ([`crate::wide_truths`]).
+    bounds_only: bool,
     /// The case expects a refusal (or one or a solid).
     refusal_expected: bool,
 }
@@ -316,14 +319,6 @@ impl Land {
             Self::Unsupported(w) | Self::Refused(w) | Self::Failed(w) | Self::Input(w) => w.clone(),
         }
     }
-}
-
-pub(super) fn within(got: f64, want: f64, tol: &Json) -> bool {
-    let d = (got - want).abs();
-    if let Some(a) = tol["abs_mm"].as_f64() {
-        return d <= a;
-    }
-    d <= tol["rel"].as_f64().unwrap_or(DEFAULT_REL) * want.abs()
 }
 
 /// `a` and `b` agree to [`SAME`], relative to the larger (equal when both are tiny).
@@ -393,6 +388,13 @@ fn line(c: &Call, scx: &Land, pin: &Land) -> Line {
                 };
             }
             match (&c.truth, &s.volume) {
+                (Some((want, tol)), Ok(v)) if within(*v, *want, tol) && c.bounds_only => {
+                    if pin_same == Some(true) {
+                        mk("built bounded+pin".into(), 6, false)
+                    } else {
+                        mk("built bounded".into(), 5, false)
+                    }
+                }
                 (Some((want, tol)), Ok(v)) if within(*v, *want, tol) => {
                     if pin_same == Some(true) {
                         mk("built truth+pin".into(), 8, false)
@@ -626,6 +628,11 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
                 operands,
                 bad,
                 truth,
+                bounds_only: crate::wide_truths::only_bounds(
+                    &name,
+                    &e["volume_mm3"],
+                    &e["tolerance"],
+                ),
                 refusal_expected: refusal_expected && last_boolean == Some(i),
             });
         }

@@ -10032,9 +10032,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a block over x 0 to 40, its back at y 30, its front the wall y = 0 up to x = 20 and from there a wall falling away at a slope of 0.5, so that the two meet in an inside corner; the floor z = 0; the top 40 high at x = 20, falling 0.3 per mm to the left of it and rising 0.4 to the right, so that it folds in the line x = 20. The first wall moved out by 1.5 with Offset Face.
 - Truth: every face keeps its plane and is carried on to its neighbours. The two walls then meet beside x = 20, and the fold runs on over the piece between. By the areas across x, 58114.233333; moved by 0.3, 56994.940533.
 - solidcore (pin 1551075095, as SolidCraft runs it): 58112.658333, valid, 1.575 short; by 0.3, 0.0126 short, so the loss grows as the cube of the move. Of 32 such cases (four pairs of folds in the top and the floor, either wall, by -1.5, -0.3, 0.3 and 1.5) 16 are short by 0.009 to 2.36, 10 are refused and 6 right. A change that moved such faces right came in at pin 58b1877ee3 and is taken out again here.
+- solidcore (pin 97225bb2a3), 85 other moves by 0.5 to 6 of a wall beside a fold through its inside corner, the fold in the floor, the top or both, at several angles: as SolidCraft runs it 9 are right, 20 wrong and 56 refused; the bare call gives 9, 14 and 62. Every wrong body passes the full check. The 32 cases above were not run again.
+- Outward (5 of them) the body is 1 to 44 short: over the new strip the floor is the moved wall's own neighbour carried on past the fold, to 1e-10 of that volume.
+- Inward (15 of them) it is 5e-4 to 41 too large, though the move only takes material away. The moved wall's foot runs on the half of the floor across the fold, not on the half under it, and what lies between the two outside the wall stays as a toe. A block over x 0 to 30 and up to y 45, its front y = 0 up to x = 20 and from there a wall to (30, -25); the top flat at 60; the floor folded in a line through the inside corner (20, 0), 1 degree off that wall, rising 0.1 per mm towards the fold and falling 0.4 per mm past it. The slanting wall moved in by 3: 88231.064489 is right, solidcore gives 88271.979615, with a flat toe past the wall, 0.298 high at the corner and running out to nothing at the fold.
 - Where the second wall leans back instead, so that the corner stands out, all 32 are right.
-- scx: refuses the 32 at the inside corner by name (`TopologyChange`, row `PF10432`), right on the other 32.
-- Row: PF10432.
+- scx: refuses the 32 at the inside corner by name (`TopologyChange`, row `PF10432`), right on the other 32. It refuses the 85 by name (`TopologyChanges`, row `PF11257`).
+- Rows: PF10432, PF11257.
 
 ### `rounds-that-cross-beside-an-off-centre-hole-refused`
 
