@@ -91,7 +91,7 @@ use super::guide::{
 use super::held::HeldSections;
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
-    met_on, one_way, owe_choices, section_normals, slab_between,
+    met_on, middles, one_way, owe_choices, section_normals, slab_between,
 };
 use super::rolled::Rolled;
 use super::runs::{Unified, unify_column};
@@ -559,7 +559,10 @@ fn held(
         shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
         if let ([rail], [met]) = (rails, anchors.as_slice()) {
             let met: Vec<f64> = met.iter().map(|a| a.t).collect();
-            if let Some((section, long)) = wide_step(rail, &met, &normals, tol, budget, stop)? {
+            let middles = middles(&compatible)?;
+            if let Some((section, long)) =
+                wide_step(rail, &met, &normals, &middles, tol, budget, stop)?
+            {
                 return Err(LoftError::Refused(LoftRefusal::StepAtCorner { section, long }).into());
             }
         }

@@ -76,7 +76,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 #[cfg(doc)]
 use super::build::LoftCertificate;
 use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
-use super::error::{LoftError, LoftRefusal};
+use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
     Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, pay, rail_corners,
@@ -279,7 +279,10 @@ fn ready(
         if let ([rail], [met]) = (rails, plan.crossings.as_slice()) {
             let met: Vec<f64> = met.iter().map(|c| c.t).collect();
             let normals: Vec<Vec3> = plan.placed.iter().map(|p| p.n).collect();
-            if let Some((section, long)) = wide_step(rail, &met, &normals, tol, budget, stop)? {
+            let middles = middles(&plan.curves)?;
+            if let Some((section, long)) =
+                wide_step(rail, &met, &normals, &middles, tol, budget, stop)?
+            {
                 return Err(LoftError::Refused(LoftRefusal::StepAtCorner {
                     section,
                     long,
@@ -303,6 +306,27 @@ fn ready(
         plan.plain = plan.skin(&plan.curves, &plan.v, &[])?;
     }
     Ok(())
+}
+
+/// The middle of each of the `sections`; of one of no length, the point it is.
+// perf: once over each section's curve.
+pub(super) fn middles(sections: &CompatibleCurves<3>) -> Result<Vec<Point3>, LoftError> {
+    (0..sections.count())
+        .map(|k| {
+            let curve = sections
+                .curve(k)
+                .ok_or(LoftError::Defect(LoftDefect::Matching))?;
+            match centroid(&curve, k) {
+                // (a loft's apex)
+                Err(LoftError::Refused(LoftRefusal::Shrinks { .. })) => {
+                    let start = curve.knots().first().copied();
+                    let start = start.ok_or(LoftError::Defect(LoftDefect::Matching))?;
+                    Ok(Point3::from_array(curve.point(start, Approach::Above)?))
+                }
+                middle => middle,
+            }
+        })
+        .collect()
 }
 
 /// The rails as their crossings are found.

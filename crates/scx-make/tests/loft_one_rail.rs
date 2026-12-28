@@ -403,27 +403,68 @@ fn a_corner_cut_by_a_step_is_whole_or_named() {
     }
 }
 
-/// Level squares 10, 16 and 10 wide at 0, 30 and 60 up, the middle one in a stretch 4 long where the rail
-/// runs straight up: the sections do not go round a corner, so nothing is refused. Two frustums 28 high
-/// and the box between: `2 * 28 (100 + 160 + 256) / 3 + 4 * 256 = 10656`.
+/// Squares 10, 16 and 10 wide at 0, 30 and 60 up, the middle one in a stretch 4 long where the rail runs
+/// straight up. The rail turns by 12 degrees over that stretch and the loft goes straight, so nothing is
+/// refused, whether the last section is level or cut 8 degrees aslant about its middle: across the rail's
+/// plane, or in it, with the square drawn on to where the slant plane cuts it.
+///
+/// Level: two frustums 28 high and the box between, `2 * 28 (100 + 160 + 256) / 3 + 4 * 256 = 10656`. A
+/// slant cut through the middle takes from one side what it gives the other but for the taper beside it,
+/// under `2 * 10 * (5 tan 8)^2 (6 / 28) / 3 < 1`; the straight walls to its edges are not the level loft's,
+/// and stay within the height of the cut, 0.7, of the last section's area, 100.
 #[test]
 fn a_section_on_a_flat_between_two_tapers_is_no_corner() {
-    let sections = [
-        level(0.0, 0.0, square(5.0)),
-        level(0.0, 30.0, square(8.0)),
-        level(0.0, 60.0, square(5.0)),
-    ];
-    let rail = chords(&[
-        [5.0, 0.0, 0.0],
-        [8.0, 0.0, 28.0],
-        [8.0, 0.0, 32.0],
-        [5.0, 0.0, 60.0],
-    ]);
-    let made = lofted(&sections, &rail, 4e-3);
-    let v = volume(&made);
-    assert_eq!(made.faces.walls.len(), 4);
-    // each wire within the tolerance: 4 sides of 16 at most, 60 up
-    assert!((v - 10656.0).abs() < 4.0 * 16.0 * 60.0 * 4e-3, "{v}");
+    let slant = PI * 8.0 / 180.0;
+    let (s, c) = (fmath::sin(slant), fmath::cos(slant));
+    let last = |normal: Vec3, x: Vec3, wide: [f64; 2]| {
+        let p = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+            .map(|[x, y]| Point2::new(5.0 * wide[0] * x, 5.0 * wide[1] * y));
+        let sides = (0..4)
+            .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+            .collect();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 60.0), normal, x).unwrap();
+        Section::new(frame, sides)
+    };
+    for (what, end, x, z, most) in [
+        ("level", level(0.0, 60.0, square(5.0)), 5.0, 60.0, 16.0),
+        (
+            "across the rail's plane",
+            last(Vec3::new(0.0, s, c), Vec3::X, [1.0, 1.0 / c]),
+            5.0,
+            60.0,
+            71.0,
+        ),
+        (
+            "in the rail's plane",
+            last(Vec3::new(s, 0.0, c), Vec3::new(c, 0.0, -s), [1.0 / c, 1.0]),
+            5.0,
+            60.0 - 5.0 * s / c,
+            71.0,
+        ),
+    ] {
+        let mut sections = vec![
+            level(0.0, 0.0, square(5.0)),
+            level(0.0, 30.0, square(8.0)),
+            end,
+        ];
+        let mut rail = vec![
+            [5.0, 0.0, 0.0],
+            [8.0, 0.0, 28.0],
+            [8.0, 0.0, 32.0],
+            [x, 0.0, z],
+        ];
+        for back in [false, true] {
+            if back {
+                sections.reverse();
+                rail.reverse();
+            }
+            let made = lofted(&sections, &chords(&rail), 4e-3);
+            let v = volume(&made);
+            assert_eq!(made.faces.walls.len(), 4, "{what} {back}");
+            // (level: each wire within the tolerance, 4 sides of 16 at most, 60 up)
+            assert!((v - 10656.0).abs() < most, "{what} {back}: {v}");
+        }
+    }
 }
 
 /// `segments` in the plane z = `z` about the point `(x, 0, z)`.

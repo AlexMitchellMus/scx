@@ -587,13 +587,14 @@ impl Step {
         }))
     }
 
-    /// Whether `tol` hides that the rail, turning one way by `turn` over the step, is not where its legs
-    /// drawn on meet: it is within `long / 2 tan(turn / 2)` of that.
-    fn hidden(&self, turn: f64, tol: f64) -> bool {
-        turn < core::f64::consts::PI && 0.5 * self.long * fmath::tan(0.5 * turn) <= tol
+    /// Whether `tol` can hide a step this long that turns by `turn`: what [`Setback`] is at least, for a
+    /// step that turns one way. No proof that it does.
+    fn may_hide(&self, turn: f64, tol: f64) -> bool {
+        turn < core::f64::consts::PI && setback(self.long, turn) <= tol
     }
 
-    /// The corner the rail turns over the step, `turn` from the way in to the way out ([`stepped`]).
+    /// The corner the rail turns over the step, `turn` from the way in to the way out ([`stepped`]),
+    /// whether or not the tolerance hides the step.
     fn corner(
         &self,
         rail: &NurbsCurve<3>,
@@ -619,6 +620,96 @@ impl Step {
     }
 }
 
+/// How far a path `long` that turns one way in a plane, by `turn` in all, is at most from the corner its
+/// legs drawn on meet in, and each point of either from the other.
+///
+/// The path is in the triangle of its ends and that corner, whose two sides there are `long / cos(turn /
+/// 2)` together at most; the corner is then highest over the third side where they are equal.
+fn setback(long: f64, turn: f64) -> f64 {
+    0.5 * long * fmath::tan(0.5 * turn)
+}
+
+/// How far a step of a rail is from the corner of its legs drawn on.
+#[derive(Clone, Copy, Debug)]
+struct Setback {
+    /// The [`setback`] of a path as long as the step's control polygon that turns one way in the legs'
+    /// plane.
+    flat: f64,
+    /// By how much more the step may be off, for not being such a path.
+    slack: f64,
+}
+
+impl Setback {
+    /// The step of `rail` between its joints `run`, which turns by `turn` over it.
+    ///
+    /// Each leg of the step's control polygon is laid in the plane of the ways in and out, as long as it
+    /// is, at its own angle there or the nearest between the leg's before it and `turn`. The legs laid so
+    /// make a path that turns one way. No control point of the step is farther from its own on that path
+    /// than the ways the legs were moved by add up to, so the step is not either, nor is the line it leaves
+    /// by. Nothing is taken for granted of a step that turns back, or out of the plane: it has that much
+    /// slack (PF11335; a net turn and a largest one do not tell a zigzag from a bend).
+    // perf: a control point of the step each, charged.
+    fn of(
+        rail: &NurbsCurve<3>,
+        run: [f64; 2],
+        turn: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, LoftError> {
+        let bad = LoftError::Defect(LoftDefect::Matching);
+        let (Some((back, _)), Some((on, _))) = (
+            way_out(rail, run[0], false, budget, stop)?,
+            way_out(rail, run[1], true, budget, stop)?,
+        ) else {
+            return Ok(None);
+        };
+        let (Some(into), Some(on)) = ((-back).normalized(), on.normalized()) else {
+            return Ok(None);
+        };
+        let (into, on) = (into.as_vec(), on.as_vec());
+        let Some(side) = (on - into * into.dot(on)).normalized() else {
+            return Ok(None);
+        };
+        let side = side.as_vec();
+        let first = control_at(rail, run[0], true).ok_or(bad)?;
+        let last = control_at(rail, run[1], false).ok_or(bad)?;
+        let place = |i: usize| {
+            rail.points()
+                .get(i)
+                .map(|&p| Point3::from_array(p))
+                .ok_or(bad)
+        };
+        read(budget, stop)?;
+        let mut at = place(first)?;
+        let (mut long, mut moved, mut angle) = (0.0, 0.0, 0.0_f64);
+        for i in first + 1..=last {
+            read(budget, stop)?;
+            let next = place(i)?;
+            let leg = next - at;
+            let size = leg.length();
+            angle = fmath::atan2(leg.dot(side), leg.dot(into)).clamp(angle, turn);
+            let laid = into * (size * fmath::cos(angle)) + side * (size * fmath::sin(angle));
+            moved += (leg - laid).length();
+            long += size;
+            at = next;
+        }
+        Ok(Some(Self {
+            flat: setback(long, turn),
+            slack: 2.0 * moved,
+        }))
+    }
+
+    /// Whether `tol` hides the step: the rail is within it of its legs drawn on to where they meet.
+    fn hidden(&self, tol: f64) -> bool {
+        self.flat + self.slack <= tol
+    }
+
+    /// Whether `tol` shows a step that turns one way across the corner, as far as `tol` tells.
+    fn shown(&self, tol: f64) -> bool {
+        self.flat > tol && self.slack <= tol
+    }
+}
+
 /// The corner of `rail` that a step too short for `tol` to show is drawn across, where its point at `t`
 /// is on the step or within `tol` of one of its joints; `ends` are the parameters it meets the sections
 /// beside at, in order.
@@ -629,15 +720,15 @@ impl Step {
 /// to twice its volume (PF11335). So the joints of the step are one corner, by the turn from the way into
 /// the first to the way out of the last, where
 ///
-/// - `tol` hides the difference: the rail is within it of the two legs drawn on to where they meet
-///   ([`Step::hidden`]), so no loft held to it can tell the two;
+/// - `tol` hides the difference: the rail is proved within it of the two legs drawn on to where they
+///   meet ([`Setback`]), so no loft held to it can tell the two;
 /// - it turns by more over the step than at any joint of it, so not where it only steps aside;
 /// - it then runs on, either way, for [`ALIKE`] steps at least before it turns as much again, and for as
 ///   many times the step and its next chord if it does so before the next section. Round a bend it turns
 ///   as much again over about the same length, however unevenly its chords are cut.
 ///
-/// The step is taken as long as `tol` hides it, and the largest corner on the way counts. One it does not
-/// hide is no corner of the section's ([`wide_step`]).
+/// The step is taken as long as `tol` may hide it, and the largest proved corner on the way counts. One it
+/// does not hide is no corner of the section's ([`wide_step`]).
 // perf: a leg either way for each joint of the step, and what `drawn_corner` reads for a joint each time
 // it has doubled its joints.
 fn stepped(
@@ -663,17 +754,22 @@ fn stepped(
     let mut best: Option<Drawn> = None;
     let mut chords = usize::from(step.run[0] < step.run[1]);
     let mut turn = turn_between(rail, step.run[0], step.run[1], budget, stop)?;
-    if chords > 0 && !step.hidden(turn, tol) {
+    if chords > 0 && !step.may_hide(turn, tol) {
         return Ok(None);
     }
     loop {
         let mut next = None;
         if let Some(on) = step.on(rail, ends, budget, stop)? {
             let turn = turn_between(rail, on.run[0], on.run[1], budget, stop)?;
-            next = on.hidden(turn, tol).then_some((on, turn));
+            next = on.may_hide(turn, tol).then_some((on, turn));
         }
         if chords > 0 && (next.is_none() || chords.is_power_of_two()) {
-            let here = step.corner(rail, turn, ends, tol, budget, stop)?;
+            let off = Setback::of(rail, step.run, turn, budget, stop)?;
+            let here = if off.is_some_and(|o| o.hidden(tol)) {
+                step.corner(rail, turn, ends, tol, budget, stop)?
+            } else {
+                None
+            };
             best = match (best, here) {
                 (Some(a), Some(b)) if b.turn <= a.turn => Some(a),
                 (a, b) => b.or(a),
@@ -708,30 +804,56 @@ fn step_on(
     Step::between(rail, [a, b], long, before.max(after), budget, stop).map(Some)
 }
 
+/// Whether the loft goes round with its rail where that turns from `into` to `on` at a section, by half of
+/// it at least: `normals` and `middles` are those of the sections before, at and after it.
+///
+/// Both are asked, each in the plane the rail turns in alone:
+///
+/// - the way from middle to middle turns the way the rail does. It does not where a rail up one side turns
+///   because the sections grow and shrink, however their planes stand;
+/// - the planes before and after lean to each other. A plane has no direction, so a turn `a` of the loft
+///   leans them by `min(a, pi - a)`, and that of the rail is what they are held against. Level sections
+///   moved aside do not lean. Nor do planes that lean only across the rail's plane, as an end cut at a
+///   slant does.
+fn goes_round(into: Vec3, on: Vec3, normals: [Vec3; 3], middles: [Point3; 3]) -> bool {
+    let turn = fmath::atan2(into.cross(on).length(), into.dot(on));
+    let Some(axis) = into.cross(on).normalized() else {
+        return false;
+    };
+    let axis = axis.as_vec();
+    let about = |a: Vec3, b: Vec3| {
+        let [a, b] = [a, b].map(|v| v - axis * v.dot(axis));
+        fmath::atan2(a.cross(b).dot(axis), a.dot(b))
+    };
+    let of_planes = |a: f64| a.min(core::f64::consts::PI - a);
+    let way = about(middles[1] - middles[0], middles[2] - middles[1]);
+    let lean = of_planes(about(normals[0], normals[2]).abs());
+    lean > CORNER && way >= 0.5 * turn && lean >= 0.5 * of_planes(turn)
+}
+
 /// The length of the step across a corner that `rail`, met by the sections at `met`, is on at section `k`
-/// and that `tol` does not hide; `None` where there is none. `normals` are the sections'.
+/// and that `tol` does not hide; `None` where there is none. `normals` and `middles` are the sections'.
 ///
 /// The section stands on the step, so neither of the two corners at its ends has a section across it. The
 /// loft would run through both smooth, and nothing of it said so: for a bar round 60 degrees with a step
-/// of 1 it had a third or twice the volume (PF11335). Only where the sections beside lean to each other
-/// by half the rail's turn at least does the loft go round the corner too; along a rail that turns
-/// because the sections grow or shrink the wires stay level, and the loft is the rail's.
+/// of 1 it had a third or twice the volume (PF11335). Only where the loft goes round the corner too
+/// ([`goes_round`]).
 pub(super) fn wide_step(
     rail: &NurbsCurve<3>,
     met: &[f64],
     normals: &[Vec3],
+    middles: &[Point3],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(usize, f64)>, LoftError> {
-    for (k, (w, n)) in met.windows(3).zip(normals.windows(3)).enumerate() {
-        let (&[before, t, after], &[a, _, b]) = (w, n) else {
+    let sections = met
+        .windows(3)
+        .zip(normals.windows(3).zip(middles.windows(3)));
+    for (k, (w, (n, m))) in sections.enumerate() {
+        let (&[before, t, after], &[n0, n1, n2], &[m0, m1, m2]) = (w, n, m) else {
             continue;
         };
-        let lean = fmath::atan2(a.cross(b).length(), a.dot(b).abs());
-        if lean <= CORNER {
-            continue;
-        }
         let ends = [before.min(after), before.max(after)];
         let Some(step) = step_on(rail, t, ends, budget, stop)? else {
             continue;
@@ -745,10 +867,24 @@ pub(super) fn wide_step(
         if (at[0].distance(at[1]) <= tol) != (at[2].distance(at[1]) <= tol) {
             continue;
         }
+        let (Some((back, _)), Some((on, _))) = (
+            way_out(rail, step.run[0], false, budget, stop)?,
+            way_out(rail, step.run[1], true, budget, stop)?,
+        ) else {
+            continue;
+        };
+        // The rail's ways as the sections follow each other, which may be down it.
+        let [into, on] = if before <= after {
+            [-back, on]
+        } else {
+            [-on, back]
+        };
+        if !goes_round(into, on, [n0, n1, n2], [m0, m1, m2]) {
+            continue;
+        }
         let turn = turn_between(rail, step.run[0], step.run[1], budget, stop)?;
-        let across = turn.min(core::f64::consts::PI - turn);
-        if !step.hidden(turn, tol)
-            && lean >= 0.5 * across
+        let off = Setback::of(rail, step.run, turn, budget, stop)?;
+        if off.is_some_and(|o| o.shown(tol))
             && step.corner(rail, turn, ends, tol, budget, stop)?.is_some()
         {
             return Ok(Some((k + 1, step.long)));
@@ -1763,8 +1899,9 @@ mod tests {
 
     use super::{
         Around, CORNER, Held, LoftError, RailNode, corner_at, drawn_corner, edges_along,
-        runs_straight, turn_at, wide_step,
+        goes_round, runs_straight, turn_at, wide_step,
     };
+    use scx_num::vector3d::{Point3, Vec3};
 
     /// A line in the plane `y = 0` through `points`, vertex `k` at the parameter `k`.
     fn polyline(points: &[[f64; 2]]) -> Option<NurbsCurve<3>> {
@@ -1983,19 +2120,111 @@ mod tests {
                 assert_eq!(ask(&aside, 1.5, 4e-3), 0.0, "{degrees} {long} aside");
             }
         }
+        // Back by 40 degrees, on by 50 and by 50 again: the net turn, 60, is more than any of them and the
+        // three are 0.013 long, 3.75e-3 off a corner if they turned one way. The section's point is 4.5e-3
+        // and 5.7e-3 from the lines of the legs.
+        let zigzag = legs(&[(30.0, 0.0), (0.012, -40.0), (0.001, 10.0), (30.0, 60.0)]);
+        assert_eq!(ask(&zigzag, 1.0 + 7.0 / 12.0, 4e-3), 0.0);
         // half the step by the tangent of half the turn: 5.0e-3 for 60 degrees
         let points = legs(&[(30.0, 0.0), (0.0173, 30.0), (30.0, 60.0)]);
         assert!(ask(&points, 1.5, 5.1e-3) > 1.0);
         assert_eq!(ask(&points, 1.5, 4.9e-3), 0.0);
     }
 
-    /// A section on a step the tolerance shows, with sections beside it that go round the corner, is
-    /// named with the step's length; not where they are parallel, where a joint is at the section, round a
-    /// bend of even chords, or once the tolerance hides the step. Short of the work or stopped, it says so.
+    /// A step out of the plane of its legs is a corner only where the tolerance hides that as well: the
+    /// chord along the third axis is moved by its length's `sqrt(2)`, twice that is the slack.
+    #[test]
+    fn a_step_out_of_the_legs_plane_is_hidden_with_its_slack() {
+        for (long, corner) in [(1e-3, true), (3e-3, false)] {
+            let points = vec![
+                [0.0, 0.0, -30.0],
+                [0.0, 0.0, 0.0],
+                [0.0, long, 0.0],
+                [30.0, long, 0.0],
+            ];
+            let mut each = Vec::new();
+            for back in [false, true] {
+                let mut points = points.clone();
+                if back {
+                    points.reverse();
+                }
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).expect("knots");
+                let rail = NurbsCurve::new(knots, points, None).expect("a rail");
+                let budget = &mut Budget::unlimited();
+                let off = super::Setback::of(
+                    &rail,
+                    [1.0, 2.0],
+                    core::f64::consts::FRAC_PI_2,
+                    budget,
+                    &Stop::new(),
+                );
+                let off = off.expect("read").expect("ways");
+                assert!((off.flat - 0.5 * long).abs() < 1e-12, "{off:?}");
+                let slack = 2.0 * core::f64::consts::SQRT_2 * long;
+                assert!((off.slack - slack).abs() < 1e-12, "{off:?}");
+                each.push(off.hidden(4e-3));
+            }
+            assert_eq!(each, [corner; 2], "{long}");
+        }
+    }
+
+    /// The middle of a loft and its planes both go round with the rail, in its plane, by half its turn at
+    /// least; a turn over a right angle is held to the lean it gives planes, 60 degrees for 120.
+    #[test]
+    fn a_loft_goes_round_where_its_middles_and_planes_do() {
+        let way = |degrees: f64| {
+            let a = degrees.to_radians();
+            Vec3::new(scx_num::fmath::sin(a), 0.0, scx_num::fmath::cos(a))
+        };
+        let path = |degrees: f64| {
+            let middle = Point3::new(1.0, 2.0, 3.0);
+            [
+                middle - way(0.0) * 30.0,
+                middle,
+                middle + way(degrees) * 20.0,
+            ]
+        };
+        let across = |degrees: f64| {
+            let a = degrees.to_radians();
+            Vec3::new(0.0, scx_num::fmath::sin(a), scx_num::fmath::cos(a))
+        };
+        for (turn, middles, last, want) in [
+            (60.0, 60.0, way(60.0), true),
+            (60.0, 60.0, -way(60.0), true),
+            (60.0, 31.0, way(31.0), true),
+            (60.0, 29.0, way(60.0), false),
+            (60.0, 60.0, way(29.0), false),
+            (60.0, -60.0, way(60.0), false),
+            // an end cut at a slant: across the plane, and in it along a straight loft
+            (12.0, 12.0, across(8.0), false),
+            (12.0, 0.0, across(8.0), false),
+            (12.0, 0.0, way(8.0), false),
+            (
+                60.0,
+                60.0,
+                (way(60.0) + across(20.0))
+                    .normalized()
+                    .expect("a way")
+                    .as_vec(),
+                true,
+            ),
+            (120.0, 120.0, way(120.0), true),
+            (120.0, 120.0, way(31.0), true),
+            (120.0, 120.0, way(29.0), false),
+            (120.0, 59.0, way(120.0), false),
+        ] {
+            let normals = [way(0.0), way(0.5 * turn), last];
+            let got = goes_round(way(0.0), way(turn), normals, path(middles));
+            assert_eq!(got, want, "{turn} {middles} {last:?}");
+        }
+    }
+
+    /// A section on a step the tolerance shows, on a loft that goes round the corner, is named with the
+    /// step's length; not where a joint is at the section, round a bend of even chords, on a zigzag, or once
+    /// the tolerance hides the step. Short of the work or stopped, it says so.
     #[test]
     fn a_section_on_a_wide_step_is_named() {
-        use scx_num::vector3d::Vec3;
-        let lean = |degrees: f64| {
+        let way = |degrees: f64| {
             let a = degrees.to_radians();
             Vec3::new(scx_num::fmath::sin(a), 0.0, scx_num::fmath::cos(a))
         };
@@ -2014,15 +2243,18 @@ mod tests {
         ] {
             let rail = polyline(points).expect("a polyline");
             let last = (points.len() - 1) as f64;
+            let middle = Point3::new(0.0, 0.0, 30.0);
             for back in [false, true] {
                 let mut met = [0.0, t, last];
-                let mut normals = [lean(0.0), lean(0.5 * to), lean(to)];
+                let mut normals = [way(0.0), way(0.5 * to), way(to)];
+                let mut middles = [middle - way(0.0) * 30.0, middle, middle + way(to) * 30.0];
                 if back {
                     met.reverse();
                     normals.reverse();
+                    middles.reverse();
                 }
                 let ask = |budget: &mut Budget, stop: &Stop| {
-                    wide_step(&rail, &met, &normals, tol, budget, stop)
+                    wide_step(&rail, &met, &normals, &middles, tol, budget, stop)
                 };
                 let budget = &mut Budget::new(1 << 20);
                 let got = ask(budget, &Stop::new()).expect("read");
