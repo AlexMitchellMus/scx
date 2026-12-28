@@ -310,7 +310,7 @@ fn two_posts_keep_their_places() {
     for (which, [o, p]) in TWO.into_iter().enumerate() {
         let on = |q: Point3| (0..3).all(|i| of(q)[i] > o[i] - 1e-9 && of(q)[i] < p[i] + 1e-9);
         let (mut feet, mut others) = (Vec::new(), 0);
-        for e in b.edges().map(|e| e.id()) {
+        for e in b.edges().map(scx_brep::Edge::id) {
             let was = ends(&b, e);
             if !was.into_iter().all(on) {
                 continue;
