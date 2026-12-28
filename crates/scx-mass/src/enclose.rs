@@ -66,7 +66,7 @@ use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{
     Corners, Dir, Extent, Lines, base_v, bracket, crossings, edge_joins, edge_knots, in_order,
-    knots_of, line_hits, net_lines, sure_joins, surface_breaks,
+    knots_of, line_hits, net_lines, only_cuts, sure_joins, surface_breaks,
 };
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
@@ -2975,7 +2975,8 @@ struct Run {
 
 /// For a span cell over the box `[u] x [v]` that passes each of its lines by no more than a
 /// rounding: the place whose patch's formula stands for the surface over all of it, and how much
-/// of the flux that leaves out at most. `None` where a line is passed by more.
+/// of the flux that leaves out at most. `None` where a line is passed by more, or is no cut of a
+/// closed net: at an inner knot or an arc's join a trim is split, and the range narrows.
 ///
 /// The flux is `int g(u, v) du dv`, `g = (z0 - z) (x_u y_v - x_v y_u)`: over the part of the box
 /// past a line it is wrong by the two formulas' `g` apart, times that part's area as the cell runs
@@ -2996,6 +2997,10 @@ fn past_a_brink(
     let Some(own) = own else {
         return Ok(None);
     };
+    let lines_are_cuts = |dir, x: Ivl| !crosses(s, dir, x) || only_cuts(s, dir, (x.lo, x.hi));
+    if !(lines_are_cuts(Dir::U, u) && lines_are_cuts(Dir::V, v)) {
+        return Ok(None);
+    }
     let brink = |axis, x: Ivl| {
         let long = patch::net_of(s).map_or(1.0, |n| {
             let (a, b) = n.knot_vector(axis).ends();

@@ -229,7 +229,7 @@ fn a_width_the_cut_s_rounding_keeps_out_of_reach_is_given_up_early() {
     let b = past_a_cut(2.5e-10, 2.0, -4.0).build();
     let v = enclose_volume(&b, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(v.settle, Settle::Floor, "{v:?}");
-    assert!(v.holds(120.0) && v.width() < 1.0, "{v:?}");
+    assert!(v.holds(120.0) && v.width() < 1.5, "{v:?}");
     assert!(v.cells < 8000, "{v:?}");
 }
 

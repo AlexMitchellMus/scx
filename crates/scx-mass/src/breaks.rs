@@ -150,6 +150,22 @@ pub(crate) fn net_lines(s: &Surface, dir: Dir, (lo, hi): (f64, f64), which: Line
     out
 }
 
+/// Whether every line of `s` that a box over `(lo, hi)` passes ([`Lines::Inner`]) is a closed
+/// net's cut: an inner knot or an arc's join is none.
+pub(crate) fn only_cuts(s: &Surface, dir: Dir, (lo, hi): (f64, f64)) -> bool {
+    let axis = match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    };
+    let ends = patch::net_of(s).and_then(|n| n.knots(axis).last().copied());
+    let (Some(last), ParamDomain::Periodic { period, base, .. }) = (ends, patch::copies(s, axis))
+    else {
+        return false;
+    };
+    let cuts = cuts_within(period, [base, last], (lo, hi));
+    (net_lines(s, dir, (lo, hi), Lines::Inner).iter()).all(|x| cuts.contains(x))
+}
+
 /// The cuts of a closed direction ([`patch::copy_start`]) strictly inside `(lo, hi)`, in order,
 /// however little it runs past them.
 ///
