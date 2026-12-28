@@ -321,23 +321,20 @@ impl Surface {
     /// monotone over each of the two cells that meet there, so each is dropped for the other and
     /// the ridge is in neither (PF10912). A line belongs to the cell below it, so of cells that
     /// cover a region, sharing their sides, one holds each point of a line with both its sides.
-    /// A side on `region`'s own end stays, unless the direction is periodic: that end is the
-    /// boundary, which such a search reads by itself.
+    /// A side on `region`'s own end stays: that end is the boundary, which such a search reads by
+    /// itself.
     ///
-    /// The lines are a net's knots of its degree or more, where it is only continuous, and the
-    /// place one copy of a closed net meets the next. (A knot of less has one partial, whatever
-    /// the control points, a rational net's too.) An analytic kind has none, nor a line or a conic
-    /// revolved or extruded. Of any other procedural surface nothing is claimed (an offset steps
-    /// where its base is only once smooth), and every side is moved.
+    /// The lines are a net's knots of its degree or more, where it is only continuous. (A knot of
+    /// less has one partial, whatever the control points, a rational net's too.) An analytic kind
+    /// has none, nor a line or a conic revolved or extruded. Of any other procedural surface nothing
+    /// is claimed (an offset steps where its base is only once smooth), and every side is moved.
+    ///
+    /// Not covered: a direction with a period, whose sides all stay. Its cut need not even be
+    /// continuous, so a slope over the box does not say which of its two sides is the higher.
     #[must_use]
     pub fn past_steps(&self, cell: Extent2d, region: Extent2d) -> Extent2d {
-        let turns = |axis| {
-            let d = self.domain();
-            let d = if axis == ParamAxis::U { d.u } else { d.v };
-            matches!(d, ParamDomain::Periodic { .. })
-        };
         let side = |axis, hi: f64, end: f64| {
-            if self.may_step(axis, hi) && (hi < end || turns(axis)) {
+            if hi < end && self.may_step(axis, hi) {
                 hi.next_up()
             } else {
                 hi
@@ -353,19 +350,29 @@ impl Surface {
         .unwrap_or(cell)
     }
 
-    /// Whether a first partial may step across the line `at` of `axis` ([`Surface::past_steps`]).
+    /// Whether a first partial may step across the line `at` of `axis`, a direction without a
+    /// period ([`Surface::past_steps`]).
     fn may_step(&self, axis: ParamAxis, at: f64) -> bool {
-        match self {
+        let full = |n: &NurbsSurface<3>| {
+            let k = n.knot_vector(axis);
+            k.multiplicity(at) >= k.degree()
+        };
+        let steps = match self {
             Self::Plane(_)
             | Self::Cylinder(_)
             | Self::Cone(_)
             | Self::Sphere(_)
             | Self::Torus(_) => false,
-            Self::Nurbs(n) => net_may_step(n, axis, at),
+            Self::Nurbs(n) => full(n),
             Self::Procedural(p) => match p.exact_net() {
-                Some(n) => net_may_step(n, axis, at),
+                Some(n) => full(n),
                 None => p.closed_form().is_none(),
             },
+        };
+        steps && {
+            let d = self.domain();
+            let d = if axis == ParamAxis::U { d.u } else { d.v };
+            !matches!(d, ParamDomain::Periodic { .. })
         }
     }
 
@@ -2625,18 +2632,6 @@ fn nurbs(n: &NurbsSurface<3>, uv: Extent2d, cuts: u32) -> Option<Extent3d> {
     }
 }
 
-/// Whether a net's first partial may step across the line `at` of `axis`: a knot of its degree or
-/// more there, or on a direction with a period the place one copy meets the next.
-fn net_may_step(n: &NurbsSurface<3>, axis: ParamAxis, at: f64) -> bool {
-    let k = n.knot_vector(axis);
-    if n.period(axis).is_none() {
-        return k.multiplicity(at) >= k.degree();
-    }
-    let (_, end) = k.ends();
-    (n.knot_lines(axis, at.next_down(), at.next_up()))
-        .is_none_or(|mut lines| lines.any(|l| l.times >= k.degree() || l.own == end))
-}
-
 /// `[lo, hi]` cut at the distinct knots strictly inside it, each part with the span whose
 /// piece holds it (past an end, the end span: the surface continues it). `None` when the
 /// range is not finite.
@@ -2881,6 +2876,44 @@ mod tests {
             let made = s.jets_over(over(lo, hi)).unwrap().len();
             assert_eq!(made, parts, "{lo} {hi}");
         }
+    }
+
+    /// PF10912: a cell's far side is moved past a knot of full multiplicity inside the region and
+    /// past no other line; in a direction with a period every side stays, the cut's too.
+    #[test]
+    fn a_cell_is_read_past_a_line_its_slope_may_step_on() {
+        let net = |u: Vec<f64>, degree: usize| {
+            let u = KnotVector::new(degree, u).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let n = u.point_count();
+            let points = (0..n)
+                .flat_map(|i| [0.0, 1.0].map(|y| [i as f64, y, 0.0]))
+                .collect();
+            let points = scx_nurbs_surface::Net::new(n, 2, points).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, points, None).unwrap()))
+        };
+        let region = Extent2d::from_bounds(0.0, 0.0, 4.0, 1.0).unwrap();
+        let far = |s: &Surface, hi: f64| {
+            let cell = Extent2d::from_bounds(0.5, 0.0, hi, 1.0).unwrap();
+            let read = s.past_steps(cell, region);
+            assert_eq!((read.min(), read.max().y), (cell.min(), 1.0));
+            read.max().x
+        };
+        // degree 2: the knot 1 twice, 2 once
+        let s = net(vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 4.0, 4.0, 4.0], 2);
+        assert_eq!(far(&s, 1.0), 1.0_f64.next_up());
+        for at in [0.75, 2.0, 3.0, 4.0] {
+            assert_eq!(far(&s, at), at);
+        }
+        let open = net(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0], 1);
+        assert_eq!(far(&open, 2.0), 2.0_f64.next_up());
+        let ring = ring(0.0);
+        for at in [1.0, 2.0, 2.5] {
+            assert_eq!(far(&ring, at), at);
+        }
+        let cell = Extent2d::from_bounds(3.5, 0.0, 4.0, 1.0).unwrap();
+        let round = Extent2d::from_bounds(3.0, 0.0, 5.0, 1.0).unwrap();
+        assert_eq!(ring.past_steps(cell, round), cell);
     }
 
     /// Row PF9223, t2 1312E: the displacement counts the step at a closed net's cut, both ways,

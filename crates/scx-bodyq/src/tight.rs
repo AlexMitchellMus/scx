@@ -1163,13 +1163,15 @@ impl Run<'_> {
                 if !can_halve {
                     return Ok(None);
                 }
-                // As below: a cell's end is read where it is cut.
+                // As below: a cell's end is read where it is cut, and with no value there nothing
+                // holds a kink on it.
                 let m = value(curve.point_over(Ivl::from(mid)));
-                if m.is_finite() {
-                    best = best.max(m.hi);
-                    reached = reached.max(m.mid());
-                    held = held.max(m.lo);
+                if !m.is_finite() {
+                    return Ok(None);
                 }
+                best = best.max(m.hi);
+                reached = reached.max(m.mid());
+                held = held.max(m.lo);
                 stack.push((mid, b, depth + 1));
                 stack.push((a, mid, depth + 1));
                 continue;
@@ -1196,6 +1198,9 @@ impl Run<'_> {
                     best = best.max(m.hi);
                     reached = reached.max(m.mid());
                     held = held.max(m.lo);
+                } else {
+                    // no value at the cut: the cell's own bound stands for it
+                    best = best.max(r.hi);
                 }
                 let half = round_up((b - mid).max(mid - a));
                 let mean = m + slope * Ivl::new(-half, half);
@@ -1234,11 +1239,13 @@ impl Run<'_> {
             }
             if !slope.is_finite() {
                 let m = value(curve.point_over(Ivl::from(mid)));
-                if m.is_finite() {
-                    best = best.max(m.hi);
-                    reached = reached.max(m.mid());
-                    held = held.max(m.lo);
+                if !m.is_finite() {
+                    best = best.max(r.hi);
+                    continue;
                 }
+                best = best.max(m.hi);
+                reached = reached.max(m.mid());
+                held = held.max(m.lo);
             }
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));

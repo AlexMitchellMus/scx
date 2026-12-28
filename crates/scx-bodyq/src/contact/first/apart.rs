@@ -9,6 +9,7 @@
 
 use scx_brep::{EdgeShape, FaceId};
 use scx_curve::Curve;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
@@ -322,7 +323,8 @@ fn runs(part: &Part<'_>, axes: [Vec3; 3]) -> Option<Runs> {
             of,
             ..
         }) if t0 < t1 => {
-            // (as a cell's: a piece that ends on a corner of its curve is read past it)
+            // (as a cell's: a piece that ends on a corner of its curve is read past it, but on a
+            // curve with a period)
             let end = match of {
                 Of::Edge(e) => match e.shape() {
                     EdgeShape::Curve { interval, .. } => interval.max(),
@@ -331,7 +333,11 @@ fn runs(part: &Part<'_>, axes: [Vec3; 3]) -> Option<Runs> {
                 Of::Probe(_, over) => over.max(),
             };
             let t1 = match c {
-                Curve::Nurbs(n) if *t1 < end && n.knot_vector().multiplicity(*t1) >= n.degree() => {
+                Curve::Nurbs(n)
+                    if *t1 < end
+                        && n.knot_vector().multiplicity(*t1) >= n.degree()
+                        && !matches!(c.domain(), ParamDomain::Periodic { .. }) =>
+                {
                     t1.next_up()
                 }
                 _ => *t1,
