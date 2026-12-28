@@ -25,11 +25,12 @@ use super::run;
 use super::whole::volume;
 use crate::build::{Place, Told, kept_apart, pinched, third_walls};
 use crate::cells::{Labels, Rule};
-use crate::classify::{Class, FlatGap, Reading, Strips, classify, flat_gap, strips};
+use crate::classify::{Class, Classes, FlatGap, Reading, Strips, classify, flat_gap, strips};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint, imprint};
 use crate::plane_strip::{Between, plane_strip_class, stands_apart};
+use crate::removed::contrary_parts;
 use crate::{BooleanError, BooleanOp, NoItems, boolean};
 
 /// The section `points` (x, then z), extruded over `y`.
@@ -342,6 +343,90 @@ fn a_corner_within_rounding_does_not_cost_the_wedge_beside_it() {
         let (_, hows, named) = lost(&b, &a, BooleanOp::Subtract);
         assert_eq!(hows, [Removal::Opened], "{y} {inside:e}");
         assert!(named > 0, "{y} {inside:e}");
+    }
+}
+
+/// The part of a strip that stands the other way is found by its pair alone: beside 100,000 strips of
+/// other pairs, and one pair asked 1,000 times, each is a unit of work. The list of strips is not read,
+/// which the pair's own entry at its end shows; what settles it is that the pair was made one place.
+#[test]
+fn a_part_the_other_way_is_asked_by_its_pair() {
+    let (a, b) = (
+        cube(),
+        prism(
+            &[
+                [-5.0, 18.0],
+                [10.0 - 1e-13, 18.0],
+                [10.0 + 4.4e-5, 40.0],
+                [-5.0, 40.0],
+            ],
+            [-10.0, 10.0],
+        ),
+    );
+    let ops = Operands { a: &a, b: &b };
+    let (f, m) = met(ops);
+    let read = Reading::certified(Proofs::Prove);
+    let mut c = classify(ops, &f, &m, read, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let one = (c.apart.iter().find(|x| x.contrary.is_some()))
+        .unwrap()
+        .clone();
+    let other = |i: u32| [2 * i, 2 * i + 1].map(|k| FaceId::from_raw(1_000_000 + k));
+    c.strips.extend((0..100_000).map(other));
+    c.strips.push(one.pieces);
+    c.apart = vec![one.clone(); 1_000];
+    let ask = |c: &Classes, limit: u64| {
+        let mut budget = Budget::new(limit);
+        let rule = Rule::of(BooleanOp::Union);
+        let (l, stop) = (Labels::PLAIN, Stop::new());
+        let got = contrary_parts(ops, &m.draft, c, &rule, l, &mut budget, &stop);
+        (got.map(|x| x.len()), budget.used())
+    };
+    let (got, work) = ask(&c, u64::MAX);
+    assert_eq!((got.unwrap(), work), (1_000, 1_000));
+    let short = ask(&c, 999);
+    assert!(
+        matches!(short, (Err(BooleanError::Exhausted { .. }), 1_000)),
+        "{short:?}"
+    );
+    c.crossed.extend((0..100_000).map(other));
+    assert_eq!(ask(&c, u64::MAX).0.unwrap(), 1_000);
+    c.crossed.insert(one.pieces);
+    assert_eq!(ask(&c, u64::MAX).0.unwrap(), 0);
+}
+
+/// Each pair of two places that an operation makes one is in the list once, and is marked where a part
+/// of it stands the other way; no strip is of both sorts before.
+#[test]
+fn a_strip_made_one_place_is_marked_where_a_part_stands_the_other_way() {
+    let block = |inside: f64| {
+        let top = 10.0 + 4.4e-5;
+        prism(
+            &[
+                [-5.0, 18.0],
+                [10.0 - inside, 18.0],
+                [top, 40.0],
+                [-5.0, 40.0],
+            ],
+            [-10.0, 10.0],
+        )
+    };
+    for inside in [0.0, 1e-13] {
+        let (a, b) = (block(inside), cube());
+        let ops = Operands { a: &a, b: &b };
+        let (f, m) = met(ops);
+        let read = Reading::certified(Proofs::Prove);
+        let c = classify(ops, &f, &m, read, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(!c.apart.is_empty() && c.apart.iter().all(|x| !c.strips.contains(&x.pieces)));
+        let rule = Rule::of(BooleanOp::Subtract);
+        let s = kept_apart(ops, &c, &rule, Labels::PLAIN).unwrap().unwrap();
+        for x in &c.apart {
+            let listed = s.strips.iter().filter(|p| **p == x.pieces).count();
+            assert!(listed <= 1);
+            let marked = listed == 1 && x.contrary.is_some();
+            assert_eq!(s.crossed.contains(&x.pieces), marked, "{inside:e} {x:?}");
+        }
+        let marked = c.apart.iter().filter(|x| s.crossed.contains(&x.pieces));
+        assert_eq!(marked.count(), usize::from(inside > 0.0));
     }
 }
 

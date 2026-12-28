@@ -595,7 +595,9 @@ pub(crate) fn contrary_parts(
             continue;
         };
         let pieces = apart.pieces;
-        if cls.strips.contains(&pieces) {
+        // made one place by `kept_apart`, which says so of each that has such a part: the list of
+        // strips itself is long, and is not walked for every pair
+        if cls.crossed.contains(&pieces) {
             continue;
         }
         let [Some(&(Side::A, fa)), Some(&(Side::B, fb))] = pieces.map(|p| cls.owner.get(&p)) else {

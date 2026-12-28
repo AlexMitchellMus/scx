@@ -445,9 +445,8 @@ pub(crate) fn kept_apart(
             continue;
         }
         let settled = out.get_or_insert_with(|| cls.clone());
-        if !settled.strips.contains(&[pa, pb]) {
-            settled.strips.push([pa, pb]);
-        }
+        // (a pair is read once, as one place or as two, so it is not in the list)
+        settled.strips.push([pa, pb]);
         settled.strip_edges.extend(&apart.lying);
         // one place loses the lump on either side of the crossing
         if apart.contrary.is_some() {

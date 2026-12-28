@@ -37,7 +37,11 @@
 //! `moved` 0 it is a ball on the axis. In every half plane its circle's centre is `moved` from the
 //! axis and the ball's own `off` from it, so no point of the one is farther than `|moved| + off`
 //! from the other. That sum is held to the resolution: the class is right for operands that near
-//! those given, and no wall or gap it closes or opens is thicker. And the
+//! those given, and no wall or gap it closes or opens is thicker.
+//!
+//! The places are enclosed from the numbers stored ([`About`]). A cone's origin may lie far down its
+//! axis, where its radius, or the ball's height over it, is large and rounds by more than the bands are
+//! apart: what is not known of a place counts against the proof, which then does not hold. And the
 //! seam may be split in two by the touch point where the ball's own seam circle meets the
 //! cone at the band's middle.
 
@@ -45,9 +49,10 @@ use scx_brep::{EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Cone, Surface};
 
 use crate::classify::{Class, class_of};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
@@ -59,10 +64,93 @@ use crate::plane_strip::Between;
 /// pin's `PARALLEL`).
 const PARALLEL: f64 = 1.0e-9;
 
+/// Where a ball's centre lies by a cone's axis, enclosed from the numbers stored. Every height and
+/// distance of a circle is read from the centre, which is near: the way from the cone's origin comes
+/// in once, with all that is not known of it.
+#[derive(Debug, Clone, Copy)]
+struct About {
+    centre: Point3,
+    /// The cone's axis in its sense, as stored, and of unit length.
+    axis: Vec3,
+    unit: Vec3<Ivl>,
+    /// From the axis to the centre, square to the axis.
+    aside: Vec3<Ivl>,
+    /// The cone's radius at the centre's height, and what it grows by over a unit of height.
+    radius: Ivl,
+    slope: Ivl,
+}
+
+impl About {
+    /// `None` where the axis has no enclosed direction.
+    fn of(cone: &Cone, centre: Point3) -> Option<Self> {
+        let axis = cone.frame().z().as_vec() * cone.sense().sign();
+        let long = axis.map(Ivl::from).norm();
+        let unit = axis.map(Ivl::from).unit()?;
+        let over = from_to(cone.frame().origin(), centre);
+        let up = over.dot(unit);
+        // the cone's own height counts lengths of the axis as stored
+        let slope = Ivl::from(cone.slope()) / long;
+        Some(Self {
+            centre,
+            axis,
+            unit,
+            aside: square_to(over, unit, up),
+            radius: Ivl::from(cone.radius().mm()) + slope * up,
+            slope,
+        })
+    }
+
+    /// How far the centre is from the axis at most.
+    fn off(&self) -> f64 {
+        self.aside.norm().hi
+    }
+
+    /// The cone's radius at `height` over the centre.
+    fn wall(&self, height: f64) -> Ivl {
+        self.radius + self.slope * Ivl::from(height)
+    }
+
+    /// From the axis to `p`, square to the axis, and its height over the centre.
+    fn place(&self, p: Point3) -> (Vec3<Ivl>, Ivl) {
+        let from = from_to(self.centre, p);
+        let height = from.dot(self.unit);
+        let [a, b] = [self.aside, square_to(from, self.unit, height)];
+        (Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z), height)
+    }
+
+    /// The unit direction from the axis to `p`, square to the axis; `None` for a place on it.
+    fn towards(&self, p: Point3) -> Option<Vec3> {
+        let v = self.place(p).0.map(Ivl::mid);
+        let long = v.length();
+        (long > 0.0).then(|| v / long)
+    }
+
+    /// The place `[r, h]` in the half plane of the axis towards `out`: `r` from the axis, `h` over the
+    /// centre.
+    fn at(&self, out: Vec3, [r, h]: [f64; 2]) -> Point3 {
+        self.centre - self.aside.map(Ivl::mid) + out * r + self.axis * h
+    }
+}
+
+/// From `a` to `b`, enclosed.
+fn from_to(a: Point3, b: Point3) -> Vec3<Ivl> {
+    let d = |a: f64, b: f64| Ivl::from(b) - Ivl::from(a);
+    Vec3::new(d(a.x, b.x), d(a.y, b.y), d(a.z, b.z))
+}
+
+/// `v` without its part `along` the unit direction `unit`.
+fn square_to(v: Vec3<Ivl>, unit: Vec3<Ivl>, along: Ivl) -> Vec3<Ivl> {
+    Vec3::new(
+        v.x - unit.x * along,
+        v.y - unit.y * along,
+        v.z - unit.z * along,
+    )
+}
+
 /// A circle about the cone's axis: its distance from the axis, its height over the ball's
 /// centre, a point of it, and how far a place of the edge may stand off the circle about the axis with
-/// that radius and height: its own centre's distance from the axis, and its plane's tilt over its
-/// radius.
+/// that radius and height: its own centre's distance from the axis, its plane's tilt over its radius,
+/// and what is not known of its height.
 #[derive(Debug, Clone, Copy)]
 struct Ring {
     radius: f64,
@@ -81,8 +169,9 @@ struct Turned {
 
 impl Turned {
     /// The height of a place at `radius` from the axis and `height` over the centre, out of the circle.
-    fn over(&self, radius: f64, height: f64) -> f64 {
-        fmath::hypot(radius - self.moved, height) - self.radius
+    fn over(&self, radius: f64, height: f64) -> Ivl {
+        let across = Ivl::from(radius) - Ivl::from(self.moved);
+        (across.square() + Ivl::from(height).square()).sqrt() - Ivl::from(self.radius)
     }
 
     /// The farthest a place of it stands from the ball, whose centre is `off` the axis; or the other
@@ -99,13 +188,13 @@ impl Turned {
         // moving the centre by `s` takes `s` times the slope of the ray off a circle's distance
         let slope = |r: &Ring| r.radius / fmath::hypot(r.radius, r.height);
         let [c, d] = rings.map(slope);
-        let [e, h] = rings.map(|r| on_axis.over(r.radius, r.height));
+        let [e, h] = rings.map(|r| on_axis.over(r.radius, r.height).mid());
         let moved = (e * c + h * d) / (c * c + d * d);
         [on_axis, Self { radius, moved }].into_iter().find(|t| {
             t.off_ball(off) <= zone
                 && rings
                     .iter()
-                    .all(|r| t.over(r.radius, r.height).abs() + r.loose <= within)
+                    .all(|r| t.over(r.radius, r.height).mag() + r.loose <= within)
         })
     }
 }
@@ -119,7 +208,7 @@ struct Bands {
     chord: [f64; 2],
     /// The direction out of the surface's circle through it.
     out: [f64; 2],
-    /// The arc's height over the chord there.
+    /// The arc's height over the chord there, at least.
     apart: f64,
 }
 
@@ -138,19 +227,21 @@ fn bands(
     [low, high]: [&Ring; 2],
     radius: f64,
     off: f64,
-    wall: impl Fn(f64) -> f64,
+    wall: impl Fn(f64) -> Ivl,
     zone: f64,
 ) -> Option<Bands> {
-    let half = 0.5 * fmath::hypot(low.radius - high.radius, low.height - high.height);
+    let less = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
+    let whole = less(low.radius, high.radius).square() + less(low.height, high.height).square();
+    let (half, r) = (whole * Ivl::from(0.25), Ivl::from(radius));
     // half² / (R + √(R² − half²)), the sagitta
-    let apart = half * half / (radius + (radius * radius - half * half).sqrt());
-    // (a NaN sagitta is none)
-    if apart.is_nan() || apart > 4.0 * zone {
+    let apart = half / (r + (r.square() - half).sqrt());
+    if !apart.is_finite() || apart.hi > 4.0 * zone {
         return None;
     }
+    let apart = apart.lo;
     let within = 0.5 * apart;
     let on = Turned::through([low, high], radius, off, within, zone)?;
-    let on_wall = |r: &&Ring| (wall(r.height) - r.radius).abs() + r.loose <= within;
+    let on_wall = |r: &&Ring| (wall(r.height) - Ivl::from(r.radius)).mag() + r.loose <= within;
     if ![low, high].iter().all(on_wall) {
         return None;
     }
@@ -258,23 +349,18 @@ fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Besid
             (Surface::Sphere(b), Surface::Cone(c)) => (c, b, 1.0),
             _ => continue,
         };
-        let axis = cone.frame().z().as_vec() * cone.sense().sign();
-        let centre = ball.frame().origin();
-        let radius = ball.radius().mm();
-        let over = centre - cone.frame().origin();
-        let up = over.dot(axis);
-        let axis_off = over - axis * up;
-        let off = axis_off.length();
-        if off > zone {
-            continue;
-        }
-        // the ball's centre laid on the axis, which the rings are read about
-        let on_axis = centre - axis_off;
-        let Some([low, high]) = rings(m, f, on_axis, axis, reach) else {
+        let Some(about) = About::of(cone, ball.frame().origin()) else {
             continue;
         };
-        let wall_at = |h: f64| cone.radius().mm() + cone.slope() * (up + h);
-        let Some(found) = bands([&low, &high], radius, off, wall_at, zone) else {
+        let (radius, off) = (ball.radius().mm(), about.off());
+        // (an unbounded one is not within it either)
+        if off.is_nan() || off > zone {
+            continue;
+        }
+        let Some([low, high]) = rings(m, f, &about, reach) else {
+            continue;
+        };
+        let Some(found) = bands([&low, &high], radius, off, |h| about.wall(h), zone) else {
             continue;
         };
         let same = |a: &Ring, b: &Ring| {
@@ -283,15 +369,15 @@ fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Besid
         };
         // the same circles bound a piece of the other surface
         let matched = pieces.iter().any(|&p| {
-            rings(m, p, on_axis, axis, reach)
-                .is_some_and(|[a, b]| same(&low, &a) && same(&high, &b))
+            rings(m, p, &about, reach).is_some_and(|[a, b]| same(&low, &a) && same(&high, &b))
         });
         if !matched {
             continue;
         }
-        let across = low.point - on_axis;
-        let across = (across - axis * across.dot(axis)) / low.radius;
-        let place = |[r, h]: [f64; 2]| across * r + axis * h;
+        // (the circle's centre may be off the axis, so its radius is not the point's way out)
+        let Some(out) = about.towards(low.point) else {
+            continue;
+        };
         // the ball's band is out of the cone's, on the surface the proof is of
         let on = if towards > 0.0 {
             found.arc()
@@ -300,18 +386,18 @@ fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Besid
         };
         return Some(Beside {
             faces: [mine, g],
-            middle: on_axis + place(on),
-            away: place(found.out) * towards,
+            middle: about.at(out, on),
+            away: (out * found.out[0] + about.axis * found.out[1]) * towards,
         });
     }
     None
 }
 
-/// The two circles about `axis` through its point `centre` that bound the draft face `f`, the lower
+/// The two circles about the axis of `about` that bound the draft face `f`, the lower
 /// first, where its edges are those, each closed (one edge, or arcs that meet end to end all
 /// round), and at most one run of edges from one to the other, a seam ([`seam_across`]);
 /// `None` otherwise (the pin's `rings`).
-fn rings(m: &Imprint, f: FaceId, centre: Point3, axis: Vec3, reach: f64) -> Option<[Ring; 2]> {
+fn rings(m: &Imprint, f: FaceId, about: &About, reach: f64) -> Option<[Ring; 2]> {
     let face = m.draft.face(f)?;
     let mut found: Vec<(Ring, Vec<VertexId>)> = Vec::new();
     let mut seams: Vec<[VertexId; 2]> = Vec::new();
@@ -328,14 +414,16 @@ fn rings(m: &Imprint, f: FaceId, centre: Point3, axis: Vec3, reach: f64) -> Opti
         };
         let ring = match curve {
             Curve::Circle(c) => {
-                let off = c.frame().origin() - centre;
-                let height = off.dot(axis);
-                let tilt = axis.cross(c.frame().z().as_vec()).length();
-                let beside = (off - axis * height).length();
+                let (aside, height) = about.place(c.frame().origin());
+                let normal = c.frame().z().as_vec().map(Ivl::from);
+                let tilt = about.unit.cross(normal).norm().hi;
+                let beside = aside.norm().hi;
+                let level = height.mid();
+                let unsure = (height - Ivl::from(level)).mag();
                 (tilt <= PARALLEL && beside <= reach).then_some((
                     c.radius().mm(),
-                    height,
-                    beside + tilt * c.radius().mm(),
+                    level,
+                    beside + tilt * c.radius().mm() + unsure,
                 ))
             }
             _ => None,
@@ -406,6 +494,8 @@ fn seam_across(seams: &[[VertexId; 2]], low: &[VertexId], high: &[VertexId]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
 
     const ZONE: f64 = 1e-5;
 
@@ -420,13 +510,15 @@ mod tests {
 
     /// A ball of 10, its centre `off` the axis towards the seam, and the cone that cuts its circle there
     /// `s` inside its top: the two rings, the cone's radius by height, and the ball's radius.
-    fn cut(off: f64, s: f64) -> ([[f64; 2]; 2], impl Fn(f64) -> f64) {
+    fn cut(off: f64, s: f64) -> ([[f64; 2]; 2], impl Fn(f64) -> Ivl) {
         let (radius, q) = (10.0, 0.01_f64);
         let l = radius - s;
         let h = (s * (2.0 * radius - s)).sqrt();
         let c = (1.0 - q * q).sqrt();
         let at = |t: f64| [off + c * l + t * h * q, -q * l + t * h * c];
-        ([at(-1.0), at(1.0)], move |z: f64| off + l / c + q / c * z)
+        ([at(-1.0), at(1.0)], move |z: f64| {
+            Ivl::from(off + l / c + q / c * z)
+        })
     }
 
     /// The review's body (1374L): a ball 4e-6 off the axis towards the seam, cut 2e-6 inside its top
@@ -445,11 +537,11 @@ mod tests {
         assert!((b.on.moved - off).abs() < 1e-11, "{b:?}");
         assert!((b.apart - s).abs() < 1e-11, "{b:?}");
         // the witnesses: on the cone inside the circle by the sagitta, and on the circle outside the cone
-        assert!((b.on.over(b.chord[0], b.chord[1]) + s).abs() < 1e-11);
-        assert!((wall(b.chord[1]) - b.chord[0]).abs() < 1e-11);
+        assert!((b.on.over(b.chord[0], b.chord[1]).mid() + s).abs() < 1e-11);
+        assert!((wall(b.chord[1]).mid() - b.chord[0]).abs() < 1e-11);
         let arc = b.arc();
-        assert!(b.on.over(arc[0], arc[1]).abs() < 1e-11);
-        assert!(arc[0] - wall(arc[1]) > 0.9 * s);
+        assert!(b.on.over(arc[0], arc[1]).mag() < 1e-11);
+        assert!(arc[0] - wall(arc[1]).mid() > 0.9 * s);
         // all round, what is told of the surface, and how far the ball as stored is from it
         let mut most = 0.0_f64;
         for i in 0..360 {
@@ -485,5 +577,78 @@ mod tests {
         assert!(read(4e-6, 4e-6, [0.0, 1.1e-6]).is_none());
         assert_eq!(read(9e-6, 0.0, [0.0; 2]).unwrap().on.moved, 0.0);
         assert!(read(1.1e-5, 0.0, [0.0; 2]).is_none());
+    }
+
+    /// A cone of slope 1 whose reference circle, `far` over its apex's height, is `far` in radius.
+    fn cone(far: f64) -> Cone {
+        let origin = Point3::new(0.0, 0.0, far - 14.0);
+        let frame = Frame::new(origin, Vec3::Z, Vec3::X).unwrap();
+        let k = fmath::tan(core::f64::consts::FRAC_PI_4);
+        let radius = Length::from_mm(far * k);
+        Cone::new(frame, radius, core::f64::consts::FRAC_PI_4, Sense::Forward).unwrap()
+    }
+
+    /// The review's control (1376S): a cone whose origin is 2^39 along its axis, and a ball beside its
+    /// apex 25e-6 up it, of which the difference of the heights keeps nothing. Read in plain numbers
+    /// the circles are on both surfaces; on the cone as stored the ball lies inside by more than the
+    /// resolution, all of it. What rounds away counts, and nothing is told. From an origin that is near
+    /// the same bands are told where they are there, and not with the ball so far in.
+    #[test]
+    fn a_cone_from_far_down_its_axis_is_not_met_by_rounding() {
+        let d = 82.0 / 16384.0;
+        let radius = fmath::hypot(7.0 + d, 7.0 - d);
+        let rings = [[7.0 - d, -7.0 - d], [7.0 + d, -7.0 + d]].map(|r| ring(r, 0.0));
+        let read = |far: f64, z: f64| {
+            let about = About::of(&cone(far), Point3::new(0.0, 0.0, z)).unwrap();
+            let [low, high] = &rings;
+            bands([low, high], radius, about.off(), |h| about.wall(h), ZONE)
+        };
+        let far = 549_755_813_888.0;
+        // the plain reading: both circles on the cone
+        let c = cone(far);
+        let up = 25e-6 - c.frame().origin().z;
+        for r in &rings {
+            assert_eq!(c.radius().mm() + c.slope() * (up + r.height), r.radius);
+        }
+        // and the place: the ball's farthest point towards the wall, inside it
+        let inside = (14.0 + 25e-6) / 2.0_f64.sqrt() - radius;
+        assert!((inside - 1.514_735e-5).abs() < 1e-10, "{inside:e}");
+        assert!(read(far, 25e-6).is_none());
+        assert!(read(far, 0.0).is_none());
+        for far in [16.0, 1024.0, 131_072.0] {
+            assert!(read(far, 0.0).is_some(), "{far}");
+            assert!(read(far, 25e-6).is_none(), "{far}");
+        }
+    }
+
+    /// The ball's distance from a long way down a leaning axis is enclosed: near, it is the distance;
+    /// far out it is past the resolution whatever the plain numbers give.
+    #[test]
+    fn a_ball_far_along_a_leaning_axis_is_not_said_to_be_on_it() {
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        let off = |far: f64| {
+            let frame = Frame::new(Point3::ORIGIN, axis, Vec3::new(-2.0, 1.0, 0.0)).unwrap();
+            let c = Cone::new(frame, Length::from_mm(1.0), 0.5, Sense::Forward).unwrap();
+            let z = frame.z().as_vec();
+            let across = z.cross(Vec3::X).normalized().unwrap().as_vec();
+            let p = Point3::ORIGIN + z * far + across * 4e-6;
+            About::of(&c, p).unwrap().off()
+        };
+        assert!((off(10.0) - 4e-6).abs() < 1e-13);
+        assert!((off(1e5) - 4e-6).abs() < 1e-9);
+        assert!(off(1e12) > ZONE);
+    }
+
+    /// The witness is as far from the axis as the proof reads it, though the circle it is laid over has
+    /// its centre off the axis, by more than nothing and less than the bands are apart.
+    #[test]
+    fn a_witness_is_laid_from_the_axis_and_not_from_the_circle_s_centre() {
+        let about = About::of(&cone(16.0), Point3::new(3e-6, 0.0, 0.0)).unwrap();
+        let low = Point3::new(7.0 + 1e-6, 0.0, -7.0);
+        let out = about.towards(low).unwrap();
+        assert!((out.length() - 1.0).abs() < 1e-15);
+        let p = about.at(out, [7.0, -7.0]);
+        assert!(p.distance(Point3::new(7.0, 0.0, -7.0)) < 1e-14, "{p:?}");
+        assert!(about.towards(Point3::new(0.0, 0.0, 5.0)).is_none());
     }
 }
