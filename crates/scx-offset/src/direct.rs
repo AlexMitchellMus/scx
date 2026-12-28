@@ -170,8 +170,9 @@ pub fn delete_faces(
 /// replacement surface must agree with the corner rebuilt on the
 /// selected supports.
 ///
-/// The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
-/// outside the work reported; where it ends early `EndRunsOnUnread` says so.
+/// A face that passes a second stop is refused on the operation's budget (row PF11267). The reading for
+/// `EndRunsOn` has a grant of its own, 20,000 units, which is outside the work reported; where it ends
+/// early `EndRunsOnUnread` says so.
 ///
 /// # Errors
 ///
@@ -2196,7 +2197,7 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // the local edit fits, even one unit below the combined spend.
     let only = total - 1;
     let mut alone = PlainCx::with_budget(only);
-    let mut local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
+    let mut local = scx_local::move_faces_unread(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
     // The gate on what the edit touched is charged after it (row PF6377).
     let mut gate = PlainCx::new();
     let pairs = scx_check::pairs_since(&local.body, &cut);
@@ -2255,7 +2256,7 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let id = cut.faces().find(slant).unwrap().id();
     let by = Motion::Offset(Length::from_mm(-0.3));
     let mut alone = PlainCx::new();
-    let local = scx_local::move_faces(&cut, &[id], by, &mut alone.cx(&doc)).unwrap();
+    let local = scx_local::move_faces_unread(&cut, &[id], by, &mut alone.cx(&doc)).unwrap();
     assert!(crate::polygons::convex(&local.body));
     // The searches that decline it first read the face: for a patch that vanishes, then each
     // route's own.

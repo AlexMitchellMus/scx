@@ -168,6 +168,22 @@ impl FaceRecord {
 }
 
 impl UseGeom {
+    /// How many control points the enclosure of the use reads, its own or those of the curve on the chart.
+    fn stored_points(&self) -> u64 {
+        let Self::Pcurve { curve, .. } = self else {
+            return 0;
+        };
+        let points = match curve {
+            Curve2::Nurbs(c) => c.points().len(),
+            Curve2::OnChart(c) => match c.curve() {
+                Curve::Nurbs(n) => n.points().len(),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        points as u64
+    }
+
     /// Whether the whole of the use's image in uv is proved at `knot` or on one side of it along
     /// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
     /// control points (it lies in their hull), on the stored numbers with no rounding
@@ -449,17 +465,46 @@ impl Face<'_> {
     /// where one is passed.
     #[must_use]
     pub fn net_cover_past(self) -> Option<(Extent2d, f64)> {
+        let Ok(cover) = self.net_cover_past_by(&mut |_| Ok::<_, Infallible>(()));
+        cover
+    }
+
+    /// [`Face::net_cover_past`], told by `charge` how much it reads next, as [`Face::uv_reach_by`] does; its
+    /// error ends the read. The loops' box is paid for before it is asked for, whether an earlier read
+    /// has filled it or not: 1 for each use, and the control points of its pcurve.
+    fn net_cover_past_by<E>(
+        self,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<(Extent2d, f64)>, E> {
         let Surface::Nurbs(net) = self.surface() else {
-            return None;
+            return Ok(None);
         };
-        let reach = self.net_reach()?;
-        let ([x0, x1], nu) = on_net(net, ParamAxis::U, [reach.x_min(), reach.x_max()])?;
-        let ([y0, y1], nv) = on_net(net, ParamAxis::V, [reach.y_min(), reach.y_max()])?;
-        let uv = Extent2d::from_bounds(x0, y0, x1, y1)?;
-        let size = nu * (1.0 + nv) + nv;
-        if size == 0.0 {
-            return Some((uv, 0.0));
+        for u in self.uses() {
+            charge(1 + u.geom().stored_points())?;
         }
+        let Some(reach) = self.uv_reach_by(&mut *charge)? else {
+            return Ok(None);
+        };
+        let on = || {
+            let (u, nu) = on_net(net, ParamAxis::U, [reach.x_min(), reach.x_max()])?;
+            let (v, nv) = on_net(net, ParamAxis::V, [reach.y_min(), reach.y_max()])?;
+            let uv = Extent2d::from_bounds(u[0], v[0], u[1], v[1])?;
+            Some((uv, nu * (1.0 + nv) + nv))
+        };
+        let Some((uv, size)) = on() else {
+            return Ok(None);
+        };
+        if size == 0.0 {
+            return Ok(Some((uv, 0.0)));
+        }
+        if let Some(w) = net.weights() {
+            charge(w.points().len() as u64)?;
+        }
+        Ok(Self::past_by_weights(net, size).map(|past| (uv, past)))
+    }
+
+    /// The share of [`Face::net_cover_past`] for a continuation whose weights change by `size` in all.
+    fn past_by_weights(net: &NurbsSurface<3>, size: f64) -> Option<f64> {
         let past = match net.weights() {
             None => 0.5 * size,
             Some(w) => {
@@ -475,7 +520,7 @@ impl Face<'_> {
                 share / (1.0 - share)
             }
         };
-        past.is_finite().then_some((uv, past * (1.0 + 1e-12)))
+        past.is_finite().then_some(past * (1.0 + 1e-12))
     }
 
     /// The plane the face lies in, by a point of it and its unit normal out of the solid: its
@@ -487,46 +532,72 @@ impl Face<'_> {
     // perf: a net's control points, read once until one stands off.
     #[must_use]
     pub fn outward_flat(self) -> Option<(Point3, Vec3)> {
-        self.outward_flat_past().map(|(at, n, _)| (at, n))
+        let Ok(flat) = self.outward_flat_by(|_| Ok::<_, Infallible>(()));
+        flat.map(|(at, n, _)| (at, n))
     }
 
     /// [`Face::outward_flat`], and how far the face runs on past its net ([`Face::net_cover_past`]; 0 on a plane):
     /// that is read for the plane already, and to read it again costs the loops' stored numbers once more.
-    #[must_use]
-    pub fn outward_flat_past(self) -> Option<(Point3, Vec3, f64)> {
+    ///
+    /// `charge` is told before each read how much it is. A plane costs nothing. A net costs 1 for each use of the
+    /// face and the control points of its pcurve, for the loops' box; what [`Face::uv_reach_by`] tells; and the
+    /// net's own weights, where the face runs on past it, and control points. All that is the same whether an earlier read has
+    /// filled the box or not.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read: it says nothing of whether the face is flat.
+    pub fn outward_flat_by<E>(
+        self,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<(Point3, Vec3, f64)>, E> {
         let solid = |side| self.shell(side).region().is_solid();
         let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
             (false, true) => 1.0,
             (true, false) => -1.0,
-            _ => return None,
+            _ => return Ok(None),
         };
         let (at, n, past) = match self.surface() {
             Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec(), 0.0),
             s @ Surface::Nurbs(net) => {
-                let (cover, past) = self.net_cover_past()?;
+                let Some((cover, past)) = self.net_cover_past_by(&mut charge)? else {
+                    return Ok(None);
+                };
                 let (lo, hi) = (cover.min(), cover.max());
                 let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-                let (at, n) = (s.point(mid), s.normal(mid, [Approach::Above; 2])?.as_vec());
+                let normal = s.normal(mid, [Approach::Above; 2]);
+                let Some((n, body)) = normal.zip(self.at.body) else {
+                    return Ok(None);
+                };
+                let (at, n) = (s.point(mid), n.as_vec());
                 // the points' heights are twice this apart at most
-                let near = 1e-3 * self.at.body?.resolution.zone().mm() / (1.0 + 2.0 * past);
+                let near = 1e-3 * body.resolution.zone().mm() / (1.0 + 2.0 * past);
                 let on = |[x, y, z]: [f64; 3], w: f64| {
                     w > 0.0 && (Vec3::new(x, y, z) - at.to_vec() * w).dot(n).abs() <= near * w
                 };
                 let flat = match (net.weighted_points(), net.weights()) {
                     (Some(p), Some(w)) => {
-                        let mut both = p.points().iter().zip(w.points());
-                        both.all(|(&p, &w)| on(p, w))
+                        let (p, w) = (p.points().chunks(READ_AT_ONCE), w.points());
+                        let mut flat = true;
+                        for (p, w) in p.zip(w.chunks(READ_AT_ONCE)) {
+                            charge(p.len() as u64)?;
+                            flat = p.iter().zip(w).all(|(&p, &w)| on(p, w));
+                            if !flat {
+                                break;
+                            }
+                        }
+                        flat
                     }
-                    _ => net.points().points().iter().all(|&p| on(p, 1.0)),
+                    _ => all_by(net.points().points(), &mut charge, |&p| on(p, 1.0))?,
                 };
                 if !flat {
-                    return None;
+                    return Ok(None);
                 }
                 (at, n, past)
             }
-            _ => return None,
+            _ => return Ok(None),
         };
-        Some((at, n * sign, past))
+        Ok(Some((at, n * sign, past)))
     }
 }
 

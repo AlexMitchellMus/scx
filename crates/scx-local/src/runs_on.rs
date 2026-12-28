@@ -45,6 +45,12 @@
 //! - a corner of the moved face stands further past its plane than any did, and another before it. A lip
 //!   that is only carried along is no further past; an end that is past it with all its corners has
 //!   climbed the step, or has used the held face up.
+//!
+//! **For the refusal** ([`MoveRefusal::PassesEnd`], row PF11267), read at the same entries on the operation's
+//! own budget: such a lip with nothing left of any of the held faces it followed is a second stop, as the end
+//! of a notch moved out through its open mouth leaves a fin along the block's side. It is refused where the end
+//! also stands past another face that looks another way, whose corner it went past, with some of its corners or
+//! with all. It is not where the end has a lip to be said as well, over whichever face.
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
@@ -56,10 +62,10 @@ use scx_curve::CurveError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 
 use crate::error::LocalError;
 use crate::left_standing::Goes;
+use crate::motion::MoveRefusal;
 
 /// What the reading for the warning may spend: a slope over a level takes some hundred units.
 const GRANT: u64 = 20_000;
@@ -89,6 +95,17 @@ impl<'a> Meter<'a> {
             .map_err(|e| CurveError::Exhausted(e).into())
     }
 
+    /// The outward plane of `f` and how far it runs on past its net, each part of it paid for before it is read
+    /// ([`Face::outward_flat_by`]), and one unit for the ask. A halt is an error, and no word on the face.
+    ///
+    /// # Errors
+    ///
+    /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
+    pub fn flat(&mut self, f: Face<'_>) -> Result<Option<(Point3, Vec3, f64)>, LocalError> {
+        self.spend(1)?;
+        f.outward_flat_by(|n| self.spend(usize::try_from(n).unwrap_or(usize::MAX)))
+    }
+
     /// Runs `walk`, which pays and polls for itself, on what is left.
     ///
     /// # Errors
@@ -104,22 +121,104 @@ impl<'a> Meter<'a> {
 }
 
 /// Says on `made` each face of `body` that a flat face of `asks` ran on past
-/// ([`WarningKind::EndRunsOn`]), for the public entry of an operation.
+/// ([`WarningKind::EndRunsOn`]), for the public entry of an operation, and refuses `made` where
+/// one ran on past a second stop ([`refuse_spent`]).
 ///
-/// The reading has a small grant of its own, which is not part of the work reported. Where that is
-/// spent, what was found before is said all the same, and the face it had come to is named
-/// ([`WarningKind::EndRunsOnUnread`]).
+/// The refusal is part of the operation: it is read on what the settings' budget has left after the
+/// work of `made`, and its work is reported. The reading for the warning has a small grant of its
+/// own, which is not part of the work reported. Where that is spent, what was found before is said
+/// all the same, and the face it had come to is named ([`WarningKind::EndRunsOnUnread`]).
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`].
+/// [`MoveRefusal::PassesEnd`] naming a face that ran on so with nothing left of the walls it stood
+/// along (row PF11267); [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
 pub fn say_runs_on<K>(
-    made: Done<K>,
+    mut made: Done<K>,
     body: &Brep,
     asks: &[(FaceId, Goes)],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Done<K>, LocalError> {
+    let mut budget = cx.budget();
+    budget.record(made.report.work);
+    let before = budget.used();
+    let read = refuse_spent(&made, body, asks, &mut Meter::new(&mut budget, cx.stop));
+    let work = budget.used() - before;
+    cx.scratch.note_charged(work);
+    read?;
+    made.report = made.report.plus_work(work);
     say_within(made, body, asks, GRANT, cx.stop)
+}
+
+/// Refuses `made` where a flat face of `asks` stands in it past a second stop: past a face with
+/// nothing left of any wall it followed there, by a lip, and past another face that looks another way,
+/// over which it may stand whole. A lip over any face with some of its wall left, or a picked wall, keeps
+/// the end: it is said, and not refused. Out through the mouth of its notch alone the end stands over
+/// it as it is, and a floor raised over flats that look one way has climbed them.
+fn refuse_spent<K>(
+    made: &Done<K>,
+    body: &Brep,
+    asks: &[(FaceId, Goes)],
+    meter: &mut Meter<'_>,
+) -> Result<(), LocalError> {
+    // The entries ask for each face once. With every face asked for there is no wall to run past.
+    if asks.len() >= body.faces().len() {
+        return Ok(());
+    }
+    let zone = body.resolution().zone().mm();
+    let (mut picks, mut went) = (None, None);
+    for (id, goes) in asks {
+        // perf: the face's own surface, no outline and no net: a face that stays, turns or is not flat costs no work.
+        meter.spend(0)?;
+        if !body
+            .face(*id)
+            .is_some_and(|f| goes.may_travel(f, 2. * zone))
+        {
+            continue;
+        }
+        let Some(mut end) = End::of(body, *id, goes, meter)? else {
+            continue;
+        };
+        let picks = match &picks {
+            Some(p) => p,
+            None => &*picks.insert(picked(asks, meter)?),
+        };
+        // perf: the edges of the end and the outlines of the walls it draws back along. Only where one is used
+        // up is the rest read.
+        if !end.uses_up_a_wall(picks, meter)? {
+            continue;
+        }
+        let (mut spent, mut left) = (Vec::new(), false);
+        let out = end.passed(picks, made, &mut went, meter, |post, told| match told {
+            Told::Yes => left = true,
+            Told::Spent => spent.push(post),
+            Told::Unread | Told::No => {}
+        })?;
+        if left {
+            continue;
+        }
+        let mut ways = Vec::new();
+        for post in spent {
+            ways.extend(end.flat(post, meter)?.map(|x| x.1));
+        }
+        if two_ways(&ways, &out, meter)? {
+            return Err(MoveRefusal::PassesEnd { faces: vec![*id] }.into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether one of `a` and one of `b` look different ways.
+fn two_ways(a: &[Vec3], b: &[Vec3], meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+    for &m in a {
+        for &n in b {
+            meter.spend(1)?;
+            if m.dot(n) <= 0. || m.cross(n).length() > EFF_ZERO_RAD {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn say_within<K>(
@@ -180,21 +279,16 @@ fn passed_by<K>(
             let Some(mut end) = End::of(body, *id, goes, meter)? else {
                 return Ok(());
             };
-            for (post, beyond) in end.may_pass(&picks, meter)? {
-                let went = match &mut went {
-                    Some(w) => w,
-                    none => none.insert(Went::of(&made.changes.faces, meter)?),
-                };
-                match end.stands_past(post, &beyond, &picks, &made.body, went, meter)? {
-                    Told::Yes => {
-                        said.insert((*id, post));
-                    }
-                    Told::Unread => {
-                        unread.insert(*id);
-                    }
-                    Told::No => {}
+            end.passed(&picks, made, &mut went, meter, |post, told| match told {
+                Told::Yes => {
+                    said.insert((*id, post));
                 }
-            }
+                Told::Unread => {
+                    unread.insert(*id);
+                }
+                // [`refuse_spent`] has it.
+                Told::Spent | Told::No => {}
+            })?;
             Ok(())
         };
         one().map_err(|e| (*id, e))?;
@@ -401,6 +495,8 @@ enum Told {
     No,
     /// The finished body has the end past the face, and how it came there could not be read.
     Unread,
+    /// It ran on past the face, and nothing is left of the faces it stood along.
+    Spent,
 }
 
 /// A held face and another neighbour of the end, at the corner `from` of the end.
@@ -1004,8 +1100,58 @@ impl<'a> End<'a> {
         Ok(told)
     }
 
+    /// Whether nothing is left ahead of the end of a wall that it draws back along and that was not picked:
+    /// without one no face is [`Told::Spent`].
+    fn uses_up_a_wall(
+        &mut self,
+        picks: &BTreeSet<FaceId>,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let id = self.face.id();
+        let mut read = BTreeSet::new();
+        for u in self.face.uses() {
+            let e = u.edge();
+            meter.spend(1 + e.fins().len())?;
+            for f in e.fins().map(|x| x.face) {
+                if f != id
+                    && !picks.contains(&f)
+                    && self.bends_away(e, meter)? == Some(false)
+                    && read.insert(f)
+                    && !self.left_but(f, None, meter)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Tells `each` of every face the end may have come to run on past what the finished body says. Gives
+    /// the ways that those look which it went past the corner of and stands further past, whole or not.
+    fn passed<'m, K>(
+        &mut self,
+        picks: &BTreeSet<FaceId>,
+        made: &'m Done<K>,
+        went: &mut Option<Went<'m>>,
+        meter: &mut Meter<'_>,
+        mut each: impl FnMut(FaceId, Told),
+    ) -> Result<Vec<Vec3>, LocalError> {
+        let mut out = Vec::new();
+        for (post, beyond) in self.may_pass(picks, meter)? {
+            let went = match &mut *went {
+                Some(w) => w,
+                none => none.insert(Went::of(&made.changes.faces, meter)?),
+            };
+            each(
+                post,
+                self.stands_past(post, &beyond, picks, &made.body, went, &mut out, meter)?,
+            );
+        }
+        Ok(out)
+    }
+
     /// Whether the end stands further past `post` in the finished body `made` than it did, and not with
-    /// all of it: that has climbed the step.
+    /// all of it: that has climbed the step. Puts the way `post` looks in `out` where some of it does, or all.
     fn stands_past(
         &mut self,
         post: FaceId,
@@ -1013,17 +1159,14 @@ impl<'a> End<'a> {
         picks: &BTreeSet<FaceId>,
         made: &Brep,
         went: &Went<'_>,
+        out: &mut Vec<Vec3>,
         meter: &mut Meter<'_>,
     ) -> Result<Told, LocalError> {
         let Some((q, m)) = self.flat(post, meter)? else {
             return Ok(Told::No);
         };
-        // A face used up whole is another matter: what lies behind it is a second stop.
-        let mut left = false;
-        for &h in &beyond.held {
-            left = left || picks.contains(&h) || self.left_but(h, None, meter)?;
-        }
-        if !left || went.pieces(post).next().is_none() {
+        // A face that is gone may have been used up rightly: whether the lip covered it is not told here.
+        if went.pieces(post).next().is_none() {
             return Ok(Told::No);
         }
         let over = m * self.way;
@@ -1035,10 +1178,13 @@ impl<'a> End<'a> {
                 past |= hi > was + self.zone;
             }
         }
-        if !(under && past) {
-            Ok(Told::No)
+        if past && beyond.passed {
+            out.push(m);
+        }
+        let told = if !(under && past) {
+            return Ok(Told::No);
         } else if beyond.passed {
-            Ok(Told::Yes)
+            Told::Yes
         } else {
             // perf: the outline of each held face, only for a face the end is known to stand past.
             let mut mouths = Vec::new();
@@ -1047,8 +1193,18 @@ impl<'a> End<'a> {
                     mouths.push(m);
                 }
             }
-            self.leaves_by(&mouths, (q, over, was), meter)
+            self.leaves_by(&mouths, (q, over, was), meter)?
+        };
+        if !matches!(told, Told::Yes) {
+            return Ok(told);
         }
+        // With the held faces used up whole, what lies behind them is a second stop.
+        for &h in &beyond.held {
+            if picks.contains(&h) || self.left_but(h, None, meter)? {
+                return Ok(Told::Yes);
+            }
+        }
+        Ok(Told::Spent)
     }
 }
 
@@ -1105,7 +1261,7 @@ fn turn<'a>(
     Ok(None)
 }
 
-/// The outward plane of `f` ([`Face::outward_flat`]), kept in `known`. A net is read point by point.
+/// The outward plane of `f` ([`Meter::flat`]), kept in `known` once it is read to the end.
 fn flat(
     body: &Brep,
     f: FaceId,
@@ -1118,12 +1274,7 @@ fn flat(
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
-    let points = match face.surface() {
-        Surface::Nurbs(net) => net.points().points().len(),
-        _ => 0,
-    };
-    meter.spend(1 + points)?;
-    let plane = face.outward_flat();
+    let plane = meter.flat(face)?.map(|(at, n, _)| (at, n));
     known.insert(f, plane);
     Ok(plane)
 }

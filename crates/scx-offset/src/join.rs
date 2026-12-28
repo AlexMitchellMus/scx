@@ -117,7 +117,8 @@ impl scx_brep::op::NoSkips for Offset {
 /// `body` with each face of `asks` offset by its distance away from the material (positive
 /// grows a solid there), joined by `join` (module docs).
 ///
-/// The work in the report is the replacement's intersections plus the reach's units. A face
+/// The work in the report is the replacement's intersections plus the reach's units and the reading of a
+/// second stop passed, which is refused (row PF11267). A face
 /// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`), and so is a
 /// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`), and one whose end
 /// it ran on past (`EndRunsOn`, row `PF10599`); the shells

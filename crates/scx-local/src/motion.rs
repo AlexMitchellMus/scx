@@ -321,7 +321,7 @@ pub enum MoveUnsupported {
 /// motion that leaves every surface as it was returns the body as it was.
 ///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
-/// faces left standing ([`say_left_standing`]). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// faces left standing ([`say_left_standing`]) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so.
 ///
 /// # Errors
