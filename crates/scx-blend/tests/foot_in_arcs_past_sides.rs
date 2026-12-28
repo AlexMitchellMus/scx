@@ -377,3 +377,57 @@ fn a_foot_over_leaning_sides_is_cut_by_them_carried_on() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The cube with an upright boss 10 high on it, its foot two straight legs 2 long at `x = -6, 6`
+/// that half circles of radius 6 join smoothly.
+fn oval() -> Brep {
+    let doc = Document::default();
+    let block = made::block(&frame([-SIDE, -SIDE, -20.0]), [20.0; 3].map(mm), &doc).unwrap();
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let sides = vec![
+        Segment::line(p(BOSS, -1.0), p(BOSS, 1.0)),
+        Segment::arc(p(0.0, 1.0), p(BOSS, 1.0), p(-BOSS, 1.0), Sense::Forward),
+        Segment::line(p(-BOSS, 1.0), p(-BOSS, -1.0)),
+        Segment::arc(p(0.0, -1.0), p(-BOSS, -1.0), p(BOSS, -1.0), Sense::Forward),
+    ];
+    let foot = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    with_cx(&Settings::new(), |cx| {
+        let span = Span::new(mm(0.0), mm(10.0));
+        let upright = Taper::new(0.0, Corner::Extend);
+        let boss = scx_taper::extrude(&foot, &frame([0.0; 3]), span, upright, cx).unwrap();
+        boolean(&block.body, &boss.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// A half circle's two ends lie in one plane. Picked with one of its two legs, its section is
+/// shared at that leg alone and stands free at the other: past the cube's sides the round is
+/// refused, whichever of the two is picked first.
+#[test]
+fn a_half_circle_with_one_leg_is_refused_past_the_sides() {
+    let body = oval();
+    let middle = |x: f64, y: f64| {
+        body.edges()
+            .find(|e| {
+                e.middle()
+                    .is_some_and(|m| (m - Point3::new(x, y, 0.0)).length() < 1e-6)
+            })
+            .unwrap()
+            .id()
+    };
+    let half = middle(0.0, BOSS + 1.0);
+    for leg in [middle(BOSS, 0.0), middle(-BOSS, 0.0)] {
+        for edges in [vec![half, leg], vec![leg, half]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let settings = Settings::new().with_proofs(proofs);
+                let made = rounded(&body, edges.clone(), 5.0, &settings);
+                assert!(
+                    made.is_err(),
+                    "{proofs:?} {edges:?}: {}",
+                    vol(&made.unwrap())
+                );
+            }
+        }
+    }
+}
