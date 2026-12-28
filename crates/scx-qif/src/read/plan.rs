@@ -46,6 +46,9 @@ struct Element {
 /// Read a document once for use with any number of result sets. Keep its `QPId` and
 /// `Plan`, identifying external targets by document identifier. No address is opened.
 ///
+/// It takes no stop. [`ReadOptions`]' limits bound this one document, not all that a caller
+/// reads: whoever reads many bounds their sum, and looks at a stop between two.
+///
 /// # Errors
 ///
 /// [`ReadError`] for a document outside the reader's limits, invalid XML, a missing or
@@ -201,7 +204,12 @@ impl PlanReference {
     /// References with `xId` or `asmPathXId` compare by document identifier and target number.
     /// Local numbers compare as written. This checks the plan definition, including the
     /// version and action references. It does not check the objects they point to; the
-    /// numbers of those outside the plan are in [`PlanResolution::Resolved`].
+    /// numbers of those outside the plan are in [`PlanResolution::Resolved`]. White space
+    /// round a text counts where the schema has a string (a work instruction, a description),
+    /// and nowhere else.
+    ///
+    /// It takes no stop and has no limit of its own: each supplied document is looked up, and
+    /// each candidate compared once with the first, so the work grows with what is supplied.
     #[must_use]
     pub fn resolve(&self, here: &Uuid, supplied: &[PlanDocument]) -> PlanResolution {
         let (item, mut wanted): (_, BTreeSet<_>) = match self {

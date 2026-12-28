@@ -352,3 +352,62 @@ fn numbers_the_copies_share_are_named_where_their_objects_are_outside_the_plan()
         }
     );
 }
+
+/// What a plan holds that the schema has as an `xs:string` is compared as written, all of it
+/// spaces too. The space between elements and round a number is not.
+#[test]
+fn white_space_is_compared_where_the_schema_has_a_string() {
+    // Every one of them, in the plan and in the types it leads to.
+    let with = |doc, field: &str| {
+        read(&document(doc, 101).replace(
+            "<UnorderedPlanRoot>",
+            &format!("<WorkInstructions n=\"1\">{field}</WorkInstructions><UnorderedPlanRoot>"),
+        ))
+    };
+    let reference = instance(&[41, 42]);
+    let agree = |a: &str, b: &str| {
+        let docs = [with(41, a), with(42, b)];
+        match reference.resolve(&uuid(1), &docs) {
+            PlanResolution::Resolved { .. } => true,
+            PlanResolution::Unresolved { findings, .. } => {
+                assert_eq!(findings, [PlanFinding::Conflict]);
+                false
+            }
+        }
+    };
+    for field in [
+        "<TextInstruction id=\"301\"><TextInstruction>@</TextInstruction></TextInstruction>",
+        "<Function><OtherMeasureActionGroupFunction>@</OtherMeasureActionGroupFunction></Function>",
+        "<File><Description>@</Description></File>",
+        "<FileSpec><OtherFileSpec>@</OtherFileSpec></FileSpec>",
+        "<Attributes n=\"1\"><AttributeStr name=\"a\" value=\"@\"/></Attributes>",
+        "<Attributes n=\"1\"><AttributeStr name=\"@\" value=\"a\"/></Attributes>",
+        "<Attributes n=\"1\"><AttributeUser nameUserAttribute=\"@\"/></Attributes>",
+    ] {
+        let text = |t| field.replace('@', t);
+        for (one, other) in [("A", " A"), ("A", "A "), ("", "  "), (" ", "  ")] {
+            assert!(
+                !agree(&text(one), &text(other)),
+                "{field}: {one:?} {other:?}"
+            );
+            assert!(
+                !agree(&text(other), &text(one)),
+                "{field}: {other:?} {one:?}"
+            );
+        }
+        for same in ["A", " A", "  "] {
+            assert!(agree(&text(same), &text(same)), "{field}: {same:?}");
+        }
+    }
+    // Indentation, and space round a number, in an element and in an attribute.
+    let plain =
+        "<TextInstruction id=\"301\"><TextInstruction> A</TextInstruction></TextInstruction>";
+    let indented = "\n  <TextInstruction id=\" 301 \">\n    <TextInstruction> A</TextInstruction>\n  \
+                    </TextInstruction>\n";
+    assert!(agree(plain, indented));
+    assert!(agree(indented, plain));
+    assert!(agree(
+        "<Ids><Id>9</Id></Ids>",
+        "<Ids>\n <Id> 9\n</Id> </Ids>"
+    ));
+}

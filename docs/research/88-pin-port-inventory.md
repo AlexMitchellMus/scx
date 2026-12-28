@@ -176394,4 +176394,6 @@ A bar's wall moved sideways past the narrow end of a bevel that stays (`direct/e
 - One answer only where every document named was supplied, once, has the plan and agrees on it. Otherwise all that is wrong is listed: a document missing, supplied twice or without the plan, no such plan at all, copies that differ. The order of the documents never decides.
 - Copies are compared element by element; what they refer to in other documents (`xId`, `asmPathXId`) by that document's identifier. What a plan refers to in its own document by number is compared as written, and the answer names those numbers as `unchecked`, since each document gives its own.
 - Two external documents of one number are refused, as in the results.
+- White space round a text is data where the schema has an `xs:string`, and only there: a work instruction, another function's name, a file's description or other format, a user attribute's name and text. Two plans that differ in it disagree.
+- Neither the reader nor the resolver takes a stop. The limits bound the reading of one document; nothing bounds the sum of the documents a caller supplies.
 - Tests: scx-qif `tests/qif/results/plan.rs`. sampled: none. retries: none. slow-downs: none.
