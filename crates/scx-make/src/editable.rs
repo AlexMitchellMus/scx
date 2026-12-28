@@ -20,8 +20,8 @@
 //! - **Any other surface** with an exact NURBS form ([`Surface::to_nurbs`]: a cylinder, a
 //!   cone, a sphere, a torus, a revolved or extruded surface): that form over the face's
 //!   box, on a sheet over the whole of it ([`nurbs_sheet`]), exact. Only for a face that is
-//!   its box in uv: one loop, each use's pcurve an axis line on a side of the box (a line, or an
-//!   angle line along the arc parameter at one height) or a point (a pole). The pin asks for the surface's whole natural box; a face that is a part of
+//!   its box in uv: one loop, each use's pcurve an axis line on a side of the box (a line, a
+//!   spline that is a segment, or an angle line along the arc parameter at one height) or a point (a pole). The pin asks for the surface's whole natural box; a face that is a part of
 //!   it but still a box of its own is made here too, as nothing of its boundary is lost.
 //!   A face trimmed inside its box would lose its trims ([`EditableUnsupported::NotBox`]),
 //!   and a surface with no exact form (an offset, a sweep) is
@@ -227,6 +227,31 @@ fn face_box(body: &Brep, face: FaceId) -> Result<Extent2d, EditableError> {
                 match l.axis() {
                     AngleAxis::U => at_v.push(l.other()),
                     AngleAxis::V => at_u.push(l.other()),
+                }
+            }
+            // A segment written as a spline, as solidcore's records hold a straight pcurve
+            // (PF11328): the line its two points lie on.
+            UseGeom::Pcurve {
+                curve: curve @ Curve2::Nurbs(n),
+                interval,
+            } => {
+                let Some([a, b]) = n.segment() else {
+                    return Err(EditableUnsupported::NotBox.into());
+                };
+                let d = n.domain();
+                for t in [interval.min(), interval.max()] {
+                    ends.push(if t == d.min() {
+                        Point2::from(a)
+                    } else if t == d.max() {
+                        Point2::from(b)
+                    } else {
+                        curve.point(t)
+                    });
+                }
+                match (a[0] == b[0], a[1] == b[1]) {
+                    (true, false) => at_u.push(a[0]),
+                    (false, true) => at_v.push(a[1]),
+                    _ => return Err(EditableUnsupported::NotBox.into()),
                 }
             }
             UseGeom::Point(p) => ends.push(*p),

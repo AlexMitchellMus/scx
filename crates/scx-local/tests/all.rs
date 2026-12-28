@@ -43,6 +43,7 @@ mod moved_beside;
 mod net_check;
 mod net_edit;
 mod net_edit_plane;
+mod net_sides;
 mod outcome;
 mod project_trim;
 mod remove;

@@ -2633,11 +2633,13 @@ fn net_view(s: &Surface, dom: Extent2d) -> Option<Cow<'_, NurbsSurface<3>>> {
 }
 
 /// Whether pcurve `c` of a face on `s` stays in the box of its two ends, so that ends on one side
-/// of a box put all of it there: a line, and on an analytic surface a circle's pcurve, which goes
-/// one way in each parameter ([`Curve2::AngleLine`]).
+/// of a box put all of it there: a line, a segment written as a spline (as solidcore's records
+/// hold a line: PF11328), and on an analytic surface a circle's pcurve, which goes one way in each
+/// parameter ([`Curve2::AngleLine`]).
 fn straight_between(s: &Surface, c: &Curve2) -> bool {
     match c {
         Curve2::Line(_) => true,
+        Curve2::Nurbs(n) => n.segment().is_some(),
         Curve2::AngleLine(_) => matches!(
             s,
             Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)

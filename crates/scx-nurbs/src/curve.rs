@@ -355,6 +355,21 @@ impl<const D: usize> NurbsCurve<D> {
         })
     }
 
+    /// The two control points of a curve that is the straight segment between them at an even
+    /// pace, as it stands: degree 1, two points, one weight. The curve is at the first where its
+    /// domain starts and at the second where it ends. `None` for any other curve, a straight one
+    /// of more points or of uneven weights too.
+    #[must_use]
+    pub fn segment(&self) -> Option<[[f64; D]; 2]> {
+        let &[a, b] = self.points() else {
+            return None;
+        };
+        let even = self
+            .weights()
+            .is_none_or(|w| w.iter().all(|x| Some(x) == w.first()));
+        (self.degree() == 1 && even).then_some([a, b])
+    }
+
     /// The point `C(u)`, on the piece `side` picks at a knot ([`Approach`]).
     ///
     /// Errors when `u` is not finite, or when the evaluation is not finite

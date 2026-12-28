@@ -94,6 +94,8 @@ use crate::error::{LocalDefect, LocalError, LocalRefusal};
 mod edit;
 mod field;
 mod rest;
+#[cfg(test)]
+mod side_tests;
 
 pub use edit::{
     EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited,
@@ -464,7 +466,10 @@ pub(crate) fn zone(body: &Brep) -> f64 {
 }
 
 /// The side of the box `domain` (`[[u0, u1], [v0, v1]]`) a use's pcurve runs along: an
-/// axis line whose fixed coordinate is a side's. The pin's `side_in`.
+/// axis line whose fixed coordinate is a side's, exactly. A segment written as a spline
+/// ([`scx_nurbs::NurbsCurve::segment`], as solidcore's records hold a straight pcurve) is that
+/// line where both its points have the side's coordinate (PF11328). The pin's `side_in`, which
+/// takes a polynomial spline of any degree with every control point there.
 fn side_in(domain: [[f64; 2]; 2], geom: &UseGeom) -> Option<Boundary> {
     let [[u0, u1], [v0, v1]] = domain;
     let (o, d) = match geom {
@@ -480,6 +485,14 @@ fn side_in(domain: [[f64; 2]; 2], geom: &UseGeom) -> Option<Boundary> {
         } if l.rate() == 0.0 => match l.axis() {
             AngleAxis::U => (Point2::new(0.0, l.other()), Vec2::new(1.0, 0.0)),
             AngleAxis::V => (Point2::new(l.other(), 0.0), Vec2::new(0.0, 1.0)),
+        },
+        UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            ..
+        } => match n.segment()? {
+            [a, b] if a == b => return None,
+            // Doubles that differ have a difference that is not zero.
+            [a, b] => (Point2::from(a), Vec2::new(b[0] - a[0], b[1] - a[1])),
         },
         _ => return None,
     };
@@ -1294,7 +1307,8 @@ fn side_axis(domain: [[f64; 2]; 2], side: Boundary) -> (ParamAxis, f64) {
 }
 
 /// The along-coordinates (the one not fixed in `fixed_axis`) of the start and end of the
-/// pcurve `geom`, which run with its edge from start to end; `None` for a point.
+/// pcurve `geom`, which run with its edge from start to end; `None` for a point. A segment
+/// written as a spline is at its own points at its domain's ends, as they are stored.
 fn pcurve_ends(geom: &UseGeom, fixed_axis: ParamAxis) -> Option<[f64; 2]> {
     let UseGeom::Pcurve { curve, interval } = geom else {
         return None;
@@ -1303,10 +1317,16 @@ fn pcurve_ends(geom: &UseGeom, fixed_axis: ParamAxis) -> Option<[f64; 2]> {
         ParamAxis::U => p.y,
         ParamAxis::V => p.x,
     };
-    Some([
-        along(curve.point(interval.min())),
-        along(curve.point(interval.max())),
-    ])
+    let segment = match curve {
+        Curve2::Nurbs(n) => n.segment().map(|ends| (n.domain(), ends.map(Point2::from))),
+        _ => None,
+    };
+    let at = |t: f64| match segment {
+        Some((d, [a, _])) if t == d.min() => a,
+        Some((d, [_, b])) if t == d.max() => b,
+        _ => curve.point(t),
+    };
+    Some([along(at(interval.min())), along(at(interval.max()))])
 }
 
 /// The axis line fixed at `at` in `axis`, affine in an edge's parameter over `interval`
