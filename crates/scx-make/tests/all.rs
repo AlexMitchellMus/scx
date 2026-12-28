@@ -53,6 +53,7 @@ mod gordon_truth;
 mod helix_ball_ends;
 mod helix_tess;
 mod hemisphere_section;
+mod horn_mesh;
 mod insert_tangent_floor;
 mod inward_finish;
 mod iso_fill;
