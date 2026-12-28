@@ -39,6 +39,7 @@ mod crown_sizes;
 mod curved_corners;
 mod cut_on_body_edge;
 mod cut_round;
+mod delete_rim_of_two_radii;
 mod direct;
 mod draft_comb_tips;
 mod draft_edge_flip;
