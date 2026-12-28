@@ -451,6 +451,33 @@ impl Pair {
             && (m / self.s).sqrt() <= ra / 128.0
     }
 
+    /// Whether the section crosses the ruling of a wall through `at` on both sides of the neck
+    /// beside `at`, by more than the tolerance; `first` says the wall is `a`. A ruling runs on over
+    /// the neck within twice the tolerance of the other wall, which an intersector reads as one
+    /// touch. `at` is a point of it by the neck.
+    ///
+    /// `y'^2 = y^2 + G`, `y` the ruling's own offset on `a`, `y'` on `b`. Where `G > 0` a ruling of `a`
+    /// has a root on either branch, and so has one of `b` where `G < 0`: the branches part there by
+    /// [`Self::necks`]. The other way round a ruling meets one branch twice or not at all: it stands
+    /// past the branch's nearest place, `sqrt |G|` out, by the difference of the two.
+    pub(super) fn ruling_crossed(&self, at: Point3, first: bool, tol: f64) -> bool {
+        let from = at - self.o;
+        let [n, y, z] = self.axes;
+        let up = from.dot(n);
+        let g = self.gap(up);
+        let [high, low] = self.necks();
+        if (g > 0.0) == first {
+            return (if up >= 0.0 { high } else { low }) > tol;
+        }
+        let along = from.dot(y);
+        let own = if first {
+            along
+        } else {
+            self.c * along + self.s * from.dot(z)
+        };
+        own.abs() - g.abs().sqrt() > tol + self.rounding
+    }
+
     /// Whether the branches cross, within the tolerance, at one neck and pass each other at the
     /// other: one rod inside the other and touching it, `d = r_b - r_a`.
     pub(super) fn touches(&self, tol: f64) -> bool {

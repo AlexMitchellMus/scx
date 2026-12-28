@@ -5315,11 +5315,36 @@ fn on_face(
     } else {
         false
     };
+    // PF10947: a cylinder's own seam over the neck of its section with a nearly equal cylinder. The
+    // branches pass farther apart there than the reach, so the seam is cut where each crosses it.
+    // Read as one touch it ran on uncut through the piece the other body takes away.
+    // perf: once per seam of a cylinder with a touch on another: arithmetic on the two frames.
+    let seam_wall = match (curve, fc.surface()) {
+        (Curve::Line(_), Surface::Cylinder(_)) => {
+            let mut walls = ed.fins().map(|x| ops.of(side).face(x.face));
+            let one = walls.next().flatten();
+            one.filter(|g| walls.all(|w| w.is_some_and(|w| w.id() == g.id())))
+        }
+        _ => None,
+    };
+    let seam_crossed = |t: f64| {
+        seam_wall
+            .and_then(|g| Some((g.surface(), g.uv_box()?)))
+            .is_some_and(|(wall, over)| {
+                scx_ssi::analytic::seam_crossed(
+                    (wall, &over),
+                    (fc.surface(), &uv_box),
+                    [acc, face_acc].map(Option::unwrap_or_default),
+                    ops.a.resolution(),
+                    curve.point(t),
+                )
+            })
+    };
     let cylinder_crossings = |t: f64| -> Option<[f64; 2]> {
         let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) else {
             return None;
         };
-        if !planes_cross {
+        if !planes_cross && !seam_crossed(t) {
             return None;
         }
         crate::faceface::proved_cylinder_crossings(l, *interval, k, t, reach)
