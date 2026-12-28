@@ -985,6 +985,68 @@ mod tests {
         }
     }
 
+    /// A pcurve through a plane's chart far out, whose first part is read over 5000 knots that the shift's
+    /// plain numbers leave out: past the most a loop may take, so it is not read, and only its poles are paid
+    /// for. On few knots there it is paid for by part, and stopped or spent before one.
+    #[test]
+    fn a_part_read_over_too_many_spans_is_not_begun() {
+        use super::super::{UNITS_PER_PART, loop_work};
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let far = 4_503_599_627_370_496.0;
+        let forward = scx_num::frame::Sense::Forward;
+        let of = |n: u32| {
+            let inner = (0..n).map(|i| 1.01 + 0.23 * (f64::from(i) + 0.5) / f64::from(n));
+            let mut knots = vec![0.0, 0.0];
+            knots.extend(inner);
+            knots.extend([2.0, 2.0]);
+            let poles = knots[1..knots.len() - 1]
+                .iter()
+                .map(|&t| [t, 0.0, 0.0])
+                .collect();
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let curve = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+            let chart = scx_curve::Chart::new(Frame::WORLD, forward, scx_curve::ChartKind::Plane);
+            let over = |a, b| scx_num::extent1d::Extent1d::new(a, b).unwrap();
+            let on = scx_curve::OnChart::new(
+                Curve::Nurbs(std::sync::Arc::new(curve)),
+                chart.unwrap(),
+                over(0.0, 2.0),
+                [Point2::new(0.0, 0.0), Point2::new(2.0, 0.0)],
+            );
+            let shift = scx_curve::ParamShift::try_affine(1.25 * far, 1.25).unwrap();
+            let on = on.unwrap().reparametrized(shift).unwrap();
+            let geom = scx_brep::UseGeom::Pcurve {
+                curve: scx_curve::Curve2::OnChart(std::sync::Arc::new(on)),
+                interval: over(far, far + 1.0),
+            };
+            scx_brep::LoopRecord::new(vec![scx_brep::EdgeUse::new(
+                EdgeId::from_raw(0),
+                forward,
+                geom,
+            )])
+        };
+        let (free, dense, some) = (Stop::new(), of(5000), of(1000));
+        let mut budget = Budget::unlimited();
+        let told = Walk::new(&mut budget, &free).is_outer(&dense, &plane);
+        assert_eq!(told.unwrap(), Outer::Unread);
+        // what comes before that part has no length
+        let before = 20 * UNITS_PER_PART;
+        let first = loop_work(&dense).unwrap() as u64;
+        assert!((first..first + before).contains(&budget.used()));
+        let first = loop_work(&some).unwrap() as u64;
+        let mut budget = Budget::new(first + 1000 * UNITS_PER_PART);
+        let told = Walk::new(&mut budget, &free).is_outer(&some, &plane);
+        assert!(matches!(told, Err(InsertError::Exhausted(_))));
+        assert!(budget.used() < first + 1010 * UNITS_PER_PART + before);
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let mut walk = Walk::new(&mut budget, &stop);
+        walk.fuse = Some(first);
+        let told = walk.is_outer(&some, &plane);
+        assert!(matches!(told, Err(InsertError::Stopped)));
+        assert_eq!(budget.used(), first);
+    }
+
     /// A post in the corner of two walls, whose foot has one side on a pcurve of `n` poles: with few of them
     /// it is taken, and where they are too many to be read no post is, for the floor is not known to be clear.
     #[test]

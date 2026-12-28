@@ -33,7 +33,7 @@
 use core::cmp::Ordering;
 use std::collections::HashMap;
 
-use scx_curve::{Circle2, Curve, Curve2};
+use scx_curve::{Circle2, Curve2};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -360,22 +360,40 @@ pub(crate) fn is_bounded(rec: &FaceRecord, each: &mut impl FnMut(usize) -> bool)
 
 /// What one enclosure of `curve` over `[a, b]` comes to, one on a single knot span being 1: the hull
 /// reads every span the range meets, a polynomial's whole ones by their stored points alone, some 16 of
-/// them in the time of one enclosure, any other's by Bezier points of their own.
+/// them in the time of one enclosure, any other's by Bezier points of their own. A curve seen through a
+/// chart is read over the range its shift takes `[a, b]` back to, rounded outward: far out that can meet
+/// many spans which the shift's plain numbers leave out ([`OnChart::spans_over`]).
+///
+/// [`OnChart::spans_over`]: scx_curve::OnChart::spans_over
 fn part_work(curve: &Curve2, a: f64, b: f64) -> usize {
     match curve {
         Curve2::Nurbs(n) => {
             let more = knots_within(n.knots(), a, b);
             1 + if n.is_rational() { more } else { more / 16 }
         }
-        Curve2::OnChart(on) => match on.curve() {
-            Curve::Nurbs(n) => {
-                let of = |t: f64| on.shift().unapply(t);
-                1 + knots_within(n.knots(), of(a), of(b))
-            }
-            _ => 1,
-        },
+        Curve2::OnChart(on) => on.spans_over(a, b),
         _ => 1,
     }
+}
+
+/// What the point of `curve` at `t` ([`at`]) comes to past one span, which goes with its part: a shifted
+/// chart curve's is read over a range as well. 0 for any other curve.
+fn point_work(curve: &Curve2, t: f64) -> usize {
+    match curve {
+        Curve2::OnChart(on) => on.spans_over(t, t).saturating_sub(1),
+        _ => 0,
+    }
+}
+
+/// What [`part_area`] comes to: the part's enclosure and, where `taylor`, the points at its ends and its
+/// middle ([`split_at_middle`]).
+fn area_work(curve: &Curve2, a: f64, b: f64, taylor: bool) -> usize {
+    let points = if taylor {
+        [a, 0.5 * (a + b), b].map(|t| point_work(curve, t))
+    } else {
+        [0; 3]
+    };
+    part_work(curve, a, b) + points.iter().sum::<usize>()
 }
 
 /// How many of `knots`, in order, lie strictly between `a` and `b`.
@@ -638,8 +656,13 @@ impl Tree {
                         cut.reverse();
                     }
                     for (a, b, bx) in cut {
+                        let from = if rev { b } else { a };
+                        let more = point_work(curve, from);
+                        if more > 0 && !each(more) {
+                            return None;
+                        }
                         pieces.push(Piece {
-                            start: at(curve, if rev { b } else { a })?,
+                            start: at(curve, from)?,
                             bx: hold.and_then(|h| bx.intersect(h)).unwrap_or(bx),
                             src: Src::Part {
                                 lp: li as u32,
@@ -1297,7 +1320,7 @@ fn paid_area(
     taylor: bool,
     each: &mut impl FnMut(usize) -> bool,
 ) -> Option<Ivl> {
-    each(part_work(curve, a, b)).then(|| part_area(curve, a, b, c, taylor))
+    each(area_work(curve, a, b, taylor)).then(|| part_area(curve, a, b, c, taylor))
 }
 
 /// The split form of [`part_area`] over `[a, b]`, `m` its middle and `w` its width:
@@ -2508,7 +2531,7 @@ mod tests {
         // not finite, and the tree halves it until it is.
         use std::sync::Arc;
 
-        use scx_curve::{Chart, ChartKind, Circle, OnChart};
+        use scx_curve::{Chart, ChartKind, Circle, Curve, OnChart};
         use scx_num::vector3d::{Point3, Vec3};
         let r = Length::from_mm(1.0);
         let cyl = Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap();
@@ -2610,7 +2633,7 @@ mod tests {
     fn band(far: f64, h: f64, tilt: f64, sense: Sense) -> FaceRecord {
         use std::sync::Arc;
 
-        use scx_curve::{Chart, ChartKind, Ellipse, OnChart};
+        use scx_curve::{Chart, ChartKind, Curve, Ellipse, OnChart};
         use scx_num::vector3d::{Point3, Vec3};
         let r = Length::from_mm(4.0);
         let fr = Frame::new(
@@ -2678,6 +2701,59 @@ mod tests {
                 Ordering::Less
             }
         })
+    }
+
+    /// A spline seen through a plane's chart far out, `s = (t + 1.25 A) / 1.25` at `A = 2^52`: its use over
+    /// `[A, A + 1]` is `[0, 1]` of the spline by the shift's plain numbers, whose product loses its last
+    /// quarter, and `[0, 1.25]` exactly. The 1000 knots between are read with each part, and are counted
+    /// before it.
+    #[test]
+    fn a_part_far_out_is_counted_by_the_range_it_is_read_over() {
+        use scx_curve::{Chart, ChartKind, Curve, OnChart, ParamShift};
+        let far = 4_503_599_627_370_496.0;
+        let shift = ParamShift::try_affine(1.25 * far, 1.25).unwrap();
+        assert!(shift.unapply(far) == 0.0 && shift.unapply(far + 1.0) == 1.0);
+        let inner = (0..1000).map(|i| 1.01 + 0.23 * (f64::from(i) + 0.5) / 1000.0);
+        let knots: Vec<f64> = [0.0, 0.0]
+            .into_iter()
+            .chain(inner)
+            .chain([2.0, 2.0])
+            .collect();
+        let poles = knots[1..knots.len() - 1].iter().map(|&t| [t, 0.0, 0.0]);
+        let kv = scx_nurbs::KnotVector::new(1, knots.clone()).unwrap();
+        let spline = scx_nurbs::NurbsCurve::new(kv, poles.collect(), None).unwrap();
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+        let ends = [Point2::new(0.0, 0.0), Point2::new(2.0, 0.0)];
+        let over = Extent1d::new(0.0, 2.0).unwrap();
+        let on = OnChart::new(Curve::Nurbs(std::sync::Arc::new(spline)), chart, over, ends);
+        let on = on.unwrap().reparametrized(shift).unwrap();
+        let curve = Curve2::OnChart(std::sync::Arc::new(on));
+        let (a, b) = (far, far + 1.0);
+        let part = part_work(&curve, a, b);
+        // the end knots may be within the rounding too
+        assert!((1001..=1005).contains(&part), "{part}");
+        // its points are read over a range too, and are counted where they are read again
+        let points: usize = [a, 0.5 * (a + b), b]
+            .map(|t| point_work(&curve, t))
+            .iter()
+            .sum();
+        assert!(point_work(&curve, b) >= 1000, "{points}");
+        assert_eq!(area_work(&curve, a, b, false), part);
+        assert_eq!(area_work(&curve, a, b, true), part + points);
+        // the quarters of so short a range end at one of its ends each: those of no length at `a` come
+        // first, then the whole of it, which a refusal leaves unread
+        let interval = Extent1d::new(a, b).unwrap();
+        let geom = UseGeom::Pcurve { curve, interval };
+        let one = EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, geom);
+        let f = face(plane(), vec![LoopRecord::new(vec![one])]);
+        let mut asked = Vec::new();
+        let told = is_bounded(&f, &mut |work| {
+            asked.push(work);
+            work <= 1000
+        });
+        let (last, short) = asked.split_last().unwrap();
+        assert_eq!((told, *last), (None, part));
+        assert!(short.iter().all(|w| *w <= 5), "{asked:?}");
     }
 
     #[test]
