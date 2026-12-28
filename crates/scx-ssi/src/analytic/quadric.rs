@@ -718,7 +718,7 @@ fn common_apex(
 /// The linear `L(x) = g . (x - O) + c` of a cylinder or cone about a sphere centred at `O`
 /// on its axis (module docs), `g = s z` along the axis's unit direction `z`.
 #[derive(Clone, Copy, Debug)]
-struct Polar {
+pub(super) struct Polar {
     z: Vec3,
     s: f64,
     c: f64,
@@ -843,6 +843,29 @@ fn cylinders(
     answer
 }
 
+/// The sphere inscribed in `ra` at the axes' common normal, its centre, radius and polar, where `rb`'s is the same
+/// within the tolerance: the pairs [`miller_goldman`] takes.
+pub(super) fn one_inscribed([ra, rb]: [&Revolution; 2], tol: f64) -> Option<(Point3, f64, Polar)> {
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let w = za.cross(zb);
+    let ww = w.dot(w);
+    if ww == 0.0 {
+        return None;
+    }
+    // The axes' nearest points.
+    let between = rb.axes.o - ra.axes.o;
+    let o = ra.axes.o + za * (between.dot(zb.cross(w)) / ww);
+    let ob = rb.axes.o + zb * (between.dot(za.cross(w)) / ww);
+    let ((rho, la), (rho_b, _)) = (inscribed(ra, o)?, inscribed(rb, ob)?);
+    // The sections lie on `a` and within the move of `b`: a move at the tolerance itself
+    // leaves them that far from `b` plus the rounding of evaluating them, past its reach,
+    // so the move must clear the tolerance by that rounding (one place or two at the
+    // boundary is the general path's).
+    let rounding = 16.0 * f64::EPSILON * (o.to_vec().length() + ra.reach + rb.reach);
+    let past = o.distance(ob) + (rho - rho_b).abs() > tol - rounding;
+    (!past).then_some((o, rho, la))
+}
+
 /// Two cylinders or cones sharing an inscribed sphere within the tolerance: `a`'s sections
 /// by the planes `L_a = +- L_b`, cut at the branch points.
 fn miller_goldman(
@@ -851,27 +874,10 @@ fn miller_goldman(
     clip: &Clip<'_>,
     tol: f64,
 ) -> Closed<Intersection> {
-    let (za, zb) = (ra.axes.z, rb.axes.z);
-    let w = za.cross(zb);
-    let ww = w.dot(w);
-    if ww == 0.0 {
-        return Closed::General;
-    }
-    // The axes' nearest points.
-    let between = rb.axes.o - ra.axes.o;
-    let o = ra.axes.o + za * (between.dot(zb.cross(w)) / ww);
-    let ob = rb.axes.o + zb * (between.dot(za.cross(w)) / ww);
-    let (Some((rho, la)), Some((rho_b, _))) = (inscribed(ra, o), inscribed(rb, ob)) else {
+    let Some((o, rho, la)) = one_inscribed([ra, rb], tol) else {
         return Closed::General;
     };
-    // The sections lie on `a` and within the move of `b`: a move at the tolerance itself
-    // leaves them that far from `b` plus the rounding of evaluating them, past its reach,
-    // so the move must clear the tolerance by that rounding (one place or two at the
-    // boundary is the general path's).
-    let rounding = 16.0 * f64::EPSILON * (o.to_vec().length() + ra.reach + rb.reach);
-    if o.distance(ob) + (rho - rho_b).abs() > tol - rounding {
-        return Closed::General;
-    }
+    let zb = rb.axes.z;
     // `b` moved onto `o` with the sphere's radius: its polar there.
     let lb = match rb.form {
         Form::Cylinder { .. } => Polar {

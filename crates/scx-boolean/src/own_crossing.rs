@@ -1474,7 +1474,8 @@ pub(crate) enum SeamPast {
         /// line crosses the other wall, both walls read from their stored axes, as the section is. The stored
         /// line stands off that generator by a rounding of its places, and its own crossings with the other
         /// wall stand off these by more than the reach where that is far out. Each is known to within half the
-        /// reach. `None` for walls of unlike radii: a caller reads those off the stored line.
+        /// reach. `None` for walls of unlike radii whose section is given as branches: a caller reads those off the
+        /// stored line.
         at: Option<[f64; 2]>,
     },
     /// It is proved outside the wall, and the section stays off it.
@@ -1557,8 +1558,11 @@ fn generator_past(
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     let round = ROUNDINGS * f64::EPSILON * far;
     // Each end in the plane square to the wall's axis: along the common normal, and across it.
+    // A section given as the nodes of two ellipses is read as that whatever its radii are: walls that touch
+    // at one neck and pass each other at the other are given so too (`analytic::necks`).
+    let nodes = necks == Some(Necks::Nodes);
     #[allow(clippy::float_cmp)]
-    let unlike = r != big;
+    let unlike = r != big && !nodes;
     // For equal walls the line's place from the axis is a difference of stored places near each other, taken
     // first: a point worked out far out is rounded there.
     let from = l.origin() - o;
@@ -1623,7 +1627,6 @@ fn generator_past(
     // meet (`necks`), so is the seam.
     let size = (o - q).length() + r + from.length() + l.direction().length() * far_along(span);
     let grain = ROUNDINGS * f64::EPSILON * size;
-    let nodes = !unlike && necks == Some(Necks::Nodes);
     let past = if nodes { 0.0 } else { past };
     let high_at = |a: f64| ((r - a) * (r + a)).max(0.0).sqrt();
     let under = |a: f64| a * a / (r + high_at(a));
@@ -1655,7 +1658,8 @@ fn generator_past(
     let at = if unlike || shallow <= 0.0 {
         None
     } else {
-        Some(section_crossings((own, other), (l, span), depth, reach)?)
+        let over = (!nodes).then_some(over);
+        Some(section_crossings((own, other), (l, span), over, reach)?)
     };
     let bar = reach + stray + moved;
     let chord = || match at {
@@ -1723,8 +1727,9 @@ fn sag(across: Ivl, r: f64) -> Ivl {
 }
 
 /// Where along the line `l` over `span`, a seam of `own`, the generators as far across that wall as it stands
-/// cross `other`, a wall of the same radius ([`SeamPast::Cuts::at`]). `depth` is how far under the turning
-/// generator those `across` stand.
+/// cross `other` ([`SeamPast::Cuts::at`]). `over` is how far the crest of `own` stands over the turning generator,
+/// for walls of one radius; `None` where the section is given as two ellipses that cross in nodes, which a
+/// generator meets as far across the other wall as it stands across its own.
 ///
 /// Near that one a rounding of the height moves a crossing by far more than itself, and a line whose origin is far
 /// from its seam has no parameter nearer to a place than a rounding of that distance. So each is enclosed from the
@@ -1732,7 +1737,7 @@ fn sag(across: Ivl, r: f64) -> Ivl {
 fn section_crossings(
     (own, other): (&Cylinder, &Cylinder),
     (l, span): (&Line, Extent1d),
-    depth: impl Fn(Ivl) -> Ivl,
+    over: Option<Ivl>,
     reach: f64,
 ) -> Option<[f64; 2]> {
     let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
@@ -1759,15 +1764,21 @@ fn section_crossings(
     };
     let [from, rate] = along(own, cross(n, z));
     let [a0, a1] = [span.min(), span.max()].map(|t| from + rate * Ivl::from(t));
-    // Half the chord of the other wall that deep under its crest.
-    let deep = depth(a0.hull(a1));
-    let half = (deep * (Ivl::from(2.0 * other.radius().mm()) - deep)).sqrt();
+    let across = a0.hull(a1);
+    let half = if let Some(over) = over {
+        // Half the chord of the other wall that deep under its crest.
+        let r = other.radius().mm();
+        let deep = sag(across, r) - over;
+        (deep * (Ivl::from(2.0 * r) - deep)).sqrt()
+    } else {
+        Ivl::new(across.mig(), across.mag())
+    };
     let [from, rate] = along(other, cross(n, w));
-    let speed = l.direction().length();
+    let speed = dot(d, d).sqrt();
     let told = |k: Ivl| {
         let t = (k - from) / rate;
         let at = t.mid();
-        ((t.hi - at).max(at - t.lo) * speed <= 0.5 * reach).then_some(at)
+        (((t - Ivl::from(at)) * speed).mag() <= 0.5 * reach).then_some(at)
     };
     let [s, t] = [told(Ivl::from(0.0) - half)?, told(half)?];
     Some([s.min(t), s.max(t)])

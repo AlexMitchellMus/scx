@@ -1223,36 +1223,6 @@ pub fn asks_capture(
     crossing::Pair::of(ra, rb, tol).is_some_and(|p| p.node(tol).is_none() && p.a_rounding_apart())
 }
 
-/// Whether the section of the cylinders `a` and `b`, nearly equal and their axes not parallel,
-/// crosses the ruling of `a` through `at` on both sides of the neck there, where the walls pass
-/// within the tolerance: a seam of `a` that dips through `b` by less than the tolerance is then cut
-/// at both crossings, and not at one touch. False for any other pair, for one whose branches cross
-/// there, and for axes a rounding apart, which may be read as meeting ([`asks_capture`]).
-#[must_use]
-pub fn seam_crossed(
-    (a, ae): (&Surface, &Extent2d),
-    (b, be): (&Surface, &Extent2d),
-    acc: [Accuracy; 2],
-    res: Resolution,
-    at: Point3,
-) -> bool {
-    let (Surface::Cylinder(wall), Surface::Cylinder(other)) = (a, b) else {
-        return false;
-    };
-    let [acc_a, acc_b] = acc;
-    let tol = coincident(res, acc_a, acc_b).mm();
-    let (Some(ra), Some(rb)) = (
-        coaxial::Revolution::of(a, ae),
-        coaxial::Revolution::of(b, be),
-    ) else {
-        return false;
-    };
-    let first = wall.radius().mm() <= other.radius().mm();
-    crossing::Pair::of(&ra, &rb, tol).is_some_and(|p| {
-        p.node(tol).is_none() && !p.a_rounding_apart() && p.ruling_crossed(at, first, tol)
-    })
-}
-
 /// How the closed form reads two cylinders on axes that cross, or pass each other within the tolerance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Necks {
@@ -1278,8 +1248,9 @@ pub fn axes_apart(a: &Cylinder, b: &Cylinder) -> Option<f64> {
 
 /// How the closed form reads the section of two cylinders that all but meet in two nodes: its own decision,
 /// for a caller that reads a seam against the section before it asks for that. `capture` is the caller's in
-/// [`Places::Rounded`], `None` for a pair it asks for as stored. `None` for any other pair, and
-/// for one that meets in a node at one neck alone.
+/// [`Places::Rounded`], `None` for a pair it asks for as stored. A pair that meets in a node at one neck alone is
+/// given as two nodes too where one sphere is inscribed in both walls to the tolerance, though its walls pass
+/// each other at the other neck; else `None`, as for any other pair.
 #[must_use]
 pub fn necks(
     a: &Surface,
@@ -1300,7 +1271,7 @@ pub fn necks(
     if pair.node(tol).is_some() || capture.is_some_and(|c| pair.stored(walls, tol, c.mm())) {
         Some(Necks::Nodes)
     } else if pair.touches(tol) {
-        None
+        quadric::one_inscribed(walls, tol).map(|_| Necks::Nodes)
     } else {
         Some(Necks::Branches)
     }
