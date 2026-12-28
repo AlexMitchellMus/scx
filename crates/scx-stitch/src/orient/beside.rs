@@ -90,13 +90,6 @@ struct Homes {
     loose: Vec<(Loose, Option<usize>)>,
 }
 
-/// What of one shell goes to one region.
-#[derive(Default)]
-struct Moved {
-    faces: Vec<FaceId>,
-    loose: Vec<Loose>,
-}
-
 /// A connected set of faces, as [`closed_sheets`] reads it.
 struct Set {
     faces: Vec<FaceId>,
@@ -298,8 +291,8 @@ impl Build<'_> {
         Ok(true)
     }
 
-    /// Puts what stands in a cavity of the units in that cavity's region. A shell whose contents
-    /// part ways is split.
+    /// Puts what stands in a cavity of the units in that cavity's region. A draft's shell may still
+    /// be in pieces: where its faces part ways it is split.
     fn rehouse(
         &mut self,
         others: &[Unit],
@@ -319,7 +312,7 @@ impl Build<'_> {
             let cavity = made.get(k).ok_or_else(lost)?.0;
             Ok((own == base || own == RegionId::OUTSIDE).then_some(cavity))
         };
-        let mut moved: BTreeMap<ShellId, BTreeMap<Option<RegionId>, Moved>> = BTreeMap::new();
+        let mut moved: BTreeMap<ShellId, BTreeMap<Option<RegionId>, Vec<FaceId>>> = BTreeMap::new();
         for (o, &home) in others.iter().zip(&homes.sets) {
             for &(f, _) in &o.faces {
                 step(budget, stop)?;
@@ -327,7 +320,7 @@ impl Build<'_> {
                 for shell in core::iter::once(front).chain((back != front).then_some(back)) {
                     let to = to(shell, home)?;
                     let of = moved.entry(shell).or_default().entry(to).or_default();
-                    of.faces.push(f);
+                    of.push(f);
                 }
             }
         }
@@ -337,32 +330,20 @@ impl Build<'_> {
             for x in Loose::in_shell(s.record()) {
                 step(budget, stop)?;
                 let to = to(s.id(), at.get(&x).copied().flatten())?;
-                let of = moved.entry(s.id()).or_default().entry(to).or_default();
-                of.loose.push(x);
+                moved.entry(s.id()).or_default().entry(to).or_default();
             }
         }
         for (shell, parts) in moved {
             let whole = parts.len() == 1;
-            for (to, part) in parts {
+            for (to, faces) in parts {
                 let Some(region) = to else { continue };
-                let old = self.draft.shell_mut(shell).ok_or_else(lost)?;
                 if whole {
-                    old.region = region;
+                    self.draft.shell_mut(shell).ok_or_else(lost)?.region = region;
                     continue;
                 }
-                let mut rec = ShellRecord::new(region);
-                for x in part.loose {
-                    match x {
-                        Loose::Vertex(v) => rec.lone_vertices.push(v),
-                        Loose::Wire(e) => rec.wires.push(e),
-                    }
-                }
-                let lone: BTreeSet<VertexId> = rec.lone_vertices.iter().copied().collect();
-                old.lone_vertices.retain(|v| !lone.contains(v));
-                let wires: BTreeSet<_> = rec.wires.iter().copied().collect();
-                old.wires.retain(|e| !wires.contains(e));
-                let new = self.draft.add_shell(rec).map_err(too_large)?;
-                for f in part.faces {
+                let new = self.draft.add_shell(ShellRecord::new(region));
+                let new = new.map_err(too_large)?;
+                for f in faces {
                     for side in &mut self.draft.face_mut(f).ok_or_else(lost)?.sides {
                         if *side == shell {
                             *side = new;

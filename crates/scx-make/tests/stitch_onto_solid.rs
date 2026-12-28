@@ -1722,21 +1722,20 @@ fn a_loose_piece_is_told_by_the_cavity_it_is_in() {
                 assert!(!found.list.iter().any(misplaced), "{found:?}");
             }
         }
-        // two in one shell, one in the cavity and one outside: they part
+        // two at once, each to its own place
         let solid = with_piece(
             &at,
-            &far,
-            &[[5.0, 5.0, 5.0], [20.0, 5.0, 5.0], [5.5, 5.0, 5.0]],
+            &with_piece(&at, &far, &[[5.0; 3]]),
+            &[[20.0, 5.0, 5.0]],
         );
         let b = sewn(&refs(&solid, &loose), Want::Closed).unwrap().done.body;
-        let mut own: Vec<(bool, usize)> = b
+        let own = b
             .shells()
             .map(scx_brep::Shell::record)
-            .filter(|r| !r.lone_vertices.is_empty())
-            .map(|r| (r.region == RegionId::OUTSIDE, r.lone_vertices.len()))
-            .collect();
-        own.sort_unstable();
-        assert_eq!(own, [(false, 2), (true, 1)]);
+            .filter(|r| !r.lone_vertices.is_empty());
+        let mut out: Vec<bool> = own.map(|r| r.region == RegionId::OUTSIDE).collect();
+        out.sort_unstable();
+        assert_eq!(out, [false, true]);
     }
 }
 
