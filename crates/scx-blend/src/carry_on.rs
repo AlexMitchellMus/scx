@@ -2055,6 +2055,7 @@ fn part_carried(out: &Brep, p: &RunOut, cx: &Cx<'_>) -> Result<Carried, InsertEr
             Ok(h) => h,
             Err(crate::PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(crate::PlanError::Stopped) => return Err(InsertError::Stopped),
+            Err(e @ crate::PlanError::HoldUndecided { .. }) => return Err(InsertError::Plan(e)),
             Err(_) => return Ok(Carried::Neither),
         };
         let k = match holds {

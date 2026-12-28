@@ -281,12 +281,13 @@ fn valid_twins_are_clean() {
             // figure until SD278 is closed, plus 24 for PF3003's fold test (one unit per net
             // point of its NURBS faces), 1931. Every other twin keeps eight times the Import work.
             // The sphere's net raised a degree passes it by the rays that tell which way its shell
-            // faces (PF9299), on one face of many spans: bounded at the measured 6702, 2 of them for the
-            // rows at its poles that the fold search reads (PF10695).
+            // faces (PF9299), on one face of many spans: bounded at the measured 6746, 2 of them for the
+            // rows at its poles that the fold search reads (PF10695) and 44 for proving that a ray's
+            // contact told twice at the seam is one (PF9667).
             let bound = if name == "Prism" {
                 (8 * import).max(1931)
             } else if name == "sphere" && raise == 1 {
-                (8 * import).max(6702)
+                (8 * import).max(6746)
             } else {
                 8 * import
             };

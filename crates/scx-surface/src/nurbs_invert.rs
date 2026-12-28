@@ -90,6 +90,7 @@ use core::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Licence;
 use scx_num::certified::gamma;
@@ -122,7 +123,7 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 // The certified Bézier extraction is the NURBS surface's own (it keeps the hulls made from
 // it); the inversion, the certificates and the hulls here read it.
 pub(crate) use scx_nurbs_surface::bezier::{
-    Hb, Patch, SMALL_SHARE, at, lerp, mid, patches, spans, up,
+    Hb, Patch, SMALL_SHARE, at, lerp, mid, patch_on, patches, spans, up,
 };
 
 /// Why a search stopped.
@@ -454,11 +455,22 @@ pub(crate) fn farther_than(
     for patch in patches {
         work.push(Piece::of_patch(patch, p)?);
     }
-    let mut tested = 0_usize;
+    all_past(work, (d, d_sq), &mut 0, budget, stop)
+}
+
+/// [`farther_than`] of the pieces in `work`, the last first: `tested` counts on, and `d_sq` is `d^2`
+/// rounded up.
+fn all_past(
+    mut work: Vec<Piece>,
+    (d, d_sq): (f64, f64),
+    tested: &mut usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, SurfaceError> {
     while let Some(piece) = work.pop() {
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         stop.check().map_err(|_| SurfaceError::Stopped)?;
-        tested += 1;
+        *tested += 1;
         if piece.lb_sq > d_sq {
             continue;
         }
@@ -466,7 +478,7 @@ pub(crate) fn farther_than(
             return Ok(Some(false));
         }
         // A piece that would collapse leaves out all it holds between its two edges.
-        if tested >= DECIDE_PIECES || piece.collapses() {
+        if *tested >= DECIDE_PIECES || piece.collapses() {
             return Ok(None);
         }
         let parts = piece.split()?;
@@ -474,6 +486,99 @@ pub(crate) fn farther_than(
             return Ok(None);
         }
         work.extend(parts);
+    }
+    Ok(Some(true))
+}
+
+/// The spans of an axis over a range, each with its part of it.
+type Spans = Vec<(usize, f64, f64)>;
+
+/// What [`clip_farther_than`] reads of a net, as it reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// A knot, in the search for a span.
+    Knot,
+    /// A patch cut from the net's points, and its first piece.
+    Patch,
+}
+
+/// [`farther_than`] of the part of `n` over `clip`: `None` also where `clip` is not in the domain or has
+/// no width, or holds more than [`DECIDE_PIECES`] patches, and no patch is begun once that many pieces
+/// are tested. `seen` is told each thing read.
+///
+/// Nothing is read unpaid: each span is found by a search and each patch cut when its turn comes, one
+/// unit and a poll of `stop` before each, and one of each a piece tested.
+// perf: the knots are not walked, and too many patches are declined before one is cut (row `PF9162`).
+pub(crate) fn clip_farther_than(
+    n: &NurbsSurface<3>,
+    clip: &Extent2d,
+    (p, d): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+    seen: &mut dyn FnMut(Read),
+) -> Result<Option<bool>, SurfaceError> {
+    let finite = [p.x, p.y, p.z, d].into_iter().all(f64::is_finite);
+    if !finite || !clip.is_contained_by(&n.domain(), 0.0) {
+        return Ok(None);
+    }
+    let pay = |budget: &mut Budget| {
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        stop.check().map_err(|_| SurfaceError::Stopped)
+    };
+    // Each span with a part of `lo..hi` of some width, and that part; `None` past the most.
+    let mut parts = |axis: ParamAxis,
+                     lo: f64,
+                     hi: f64,
+                     budget: &mut Budget|
+     -> Result<Option<Spans>, SurfaceError> {
+        let t = n.knots(axis);
+        let mut found = Spans::new();
+        let mut from = lo;
+        while from < hi {
+            pay(budget)?;
+            // the last knot not past `from`, and so one below the next
+            let next = t.partition_point(|&k| {
+                seen(Read::Knot);
+                k <= from
+            });
+            let (Some(s), Some(&end)) = (next.checked_sub(1), t.get(next)) else {
+                return Ok(None);
+            };
+            if found.len() >= DECIDE_PIECES {
+                return Ok(None);
+            }
+            found.push((s, from, end.min(hi)));
+            from = end;
+        }
+        Ok(Some(found).filter(|f| !f.is_empty()))
+    };
+    let Some(us) = parts(ParamAxis::U, clip.x_min(), clip.x_max(), budget)? else {
+        return Ok(None);
+    };
+    let Some(vs) = parts(ParamAxis::V, clip.y_min(), clip.y_max(), budget)? else {
+        return Ok(None);
+    };
+    if us.len() * vs.len() > DECIDE_PIECES {
+        return Ok(None);
+    }
+    let by = (d, up(d * d));
+    let mut tested = 0;
+    for &(su, a, b) in us.iter().rev() {
+        for &(sv, c, e) in vs.iter().rev() {
+            if tested >= DECIDE_PIECES {
+                return Ok(None);
+            }
+            pay(budget)?;
+            seen(Read::Patch);
+            let Some(patch) = patch_on(n, su, sv, Point2::new(a, c), Point2::new(b, e)) else {
+                return Ok(None);
+            };
+            let first = vec![Piece::of_patch(&patch, p)?];
+            let told = all_past(first, by, &mut tested, budget, stop)?;
+            if told != Some(true) {
+                return Ok(told);
+            }
+        }
     }
     Ok(Some(true))
 }
@@ -724,6 +829,17 @@ impl Convex {
         )?
         .hi))
     }
+}
+
+/// The point of `c` at `t` in floating point and how far it may be from the curve's own, rounded
+/// up; `None` where no finite box holds that. A curve far down its parameter from its origin is
+/// rounded there by the size of the two, not of the point (PF9162: 9.6e-6 mm at `t = 2^37`).
+pub(crate) fn enclosed_point(c: &Curve, t: f64) -> Option<(Point3, f64)> {
+    let p = c.point(t);
+    let held = c.point_over(Ivl::from(t));
+    let off = [(held.x, p.x), (held.y, p.y), (held.z, p.z)].map(|(h, x)| (h - Ivl::from(x)).mag());
+    let off = norm3_upper(off);
+    off.is_finite().then_some((p, off))
 }
 
 /// Whether every point of `n` is proved farther than `d` from `p`: the search of [`invert`]

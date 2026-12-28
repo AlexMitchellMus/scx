@@ -21099,7 +21099,14 @@ fn once_routed(
     // the retries the caps took on the way (`Cap::retried`), noted with the pass's result
     retried.extend(caps.iter().flat_map(|c| c.retried.iter().copied()));
     let panels = if ends == Ends::Judged {
-        match crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)? {
+        let (fit, undecided) =
+            crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)?;
+        // the ends stand though an edge may cross one of them, or one is taken as met by a touch
+        // whose crossings are not told apart
+        if undecided {
+            cx.scratch.owe(Owed::CrossingUndecided, None);
+        }
+        match fit {
             crate::end_fits::Fit::Clear(panels) => panels,
             crate::end_fits::Fit::Overflows(o) => return Ok(Pass::Overflows(o)),
         }
@@ -41773,6 +41780,7 @@ fn plan_own(e: &PlanError) -> Vec<scx_brep::Locus> {
         }
         PlanError::EndChoice { edge } => edge.loci(),
         PlanError::NoVertex { vertex } => vertex.loci(),
+        PlanError::HoldUndecided { face, edge } => [face.loci(), edge.loci()].concat(),
         PlanError::IntoThePart { edge, vertex, .. } => [edge.loci(), vertex.loci()].concat(),
         PlanError::Trace { .. }
         | PlanError::NoEdges { .. }

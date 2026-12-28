@@ -13,7 +13,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{end_reach, float_foot, seam_home, slid_along};
+use super::{Gate, distance_squared, end_reach, float_foot, seam_home, slid_along};
 use crate::error::SurfaceError;
 use crate::nurbs_invert;
 use crate::patch::Patch;
@@ -149,6 +149,82 @@ pub(super) fn run_holds(
         left.push(((t0, a), (tm, foot), cut + 1));
     }
     Ok(true)
+}
+
+/// Whether one of `runs`, each proved ([`run_holds`]) and in the curve's order, holds the `piece` of
+/// `t` that a part told as points: `piece` lies in the run at the very numbers, or what sticks out
+/// of it at an end is proved to be that end's own contact ([`tail_held`]). Two places near one
+/// another say nothing of the curve between them. `false` is no proof that none holds it.
+///
+/// # Errors
+///
+/// As [`run_holds`].
+// perf: a unit for the piece, whose run is found by halving; a proof only for a piece that sticks out
+// of the run beside it, at most two such runs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn piece_held(
+    c: &Curve,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    parts: &[Extent2d],
+    runs: &[Extent1d],
+    piece: Ivl,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let gate = Gate { c, tol, stop };
+    gate.step(budget)?;
+    // the last run that starts by the piece's start, and the one after it
+    let next = runs.partition_point(|r| r.min() <= piece.lo);
+    for run in runs.iter().skip(next.saturating_sub(1)).take(2) {
+        if run.max() < piece.lo || piece.hi < run.min() {
+            continue;
+        }
+        let mut held = true;
+        for (end, tail) in [
+            (run.min(), [piece.lo, run.min()]),
+            (run.max(), [run.max(), piece.hi]),
+        ] {
+            let [lo, hi] = tail;
+            held = held
+                && (hi <= lo || tail_held(c, s, n, se, parts, (end, tail), tol, budget, stop)?);
+        }
+        if held {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the curve over the `tail` beyond a proved run's `end` is proved to be the contact the run
+/// ends with: all of it within `tol` of the curve's place at `end`, and within reach of the face,
+/// read on its own pieces over the parts ([`run_holds`]). The first keeps a way that comes back to
+/// the place from being taken for it, the second one that leaves the face there.
+#[allow(clippy::too_many_arguments)]
+fn tail_held(
+    c: &Curve,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    parts: &[Extent2d],
+    (end, [lo, hi]): (f64, [f64; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    Gate { c, tol, stop }.step(budget)?;
+    let (at, way) = (c.point_over(Ivl::from(end)), c.enclose_over(lo, hi));
+    let far = distance_squared([way.x, way.y, way.z], [at.x, at.y, at.z]);
+    let tol2 = Ivl::from(tol) * Ivl::from(tol);
+    if far.hi.is_nan() || far.hi > tol2.lo {
+        return Ok(false);
+    }
+    let Some(tail) = Extent1d::new(lo, hi) else {
+        return Ok(false);
+    };
+    run_holds(c, s, n, se, parts, tail, tol, budget, stop)
 }
 
 /// Whether the curve over `[t0, t1]` is proved within `reach` of the surface along the straight
@@ -359,5 +435,69 @@ mod tests {
             let end = [run.max(); 3];
             assert_eq!(holds(&c, end, [[0.0, 1.0]; 2]), on, "{past}, no width");
         }
+    }
+
+    /// Whether the run `[1, 2]` along a flat sheet holds the piece `[from, 1]`, the curve over `[0, 1]`
+    /// being of the control points `before` (`x` along the sheet and `z` off it, in tolerances), which
+    /// end where the run starts.
+    fn held(before: [[f64; 2]; 4], from: f64, runs: &[[f64; 2]]) -> bool {
+        const T: f64 = 1e-6;
+        let kv = |p, k: &[f64]| KnotVector::new(p, k.to_vec()).unwrap();
+        let line = kv(1, &[0.0, 0.0, 1.0, 1.0]);
+        let sheet = vec![
+            [-1.0, -1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let net = Net::new(2, 2, sheet).unwrap();
+        let n = NurbsSurface::new(line.clone(), line, net, None).unwrap();
+        let s = Surface::from(n.clone());
+        let after = [[10.0, 0.0], [20.0, 0.0], [30.0, 0.0]];
+        let points = before
+            .iter()
+            .chain(&after)
+            .map(|[x, z]| [x * T, 0.0, z * T]);
+        let knots = kv(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
+        let c = Curve::from(NurbsCurve::new(knots, points.collect(), None).unwrap());
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let runs: Vec<Extent1d> = (runs.iter())
+            .map(|[a, b]| Extent1d::new(*a, *b).unwrap())
+            .collect();
+        let (mut budget, stop) = (Budget::new(100_000), Stop::new());
+        for &run in &runs {
+            assert!(run_holds(&c, &s, &n, &se, &[se], run, T, &mut budget, &stop).unwrap());
+        }
+        let piece = Ivl::new(from, 1.0);
+        piece_held(&c, &s, &n, &se, &[se], &runs, piece, T, &mut budget, &stop).unwrap()
+    }
+
+    /// A piece that starts and ends at the run's own first place, with a bow of two tolerances
+    /// (`8 t (1 - t)`) or a way along the sheet between, is not held by the run.
+    #[test]
+    fn a_piece_that_comes_back_to_the_runs_end_is_not_held_by_it() {
+        let run = [[1.0, 2.0]];
+        let bow = [[0.0, 0.0], [0.0, 8.0 / 3.0], [0.0, 8.0 / 3.0], [0.0, 0.0]];
+        assert!(!held(bow, 0.0, &run));
+        let back = [[0.0, 0.0], [-9.0, 0.0], [-9.0, 0.0], [0.0, 0.0]];
+        assert!(!held(back, 0.0, &run));
+        // its last bit alone is the run's first contact, and so is a bow within the tolerance
+        assert!(held(back, 0.98, &run));
+        let low = [[0.0, 0.0], [0.0, 0.4], [0.0, 0.4], [0.0, 0.0]];
+        assert!(held(low, 0.0, &run));
+    }
+
+    /// A short tail before the run is held by it; one longer than the tolerance, or that no run
+    /// reaches, is not.
+    #[test]
+    fn a_short_tail_is_held_by_the_run_it_leads_to() {
+        let lead = [[-0.6, 0.0], [-0.4, 0.0], [-0.2, 0.0], [0.0, 0.0]];
+        assert!(held(lead, 0.0, &[[1.0, 2.0]]));
+        assert!(held(lead, 0.0, &[[0.0, 2.0]]));
+        assert!(!held(lead, 0.0, &[[1.5, 2.0]]));
+        assert!(!held(lead, 0.0, &[]));
+        let long = [[-6.0, 0.0], [-4.0, 0.0], [-2.0, 0.0], [0.0, 0.0]];
+        assert!(!held(long, 0.0, &[[1.0, 2.0]]));
+        assert!(held(long, 0.0, &[[0.0, 2.0]]));
     }
 }
