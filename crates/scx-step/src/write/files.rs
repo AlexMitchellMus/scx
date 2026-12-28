@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
+use scx_num::budget::Stop;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
@@ -19,6 +20,7 @@ use super::ids::{Share, share};
 use super::mesh::Mesh;
 use super::nets::{self, Given};
 use super::pmi::first;
+use super::primitive::gather;
 use super::{
     Element, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, WriteError, WriteOptions,
     Written, plan_with, product_name, r, reached, refs, s, write_with,
@@ -262,7 +264,7 @@ pub fn write_files(
     let split = Split::new(parts, root, names, opts)?;
     let mut files = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
-        let (alone, own) = split.alone(part, name);
+        let (alone, own) = split.alone(part, name, cx.stop)?;
         let held = split.held(Some(part));
         let mut written = write_with(
             &alone,
@@ -283,7 +285,7 @@ pub fn write_files(
             written,
         });
     }
-    let (bare, own) = split.structure();
+    let (bare, own) = split.structure(cx.stop)?;
     let held = split.held(None);
     let mut structure = write_with(
         &bare,
@@ -319,7 +321,7 @@ pub fn plan_files(
     let split = Split::new(parts, root, names, opts)?;
     let mut plans = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
-        let (alone, own) = split.alone(part, name);
+        let (alone, own) = split.alone(part, name, cx.stop)?;
         let held = split.held(Some(part));
         let mut plan = plan_with(
             &alone,
@@ -335,7 +337,7 @@ pub fn plan_files(
         plan.omitted.extend(split.left_views(part));
         plans.push(PartPlan { part, plan });
     }
-    let (bare, own) = split.structure();
+    let (bare, own) = split.structure(cx.stop)?;
     let held = split.held(None);
     let mut structure = plan_with(
         &bare,
@@ -504,17 +506,19 @@ impl<'a, 'b> Split<'a, 'b> {
     }
 
     /// The part `pi` alone, as its file `name` has it, and that file's options.
-    fn alone(&self, pi: usize, name: &str) -> (Vec<Part<'a>>, WriteOptions) {
+    fn alone(
+        &self,
+        pi: usize,
+        name: &str,
+        stop: &Stop,
+    ) -> Result<(Vec<Part<'a>>, WriteOptions), WriteError> {
         let alone = self.parts.get(pi).map(|p| Part {
             children: Vec::new(),
             ..p.clone()
         });
         let mut own = self.options(name, &self.held(Some(pi)));
-        own.primitives = self
-            .primitives
-            .range((pi, 0)..=(pi, usize::MAX))
-            .map(|(&(_, body), &solid)| ((0, body), solid))
-            .collect();
+        let asked = self.primitives.range((pi, 0)..=(pi, usize::MAX));
+        own.primitives = gather(asked, stop, |(&(_, body), &solid)| Some(((0, body), solid)))?;
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
@@ -529,7 +533,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 d.views.clear();
             }
         }
-        (alone.into_iter().collect(), own)
+        Ok((alone.into_iter().collect(), own))
     }
 
     /// The views the file of part `pi` leaves out for the components it does not have.
@@ -542,7 +546,7 @@ impl<'a, 'b> Split<'a, 'b> {
     }
 
     /// The parts as the structure file has them, and its options.
-    fn structure(&self) -> (Vec<Part<'a>>, WriteOptions) {
+    fn structure(&self, stop: &Stop) -> Result<(Vec<Part<'a>>, WriteOptions), WriteError> {
         // A part with no file keeps what it has, so that a fault in it is refused as `write` does.
         let bare = self.parts.iter().enumerate().map(|(pi, p)| {
             if self.external.contains_key(&pi) {
@@ -560,16 +564,13 @@ impl<'a, 'b> Split<'a, 'b> {
         let mut own = self.options(&self.names.structure, &self.held(None));
         own.occurrence_styles
             .extend_from_slice(self.occurrence_styles);
-        own.primitives = self
-            .primitives
-            .iter()
-            .filter(|((part, _), _)| !self.external.contains_key(part))
-            .map(|(&at, &solid)| (at, solid))
-            .collect();
+        own.primitives = gather(self.primitives, stop, |(&at, &solid)| {
+            (!self.external.contains_key(&at.0)).then_some((at, solid))
+        })?;
         own.face_names.clear();
         // An assembly's is in the structure file, as the views of the whole are.
         own.drawn.retain(|d| !self.external.contains_key(&d.part));
-        (bare.collect(), own)
+        Ok((bare.collect(), own))
     }
 }
 

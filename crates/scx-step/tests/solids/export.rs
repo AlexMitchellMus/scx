@@ -10,14 +10,17 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_step::ids::Version;
 use scx_step::material::{self, Target};
 use scx_step::pmi::{Datum, Item, On, Pmi};
 use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    Attribute, Child, FileNames, Identifier, Ids, Material, Mesh, Omitted, Part, PrimitiveCause,
-    WriteError, plan, plan_files, write, write_files,
+    Attribute, Child, Drawn, FileNames, Identifier, Ids, Material, Mesh, Omitted, Part,
+    PrimitiveCause, WriteError, plan, plan_files, write, write_files,
 };
+use scx_surface::Surface;
 
 use super::*;
 
@@ -569,4 +572,126 @@ fn a_stop_ends_the_trial() {
         .with_primitive(0, 0, solid);
     let got = write_bodies("part", &[Body::new(NAME, &body)], &opts, &mut cx);
     assert!(matches!(got, Err(WriteError::Cancelled)), "{got:?}");
+}
+
+/// A block whose first face is a flat net of many knots, with the block's ids and counts, keeps
+/// its faces, and the file is that without the request. Nothing has read a hash of it.
+#[test]
+fn a_block_with_a_dense_flat_net_keeps_its_faces() {
+    const MANY: usize = 5000;
+    let (body, solid) = block();
+    let face = body.faces().next().unwrap();
+    let Surface::Plane(plane) = face.surface() else {
+        panic!("a plane");
+    };
+    // The plane's own parameters, over more than the block: the face's pcurves stay as they are.
+    let at = |i: usize| i as f64 / (MANY - 1) as f64 * 200.0 - 100.0;
+    let knots = |values: Vec<f64>| {
+        let (first, last) = (values[0], values[values.len() - 1]);
+        KnotVector::new(1, [vec![first], values, vec![last]].concat()).unwrap()
+    };
+    let points = (0..MANY).flat_map(|i| {
+        [-100.0, 100.0].map(|v| {
+            let f = plane.frame();
+            (f.origin() + f.x().as_vec() * at(i) + f.y().as_vec() * v).to_array()
+        })
+    });
+    let net = NurbsSurface::new(
+        knots((0..MANY).map(at).collect()),
+        knots(vec![-100.0, 100.0]),
+        Net::new(MANY, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut edit = body.edit();
+    edit.face_mut(face.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    let doc = Document::default();
+    let dense = edit.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    assert_eq!(dense.faces().count(), 6);
+    let bodies = [Body::new(NAME, &dense)];
+    let to = |opts: &WriteOptions| run(|cx| write_bodies("part", &bodies, opts, cx)).unwrap();
+    let plain = WriteOptions::default().without_validation();
+    let out = to(&plain.clone().with_primitive(0, 0, solid));
+    let without = to(&plain);
+    let mismatch = (0, left(0, PrimitiveCause::Mismatch));
+    assert_eq!(
+        out.omitted,
+        [vec![mismatch], without.omitted.clone()].concat()
+    );
+    assert_eq!(out.into_parts().0.text, without.into_parts().0.text);
+}
+
+/// A stop set before is heard where the requests are first gone through: before a fault that
+/// comes later, of the whole file or, for the files of the parts, of one part. Without a request
+/// it is the fault that is said, as before.
+#[test]
+fn a_stop_is_heard_while_the_requests_are_gone_through() {
+    let (body, solid) = block();
+    let no_weight = Material {
+        name: "none".to_owned(),
+        density: 0.0,
+    };
+    let parts = [
+        Part {
+            name: "assembly",
+            children: vec![Child::new(1, Frame::WORLD)],
+            ..Part::default()
+        },
+        Part {
+            name: "block",
+            bodies: vec![Body {
+                material: Some(&no_weight),
+                ..Body::new(NAME, &body)
+            }],
+            ..Part::default()
+        },
+    ];
+    let mut asked = WriteOptions::default();
+    for k in 1..100 {
+        asked = asked.with_primitive(1, k, solid);
+    }
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let names = FileNames::of_parts("assembly.stp", &parts);
+    let plain = WriteOptions::default();
+    let mut files = |opts: &WriteOptions| {
+        [
+            write_files(&parts, 0, &names, opts, &mut cx).map(|_| ()),
+            plan_files(&parts, 0, &names, opts, &mut cx).map(|_| ()),
+        ]
+    };
+    for got in files(&plain) {
+        assert!(matches!(got, Err(WriteError::Body { .. })), "{got:?}");
+    }
+    for got in files(&asked) {
+        assert!(matches!(got, Err(WriteError::Cancelled)), "{got:?}");
+    }
+    // One file: drawn PMI for no part is refused after the requests are gone through.
+    let sound = [Part {
+        name: "block",
+        bodies: vec![Body::new(NAME, &body)],
+        ..Part::default()
+    }];
+    let drawn = |mut opts: WriteOptions| {
+        opts.drawn = vec![Drawn {
+            part: 9,
+            ..Drawn::default()
+        }];
+        opts
+    };
+    let mut one = |opts: &WriteOptions| {
+        [
+            write(&sound, 0, opts, &mut cx).map(|_| ()),
+            plan(&sound, 0, opts, &mut cx).map(|_| ()),
+        ]
+    };
+    for got in one(&drawn(plain)) {
+        assert!(matches!(got, Err(WriteError::DrawnPart { .. })), "{got:?}");
+    }
+    let missing = WriteOptions::default().with_primitive(0, 7, solid);
+    for got in one(&drawn(missing)) {
+        assert!(matches!(got, Err(WriteError::Cancelled)), "{got:?}");
+    }
 }

@@ -1317,14 +1317,14 @@ fn instances(
         }
         omitted.push((part, fault.omitted()));
     }
-    for &(part, body) in opts.primitives.keys() {
+    let asked = opts.primitives.keys();
+    let none: Vec<_> = primitive::gather(asked, cx.stop, |&(part, body)| {
         let used = part >= parts.len() || reach.get(part) == Some(&true);
         let bodies = parts.get(part).map_or(0, |p| p.bodies.len());
-        if used && body >= bodies {
-            let cause = PrimitiveCause::NotABody;
-            omitted.push((part, Omitted::Primitive { body, cause }));
-        }
-    }
+        let cause = PrimitiveCause::NotABody;
+        (used && body >= bodies).then_some((part, Omitted::Primitive { body, cause }))
+    })?;
+    omitted.extend(none);
     // The records and the edition before the first instance: the second states the protocol's
     // year. A record that does not write is out first, so that it asks for no edition.
     let refused = |part: usize, held: &pmi::Held<'_>| {
@@ -1494,8 +1494,9 @@ fn instances(
     // The bodies whose faces a name or a mesh stands on, gathered once for all the primitives.
     let mut by_faces: BTreeSet<(usize, usize)> = BTreeSet::new();
     if !opts.primitives.is_empty() {
-        by_faces.extend(opts.face_names.iter().map(|n| (n.part, n.body)));
-        by_faces.extend(opts.meshes.iter().filter_map(|m| Some((m.part, m.body?))));
+        let names = opts.face_names.iter().map(|n| (n.part, Some(n.body)));
+        let meshes = opts.meshes.iter().map(|m| (m.part, m.body));
+        by_faces = primitive::gather(names.chain(meshes), cx.stop, |(p, b)| Some((p, b?)))?;
     }
     let mut w = Writer::new();
     let app = w.add_distinct(Instance::simple(

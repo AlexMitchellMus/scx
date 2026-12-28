@@ -3,6 +3,28 @@
 
 use super::{Body, Cx, Exchange, Header, Instance, P21Error, Param, Solid, WriteError, Writer};
 use super::{p42, r, s};
+use scx_num::budget::Stop;
+
+/// What `take` gives of each item of `from`. The caller's stop is looked at before each, one
+/// that gives nothing included: a caller may ask for any number of bodies there are not.
+///
+/// # Errors
+///
+/// [`WriteError::Cancelled`].
+pub(super) fn gather<I, T, C: Default + Extend<T>>(
+    from: impl IntoIterator<Item = I>,
+    stop: &Stop,
+    mut take: impl FnMut(I) -> Option<T>,
+) -> Result<C, WriteError> {
+    let mut out = C::default();
+    for item in from {
+        if stop.is_set() {
+            return Err(WriteError::Cancelled);
+        }
+        out.extend(take(item));
+    }
+    Ok(out)
+}
 
 /// Why a primitive that was asked for is not in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +146,9 @@ pub(super) fn checked(
     if needs_boundary {
         return Ok(Err(BoundaryNeeded));
     }
+    if cx.stop.is_set() {
+        return Err(WriteError::Cancelled);
+    }
     let mut trial = Writer::new();
     let id = match root(&mut trial, solid) {
         Ok(Some(id)) => id,
@@ -138,6 +163,7 @@ pub(super) fn checked(
     let Some(made) = made else {
         return Ok(Err(Unverified));
     };
+    // In this order: the work is that of the primitive, however dense the caller's body is.
     if !made.same_content(body.body) {
         return Ok(Err(Mismatch));
     }
@@ -146,4 +172,26 @@ pub(super) fn checked(
     };
     let item = Instance::simple("CSG_SOLID", vec![s(body.name), r(id)]);
     Ok(Ok(w.add_distinct(item)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop that comes while the requests are gone through ends that at the next one, though
+    /// none of them gives anything.
+    #[test]
+    fn a_late_stop_ends_a_long_list_of_misses() {
+        let stop = Stop::new();
+        let mut seen = 0;
+        let got = gather::<_, u8, Vec<u8>>(0..1_000_000, &stop, |k| {
+            seen += 1;
+            if k == 1000 {
+                stop.set();
+            }
+            None
+        });
+        assert!(matches!(got, Err(WriteError::Cancelled)));
+        assert_eq!(seen, 1001);
+    }
 }
