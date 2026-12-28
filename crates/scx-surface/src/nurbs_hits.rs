@@ -5455,7 +5455,19 @@ impl<'a> Search<'a> {
                 } else if !edge {
                     return Err(Halt::Undecided(0.5 * (lo + hi)));
                 } else {
-                    hits.push(self.touch_at_side(run, (lo, hi), budget)?);
+                    let hit = self.touch_at_side(run, (lo, hi), budget)?;
+                    // Nearest at an end the curve is not shown to leave the face by: it comes
+                    // nearer past there, and its contact may be told farther along.
+                    let goes_on = |at_lo: bool| {
+                        let bound = if at_lo { lo } else { hi };
+                        side(at_lo, false).is_none()
+                            && self.sign_past(bound, at_lo).is_none()
+                            && !self.farther_at(bound, &hit)
+                    };
+                    if self.past_seam_side_alone(run) && (goes_on(true) || goes_on(false)) {
+                        return Err(Halt::Undecided(start(&hit)));
+                    }
+                    hits.push(hit);
                 }
             }
         }
@@ -6024,6 +6036,49 @@ impl<'a> Search<'a> {
             };
             self.joined.get(a).copied().flatten().is_some()
                 && (x.hi < g.lo && c.lo <= e.min() || x.lo > g.hi && c.hi >= e.max())
+        })
+    }
+
+    /// Whether the curve at `t` is proved farther from its foot on the face than at the point `hit`
+    /// ([`Self::nearest_in`] stops a rounding short of the end the distance falls to).
+    fn farther_at(&self, t: f64, hit: &CurveSurfaceHit) -> bool {
+        let CurveSurfaceHit::Point { t: at, uv, .. } = hit else {
+            return false;
+        };
+        let uv = [uv.x, uv.y];
+        self.float_foot(t, uv).is_some_and(|foot| {
+            let gap = |uv: [f64; 2], t: f64| self.gap_at(uv.map(Ivl::from), t).1;
+            gap(foot, t).lo > gap(uv, *at).hi
+        })
+    }
+
+    /// Whether each piece of `run` whose feet are not proved inside the extent has them at a side
+    /// that lies on the surface's seam, the face ending there ([`joined_seams`]), within its
+    /// coincidence ([`Self::band`]) or past it, and at no other side: nothing else holds the run.
+    fn past_seam_side_alone(&self, run: &[Stretch]) -> bool {
+        let d = self.n.domain();
+        let ends = [d.x_interval(), d.y_interval()];
+        run.iter().filter(|s| s.edge()).all(|s| {
+            let Some((job, k)) = s
+                .foot
+                .and_then(|(j, k)| Some((self.patches.jobs.get(j)?, k)))
+            else {
+                return false;
+            };
+            let (mut own, mut other) = (false, false);
+            let axes = self.clip.iter().zip(ends).zip(k).zip(self.bands(job).on);
+            for ((((c, e), k), r), (seam, joined)) in axes.zip(self.seams.iter().zip(&self.joined))
+            {
+                let ends_here = seam.is_some() && joined.is_none();
+                for (at, on_seam) in [
+                    (k.lo <= c.lo + r, c.lo <= e.min()),
+                    (k.hi >= c.hi - r, c.hi >= e.max()),
+                ] {
+                    own |= at && ends_here && on_seam;
+                    other |= at && !(ends_here && on_seam);
+                }
+            }
+            own && !other
         })
     }
 

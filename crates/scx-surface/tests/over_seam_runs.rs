@@ -3,7 +3,7 @@
 //! `PF10413`): the run is told whole, as on a face the seam does not part.
 #![allow(clippy::unwrap_used)]
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -203,4 +203,75 @@ fn a_flat_s_over_the_seam_is_not_a_touch_and_a_run() {
         },
         "{found:?}"
     );
+}
+
+/// A quarter of a ball of radius `r` about the origin, up to its pole: the face ends at the net's
+/// seam, `u = 0`. A line comes in over that side 0.8 tolerances inside the ball, 0.3 % of the radius
+/// from the pole, and passes the wall once, 600 and 4,000 tolerances on: the way in is no touch beside
+/// that crossing (lines 75/148 and 85/142 of the table that told them).
+#[test]
+fn a_line_in_over_a_seam_side_does_not_also_touch_it() {
+    let h = 4.0 / 3.0 * (sqrt(2.0) - 1.0);
+    let mut ring = Vec::new();
+    for [x, y] in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+        let turned = |a: f64, b: f64| [a * x - b * y, a * y + b * x];
+        ring.extend([turned(1.0, 0.0), turned(1.0, h), turned(h, 1.0)]);
+    }
+    ring.push([1.0, 0.0]);
+    let meridian = [
+        [0.0, -1.0],
+        [h, -1.0],
+        [1.0, -h],
+        [1.0, 0.0],
+        [1.0, h],
+        [h, 1.0],
+        [0.0, 1.0],
+    ];
+    let knots = |joins: &[f64]| {
+        let inner = joins.iter().flat_map(|&at| [at; 3]);
+        let all = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]);
+        KnotVector::new(3, all.collect()).unwrap()
+    };
+    for (r, from, way) in [
+        (
+            1.0,
+            [0.0219627842375, -0.00721752298412, 0.999913392197],
+            [-0.932616746289, 0.360845986905, 0.00402222275251],
+        ),
+        (
+            10.0,
+            [0.0331569370154, -0.0200029737138, 9.99994530163],
+            [-0.0016212773639, 0.999998685679, 9.99994742709e-06],
+        ),
+    ] {
+        let points = (ring.iter())
+            .flat_map(|[x, y]| meridian.map(|[out, up]| [r * x * out, r * y * out, r * up]));
+        let net = Net::new(13, 7, points.collect()).unwrap();
+        let ball = NurbsSurface::new(knots(&[0.25, 0.5, 0.75]), knots(&[0.5]), net, None).unwrap();
+        let [x, y, z] = from;
+        let [a, b, c] = way;
+        let line = Line::new(Point3::new(x, y, z), Vec3::new(a, b, c)).unwrap();
+        let found = intersect_curve(
+            &line.into(),
+            &Extent1d::new(0.0, 0.04).unwrap(),
+            &ball.into(),
+            &Extent2d::from_bounds(0.0, 0.0, 0.25, 1.0).unwrap(),
+            Resolution::new(Length::from_mm(TOL)).unwrap(),
+            &mut Budget::new(400_000),
+            &Stop::new(),
+        );
+        assert!(
+            match &found {
+                Ok(v) => matches!(
+                    v[..],
+                    [CurveSurfaceHit::Point {
+                        contact: Contact::Crossing,
+                        ..
+                    }]
+                ),
+                Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+            },
+            "{r}: {found:?}"
+        );
+    }
 }
