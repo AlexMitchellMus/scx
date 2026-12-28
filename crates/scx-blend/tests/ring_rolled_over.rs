@@ -327,6 +327,20 @@ fn a_round_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
     none_wrong(&bad);
 }
 
+fn bytes(b: &Brep) -> Vec<u8> {
+    scx_record::encode(b).unwrap()
+}
+
+/// `b` written and read back.
+fn saved(b: &Brep) -> Brep {
+    scx_record::decode(
+        &bytes(b),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap()
+}
+
 /// Row PF11352: a chamfer of the ridge, its distance measured down each ring's arc and on along the
 /// wall or the plate, as far on both. The rim's own vertex is beside each ring's: the section there
 /// passes through the ends of both far edges.
@@ -345,10 +359,26 @@ fn a_chamfer_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
                     picks.dedup();
                     let what = format!("seam {turn} d {d} {picks:?} {proofs:?}");
                     let got = blended_all(&b, picks, chamfer(d), proofs);
+                    if let Ok(body) = &got {
+                        let back = saved(body);
+                        assert!(bytes(&back) == bytes(body), "{what}");
+                        bad.extend(wrong(&format!("{what} saved"), Ok(back), want, 6));
+                    }
                     bad.extend(wrong(&what, got, want, 6));
                 }
             }
         }
     }
     none_wrong(&bad);
+}
+
+/// Row PF11352: a chamfer of 20 on the ridge reaches 20.57 from the corner, past the wall's top (20 up)
+/// and the plate's edge (15 out): refused as too large, in both modes, and nothing is built.
+#[test]
+fn a_chamfer_past_both_walls_ends_is_too_large() {
+    let (b, [one, _]) = ridge(0.0);
+    for proofs in MODES {
+        let refused = blended(&b, one, chamfer(20.0), proofs).unwrap_err();
+        assert!(refused.contains("TooLarge"), "{proofs:?}: {refused}");
+    }
 }

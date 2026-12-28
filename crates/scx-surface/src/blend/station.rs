@@ -9,6 +9,7 @@ use scx_algo::krawczyk::{
     newton_in_systems, newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
@@ -1846,6 +1847,26 @@ fn seam_crossing(
 /// may be, is refused.
 const SEAM_OFF: f64 = 1e-5;
 
+/// Whether `span` is one whole period of `seam` (row `PF11352`): the curve says that it is periodic
+/// (a circle or an ellipse, or a NURBS curve on periodic knots whose control points repeat), and
+/// the span's end is its start and the period, the same number. A NURBS curve that only comes back
+/// to its start says nothing of it, so it is not known to be closed.
+fn runs_whole(seam: &scx_curve::Curve, [a, b]: [f64; 2]) -> bool {
+    if let ParamDomain::Periodic { period, .. } = seam.domain() {
+        return a + period == b;
+    }
+    let scx_curve::Curve::Nurbs(n) = seam else {
+        return false;
+    };
+    let (over, p, points) = (n.domain(), n.degree(), n.points());
+    let again = |at: usize| {
+        points.get(..p) == points.get(at..) && n.weights().is_none_or(|w| w.get(..p) == w.get(at..))
+    };
+    n.knot_vector().is_periodic()
+        && points.len().checked_sub(p).is_some_and(again)
+        && (over.min(), over.max()) == (a, b)
+}
+
 /// The seam's point of [`seam_crossing`] and the seam's parameter there, its `uv` not read:
 /// `Some(None)` for [`Crossing::Own`].
 #[allow(clippy::option_option)]
@@ -1910,12 +1931,16 @@ fn seam_met(
             best = Some((t0, t1, far));
         }
     };
-    // the farthest a sample is from the origin
-    let mut size = 0.0_f64;
+    // the largest each coordinate of a sample is, for the rounding of a reading at the joint
+    let mut size = Vec3::ZERO;
     for k in 0..n {
         let (t0, t1) = (at(k), at(k + 1));
         let ((g0, _, p0), (g1, _, p1)) = (g(t0), g(t1));
-        size = size.max((p0 - Point3::ORIGIN).length());
+        size = Vec3::new(
+            size.x.max(p0.x.abs()),
+            size.y.max(p0.y.abs()),
+            size.z.max(p0.z.abs()),
+        );
         // row PF5563: a sample in the plane is the crossing itself, an interval of no width.
         // Read by signs alone (`0.0`'s is `+`) the interval ending there was missed and the
         // one starting there taken, whose bisection read the zero at its start as the far
@@ -1937,12 +1962,23 @@ fn seam_met(
     // row PF11352: a closed seam runs on from its end to its start, and the plane may cross it at
     // that very point (the station at a rim's own vertex, its rings' vertices beside it). The ends
     // read there are two roundings of zero: where each has the sign of the samples on its own side,
-    // no interval holds the crossing, and the plane's other one, across the ring, was taken
-    if n > 0 {
-        let ((ga, _, pa), (gb, _, pb)) = (g(a), g(b));
-        let closed = (pa - pb).length() <= 64.0 * f64::EPSILON * size;
-        if closed && (ga < 0.0) != (gb < 0.0) {
-            take(a, a, pa, pa);
+    // no interval holds the crossing, and the plane's other one, across the ring, was taken. The
+    // seam is closed by its period ([`runs_whole`]), never by how near its ends stand, and the
+    // end taken is itself on the plane to its reading's rounding
+    if n > 0 && runs_whole(&lead.seam, lead.span) {
+        let ends = [a, b].map(|t| (t, g(t)));
+        let [(_, (ga, ..)), (_, (gb, ..))] = ends;
+        if (ga < 0.0) != (gb < 0.0) {
+            for (t, (off, dv, p)) in ends {
+                let sums = (size.x + c.x.abs()) * d.x.abs()
+                    + (size.y + c.y.abs()) * d.y.abs()
+                    + (size.z + c.z.abs()) * d.z.abs();
+                // the seam's own parameter, and the plane's direction over the reach to the seam
+                let turned = dv.abs() * t.abs() + (p - Point3::ORIGIN - c).length() * d.length();
+                if off.abs() <= 64.0 * f64::EPSILON * (sums + turned) {
+                    take(t, t, p, p);
+                }
+            }
         }
     }
     // a lead past a joint ([`super::RolledOff::on`]) whose station plane meets the seam

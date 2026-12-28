@@ -2079,39 +2079,130 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
     assert!((back - 0.75).abs() < 1e-12, "{back}");
 }
 
+/// `2^34`: a height whose rounding is 4e-6.
+const FAR: f64 = 17_179_869_184.0;
+
+/// The unit circle about the axis at height `z`, its start `k` degrees round, over `span`, as the
+/// seam of a flat face rolled off onto the plane `z`; the way out through its start and the
+/// station's direction there.
+fn ring_lead(k: u32, z: f64, span: [f64; 2]) -> (super::super::RolledOff, Surface, [Vec3; 2]) {
+    let (sin, cos) = scx_num::fmath::sin_cos(f64::from(k).to_radians());
+    let (out, d) = (Vec3::new(cos, sin, 0.0), Vec3::new(-sin, cos, 0.0));
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, out).unwrap();
+    let flat = Surface::Plane(Plane::new(frame));
+    let one = Length::from_mm(1.0);
+    let lead = super::super::RolledOff {
+        surface: Arc::new(flat.clone()),
+        seam: Curve::Circle(scx_curve::Circle::new(frame, one, Sense::Forward).unwrap()),
+        span,
+        fin: Sense::Forward,
+        seed: Point2::new(1.0, 0.0),
+        on: [None; 2],
+        vertex: None,
+        before: None,
+    };
+    (lead, flat, [out, d])
+}
+
 /// Row PF11352: a closed seam crossed by the station's plane at its own end. The seam is the unit
-/// circle in `z = 0`, its ends on the plane through the axis turned `k` degrees, the spine's point 0.5
-/// out and the foot 1.5: the section is 1 long, through the seam's ends. Read there the plane's
+/// circle, its ends on the plane through the axis turned `k` degrees, the spine's point 0.5 out
+/// and the foot 1.5: the section is 1 long, through the seam's ends. Read there the plane's
 /// residual is rounding, and where each end had the sign of its own side no interval changed sign
-/// but the one across the circle.
+/// but the one across the circle. At height 0 and 2^34, the plane told either way round.
 #[test]
 fn a_closed_seam_is_crossed_at_its_own_ends() {
-    let mut hidden = 0;
-    for k in 0..360 {
-        let (sin, cos) = scx_num::fmath::sin_cos(f64::from(k).to_radians());
-        let (out, d) = (Vec3::new(cos, sin, 0.0), Vec3::new(-sin, cos, 0.0));
-        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, out).unwrap();
-        let flat = Surface::Plane(Plane::new(frame));
-        let one = Length::from_mm(1.0);
-        let seam = Curve::Circle(scx_curve::Circle::new(frame, one, Sense::Forward).unwrap());
-        let span = [0.0, core::f64::consts::TAU];
-        let off = span.map(|t| (seam.point(t) - Point3::ORIGIN).dot(d));
-        hidden += usize::from(off[0] > 0.0 && off[1] < 0.0);
-        let lead = super::super::RolledOff {
-            surface: Arc::new(flat.clone()),
-            seam,
-            span,
-            fin: Sense::Forward,
-            seed: Point2::new(1.0, 0.0),
-            on: [None; 2],
-            vertex: None,
-            before: None,
-        };
-        let foot = Point2::new(1.5, 0.0);
-        let l = led_len(&lead, &flat, 0.0, out * 0.5, d, foot).unwrap();
-        assert!((l - 1.0).abs() < 1e-12, "{k}: {l}");
+    let span = [0.0, core::f64::consts::TAU];
+    for z in [0.0, FAR] {
+        let mut hidden = [0; 2];
+        for k in 0..360 {
+            let (lead, flat, [out, d]) = ring_lead(k, z, span);
+            let c = Vec3::new(0.0, 0.0, z) + out * 0.5;
+            let foot = Point2::new(1.5, 0.0);
+            for (d, hidden) in [d, -d].into_iter().zip(&mut hidden) {
+                let off = span.map(|t| (lead.seam.point(t) - Point3::ORIGIN - c).dot(d));
+                let within = span.map(|t| {
+                    let inside = if t == 0.0 { 0.4 } else { t - 0.4 };
+                    (lead.seam.point(inside) - Point3::ORIGIN - c).dot(d)
+                });
+                *hidden += usize::from((0..2).all(|i| off[i] * within[i] > 0.0));
+                let (x, _) = super::seam_met(&lead, &flat, 0.0, c, d, foot)
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    (x - Point3::ORIGIN - c - out * 0.5).length() < 1e-12,
+                    "{k} {z}: {x:?}"
+                );
+                if z == 0.0 {
+                    let l = led_len(&lead, &flat, 0.0, c, d, foot).unwrap();
+                    assert!((l - 1.0).abs() < 1e-12, "{k}: {l}");
+                }
+            }
+        }
+        assert!(hidden.iter().all(|&n| n > 0), "{z}: {hidden:?}");
     }
-    assert!(hidden > 0);
+}
+
+/// Row PF11352, t2's control (1370N): the same circle open by 1e-4 at each end. The plane through
+/// the gap crosses it once, on the far side: the ends beside the gap, 1e-4 off the plane, are no
+/// crossing at any height, however near they stand for the size of the coordinates.
+#[test]
+fn an_open_seam_is_not_crossed_in_its_gap() {
+    let span = [1e-4, core::f64::consts::TAU - 1e-4];
+    for z in [0.0, FAR] {
+        let (lead, flat, [out, d]) = ring_lead(0, z, span);
+        let c = Vec3::new(0.0, 0.0, z) + out * 0.5;
+        for d in [d, -d] {
+            let foot = Point2::new(1.5, 0.0);
+            let (x, t) = super::seam_met(&lead, &flat, 0.0, c, d, foot)
+                .unwrap()
+                .unwrap();
+            assert!((t - core::f64::consts::PI).abs() < 1e-12, "{z}: {t}");
+            assert!(
+                (x - Point3::ORIGIN - c + out * 1.5).length() < 1e-12,
+                "{z}: {x:?}"
+            );
+        }
+    }
+}
+
+/// Row PF11352: a seam is closed where its curve is periodic and its span is the period exactly,
+/// from any start; a span one step short is not, nor a NURBS curve that comes back to its start on
+/// clamped knots.
+#[test]
+fn a_seam_is_whole_by_its_period_alone() {
+    use core::f64::consts::{PI, TAU};
+    let circle = ring_lead(0, 0.0, [0.0, TAU]).0.seam;
+    for a in [0.0, -PI, PI, 0.6108652381980153, -2.5, 5.0] {
+        assert!(super::runs_whole(&circle, [a, a + TAU]), "{a}");
+        assert!(
+            !super::runs_whole(&circle, [a, (a + TAU).next_down()]),
+            "{a}"
+        );
+        assert!(!super::runs_whole(&circle, [a, a + PI]), "{a}");
+    }
+    let net = |knots: Vec<f64>, poles: &[[f64; 3]]| {
+        let kv = KnotVector::new(2, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, poles.to_vec(), None).unwrap(),
+        ))
+    };
+    let square = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    let round: Vec<_> = square.iter().chain(&square[..2]).copied().collect();
+    let uniform = net((0..9).map(f64::from).collect(), &round);
+    assert!(super::runs_whole(&uniform, [2.0, 6.0]));
+    assert!(!super::runs_whole(&uniform, [2.0, 5.0]));
+    let mut apart = round;
+    apart[5][2] = 1e-9;
+    let apart = net((0..9).map(f64::from).collect(), &apart);
+    assert!(!super::runs_whole(&apart, [2.0, 6.0]));
+    let back: Vec<_> = square.iter().chain(&square[..1]).copied().collect();
+    let clamped = net(vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0], &back);
+    assert!(!super::runs_whole(&clamped, [0.0, 3.0]));
 }
 
 /// t2's reproducer (1218zzEH, row PF5695): the edge ends at an interior C0 knot of its stored
