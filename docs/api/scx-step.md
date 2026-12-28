@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 833 (833 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 838 (838 with a doc comment)
 
 ### Entry-point functions
 
@@ -686,8 +686,12 @@
 | `Mesh::new` | `fn new(name: impl Into<String>, positions: Vec<Point3>, faces: Vec<MeshFace>) -> Self` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The mesh of `faces` on `positions`, named `name`, for the first part. |
 | `Mesh::of_body` | `fn of_body(name: impl Into<String>, part: usize, body: usize, positions: Vec<Point3>, triangles: impl IntoIterator<Item = (FaceId, [u32; 3], [Vec3; 3])>) -> Self` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The mesh of body `body` of part `part`, as a tessellation of the body gives it: each triangle with its face and the normals at its corners. |
 | `Mesh::of_import` | `fn of_import(imported: &ImportedMesh, part: usize) -> Option<Self>` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | A mesh a file gave, for part `part`, with its names, colours, normals and first layer; `None` where it did not read or has no triangles. |
+| `Mesh::of_import_with_links` | `fn of_import_with_links(imported: &ImportedMesh, part: usize, links: &MeshLinks) -> Option<(Self, Vec<UnresolvedMeshLink>)>` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | Like `Self::of_import`, with the links the caller can carry to the same edition. |
 | `scx_step::write::MeshFace` | `struct MeshFace` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | A face of a `Mesh`. |
 | `MeshFace::new` | `fn new(triangles: Vec<[u32; 3]>) -> Self` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The face of `triangles`, with nothing else said of it. |
+| `scx_step::write::MeshLinks` | `struct MeshLinks` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | The caller's correspondence between exact STEP entities and the bodies and faces of one output part. |
+| `MeshLinks::add_body` | `fn add_body(&mut self, entity: u64, body: usize, layout: &super::Layout<'_>)` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | Map an exact solid or shell named by `ImportedMesh::link` to its body index in the part. |
+| `MeshLinks::add_face` | `fn add_face(&mut self, entity: u64, body: usize, face: FaceId)` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | Map an exact face to its body index and face in that body. For an unchanged body the entity and face pairs are `Built::faces`. |
 | `scx_step::write::MeshValidation` | `struct MeshValidation` | [meshes.rs](../../crates/scx-step/src/write/validation/meshes.rs) | The validation properties a part's meshes have together, in millimetres. |
 | `scx_step::write::Need` | `struct Need` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | Something a file holds that edition 1 of AP242 does not. |
 | `scx_step::write::NetPlace` | `struct NetPlace` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A net among those handed in with a write. |
@@ -714,6 +718,7 @@
 | `scx_step::write::StyleFault` | `enum StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | Why an `OccurrenceStyle` cannot be written. |
 | `scx_step::write::Target` | `enum Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | What an identifier is handed in for. |
 | `scx_step::write::Unnamed` | `struct Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A record written that something named where it was read, and does not here: that has entities of its own in the file, as a tolerance has a shape aspect of its own. |
+| `scx_step::write::UnresolvedMeshLink` | `struct UnresolvedMeshLink` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | One relationship the converted mesh could not carry. Both numbers are from the input file. |
 | `scx_step::write::Unwritable` | `enum Unwritable` | [error.rs](../../crates/scx-step/src/write/error.rs) | A curve or surface kind that has no form in the file. |
 | `scx_step::write::Validation` | `struct Validation` | [validation.rs](../../crates/scx-step/src/write/validation.rs) | The validation properties a part's bodies have, in millimetres. |
 | `scx_step::write::WriteOptions` | `struct WriteOptions` | [write.rs](../../crates/scx-step/src/write.rs) | What the caller decides about a write. Every field starts at the default of the file the kernel stands behind. |
@@ -1148,6 +1153,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::Mesh` | `Mesh` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::MeshCause` | `MeshCause` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::MeshFace` | `MeshFace` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::MeshLinks` | `MeshLinks` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::MeshValidation` | `MeshValidation` | [meshes.rs](../../crates/scx-step/src/write/validation/meshes.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Need` | `Need` | [edition.rs](../../crates/scx-step/src/write/edition.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::NetCause` | `NetCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
@@ -1168,6 +1174,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::Target` | `Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unnamed` | `Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unreadable` | `Unreadable` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::UnresolvedMeshLink` | `UnresolvedMeshLink` | [mesh.rs](../../crates/scx-step/src/write/mesh.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unwritable` | `Unwritable` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Validation` | `Validation` | [validation.rs](../../crates/scx-step/src/write/validation.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::WriteError` | `WriteError` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
