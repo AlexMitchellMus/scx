@@ -28,7 +28,7 @@ use scx_brep::op::PlainCx;
 use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
 use scx_check::{Class, Contacts, Scope};
 use scx_make::cylinder;
 use scx_mass::{RelAccuracy, area, volume};
@@ -653,5 +653,174 @@ fn both_outlines_of_the_slot_round_in_one_call() {
         let b = both_rims(&body, 12., r, Proofs::Prove).unwrap_or_else(|e| panic!("r={r}: {e:?}"));
         let a = r * r * (1. - PI / 4.);
         close(vol(&b), (160. + 64. * PI) * 12. - (80. + 32. * PI) * a);
+    }
+}
+
+/// What a round of radius `r` (`chamfer`: a chamfer of `r`) takes off the rim of radius `rim`, the
+/// material `side` of it (-1 inside the rim, 1 outside): the corner's area by its centroid's circle.
+fn off_rim(rim: f64, side: f64, r: f64, chamfer: bool) -> f64 {
+    let (area, moment) = if chamfer {
+        (r * r / 2.0, r * r * r / 6.0)
+    } else {
+        // a square less a quadrant, about the wall
+        (
+            r * r * (1.0 - PI / 4.0),
+            r * r * r * (0.5 - PI / 4.0 + 1.0 / 3.0),
+        )
+    };
+    2.0 * PI * (rim * area + side * moment)
+}
+
+fn size(r: f64, chamfer: bool) -> (Size, Section) {
+    if chamfer {
+        (Size::Chamfer(Chamfer::Equal(mm(r))), Section::Chord)
+    } else {
+        (Size::Radius(mm(r)), Section::Circle)
+    }
+}
+
+/// PR #1028: which loop's edges stay follows the order asked; the shape does not in these cases: unequal rounds and
+/// chamfers that share the wall of 4, either rim first, in one ask and one after the other. The
+/// rails are new edges, so none is told as a piece of an old one, and both rims are gone.
+#[test]
+fn rounds_and_chamfers_meet_at_turned_seams_in_any_order() {
+    let body = drilled(0., 37.);
+    let rims = [14., 10.].map(|r| rim(&body, r, 10.));
+    for (out, inn) in [
+        ((1.5, false), (2.5, true)),
+        ((3., true), (1., false)),
+        ((1., true), (3., true)),
+        ((0.5, false), (3.5, false)),
+    ] {
+        let want = 960. * PI - off_rim(14., -1., out.0, out.1) - off_rim(10., 1., inn.0, inn.1);
+        let asks = [(14., out), (10., inn)].map(|(r, (s, chamfer))| {
+            let (size, section) = size(s, chamfer);
+            BlendAsk {
+                edges: rim(&body, r, 10.),
+                size,
+                section,
+            }
+        });
+        let [a, b] = asks;
+        for (asks, one) in [
+            (vec![a.clone(), b.clone()], true),
+            (vec![b.clone(), a.clone()], true),
+            (vec![a.clone(), b.clone()], false),
+            (vec![b, a], false),
+        ] {
+            let what = format!("{out:?} {inn:?} {one}");
+            let made = if one {
+                let done = run(&body, &asks).done;
+                let edges = &done.changes.edges;
+                for e in rim(&done.body, 14. - out.0, 10.) {
+                    let from = edges.origins(e).unwrap();
+                    assert!(
+                        !from.iter().any(|o| matches!(o, Origin::Edge(_))),
+                        "{what}: {from:?}"
+                    );
+                }
+                for &e in rims.iter().flatten() {
+                    assert!(edges.kept(e).is_empty(), "{what}");
+                }
+                done.body
+            } else {
+                // the first leaves the other rim as it was, so its ask still names it
+                let first = run(&body, &asks[..1]).done.body;
+                run(&first, &asks[1..]).done.body
+            };
+            sound(&made);
+            close(vol(&made), want);
+            assert_eq!(made.faces().len(), 5, "{what}");
+            assert_eq!(rim(&made, 14. - out.0, 10.).len(), 2, "{what}");
+        }
+    }
+}
+
+/// A wall wider than the two rounds by a gap: under what two edges are one within, the ring goes at
+/// turned seams as at one seam; past it the flat annulus stays. The full check holds either.
+#[test]
+fn a_ring_goes_by_its_width_and_not_by_its_seams() {
+    for (gap, faces) in [
+        (1e-7, 5),
+        (9e-6, 5),
+        (1.5e-5, 5),
+        (2.5e-5, 6),
+        (1e-4, 6),
+        (1e-3, 6),
+    ] {
+        for inner in [0., 37.] {
+            let body = drilled(0., inner);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let r = 2. - gap / 2.;
+                let b = both_rims(&body, 10., r, proofs)
+                    .unwrap_or_else(|e| panic!("{gap:e} {inner} {proofs:?}: {e:?}"));
+                assert_eq!(b.faces().len(), faces, "{gap:e} {inner} {proofs:?}");
+                close(
+                    vol(&b),
+                    960. * PI - off_rim(14., -1., r, false) - off_rim(10., 1., r, false),
+                );
+            }
+        }
+    }
+}
+
+/// Row `PF10289` at turned seams (PR #1028, review 1359Y): a ring as wide as the reach, and one not
+/// told from it a million millimetres out, goes as it does at one seam, whichever rim's edges are
+/// kept, in one ask and one after the other. Each vertex left the ring's width off what now ends
+/// there records it where that is not proved within the 2e-5 any vertex is allowed.
+#[test]
+fn a_ring_as_wide_as_the_reach_goes_at_turned_seams() {
+    use scx_testkit::relations::{Outcome, equivariant, far};
+    for inner in [0., 37.] {
+        let body = drilled(0., inner);
+        for (gap, faces) in [(1.9e-5, 5), (2e-5, 5), (2.1e-5, 6)] {
+            let r = 2. - gap / 2.;
+            let ask = |x: f64| BlendAsk {
+                edges: rim(&body, x, 10.),
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            for (first, second) in [(14., 10.), (10., 14.)] {
+                let asks = [ask(first), ask(second)];
+                for one in [true, false] {
+                    let what = format!("{inner} {gap:e} {first} {one}");
+                    let made = |body: &Brep| {
+                        if one {
+                            run(body, &asks).done.body
+                        } else {
+                            let made = run(body, &asks[..1]).done.body;
+                            run(&made, &asks[1..]).done.body
+                        }
+                    };
+                    let b = made(&body);
+                    sound(&b);
+                    let doc = Document::default();
+                    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full);
+                    let found = found.unwrap();
+                    assert!(found.is_clean(), "{what}: {found:?}");
+                    assert_eq!(b.faces().len(), faces, "{what}");
+                    let kept: Vec<f64> = b
+                        .vertices()
+                        .filter_map(|v| v.accuracy().map(|r| r.acc.length().mm()))
+                        // the drilled body's own, a rounding
+                        .filter(|w| *w > 1e-9)
+                        .collect();
+                    if faces == 5 && gap > 1.95e-5 {
+                        assert!(
+                            matches!(kept[..], [w] if w > gap && w < gap + 1e-13),
+                            "{what}: {kept:?}"
+                        );
+                    } else {
+                        assert!(kept.is_empty(), "{what}: {kept:?}");
+                    }
+                    close(
+                        vol(&b),
+                        960. * PI - off_rim(14., -1., r, false) - off_rim(10., 1., r, false),
+                    );
+                    let there = equivariant(&body, &far(), |x, _| Ok(made(x)));
+                    assert!(matches!(there, Outcome::Holds), "{what}: {there:?}");
+                }
+            }
+        }
     }
 }

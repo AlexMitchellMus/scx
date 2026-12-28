@@ -36643,21 +36643,24 @@ impl Insert<'_> {
             return Ok(());
         }
         let mut rings = core::mem::take(&mut self.rings);
+        ring::pay(rings.len() + new_edges.len(), budget, self.stop)?;
         rings.sort_unstable();
         rings.dedup();
+        let mut made: BTreeSet<EdgeId> = new_edges.iter().copied().collect();
         for face in rings {
-            budget.charge(1)?;
+            ring::pay(1 + self.gone.len(), budget, self.stop)?;
             if self.gone.contains(&face) {
                 continue;
             }
             let Some(pair) = self.ring_pair(face) else {
-                self.arc_ring(face, corners, touched, new_edges, budget)?;
+                self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;
                 continue;
             };
+            let news: Vec<EdgeId> = pair.into_iter().filter(|e| made.contains(e)).collect();
             if !self
                 .on_one_curve(pair, budget)?
                 .ok_or(InsertError::OneCurve { face })?
-                || self.strip_stands(face, pair, new_edges, budget)?
+                || self.strip_stands(face, pair, &news, budget)?
             {
                 continue;
             }
@@ -36666,7 +36669,7 @@ impl Insert<'_> {
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(ring);
             };
-            let mut moved = None;
+            let mut left = a;
             if a != b {
                 let at = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
                 let (Some(pa), Some(pb)) = (at(a), at(b)) else {
@@ -36682,7 +36685,7 @@ impl Insert<'_> {
                     _ => 0.0,
                 };
                 if !((pa - pb).length() <= self.reach + more) {
-                    self.arc_ring(face, corners, touched, new_edges, budget)?;
+                    self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;
                     // Already proved a ring of no width. If the pieces did not match,
                     // leaving the face standing is not an option.
                     if !self.gone.contains(&face) {
@@ -36690,12 +36693,12 @@ impl Insert<'_> {
                     }
                     continue;
                 }
-                let [keep, gone] = self.survivor([a, b], corners);
-                let ends = self.ends_at(gone, budget)?;
+                let [keep, gone] = self.survivor_paid([a, b], corners, budget)?;
+                self.pay_merge(budget)?;
                 self.merge_vertex(gone, keep)?;
-                moved = Some((keep, ends));
+                left = keep;
             }
-            let [keep, gone] = outlives(pair, new_edges);
+            let [keep, gone] = outlives(pair, &news);
             self.draft
                 .remove_face(face)
                 .ok_or(InsertError::Loop { face })?;
@@ -36703,25 +36706,27 @@ impl Insert<'_> {
             let beside = self.join_edge(face, gone, keep, budget)?;
             touched.extend(beside);
             new_edges.push(keep);
-            if let Some((at, ends)) = moved {
-                self.cover_moved(at, &ends).ok_or(ring)?;
-            }
+            made.insert(keep);
+            self.cover_ring(face, &BTreeSet::from([left]), budget)?;
         }
         Ok(())
     }
 
-    /// The ends of edges at vertex `v`, each edge of the draft walked at a unit of `budget`.
+    /// The ends of edges at the vertices `at`, each edge of the draft walked at a unit of `budget`.
     fn ends_at(
         &self,
-        v: VertexId,
+        at: &BTreeSet<VertexId>,
         budget: &mut Budget,
     ) -> Result<Vec<(EdgeId, Which)>, InsertError> {
         let mut ends = Vec::new();
         for e in self.draft.edges() {
             budget.charge(1)?;
             self.stop.check().map_err(|_| InsertError::Stopped)?;
-            let at = e.ends().into_iter().zip([Which::Start, Which::End]);
-            ends.extend(at.filter(|(w, _)| *w == v).map(|(_, end)| (e.id(), end)));
+            let both = e.ends().into_iter().zip([Which::Start, Which::End]);
+            ends.extend(
+                both.filter(|(w, _)| at.contains(w))
+                    .map(|(_, end)| (e.id(), end)),
+            );
         }
         Ok(ends)
     }
@@ -36760,7 +36765,14 @@ impl Insert<'_> {
     /// each face it would be put on (row `PF7192`). Else, as read:
     /// - each new edge's ends merge with the old vertices within the reach ([`Insert::survivor`]);
     /// - a new edge is cut at each old vertex left inside it, and an old one at each new vertex;
-    /// - each new piece merges with the old one along it ([`Insert::merge_edge`]), the old edge kept.
+    /// - each new piece merges with the old one along it ([`Insert::merge_edge`]), the old edge kept;
+    /// - each vertex left records how far off it the ends there stand ([`Insert::cover_ring`]).
+    ///
+    /// Where both loops are new (both rims of a tube rounded in one ask) the loop with the first-made
+    /// edge stands for the old side ([`ring::Sides::of`]), so the order asked can choose which edges,
+    /// and which of the two rims' curves, are kept.
+    ///
+    /// Every walk of a list is paid for and polled before it is made ([`ring::pay`]).
     ///
     /// # Errors
     ///
@@ -36772,90 +36784,141 @@ impl Insert<'_> {
         corners: &[VertexId],
         touched: &mut Vec<FaceId>,
         new_edges: &mut Vec<EdgeId>,
+        made: &mut BTreeSet<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
             return Ok(());
         };
-        let mut edges: Vec<EdgeId> = rec
-            .loops
-            .iter()
-            .flat_map(|l| l.uses.iter().map(|u| u.edge))
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let (mut new, mut old): (Vec<EdgeId>, Vec<EdgeId>) =
-            edges.iter().partition(|e| new_edges.contains(e));
-        // When both rims are rounded in one ask, both loops are new rails. Keep
-        // the loop with the first-made edge, as outlives does for a closed pair.
-        // Each edge must belong to just one side, once. RingReader still proves
-        // the match and checks the receiving faces before any cut or merge.
-        if old.is_empty()
-            && let [a, b] = rec.loops.as_slice()
-            && a.uses.len() + b.uses.len() == edges.len()
-            && let Some(&first) = edges.first()
-        {
-            let keep = if a.uses.iter().any(|u| u.edge == first) {
-                a
-            } else {
-                b
-            };
-            (old, new) = edges
-                .iter()
-                .partition(|&&e| keep.uses.iter().any(|u| u.edge == e));
-        }
+        let Some(sides) = ring::Sides::of(rec, made, budget, self.stop)? else {
+            return Ok(());
+        };
         let reader = ring::RingReader {
             draft: &*self.draft,
             face,
-            survivor: &|pair| self.survivor(pair, corners),
+            survivor: &|pair, budget| self.survivor_paid(pair, corners, budget),
             apart: &|[p, q], budget| {
-                self.told_apart(
-                    [self.beside_over(p.0, p.1), self.beside_over(q.0, q.1)],
-                    budget,
-                )
+                let pair = [
+                    self.beside_over(p.0, p.1, budget)?,
+                    self.beside_over(q.0, q.1, budget)?,
+                ];
+                self.told_apart(pair, budget)
             },
             reach: self.reach,
             res: self.res,
             stop: self.stop,
         };
-        let Some(taken) = reader.read(&new, &old, budget)? else {
+        let Some(taken) = reader.read(&sides.new, &sides.old, budget)? else {
             return Ok(());
         };
         for [keep, gone] in taken.merges {
+            self.pay_merge(budget)?;
             self.merge_vertex(gone, keep)?;
         }
         // from the far end, so an edge keeps the piece at its start
-        let mut pieces: Vec<(ring::Piece, EdgeId)> = Vec::new();
+        let mut pieces: BTreeMap<ring::Piece, EdgeId> = BTreeMap::new();
         for ring::Cuts { edge, at } in taken.cuts {
             for (nth, &(t, v)) in at.iter().enumerate().rev() {
+                self.pay_uses(edge, budget)?;
                 let (mid, piece) = self
                     .draft
                     .split_edge(edge, t)
                     .map_err(|_| InsertError::Ring { face })?;
+                self.pay_merge(budget)?;
                 self.merge_vertex(mid, v)?;
-                pieces.push((ring::Piece { edge, nth: nth + 1 }, piece));
-                if new_edges.contains(&edge) {
+                pieces.insert(ring::Piece { edge, nth: nth + 1 }, piece);
+                if made.contains(&edge) {
                     new_edges.push(piece);
+                    made.insert(piece);
                 } else {
                     self.pieces.push((edge, piece));
                 }
             }
         }
-        let made = |p: ring::Piece| pieces.iter().find(|x| x.0 == p).map_or(p.edge, |x| x.1);
+        let piece = |p: ring::Piece| pieces.get(&p).copied().unwrap_or(p.edge);
         self.draft
             .remove_face(face)
             .ok_or(InsertError::Loop { face })?;
         self.gone.push(face);
-        for [n, o] in taken.pairs {
-            let (gone, keep) = (made(n), made(o));
+        let mut left: BTreeSet<VertexId> = BTreeSet::new();
+        for &[n, o] in &taken.pairs {
+            let (gone, keep) = (piece(n), piece(o));
+            self.pay_uses(gone, budget)?;
             let beside = self.merge_edge(face, gone, keep, budget)?;
             touched.extend(beside);
-            new_edges.retain(|&e| e != gone);
-            if !new_edges.contains(&keep) {
+            made.remove(&gone);
+            if made.insert(keep) {
                 new_edges.push(keep);
+            }
+            left.extend(
+                self.draft
+                    .edge(keep)
+                    .into_iter()
+                    .flat_map(scx_brep::Edge::ends),
+            );
+        }
+        ring::pay(new_edges.len() + taken.pairs.len(), budget, self.stop)?;
+        let gone: BTreeSet<EdgeId> = taken.pairs.iter().map(|p| piece(p[0])).collect();
+        new_edges.retain(|e| !gone.contains(e));
+        self.cover_ring(face, &left, budget)
+    }
+
+    /// [`Insert::cover_moved`] at the vertices `left` of the ring `face` that went, of every end there:
+    /// a seam that ended on the other rim, and a piece that took another's place, are the ring's
+    /// width off. So they are too where the two rails were given one vertex when they were made.
+    fn cover_ring(
+        &mut self,
+        face: FaceId,
+        left: &BTreeSet<VertexId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let mut at: BTreeMap<VertexId, Vec<(EdgeId, Which)>> = BTreeMap::new();
+        for (e, end) in self.ends_at(left, budget)? {
+            let ends = self.draft.edge(e).map(scx_brep::Edge::ends);
+            let [start, stop] = ends.ok_or(InsertError::Ring { face })?;
+            let v = if end == Which::Start { start } else { stop };
+            at.entry(v).or_default().push((e, end));
+        }
+        for (v, ends) in at {
+            ring::pay(ends.len(), budget, self.stop)?;
+            self.cover_moved(v, &ends)
+                .ok_or(InsertError::Ring { face })?;
+        }
+        Ok(())
+    }
+
+    /// Pays for one [`Insert::merge_vertex`], which walks the draft's edges and the new vertices.
+    fn pay_merge(&self, budget: &mut Budget) -> Result<(), InsertError> {
+        let steps = self.draft.edges().len() + self.verts.len();
+        ring::pay(steps, budget, self.stop)
+    }
+
+    /// Pays for one walk of the uses of the faces edge `e` bounds, which cutting it or putting
+    /// another in its place takes.
+    fn pay_uses(&self, e: EdgeId, budget: &mut Budget) -> Result<(), InsertError> {
+        for fin in self
+            .draft
+            .edge(e)
+            .into_iter()
+            .flat_map(scx_brep::Edge::fins)
+        {
+            let loops = self.draft.face(fin.face).map(|f| &f.record().loops);
+            for l in loops.into_iter().flatten() {
+                ring::pay(1 + l.uses.len(), budget, self.stop)?;
             }
         }
         Ok(())
+    }
+
+    /// [`Insert::survivor`], its walks of `corners` and of the new vertices paid for.
+    fn survivor_paid(
+        &self,
+        pair: [VertexId; 2],
+        corners: &[VertexId],
+        budget: &mut Budget,
+    ) -> Result<[VertexId; 2], InsertError> {
+        ring::pay(2 * (corners.len() + self.verts.len()), budget, self.stop)?;
+        Ok(self.survivor(pair, corners))
     }
 
     /// The two closed edges of `face` where it has exactly two loops of one use each.
@@ -36904,7 +36967,9 @@ impl Insert<'_> {
     // perf: one station and one point-to-curve gap per span of a rail left beside an edge with
     // its ends, up to the first that proves them apart (row PF6410)
     fn rail_apart(&self, pair: [EdgeId; 2], budget: &mut Budget) -> Result<bool, InsertError> {
-        self.told_apart(pair.map(|e| self.beside(e)), budget)
+        let [p, q] = pair;
+        let pair = [self.beside(p, budget)?, self.beside(q, budget)?];
+        self.told_apart(pair, budget)
     }
 
     /// [`Insert::rail_apart`] of two edges, or stretches of them, as they stand.
@@ -36930,28 +36995,43 @@ impl Insert<'_> {
     }
 
     /// What is known of where edge `e` stands: a rail's trace, or the body's own edge.
-    fn beside(&self, e: EdgeId) -> Option<Beside<'_>> {
-        let EdgeShape::Curve { interval, .. } = &self.draft.edge(e)?.geometry().shape else {
-            return None;
-        };
-        self.beside_over(e, *interval)
+    fn beside(&self, e: EdgeId, budget: &mut Budget) -> Result<Option<Beside<'_>>, InsertError> {
+        match self.draft.edge(e).map(|x| &x.geometry().shape) {
+            Some(EdgeShape::Curve { interval, .. }) => self.beside_over(e, *interval, budget),
+            _ => Ok(None),
+        }
     }
 
-    /// [`Insert::beside`] of the stretch `over` of edge `e`.
-    fn beside_over(&self, e: EdgeId, over: Extent1d) -> Option<Beside<'_>> {
-        let EdgeShape::Curve { curve, .. } = &self.draft.edge(e)?.geometry().shape else {
-            return None;
+    /// [`Insert::beside`] of the stretch `over` of edge `e`. Each list is paid for as it is walked.
+    fn beside_over(
+        &self,
+        e: EdgeId,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<Beside<'_>>, InsertError> {
+        let shape = self.draft.edge(e).map(|x| &x.geometry().shape);
+        let Some(EdgeShape::Curve { curve, .. }) = shape else {
+            return Ok(None);
         };
+        ring::pay(self.railed.len(), budget, self.stop)?;
         if let Some(&(_, chain, edge, rail)) = self.railed.iter().find(|x| x.0 == e) {
-            let trace = self.plan.chains().get(chain)?.trace()?;
-            let run = trace.runs().iter().find(|run| run.covers(edge))?;
-            return Some(Beside::rail(curve, over, run, rail));
+            let Some(trace) = self.plan.chains().get(chain).and_then(|c| c.trace()) else {
+                return Ok(None);
+            };
+            ring::pay(trace.runs().len(), budget, self.stop)?;
+            let run = trace.runs().iter().find(|run| run.covers(edge));
+            return Ok(run.map(|run| Beside::rail(curve, over, run, rail)));
         }
         let mut old = e;
-        while let Some(&(from, _)) = self.pieces.iter().find(|x| x.1 == old) {
+        loop {
+            ring::pay(self.pieces.len(), budget, self.stop)?;
+            let Some(&(from, _)) = self.pieces.iter().find(|x| x.1 == old) else {
+                break;
+            };
             old = from;
         }
-        Beside::kept(curve, over, self.body, self.body.edge(old)?)
+        let old = self.body.edge(old);
+        Ok(old.and_then(|old| Beside::kept(curve, over, self.body, old)))
     }
 
     /// [`Insert::coincident`] to `within` in place of the reach: two pieces of rails that
@@ -46135,6 +46215,12 @@ mod ring_rim_tests {
 
     /// A face on `surface`, a loop of one use each.
     fn face(draft: &mut Draft, surface: Surface, loops: &[(EdgeId, Sense)]) {
+        let loops: Vec<_> = loops.iter().map(|&(e, way)| (vec![e], way)).collect();
+        looped(draft, surface, &loops);
+    }
+
+    /// A face on `surface`, a loop of the edges of each of `loops` in turn.
+    fn looped(draft: &mut Draft, surface: Surface, loops: &[(Vec<EdgeId>, Sense)]) -> FaceId {
         let region = draft.add_region(true).unwrap();
         let shell = draft.add_shell(ShellRecord::new(region)).unwrap();
         let line = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
@@ -46142,10 +46228,186 @@ mod ring_rim_tests {
             curve: Curve2::Line(line),
             interval: Extent1d::new(0.0, 1.0).unwrap(),
         };
-        let one = |&(e, way)| LoopRecord::new(vec![EdgeUse::new(e, way, geom.clone())]);
+        let one = |(edges, way): &(Vec<EdgeId>, Sense)| {
+            let uses = edges.iter().map(|&e| EdgeUse::new(e, *way, geom.clone()));
+            LoopRecord::new(uses.collect())
+        };
         let loops = loops.iter().map(one).collect();
         let face = FaceRecord::new(surface, [shell; 2], loops);
-        draft.add_face(face).unwrap();
+        draft.add_face(face).unwrap()
+    }
+
+    /// The circle of `r` about the origin in `n` arcs from the angle `from`.
+    fn arcs(draft: &mut Draft, r: f64, n: u32, from: f64) -> Vec<EdgeId> {
+        let circle = Circle::new(at(0.0), mm(r), Sense::Forward).unwrap();
+        let angle = |k: u32| from + TAU * f64::from(k) / f64::from(n);
+        let ends: Vec<VertexId> = (0..n)
+            .map(|k| VertexRecord::new(circle.point(angle(k))))
+            .map(|v| draft.add_vertex(v).unwrap())
+            .collect();
+        let edge = |k: u32| {
+            let shape = EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval: Extent1d::new(angle(k), angle(k + 1)).unwrap(),
+            };
+            let [a, b] = [k, (k + 1) % n].map(|k| ends[usize::try_from(k).unwrap()]);
+            draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap()
+        };
+        (0..n).map(edge).collect()
+    }
+
+    /// A ring in `z = 0` between two rims in `n` arcs each, half an arc turned against each other,
+    /// both new, and `others` new edges elsewhere.
+    struct Turned {
+        draft: Draft,
+        top: FaceId,
+        new: Vec<EdgeId>,
+    }
+
+    impl Turned {
+        fn new(radii: [f64; 2], n: u32, others: u32) -> Self {
+            let mut draft = Draft::new();
+            let half = PI / f64::from(n);
+            let rims = [(radii[0], 0.0), (radii[1], half)]
+                .map(|(r, from)| (arcs(&mut draft, r, n, from), r));
+            let mut new: Vec<EdgeId> = rims.iter().flat_map(|(e, _)| e.clone()).collect();
+            for k in 0..others {
+                new.push(rim(&mut draft, 0.0, 100.0 + f64::from(k), 0.0).0);
+            }
+            let [a, b] = [&rims[0].0, &rims[1].0].map(Clone::clone);
+            let top = looped(
+                &mut draft,
+                Surface::Plane(Plane::new(at(0.0))),
+                &[(a, Sense::Forward), (b, Sense::Reversed)],
+            );
+            for ((edges, r), way) in rims.into_iter().zip([Sense::Reversed, Sense::Forward]) {
+                let wall = Cylinder::new(at(0.0), mm(r), Sense::Forward).unwrap();
+                looped(&mut draft, Surface::Cylinder(wall), &[(edges, way)]);
+            }
+            Self { draft, top, new }
+        }
+
+        /// [`Insert::rings`] of the ring within `limit`, its stop set after `looks` of them: the
+        /// answer, whether the ring still stands, and what it took.
+        fn rings(
+            &self,
+            limit: u64,
+            looks: Option<usize>,
+        ) -> (Result<(), InsertError>, bool, u64, Vec<EdgeId>) {
+            let (mut draft, stop) = (self.draft.clone(), Stop::new());
+            let (mut touched, mut new) = (Vec::new(), self.new.clone());
+            let mut budget = Budget::new(limit);
+            let got = over(&mut draft, &stop, |ins| {
+                ins.rings = vec![self.top];
+                let mut run = || ins.rings(&[], &mut touched, &mut new, &mut budget);
+                match looks {
+                    Some(looks) => ring::tests::stopped_after(&stop, looks, run),
+                    None => run(),
+                }
+            });
+            (got, draft.face(self.top).is_some(), budget.used(), new)
+        }
+
+        /// Runs the ring under every stop and a range of short budgets: each ends it by name, up to
+        /// what the whole run takes. How many times it looks.
+        fn told_at_every_walk(&self, whole: &Result<(), InsertError>) -> usize {
+            let (got, _, used, _) = self.rings(u64::MAX, None);
+            assert_eq!(format!("{got:?}"), format!("{whole:?}"));
+            for k in 0..64 {
+                let limit = used * k / 64;
+                let (short, ..) = self.rings(limit, None);
+                // by the budget or by a gap search's share of what was left of it
+                let ran_out = matches!(short, Err(InsertError::Exhausted(_)));
+                assert!(ran_out, "{limit} of {used}: {short:?}");
+            }
+            assert_eq!(
+                format!("{:?}", self.rings(used, None).0),
+                format!("{whole:?}")
+            );
+            let mut looks = 0;
+            loop {
+                let (cut, ..) = self.rings(u64::MAX, Some(looks));
+                if !matches!(cut, Err(InsertError::Stopped)) {
+                    assert_eq!(format!("{cut:?}"), format!("{whole:?}"), "after {looks}");
+                    return looks;
+                }
+                looks += 1;
+            }
+        }
+    }
+
+    /// PR #1028, review 1359Y: a ring between two new rims at different seams is cut and joined, and
+    /// a short budget or a stop that comes during any of its walks ends it by name.
+    #[test]
+    fn a_turned_ring_is_paid_for_at_every_walk() {
+        for n in [1, 2, 6] {
+            let ring = Turned::new([12.0; 2], n, 0);
+            let (got, stands, _, new) = ring.rings(u64::MAX, None);
+            assert_eq!(format!("{got:?}"), "Ok(())", "{n}");
+            assert!(!stands, "{n}");
+            // each rim's arcs cut in two, those of the first made kept
+            let first = &ring.new[..usize::try_from(n).unwrap()];
+            assert_eq!(new.len(), 2 * first.len(), "{n}");
+            assert!(first.iter().all(|e| new.contains(e)), "{n}");
+            assert!(ring.told_at_every_walk(&Ok(())) > 20 * first.len(), "{n}");
+        }
+    }
+
+    /// One arc that runs elsewhere than between its ends is found only at the last cuts: refused by
+    /// name, the ring as it was, and paid for as one that goes.
+    #[test]
+    fn a_late_mismatch_changes_nothing_and_is_paid_for() {
+        let mut ring = Turned::new([12.0; 2], 6, 0);
+        let (first, last) = (ring.new[6], ring.new[11]);
+        let shape = ring.draft.edge(first).unwrap().geometry().shape.clone();
+        ring.draft.edge_mut(last).unwrap().shape = shape;
+        let (got, stands, _, new) = ring.rings(u64::MAX, None);
+        assert!(
+            matches!(got, Err(InsertError::Ring { face }) if face == ring.top),
+            "{got:?}"
+        );
+        assert!(stands);
+        assert_eq!(new, ring.new);
+        assert!(ring.told_at_every_walk(&got) > 6);
+    }
+
+    /// Two rims in arcs a millimetre apart are no ring: left, for a cost in step with the arcs.
+    #[test]
+    fn a_ring_with_a_width_costs_no_more_than_its_arcs() {
+        let used = |n: u32| {
+            let ring = Turned::new([12.0, 11.0], n, 0);
+            let (got, stands, used, new) = ring.rings(u64::MAX, None);
+            assert!(got.is_ok() && stands && new == ring.new, "{n}: {got:?}");
+            assert!(ring.told_at_every_walk(&got) > 3, "{n}");
+            used
+        };
+        let [few, many] = [used(8), used(256)];
+        assert!(many <= 32 * few, "{few} {many}");
+    }
+
+    /// The new edges elsewhere are walked a few times in all, each time paid for first, between two
+    /// whole circles too: a budget under one walk of them changes nothing.
+    #[test]
+    fn unrelated_new_edges_are_paid_for() {
+        for n in [1, 4] {
+            let [none, many] = [0, 500].map(|k| Turned::new([12.0; 2], n, k));
+            let [(a, _, few, _), (b, stands, used, _)] =
+                [&none, &many].map(|x| x.rings(u64::MAX, None));
+            assert!(a.is_ok() && b.is_ok() && !stands, "{n}: {a:?} {b:?}");
+            // two walks of the list, and one of the draft's edges for each of the cuts and for the ends
+            assert!(used - few >= 500 * 2, "{n}: {few} {used}");
+            assert!(
+                used - few <= 500 * (3 + 2 * u64::from(n)),
+                "{n}: {few} {used}"
+            );
+            let (short, stands, _, new) = many.rings(499, None);
+            assert!(
+                matches!(short, Err(InsertError::Exhausted(_))),
+                "{n}: {short:?}"
+            );
+            assert!(stands && new == many.new, "{n}");
+            many.told_at_every_walk(&Ok(()));
+        }
     }
 
     /// Whether the rail of a ring in `z = 0` finds something at the other rim: a split, or a proof
@@ -46231,7 +46493,9 @@ mod ring_rim_tests {
                     (rims[0], rims[1])
                 };
                 over(&mut draft, &Stop::new(), |ins| {
-                    let ends = ins.ends_at(gone, &mut Budget::unlimited()).unwrap();
+                    let ends = ins
+                        .ends_at(&BTreeSet::from([gone]), &mut Budget::unlimited())
+                        .unwrap();
                     assert_eq!(ends.len(), 3, "both ends of its rim, and its seam's start");
                     ins.merge_vertex(gone, keep).unwrap();
                     ins.cover_moved(keep, &ends).unwrap();
@@ -46271,12 +46535,17 @@ mod ring_rim_tests {
         let stop = Stop::new();
         over(&mut draft, &stop, |ins| {
             let mut budget = Budget::new(501);
-            assert_eq!(ins.ends_at(v, &mut budget).unwrap().len(), 2);
+            assert_eq!(
+                ins.ends_at(&BTreeSet::from([v]), &mut budget)
+                    .unwrap()
+                    .len(),
+                2
+            );
             assert_eq!(budget.used(), 501);
-            let short = ins.ends_at(v, &mut Budget::new(500));
+            let short = ins.ends_at(&BTreeSet::from([v]), &mut Budget::new(500));
             assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
             stop.set();
-            let stopped = ins.ends_at(v, &mut Budget::unlimited());
+            let stopped = ins.ends_at(&BTreeSet::from([v]), &mut Budget::unlimited());
             assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
         });
     }
