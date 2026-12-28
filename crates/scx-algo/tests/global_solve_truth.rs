@@ -309,6 +309,35 @@ fn joins_that_skip_the_compared_pairs_give_the_answer_of_all_pairs() {
     assert!(longest > 100, "{longest}");
 }
 
+/// A join of a solution that was compared before removes it, and the solutions after it move up:
+/// the first one that was not compared is still compared. Here ranges of both directions make
+/// one from 6 down to 3. The point 7 is not in it. It is tighter than the ends of the range from
+/// 6 to 8, and splits it.
+#[test]
+fn a_point_still_splits_its_range_after_joins_before_it() {
+    let u = Contact::Unclassified;
+    let given = vec![
+        range(1e-9, 5.0, 0.0, 4.0, u),
+        range(0.0, 6.0, 1e-3, 4.0, u),
+        range(1e-3, 6.0, 0.0, 8.0, u),
+        point(1e-9, 7.0, u),
+        range(1e-3, 5.0, 1e-9, 3.0, u),
+    ];
+    let options = SolveOptions::new(Operation::Intersect, 1e-6);
+    let mut acc = Accumulator::with_solutions(options, given);
+    acc.add_sorted(
+        &range(1.0, 5.0, 1e-9, 6.0, u),
+        SortKey::ByAllParameters,
+        Join::Touching,
+    );
+    let ends: Vec<_> = acc
+        .solutions()
+        .iter()
+        .map(|s| (s.start().param(0), s.end().param(0)))
+        .collect();
+    assert_eq!(ends, [(6.0, 3.0), (6.0, 7.0), (7.0, 8.0)]);
+}
+
 /// A maximising search that knows no answer starts at 0 and a minimising one at infinity; a
 /// given incumbent is kept.
 #[test]
