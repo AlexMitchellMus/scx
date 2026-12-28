@@ -779,13 +779,16 @@ fn touch_stretches(
 }
 
 /// Row PF11295: the meetings `stretches` of a closed rail (one that ends at its own vertex) with an
-/// edge, each point meeting taken to the rail's end where the rail stays within `reach` of the edge
-/// from the one to the other. A rail that dips past the edge by less than that is one touch, read
-/// at its middle where the dip is inside the rail ([`Curve::meetings`]); one whose own vertex lies
-/// in the dip is met on either side of it instead, and its touch is at that vertex, as it is where
-/// the rail just reaches the edge there ([`Insert::touches_at_ends`]).
+/// edge, where one on either side of that vertex is joined to it by rail that stays within `reach`
+/// of the edge: both taken to the vertex. A rail that dips past the edge by less than that is one
+/// touch, read at its middle where the dip is inside the rail ([`Curve::meetings`]); one whose own
+/// vertex lies in the dip is met on either side of it instead, and its touch is at that vertex
+/// ([`Insert::touches_at_ends`]). A meeting on one side alone is a touch beside the vertex and stays
+/// where it was read.
+///
+/// perf: two feet a point meeting of a closed rail and one end.
 fn to_the_vertex(
-    stretches: Vec<Stretch>,
+    mut stretches: Vec<Stretch>,
     (rail, ri): (&Curve, Extent1d),
     (edge, over): (&Curve, Extent1d),
     reach: f64,
@@ -798,28 +801,37 @@ fn to_the_vertex(
         Err(CurveError::Stopped) => Err(InsertError::Stopped),
         Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
     };
-    let mut out = Vec::with_capacity(stretches.len());
-    for read in stretches {
+    // the first and the last along the rail are the two beside its vertex
+    let last = stretches.len().saturating_sub(1);
+    let mut drawn = [None; 2];
+    for (at, (i, end)) in drawn.iter_mut().zip([(0, ri.min()), (last, ri.max())]) {
+        let Some(read) = stretches.get(i).filter(|_| last > 0) else {
+            return Ok(stretches);
+        };
         let [from, to] = read.along[0];
-        let mut at = read;
-        if from == to {
-            for end in [ri.min(), ri.max()] {
-                if end != from
-                    && let Some((te, d)) = near(end)?
-                    && near(0.5 * (from + end))?.is_some()
-                {
-                    at = Stretch {
-                        along: [[end; 2], [te; 2]],
-                        gap: d,
-                        ..read
-                    };
-                    break;
-                }
+        if from == to
+            && from != end
+            && let Some((te, gap)) = near(end)?
+            && near(0.5 * (from + end))?.is_some()
+        {
+            *at = Some((
+                i,
+                Stretch {
+                    along: [[end; 2], [te; 2]],
+                    gap,
+                    ..*read
+                },
+            ));
+        }
+    }
+    if let [Some(a), Some(b)] = drawn {
+        for (i, to) in [a, b] {
+            if let Some(s) = stretches.get_mut(i) {
+                *s = to;
             }
         }
-        out.push(at);
     }
-    Ok(out)
+    Ok(stretches)
 }
 
 /// Row `PF8450`: whether samples alone say that the curves run together all over `on`, a stretch
