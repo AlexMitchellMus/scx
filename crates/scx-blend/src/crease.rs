@@ -2536,8 +2536,9 @@ fn off_its_plane(
 /// regions are the ones taken away where the first stations lie on the flat and the trace records
 /// two leaves: neither has end cuts to be parted at in [`all_apart`].
 ///
-/// On the line of centres the widths are `R - H - d` and `R - H + d`. Both walls are cylinders square
-/// to the face; [`walls_past`] says that they reach down past the rounds.
+/// On the line of centres the widths are `R - H - d` and `R - H + d`: at the thin end up to the radius
+/// and the resolution, where a rail that is off the flat only touches the other rim. Both walls are
+/// cylinders square to the face; [`walls_past`] says that they reach down past the rounds.
 fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
     let [a, b] = rounds else { return false };
     let Some(flat) = body.face(face) else {
@@ -2580,7 +2581,7 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     let radius = Ivl::from(r);
     r == s
         && thin.lo > zone
-        && thin.hi < (radius - margin).lo
+        && thin.hi < (radius + margin).lo
         && wide.lo > (radius + radius + margin).hi
         && (Ivl::from(outer.radius) - radius).lo > zone
 }
@@ -9023,7 +9024,8 @@ fn touched_walls(
                 continue;
             }
             let d = between(c.frame().origin(), t.centre).norm_squared().sqrt();
-            let touches = |far: Ivl| (d - far).lo <= tol && (d - far).hi >= -tol;
+            // twice the tolerance: a gap of exactly one, a last digit over, is still joined
+            let touches = |far: Ivl| (d - far).lo <= 2.0 * tol && (d - far).hi >= -2.0 * tol;
             // round one centre the rail misses the rim or runs along it
             let apart = d.lo > tol;
             if apart
@@ -13455,7 +13457,13 @@ mod tests {
         let (doc, settings) = (Document::default(), Settings::new());
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        for (off, touches) in [(9.5, true), (9.5 - 1e-6, true), (9.4, false), (9.6, false)] {
+        for (off, touches) in [
+            (9.5, true),
+            (9.5 - 1e-6, true),
+            (9.5 - 1e-5, true),
+            (9.4, false),
+            (9.6, false),
+        ] {
             let mut post = |x: f64, z: f64, r: f64, h: f64| {
                 let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
                 scx_make::cylinder(&f, mm(r), mm(h), &mut cx).unwrap().body

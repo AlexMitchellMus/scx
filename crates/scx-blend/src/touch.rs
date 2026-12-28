@@ -2162,7 +2162,7 @@ mod tests {
     use super::{
         Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, TouchError,
         Vec3, band_width_bound, in_corner_wedge, judge, lens, misses_line, one_circle, only_touch,
-        rail_in_band, reach_band_clear, runs_along, straight_band_clear,
+        rail_in_band, reach_band_clear, runs_along, straight_band_clear, whole_crossing,
     };
     use crate::unroll::Homing;
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
