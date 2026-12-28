@@ -1,16 +1,21 @@
-# Written for solidcorex.
 [package]
 name = "scx-cadir-model"
-description = "solidcorex layer 0: the neutral CAD model's data types and entity keys and its JSON form (plain data, string ids, carriers by kind), with no dependencies, so an application can write and read a model without linking the kernel"
+description = "scx's neutral CAD model: plain data types for bodies, faces, edges, curves and surfaces, and their JSON form. No kernel, no dependencies."
+readme = "README.md"
+repository = "https://github.com/tangency-labs/scx"
+keywords = ["cad", "brep", "step", "nurbs", "geometry"]
+categories = ["data-structures", "encoding"]
 edition.workspace = true
 license.workspace = true
-version.workspace = true
+# Its own version, not the workspace's: it moves when the types or the JSON form do (README.md,
+# "Versions").
+version = "0.1.0"
 rust-version.workspace = true
-publish.workspace = true
+# The only crate of the workspace that may be published. LICENSE and NOTICE are copies of the
+# root's, so that the package holds them. `cargo xtask lint` checks both.
+publish = ["crates-io"]
 
-# Standard library only (PF1645): the reader and writer stay in scx-cadir, which re-exports
-# every type here, so a non-scx kernel adapter can name `Model` without scx-step and the crates
-# below it. Its JSON form (`json`, PF4968) is written and read here with std alone.
+# The standard library only, so that an application can name the model without a kernel.
 [dependencies]
 
 [lints]

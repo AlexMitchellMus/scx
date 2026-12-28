@@ -90,6 +90,7 @@ Choose the operation the user called, not the crate where the fix will land.
 ### Extra labels
 
 - `good first issue`: small, with the place in the code named.
+- `needs recheck`: the text comes from our notes and may be out of date. Run the shape on today's `main` first. If it already works, say so on the issue and we close it.
 - `help wanted`: we would especially like someone else to take it.
 - `needs a maintainer`: needs files or context we can't share.
 - `duplicate`: another issue covers it; a comment links to the one we keep.

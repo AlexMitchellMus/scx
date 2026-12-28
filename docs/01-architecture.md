@@ -1254,7 +1254,9 @@ points (JUDGED):
   may come later as an optional dependency.
 - **Features** are few and additive, and none changes a result.
 - **Semver.**
-  - Every crate is `publish = false` until the app switch.
+  - Every crate is `publish = false` until the app switch, but `scx-cadir-model`: its types are
+    meant to be filled in by hand, so its structs keep public fields and a new field is a new
+    minor version.
   - At publication: fields are private or the type is `#[non_exhaustive]`, enums are
     `#[non_exhaustive]`, and traits are sealed except those meant for users (`SurfaceFn`, `CurveFn`,
     `EvalFunction`, `Carry`, `Executor`, `Trace`).
