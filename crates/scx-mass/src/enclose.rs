@@ -254,7 +254,9 @@ impl Piece<'_> {
     }
 
     /// The exact value of coordinate `k` (`0` for `u`, `1` for `v`) when the path holds it
-    /// constant: a line or join along the other coordinate, an angle line at rate zero.
+    /// constant: a line or join along the other coordinate, an angle line at rate zero, a
+    /// spline whose control points all have it. (A spline's derivative there, zero but for its
+    /// rounding, is times the integrand of a steep span wider than any split narrows.)
     fn level(&self, k: usize) -> Option<f64> {
         let pick = |p: Point2, d: Vec2| {
             let (o, r) = if k == 0 { (p.x, d.x) } else { (p.y, d.y) };
@@ -269,6 +271,12 @@ impl Piece<'_> {
                     AngleAxis::V => 0,
                 };
                 (k == other && a.rate() == 0.0).then_some(a.other())
+            }
+            // A rational one's points may be its homogeneous ones divided, and so rounded.
+            Path::Curve(Curve2::Nurbs(n)) if n.weights().is_none() => {
+                let mut held = n.points().iter().filter_map(|p| p.get(k).copied());
+                let first = held.next()?;
+                held.all(|x| x == first).then_some(first)
             }
             Path::Curve(_) => None,
         }
@@ -540,7 +548,7 @@ struct Cell {
     /// Whether the remainder asks for a split along `t` (else `s`).
     split_t: bool,
     /// Whether no split narrows it: the last along `t` left it as wide as it was, or it refines
-    /// no further and may hold a corner at no float ([`loose`]). See [`Engine::floored`].
+    /// no further and may hold a corner at no float ([`Corners`]). See [`Engine::floored`].
     stuck: bool,
 }
 
@@ -860,6 +868,13 @@ fn torn(s: &Surface, dir: Dir, x: Ivl) -> bool {
 /// width's powers).
 fn patches(s: &Surface, u: Ivl, v: Ivl) -> Option<Vec<Patch>> {
     if !(u.is_finite() && v.is_finite()) {
+        return None;
+    }
+    // The lines of a range of too many periods are not all told ([`net_lines`]).
+    let long = |axis, x: Ivl| {
+        (patch::copies(s, axis).period()).is_some_and(|p| (x.hi - x.lo) / p >= MAX_PATCHES as f64)
+    };
+    if long(ParamAxis::U, u) || long(ParamAxis::V, v) {
         return None;
     }
     let parts = |dir, x: Ivl| {
@@ -2465,9 +2480,11 @@ impl<'a> Engine<'a, '_> {
             let off = strays(past.off, past.turn, (past.step, hits), most, run, r, len);
             value = value + either_way(off, w);
         }
-        // perf: a second reading only where what the formula leaves out is most of the value.
+        // perf: a second reading only where what the formula leaves out is most of the value, and
+        // not in a start cell: most are a rounding wide, and one that is not is split.
         if past.off.hi != 0.0
-            && (!value.is_finite() || value.hi - value.lo > 2.0 * (own.hi - own.lo))
+            && (!value.is_finite()
+                || cell.depth > 0 && value.hi - value.lo > 2.0 * (own.hi - own.lo))
         {
             value = intersect(by_parts(memo)?, value);
         }
@@ -2676,8 +2693,8 @@ impl<'a> Engine<'a, '_> {
         Ok(true)
     }
 
-    /// Whether the trim of `c` runs along a line of its surface to a rounding, on either side of
-    /// it: one that only passes a line leaves it as it is split.
+    /// Whether the trim of `c` runs along a line of its surface to a rounding, on it or on either
+    /// side: one that only passes a line leaves it as it is split.
     fn on_a_line(&mut self, c: &Cell) -> bool {
         let (Kind::Span { face, .. } | Kind::Column { face, .. } | Kind::Strip { face, .. }) =
             c.kind;
@@ -2705,7 +2722,8 @@ impl<'a> Engine<'a, '_> {
                 let (a, b) = n.knot_vector(axis).ends();
                 b - a
             });
-            x.hi - x.lo <= 2.0 * scx_num::domain::cut_rounding(long, x.lo) && crosses(s, dir, x)
+            x.hi - x.lo <= 2.0 * scx_num::domain::cut_rounding(long, x.lo)
+                && crosses(s, dir, Ivl::new(x.lo.next_down(), x.hi.next_up()))
         };
         along(Dir::U, ParamAxis::U, u) || along(Dir::V, ParamAxis::V, v)
     }
@@ -2962,6 +2980,10 @@ fn overrun(s: &Surface, (u, v): (Ivl, Ivl), (du, dv): (Ivl, Ivl), slips: [f64; 2
     // The largest speeds on any patch, and the lines passed along each direction.
     let (mut fast, mut lines) = ([zero; 2], [zero; 2]);
     for q in &parts {
+        // perf: its own patch is read for its speeds alone, which only a slip asks for.
+        if slips == [0.0; 2] && q.u == own.u && q.v == own.v {
+            continue;
+        }
         let x = Ser::<SMALL>::var_t(padded(q.u, slips[0]), 2);
         let y = Ser::var_s(padded(q.v, slips[1]), 2);
         let there = patch::eval(s, &x, &y, q.near()).ok()?;
