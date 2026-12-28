@@ -449,7 +449,7 @@ mod tests {
     fn the_error_of_the_split_is_exact_to_the_ends_of_its_range() {
         let (least, most) = (p2(-966), 3.0 * p2(1020));
         let below = p2(996).next_down();
-        let mut r = crate::hash::Rng::new(0x5EED_0996);
+        let mut r = scx_base::hash::Rng::new(0x5EED_0996);
         let (mut low, mut high) = (0, 0);
         for i in 0..100_000 {
             // products near an end, with factors to the smallest normal and to `2^996`
@@ -492,7 +492,7 @@ mod tests {
     /// Below the range, the error of the split is not always exact, but it is small.
     #[test]
     fn the_error_of_the_split_stays_small_for_a_small_factor() {
-        let mut r = crate::hash::Rng::new(0x5EED_0900);
+        let mut r = scx_base::hash::Rng::new(0x5EED_0900);
         for _ in 0..100_000 {
             // each size from 0 to `2^-900`, subnormal numbers too, and from 0 to 1
             let a = f64::from_bits(r.next_u64() % (p2(-900).to_bits() + 1));
