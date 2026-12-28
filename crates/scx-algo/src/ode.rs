@@ -72,10 +72,10 @@
 //! regardless of the initial values (except its early return, which gives zero here).
 //! Scalar integration propagates failures from [`OdeIntegrator::integrate`] (WR-94), where
 //! upstream returns zero with success; an interval that is too short still returns zero
-//! without evaluating. A range with one infinite end, a range from minus to plus infinity and
-//! an infinite first step between two ends that differ are refused, where the pin returns
-//! zero with success (`bug:integral-to-infinity-read-as-zero`). Algorithm selection is
-//! ignored upstream. Disabled Romberg/Simpson and Bulirsch–Stoer paths are not exposed. No
+//! without evaluating. A range with one infinite end and a range from minus to plus infinity
+//! are refused, and an infinite first step is refused when the finite endpoints differ under
+//! `are_same`, where the pin returns zero with success
+//! (`bug:integral-to-infinity-read-as-zero`). Algorithm selection is ignored upstream. Disabled Romberg/Simpson and Bulirsch–Stoer paths are not exposed. No
 //! recursion; dimensions are bounded at 4096, steps at 1,000,000, and rejected step retries
 //! at 1024 to bound malformed caller input.
 //! Infinite error scales/accuracy retain their upstream behaviour. Not upstream:

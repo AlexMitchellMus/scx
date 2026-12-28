@@ -30,8 +30,8 @@ const ROUNDING: f64 = 1e-12;
 /// lengths, which overflow above about 1e61 and lose their digits below about 1e-61.
 const PLAIN: core::ops::RangeInclusive<f64> = 1e-60..=1e60;
 
-/// The radius below which its square has lost digits, or is 0: the ball is then measured again,
-/// by [`Ball::about`].
+/// The working radius (after any scale, also where there is none) below which its square has lost
+/// digits, or is 0: the ball is then measured again, by [`Ball::about`].
 const LEAST_SQUARED: f64 = 1e-145;
 
 /// The power of two that is near `size`, the largest coordinate, or 0 where the coordinates
@@ -67,8 +67,8 @@ impl Ball {
     /// first, to avoid overflow and underflow from the overall scale. `None` also when a
     /// coordinate of the centre or the radius is larger than [`f64::MAX`]. Below about 1e-307 a
     /// double has fewer digits, and the radius can be larger by up to three of the least doubles,
-    /// but not than that of the ball about the first point. Points that differ by less than about
-    /// 1e-145 of their largest coordinate have the ball about the first point.
+    /// but not than that of the ball about the first point. Where the radius that is worked with,
+    /// after that scale or without one, is below 1e-145, the ball is the one about the first point.
     #[must_use]
     pub fn enclosing(points: &[Point3]) -> Option<Ball> {
         // One block of memory: a list that grows point by point is slower.

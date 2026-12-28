@@ -211,8 +211,11 @@ that contributed no triangles. For several fields they look for a sign change
 of one field along another field's sampled zero surface. A sign change can
 add planes across the entire grid so both sides of each shared face agree.
 
-`max_probes` limits extra sample calls during this search. Set it to zero to
-skip the search. When it runs out, extraction continues with the planes found
+`max_probes` limits extra sample calls during this search, and only them: the
+work of the second pass is not in it. At a million probes a grid of one field took
+44 to 55 times the work of the plain one, one of several fields 3.5 to 6.9 times.
+Of 318 meshes of one field, 38 raw and 124 fitted ones touched themselves. Set it to
+zero to skip the search. When it runs out, extraction continues with the planes found
 so far. Inserting a plane can split distant cells too. Both passes spend the
 same work and cell budgets. Exhausting either limit aborts the operation.
 Set `fit` to true to project vertices on the final grid. These probes can miss
