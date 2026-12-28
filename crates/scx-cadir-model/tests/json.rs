@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! The model's JSON form (PF4968): a model holding every kind of every enum comes back the same
-//! value and writes the same text again; numbers are laid out as `serde_json` lays them out (the
-//! form SolidCraft's interim writer gave); hostile text is refused naming where and why; a model
+//! The model's JSON form: a model holding every kind of every enum comes back the same
+//! value and writes the same text again; numbers are laid out as `serde_json` lays them
+//! out; hostile text is refused naming where and why; a model
 //! holding a number JSON cannot hold is refused naming where.
 
 #![allow(
@@ -635,4 +635,34 @@ fn hostile_text_is_refused_naming_where_and_why() {
     assert_eq!(e.at, "bodies[0].kind");
     // Each refusal says what it is in words.
     assert_eq!(e.to_string(), "bodies[0].kind: a body kind expected");
+}
+
+/// A variant that holds nothing takes no data, in a text of either form: a number beside a unit's
+/// name is refused and not left unread.
+#[test]
+fn data_on_a_variant_that_has_none_is_refused() {
+    let mut m = every_kind();
+    m.units = LengthUnit::Millimetre;
+    let first = write(&m).unwrap();
+    let mut with = m.clone();
+    with.sources.push(scx_cadir_model::definition::Source {
+        id: "s".into(),
+        units: LengthUnit::Inch,
+        surfaces: vec![],
+        curves: vec![],
+    });
+    let second = write(&with).unwrap();
+    for text in [&first, &second] {
+        for (alone, at) in [("millimetre", "units.millimetre"), ("free", "free")] {
+            let from = format!("\"{alone}\"");
+            assert!(text.contains(&from), "{alone}");
+            for data in ["42", "{}", "[]"] {
+                let e = read(&text.replacen(&from, &format!("{{{from}:{data}}}"), 1)).unwrap_err();
+                assert_eq!(e.cause, ReadCause::Expected("no data"), "{alone} {data}");
+                assert!(e.at.ends_with(at), "{}", e.at);
+            }
+            let none = text.replacen(&from, &format!("{{{from}:null}}"), 1);
+            assert_eq!(read(&none), read(text));
+        }
+    }
 }

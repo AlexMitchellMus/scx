@@ -243,7 +243,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | Crate | Layer | Purpose | Public items |
 |---|---:|---|---:|
 | [`scx-base`](api/scx-base.md) | base | solidcorex base layer: shared non-numeric helpers used across the workspace: the one fixed hash and seeded random generator (`hash`), and disjoint sets of indices (`union_find`). | 12 |
-| [`scx-cadir-model`](api/scx-cadir-model.md) | 0 | The neutral CAD model's data types and entity keys, with no dependencies (PF1645). | 82 |
+| [`scx-cadir-model`](api/scx-cadir-model.md) | 0 | scx's neutral CAD model: plain data types and their JSON form, with no kernel and no dependencies. | 82 |
 | [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1139 |
 | [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 685 |
 | [`scx-field`](api/scx-field.md) | 1 | Field graph v1 and scalar extensions v2. | 70 |

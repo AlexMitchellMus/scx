@@ -7,8 +7,8 @@
 //! a text of the second form.
 
 use super::{
-    Member, R, ReadCause, Value, W, Writer, bool_of, child, degree_of, f64_of, fail, get, list_of,
-    obj, pcurve_of, placement_of, sense_of, string_of, unknown, variant_of,
+    Member, R, ReadCause, Value, W, Writer, alone, bool_of, child, degree_of, f64_of, fail, get,
+    list_of, obj, pcurve_of, placement_of, sense_of, string_of, unknown, variant_of,
 };
 use crate::definition::{
     Against, Asked, AskedSize, BallPatch, Blend, Claim, ClaimBasis, ClassInputs, CurveForm,
@@ -154,10 +154,7 @@ macro_rules! choice {
             fn take(v: &Value, at: &str) -> R<Self> {
                 let (tag, inner, inner_at) = variant_of(v, at)?;
                 match tag {
-                    $($ut => match inner {
-                        Value::Null => Ok(Self::$unit),
-                        _ => fail(&inner_at, ReadCause::Expected("no data")),
-                    },)*
+                    $($ut => alone(Self::$unit, inner, &inner_at),)*
                     $($ot => Codec::take(inner, &inner_at).map(Self::$one),)*
                     $($mt => {
                         let o = obj(inner, &inner_at)?;

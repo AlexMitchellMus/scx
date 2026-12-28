@@ -1,8 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! The keys the reader names a model's entities by in the finishing step's records: an entity's
-//! kind and its index in the model's list of that kind, packed in a `u64` (the finishing step
-//! names every entity by the caller's `u64`, 86 CD1). [`Model::id_of`] turns one back into
-//! the source's id.
+//! The keys scx's reader names a model's entities by in what it reports: an entity's kind and its
+//! index in the model's list of that kind, packed in a `u64`. [`Model::id_of`] turns one back
+//! into the source's id.
 
 use crate::Model;
 

@@ -1,12 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Surfaces that are more than their net: a [`Defined`] carrier holds a surface's NURBS net and
-//! what the surface is, a round between two supports, an offset, a screw wall (PF10818); and
+//! what the surface is, a round between two supports, an offset, a screw wall; and
 //! curves held by a net that is a line, a circle or an ellipse ([`CurveForm`]).
 //!
-//! - **The net alone builds the face.** It stands where the face is, in the model's unit. A
-//!   reader that does not rebuild the definition takes the net and says which face and why.
-//! - **What is here is what two kernels both hold.** A definition only one of them has is
-//!   written as its net, and the writer names the loss.
+//! - **The net alone is enough to build the face.** It stands where the face is, in the unit of
+//!   the list the surface stands in. By the format's rule a reader that does not rebuild the
+//!   definition takes the net and says which face and why. scx's own reader does not do so yet: at
+//!   this version it refuses the face by name.
+//! - **The definitions here are those two kernels can both hold.** For any other a writer gives
+//!   the net and should say what was lost.
 //! - **The definition is what was asked for**, in neutral terms: supports, spine, size and
 //!   section, not either kernel's working record. The surfaces and curves it is made from are
 //!   entities of the model, by id, that no face or edge need lie on, so a round on a round
@@ -33,8 +35,11 @@
 //! every surface and curve it names, is in the space and the unit of its [`Source`], or of that
 //! same list where [`Defined::source`] is `None`. To take it to the list, change the unit, then
 //! apply the placement; a definition inside another goes first. Only lengths change with the
-//! unit, those of an analytic surface's parameters with them: never knots, weights, angles or a
-//! net's parameters.
+//! unit, and with them those of an analytic surface's parameters and the parameter of a
+//! [line](crate::CurveCarrier::Line), whose direction then stays as it is
+//! ([`crate::geometry`], "Another unit"). Where a spine is a line, what is given over its parameter
+//! changes with it: the knots of a law and of a foot, and what [`Defined::map`] gives along the
+//! spine. Other knots, weights, angles and a net's parameters never change.
 
 mod faults;
 
@@ -48,31 +53,36 @@ use crate::model::{LengthUnit, Sense};
 /// A surface with a definition (module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Defined {
-    /// The surface's net, where the face is, in the model's unit.
+    /// The surface's net, where the face is, in the unit of the list the surface stands in: the
+    /// model's, or its [`Source`]'s.
     pub net: NurbsSurface,
     /// Whether the net's points are written multiplied by their weights
-    /// ([`SurfaceCarrier::NurbsWeighted`]).
+    /// ([`crate::SurfaceCarrier::NurbsWeighted`]).
     pub weighted: bool,
     /// What the surface is.
     pub definition: SurfaceDefinition,
     /// The [`Source`] its surfaces and curves are looked up in, by id; `None` for the lists it
     /// stands in itself, a source's where it stands in one.
     pub source: Option<String>,
-    /// From the definition's space, in the model's unit, to where the surface is; `None` where
-    /// they are one. A similarity ([`similarity`]): unlike a placed carrier's it may mirror and
-    /// scale.
+    /// From the definition's space to where the surface is, its translation and the points it is
+    /// applied to in the unit of the list the surface stands in; `None` where they are one. A
+    /// similarity ([`similarity`]): unlike a placed carrier's it may mirror and scale.
     pub placement: Option<Placement>,
     /// From the net's parameters to the definition's; `None` where the writer has no such map (a
     /// round led by its own rational arcs). Nothing is then said of the parameters, not that
-    /// they are the same.
+    /// they are the same. Only the writer can state it: a reader may have to take the net alone
+    /// without it.
     pub map: Option<UvMap>,
     /// How far the writer says the net is from the definition.
     pub claim: Claim,
 }
 
-/// A curve held by a net that is a line, a circle or an ellipse. The curve is the net: an edge's interval,
-/// its direction and every pcurve on it run in the net's parameter, and the exact curve's own
-/// parameter is used nowhere in the model.
+/// A curve held by a net that is a line, a circle or an ellipse. The curve is the net: an edge's
+/// interval, its direction and every pcurve on it run in the net's parameter, and the exact
+/// curve's own parameter is used nowhere in the model.
+///
+/// It is for an edge whose interval or pcurves the writer has only on the net. A writer that can
+/// give both on the exact curve's own parameter writes that curve instead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveForm {
     /// The line, circle or ellipse it is, or one of those placed, by id.
@@ -115,7 +125,9 @@ pub struct UvMap {
 /// The writer's statement of its net's distance from the definition. A reader checks it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Claim {
-    /// The largest distance stated, in the model's unit; `None` where the writer has none.
+    /// The largest distance stated, over the whole net and not only where the face lies, in the
+    /// unit of the list the surface stands in, as [`Self::aim`] is; `None` where the writer has
+    /// none.
     pub bound: Option<f64>,
     /// What the writer has the distance from.
     pub basis: ClaimBasis,
@@ -131,7 +143,7 @@ pub struct Claim {
 pub enum ClaimBasis {
     /// The writer proved it.
     Proved,
-    /// The writer measured or estimated it.
+    /// The writer measured or estimated it, or passes it on without knowing that it was proved.
     Estimated,
 }
 
@@ -165,16 +177,31 @@ pub enum SurfaceDefinition {
 /// A round or a chamfer: the surface a section between two supports runs through as it follows
 /// a spine. At the spine's parameter `u` the section's centre lies in the plane square to the
 /// spine there; `v` is 0 at the first support's foot and 1 at the second's.
+///
+/// Both are the definition's parameters, which [`Defined::map`] gives from the net's. A net may
+/// stop short of a foot or run on past it, so an edge of the net is a foot only where the map
+/// takes it to 0 or 1.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Blend {
     /// The two surfaces it joins.
     pub supports: [Support; 2],
     /// The curve its stations follow, by id: the edge, or the line of centres. `None` where the
     /// writer has none (a ball, a round of an exact class).
+    ///
+    /// The spine, a law and both supports hold over all of the net's range along the spine, as
+    /// [`Defined::map`] gives it. A line has no ends, a closed spine goes round, and so does a law
+    /// that closes over the same range; nothing else is carried on past its ends, and a definition
+    /// that needs it cannot be used. The net may run on past the edge, so its ends and the spine's
+    /// are not the edge's.
     pub spine: Option<String>,
     /// Its size. A straight section takes offsets, setbacks or a law, a round one a radius or a
-    /// law, a smooth one a radius ([`Self::is_a_kind`]). An exact chord's is [`Size::Offsets`],
-    /// [`ClassInputs::offsets`] as they stand.
+    /// law, a smooth one a radius ([`Self::is_a_kind`]).
+    ///
+    /// An exact chord's is [`Size::Offsets`]: each of [`ClassInputs::offsets`], with its sign
+    /// turned over where that support's [`Support::side`] is reversed. The inputs are along the
+    /// supports' natural normals whatever the sides; the size is along them only where the side is
+    /// forward or not stated. Inputs of 2 and 3 with sides reversed and forward go with a size of
+    /// -2 and 3. Copied as they stand they disagree ([`Self::contradiction`]).
     pub size: Size,
     /// Its section.
     pub section: Section,
@@ -216,7 +243,8 @@ pub struct SpineMap {
 pub struct ClassInputs {
     /// Parameters on each support.
     pub uv: [[f64; 2]; 2],
-    /// The ball's centre's signed distance from each support, along its natural normal.
+    /// The ball's centre's signed distance from each support, along its natural normal, whatever
+    /// [`Support::side`] says: not the signs of [`Size::Offsets`].
     pub offsets: [f64; 2],
     /// A centre of the ball.
     pub centre: [f64; 3],
@@ -261,10 +289,15 @@ pub enum AskedSize {
 pub struct Support {
     /// The surface, by id.
     pub surface: String,
-    /// Whether the ball lies along the surface's natural normal or against it, where stated.
+    /// Whether the ball lies along the surface's natural normal or against it, where stated. Only
+    /// the writer can state it: a reader that cannot tell it from the net takes the net alone.
     pub side: Option<Sense>,
     /// Where the section meets it, in the surface's parameters, over the spine's: where a
     /// reader starts to solve, not a statement of the exact foot.
+    ///
+    /// A reader may count on no more. It may be absent, on one support or both, and may be a
+    /// curve of any kind, a line without knots included. Each foot has knots of its own: the two
+    /// need not share any, nor have those of the net, the spine or a law.
     pub foot: Option<Pcurve>,
     /// The writer's name for its analytic kind, where it states no more (`"sphere"`).
     pub stated_kind: Option<String>,
@@ -291,7 +324,9 @@ pub struct StandsFor {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Size {
-    /// The ball's radius.
+    /// The ball's radius. Two sizes within 64 ε of the larger are one, and either may stand here;
+    /// a [`Claim::bound`] that takes in their difference is [`ClaimBasis::Proved`] only where the
+    /// factor on it is.
     Constant(f64),
     /// How far one point stands off each support, its feet the section's ends: signed along the
     /// support's natural normal, turned over where [`Support::side`] is reversed.
@@ -304,6 +339,9 @@ pub enum Size {
 }
 
 /// A radius varying along the spine: a NURBS function of its parameter.
+///
+/// The radius at the spine's stored parameter `t` is this function at that `t`. It is not a
+/// function of the length along the spine, and need not be linear.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadiusLaw {
     /// Which round it is the radius of.
@@ -401,12 +439,19 @@ pub struct Form {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrewWall {
     /// The curve carried, by id.
+    ///
+    /// A wall with no taper, moved along its normal, is the wall of another curve, which is in
+    /// general neither a line nor a NURBS curve, even where this one is a line. It is stated
+    /// exactly as an
+    /// [`Offset`] whose base is the wall that was moved. A writer that gives the moved curve here
+    /// gives a fit of it, and [`Claim::bound`] is then the distance from the fitted curve's wall.
     pub profile: String,
-    /// The profile's parameters used, rising, inside its own domain.
+    /// The profile's parameters used, rising, inside its own domain
+    /// ([`Self::is_a_wall`] does not look at that domain).
     pub range: [f64; 2],
     /// A point of the axis.
     pub origin: [f64; 3],
-    /// Its direction.
+    /// Its direction, of any length but 0.
     pub axis: [f64; 3],
     /// The rise for one whole turn; positive where right-handed about the axis.
     pub pitch: f64,
@@ -427,15 +472,15 @@ pub struct ScrewWall {
 /// the half angle's own rounding and the width's add at most `ε M`: `3.5 ε M` in all.
 const STATION: f64 = 4.0 * f64::EPSILON;
 
-/// Whether a wall that keeps a half angle for each span of `stations` is a [`ScrewWall`], whose
-/// half angles are half the widths: each span's is, but for the rounding of the stations. The
+/// Whether the half angles a writer keeps for the spans of `stations` are half the spans' widths,
+/// as a [`ScrewWall`]'s are: each span's is, but for the rounding of the stations. The
 /// rounding follows the length of the run a station was made in, not the station's own size, so
 /// the largest station of the wall stands for it. A half angle is above 0 and at most an eighth of
 /// pi, and half of each width is above that rounding, as in [`ScrewWall::is_a_wall`].
 ///
-/// This compares the angles with the widths and tells no more: a single station with no angles
-/// passes, and so do stations more than a turn apart. That they are a wall's is for
-/// [`ScrewWall::is_a_wall`] to say, so ask both.
+/// This compares the angles with the widths and tells no more: it says of no wall that it may be
+/// written. A single station with no angles passes, and so do stations more than a turn apart. Ask
+/// [`ScrewWall::is_a_wall`] too, which looks at the wall's other numbers.
 ///
 /// Only the writer has the half angles: it asks before it leaves them out.
 #[must_use]
@@ -455,11 +500,11 @@ pub fn half_angles_follow(stations: &[f64], half_angles: &[f64]) -> bool {
 /// A move square to a screw's axis: straight between its points, still past them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadialLaw {
-    /// The direction moved along at no turn; it turns with the profile.
+    /// The direction moved along at no turn, of any length but 0; it turns with the profile.
     pub direction: [f64; 3],
     /// The turns, rising, in radians.
     pub angles: Vec<f64>,
-    /// The distance moved at each.
+    /// The distance moved at each, whatever the direction's length.
     pub offsets: Vec<f64>,
 }
 
