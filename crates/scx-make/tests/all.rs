@@ -124,6 +124,7 @@ mod outline_cuts_rims;
 mod pair;
 mod paraboloid_cup;
 mod parted_wall;
+mod parting_touch_line;
 mod patch;
 mod patch_curvature;
 mod patch_tangent;

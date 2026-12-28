@@ -383,6 +383,9 @@ const CHECKS: usize = 9;
 /// The share of each side an extent is widened by before a closed-form cut.
 const PAD: f64 = 0.25;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod deferred_tests;
 mod groups;
 pub(crate) use groups::EndSlots;
 mod other_way;
@@ -2888,7 +2891,9 @@ fn past_the_end(
 }
 
 /// The roll-on piece past seam `s` (row `BL47b`), traced on its next link's supports, or on
-/// to the run's own end (row `PF1002`).
+/// to the run's own end (row `PF1002`). A piece the plan traced is judged there; one traced here
+/// is judged here, once, before any face is made of it ([`crate::trace::piece_folds`], row
+/// `PF10674`).
 fn roll_on_run(
     body: &Brep,
     runs: &[Run],
@@ -2924,13 +2929,17 @@ fn roll_on_run(
             crate::trace::roll_on_to_end(body, run, s.at, s.boundary, tol, s.scale, budget, stop)
         }
     };
-    piece.map_err(typed)?.ok_or_else(|| {
+    let piece = piece.map_err(typed)?.ok_or_else(|| {
         typed(crate::TraceError::RollOn {
             edge: run.lead(),
             boundary: s.boundary,
             face: s.at.onto,
         })
-    })
+    })?;
+    match crate::trace::piece_folds(&piece, tol, budget, stop).map_err(typed)? {
+        Some(cause) => Err(typed(cause)),
+        None => Ok(piece),
+    }
 }
 
 /// Row `PF8629`: a rail round a circular edge whose two ends are one point a turn apart (the

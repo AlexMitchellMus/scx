@@ -11,7 +11,7 @@
 //!
 //! **The space.** The face's own region extruded along its normal, each side then put on the
 //! surface of the face beside it there and the far cap on the moved plane
-//! ([`replace_faces`]): the floor between drafted walls, or one that turns, sweeps no straight
+//! ([`replace_step`]): the floor between drafted walls, or one that turns, sweeps no straight
 //! prism. A side beside a face that holds the normal is that face already. A side beside a
 //! round the plane was tangent to stays straight: the moved plane steps clear of the round
 //! ([`beside_round`]).
@@ -125,7 +125,7 @@ use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
 use crate::loops::plane_loops;
 use crate::motion::{Beside, MoveRefusal, beside_round};
-use crate::replace::{loops_hold, replace_faces};
+use crate::replace::{loops_hold, replace_step};
 use crate::wedge::tool_faces_as;
 
 /// The least cosine between a plane and where it moves for heights over it to be read.
@@ -419,7 +419,7 @@ fn space(
     let body = if with.is_empty() {
         made.body
     } else {
-        match replace_faces(&made.body, &with, cx) {
+        match replace_step(&made.body, &with, cx) {
             Ok(done) => {
                 cx.scratch.note_unreported(done.report.work);
                 done.body
@@ -661,7 +661,8 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 ///
 /// [`MoveRefusal::Separates`] where the move would cut the body into more pieces than it has,
 /// [`MoveRefusal::NoSolid`] where it leaves nothing,
-/// [`MoveRefusal::Touches`] (or a face's loops touching, as [`replace_faces`]) where it would
+/// [`MoveRefusal::Touches`] (or a face's loops touching, as
+/// [`replace_faces`](crate::replace_faces)) where it would
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
 /// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it or the foot of a
@@ -783,7 +784,7 @@ fn in_turn<K>(
         if i + 1 == with.len() {
             break;
         }
-        match replace_faces(on, &[(*f, to.clone())], cx) {
+        match replace_step(on, &[(*f, to.clone())], cx) {
             Ok(done) => {
                 cx.scratch.note_unreported(done.report.work);
                 so_far = Some(done.body);

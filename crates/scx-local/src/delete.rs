@@ -1007,6 +1007,7 @@ fn planning<'a, 'b>(
         open: BTreeSet::new(),
         inverts: false,
         passing: false,
+        stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances,
     }

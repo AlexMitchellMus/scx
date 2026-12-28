@@ -252,7 +252,8 @@ pub enum MadeBlend {
     Filled {
         /// The face's surface.
         round: scx_surface::blend::ExactRound,
-        /// The ball's size: the limit's own.
+        /// The ball's size: the limit's own, the largest that fits. A size asked past the limit by no
+        /// more than the resolution counts as the limit, and this is the size it was built at.
         size: scx_surface::blend::Size,
     },
 }
@@ -9247,6 +9248,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+mod chained;
 pub(crate) mod end_panel;
 mod net_floor;
 mod over_feet;
@@ -9576,6 +9578,23 @@ fn radius_fit(cause: &GeomError) -> Option<(EdgeId, f64)> {
         | GeomError::OverflowsSideEdge { edge, fits, .. }
         | GeomError::PassesOverEndFace { edge, fits, .. } => Some((edge, fits)),
         _ => None,
+    }
+}
+
+/// The refusal of chain `chain`'s faces. A ball that folds on a piece traced with them (row
+/// `PF10674`) is refused as one the plan traced is, so its size is named the same way.
+pub(crate) fn faces_refused(plan: &Plan, chain: usize, cause: GeomError) -> InsertError {
+    match (cause, plan.chains().get(chain)) {
+        (
+            GeomError::RollOn {
+                cause: cause @ crate::TraceError::BallFolds { .. },
+            },
+            Some(planned),
+        ) => InsertError::Plan(PlanError::Trace {
+            ask: planned.ask(),
+            cause,
+        }),
+        (cause, _) => InsertError::Geom { chain, cause },
     }
 }
 
@@ -19891,7 +19910,7 @@ fn once_routed(
             None => chain_faces(
                 body, plan, chain, tolerance, opts.fit, nets, budget, cx.stop,
             )
-            .map_err(|cause| InsertError::Geom { chain, cause })?,
+            .map_err(|cause| faces_refused(plan, chain, cause))?,
         };
         // a net built under `Proofs::Defer` (row PF2482) is noted, so a memo filled meanwhile
         // is kept as deferred (research 99 §6)
@@ -26766,7 +26785,7 @@ impl Insert<'_> {
                 .into_iter()
                 .map(|(_, news, ends, _)| (news, ends))
                 .collect();
-            self.reloop(b.off, b.edge, pieces)?;
+            self.reloop(b.off, b.edge, pieces, budget)?;
         }
         Ok(free)
     }
@@ -26863,7 +26882,7 @@ impl Insert<'_> {
                 self.splice_piece(face, news, *ends, v)?;
                 continue;
             }
-            self.reloop(face, edge, pieces)?;
+            self.reloop(face, edge, pieces, budget)?;
         }
         Ok(others)
     }
@@ -26901,7 +26920,7 @@ impl Insert<'_> {
                 .map(|p| p.3)
                 .ok_or(InsertError::Loop { face: n.onto })?;
             self.notch_at(n.far, &ends, v, budget)?;
-            self.reloop(n.off, n.edge, Vec::new())?;
+            self.reloop(n.off, n.edge, Vec::new(), budget)?;
         }
         Ok(())
     }
@@ -27046,13 +27065,19 @@ impl Insert<'_> {
 
     /// The face the round's rails cross off and back onto ([`Self::creased_ring`]): `edge`'s
     /// use leaves it (its loop with it), and its uses left and the rails' `pieces` are
-    /// chained end to end into loops. Every loop outer: the first stays `face`, each other a
-    /// new face on its surface, a piece of it.
+    /// chained end to end into loops ([`chained::chained`]). Every loop outer: the first stays
+    /// `face`, each other a new face on its surface, a piece of it.
+    ///
+    /// Two pieces of a closed face that meet at its old seam are one face: the round went
+    /// across the whole side, so what is left goes round no more and has no seam. They are
+    /// merged across it ([`Draft::merge_faces_across`]), and where that is refused they stay
+    /// two faces that meet there.
     fn reloop(
         &mut self,
         face: FaceId,
         edge: EdgeId,
         pieces: Vec<FacePiece>,
+        budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self
@@ -27061,53 +27086,39 @@ impl Insert<'_> {
             .ok_or_else(|| bad.clone())?
             .record()
             .clone();
-        let ends_of = |u: &EdgeUse| {
-            let [a, b] = self.draft.edge(u.edge).map(scx_brep::Edge::ends)?;
-            Some(if u.sense == Sense::Forward {
-                [a, b]
-            } else {
-                [b, a]
-            })
-        };
-        let mut pool: Vec<(EdgeUse, [VertexId; 2])> = Vec::new();
-        for u in rec.loops.iter().flat_map(|l| &l.uses) {
-            if u.edge == edge {
-                continue;
-            }
-            pool.push((u.clone(), ends_of(u).ok_or_else(|| bad.clone())?));
-        }
-        let mut free = pieces;
-        let mut loops: Vec<LoopRecord> = Vec::new();
-        while !pool.is_empty() {
-            let (first, [start, mut at]) = pool.remove(0);
-            let mut lp = vec![first];
-            while at != start {
-                if let Some(k) = pool.iter().position(|(_, e)| e[0] == at) {
-                    let (u, e) = pool.remove(k);
-                    lp.push(u);
-                    at = e[1];
+        let mut met: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut seams: Vec<EdgeId> = Vec::new();
+        let mut stored: Vec<Vec<chained::Held>> = Vec::with_capacity(rec.loops.len());
+        for l in &rec.loops {
+            let mut uses: Vec<chained::Held> = Vec::with_capacity(l.uses.len());
+            for u in &l.uses {
+                if u.edge == edge {
+                    uses.push(None);
                     continue;
                 }
-                let k = free
-                    .iter()
-                    .position(|(_, e)| e.contains(&at))
+                if !met.insert(u.edge) {
+                    seams.push(u.edge);
+                }
+                let [a, b] = self
+                    .draft
+                    .edge(u.edge)
+                    .map(scx_brep::Edge::ends)
                     .ok_or_else(|| bad.clone())?;
-                let (mut uses, e) = free.remove(k);
-                at = if e[0] == at {
-                    e[1]
+                let ends = if u.sense == Sense::Forward {
+                    [a, b]
                 } else {
-                    turned_uses(&mut uses);
-                    e[0]
+                    [b, a]
                 };
-                lp.extend(uses);
+                uses.push(Some((u.clone(), ends)));
             }
-            loops.push(LoopRecord::new(
-                in_one_window(lp, &rec.surface).ok_or_else(|| bad.clone())?,
-            ));
+            stored.push(uses);
         }
-        if !free.is_empty() {
-            return Err(bad);
-        }
+        let loops = chained::chained(stored, pieces, budget, self.stop)?
+            .ok_or_else(|| bad.clone())?
+            .into_iter()
+            .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| bad.clone())?;
         if loops.iter().any(|l| l.is_outer(&rec.surface) != Some(true)) {
             return Err(bad);
         }
@@ -27121,6 +27132,30 @@ impl Insert<'_> {
             r.loops = vec![lp];
             let id = self.draft.add_face(r)?;
             self.draft.derive(id, Origin::Face(face))?;
+        }
+        let doc = scx_brep::Document::with_resolution(self.res);
+        for seam in seams {
+            spend(budget, self.stop)?;
+            // gone with one before it, or still on both sides of one face
+            let Some(ends) = self.draft.edge(seam).and_then(|e| {
+                let mut on = e.fins().map(|f| f.face);
+                (on.next() != on.next()).then(|| e.ends())
+            }) else {
+                continue;
+            };
+            if self
+                .draft
+                .merge_faces_across(seam, &BTreeSet::new(), &doc)
+                .is_err()
+            {
+                continue;
+            }
+            for v in ends {
+                if self.draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+                    // refused, the vertex stays between the two
+                    let _kept = self.draft.join_curves_at(v, &doc);
+                }
+            }
         }
         Ok(())
     }
