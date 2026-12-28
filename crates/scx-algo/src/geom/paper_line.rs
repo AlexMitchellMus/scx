@@ -21,8 +21,10 @@ fn direction(v: Vec2) -> Option<UnitVec2> {
 }
 
 /// The point of the runs of points `lines` nearest `to`: each run is a line through its points
-/// in order. Pieces shorter than `1e-12` are passed over. `None` when no run has a longer piece,
-/// or no piece's distance from `to` is finite. Of pieces equally near, the first.
+/// in order. Pieces shorter than `1e-12`, or with a number that is not finite, are passed over.
+/// `None` when no piece is left, or no piece's distance from `to` is finite. Of pieces equally
+/// near, the first. The square of a length above about `1e154` overflows: a piece that long can
+/// give a wrong point or none.
 #[must_use]
 pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2> {
     let mut best: Option<(f64, Point2)> = None;
@@ -42,8 +44,10 @@ pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2>
 }
 
 /// The runs of a polyline outside a rectangle, given by its corners in order, with `gap` extra
-/// space on all sides. The boundary itself is outside. A rectangle with a side too short to give
-/// a direction cuts nothing.
+/// space on all sides. The boundary itself is outside, but for rounding: a piece along a side of
+/// a turned rectangle can be cut away. A single point, a piece of no length and a piece with a
+/// NaN give no run. A rectangle with a side too short to give a direction cuts nothing: the
+/// result is `points` as one run.
 #[must_use]
 pub fn polyline_outside_rect(
     points: &[Point2],
@@ -104,7 +108,8 @@ pub fn polyline_outside_rect(
 
 /// Where the line through `p` along `dir` (any length but zero) meets the straight lines `lines`
 /// furthest from `p` each way, `p` itself being the nearest either end can be: what starts past
-/// an end starts clear of them all. A line along `dir` meets it nowhere. `None` when `dir` has no
+/// an end starts clear of them all. A line along `dir`, to a sine of `1e-12`, is passed over, also
+/// where it crosses, and so is a line with a number that is not finite. `None` when `dir` has no
 /// length or a number of `p` or `dir` is not finite.
 #[must_use]
 pub fn span_through(lines: &[[Point2; 2]], p: Point2, dir: Vec2) -> Option<[Point2; 2]> {
@@ -130,7 +135,8 @@ pub fn span_through(lines: &[[Point2; 2]], p: Point2, dir: Vec2) -> Option<[Poin
 
 /// How far `points` reach along `dir` (any length but zero) from the middle of `a` and `b`, as
 /// `[low, high]`: `low` never above 0, `high` never below it. `None` when `dir` has no length or
-/// a number is not finite.
+/// is not finite, or a point's place along it is not finite. Without points it is `[0, 0]`,
+/// whatever `a` and `b` are.
 #[must_use]
 pub fn reach_from_middle(points: &[Point2], a: Point2, b: Point2, dir: Vec2) -> Option<[f64; 2]> {
     let (_, u) = dir.length_and_unit()?;
@@ -149,7 +155,8 @@ pub fn reach_from_middle(points: &[Point2], a: Point2, b: Point2, dir: Vec2) -> 
 
 /// The way text set along the line from `a` to `b` runs, so that it reads from below or from
 /// the right: the line's own direction, or the opposite one when that points left or straight
-/// down. `None` when the ends are not `1e-9` apart.
+/// down. A unit direction with an x within `1e-9` of 0 is upright. `None` when the ends are not
+/// more than `1e-9` apart, or their distance is not finite.
 #[must_use]
 pub fn reading_way(a: Point2, b: Point2) -> Option<UnitVec2> {
     let along = direction(b - a)?;
@@ -158,8 +165,8 @@ pub fn reading_way(a: Point2, b: Point2) -> Option<UnitVec2> {
 }
 
 /// The directions leaving a run of points at its two ends, `[first, last]`, along its end
-/// pieces. `chord`, from the first point towards the last, stands in where an end piece has no
-/// length or there is none.
+/// pieces. `chord`, from the first point towards the last, stands in where there is no end
+/// piece, or its length is not more than `1e-9` or not finite.
 #[must_use]
 pub fn end_directions(points: &[Point2], chord: UnitVec2) -> [UnitVec2; 2] {
     let first = match points {
@@ -176,7 +183,8 @@ pub fn end_directions(points: &[Point2], chord: UnitVec2) -> [UnitVec2; 2] {
 /// How far the points of a cylinder's chart (x along the axis, y the angle round it in radians)
 /// lie from the straight line through the first and the last of them, as a length on the
 /// cylinder of `radius` unrolled, where a helix is straight. `None` for fewer than two points, or
-/// ends at one place or not finite.
+/// where the line's length is 0 or not finite. A point between the ends that is not finite does
+/// not give `None`: it is passed over, or the answer is infinite.
 #[must_use]
 pub fn off_unrolled_chord(points: &[Point2], radius: f64) -> Option<f64> {
     let (a, b) = (points.first()?, points.last()?);
