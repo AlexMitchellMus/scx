@@ -174211,10 +174211,10 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
   Before is main ab25196efe. None lost, no round refused, every volume the same to `1e-7`.
 - Left in Prove: `r = 0.05` at `eps = -1e-5` (four; the march's own curve, no fallback, the bend shorter than the least edge) and world `r = 0.1` at `-1e-3` (`Kink` before, `Radius` now, at a knot
   `6.9e-6` before the cut's end). The intersector's vertices stand `3.5e-6` apart there and are good to about `5e-9`: over so short a span that can be a third of the bend's own curvature (reckoned, not measured), the likely cause. Which round
-  this meets moves with the last digits: on an earlier main it was world `r = 0.3` at `-4e-4`. Row PF10356: such vertices solved to the rounding, or thinned.
+  this meets moves with the last digits: on an earlier main it was world `r = 0.3` at `-4e-4`. Rows PF10356 and PF11281, built 12-28 (below).
 - Left in Sample: 42, all with a finding before too. No knot turns in any of them (nine did: they were `Kink`, and are now `Sharp`, most with `Radius`). `Insert` cuts a rib's tight
   end bend off as its own edge (PF4052), but leaves a decided crossing whole for the check to pass over its knee (PF2147), and here the check does not pass it: the bend as written is a fifth to a
-  half off the true radius. Every rib under the sampled rule is decided. Row PF10355: leave it whole only where the check's own reading (`knee::true_knee`) passes it.
+  half off the true radius. Every rib under the sampled rule is decided. Built 12-28 as PF10355 (below): where a split into long enough pieces is on offer, it is left whole only where the check's own radius tests pass it.
 - The pin's recorded answers (an earlier pin, not run again here) build the `r = 0.3` and `r = 1` kinks from `-1e-6` to `-1e-2` at the same volumes.
 - Tests: scx-blend `kinked_wall_past_arc`, scx-ssi `field::tests::{a_tight_bend_s_chords_are_halved_on_the_curve, a_crease_s_vertex_is_left,
   a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound, a_vertex_a_double_knot_implies_is_in_the_span_s_bound}`, scx-blend `geom::tests::{an_end_moves_onto_a_knot_only_along_a_short_way,
@@ -175591,6 +175591,64 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 - **What a net costs** is a unit for each knot span an enclosure walks and each pole copied, with the stop polled every 64 spans. The spans are those on the stored knots the enclosure reads, on whatever copy of a net that closes the box is. A box of more spans than that which no parameter cuts has no proof. A question has an allowance of 2^18 units, past which it has no proof; the caller's own budget and stop are errors as elsewhere.
 - **A bent net is ruled out as the hidden side** (`turn::freeform_touches`) only where a point of the face itself, proved within its loops, is inside the ball of the round half way along its rail (what is left of a side was all there when the ball rolled on it), and the whole surface is proved not to touch that ball (its boxes and normal cones, halved). A point of the surface that the face does not hold says nothing. A round that is proved to run on into another face at its far end, as the end of a slot does, hides none. Otherwise it is not known, and the edit is refused by the round's name: so is a cylinder that ends at a sharp edge, in a solid with a bent net beside it along the axis.
 - **Right bodies refused**: the piece a bar leaves of a round, picked with the lid, where the moved rail stays hidden behind the bar (row PF10086, 16 of the table's edits). Also a net of degree 4 with an end span shorter than about 1/1000 of it (degree 3: 1/16000, degree 5: 1/128): what it does two ranges past its end is not enclosed closely enough to rule it out. On a slant the poles' own rounding moves such a net by 0.003 mm at degree 4 and 1/512 and by 0.08 mm at 1/1024; one square to the axes does not move, and is refused by the width of the enclosure alone.
+
+### PF9858 as built (12-28), the rest of PF9545: a march ends at its edge's end
+
+**A step that ends where the wall's formula changes ends at the edge's own end where the two are one place.** The line's station is solved to 1e-10 of the arc, so on an arc edge whose end is that line the knot stood 1e-14 to 1e-11 to one side of the vertex or the other, by rounding. What reads the trace against the vertex took the one for a rail that stops short of it and the other for one that runs on past it.
+
+- `Tracer::edge_end_at`: the edge's end where it lies in the step, its station and the line's are one place to the tolerance, and the foot at the end stands on the line within `LINE_CLEAR` of the arc, the rule a knot of the spine has already (PF2345).
+- An exit found from that knot is within the tolerance past the vertex. Ended at the exit's outside parameter the leg had a span 2.7e-7 long there. The rail ends at the vertex now, and the exit stays as measured: `TraceEnd::Boundary` keeps its inside and outside
+  feet, and `Run::rails` says where the rail ends. What reads the fitted rail (`geom`'s runs, `corner::hermite_ends`, `Run::led_cut`, a roll-on's rails) goes no farther than that; what solves stations, as `leave` does, reads the measured exit.
+- Only for the rail whose own wall changes there, from the knot the march took, its feet on and off the face one place (`AtLine`). The line solve says why its step ends (`Aim`): a step evened towards a knot of the spine can stop at the same parameter and says nothing of a line. The mark goes
+  with the knot: a refused step leaves none, and a joint, a rewind or an exit's knot drops it. The other rail, leaving there or elsewhere, keeps its own exit. Cut so at any end, six tests of rounds of varying radius on a net wall were refused (`RibNeedsGeneral`).
+- Size tables against main 060e1ef338, with PF10356, PF11281 and PF10355 below, Full check, both modes: 408 rounds beside a kinked wall (arc radius 10 and 5, twelve kinks from -5e-2 to 1e-3, up to 15 radii from 0.05 to 1.9, plain and far tilted), 320 along an arc still at one end, 100 onto a torus's equator, 25 beside a post:
+
+| | main | this row |
+|---|---|---|
+| kinked wall, Prove: clean, with a finding, refused | 403, 5, 0 | 403, 5, 0 |
+| the same, Sample | 366, 42, 0 | 399, 9, 0 |
+| still-ended arc: refused or off the closed volume | 0 | 0 |
+| torus equator, refused | 53 | 53 |
+| post, refused | 1 | 1 |
+
+  No row of these that was clean has a finding, and no measured volume moved by more than 1e-6.
+- Refusals, counted at e6c93c0ff3 and not again since, over 14,400 rounds beside the kinked wall (arc radius 5, 7.3 and 10, ten kinks from -1e-2 to 5e-3, 240 radii from 0.0301 to 0.4364, plain and far tilted, Prove): main refuses 117, this row 6, all six among main's. The 110 that go for `CapShort` are far tilted ones at kinks of 1e-3 and 5e-3; the six left are `RibTrace` at kinks of -2e-3. One `RibTrace` of main's (arc 7.3, -3e-3, radius 0.0301) goes too. Only refusals were counted there: the 111 were not checked.
+- Tests: `kinked_wall_past_arc::a_march_ends_at_the_arc_s_end_at_every_size`, seven of those sizes against the closed volume; `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` in `trace.rs`: an end 0, 1e-12 and 1e-10 off the line is taken, on either side and marched either way; 1e-8 and 1e-6 off, the line keeps a knot of its own; an even step to
+  the same parameter and a refused aim leave no mark, and a wall's foot and a floor's of unlike speeds are each judged by their own. `kinked_wall_past_arc::an_exit_at_the_arc_s_end_stays_as_measured`: at both ends, the exit's two feet one place, the rail's end at one of them.
+- sampled: none. retries: none. slow-downs: one station more on a step that ends at such a line beside the edge's end; not measured. splits: none.
+
+### PF10356, PF11281 and PF10355 as built (12-28): a cut's bend at the end of its wall is written as it is
+
+**A round's cut that turns beside the arc's end `J1`, with radius `r |eps|`, was read tighter than it is, or read right and refused.** Four causes, each found on one round and none of them the row's guess (vertices known too loosely: all that were traced stand on both surfaces to 1e-14).
+
+- **A chord beside a cubic (PF10356).** The cut touches the end of its wall's extent at `J1`. The slope of its pcurve there is a parabola's through three vertices, zero across the wall's end but for rounding; the next control fell 2.4e-12 past the extent, the span was refused as a cubic, and 7.5e-5 was read for 1.5e-4.
+  `field::along_side`: at a vertex nearer a side than both its neighbours the run turns back from that side, so its slope across it is cut to what keeps the controls beside it in the extent. A run that passes on through the vertex keeps its slope, however near the side; no coordinate's size is read.
+- **Spans too long for the bend (PF11281).** On 8 degrees a vertex the parabola's slopes leave the cubic's curvature out by up to 7 %: 9.86e-5 written where the crossing turns by 1.06e-4. Main read this round right only because its spans there were chords first, which `bent_through` halves. It now halves the spans of a bend under twice the check's least radius whether they are chords or not. A cubic's span is split again only while it is over `TIGHT_SPAN` (8e-6): split further, and `bend_pieces` finds no cut that leaves both parts out of the check's inner pole zone. That is a threshold for trying, not a bound: a split that cannot be solved or does not help the turn, and the last round, leave longer spans.
+- **A halving point left on its chord (PF11281).** `march::middle_point` solved to the march's coincidence only, a gap times the sine of the crossing angle (2e-3 here): the middle of a chord of 1.1e-5 passed unsolved, 1.2e-7 off the curve, and the bend beside it read 4.7e-5 for 1.29e-4. It is solved in stages, as near as the corrections get.
+- **A bend left whole for a check that does not pass it (PF10355).** `Insert` cuts a marched cut's tight end off as its own edge (PF4052) but left a certified or decided crossing to the check's true knee (PF2147), which needs the crossing known to an eighth of the bend's radius. Which of the two a round's cut is goes with the last digits: arc 5, `-4e-4`, radius 0.0435 is marched on main and cut, and a rounding further it is a crossing known to 2.3e-6 with a bend of 1.74e-5.
+  So main hides no bend: its own edge there holds 1.7474e-5. `scx_check::knees_pass` asks the check's own radius questions (test 13 of each pcurve against the recorded trim's tolerance, the certified test 14 of the curve, each on the spans over the edge's interval, a reading below passed only as a true knee), and where `bend_pieces` offers a split into pieces longer than the check's least edge, the crossing stays whole if the answer is yes and is split if it is no. A crossing with no such split stays whole unasked.
+  It says no more often than the check does: what the check clears by a trim's image, an end's stretch or tangent faces at an end is not asked. The finished check still decides.
+
+| beside a kinked wall, Full check | main 060e1ef338 | here |
+|---|---|---|
+| 408 rounds, Prove: clean, with a finding | 403, 5 | 403, 5 |
+| the same, Sample | 366, 42 | 399, 9 |
+| 480 more (24 radii from 0.04 to 0.1205, kinks -5e-3 to -4e-4), Prove | 472, 8 | 477, 3 |
+| a torus's equator, 100, and beside a post, 25: refused | 53, 1 | 53, 1 |
+
+No round that main has clean gets a finding, and no volume moves by more than 1e-6. Counted again with the check's own radius tests in `knees_pass`: the same. The three left of the 480 have a finding on main too: two bends of 9.95e-5, under the check's 1e-4, that no cut takes off, and a `Kink` far out (arc 5, -2e-3, radius 0.089).
+- Tests: scx-ssi `field::tests::{a_run_that_touches_its_extent_s_side_keeps_its_cubics, a_run_that_passes_beside_its_extent_s_side_keeps_its_slope, a_slope_is_held_only_where_the_run_turns_back}`, and `a_tight_bend_s_chords_are_halved_on_the_curve` now holds the points to rounding; scx-blend
+  `kinked_wall_past_arc::{a_thin_round_s_cut_turns_at_the_wall_s_end, a_bend_just_over_the_least_radius_is_written_with_it, a_far_bend_s_halves_stand_on_the_curve, a_crossing_s_bend_the_check_cannot_pass_is_its_own_edge}`, and `a_wall_kinked_in_runs_on` takes the one size it left out (0.3 at -4e-4); scx-curve `shape_check::tests::{each_of_many_runs_reads_its_own_knots, many_runs_pay_before_the_first_piece, a_stop_ends_the_corners_and_the_first_readings}`; scx-check `knee::tests` (four) and `knee_sharper::a_draft_s_knees_pass_where_the_check_passes_them`; scx-ssi `field::tests::a_run_s_least_radius_pays_as_it_is_read`.
+- sampled: none. retries: none. splits: none. slow-downs: a unit of work a point halving a tight bend, a unit for each 1,024 vertices of a run measured for it, and the check's radius tests on a crossing whose end `bend_pieces` would cut. The certified test 14 hands each run between held knots its own knots and pays for its walks (a unit for each 1,024 points or knots; 64 for each complete group of 64 runs in the corner walk, so first at inner corner 63, its verdict read, and again in the preliminary readings when they are made): a line of 10,000 double knots read 99,990,000 of them before its first piece. One operation in instructions (one core, test profile, main 060e1ef338 against this row on it, equal faces):
+
+| | main, Prove | here | main, Sample | here |
+|---|---|---|---|---|
+| a block's edge, radius 2 | 4.95 M | 4.94 M | 3.36 M | 3.36 M |
+| the closed top chain of a block with four round corners, radius 1 | 77.4 M | 77.4 M | 61.7 M | 61.7 M |
+| a torus less a slanted cylinder | 1,043 M | 1,043 M | 455 M | 455 M |
+| arc 5, kink -1e-3, radius 0.103 | 4,332 M | 4,558 M (+5.2 %) | 824 M | 824 M (+0.1 %) |
+| arc 5, kink -4e-4, radius 0.0435 | 2,778 M | 1,882 M (-32 %) | 1,113 M | 1,113 M |
+
 
 ### PF10533 as built (12-27, PR #872, issue #871): a round that leaves a closed side and comes back
 

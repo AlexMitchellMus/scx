@@ -25203,13 +25203,6 @@ impl Insert<'_> {
             else {
                 continue;
             };
-            // a crossing whose knee the check passes over as the definition's own (row
-            // PF2147) is left whole
-            if e.accuracy()
-                .is_some_and(|r| scx_check::reads_knees(&r.basis))
-            {
-                continue;
-            }
             let vertex = e.ends()[0];
             // the check's least edge length: the edge's recorded accuracy, at least the zone
             let least = e
@@ -25249,6 +25242,20 @@ impl Insert<'_> {
                 _ => false,
             };
             if pieces.len() < 2 || !pieces.iter().all(long) {
+                continue;
+            }
+            // a crossing whose knee the check passes over as the definition's own (row PF2147)
+            // is left whole; one it does not pass is cut (row PF10355)
+            if e.accuracy()
+                .is_some_and(|r| scx_check::reads_knees(&r.basis))
+                && scx_check::knees_pass(e, self.res, budget, self.stop).map_err(|x| match x {
+                    scx_check::CheckError::Exhausted { limit } => {
+                        InsertError::Exhausted(Exhausted { limit })
+                    }
+                    scx_check::CheckError::Cancelled => InsertError::Stopped,
+                    _ => InsertError::Rib { vertex },
+                })?
+            {
                 continue;
             }
             let parts: Vec<(Extent1d, scx_curve::ParamShift)> =
