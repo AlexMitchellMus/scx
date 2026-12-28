@@ -186,21 +186,15 @@ pub(super) fn boxed(
         }));
         Ok::<_, InsertError>(())
     };
-    // a knot repeated over the end of a block takes it on into the next, and the last runs on to `b`
+    // a block ends at a knot and takes in all its repeats, no more than the degree and one; the last runs
+    // on to `b`
     let mut left = knots.get(inside).unwrap_or(&[]);
-    let mut held = 0;
-    while left.len() > BLOCK {
-        let (block, rest) = left.split_at(BLOCK);
+    while let Some(&to) = left.get(BLOCK - 1) {
+        let (block, rest) = left.split_at(left.partition_point(|&k| k <= to));
         left = rest;
-        held += BLOCK;
-        if let (Some(&to), Some(&next)) = (block.last(), rest.first())
-            && to < next
-        {
-            read(to, held, m)?;
-            held = 0;
-        }
+        read(to, block.len(), m)?;
     }
-    read(b, held + left.len(), m)?;
+    read(b, left.len(), m)?;
     Ok(all.unwrap_or_else(|| curve.enclose_over(a, b)))
 }
 

@@ -279,41 +279,48 @@ fn picks_that_close_no_outline_pay_for_their_index() {
     }
 }
 
-/// The box of a spline of 5000 spans is read in blocks: a stop in the middle ends it within one. It is
-/// the box of the whole.
+/// The box of a long spline is read in blocks, whatever its knots: 5000 spans of single knots; the same
+/// number with a double knot over every 64th place, where a block would else end inside one; and all
+/// triple. A stop after the first block or in the middle ends it within one. It is the box of the whole.
 #[test]
 fn a_long_spline_is_boxed_in_blocks() {
-    let n = 5000_u32;
-    let mut knots = vec![0.0; 3];
-    knots.extend((0..=n).map(f64::from));
-    knots.extend([f64::from(n); 3]);
-    let points: Vec<[f64; 3]> = (0..n + 3)
-        .map(|i| {
-            let t = 0.01 * f64::from(i);
-            [t, 3.0 * fmath::sin(t), fmath::cos(t)]
-        })
-        .collect();
-    let knots = KnotVector::new(3, knots).unwrap();
-    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
-    let range = [0.5, f64::from(n) - 0.25];
-    let run = |halt: u64| {
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut m = Meter::new(&mut budget, &stop);
-        m.halt = halt;
-        let made = boxed(&curve, range, &mut m).and_then(|b| m.pay(0).map(|()| b));
-        (made, budget.used())
-    };
-    let (all, used) = run(u64::MAX);
-    let (all, whole) = (all.unwrap(), curve.enclose_over(range[0], range[1]));
-    assert!(used >= u64::from(n), "{used}");
-    for (a, b) in [(all.x, whole.x), (all.y, whole.y), (all.z, whole.z)] {
-        let off = (a.lo - b.lo).abs().max((a.hi - b.hi).abs());
-        assert!(off < 1e-9, "{a:?} {b:?}");
-    }
-    for halt in [1, 700, used / 2, used - 1] {
-        let (made, at) = run(halt);
-        assert!(matches!(made, Err(InsertError::Stopped)), "{halt}");
-        assert!(at <= halt + 65, "{at} for {halt}");
+    let single: Vec<u32> = (1..5000).collect();
+    let doubled: Vec<u32> = (0..4999).map(|i| i - i / 64 + 1).collect();
+    let triple: Vec<u32> = (0..4998).map(|i| i / 3 + 1).collect();
+    for (what, inner) in [("single", single), ("doubled", doubled), ("triple", triple)] {
+        let last = f64::from(inner[inner.len() - 1] + 1);
+        let mut knots = vec![0.0; 4];
+        knots.extend(inner.iter().copied().map(f64::from));
+        knots.extend([last; 4]);
+        let points: Vec<[f64; 3]> = (0..knots.len() - 4)
+            .map(|i| {
+                let t = 0.01 * i as f64;
+                [t, 3.0 * fmath::sin(t), fmath::cos(t)]
+            })
+            .collect();
+        let knots = KnotVector::new(3, knots).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        for range in [[0.0, last], [0.5, last - 0.25]] {
+            let run = |halt: u64| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut m = Meter::new(&mut budget, &stop);
+                m.halt = halt;
+                let made = boxed(&curve, range, &mut m).and_then(|b| m.pay(0).map(|()| b));
+                (made, budget.used())
+            };
+            let (all, used) = run(u64::MAX);
+            let (all, whole) = (all.unwrap(), curve.enclose_over(range[0], range[1]));
+            assert!(used >= inner.len() as u64, "{what}: {used}");
+            for (a, b) in [(all.x, whole.x), (all.y, whole.y), (all.z, whole.z)] {
+                let off = (a.lo - b.lo).abs().max((a.hi - b.hi).abs());
+                assert!(off < 1e-9, "{what}: {a:?} {b:?}");
+            }
+            for halt in [1, 700, used / 2, used - 1] {
+                let (made, at) = run(halt);
+                assert!(matches!(made, Err(InsertError::Stopped)), "{what} {halt}");
+                assert!(at <= halt + 68, "{what}: {at} for {halt}");
+            }
+        }
     }
 }
 
