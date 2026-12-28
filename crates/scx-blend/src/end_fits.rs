@@ -312,11 +312,7 @@ pub(crate) fn past_side_edge(
         Some([a, b]) if b == vertex && a != vertex => a,
         _ => return Ok(None),
     };
-    for e in body
-        .vertex(other)
-        .into_iter()
-        .flat_map(scx_brep::Vertex::edges)
-    {
+    for e in body.vertex(other).into_iter().flat_map(Vertex::edges) {
         stop.check()?;
         budget.charge(1)?;
         if e.fins().any(|n| n.face == face) {
@@ -570,7 +566,7 @@ impl<'a> At<'a> {
         let at = (face.id(), first);
         let from = given_up::seen_from(self.body, at, vertex, turn, budget, stop)?
             .and_then(|v| self.body.vertex(v))
-            .map_or(self.vertex, scx_brep::Vertex::point);
+            .map_or(self.vertex, Vertex::point);
         let Some(corner) = Extent3d::from_point(from).map(|b| b.union(self.along)) else {
             return Ok(false);
         };
