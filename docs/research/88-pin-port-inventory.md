@@ -177085,7 +177085,11 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
   the axes' distance, by exact products. A seam was cut where its stored line crosses the other wall, and that line is rounded by 1.5e-11 there: the cut stood up to 1.4e-5 off the branch, past the resolution.
   And the seam's reading took the two bars for ones that meet, whatever the section was given as.
 - **Now**, for walls of one radius (`own_crossing::generator_past`): a seam's height follows from how far across its wall it stands, and its crossings from that and the axes' distance, all differences of
-  places near each other (`SeamPast::Cuts::at`). Walls of unlike radii are read as before.
+  places near each other (`SeamPast::Cuts::at`). The axes' distance is the section's own, signed, by exact products (`analytic::axes_apart`), and is never added to a radius:
+  bars of 10 m with their axes 8e-13 apart cross a seam 0.00015 beside the neck at 0.0000806, and through `r - d` it was read at 0.00015. A crossing not known to half the reach is
+  not told. Walls of unlike radii are read as before.
+- **A bend the shape check would fault** is declined before anything is built, as `ThinnerThanResolution`: `turns_under`, which already asks the check's own question of two leaning walls'
+  section (PF7793), is asked of these branches too. It passes a bend the walls show to be the section's own, so what it takes is what the check would list as `CurveShape`.
 - **One reading of the necks.** `analytic::necks` says how the closed form gives the section: two nodes, or the stored walls' branches. A common part and a join are given nodes where `Pair::stored` allows it, a cut the
   branches (PF9839). `OwnCrossings` asks once a pair and operation, before anything is traced, and every reader of a seam takes that.
 - **The capture distance** no longer keeps a pair from the nodes where a seam passes beside them: only a seam on the node asks for it. That was there because a Boolean refused such pairs.
@@ -177098,10 +177102,15 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 | join | 1,374 | 2,078 | 0 |
 | cut | 16 | 154 | 0 |
 
-  Refused: 3,458 cells on main, 4 now. No volume is wrong on either. Of the cuts, 1,760 report `VertexNotManifold` alone, where the two halves meet in a point.
-- **Findings on bodies main refuses:** 24 cells of bars of 50 (seams 7e-6 and 7.2e-6 beside the node) and of 5 (5e-6 and 1.5e-5) have a `CurveShape` finding: the branches do bend on 8e-6 (bars of 5) and 3e-5 mm (of 50) at such a neck.
-  Their volumes are right.
-- **Tees** that touch from inside (r 0.6 of the other's, 576 pairs, same places): 414 cells gained. Six cuts of 1.1e-5 beside the touch were clean on main and now report the pinch at the touch, as main and this do at the seams on either side.
+  Refused: 3,458 cells on main, 28 now. No volume is wrong on either. Of the cuts, 1,760 report `VertexNotManifold` alone, where the two halves meet in a point.
+- **Refused for the bend:** 24 cells, refused on main as well: bars of 50 with seams 7e-6 and 7.2e-6 beside the node, of 5 with 5e-6 and 1.5e-5. The branches bend there on 3e-5 mm (of 50) and
+  8e-6 (of 5).
+- **Findings left:** no `CurveShape`. 90 cells of bars of 50, turned, 1e5 out, with one seam at each node, have a trim `Sharp` (`TrimShape`) at the same bend; main builds each of them
+  with a finding too. The question asked of the section is of its curve, not of the trims.
+- **Tees** that touch from inside (r 0.6 of the other's, 576 pairs, same places): 414 cells gained. Six cuts of 1.1e-5 beside the touch (r 0.5 at the origin, turned too, and r 5) were clean on main and now report the pinch at the touch, as main and this do at the seams on either side.
+  There the bodies are two ends that share that one vertex. Main's clean body was one: a strip of wall 1.1e-5 wide between the touch and the seam held the ends together. Other tees of that
+  place, turned, are still built so, as on main: which way a rounding puts the stored walls decides it (PF10998).
   Tees of 30 in 50 and turned ones are still mostly refused with a seam 1.1e-5 to 1e-2 beside the touch, as on main: left in the row.
-- Tests: `a_seam_far_out_is_read_from_the_axes_as_the_section_is`, `a_seam_by_the_node_of_bars_stored_a_rounding_apart_is_cut_where_the_section_runs`. sampled: none new. retries: none. splits: none; walls of one radius are read by a better conditioned form of the same reading.
+- Tests: `a_seam_far_out_is_read_from_the_axes_as_the_section_is`, `a_seam_by_the_node_of_bars_stored_a_rounding_apart_is_cut_where_the_section_runs`, `the_axes_distance_of_equal_bars_is_not_lost_in_their_radius`,
+  `a_bend_by_the_node_that_the_shape_check_would_fault_is_refused_by_name`, `what_a_bar_leaves_of_one_that_touches_it_from_inside_is_two_ends_that_meet_there`. sampled: none new. retries: none. splits: none; walls of one radius are read by a better conditioned form of the same reading.
   slow-downs: one closed form's pair test a pair of cylinder faces, and the capture sweep where it can decide; not measured.

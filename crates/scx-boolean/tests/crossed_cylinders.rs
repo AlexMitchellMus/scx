@@ -455,6 +455,55 @@ fn a_seam_by_the_node_of_bars_stored_a_rounding_apart_is_cut_where_the_section_r
     }
 }
 
+/// Row `PF10092`: bars of 50 stored so, 1e5 out, whose branches pass each other by the node on a bend of 3e-5,
+/// tighter than the shape check lets a curve of their size turn unless the section is shown to turn so. Where a
+/// seam 7e-6 beside the node cuts the curve in that bend it is not shown, and a body with such an edge is a
+/// definite finding: the operation reads that off the section before it builds, and refuses by name. The same
+/// bars with a seam farther off are built, and nothing that is built has such a finding.
+#[test]
+fn a_bend_by_the_node_that_the_shape_check_would_fault_is_refused_by_name() {
+    let (doc, mm, r) = (Document::default(), Length::from_mm, 50.0_f64);
+    let far = 1e5;
+    let o = Point3::new(far, -0.7 * far, 0.3 * far);
+    let x = Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0);
+    let z = Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0);
+    let y = z.cross(x);
+    let (mut refused, mut built) = (0, 0);
+    for off in [7e-6_f64, 7.2e-6, 1.2e-5, 1e-4] {
+        let bar = |axis: Vec3, seam: Vec3| {
+            let f = Frame::new(o - axis * (2.0 * r), axis, seam).unwrap();
+            cylinder(&f, mm(r), mm(4.0 * r), &doc).unwrap().body
+        };
+        let (sin, cos) = scx_num::fmath::sin_cos(off / r);
+        let (a, b) = (bar(z, y * cos - x * sin), bar(x, y));
+        for op in [BooleanOp::Intersect, BooleanOp::Union, BooleanOp::Subtract] {
+            let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match boolean(&a, &b, op, &mut cx) {
+                Err(BooleanError::Refused(
+                    scx_boolean::BooleanRefusal::ThinnerThanResolution { .. },
+                )) => {
+                    assert!(off < 1e-5, "off {off} {op:?}");
+                    refused += 1;
+                }
+                Err(e) => panic!("off {off} {op:?}: {e:?}"),
+                Ok(done) => {
+                    let found =
+                        scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                    let bent =
+                        |f: &scx_check::Finding| matches!(f, scx_check::Finding::CurveShape { .. });
+                    assert!(!found.list.iter().any(bent), "off {off} {op:?}: {found:?}");
+                    built += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        refused > 0 && built >= 6,
+        "{refused} refused, {built} built"
+    );
+}
+
 /// Row `PF10092`: two bars of 5 crossing square, the seam of one a hair to 0.12 degrees round from a
 /// point the section's branches cross at: off it by up to 0.01, it crosses each branch beside the node.
 #[test]
@@ -571,6 +620,102 @@ fn what_is_left_of_two_equal_cylinders_is_said_to_touch_itself_at_both_nodes() {
             assert!((said[0] + 25.0).abs() < 1e-5 && (said[1] - 25.0).abs() < 1e-5);
             let report = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
             assert_eq!(report.list.len(), 2, "dip {dip}: {report:?}");
+        }
+    }
+}
+
+/// Row `PF9974`: a bar of 0.6 of another's radius crosses it square and touches its wall from inside, in one
+/// place. What the thick bar leaves of the thin one is two ends, `|z| >= sqrt(r^2 - h^2)` along the thin one at
+/// the height `h`, that meet in that place alone, wherever a seam is: on it, 1.1e-5 beside it, which main built
+/// as one end through the place and called clean, and 0.05 beside it. The operation says so, and the Full
+/// check finds that vertex and nothing else.
+///
+/// Owed (PF10998): turned in space the walls are stored a rounding off their touch, and which way decides
+/// whether a seam 1.1e-5 beside it is read so. The turned pair is held to the other seams alone.
+#[test]
+fn what_a_bar_leaves_of_one_that_touches_it_from_inside_is_two_ends_that_meet_there() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let slant = Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0);
+    let up = Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0);
+    let o = Point3::new(0.0, 0.0, 0.0);
+    for (r, x, z) in [
+        (0.5, Vec3::X, Vec3::new(0.0, 0.0, 1.0)),
+        (0.5, slant, up),
+        (5.0, Vec3::X, Vec3::new(0.0, 0.0, 1.0)),
+    ] {
+        let (y, q) = (z.cross(x), 0.6 * r);
+        let touch = o + y * r;
+        let bar = |axis: Vec3, seam: Vec3, q: f64, up: f64| {
+            let f = Frame::new(o - axis * (2.0 * r) + y * up, axis, seam).unwrap();
+            cylinder(&f, mm(q), mm(4.0 * r), &doc).unwrap().body
+        };
+        let thick = bar(x, y, r, 0.0);
+        for off in [0.0_f64, 1.1e-5, -1.1e-5, 0.05] {
+            if x != Vec3::X && off.abs() < 1e-4 && off != 0.0 {
+                continue;
+            }
+            let (sin, cos) = scx_num::fmath::sin_cos(off / q);
+            let thin = bar(z, y * cos - x * sin, q, r - q);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("r {r} off {off} {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(&thin, &thick, BooleanOp::Subtract, &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                // Said once, at the touch.
+                let said: Vec<Point3> = (done.report.warnings.iter())
+                    .filter_map(|w| match w.kind {
+                        WarningKind::Pinched { at } => {
+                            Some(Point3::from_array(at.map(scx_brep::op::Mm::mm)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(said.len(), 1, "{case}: {:?}", done.report.warnings);
+                assert!((said[0] - touch).length() < 1e-5, "{case}: {said:?}");
+                // One vertex there, with two fans of faces, and nothing else found.
+                let body = done.body;
+                let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                let [scx_check::Finding::VertexNotManifold { vertex, pieces: 2 }] =
+                    found.list.as_slice()
+                else {
+                    panic!("{case}: {found:?}");
+                };
+                let at = body.vertex(*vertex).unwrap().point();
+                assert!((at - touch).length() < 1e-5, "{case}: {at:?}");
+                // Each edge is of one end: it reaches the plane between them at that vertex or not at all, and
+                // so does each face, whose edges are all of one.
+                let end = |e: scx_brep::Edge<'_>| {
+                    let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                        panic!("{case}: an edge with no curve");
+                    };
+                    let mut side = 0.0;
+                    for i in 0..=64 {
+                        let t = f64::from(i) / 64.0;
+                        let p = curve.point(interval.min() + (interval.max() - interval.min()) * t);
+                        if (p - touch).length() > 5e-6 {
+                            let h = (p - o).dot(z);
+                            assert!(h.abs() > 1e-6, "{case}: {:?} at {p:?}", e.id());
+                            assert!(side * h >= 0.0, "{case}: {:?} is of both ends", e.id());
+                            side = h.signum();
+                        }
+                    }
+                    side
+                };
+                let mut faces = [0, 0];
+                for f in body.faces() {
+                    let sides: Vec<f64> = f.uses().map(|u| end(u.edge())).collect();
+                    assert!(
+                        sides.iter().all(|s| *s == sides[0]),
+                        "{case}: {:?} {sides:?}",
+                        f.id()
+                    );
+                    faces[usize::from(sides[0] > 0.0)] += 1;
+                }
+                // The wall, the piece of the thick one's and the thin one's own end, on either side.
+                assert_eq!(faces, [3, 3], "{case}");
+            }
         }
     }
 }

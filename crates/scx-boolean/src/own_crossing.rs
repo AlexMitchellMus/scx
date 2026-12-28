@@ -356,7 +356,8 @@ impl OwnCrossings {
     // both operands' records; the distance of each seam from the other wall for a
     // pair of parallel cylinders, and the slope of each chamfer past their rims; for walls with a
     // seam or a chamfer within reach of the other, or a lens no thicker than it, a pass over both operands' faces and one closed form per pair of the two
-    // walls' faces. Charged by the pair, the face scanned and the closed form.
+    // walls' faces. Charged by the pair, the face scanned and the closed form;
+    // the reading of a pair's necks before it is done, whether or not its walls were asked already.
     pub(crate) fn of(
         ops: Operands<'_>,
         pairs: &[(FaceId, FaceId)],
@@ -375,12 +376,18 @@ impl OwnCrossings {
             let (Surface::Cylinder(ca), Surface::Cylinder(cb)) = (a.surface(), b.surface()) else {
                 continue;
             };
+            // A box is kept once read; the two closed forms after it are a unit each.
+            budget.charge(1)?;
             if let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) {
                 let acc =
                     Accuracy::new(Length::from_mm(ops.coincidence(a.accuracy(), b.accuracy())));
                 let (sa, sb, res) = (a.surface(), b.surface(), ops.a.resolution());
                 if let Some(acc) = acc {
                     // A cut asks for the walls as stored ([`analytic::Places`]).
+                    if common {
+                        stop.check()?;
+                        budget.charge(1)?;
+                    }
                     let placed = common && analytic::asks_capture(sa, &ae, sb, &be, [acc; 2], res);
                     let c = match capture {
                         _ if !placed => None,
@@ -388,6 +395,8 @@ impl OwnCrossings {
                         None => Some(*capture.insert(ops.paid_capture(budget, stop)?)),
                     };
                     let c = c.map(Length::from_mm);
+                    stop.check()?;
+                    budget.charge(1)?;
                     if let Some(k) = analytic::necks(sa, &ae, sb, &be, [acc; 2], res, c) {
                         out.necks.insert((fa, fb), k);
                     }
@@ -496,6 +505,12 @@ impl OwnCrossings {
             };
             self.necks.get(&pair).copied()
         })
+    }
+
+    /// Whether the section of `a`'s face `fa` and `b`'s face `fb`, two walls that all but meet in two nodes, is
+    /// given as the two branches that pass each other there: each turns by the node as tightly as they are near.
+    pub(crate) fn pass_by_a_node(&self, fa: FaceId, fb: FaceId) -> bool {
+        self.necks.get(&(fa, fb)) == Some(&Necks::Branches)
     }
 
     /// Whether no walls were decided to cross in two lines.
@@ -1454,10 +1469,12 @@ pub(crate) enum SeamPast {
         /// Whether the section's two branches part at the neck beside it, farther than the reach. Where
         /// they do not they meet in a node there, which the seam passes by.
         parted: bool,
-        /// Where along the line it crosses each, for walls of one radius: told from how far across its wall
-        /// the seam stands and from the axes' distance, which are known to a rounding of the walls' own
-        /// size. The line's crossings with the other wall are known only to a rounding of its places,
-        /// and far out that moves them by more than the reach. `None` for walls of unlike radii.
+        /// Where along the line it crosses each, for walls of one radius: places **on the section**, not on the
+        /// stored line. They are where the generator of the seam's own wall as far across it as the stored
+        /// line crosses the other wall, both walls read from their stored axes, as the section is. The stored
+        /// line stands off that generator by a rounding of its places, and its own crossings with the other
+        /// wall stand off these by more than the reach where that is far out. Each is known to within half the
+        /// reach. `None` for walls of unlike radii: a caller reads those off the stored line.
         at: Option<[f64; 2]>,
     },
     /// It is proved outside the wall, and the section stays off it.
@@ -1482,13 +1499,16 @@ pub(crate) enum SeamPast {
 /// seam whose crossings are by the node touches it: `None`. Walls on one centre reach past each other
 /// alike on either side, and the tracer parts them at any gap.
 ///
-/// `Cuts` says nothing of where the crossings are: a caller takes them only where their two
-/// enclosures stand more than the reach apart (`faceface::proved_cylinder_crossings`), so branches
-/// nearer each other than that stay a touch.
+/// **What is stored, what is on the section.** Of the seam only how far across its wall it stands is taken
+/// from the stored line, and that over `span` it keeps to its wall (`stray`, how far it leaves it, is added
+/// to every distance asked). For walls of unlike radii its height is the stored line's too, and where it
+/// crosses is not said: a caller takes the line's own crossings, and only where their two enclosures stand
+/// more than the reach apart (`faceface::proved_cylinder_crossings`), so branches nearer each other than that
+/// stay a touch. For walls of one radius the height is the generator's there, and the crossings said
+/// ([`SeamPast::Cuts`]) are the section's, from the axes' signed distance ([`analytic::axes_apart`]).
 ///
-/// `Clear` lets a caller drop a contact, so it is proved of the seam as it is stored: over `span` the
-/// line keeps to its wall (`stray`, how far it leaves it, is added to every distance asked), the whole
-/// line is outside `other`, and both its ends' generators clear the turn.
+/// `Clear` lets a caller drop a contact, so both its ends' generators clear the turn, and for unlike radii
+/// the whole stored line is proved outside `other`. For equal ones it is the generator that is outside.
 ///
 /// Each number here is known to a rounding of the largest coordinate (`round`). Beside a node that moves
 /// a branch by far more than itself: by the change of `sqrt(2 r h)` where the crest is `h` off. A pair
@@ -1537,7 +1557,19 @@ fn generator_past(
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     let round = ROUNDINGS * f64::EPSILON * far;
     // Each end in the plane square to the wall's axis: along the common normal, and across it.
-    let ends = tips.map(|p| [(p - o).dot(n), (p - o).dot(across)]);
+    #[allow(clippy::float_cmp)]
+    let unlike = r != big;
+    // For equal walls the line's place from the axis is a difference of stored places near each other, taken
+    // first: a point worked out far out is rounded there.
+    let from = l.origin() - o;
+    let ends = [(span.min(), tips[0]), (span.max(), tips[1])].map(|(t, p)| {
+        let p = if unlike {
+            p - o
+        } else {
+            from + l.direction() * t
+        };
+        [p.dot(n), p.dot(across)]
+    });
     let [[h0, a0], [h1, a1]] = ends;
     let moved = fmath::hypot(h1 - h0, a1 - a0);
     // Between its ends the line stands off the wall by no more than at them and a chord's sag.
@@ -1550,13 +1582,19 @@ fn generator_past(
     if stray > reach {
         return None;
     }
-    let apart = (o - q).dot(n);
+    let apart = if unlike {
+        (o - q).dot(n)
+    } else {
+        analytic::axes_apart(own, other)?
+    };
     let side = if h0 + apart < 0.0 { -1.0 } else { 1.0 };
     let (up, out) = ([side * h0, side * h1], big - side * apart);
     if up[0].min(up[1]) <= 0.0 {
         return None;
     }
-    let past = r - out;
+    // How far the crest stands past the other wall. Of equal radii it is the axes' distance itself, which the
+    // sum with a radius would round away.
+    let past = if unlike { r - out } else { side * apart };
     // Of walls on axes apart, one side alone comes to the other wall there.
     if apart.abs() > reach && past > 0.0 && past <= reach + round {
         return None;
@@ -1574,37 +1612,52 @@ fn generator_past(
     } else {
         round
     };
-    #[allow(clippy::float_cmp)]
-    let unlike = r != big;
     if unlike && past.abs() < reach && half(past.abs() + blur) - half(past.abs()) > reach {
         return None;
     }
-    // For equal walls the heights follow from how far across a generator stands and from the axes'
-    // distance, both differences of places near each other: known to a rounding of the walls' own size,
-    // wherever the pair stands. So the section is read here as it is traced, from the stored axes.
-    // Where the operation is given that as the nodes of axes that meet (`necks`), so is the seam.
-    let (up, past, round) = if unlike {
-        (up, past, round)
-    } else {
-        let size =
-            (o - q).length() + r + tips.iter().map(|p| (*p - q).length()).fold(0.0, f64::max);
-        let under = ends.map(|[_, a]| r - a * a / (r + ((r - a) * (r + a)).max(0.0).sqrt()));
-        if necks == Some(Necks::Nodes) {
-            (under, 0.0, 0.0)
-        } else {
-            (under, past, ROUNDINGS * f64::EPSILON * size)
-        }
+    // For equal walls a generator's height follows from how far across it stands: it is `a^2 / (r + h)` under
+    // the crest, and `past` over the turning one there, two small numbers whose difference is kept as one
+    // (`deep`, how far under the turning generator each end's stands). They are differences of places near each
+    // other, known to a rounding of the walls' own size wherever the pair stands. So the section is read here
+    // as it is traced, from the stored axes. Where the operation is given that as the nodes of axes that
+    // meet (`necks`), so is the seam.
+    let size = (o - q).length() + r + from.length() + l.direction().length() * far_along(span);
+    let grain = ROUNDINGS * f64::EPSILON * size;
+    let nodes = !unlike && necks == Some(Necks::Nodes);
+    let past = if nodes { 0.0 } else { past };
+    let high_at = |a: f64| ((r - a) * (r + a)).max(0.0).sqrt();
+    let under = |a: f64| a * a / (r + high_at(a));
+    // What a height is known to: a generator `a` across known to `by` is `2 |a| by / (r + h)` off in it.
+    let doubt = |a: f64, by: f64| {
+        2.0 * a.abs() * by / (r + high_at(a)) + ROUNDINGS * f64::EPSILON * (under(a) + past.abs())
     };
-    let (low, high) = (up[0].min(up[1]), up[0].max(up[1]));
+    let (up, deep, round) = if unlike {
+        (up, up.map(|h| out - h), round)
+    } else {
+        let round = match necks {
+            Some(Necks::Nodes) => 0.0,
+            Some(Necks::Branches) => doubt(a0, grain).max(doubt(a1, grain)),
+            // Traced by the general method, which knows a height no closer than this.
+            None => grain,
+        };
+        let under = [a0, a1].map(under);
+        (under.map(|u| r - u), under.map(|u| u - past), round)
+    };
+    let [shallow, deepest] = [deep[0].min(deep[1]), deep[0].max(deep[1])];
     // Where the generator crosses the other wall: as far across that wall's axis either way.
     let at = if unlike {
         None
     } else {
         let a = f64::midpoint(a0, a1);
-        let h = ((r - a) * (r + a)).max(0.0).sqrt();
-        let half = ((a * a / (r + h) - past) * (out + h + 2.0 * side * apart))
-            .max(0.0)
-            .sqrt();
+        let (h, d) = (high_at(a), under(a) - past);
+        let across = |d: f64| (d * (out + h + 2.0 * side * apart)).max(0.0).sqrt();
+        let half = across(d);
+        // Near the turning generator a rounding of the height moves a crossing by far more than itself. One
+        // that is not known to half the reach is not told.
+        let e = doubt(a, grain + 0.5 * moved);
+        if d > 0.0 && (across(d + e) - half).max(half - across(d - e)) > 0.5 * reach * sine {
+            return None;
+        }
         let over = n.cross(w);
         let [from, rate] = [(l.origin() - q).dot(over), l.direction().dot(over)];
         let ts = [-half, half].map(|k| (k - from) / rate);
@@ -1615,6 +1668,9 @@ fn generator_past(
         Some([t0, t1]) => (t1 - t0) * l.direction().length(),
         None => crate::faceface::proved_chord(l, other),
     };
+    // Of equal walls the section's own answer counts: its branches part where the whole neck is past the
+    // tolerance, of which half is on this side.
+    let branches = !unlike && necks == Some(Necks::Branches);
     if past <= round {
         // No generator turns back, as far as is known. Where the branches come within the reach of the
         // crest, or go by it on a bend too tight for the tracer, they meet there: a seam by that node is a
@@ -1629,9 +1685,6 @@ fn generator_past(
         let form = [c * c / big - 1.0 / r, c * sine / big, sine * sine / big];
         let corner =
             || scx_ssi::general::neck_is_corner((past + blur).min(-f64::MIN_POSITIVE), form, reach);
-        // Of equal walls the section's own answer counts: its branches part where the whole neck is past the
-        // tolerance, of which `neck` is half.
-        let branches = !unlike && necks == Some(Necks::Branches);
         let meets = !branches && neck <= reach || apart.abs() > reach && past < 0.0 && corner();
         // The node is on a seam whose line passes within the reach of it, though the crossings beside it
         // are up to `sqrt 2` times as far off.
@@ -1642,26 +1695,31 @@ fn generator_past(
         // crossing has to be proved farther than the reach from there too, its own enclosure counted, or
         // stage 3 takes one of them for that place.
         let node =
-            meets && (up.into_iter().zip(ends).any(by_it) || high < out && chord() <= 2.0 * bar);
-        return (high < out && !node).then_some(SeamPast::Cuts { parted: !meets, at });
+            meets && (up.into_iter().zip(ends).any(by_it) || shallow > 0.0 && chord() <= 2.0 * bar);
+        return (shallow > 0.0 && !node).then_some(SeamPast::Cuts { parted: !meets, at });
     }
     // Where the turning generators are, across from the crest, to the rounding of the height; how far an
     // end's own generator stands off them is asked by its height too, which tells more low on the wall.
     let turn = |h: f64| (h.max(0.0) * (r + out)).sqrt();
     let [near, far] = [turn(past - round), turn(past + round)];
-    let off = |(h, [_, a]): (f64, [f64; 2])| {
-        fmath::hypot(h - out, (near - a.abs()).max(a.abs() - far).max(0.0))
+    let off = |(d, [_, a]): (f64, [f64; 2])| {
+        fmath::hypot(d, (near - a.abs()).max(a.abs() - far).max(0.0))
     };
-    if up.into_iter().zip(ends).any(|e| off(e) <= bar) {
+    if deep.into_iter().zip(ends).any(|e| off(e) <= bar) {
         return None;
     }
-    if high < out {
-        let parted = turn(past) > reach;
+    if shallow > 0.0 {
+        let parted = branches || turn(past) > reach;
         Some(SeamPast::Cuts { parted, at })
     } else {
-        (low > out && (!unlike || crate::faceface::line_outside_cylinder(l, other)))
+        (deepest < 0.0 && (!unlike || crate::faceface::line_outside_cylinder(l, other)))
             .then_some(SeamPast::Clear)
     }
+}
+
+/// The farthest parameter of `span` from 0.
+fn far_along(span: Extent1d) -> f64 {
+    span.min().abs().max(span.max().abs())
 }
 
 /// Whether `x` and `y` are cylinders on nearly one axis: the axes lean to each other by no more than
@@ -2300,7 +2358,7 @@ mod tests {
                     continue;
                 }
                 let Some(SeamPast::Cuts {
-                    parted: _,
+                    parted: true,
                     at: Some(at),
                 }) = got
                 else {
@@ -2322,6 +2380,63 @@ mod tests {
                 at.iter().all(|t| ((t - 10.0).abs() - 1e-4).abs() < 2e-7),
                 "{at:?}"
             );
+        }
+    }
+
+    /// Row `PF9974`: bars of 10 m crossing square, their axes 8e-13 apart. A radius less that distance is the
+    /// radius again in doubles, but it moves the crossings of a seam 0.00015 beside the neck from there to
+    /// `sqrt(a^2 - 2 r d)`, 0.0000806, on the bar that reaches past the other, and to `sqrt(a^2 + 2 r d)`,
+    /// 0.000196, on the other one. On either side, in either order, along the axes of space and turned.
+    #[test]
+    fn the_axes_distance_of_equal_bars_is_not_lost_in_their_radius() {
+        let (r, d, a) = (10_000.0_f64, 8e-13_f64, 0.000_15_f64);
+        let turned = Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0);
+        let level = Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0);
+        for (x, z) in [(Vec3::X, Vec3::new(0.0, 0.0, 1.0)), (level, turned)] {
+            let (o, y) = (Point3::new(0.0, 0.0, 0.0), z.cross(x));
+            let bar = |at: Point3, axis: Vec3| {
+                let frame = Frame::new(at, axis, x).unwrap();
+                Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+            };
+            let (one, two) = (bar(o + x * d, z), bar(o, y));
+            // A seam `a` across its wall, on the side `side` of it, whose line leans across by `lean`.
+            let ask = |own: &Cylinder, other: &Cylinder, side: f64, a: f64, lean: f64| {
+                let (at, axis) = (own.frame().origin(), own.frame().z().as_vec());
+                let across = axis.cross(x);
+                let from = at + x * (side * ((r - a) * (r + a)).sqrt()) + across * a;
+                let l = Line::new(from, axis + across * lean).unwrap();
+                let span = Extent1d::new(-1.0, 1.0).unwrap();
+                let necks = Some(Necks::Branches);
+                generator_past(own, (&l, span), (other, necks), 1e-5)
+            };
+            for (own, other, past) in [(&one, &two, d), (&two, &one, -d)] {
+                for (side, a) in [(1.0, a), (1.0, -a), (-1.0, a), (-1.0, -a)] {
+                    let got = ask(own, other, side, a, 0.0);
+                    let Some(SeamPast::Cuts {
+                        parted: true,
+                        at: Some(at),
+                    }) = got
+                    else {
+                        panic!("{side} {a} {past}: {got:?}");
+                    };
+                    let want = (a * a - 2.0 * r * side * past).sqrt();
+                    for (t, s) in at.into_iter().zip([-1.0, 1.0]) {
+                        assert!(
+                            (t - s * want).abs() < 1e-9,
+                            "{side} {a} {past}: {at:?}, not {want}"
+                        );
+                    }
+                }
+                // Beside the generator where the branch turns back it is a touch.
+                if past > 0.0 {
+                    assert_eq!(ask(own, other, 1.0, 0.000_13, 0.0), None);
+                }
+            }
+            // With the axes 1e-6 apart the branch turns back 0.14 across. A line 1.5e-5 past that crosses it, but
+            // one that leans across by 2e-7 does so at places not known to the half of the reach.
+            let (one, a) = (bar(o + x * 1e-6, z), 0.02_f64.sqrt() + 1.5e-5);
+            assert!(ask(&one, &two, 1.0, a, 0.0).is_some());
+            assert_eq!(ask(&one, &two, 1.0, a, 1e-7), None);
         }
     }
 

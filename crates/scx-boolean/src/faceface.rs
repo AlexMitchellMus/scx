@@ -3000,7 +3000,8 @@ fn circles_apart(a: &scx_curve::Circle, b: &scx_curve::Circle) -> f64 {
 ///
 /// [`BooleanError::Cancelled`] and the budget's end.
 // perf: one proved curve search for each traced curve of two walls whose axes lean at a crossing
-// taken up on a seam, or stand nearly on one axis; no other pair is asked.
+// taken up on a seam, or stand nearly on one axis, or whose branches pass each other by a node; no other
+// pair is asked.
 fn turns_under(
     ops: Operands<'_>,
     s: &Section,
@@ -9994,7 +9995,8 @@ fn pairs<'o>(
     {
         return Err(p.refused());
     }
-    // Two leaning walls' section turns from one branch to the other by a node: PF7793. A curve is
+    // Two leaning walls' section turns from one branch to the other by a node: PF7793. So do the branches of
+    // two bars of nearly one radius that pass each other there (PF10092). A curve is
     // read over all its pieces at once: a seam cuts it here, and the edge runs on through the seam in
     // the result.
     for (n, s) in out.sections.iter().enumerate() {
@@ -10003,6 +10005,7 @@ fn pairs<'o>(
             continue;
         };
         if !ix.crossings.leant(fa, fb)
+            && !ix.crossings.pass_by_a_node(fa, fb)
             && !crate::own_crossing::on_nearly_one_axis(wa.surface(), wb.surface())
         {
             continue;

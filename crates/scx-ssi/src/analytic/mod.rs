@@ -1262,6 +1262,20 @@ pub enum Necks {
     Branches,
 }
 
+/// How far the axis of `a` stands from that of `b` along `z_a x z_b`, with its sign: the triple product of the
+/// stored places and directions, exact until it is rounded once, over the length of the cross product. It is
+/// the axes' distance the section of the two is computed from, so a caller that reads a seam against that
+/// section takes it from here: a difference of two heights far out keeps none of it. `None` for parallel axes.
+#[must_use]
+pub fn axes_apart(a: &Cylinder, b: &Cylinder) -> Option<f64> {
+    let axis = |c: &Cylinder| (c.frame().origin(), c.frame().z().as_vec());
+    // `(o_a - o_b) . (z_a x z_b)`: the triple is `(o_b - o_a) . (z_a x z_b)`.
+    let (axb, t) = nodal::triple([axis(a), axis(b)]);
+    let [x, y, z] = [&axb[0], &axb[1], &axb[2]].map(|e| e.enclosure().mid());
+    let apart = -t.enclosure().mid() / Vec3::new(x, y, z).length();
+    apart.is_finite().then_some(apart)
+}
+
 /// How the closed form reads the section of two cylinders that all but meet in two nodes: its own decision,
 /// for a caller that reads a seam against the section before it asks for that. `capture` is the caller's in
 /// [`Places::Rounded`], `None` for a pair it asks for as stored. `None` for any other pair, and
