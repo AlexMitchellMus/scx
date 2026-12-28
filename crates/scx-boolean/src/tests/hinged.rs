@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::nurbs_twin_of;
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -15,6 +16,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{Span, extrude};
@@ -23,11 +25,11 @@ use super::run;
 use super::whole::volume;
 use crate::build::{Place, Told, kept_apart, pinched, third_walls};
 use crate::cells::{Labels, Rule};
-use crate::classify::{Class, Reading, Strips, classify, flat_gap, strips};
+use crate::classify::{Class, FlatGap, Reading, Strips, classify, flat_gap, strips};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint, imprint};
-use crate::plane_strip::{Between, plane_strip_class};
+use crate::plane_strip::{Between, plane_strip_class, stands_apart};
 use crate::{BooleanError, BooleanOp, NoItems, boolean};
 
 /// The section `points` (x, then z), extruded over `y`.
@@ -220,13 +222,15 @@ fn a_run_through_a_wall_beside_its_ends_feet_is_seen() {
     }
 }
 
-/// What the corners of a top say of another top 1e-8 over it at one end and `under` below it at the other,
-/// 130 m out: one order to 1e-9, the other not proved, and what may stand that way bounded; a crossing at
-/// 1e-8.
-#[test]
-fn an_order_is_told_only_past_the_rounding_of_its_place() {
-    let y = [130_000.0, 130_001.0];
+/// What the corners of one block's top say of another's, the blocks 1 wide with their tops at `tops`, the
+/// second's at its two ends over the first's, `y` out.
+fn tops_told(tops: [f64; 2], y: f64) -> FlatGap {
+    let y = [y, y + 1.0];
     let a = prism(&[[0.0, -5.0], [1.0, -5.0], [1.0, 0.0], [0.0, 0.0]], y);
+    let b = prism(
+        &[[0.0, -6.0], [1.0, -6.0], [1.0, tops[1]], [0.0, tops[0]]],
+        y,
+    );
     let top = |b: &Brep| {
         let up = |f: &scx_brep::Face<'_>| f.bounding_box().unwrap().min().z > -1.0;
         let f = b.faces().find(up).unwrap();
@@ -235,51 +239,166 @@ fn an_order_is_told_only_past_the_rounding_of_its_place() {
         };
         (f.id(), *p)
     };
-    for (under, one_sided, crosses) in [
-        (0.0, true, false),
-        (1e-10, true, false),
-        (1e-9, true, false),
-        (1e-8, false, true),
-    ] {
-        let b = prism(&[[0.0, -6.0], [1.0, -6.0], [1.0, -under], [0.0, 1e-8]], y);
-        let ((f, own), (_, to)) = (top(&a), top(&b));
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let gap = flat_gap(&a.edit(), f, &own, &to, &mut budget, &stop)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (gap.one_sided(1e-5), gap.crosses()),
-            (one_sided, crosses),
-            "{under:e} {gap:?}"
-        );
+    let ((f, own), (_, to)) = (top(&a), top(&b));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    flat_gap(&a.edit(), f, &own, &to, &mut budget, &stop)
+        .unwrap()
+        .unwrap()
+}
+
+/// One end 1e-8 over, 130 m out, the other `under` it: one order to 1e-9 and a crossing at 1e-8. Where the
+/// order is one, what stands the other way is told however little it is, and nothing is of a corner both
+/// have.
+#[test]
+fn an_order_is_told_only_past_the_rounding_of_its_place() {
+    for (under, one_sided) in [(0.0, true), (1e-10, true), (1e-9, true), (1e-8, false)] {
+        let gap = tops_told([1e-8, -under], 130_000.0);
+        assert_eq!(gap.one_sided(1e-5), one_sided, "{under:e} {gap:?}");
+        assert_eq!(gap.crosses(), under > 0.0, "{under:e} {gap:?}");
         // Not where the part that is not told could be as thick as the resolution.
         assert!(!gap.one_sided(1e-12), "{under:e} {gap:?}");
+        let other = gap.contrary();
+        assert_eq!(other.is_some(), under > 0.0, "{under:e} {gap:?}");
+        assert!((other.unwrap_or(0.0) - under).abs() < 1e-15, "{gap:?}");
     }
 }
 
-/// The cube and a block sunk 2 mm into its top, its end wall 1e-13 inside the cube's at its foot and 4e-6
-/// past it at the cube's top. The foot's side is not proved, and nothing is made of it: the wedge that is
-/// proved stays in the union and out of the common part, exact.
+/// The review's strip (1374L): 3e8 out, where a height read plainly is sure to 4e-6 only, one end 8e-6 over
+/// and the other 3e-6 under. One order is proved, and the 3e-6 the other way is not taken for rounding.
+#[test]
+fn a_part_the_other_way_is_told_however_far_out() {
+    for y in [0.0, 130_000.0, 3e8] {
+        for tops in [[8e-6, -3e-6], [-3e-6, 8e-6]] {
+            let gap = tops_told(tops, y);
+            assert!(gap.crosses(), "{y:e} {gap:?}");
+            if y == 3e8 {
+                assert!(gap.one_sided(1e-5), "{gap:?}");
+                let other = gap.contrary().unwrap();
+                assert!((other - 3e-6).abs() < 1e-12, "{gap:?}");
+            }
+        }
+        // the end both have is on both, and owes nothing
+        let gap = tops_told([8e-6, 0.0], y);
+        assert!(gap.one_sided(1e-5) && gap.contrary().is_none(), "{gap:?}");
+    }
+}
+
+/// The cube and a block sunk 2 mm into its top, its end wall `inside` the cube's at its foot and 4e-6 past
+/// it at the cube's top, at its place and 130 m along both walls. The wedge that is proved stays in the
+/// union and out of the common part, exact. What stands the other way at the foot goes with a record on the
+/// wall that held it, however thin; where the foot is the cube's own there is none.
 #[test]
 fn a_corner_within_rounding_does_not_cost_the_wedge_beside_it() {
     let past = 4e-6;
-    let sunk = [
-        [-5.0, 18.0],
-        [10.0 - 1e-13, 18.0],
-        [10.0 + 11.0 * past, 40.0],
-        [-5.0, 40.0],
-    ];
-    let (a, b) = (cube(), prism(&sunk, [-10.0, 10.0]));
-    for (x, y) in [(&a, &b), (&b, &a)] {
-        // the wedge: 20 mm of a triangle 2 high and 4e-6 wide
-        for (op, want) in [
-            (BooleanOp::Union, 14_000.0 + 20.0 * past * 121.0),
-            (BooleanOp::Intersect, 600.0),
-        ] {
-            let got = volume(&done(x, y, op).body);
-            assert!((got - want).abs() < 1e-8, "{op:?}: {got} for {want}");
+    for (y, inside) in [
+        (0.0, 0.0),
+        (0.0, 1e-13),
+        (130_000.0, 0.0),
+        (130_000.0, 1e-13),
+    ] {
+        let sunk = [
+            [-5.0, 18.0],
+            [10.0 - inside, 18.0],
+            [10.0 + 11.0 * past, 40.0],
+            [-5.0, 40.0],
+        ];
+        let along = [y - 10.0, y + 10.0];
+        let square = [[-10.0, 0.0], [10.0, 0.0], [10.0, 20.0], [-10.0, 20.0]];
+        let (a, b) = (prism(&square, along), prism(&sunk, along));
+        let lost = |x: &Brep, z: &Brep, op: BooleanOp| {
+            let got = done(x, z, op);
+            let hows: Vec<Removal> = got.body.removed().iter().map(|r| r.how).collect();
+            let named = got.report.warnings.len();
+            (volume(&got.body), hows, named)
+        };
+        for (x, z) in [(&a, &b), (&b, &a)] {
+            // the wedge: 20 mm of a triangle 2 high and 4e-6 wide
+            for (op, want, how) in [
+                (
+                    BooleanOp::Union,
+                    14_000.0 + 20.0 * past * 121.0,
+                    Removal::Opened,
+                ),
+                (BooleanOp::Intersect, 600.0, Removal::Closed),
+            ] {
+                let tag = format!("{y} {inside:e} {op:?}");
+                let (got, hows, named) = lost(x, z, op);
+                // the volume's own rounding grows with the place
+                let sure = if y == 0.0 { 1e-8 } else { 2e-6 };
+                assert!((got - want).abs() < sure, "{tag}: {got} for {want}");
+                let owed = usize::from(inside > 0.0);
+                assert_eq!((hows, named), (vec![how; owed], owed), "{tag}");
+            }
+        }
+        // The cube less the block has neither wall there: only what stands out of the block is lost.
+        let (_, hows, named) = lost(&a, &b, BooleanOp::Subtract);
+        let owed = usize::from(inside > 0.0);
+        assert_eq!(
+            (hows, named),
+            (vec![Removal::Opened; owed], owed),
+            "{y} {inside:e}"
+        );
+        // The block less the cube loses the proved wedge as well, one record for both.
+        let (_, hows, named) = lost(&b, &a, BooleanOp::Subtract);
+        assert_eq!(hows, [Removal::Opened], "{y} {inside:e}");
+        assert!(named > 0, "{y} {inside:e}");
+    }
+}
+
+/// A run past a wall that is a net of 60 spans each way: its box reads the whole net, and is paid for
+/// before it is read, each time. A grant a unit short of the first box ends there, and the stop is asked.
+#[test]
+fn a_dense_net_is_paid_for_before_its_box() {
+    let side = (cube().faces())
+        .find(|f| f.bounding_box().unwrap().min().x > 9.0)
+        .unwrap()
+        .id();
+    let body = nurbs_twin_of(&cube(), &[side]).unwrap().body;
+    let Surface::Nurbs(net) = body.face(side).unwrap().surface() else {
+        panic!("a net")
+    };
+    let mut fine = net.as_ref().clone();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let (lo, hi) = (fine.knots(axis)[0], *fine.knots(axis).last().unwrap());
+        for i in 1..60 {
+            let t = lo + (hi - lo) * f64::from(i) / 60.0;
+            fine = fine.insert_knot(axis, t, 1).unwrap();
         }
     }
+    let mut draft = body.edit();
+    draft
+        .restate_surface(side, Surface::Nurbs(fine.into()), 0.0)
+        .unwrap();
+    let body = draft.finish(&Document::default()).unwrap().0;
+    let wall = body.face(side).unwrap();
+    let box_work = wall.surface().box_work(wall.uv_cover().unwrap()) as u64;
+    assert!(box_work > 3600);
+    let ask = |x: [f64; 2], limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let ends = x.map(|x| Point3::new(x, 0.1, 10.1));
+        let got = stands_apart(wall, ends, 1e-12, &mut budget, stop);
+        (got, budget.used())
+    };
+    for (x, clear) in [
+        ([10.0 - 9e-6, 10.0 - 4e-6], true),
+        ([10.0 - 4e-6, 10.0 + 4e-6], false),
+    ] {
+        let (got, work) = ask(x, u64::MAX, &Stop::new());
+        assert_eq!(got.unwrap(), clear, "{x:?}");
+        // a step and a box for each reading, none left out
+        assert_eq!(work % (1 + box_work), u64::from(!clear), "{work}");
+        for limit in [0, 1, box_work, work - 1] {
+            let (short, did) = ask(x, limit, &Stop::new());
+            assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+            // nothing past the first thing the grant does not hold
+            assert!(did <= limit + box_work, "{limit} {did}");
+        }
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (stopped, did) = ask([9.0, 9.1], u64::MAX, &stop);
+    assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+    assert_eq!(did, 0);
 }
 
 /// Two blocks whose tops cross by less than the rounding of where they stand: 1 mm wide and 130 m out,

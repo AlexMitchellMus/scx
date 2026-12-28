@@ -449,6 +449,10 @@ pub(crate) fn kept_apart(
             settled.strips.push([pa, pb]);
         }
         settled.strip_edges.extend(&apart.lying);
+        // one place loses the lump on either side of the crossing
+        if apart.contrary.is_some() {
+            settled.crossed.insert([pa, pb]);
+        }
         for [p, q] in [[pa, pb], [pb, pa]] {
             settled.class.insert(p, Class::On { same: true });
             let &(_, g) = cls.owner.get(&q).ok_or_else(defect)?;
@@ -1362,6 +1366,7 @@ fn selected(
     // ([`crate::removed::strip_copies`]).
     let strip_copies =
         crate::removed::strip_copies(ops, &m.draft, cls, &m.pieces, rule, labels, budget, stop)?;
+    let contrary = crate::removed::contrary_parts(ops, &m.draft, cls, rule, labels, budget, stop)?;
     // `b`'s pieces standing for a strip, each with `a`'s piece and whether `b`'s normal is with
     // `a`'s; `a`'s pieces they stand for go as `b`'s copy of a coincident pair does.
     // PF5236: likewise `b`'s copy of a parted pair where it, not `a`'s, bounds the exact
@@ -2165,7 +2170,8 @@ fn selected(
     // (PF6749). A removal named on another piece of either face (a corner's sliver, PF3279), or
     // in one place of the pair, does not stand for the lump.
     let mut lumps: BTreeMap<([FaceId; 2], Removal), Lumps> = BTreeMap::new();
-    let mut told = if strip_copies.is_empty() {
+    // So does the part of a strip of two places that stands the other way round (PF11324).
+    let mut told = if strip_copies.is_empty() && contrary.is_empty() {
         Told::default()
     } else {
         Told::read(&recorded, &warnings, budget, stop)?
@@ -2191,6 +2197,20 @@ fn selected(
             lump.1 = lump.1.max(copy.gap);
             lump.2.push(goes);
         }
+    }
+    for part in &contrary {
+        step(budget, stop)?;
+        let Some((goes, how)) = part.lost(|p| kept.contains_key(&p)) else {
+            continue;
+        };
+        if said.contains(&part.faces) || told.covers(part.faces, goes, budget, stop)? {
+            continue;
+        }
+        let lump = (lumps.entry((part.faces, how))).or_insert(([0.0; 2], zone, Vec::new()));
+        for (sum, area) in lump.0.iter_mut().zip(part.areas) {
+            *sum += area;
+        }
+        lump.2.push(goes);
     }
     for ((faces, how), (areas, depth, goes)) in lumps {
         for &p in &goes {

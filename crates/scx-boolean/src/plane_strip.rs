@@ -255,8 +255,8 @@ fn part(ends: [Point3; 2], [s, t]: [f64; 2], room: f64) -> Option<Extent3d> {
 }
 
 /// Whether the face `h` is proved to stand apart from the run between `ends` ([`Between::clear`]),
-/// within [`PARTS`] readings.
-fn stands_apart(
+/// within [`PARTS`] readings, each paid for before it is made.
+pub(crate) fn stands_apart(
     h: Face<'_>,
     ends: [Point3; 2],
     room: f64,
@@ -274,6 +274,9 @@ fn stands_apart(
         if read > PARTS {
             return Ok(false);
         }
+        // a net's box reads all of the net, however small the cell
+        budget.charge(h.surface().box_work(cell) as u64)?;
+        stop.check()?;
         let (Some(on), Some(run)) = (h.surface().box_over(cell), part(ends, [s, t], room)) else {
             return Ok(false);
         };

@@ -68,6 +68,7 @@ use crate::contact::{Parts, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
+use crate::guard::height_over;
 use crate::imprint::Imprint;
 use crate::plane_strip::{Between, plane_strip_class};
 
@@ -130,12 +131,25 @@ pub(crate) struct Classes {
 }
 
 /// A same-side plane strip pair of two places ([`Classes::apart`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Apart {
     /// `a`'s piece, then `b`'s.
     pub(crate) pieces: [FaceId; 2],
     /// Every index in [`FaceFace::lying`] that bounds the strip.
     pub(crate) lying: BTreeSet<usize>,
+    /// How a part of the strip stands the other way round ([`Contrary`]), where one does.
+    pub(crate) contrary: Option<Contrary>,
+}
+
+/// The part of a strip of two places where its planes stand in the order that is not the one its
+/// pieces are classified by ([`FlatGap::contrary`]). It is thinner than the resolution and goes with
+/// the rest, with a record of its own ([`crate::removed::contrary_parts`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Contrary {
+    /// How far apart the planes stand there at most, in mm.
+    pub(crate) gap: f64,
+    /// Whether `a`'s plane is the farther out of the materials there.
+    pub(crate) a_out: bool,
 }
 
 /// The face of the other operand a piece was placed on by a point.
@@ -444,7 +458,7 @@ fn classify_pieces(
     let mut proved = BTreeSet::new();
     let mut apart_pairs = Vec::new();
     let mut between = Between::new(ops);
-    for (pieces, (a_out, lying)) in apart {
+    for (pieces, (a_out, lying, contrary)) in apart {
         let [Some(&(_, ga)), Some(&(_, gb))] = pieces.map(|p| owner.get(&p)) else {
             return Err(BooleanError::Defect(BooleanDefect::Draft));
         };
@@ -454,7 +468,11 @@ fn classify_pieces(
             put(&mut answer, &owner, &mut set, p, c)?;
             proved.insert(set.root(p));
         }
-        apart_pairs.push(Apart { pieces, lying });
+        apart_pairs.push(Apart {
+            pieces,
+            lying,
+            contrary: contrary.map(|gap| Contrary { gap, a_out: !a_out }),
+        });
     }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
@@ -2107,12 +2125,16 @@ pub(crate) fn strips(
                     Found::Elsewhere(Some((piece, across))) => {
                         beside.insert(piece, across);
                     }
-                    Found::Apart { gap, a_out } => {
+                    Found::Apart {
+                        gap,
+                        a_out,
+                        contrary,
+                    } => {
                         out.gaps.insert(pair, gap);
-                        let (_, lying) = out
+                        let (_, lying, _) = out
                             .apart
                             .entry(pair)
-                            .or_insert_with(|| (a_out, BTreeSet::new()));
+                            .or_insert_with(|| (a_out, BTreeSet::new(), contrary));
                         lying.insert(i);
                     }
                     Found::OnePlace { gap, same, crosses } => {
@@ -2157,7 +2179,11 @@ enum Found {
     /// whether two planes cross inside it.
     OnePlace { gap: f64, same: bool, crosses: bool },
     /// Two places ([`Apart`]).
-    Apart { gap: f64, a_out: bool },
+    Apart {
+        gap: f64,
+        a_out: bool,
+        contrary: Option<f64>,
+    },
 }
 
 /// [`strips`]'s reading of the pieces `[pa, pb]`.
@@ -2282,7 +2308,11 @@ fn read_pair(
         // `sides` is told along `b`'s normal, which runs out of the materials where they are
         // behind it.
         let a_out = p.sides[0] == backs[1];
-        return Ok(Found::Apart { gap, a_out });
+        return Ok(Found::Apart {
+            gap,
+            a_out,
+            contrary: p.contrary(),
+        });
     }
     Ok(Found::OnePlace {
         gap,
@@ -2300,10 +2330,9 @@ pub(crate) struct Strips {
     /// The lying pieces that bound one ([`Classes::strip_edges`]).
     pub(crate) bounding: BTreeSet<usize>,
     /// Same-side plane strip pairs that are two places, each with whether `a`'s plane stands
-    /// farther out of the materials than `b`'s at the corners that tell the two apart (no corner
-    /// showed the other order beyond rounding, which does not prove there is none), and
-    /// [`Apart::lying`].
-    pub(crate) apart: BTreeMap<[FaceId; 2], (bool, BTreeSet<usize>)>,
+    /// farther out of the materials than `b`'s at the corners that tell the two apart,
+    /// [`Apart::lying`], and how far a part of it stands the other way at most, where one does.
+    pub(crate) apart: BTreeMap<[FaceId; 2], (bool, BTreeSet<usize>, Option<f64>)>,
     /// How far each pair of either sort stands apart at most ([`Classes::strip_gaps`]).
     pub(crate) gaps: BTreeMap<[FaceId; 2], f64>,
     /// [`Classes::crossed`].
@@ -2553,23 +2582,62 @@ pub(crate) struct FlatGap {
     sides: [bool; 2],
     /// The farthest a corner that tells no order can stand from the other plane, rounding added.
     unsure: f64,
+    /// The farthest a corner stands before the other plane, and behind it, by its height enclosed from
+    /// the numbers stored: 0 where it is not past what a corner on both planes may be stored off them.
+    seen: [f64; 2],
 }
 
 impl FlatGap {
     /// Whether the planes cross inside the strip, each before the other on a part of it.
     pub(crate) fn crosses(&self) -> bool {
-        self.sides == [true; 2]
+        self.seen.iter().all(|&s| s > 0.0)
     }
 
-    /// Whether the corners prove one order of the two planes and none proves the other. That is no proof
-    /// that there is none: a corner may stand the other way by less than an order is proved past, 4e-13
-    /// for places 100 from the origin and 2e-9 at 1e5, and with it a part of the strip. Each piece takes
-    /// the side of the order proved, that part with it, and no record says so: it is under the resolution,
-    /// `zone`, or the pair is not read this way. Read as a crossing it would take the whole strip for one
-    /// place, and lose the wedge that is proved for one that is not.
+    /// How far the planes stand the other way at most, in a strip [`FlatGap::one_sided`].
+    pub(crate) fn contrary(&self) -> Option<f64> {
+        let [before, behind] = self.seen;
+        let other = if self.sides[0] { behind } else { before };
+        (other > 0.0).then_some(other)
+    }
+
+    /// Whether the corners prove one order of the two planes beyond the coarse rounding of any reading
+    /// of them, and none the other. A part of the strip may stand the other way ([`FlatGap::contrary`]),
+    /// under the resolution `zone`, or the pair is not read this way. Each piece takes the side of the
+    /// order proved, that part with it, and the part has its own record. Read as a crossing instead the
+    /// whole strip would be one place, and lose the wedge that is proved for one that is not.
     pub(crate) fn one_sided(&self, zone: f64) -> bool {
         self.sides[0] != self.sides[1] && self.unsure < zone
     }
+}
+
+/// The signed heights of `x`'s feet, on the plane `own` over `to` and on `to` over `own` (the second
+/// taken along `to`'s normal), enclosed from the numbers stored: a coordinate far out that both a
+/// place and an origin have, or that the normal does not see, adds no error. And how far off both a
+/// place that is meant on them may be stored: each coordinate and origin's rounding, as far as the
+/// normals see it.
+fn heights(own: &Plane, to: &Plane, x: Point3) -> ([Ivl; 2], f64) {
+    let normal = |p: &Plane| {
+        let f = p.frame();
+        let n = f
+            .x()
+            .as_vec()
+            .map(Ivl::from)
+            .cross(f.y().as_vec().map(Ivl::from));
+        (n, n.norm())
+    };
+    let ((n, long), (m, own_long)) = (normal(to), normal(own));
+    let c = n.dot(m) / (long * own_long);
+    let b = height_over(to.frame(), x) / long;
+    let a = height_over(own.frame(), x) / own_long;
+    let v = c * b - a;
+    let v = if c.mid() < 0.0 { -v } else { v };
+    let size = |p: &Plane| {
+        let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+        n.x.abs() * (x.x.abs() + o.x.abs())
+            + n.y.abs() * (x.y.abs() + o.y.abs())
+            + n.z.abs() * (x.z.abs() + o.z.abs())
+    };
+    ([b - c * a, v], gamma(8) * (size(own) + size(to)))
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`.
@@ -2596,6 +2664,7 @@ pub(crate) fn flat_gap(
     let (mut positive, mut negative) = (false, false);
     let (mut apart, mut least, mut unsure) = (0.0_f64, 0.0_f64, 0.0_f64);
     let mut gap: f64 = 0.0;
+    let mut seen = [0.0_f64; 2];
     for u in face.uses() {
         step(budget, stop)?;
         let (Some(edge), Some(start)) = (u.edge(), u.start()) else {
@@ -2633,6 +2702,13 @@ pub(crate) fn flat_gap(
         }
         apart = apart.max(foot + err);
         least = least.max(foot - err);
+        let ([u, v], stored) = heights(own, to, x);
+        if u.lo > stored && v.lo > stored {
+            seen[0] = seen[0].max(u.hi).max(v.hi);
+        }
+        if u.hi < -stored && v.hi < -stored {
+            seen[1] = seen[1].max(-u.lo).max(-v.lo);
+        }
     }
     Ok(Some(FlatGap {
         gap,
@@ -2641,6 +2717,7 @@ pub(crate) fn flat_gap(
         least,
         sides: [positive, negative],
         unsure,
+        seen,
     }))
 }
 

@@ -28,7 +28,7 @@ use scx_ssi::general::SharedRegion;
 use scx_surface::Surface;
 
 use crate::cells::{Labels, Membership, Rule, pick};
-use crate::classify::{Class, Classes, material_back};
+use crate::classify::{Class, Classes, Contrary, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
 use crate::footprint::{Amount, Shared, film_volume};
@@ -532,6 +532,107 @@ pub(crate) struct StripCopy {
     pub(crate) gap: f64,
 }
 
+/// A strip of two places a part of which stands the other way round than its pieces are classified by
+/// ([`crate::classify::Apart::contrary`]), and what the exact solid has between the planes there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ContraryPart {
+    /// `a`'s piece, then `b`'s.
+    pieces: [FaceId; 2],
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// As [`StripCopy::areas`].
+    pub(crate) areas: [f64; 2],
+    /// Whether the cells past `a`'s plane, between the two and past `b`'s plane are solid.
+    solid: [bool; 3],
+    /// Whether `a`'s plane is the farther out of the materials there.
+    a_out: bool,
+}
+
+impl ContraryPart {
+    /// The piece named for the lump the result loses there and how it goes, `kept` whether a piece is in
+    /// the result; `None` where the result is right.
+    ///
+    /// The result has there what lies past the plane of the piece it does not have: with one piece
+    /// kept, the cell past the other's plane; with none, the cells either side, which are of one kind.
+    /// Two kept are one place ([`crate::build::kept_apart`]).
+    pub(crate) fn lost(&self, kept: impl Fn(FaceId) -> bool) -> Option<(FaceId, Removal)> {
+        let [past_a, between, past_b] = self.solid;
+        let [pa, pb] = self.pieces;
+        let (has, goes) = match self.pieces.map(kept) {
+            [true, false] => (past_b, pb),
+            [false, true] => (past_a, pa),
+            [false, false] if past_a == past_b => (past_a, if self.a_out { pa } else { pb }),
+            _ => return None,
+        };
+        match (has, between) {
+            (false, true) => Some((goes, Removal::Opened)),
+            (true, false) => Some((goes, Removal::Closed)),
+            _ => None,
+        }
+    }
+}
+
+/// The [`ContraryPart`] of each strip of two places that has one, read before the selection removes a
+/// piece.
+///
+/// # Errors
+///
+/// A defect where a face or a piece is missing; those of the labels.
+pub(crate) fn contrary_parts(
+    ops: Operands<'_>,
+    draft: &scx_brep::Draft,
+    cls: &Classes,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<ContraryPart>, BooleanError> {
+    let defect = || BooleanError::Defect(BooleanDefect::Build);
+    let mut out = Vec::new();
+    for apart in &cls.apart {
+        crate::classify::step(budget, stop)?;
+        let Some(Contrary { gap, a_out }) = apart.contrary else {
+            continue;
+        };
+        let pieces = apart.pieces;
+        if cls.strips.contains(&pieces) {
+            continue;
+        }
+        let [Some(&(Side::A, fa)), Some(&(Side::B, fb))] = pieces.map(|p| cls.owner.get(&p)) else {
+            return Err(defect());
+        };
+        let [Some(piece_a), Some(piece_b)] = pieces.map(|p| draft.face(p)) else {
+            return Err(defect());
+        };
+        let backs = [material_back(ops.a, fa)?, material_back(ops.b, fb)?];
+        // `b`'s plane along `a`'s normal, which runs out of the materials where they are behind it
+        let s = if a_out == backs[0] { -gap } else { gap };
+        let cells = labels.face_cells(ops.a, fa)?;
+        let [below, between, above] =
+            slab(labels, cells, backs[1], s, backs[0] == backs[1]).map(|m| (rule.solid)(m));
+        out.push(ContraryPart {
+            pieces,
+            faces: [fa, fb],
+            areas: smaller_area([piece_a, piece_b]),
+            solid: if s > 0.0 {
+                [below, between, above]
+            } else {
+                [above, between, below]
+            },
+            a_out,
+        });
+    }
+    Ok(out)
+}
+
+/// The area of the smaller of a strip's two pieces, over its uv box, on `a`'s face or on `b`'s.
+fn smaller_area(pieces: [crate::film::Piece<'_>; 2]) -> [f64; 2] {
+    crate::footprint::smaller(pieces.map(|f| {
+        f.uv_cover()
+            .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
+    }))
+}
+
 /// The copy of each strip of `strips` that stands for it under `rule`, where the cells either
 /// side of the strip differ in kind (where they do not, the strip bounds nothing and both
 /// copies go, as before), and how the lump between the copies goes.
@@ -660,10 +761,7 @@ pub(crate) fn strip_copies(
         } else {
             [lump(s), None]
         };
-        let areas = crate::footprint::smaller([piece_a, piece_b].map(|f| {
-            f.uv_cover()
-                .map_or(f64::INFINITY, |b| area_over(f.surface(), b))
-        }));
+        let areas = smaller_area([piece_a, piece_b]);
         out.push(StripCopy {
             pieces: [pa, pb],
             faces: [fa, fb],
