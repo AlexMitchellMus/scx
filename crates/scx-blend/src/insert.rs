@@ -16237,17 +16237,8 @@ fn passes(
                     budget,
                     cx,
                 )? {
-                    Some(made)
-                        if !through_a_wall_left_onto(
-                            (&made.0, &made.1, &made.2),
-                            plan,
-                            budget,
-                            cx.stop,
-                        )? =>
-                    {
-                        made
-                    }
-                    _ => {
+                    Some(made) => made,
+                    None => {
                         return Err(match (left_face(body, plan), e) {
                             (Some((face, at, onto)), InsertError::Unrolled { overflow, .. }) => {
                                 InsertError::Unrolled {
@@ -16308,6 +16299,20 @@ fn passes(
             }
             Ok(made) => made,
         };
+        // row PF11295: whichever route cut the chamfer, it may not stand through a wall its rail
+        // leaves its face onto
+        if let [one] = plan.chains()
+            && one.chain().is_closed()
+            && chord_ask(asks, one.ask())
+            && let Some((face, at, onto)) = left_face(body, plan)
+            && let Some(first) = plan.overflows().first()
+            && through_a_wall_left_onto((&out, &changes, &made), plan, budget, cx.stop)?
+        {
+            return Err(InsertError::Unrolled {
+                overflow: Box::new(*first),
+                why: RollWhy::RunsOff { face, at, onto },
+            });
+        }
         let mut out = out;
         let _ = record_owed(&mut out, cx.scratch, mark);
         return Ok(Blended::new(
