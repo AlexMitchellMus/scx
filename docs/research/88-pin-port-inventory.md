@@ -176552,3 +176552,47 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - Left as they were: ends that lean or are not parallel, a bar of flats alone, a cone, a bored bar, strokes that meet, and what main refuses beside a corner.
 - pin-shape: none; solidcore refuses these past a corner (docs/12 `end-past-the-last-of-its-sloping-cut`).
 - Sampled: none. Retries: none. Slow-downs: a pair main builds costs 25 more units (median, 4%), at most 2.6 times on a small bar.
+
+## PF10703 and PF10719 as built (12-27), #965 and #975: walls that curl round a heal
+
+- **Cause.** A heal is refused `PatchIntersectsFace` where a wall's vertices stand on both sides of a surface the heal extends and the heal's box
+  meets the wall's. The box over a whole curled wall holds the heal, though the wall passes round it.
+- **Cure** (`split_wall_apart` in `scx_local::delete`). The wall's own parameter box, in its own lift, so with any seam inside it, is halved by
+  turns along the arc and across the height, at most 8 deep and 32 times. The wall is clear only when the box of every part stands off the
+  whole heal by more than the rim's and the new edges' records, the zone, the tolerance and an allowance for the rounding of the heal's own
+  places (`Held::drift`, counted by reading, not proved). Contact, a missing box or the limits prove nothing, and the refusal stands.
+- **The wall is never turned** (`Held::surface_grown`). Each side of a part's box is the range of the wall, on its own parameters, along that axis
+  of the frame the heal is held in, rounded outward. A turned cylinder's `u` and radius are scaled and rounded apart, and its period again: at
+  `u = 2^40` on a radius of 10 mm that is another angle, and the turned part's box missed the wall by 1.4e-4 mm, past any allowance read from
+  the size of the body. For the same reason `Held::surface`, which boxes the heal's own faces, now carries a cylinder's `u` over by the ratio
+  of the two cylinders' arcs, rounded outward; and `Held::curve` grows by what a spline's straight end was put back by.
+  #965 has cylinders, #975 cones; a part over a cone's tip is enclosed like any other, so a heal at the tip is not cleared.
+- **What it lifts.** At the gate's named refusals only `PatchIntersectsFace`, never `PatchEnclosesFace`. It is also the last test of a face whose
+  box meets the heal's, where it can prevent `MeetsOtherFaces`. A face the heal swallows has points in the heal's box and is never clear; a wall
+  that goes round a much smaller heal can be.
+- **Not used far out** (`poles_told_apart`). A move that keeps a round heals it and blends the edge again. The Full check takes
+  a fitted curve's last two control points for one within `1e-12 (1 + |coordinate|)`, and `2^29` mm out and farther the rails of a bent post fail
+  that (`CurveShape`, `EndPoles`) with the right volume, with no wall at all as beside one. So the clearance is not used where that distance passes
+  the zone, read before anything is healed. The fault in the rails is not cured. Deleting the round there builds right, and is refused beside a
+  wall as before. This is a permission kept narrow: it says nothing of how close a later fit puts its last points.
+- **Work.** Polled and paid before it is read: each use of the wall (a spline pcurve's control points too), in a turned frame each edge, face and
+  control point of the heal, in blocks of 64, then each halving. The largest record of the new edges is kept as they are added.
+- **Measured** on 8,621 cases: posts with a rounded edge beside straight, widening and narrowing walls (pockets, open pockets, bosses, rings
+  with a gap) and a clipped drum, with seams all round, and room from -0.1 to 5 mm. No answer of main's is lost; 33 differ in the last bit
+  of the volume. 1,673 answers are gained, each with the volume by hand (or of the body made in the other order) to 3e-10 of it and clean in the
+  full check. A thin sample of a wider set (459 cases of 294,624) loses none and gains 64; 6 of the 9 gained `2^30` mm from the origin failed
+  the full check with the right volume. These figures are of the clearance before its rounding and the rails were charged; now none is gained there.
+- **Measured again** with both charged, 1,368 bodies in both proof modes (144 of them, most turned in space `2^30` mm out, gave no input to compare), each with the clearance off and on: bent posts in straight, narrowing
+  and widening pockets, at the origin, moved, turned about the vertical and in space, 9e6 mm and `2^30` mm out. Nothing is lost, every gain has
+  the right volume and is clean, and leaving out the turned box of a deleted blend (600 of them) changes none.
+- **Rounds on a drum, a wall with a hole and one with a boss** (a sixth of PR #835's table): 1,050 answers gained, none lost. Most refusals beside
+  the hole and the boss stay (PF10516).
+- **Open.** The heal's box is wider than the heal, so near walls are still refused: nothing was gained at 0.01 mm of room or less. In the wider
+  sample sixteen levels and 512 halvings gain about as many answers again. Spheres, tori and nets are not split. A bent post
+  turned in space is refused at every room up to 3 mm: its round gives no frame, and its box along the world's axes is loose.
+- **The pin** takes every straight post's round off with the right volume; 592 of 2,931 fail its own check, all with the post's edge
+  within 1e-5 mm of the wall or in it. Posts with a bent side it refuses by each of its three removal calls, with or without room.
+- Tests: `a_split_wall_must_clear_the_whole_heal_including_its_seam`, `a_split_wall_far_out_needs_the_gap_its_rounding_could_make`,
+  `a_wall_many_turns_round_is_not_lost_in_a_turned_frame`, `a_heals_control_points_are_paid_before_they_are_read`,
+  `a_plan_keeps_the_largest_record_of_its_new_edges`, `a_split_walls_rim_is_paid_and_polled_before_it_is_read`, `a_wall_round_a_heal_is_clear_and_one_inside_it_is_not`, `direct::far_wall`. sampled: none. retries: none. slow-downs: a heal that is
+  still refused costs up to 32 halvings a wall more, about 80,000 instructions each on a cone (2.3 million for 28 on a ring's two walls).
