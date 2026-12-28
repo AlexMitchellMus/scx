@@ -352,7 +352,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-to-a-creased-posts-foot-refused`](#round-to-a-creased-posts-foot-refused): a rim round whose foot ends within 3e-5 of its post's end is refused where the post's net is creased inward by 5e-8, and built creased outward.
 - [`strip-over-the-resolution-taken`](#strip-over-the-resolution-taken): a face 1.5e-5 to 2.1e-5 wide left beside a chamfer or a G2 round is dropped, and its edge given a tolerance of 8e-5 to 1.2e-4.
 - [`vertex-box-band`](#vertex-box-band): a point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.
+
 - [`ranges-stay-apart-from-a-hundred-on`](#ranges-stay-apart-from-a-hundred-on): with a hundred or more solutions held, the global solver no longer joins the ranges that touch.
+
+- [`enclosing-ball-leaves-a-point-out`](#enclosing-ball-leaves-a-point-out): the smallest ball of a set of points can leave a point out, or be more than twice too large.
 
 **Low-level numbers**
 
@@ -3479,6 +3482,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: the same, carried for parity (`scx_bodyq` `on_kinds`, `within_box_band`). SolidCraft's `classify_points_handles_hollow_tube_boundary_grid_and_tolerance_band` depends on it. A Euclidean band is row PF4709 (X).
 - Evidence: scx-bodyq `classify::a_point_within_the_zone_of_a_corner_along_each_axis_is_on_its_vertex`.
 - Seen: current pin.
+
+### `enclosing-ball-leaves-a-point-out`
+
+**The smallest ball that holds a set of points can leave one of them out, and it can be many times too large.**
+
+- Input: `Ball::enclosing` for the five points (-0.39264562, 0.83749747, -0.38003606), (0.39248428, -0.83765481, 0.37985591), (0.32920715, 0.2041121, -0.92193324), (0.39271003, -0.8371887, 0.38064933), (0.39276279, -0.83744521, 0.38003015). For the second fault, the seven points of the second test below.
+- Truth: a ball that holds each point: its radius is at least 1.0000000012871. For the seven points the smallest radius is 0.8514965698883.
+- solidcore (58b1877ee3, a copy of the text of its `ball.rs`, run): the radius is 1.0000000009558, and the last point is 1.3e-9 outside. Its own `Ball::holds` gives `false` for this point. No test looks again at the points before the fourth point of a ball through four. For the seven points the radius is 2.2097597840179, 2.6 times too large: the rounding gives a wrong support where points crowd together. In 18,000,000 small sets with crowds of points, 13 balls left a point out, by up to 9.1e-5 of the radius.
+- scx: the radius reaches the farthest point, and it is at most that of the ball about one of the points. So each point is held, and the ball is at most twice too large: 1.7011752570414 for the seven points.
+- Evidence: scx-algo `geom/ball.rs` `a_ball_through_four_points_holds_the_points_before_the_fourth` and `the_ball_is_at_most_twice_as_large_as_the_smallest`.
+- Row: none (scx right). Seen: pin 58b1877ee3 (a copy) and pin 1551075095 (its own `geom::Ball`, run on both sets: the same numbers).
 
 ## Low-level numbers
 
