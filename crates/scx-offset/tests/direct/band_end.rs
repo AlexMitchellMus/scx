@@ -93,3 +93,48 @@ fn a_rim_comes_back_sharp_where_a_notch_took_the_rounds_flat_end() {
     };
     comes_back_sharp(notch, 0.336_385_240);
 }
+
+/// The block's side is deleted beside a chamfer between it and the drum. The chamfer's plane runs on
+/// to the drum's far side, and the two caps with it. The band that does so was not found, for the edge
+/// between chamfer and cap already ends on the drum; another closed, crossed. The volume is the drum
+/// between the block's other sides less the segment past the chamfer's plane.
+#[test]
+fn a_side_deleted_beside_a_chamfer_ends_on_the_drum_past_it() {
+    in_both(|cx| {
+        let (s, c) = scx_num::fmath::sin_cos(0.2);
+        let axis = Vec3::new(0., -s, c);
+        let foot = Point3::new(0.5, 0.5, 0.4) - axis * 8.5;
+        let at = Frame::new(foot, axis, Vec3::new(0., c, s)).unwrap();
+        let drum = scx_make::cylinder(&at, mm(12.5), mm(17.), cx).unwrap().body;
+        let sides = [mm(20.), mm(23.75), mm(19.)];
+        let block = scx_make::block(&frame(-10., -11.875, -9.5), sides, cx)
+            .unwrap()
+            .body;
+        let stock = boolean(&block, &drum, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let straight = |e: &scx_brep::Edge<'_>| {
+            let ends = [e.start().point(), e.end().point()];
+            ends.iter().all(|p| (p.x - 10.).abs() < 1e-6 && p.y < 0.)
+                && (ends[0].z - ends[1].z).abs() > 10.
+        };
+        let edge = stock.edges().find(straight).unwrap().id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.5))),
+            section: Section::Chord,
+        };
+        let body = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+        let side = body
+            .faces()
+            .find(|f| {
+                f.uses()
+                    .all(|u| (u.edge().start().point().x - 10.).abs() < 1e-6)
+            })
+            .unwrap()
+            .id();
+        let made = direct::delete_faces(&body, &[side], cx).unwrap().body;
+        let error = valid(&made, cx) - 7_618.746_460;
+        assert!(error.abs() < 1e-5, "{error}");
+    });
+}

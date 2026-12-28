@@ -4237,3 +4237,101 @@ fn a_plan_keeps_the_largest_record_of_its_new_edges() {
         assert_eq!(plan.records.get(i).unwrap().acc.length().mm(), own);
     }
 }
+
+/// PF11365. Of the places an open band's end could take, the one that moves its two junctions least
+/// counts, unless any other place, not only the next one, moves them alike.
+#[test]
+fn a_bands_end_is_the_place_that_moves_its_junctions_least() {
+    use super::least_moved;
+    let (tol, p) = (2e-5, |x: f64| Point3::new(x, 0., 0.));
+    let ask = |near: &[(f64, Point3)], limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        (least_moved(near, tol, (&mut budget, stop)), budget.used())
+    };
+    let go = Stop::new();
+    let (near, far) = ((1., p(0.)), (3., p(5.)));
+    // the place found again a whole period on
+    let again = (1. + 1e-6, p(1e-6));
+    // another place as good as the first
+    let alike = (1. + 5e-5, p(2.));
+    let cases: [(&[(f64, Point3)], Option<Point3>); 7] = [
+        (&[], None),
+        (&[near], Some(near.1)),
+        (&[near, far], Some(near.1)),
+        (&[far, near], Some(near.1)),
+        (&[near, again, far], Some(near.1)),
+        (&[near, alike], None),
+        (&[near, again, alike], None),
+    ];
+    for (i, (places, want)) in cases.into_iter().enumerate() {
+        let (got, used) = ask(places, u64::MAX, &go);
+        assert_eq!(got.unwrap(), want, "case {i}");
+        assert_eq!(used, places.len() as u64, "case {i}");
+    }
+    let three = [near, again, far];
+    assert_eq!(ask(&three, 3, &go).0.unwrap(), Some(near.1));
+    let short = ask(&three, 2, &go).0.unwrap_err();
+    assert!(short.spent(), "{short:?}");
+    let set = Stop::new();
+    set.set();
+    let stopped = ask(&three, u64::MAX, &set).0;
+    assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+}
+
+/// PF11365. Whether one band's spokes run on past another's end is asked at its two ends alone, and
+/// every question is paid, one that says no as well.
+#[test]
+fn a_bands_spokes_pass_an_end_only_together() {
+    use super::{Proved, passes_ends};
+    let doc = Document::default();
+    let body = block(&upright(), [1.; 3], doc);
+    let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).take(4).collect();
+    // four spokes from the plane x = 0: the first two cross at (4, 0, 0), the others stay apart
+    let line = |y: f64, slope: f64| {
+        let way = Vec3::new(1., slope, 0.);
+        Curve::Line(scx_curve::Line::new(Point3::new(0., y, 0.), way).unwrap())
+    };
+    let spokes = [
+        line(-1., 0.25),
+        line(1., -0.25),
+        line(5., 0.),
+        line(-5., 0.),
+    ];
+    let trims = |long: [f64; 4]| -> super::Extended {
+        let each = edges.iter().zip(&spokes).zip(long);
+        each.map(|((e, c), l)| (*e, (c.clone(), Extent1d::new(0., l).unwrap())))
+            .collect()
+    };
+    let cross = (Point3::new(4., 0., 0.), [edges[0], edges[1]]);
+    let apart = (Point3::new(4., 5., 0.), [edges[2], edges[3]]);
+    let ask = |long, ends: &[(Point3, [EdgeId; 2])], limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let at = (doc.resolution(), 2e-5);
+        let mut work = planning(&body, at, &mut budget, stop, Distances::Automatic);
+        let read = passes_ends(&mut work, &trims(long), ends);
+        (read, budget.used())
+    };
+    let go = Stop::new();
+    let both = [apart, cross];
+    for (long, want) in [
+        ([9., 9., 9., 9.], Proved::Yes),
+        // one spoke ends short of the place, or both do
+        ([9., 2., 9., 9.], Proved::No),
+        ([2., 2., 9., 9.], Proved::No),
+    ] {
+        let (read, used) = ask(long, &both, u64::MAX, &go);
+        assert_eq!(read.unwrap(), want, "{long:?}");
+        assert_eq!(ask(long, &both, used, &go).0.unwrap(), want, "{long:?}");
+        let short = ask(long, &both, used - 1, &go).0.unwrap_err();
+        assert!(short.spent(), "{long:?}: {short:?}");
+    }
+    // a long run of questions that all say no
+    let many = vec![apart; 1000];
+    let (read, used) = ask([9.; 4], &many, u64::MAX, &go);
+    assert_eq!(read.unwrap(), Proved::No);
+    assert!(used >= 2000, "{used}");
+    let set = Stop::new();
+    set.set();
+    let stopped = ask([9.; 4], &both, u64::MAX, &set).0;
+    assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+}
