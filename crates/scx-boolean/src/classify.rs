@@ -70,6 +70,7 @@ use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::imprint::Imprint;
 use crate::plane_strip::plane_strip_class;
+use crate::seam_uses::SeamUses;
 
 #[cfg(test)]
 mod tests;
@@ -562,6 +563,7 @@ fn classify_pieces(
         check_seed(ops, m, side, faces, &met, seed, read, budget, stop)?;
     }
     // The fallback.
+    let mut seams = SeamUses::new(ops);
     for (&root, faces) in &comps {
         if answer.contains_key(&set.root(root)) {
             continue;
@@ -596,7 +598,9 @@ fn classify_pieces(
                 continue;
             }
         }
-        let (c, on) = by_point(ops, m, &owner, side, faces, &met, read, budget, stop)?;
+        let (c, on) = by_point(
+            ops, m, &owner, &mut seams, side, faces, &met, read, budget, stop,
+        )?;
         if let Some(Placed { on: g, alone }) = on {
             lying.insert(root, g);
             if alone {
@@ -1092,6 +1096,7 @@ fn by_point(
     ops: Operands<'_>,
     m: &Imprint,
     owner: &BTreeMap<FaceId, (Side, FaceId)>,
+    seams: &mut SeamUses<'_>,
     side: Side,
     faces: &[FaceId],
     met: &Met<'_>,
@@ -1102,7 +1107,7 @@ fn by_point(
     let first = *faces
         .first()
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-    point_class(ops, m, owner, side, faces, met, read, budget, stop)?.ok_or_else(|| {
+    point_class(ops, m, owner, seams, side, faces, met, read, budget, stop)?.ok_or_else(|| {
         BooleanError::Defect(BooleanDefect::Classify {
             operand: side.operand(),
             face: first,
@@ -1150,6 +1155,7 @@ fn point_class(
     ops: Operands<'_>,
     m: &Imprint,
     owner: &BTreeMap<FaceId, (Side, FaceId)>,
+    seams: &mut SeamUses<'_>,
     side: Side,
     faces: &[FaceId],
     met: &Met<'_>,
@@ -1228,7 +1234,7 @@ fn point_class(
             // wall its height proves, as for a face below.
             if faces.len() == 1
                 && let Some(&(_, mine)) = owner.get(&first)
-                && let Some(c) = seam_side(ops, side, q, mine, e, budget, stop)?
+                && let Some(c) = seam_side(ops, seams, side, q, mine, e, budget, stop)?
             {
                 return Ok(Some((c, None)));
             }
@@ -1271,12 +1277,16 @@ fn point_class(
 /// anywhere else on the face (PF9413: a rod sunk by the zone into a ring, the ring's seam through the middle
 /// of their lens, where PF9273 leaves the seam out of the imprint).
 ///
-/// Held to where that is so without a reading of the surface: the edge is used by one face alone, once each
-/// way, a wrap of its chart apart ([`scx_brep::Edge::closes_face`]), and the face is a cylinder's or a
-/// ring torus's, smooth all over. `None` for any other edge: a slit, an edge used once, or the join of a closed
-/// spline, which may be sharp, where one height does not tell the side of both the walls beside it.
+/// Held to where that is so without a reading of the surface, a cylinder's or a ring torus's own seam
+/// ([`SeamUses::wall`]). `None` for any other edge, a slit or the join of a closed spline among them,
+/// where one height does not tell the side of both the walls beside it.
+///
+/// # Errors
+///
+/// As [`SeamUses::wall`] and [`exact_side`].
 fn seam_side(
     ops: Operands<'_>,
+    seams: &mut SeamUses<'_>,
     side: Side,
     q: Point3,
     mine: FaceId,
@@ -1284,15 +1294,7 @@ fn seam_side(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
-    let other = ops.of(side.other());
-    let wall = other.edge(e).and_then(scx_brep::Edge::closes_face);
-    let Some(g) = wall.filter(|&g| {
-        other.face(g).is_some_and(|f| match f.surface() {
-            Surface::Cylinder(_) => true,
-            Surface::Torus(t) => t.pole().is_none(),
-            _ => false,
-        })
-    }) else {
+    let Some(g) = seams.wall(side.other(), e, budget, stop)? else {
         return Ok(None);
     };
     exact_side(ops, side, q, mine, g, budget, stop)

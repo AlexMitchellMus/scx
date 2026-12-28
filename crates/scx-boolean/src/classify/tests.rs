@@ -22,6 +22,7 @@ use super::{
     seam_side, strip_gap, turned_box_far,
 };
 use crate::geom::{Operands, Side};
+use crate::seam_uses::SeamUses;
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -703,7 +704,8 @@ fn a_height_tells_the_side_at_a_seam_and_not_at_a_slit() {
     };
     for (body, tube, want) in [(&shaft, None, [2, 1]), (&ring, Some(3.0), [2, 0])] {
         let ops = Operands { a: body, b: body };
-        let (mut seams, mut slits) = (0, 0);
+        let mut seams = SeamUses::new(ops);
+        let (mut closing, mut slits) = (0, 0);
         for e in body.edges() {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
@@ -720,7 +722,8 @@ fn a_height_tells_the_side_at_a_seam_and_not_at_a_slit() {
                 .unwrap();
             for h in [6e-6, -6e-6] {
                 let q = on + n.as_vec() * h;
-                let got = seam_side(ops, Side::A, q, f, e.id(), &mut budget, &stop).unwrap();
+                let got = seam_side(ops, &mut seams, Side::A, q, f, e.id(), &mut budget, &stop);
+                let got = got.unwrap();
                 if !one || e.is_bare_slit() {
                     assert_eq!(got, None, "{:?}", e.id());
                 } else {
@@ -736,9 +739,9 @@ fn a_height_tells_the_side_at_a_seam_and_not_at_a_slit() {
                     assert!(told.is_some(), "{:?}", e.id());
                 }
             }
-            seams += usize::from(one && !e.is_bare_slit());
+            closing += usize::from(one && !e.is_bare_slit());
             slits += usize::from(e.is_bare_slit());
         }
-        assert_eq!([seams, slits], want);
+        assert_eq!([closing, slits], want);
     }
 }

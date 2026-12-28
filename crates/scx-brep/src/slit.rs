@@ -38,7 +38,7 @@ use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
-use crate::view::{Edge, Stage};
+use crate::view::{Edge, Stage, Use};
 
 /// Whether face `f` uses edge `e` twice, in opposite senses, with pcurves at one place of
 /// its surface at the edge's middle: under half the surface's wrap apart along both
@@ -376,25 +376,24 @@ impl<S: Stage> Edge<'_, S> {
         };
         a.face == b.face && slit_in(self.at.t, a.face, self.id())
     }
+}
 
-    /// The face whose chart closes on itself along this edge: the one face using it, twice, once
-    /// each way, at two places of its surface a wrap apart ([`under_half_a_wrap`]). `None` for a
-    /// slit, whose uses are at one place, for an edge used once or by another face too, and where a
-    /// use has no pcurve. It does not say that the surface is smooth there.
+impl<S: Stage> Use<'_, S> {
+    /// Whether this use of an edge and `other`, a second use of it by the same face, stand apart in
+    /// the face's chart: at the middle of the interval both pcurves cover, by at least half the
+    /// domain (half a period, where it is periodic) in one coordinate. `false` where either has no
+    /// pcurve, where they cover nothing in common, or where a place read is not finite.
+    ///
+    /// One place is read. It tells a slit, both of whose uses are at one place, from the uses of a
+    /// seam; it does not prove them a whole period apart, there or elsewhere along the edge, nor
+    /// the surface smooth across it.
     #[must_use]
-    pub fn closes_face(self) -> Option<FaceId> {
-        let mut fins = self.fins();
-        let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
-            return None;
+    pub fn stands_apart(self, other: Self) -> bool {
+        let Some([p, q]) = places(self.record(), other.record()) else {
+            return false;
         };
-        let rec = self.at.t.faces.get(a.face).filter(|_| a.face == b.face)?;
-        let mut uses = rec.loops.iter().flat_map(|l| &l.uses);
-        let mut next = || uses.by_ref().find(|u| u.edge == self.id());
-        let (Some(p), Some(q), None) = (next(), next(), next()) else {
-            return None;
-        };
-        let [at, back] = places(p, q)?;
-        (p.sense != q.sense && !under_half_a_wrap(&rec.surface, back - at)).then_some(a.face)
+        let d = q - p;
+        d.x.is_finite() && d.y.is_finite() && !under_half_a_wrap(&self.face().record().surface, d)
     }
 }
 

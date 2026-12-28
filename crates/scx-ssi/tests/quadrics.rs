@@ -1490,6 +1490,22 @@ fn a_clip_is_read_the_same_however_many_turns_off_the_angles_start() {
                     let mixed = matches!(ans, Closed::Solved(Intersection::Mixed { .. }));
                     let name = format!("{which} {n:e} turns off, from {start}, {order}");
                     assert_eq!([mixed, on], [band; 2], "{name}: {ans:?}");
+                    if band {
+                        continue;
+                    }
+                    // The one crossing in the clip, whole: the ruling through `q`.
+                    let Closed::Solved(Intersection::Pieces { curves, points }) = &ans else {
+                        panic!("{name}: {ans:?}")
+                    };
+                    let ([line], []) = (&curves[..], &points[..]) else {
+                        panic!("{name}: {ans:?}")
+                    };
+                    assert_eq!(line.contact, Contact::Transversal, "{name}");
+                    let mut ends = [line.span.min(), line.span.max()].map(|t| line.curve.point(t));
+                    ends.sort_by(|a, b| a.z.total_cmp(&b.z));
+                    for (end, h) in ends.into_iter().zip([-10.0, 10.0]) {
+                        assert!((end - (q + z * h)).length() < 1e-9, "{name}: {end:?}");
+                    }
                 }
             }
         }
