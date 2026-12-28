@@ -25,7 +25,7 @@ const ORDER: usize = 2;
 
 /// The surface of an end face a section is held to ([`Blend::section_behind`]).
 #[derive(Debug, Clone, Copy)]
-pub enum EndWall {
+pub enum SectionWall {
     /// The plane through `origin` with the normal `out` of the material, of any length.
     Plane {
         /// A point of the plane.
@@ -52,7 +52,7 @@ impl Blend {
     /// proves nothing of a stretch of the run. At a knot of the spine it is the section above it: one
     /// round's two sides differ there by no more than the tolerance (row `PF6966`).
     #[must_use]
-    pub fn section_behind(&self, s: &Station, wall: &EndWall, clear: f64) -> bool {
+    pub fn section_behind(&self, s: &Station, wall: &SectionWall, clear: f64) -> bool {
         let layout = self.halved_layout();
         let near = s.near();
         let mut memo = SectionMemo::new();
@@ -73,7 +73,7 @@ impl Blend {
         over: [f64; 2],
         mid: &Station,
         ends: [&Station; 2],
-        wall: &EndWall,
+        wall: &SectionWall,
         clear: f64,
     ) -> bool {
         let Some((ts, x, ov)) = self.stretch(over, mid, ends) else {
@@ -107,7 +107,7 @@ impl Blend {
 /// Whether the section of the homogeneous control points `q` about `o`, for every value they
 /// hold, lies on the material's side of `wall` by more than `clear`: a polynomial with the sign
 /// of its height over the wall moved back by `clear` is below zero, and its weight above it.
-fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &EndWall, clear: f64) -> bool {
+fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &SectionWall, clear: f64) -> bool {
     let zero = Ivl::from(0.0);
     let from = |origin: Point3| o.map(Ivl::from) - (origin - Point3::ORIGIN).map(Ivl::from);
     // the first and last control points of each piece down the section
@@ -123,7 +123,7 @@ fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &EndWall, clear: f64) -
         let weight: Vec<Ivl> = q.iter().map(|h| zero - h[3]).collect();
         let height: Vec<Ivl> = match *wall {
             // the height, times the normal's length
-            EndWall::Plane { origin, out } => {
+            SectionWall::Plane { origin, out } => {
                 let base = from(origin).dot(out) + Ivl::from(clear) * out.norm();
                 q.iter()
                     .map(|&[x, y, z, w]| Vec3::new(x, y, z).dot(out) + w * base)
@@ -131,7 +131,7 @@ fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &EndWall, clear: f64) -
             }
             // the square of the distance from the axis against the radius', both times the
             // axis' length and the weight, squared
-            EndWall::Cylinder {
+            SectionWall::Cylinder {
                 origin,
                 axis,
                 radius,
@@ -234,7 +234,7 @@ mod tests {
         let (f, g) = (Vec3::new(a, 0.0, a), Vec3::new(0.0, a, a));
         let long = 1.08_f64.sqrt();
         let out = Vec3::new(0.2, 0.2, 1.0) * (1.0 / long);
-        let at = |h: f64| EndWall::Plane {
+        let at = |h: f64| SectionWall::Plane {
             origin: Point3::new(0.0, 0.0, h),
             out: out.map(Ivl::from),
         };
@@ -274,7 +274,7 @@ mod tests {
                     let over = plane.point(Point2::new(far, 1.0));
                     let stands = (over - (Point3::ORIGIN + Vec3::Y)).length();
                     assert!((stands - (h + lean * off)).abs() < 1e-12);
-                    let wall = EndWall::Plane {
+                    let wall = SectionWall::Plane {
                         origin: o,
                         out: outward(plane, flip),
                     };
@@ -308,7 +308,7 @@ mod tests {
     fn an_arc_is_held_to_a_cylinder_on_either_side() {
         let zero = Vec3::new(0.0, 0.0, 0.0);
         let clears = |at: f64, radius: f64, within: bool, long: f64, by: f64| {
-            let wall = EndWall::Cylinder {
+            let wall = SectionWall::Cylinder {
                 origin: Point3::new(at, at, 7.0),
                 axis: (Vec3::Z * long).map(Ivl::from),
                 radius,
@@ -347,7 +347,7 @@ mod tests {
             Vec3::new(0.0, 0.0, 0.0),
         )
         .unwrap();
-        let far = EndWall::Plane {
+        let far = SectionWall::Plane {
             origin: Point3::new(0.0, 0.0, 100.0),
             out: Vec3::Z.map(Ivl::from),
         };
