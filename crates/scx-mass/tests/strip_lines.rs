@@ -207,6 +207,15 @@ fn a_steep_step_past_a_knot_line_does_not_turn_the_sign() {
     past_a_line([4.0, 5.0, 1.0], -120.0, true).holds(1e-3);
 }
 
+/// The same step with the trim on the knot line itself: its control points are the line's float,
+/// so it passes nothing, though the series' range is rounded out over the line.
+#[test]
+fn a_trim_on_a_steep_knot_line_is_not_past_it() {
+    let mut body = past_a_line([4.0, 5.0, 6.0], -120.0, false);
+    body.trim = vec![(0.0, 0.0), (0.3, 0.0), (1.0, 0.0)];
+    body.holds(1e-6);
+}
+
 /// Case 3: past the cut a strip was read by the last span's formula continued.
 #[test]
 fn a_trim_past_a_closed_net_s_cut_holds_its_volume() {

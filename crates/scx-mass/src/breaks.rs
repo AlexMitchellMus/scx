@@ -395,6 +395,28 @@ pub(crate) fn edge_joins(c: &Curve, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     }
 }
 
+/// The range of each coordinate of `c` over `[t0, t1]` by its control points, whose hull holds
+/// it, with no rounding: a pcurve that lies on a line of its surface has just the line's float
+/// there. `None` for another kind than a polynomial spline, or outside its domain.
+pub(crate) fn control_range(c: &Curve2, t0: f64, t1: f64) -> Option<[Ivl; 2]> {
+    let Curve2::Nurbs(n) = c else { return None };
+    // A rational curve's points may be its homogeneous ones divided, and so rounded.
+    let (d, knots, p) = (n.domain(), n.knots(), n.degree());
+    if n.weights().is_some() || !(d.min() <= t0 && t0 < t1 && t1 <= d.max()) {
+        return None;
+    }
+    // Point `i` weighs over `[knots[i], knots[i + p + 1]]`.
+    let first = (knots.partition_point(|&k| k <= t0)).saturating_sub(p + 1);
+    let end = knots.partition_point(|&k| k < t1);
+    let mut held = n.points().get(first..end.min(n.points().len()))?.iter();
+    let at = |q: &[f64; 2]| q.map(Ivl::from);
+    let one = at(held.next()?);
+    Some(
+        held.map(at)
+            .fold(one, |[a, b], [x, y]| [a.hull(x), b.hull(y)]),
+    )
+}
+
 /// How many times at most `c` crosses one line `u = const` or `v = const` over `[t0, t1]`
 /// (where it runs along the line it does not cross it): the zeros of a coordinate less a
 /// constant. A span of a spline of degree `p` has `p`, a rational one too, its numerator

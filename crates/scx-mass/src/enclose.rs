@@ -65,8 +65,8 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{
-    Corners, Dir, Extent, Lines, base_v, bracket, crossings, edge_joins, edge_knots, in_order,
-    knots_of, line_hits, net_lines, only_cuts, sure_joins, surface_breaks,
+    Corners, Dir, Extent, Lines, base_v, bracket, control_range, crossings, edge_joins, edge_knots,
+    in_order, knots_of, line_hits, net_lines, only_cuts, sure_joins, surface_breaks,
 };
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
@@ -98,6 +98,8 @@ const STUCK: f64 = 0.9;
 const FLOOR_REST: f64 = 0.125;
 /// The splits a cell may take.
 const MAX_DEPTH: u32 = 60;
+/// The stretches [`lines_along`] reads a face's lines in at most.
+const MAX_STRETCHES: usize = 64;
 /// The patches a cell over a break line may meet before it is enclosed as the whole line.
 pub(crate) const MAX_PATCHES: usize = 64;
 /// The samples a piece is read at to find its crossings of the break lines.
@@ -440,15 +442,17 @@ impl<'a> Memo<'a> {
         let (Some(a), Some(b)) = (at(t0), at(t1)) else {
             return (u, v);
         };
-        let clamp = |cur: Ivl, h: Ivl| {
-            let (lo, hi) = (cur.lo.max(h.lo), cur.hi.min(h.hi));
-            if lo <= hi { Ivl::new(lo, hi) } else { cur }
-        };
         (
-            if mono_u { clamp(u, a[0].hull(b[0])) } else { u },
-            if mono_v { clamp(v, a[1].hull(b[1])) } else { v },
+            if mono_u { met(u, a[0].hull(b[0])) } else { u },
+            if mono_v { met(v, a[1].hull(b[1])) } else { v },
         )
     }
+}
+
+/// `x` met with `by`, another range of the same values.
+fn met(x: Ivl, by: Ivl) -> Ivl {
+    let (lo, hi) = (x.lo.max(by.lo), x.hi.min(by.hi));
+    if lo <= hi { Ivl::new(lo, hi) } else { x }
 }
 
 /// A trim's knots, each with how smooth the trim is across it (see [`sure_joins`]).
@@ -1842,7 +1846,12 @@ impl<'a> Engine<'a, '_> {
         // A trim cell that seems to cross a line is read again with its ranges cut by
         // monotonicity first, as the pin does before it ranges a cell.
         if (on_u || on_v) && matches!(trace, Trace::Trim) {
-            let (ut, vt) = self.memo.tightened(&p, (t0, t1), u, v);
+            let (mut ut, mut vt) = self.memo.tightened(&p, (t0, t1), u, v);
+            if let Path::Curve(c) = p.path
+                && let Some([a, b]) = control_range(c, t0, t1)
+            {
+                (ut, vt) = (met(ut, a), met(vt, b));
+            }
             u = ut;
             (va, vb, vr, (on_u, on_v)) = reads(u, vt);
         }
@@ -2288,8 +2297,14 @@ impl<'a> Engine<'a, '_> {
             sign: 1.0,
         };
         let c = memo.coeffs(&path, boxed, 1);
-        let [u, v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
+        let [mut u, mut v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
         let s = fc.surface();
+        // The series' range is rounded out: a trim on a line seems to pass it.
+        if (crosses(s, Dir::U, u) || crosses(s, Dir::V, v))
+            && let Some([a, b]) = control_range(pc, t0, t1)
+        {
+            (u, v) = (met(u, a), met(v, b));
+        }
         // D(t) = S(pcurve(t)) - C(t) in series: by the formula at `q`'s middle, over the
         // part of the box on `q` alone where `clip`; `None` where no part of it is.
         let diff = |memo: &mut Memo<'a>,
@@ -3072,6 +3087,34 @@ fn slip(s: &Surface, dir: Dir, (lo, hi): (f64, f64)) -> f64 {
     4.0 * f64::EPSILON * far
 }
 
+/// Every line of `s` in `[lo, hi]` ([`rough`]), in order. A closed net's are read in stretches of
+/// half [`MAX_PATCHES`] periods, as one of more tells only the net's own ([`net_lines`]). `None`
+/// over more than [`MAX_STRETCHES`].
+fn lines_along(s: &Surface, dir: Dir, (lo, hi): (f64, f64)) -> Option<Vec<f64>> {
+    let axis = match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    };
+    let long = patch::copies(s, axis)
+        .period()
+        .map_or(f64::INFINITY, |p| p * (MAX_PATCHES / 2) as f64);
+    let mut out: Vec<f64> = Vec::new();
+    let mut from = lo;
+    for _ in 0..MAX_STRETCHES {
+        let to = hi.min(from + long);
+        for x in rough(s, dir, from.next_down(), to.next_up()) {
+            if out.last().is_none_or(|&l| l < x) {
+                out.push(x);
+            }
+        }
+        if to >= hi {
+            return Some(out);
+        }
+        from = to;
+    }
+    None
+}
+
 /// The [`slip`] of the lines that `face` reaches along `u` and along `v`, a bound on the area
 /// between the two sides of all of them, and the largest `|z - z0|` there. The faces, strips and
 /// caps close only with it.
@@ -3095,9 +3138,11 @@ fn seams(face: Face<'_>, flux: Flux) -> Result<([f64; 2], Ivl, f64), MassError> 
         return Ok(whole);
     };
     let (mut area, mut widest) = (Ivl::from(0.0), [Ivl::from(0.0); 2]);
-    let lines = [(Dir::U, us), (Dir::V, vs)]
-        .map(|(dir, (lo, hi))| rough(s, dir, lo.next_down(), hi.next_up()));
-    let [lu, lv] = &lines;
+    let [Some(lu), Some(lv)] =
+        &[(Dir::U, us), (Dir::V, vs)].map(|(dir, over)| lines_along(s, dir, over))
+    else {
+        return Ok(whole);
+    };
     for (k, (across, along, (lo, hi))) in [(lu, lv, vs), (lv, lu, us)].into_iter().enumerate() {
         let pad = slips.get(k).copied().unwrap_or(f64::INFINITY);
         if pad == 0.0 {
@@ -4739,10 +4784,8 @@ mod tests {
         assert_eq!(padded(near, 0.0), near);
     }
 
-    /// The rounding of a closed net's cuts is counted however far out a range lies: from `2^53`
-    /// periods on the next copy has the same number, and a walk over the copies would not end.
-    #[test]
-    fn a_slip_is_found_past_the_last_copy_a_float_can_count() {
+    /// A net closed along `u` with the period 32.
+    fn period_32() -> Surface {
         use scx_nurbs_surface::Net;
         let points: Vec<[f64; 3]> = [[0.0, 0.0], [1.0, 1.0], [0.0, 0.0]]
             .iter()
@@ -4751,7 +4794,33 @@ mod tests {
         let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 32.0, 32.0, 32.0]).unwrap();
         let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let net = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
-        let s = Surface::Nurbs(std::sync::Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        Surface::Nurbs(std::sync::Arc::new(net.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// The area at a face's lines is over every copy's, also where the face runs over more
+    /// periods than one range tells the lines of.
+    #[test]
+    fn the_lines_of_a_long_face_are_all_found() {
+        let s = period_32();
+        for turns in [1.0, 31.0, 32.0, 33.0, 64.0, 65.0, 200.0] {
+            for from in [0.0, -96.0, -7.5 * 32.0] {
+                let over = (from, from + 32.0 * turns);
+                let lines = lines_along(&s, Dir::U, over).unwrap();
+                let first = (over.0 / 32.0).ceil() as i64;
+                let last = (over.1 / 32.0).floor() as i64;
+                let want: Vec<f64> = (first..=last).map(|k| k as f64 * 32.0).collect();
+                assert_eq!(lines, want, "{over:?}");
+            }
+        }
+        // More than are read: not told, which leaves the bound open.
+        assert_eq!(lines_along(&s, Dir::U, (0.0, 32.0 * 1e6)), None);
+    }
+
+    /// The rounding of a closed net's cuts is counted however far out a range lies: from `2^53`
+    /// periods on the next copy has the same number, and a walk over the copies would not end.
+    #[test]
+    fn a_slip_is_found_past_the_last_copy_a_float_can_count() {
+        let s = period_32();
         // `2^58`.
         let far = 288_230_376_151_711_744.0;
         let found = slip(&s, Dir::U, (far + 64.0, far + 128.0));
