@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 mod clip;
 mod fit;
+mod nearby;
 mod refine;
 use clip::{Key, Point};
 use refine::{Plan, Search};
@@ -115,11 +116,11 @@ pub fn mesh_with_budget(
 /// the active zero surfaces. All patches share one position per vertex
 /// throughout three fitting sweeps. Missing gradients or samples,
 /// ill-conditioned constraints or a triangle reversal skip the proposed
-/// move. This local adjustment does not certify residuals or rule out new
-/// contacts: each surface moves by itself, so two walls much closer than a
-/// cell can come to cross. [`mesh_with_budget`] cuts both from the same
+/// move. For multiple fields, contact between fitted patches can shorten
+/// or discard moves. This does not certify residuals or repair contacts of
+/// the unfitted mesh. [`mesh_with_budget`] cuts two walls from the same
 /// simplices and keeps them apart, but for the rounding of coordinates.
-/// [`Mesh::self_contact`] finds such a crossing.
+/// Check [`Mesh::self_contact`] on the result.
 ///
 /// # Errors
 ///

@@ -158,13 +158,25 @@ With `branch::fitted_with_budget`, three sweeps redistribute vertices along
 their patches or creases and project onto up to three active zero surfaces.
 Each move stays within 0.45 cell diagonals of the original vertex and
 preserves the local orientation relative to the original triangles. A
-singular solve or unavailable gradient skips that move. The mesh keeps its
-connectivity and unresolved cells. This does not exclude self-intersection
-or guarantee error bounds or survival under coordinate rounding. Walls much
-thinner than a cell are where the fit can make two surfaces cross. Check
-`Mesh::self_contact`, and use `branch::mesh_with_budget` there: it cuts both
-walls from the same simplices, which leaves them apart until the gap is near
-the rounding of the coordinates.
+singular solve or unavailable gradient skips that move. At seams the
+projection has up to eight iterations and can retry without sliding.
+For multiple fields, check contacts across fitted patches, including
+triangles without a common vertex. A hierarchy in octree order encloses
+the original and proposed positions. Only overlapping boxes require
+further tests. First shorten or discard the displacements of ordinary
+patch vertices, then those of the shared crease if needed. Recheck
+orientations and contacts after every adjustment. Each vertex can
+retreat twice. Tree visits, candidate pairs and rechecks cost work.
+Dense clusters of overlapping boxes can exhaust the caller's budget.
+
+This preserves connectivity and unresolved cells. Single-field fits
+skip contact repair, and contacts in the original geometry may persist.
+Use an independent contact audit on the result. The fit gives no error
+bound or guarantee of survival under coordinate rounding. Walls much
+thinner than a cell are where it withdraws most moves and costs most.
+`branch::mesh_with_budget` cuts both walls from the same simplices,
+which leaves them apart until the gap is near the rounding of the
+coordinates.
 
 Use `branch::mesh_with_budget` when the separate scalar fields are available.
 Pass the fields in order, plus a postfix program of `branch::Op`. For example,

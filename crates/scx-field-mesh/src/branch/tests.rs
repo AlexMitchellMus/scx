@@ -621,3 +621,105 @@ fn a_field_that_cannot_answer_off_the_grid_is_left_unfitted() -> Result<(), Mesh
     assert_eq!(raw.triangles, fit.triangles);
     Ok(())
 }
+
+// The inner sphere breaks through the outer by 0.04 cell widths.
+// A fully oriented fan can still fold where these two sheets meet.
+#[test]
+fn near_tangent_cut_and_nested_creases_keep_their_embedding() -> Result<(), MeshError> {
+    let normal = |[a, b, c]: [Vec3; 3]| {
+        let [x, y, z] = sub(b, a);
+        let [u, v, w] = sub(c, a);
+        [y * w - z * v, z * u - x * w, x * v - y * u]
+    };
+    let stop = Stop::new();
+    for (scale, extra, center, radius, inner) in [
+        (1., None, [0.; 3], 0.58, 0.28),
+        (0.125, Some(Or), [0.; 3], 0.58, 0.28),
+        (16., Some(Minus), [0.; 3], 0.58, 0.28),
+        // Here the contacting pair has six different vertex IDs. A
+        // shared-vertex fan test alone misses the wall crossing.
+        (1., None, [0.01, -0.02, 0.03], 0.70, 0.40),
+    ] {
+        let [x, y, z] = center;
+        let outer = Sphere {
+            center,
+            radius: radius * scale,
+        };
+        let cut = Sphere {
+            center: [x + 0.31 * scale, y, z],
+            radius: inner * scale,
+        };
+        let other = Sphere {
+            center: [0., 0.23 * scale, 0.08 * scale],
+            radius: 0.47 * scale,
+        };
+        let mut fields: Vec<&dyn Field> = vec![&outer, &cut];
+        let mut program = vec![F(0), F(1), Minus];
+        if let Some(op) = extra {
+            fields.push(&other);
+            program.extend([F(2), op]);
+        }
+        let domain = Aabb {
+            min: [-scale; 3],
+            max: [scale; 3],
+        };
+        let settings = Settings {
+            tolerance: SETTINGS.tolerance * scale,
+            ..SETTINGS
+        };
+        let raw = mesh_with_budget(
+            &fields,
+            &program,
+            domain,
+            settings,
+            &mut Budget::unlimited(),
+            &stop,
+        )?;
+        let fit = |budget: &mut Budget| {
+            fitted_with_budget(&fields, &program, domain, settings, budget, &stop)
+        };
+        let mut budget = Budget::unlimited();
+        let mesh = fit(&mut budget)?;
+        assert_eq!(mesh.triangles, raw.triangles);
+        assert_eq!(mesh.unresolved, raw.unresolved);
+        assert_eq!(mesh.visited_cells, raw.visited_cells);
+        for &t in &raw.triangles {
+            let a = normal(raw.triangle(t)?);
+            let b = normal(mesh.triangle(t)?);
+            assert!(a.into_iter().zip(b).map(|(u, v)| u * v).sum::<f64>() > 0.);
+        }
+        if extra.is_none() {
+            // Verify actual intersection points, not just a fallback to the
+            // original piecewise linear approximation.
+            let on_circle = mesh
+                .vertices
+                .iter()
+                .filter(|&&p| {
+                    [&outer, &cut]
+                        .iter()
+                        .all(|s| (norm(sub(p, s.center)) - s.radius).abs() < 1.0e-10 * scale)
+                })
+                .count();
+            assert!(on_circle >= 3);
+            let mut exact = Budget::new(budget.used());
+            assert_eq!(fit(&mut exact)?.vertices, mesh.vertices);
+            assert_eq!(exact.remaining(), 0);
+            let mut short = Budget::new(budget.used() - 1);
+            assert!(matches!(
+                fit(&mut short),
+                Err(MeshError::Field(Error::Limit))
+            ));
+        }
+        if extra == Some(Minus) {
+            assert!(!mesh.unresolved.is_empty());
+        }
+        let complex = Mesh {
+            vertices: mesh.vertices,
+            triangles: mesh.triangles,
+            ..Mesh::default()
+        };
+        assert!(complex.is_closed_preview());
+        assert_eq!(complex.self_contact(usize::MAX)?, Contact::Clear);
+    }
+    Ok(())
+}
