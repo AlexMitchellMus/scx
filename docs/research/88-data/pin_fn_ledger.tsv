@@ -30599,7 +30599,7 @@ solidcore::geom::expansion::grow_into_checked	solidcore-kernel	geom/expansion.rs
 solidcore::geom::expansion::add_scaled_into	solidcore-kernel	geom/expansion.rs	224	14	num	ported	scx_num::expansion::two_sum	JUDGED	PI-misc	error-free arithmetic on doubles (Shewchuk expansions): `scx_num::expansion`
 solidcore::geom::expansion::add_mul_into	solidcore-kernel	geom/expansion.rs	241	6	num	ported	scx_num::expansion::two_sum	JUDGED	PI-misc	error-free arithmetic on doubles (Shewchuk expansions): `scx_num::expansion`
 solidcore::geom::expansion::diff_products	solidcore-kernel	geom/expansion.rs	365	11	num	ported	scx_num::expansion::two_sum	JUDGED	PI-misc	error-free arithmetic on doubles (Shewchuk expansions): `scx_num::expansion`
-solidcore::geom::footprint::path_runs_inside	solidcore-kernel	geom/footprint.rs	25	79	num	ported	scx_algo::geom::footprint::path_runs_inside	MEASURED	PI-misc	num slice 2: whole, on Point2
+solidcore::geom::footprint::path_runs_inside	solidcore-kernel	geom/footprint.rs	25	79	num	ported	scx_algo::geom::footprint::path_runs_inside	MEASURED	PI-misc	num slice 2: whole, on Point2; scx also tests alone each region that the path reaches (docs/12 bug:region-beside-another-hides-a-path)
 solidcore::geom::footprint::run_crosses	solidcore-kernel	geom/footprint.rs	107	21	num	ported	scx_algo::geom::footprint::run_crosses	JUDGED	PI-misc	num slice 2: whole, on Point2
 solidcore::geom::footprint::loop_edges	solidcore-kernel	geom/footprint.rs	130	7	num	ported	scx_algo::geom::footprint::loop_edges	JUDGED	PI-misc	num slice 2: whole, on Point2
 solidcore::geom::footprint::in_region	solidcore-kernel	geom/footprint.rs	139	6	num	ported	scx_algo::geom::footprint::in_region	JUDGED	PI-misc	num slice 2: whole, on Point2

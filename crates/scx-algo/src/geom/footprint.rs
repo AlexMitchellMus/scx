@@ -1,7 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/footprint.rs` (pin
 // 08ddd4cd09), which has no upstream (original plane geometry). Changes: points are `Point2`
-// and a region is a [`Region`]. Results unchanged.
+// and a region is a [`Region`]; where all regions together give `false`, each region that the
+// path reaches is also tested alone (the pin tests only all together, so one region can hide a
+// path that runs through another: `bug:region-beside-another-hides-a-path`); the cuts of a step
+// are kept in one list for all steps, and only those on the step. An answer `true` of the pin and
+// the answers for one region are unchanged.
 //! Whether a path seen in a sketch plane runs through the inside of a profile, not only along
 //! its outline or through one of its corners: the wall of a body an extrusion runs along, seen
 //! along the extrusion, meets the profile's footprint only so.
@@ -19,6 +23,12 @@ const RUN_CLEARANCE_FLOOR: f64 = 1e-9;
 /// Whether the polyline `path` runs through the inside of one of `regions`, not only along
 /// their outline or through one of its corners.
 ///
+/// The answer is `true` where the test below gives `true` for all regions together or for one
+/// region alone, with only its own loops. So a region that touches or overlaps another does not
+/// hide a path that runs through it. The pin tests only all regions together. A region that no
+/// step of `path` reaches is not tested alone: no point of `path` lies in it. A single point is
+/// tested for each region.
+///
 /// Each step of `path` is split where it meets the outline (where it crosses a loop, and level
 /// with each loop corner). It runs inside where a piece's middle lies in a region farther than
 /// `margin` from every loop, or where a run of pieces in a region, from one crossing of a loop
@@ -29,8 +39,41 @@ const RUN_CLEARANCE_FLOOR: f64 = 1e-9;
 /// where `path` closes back to its first point within `margin`, over that seam); one that
 /// starts where `path` starts or ends where it ends crosses nothing. A single point runs inside
 /// where it lies in a region farther than `margin` from every loop.
+///
+/// Only the middles of the pieces and of the runs are tested. So `false` does not show that no
+/// point of `path` lies in a region farther than `margin` from every loop.
 #[must_use]
 pub fn path_runs_inside(path: &[Point2], regions: &[Region], margin: f64) -> bool {
+    runs_inside(path, regions, margin)
+        || (regions.len() > 1
+            && regions
+                .iter()
+                .any(|r| reaches(path, r) && runs_inside(path, std::slice::from_ref(r), margin)))
+}
+
+/// Whether a step of `path` is not [`apart`] from the outer loop of `region`. A single point is
+/// not compared: the answer is `true`.
+fn reaches(path: &[Point2], region: &[Vec<Point2>]) -> bool {
+    let Some(outer) = region.first() else {
+        return false;
+    };
+    path.len() < 2
+        || path
+            .windows(2)
+            .any(|w| matches!(*w, [p, q] if !apart(p, q, outer)))
+}
+
+/// Whether the box of `corners` and the box of the step from `p` to `q` are apart along an axis.
+/// The comparisons are exact, and one with a NaN is `false`.
+fn apart(p: Point2, q: Point2, corners: &[Point2]) -> bool {
+    corners.iter().all(|c| c.x > p.x && c.x > q.x)
+        || corners.iter().all(|c| c.x < p.x && c.x < q.x)
+        || corners.iter().all(|c| c.y > p.y && c.y > q.y)
+        || corners.iter().all(|c| c.y < p.y && c.y < q.y)
+}
+
+/// The test of [`path_runs_inside`] for all of `regions` together.
+fn runs_inside(path: &[Point2], regions: &[Region], margin: f64) -> bool {
     let edges: Vec<(Point2, Point2)> = regions
         .iter()
         .flatten()
@@ -49,23 +92,25 @@ pub fn path_runs_inside(path: &[Point2], regions: &[Region], margin: f64) -> boo
     // The pieces of `path` between where it meets the outline, in order, each with whether it
     // lies in a region.
     let mut pieces: Vec<(Point2, Point2, bool)> = Vec::new();
+    let mut ts: Vec<f64> = Vec::new();
     for w in path.windows(2) {
         let &[p, q] = w else { continue };
         let r = q - p;
         let len2 = r.length_squared();
-        let mut ts = vec![0.0, 1.0];
+        ts.clear();
+        ts.push(0.0);
+        ts.push(1.0);
         for &(a, b) in &edges {
             let s = b - a;
             let den = r.x * s.y - r.y * s.x;
             let o = a - p;
             if den != 0.0 {
-                ts.push((o.x * s.y - o.y * s.x) / den);
+                push_cut(&mut ts, (o.x * s.y - o.y * s.x) / den);
             }
             if len2 > 0.0 {
-                ts.push(o.dot(r) / len2);
+                push_cut(&mut ts, o.dot(r) / len2);
             }
         }
-        ts.retain(|t| (0.0..=1.0).contains(t));
         ts.sort_by(f64::total_cmp);
         for t in ts.windows(2) {
             let &[t0, t1] = t else { continue };
@@ -107,6 +152,13 @@ pub fn path_runs_inside(path: &[Point2], regions: &[Region], margin: f64) -> boo
     }
     // A closed path's last run ends at the piece it was read from, outside every region.
     closed && run_crosses(&run, held, clear)
+}
+
+/// Puts the cut `t` in `ts` where it is on the step, from 0 to 1.
+fn push_cut(ts: &mut Vec<f64>, t: f64) {
+    if (0.0..=1.0).contains(&t) {
+        ts.push(t);
+    }
 }
 
 /// The point half way from `a` to `b`, as the pin's `(a + b) * 0.5`.
@@ -272,6 +324,105 @@ mod tests {
             [0.0, 0.0],
         ]);
         assert!(path_runs_inside(&closed, &[thin()], MARGIN));
+    }
+
+    /// A region from `x0` to `x1`, as high as [`square`].
+    fn strip(x0: f64, x1: f64) -> Region {
+        vec![path(&[[x0, 0.0], [x1, 0.0], [x1, 10.0], [x0, 10.0]])]
+    }
+
+    /// solidcore tests only all regions together (`bug:region-beside-another-hides-a-path`).
+    #[test]
+    fn a_region_that_touches_or_overlaps_another_does_not_hide_a_path_through_both() {
+        // Each strip is about 1 wide, so its middle is 0.5 from its loop: more than the margin 0.4,
+        // and more than a quarter of the run for the margins above 0.5.
+        let across = path(&[[-5.0, 5.0], [7.0, 5.0]]);
+        let back = path(&[[7.0, 5.0], [-5.0, 5.0]]);
+        let turned = path(&[
+            [1.25, -3.0],
+            [1.25, 5.0],
+            [7.0, 5.0],
+            [7.0, -3.0],
+            [1.25, -3.0],
+        ]);
+        let pairs = [
+            [strip(0.0, 1.0), strip(1.0, 2.0)],
+            [strip(0.0, 1.0), strip(0.5, 1.5)],
+            [strip(0.0, 1.0), strip(0.0, 1.0)],
+            [strip(0.0, 1.0), strip(1.001, 2.0)],
+        ];
+        for [a, b] in pairs {
+            for margin in [0.4, 0.6, 2.0] {
+                for way in [&across, &back] {
+                    assert!(path_runs_inside(way, std::slice::from_ref(&a), margin));
+                    assert!(path_runs_inside(way, std::slice::from_ref(&b), margin));
+                    assert!(path_runs_inside(way, &[a.clone(), b.clone()], margin));
+                    assert!(path_runs_inside(way, &[b.clone(), a.clone()], margin));
+                }
+            }
+        }
+        // One region that holds the path is sufficient, and a region far away changes nothing.
+        let far = strip(50.0, 60.0);
+        assert!(path_runs_inside(&turned, &[far.clone(), square()], MARGIN));
+        assert!(!path_runs_inside(&turned, &[far], MARGIN));
+        assert!(!path_runs_inside(&across, &[], MARGIN));
+    }
+
+    #[test]
+    fn a_path_reaches_a_region_that_one_of_its_steps_is_not_apart_from() {
+        let way = path(&[[-5.0, -3.0], [-5.0, 5.0], [0.0, 5.0], [0.0, 30.0]]);
+        // The steps end at x = 0 and pass it: a region that begins there is reached, and one a
+        // rounding step farther is not, nor is one between the steps' boxes.
+        assert!(reaches(&way, &strip(0.0, 1.0)));
+        assert!(!reaches(&way, &strip(f64::from_bits(1), 1.0)));
+        assert!(!reaches(
+            &way,
+            &[path(&[[-4.0, 6.0], [-1.0, 6.0], [-1.0, 9.0]])]
+        ));
+        // The same path the other way, a single point and a region without a loop.
+        let back: Vec<Point2> = way.iter().rev().copied().collect();
+        assert!(reaches(&back, &strip(0.0, 1.0)));
+        assert!(reaches(&path(&[[7.0, 5.0]]), &strip(0.0, 1.0)));
+        assert!(!reaches(&way, &[]));
+        // No comparison with a NaN shows that a step is apart from a region.
+        for bad in [[f64::NAN, 5.0], [f64::NAN, f64::NAN]] {
+            assert!(reaches(&way, &[path(&[[2.0, 0.0], bad, [2.0, 10.0]])]));
+            assert!(reaches(&path(&[[-5.0, 5.0], bad]), &strip(0.0, 1.0)));
+        }
+    }
+
+    #[test]
+    fn a_path_along_the_shared_edge_of_two_regions_runs_inside_none() {
+        assert!(!path_runs_inside(
+            &path(&[[1.0, -5.0], [1.0, 15.0]]),
+            &[strip(0.0, 1.0), strip(1.0, 2.0)],
+            MARGIN
+        ));
+    }
+
+    #[test]
+    fn a_cut_of_another_region_still_finds_a_deep_middle() {
+        // The path ends in the first region, 1 from its loop. Alone, the middles of its pieces are
+        // all too near the loop. The loop of the second region cuts the path once more.
+        let across = path(&[[3.0, 1.0], [1.0, 4.0]]);
+        let first = vec![path(&[[0.0, 1.0], [2.0, 1.0], [2.0, 6.0], [0.0, 6.0]])];
+        let second = vec![path(&[[2.0, 1.0], [5.0, 1.0], [5.0, 3.0], [2.0, 3.0]])];
+        assert!(path_runs_inside(
+            &path(&[[1.0, 4.0]]),
+            std::slice::from_ref(&first),
+            0.5
+        ));
+        assert!(!path_runs_inside(
+            &across,
+            std::slice::from_ref(&first),
+            0.5
+        ));
+        assert!(path_runs_inside(
+            &across,
+            &[first.clone(), second.clone()],
+            0.5
+        ));
+        assert!(path_runs_inside(&across, &[second, first], 0.5));
     }
 
     #[test]
