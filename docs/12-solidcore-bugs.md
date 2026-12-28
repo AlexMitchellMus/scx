@@ -338,6 +338,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`global-solver-reads-wrong-objects`](#global-solver-reads-wrong-objects): the global solver's maximum, ray and parameter answers are wrong for some set-ups.
 - [`point-before-voxel-grid-goes-to-last-cell`](#point-before-voxel-grid-goes-to-last-cell): a point just before a voxel grid is put in its last cell, not its first.
 - [`voxel-corner-pair-lost`](#voxel-corner-pair-lost): two points within their tolerances of each other, on the two sides of a voxel's corner, are not found as a pair.
+- [`region-beside-another-hides-a-path`](#region-beside-another-hides-a-path): a path that runs through two regions with a shared edge is said to run through none.
 - [`distance-to-skew-box-assumes-square`](#distance-to-skew-box-assumes-square): the distance from a point to a skewed box is wrong.
 - [`axis-of-two-close-boxes-lost`](#axis-of-two-close-boxes-lost): the axis between two nearby boxes is always +z when they are close.
 - [`perspective-box-called-disjoint`](#perspective-box-called-disjoint): a box seen in perspective is said to be off-screen when it is not.
@@ -3364,6 +3365,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: its Sample arm, the same method, read 2.0005, the end's high side, until PF7091: it now walks the rims to the low side. Prove brackets it in [1.99949999, 1.99950003] (row PF6170).
 - Evidence: `crates/scx-make/tests/sc_coped_distance.rs`, `a_leaning_cope_is_nearest_at_its_low_side_from_any_seed`; `near_pairs.rs`, `a_cope_that_leans_is_nearest_at_its_low_end`.
 - Row: PF7091 (scx, done). Seen: pin 4ea5c83307.
+
+### `region-beside-another-hides-a-path`
+
+**A path that runs through two regions with a shared edge is said to run through none.**
+
+- Input: the regions `[0, 1] x [0, 10]` and `[1, 2] x [0, 10]`, the path from (-5, 5) to (7, 5), and the margin 0.6.
+- Truth: the path runs through both regions. Each one is 1 wide there, so the middle of the path in it is 0.5 from its outline, more than a quarter of that width.
+- solidcore (`geom::footprint::path_runs_inside`): it tests all regions together. The run goes on over the shared edge, so its middle is on the outline and the answer is `false`. For each region alone the answer is `true`.
+- scx: right. `path_runs_inside` also tests alone each region that the path reaches. Where solidcore answers `true`, scx does too.
+- Evidence: scx-algo `geom/footprint.rs` `a_region_that_touches_or_overlaps_another_does_not_hide_a_path_through_both`. This test fails if scx tests only all regions together, as solidcore does.
+- Seen: pin 1551075095, by running it on this input; pin 08ddd4cd09 by reading.
 
 ### `distance-to-skew-box-assumes-square`
 
