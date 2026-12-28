@@ -93,15 +93,18 @@ use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
 };
+use super::held::HeldSections;
 use super::leave::{self, Drift, Leave, LeaveRule, Leaves, Left, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
+use super::rolled::Rolled;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
-use super::slab::{ChordEnds, SectionPlane, skinned};
+use super::slab::{At, ChordEnds, SectionPlane, skinned};
 use super::slices::stored;
 use super::touches::touches;
+use super::warp::{points_of, with_points};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
@@ -1137,6 +1140,9 @@ pub(super) struct Plan {
     pub(super) warnings: Vec<Warning>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     pub(super) corners: Vec<usize>,
+    /// The plain loft along rails across sections some of whose neighbours are equal
+    /// ([`held`](super::held)).
+    pub(super) held: Option<HeldSections>,
     /// Where across the sections the whole wall comes down to one point, in order, once
     /// [`crossing`] has read the skin: the loft is a lobe on either side of each, and the two
     /// share a vertex there and nothing else (PF7206). They stay one lump of one shell, as
@@ -1363,34 +1369,8 @@ impl Plan {
             draft_end(ends[1], placed.len().checked_sub(1)),
         ];
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
-        let planes: Vec<SectionPlane> = placed
-            .iter()
-            .map(|p| (p.origin, Some(p.n)))
-            .chain(apex.map(|a| (a, None)))
-            .collect();
-        // Free ends (no condition, corner or apex) may leave toward their neighbours where the
-        // free skin goes behind an end plane (#29644); not where the walls close on themselves.
-        let free =
-            !across && ends.iter().all(LoftEnd::is_free) && to.corners.is_empty() && apex.is_none();
-        let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&curves, v, ends, MAX_DEGREE);
-        let (v, plain, by_height) = skinned(
-            &curves,
-            Some(&planes),
-            true,
-            res,
-            |v| {
-                skin_between(
-                    end_normals(&placed),
-                    ends,
-                    drafts.each_ref().map(Option::as_ref),
-                    &curves,
-                    v,
-                    to.corners,
-                    res,
-                )
-            },
-            free.then_some(&mut leave as &mut ChordEnds<'_>),
-            stop,
+        let (v, plain, by_height) = plain_loft(
+            &curves, &placed, apex, ends, &drafts, to.corners, across, res, stop,
         )?;
         owed.extend(by_height);
         Ok(Self {
@@ -1410,6 +1390,7 @@ impl Plan {
             owed,
             warnings,
             corners: to.corners.to_vec(),
+            held: None,
             necks: Vec::new(),
             uncapped: to.uncapped,
             across,
@@ -1444,6 +1425,53 @@ impl Plan {
             v,
             corners,
             self.res,
+        )
+    }
+
+    /// The plain loft through the sections laid out as `curves` without the turns of `rolled`
+    /// ([`Rolled::unrolled`]), with the plan's own ends.
+    pub(super) fn unrolled(
+        &self,
+        curves: &CompatibleCurves<3>,
+        rolled: &Rolled,
+        stop: &Stop,
+    ) -> Result<At, LoftError> {
+        let laid = |k: usize, p: &Placed| Placed {
+            origin: rolled.point_back(k, p.origin),
+            a: rolled.way_back(k, p.a),
+            s: rolled.way_back(k, p.s),
+            n: rolled.way_back(k, p.n),
+            pieces: p.pieces.clone(),
+        };
+        let placed: Vec<Placed> = self
+            .placed
+            .iter()
+            .enumerate()
+            .map(|(k, p)| laid(k, p))
+            .collect();
+        let mut drafts = self.drafts.clone();
+        let last = placed.len().saturating_sub(1);
+        for (d, k) in drafts.iter_mut().zip([0, last]) {
+            if let Some(d) = d {
+                let points: Vec<Point3> = points_of(&d.curve)
+                    .into_iter()
+                    .map(|p| rolled.point_back(k, p))
+                    .collect();
+                d.curve = with_points(&d.curve, &points)?;
+                d.placed = laid(k, &d.placed);
+            }
+        }
+        let apex = self.apex.map(|a| rolled.point_back(placed.len(), a));
+        plain_loft(
+            curves,
+            &placed,
+            apex,
+            self.ends,
+            &drafts,
+            &[],
+            false,
+            self.res,
+            stop,
         )
     }
 
@@ -1914,6 +1942,50 @@ pub(super) fn squares_checked(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
         }
     }
     Ok(())
+}
+
+/// The plain loft through `curves`, the `placed` sections and `apex`: its parameters, its skin, and
+/// what the choice of them owes.
+#[allow(clippy::too_many_arguments)] // (the plan's parts, before there is a plan)
+fn plain_loft(
+    curves: &CompatibleCurves<3>,
+    placed: &[Placed],
+    apex: Option<Point3>,
+    ends: [LoftEnd; 2],
+    drafts: &[Option<DraftEnd>; 2],
+    corners: &[usize],
+    across: bool,
+    res: f64,
+    stop: &Stop,
+) -> Result<At, LoftError> {
+    let planes: Vec<SectionPlane> = placed
+        .iter()
+        .map(|p| (p.origin, Some(p.n)))
+        .chain(apex.map(|a| (a, None)))
+        .collect();
+    // Free ends (no condition, corner or apex) may leave toward their neighbours where the
+    // free skin goes behind an end plane (#29644); not where the walls close on themselves.
+    let free = !across && ends.iter().all(LoftEnd::is_free) && corners.is_empty() && apex.is_none();
+    let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(curves, v, ends, MAX_DEGREE);
+    skinned(
+        curves,
+        Some(&planes),
+        true,
+        res,
+        |v| {
+            skin_between(
+                end_normals(placed),
+                ends,
+                drafts.each_ref().map(Option::as_ref),
+                curves,
+                v,
+                corners,
+                res,
+            )
+        },
+        free.then_some(&mut leave as &mut ChordEnds<'_>),
+        stop,
+    )
 }
 
 /// The normals of the first and last of the `placed` sections' planes.

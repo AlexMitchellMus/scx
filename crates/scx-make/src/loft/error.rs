@@ -789,6 +789,17 @@ pub enum LoftRefusal {
         /// The wires skinned.
         wires: usize,
     },
+    /// A loft that bends with its sections (PF11321) round so far a turn that
+    /// [`MAX_WIRES`](super::MAX_WIRES) wires are too few to follow it, though every rail is held
+    /// within the tolerance.
+    BendPastStationCap {
+        /// The first step between two sections, `span` and the next, that wants more wires.
+        span: usize,
+        /// The tolerance asked (mm).
+        asked: f64,
+        /// The wires skinned.
+        wires: usize,
+    },
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -977,6 +988,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::TooManyHoles { .. }) => "loft_too_many_holes",
             Self::Refused(LoftRefusal::HolesAmbiguous { .. }) => "loft_holes_ambiguous",
             Self::Refused(LoftRefusal::RailPastStationCap { .. }) => "loft_rail_past_station_cap",
+            Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Segment { .. } => "loft_segment_kind",
@@ -1499,6 +1511,10 @@ impl fmt::Display for LoftError {
             }) => write!(
                 f,
                 "rail {rail} is not held within {asked} mm by {wires} wires: the bound reached is {reached} mm"
+            ),
+            Self::Refused(LoftRefusal::BendPastStationCap { span, asked, wires }) => write!(
+                f,
+                "{wires} wires are too few for the loft to follow its bend after section {span} within {asked} mm; its rails are held"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")
