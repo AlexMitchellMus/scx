@@ -159,6 +159,7 @@ mod alike_tests;
 mod circle_cut_tests;
 #[cfg(test)]
 mod closure_tests;
+pub(crate) mod cone_pair;
 mod continued;
 mod ends_short;
 mod flip;
@@ -1600,6 +1601,7 @@ fn replace_once(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
     };
     for (face, surface) in with {
@@ -2744,6 +2746,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
+    /// The cone bands told to turn with the one beside them, or not, in this plan.
+    pub(crate) cone_pairs: cone_pair::ConePairs,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
     pub(crate) held: crate::delete::Held,
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
@@ -3711,6 +3715,7 @@ impl Work<'_, '_> {
 
     fn plan(&mut self) -> Result<Plan, LocalError> {
         let body = self.body;
+        self.cone_pairs = cone_pair::ConePairs::default();
         // The replaced faces' edges, the neighbours and the supported kinds.
         let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
         let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
@@ -5447,7 +5452,7 @@ impl Work<'_, '_> {
 
     /// The parameters of face `f`'s new surface that its seams through the old point `p` take:
     /// the periods' starts, or `p`'s own on the old surface where `p` is not at a start of it
-    /// and the new surface has the old one's axis and zero angle. A blend's torus keeps the
+    /// and the frame stays or a pair of cones turns together. A blend's torus keeps the
     /// frame it was made in, and its seam stands where its rail's does: moved to the start, it
     /// would leave the seam of the face beyond the rim behind.
     fn seam_start(&mut self, f: FaceId, p: Point3) -> Result<Point2, LocalError> {
@@ -5469,7 +5474,17 @@ impl Work<'_, '_> {
                 (Ok(a), Ok(b)) => a.x() == b.x() && a.z() == b.z(),
                 _ => false,
             };
-        if !same {
+        // Two cone bands that turn together keep the vertex their seams share ([`cone_pair`]).
+        let pair = !same
+            && matches!(new, Surface::Cone(_))
+            && self.cone_pairs.turned(
+                self.body,
+                &self.new,
+                f,
+                self.tol,
+                (&mut *self.budget, self.stop),
+            )?;
+        if !same && !pair {
             return Ok(at);
         }
         let (uv, _) = self.foot(&old, p)?;
@@ -8938,6 +8953,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
+            cone_pairs: cone_pair::ConePairs::default(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
             inverts: false,
@@ -9687,6 +9703,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
+            cone_pairs: cone_pair::ConePairs::default(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
             inverts: false,

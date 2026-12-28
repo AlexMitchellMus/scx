@@ -38,7 +38,7 @@ point over_outer
   expect ahead
 
 point over_edge
-  note Measured failure: the round runs past the cube's four edges (from r 4.365) and is cut off by its sides; no lines drawn. True volume 9252.774295, one integral over the round's height outside the kernels.
+  note The round runs past the cube's four edges (from r 4.365) and is cut off by its sides; no lines drawn. True volume 9252.774295, one integral over the round's height outside the kernels; scx builds it since PF10754, with a warning that names the cut edges.
   row PF10754
   mode sample
   param boss round
@@ -47,8 +47,7 @@ point over_edge
   param outer 16.0
   param r 6.0
   pin {"area":2659.7760278137034,"edges":41,"faces":15,"outcome":"valid","rank":4,"vertices":28,"volume":9252.774294741956}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect match
 
 point ellipse_over_inner
   note Measured failure: the round crosses the inner rectangle beside the four points where that touches the ellipse. True volume 8451.634031, the integral of the moved outline's area; without the lines scx builds it.
