@@ -54,6 +54,7 @@ mod ec1_probe;
 mod ec3_matrix;
 mod edges_meet;
 mod ends_run_on;
+mod ends_used_up;
 mod error_kinds;
 mod far_unlike_rounds;
 mod flat_ends;
