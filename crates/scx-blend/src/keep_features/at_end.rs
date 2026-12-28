@@ -20,7 +20,7 @@
 //! [`super::Column::alone`], row `PF10851`), for a blend of one size. Not read, and left to the blend as it is: a law's
 //! size, a corner with a curved wall, a boss that touches a wall or reaches a ceiling (its foot
 //! is no loop of its own, or its faces are not cut off), a hole, and every boss where a face the edges end on
-//! has a loop too long to be read in one go ([`super::LOOP_MOST`]).
+//! has a loop too long to be read ([`super::LOOP_MOST`]), or too thin for its length ([`super::PARTS_MOST`]).
 
 use super::{
     Along, BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Character, Curve, Cx, EdgeShape, FaceId,
@@ -400,7 +400,7 @@ pub(super) fn plane_of(
 
 /// The inner loops of `f`, which an asked edge ends on, that hold no asked edge, each with its place. The only
 /// loop of a face is the one that edge ends on, and no boss's foot: it is not asked whether it is an outer one.
-/// `None` where a loop is too long to be read ([`Outer::Unread`]): a boss may stand on it.
+/// `None` where a loop is too long or too thin to be read ([`Outer::Unread`]): a boss may stand on it.
 ///
 /// # Errors
 ///
@@ -438,7 +438,7 @@ fn inner<'b>(
 
 /// The bosses on the faces the concave straight edges of `asks` end on that the fill runs into (module
 /// docs), each with its edge, and whether a contact read took a refusal as none. None at all where a loop of
-/// such a face is too long to be read: the floor is not known to be clear but for the bosses found, so the
+/// such a face is too long or too thin to be read: the floor is not known to be clear but for the bosses found, so the
 /// blend is left to take them as they are.
 ///
 /// # Errors
@@ -868,7 +868,8 @@ mod tests {
     /// most a loop may come to it is not read, at no cost. The same loop on few poles is told a hole.
     #[test]
     fn a_dense_pcurve_is_paid_for_or_not_read() {
-        use super::super::{LOOP_MOST, alone::tests::at_every_unit};
+        use super::super::{LOOP_MOST, UNITS_PER_PART, alone::tests::at_every_unit};
+        const PARTS: u64 = 2 * 16 * UNITS_PER_PART;
         let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
         let square = |n: u32, chart: bool| {
             let sides = [
@@ -885,8 +886,10 @@ mod tests {
         };
         let hole = Outer::Read(Some(false));
         for chart in [false, true] {
-            // four uses, and a unit for four poles, the short sides' six among them
+            // four uses, and a unit for four poles, the short sides' six among them; then each side's four
+            // parts, boxed and their area read once
             for (n, work) in [(10, 8), (2000, 506)] {
+                let work = work + PARTS;
                 let l = square(n, chart);
                 let whole = at_every_unit(&|w| {
                     assert_eq!(w.is_outer(&l, &plane)?, hole);
@@ -896,7 +899,7 @@ mod tests {
             }
             let stop = Stop::new();
             for (n, read, paid) in [
-                (16_362, hole, LOOP_MOST as u64),
+                (16_362, hole, LOOP_MOST as u64 + PARTS),
                 (16_363, Outer::Unread, 0),
                 (200_000, Outer::Unread, 0),
             ] {
@@ -904,6 +907,80 @@ mod tests {
                 let mut walk = Walk::new(&mut budget, &stop);
                 let told = walk.is_outer(&square(n, chart), &plane).unwrap();
                 assert_eq!((told, budget.used()), (read, paid), "{n} {chart}");
+            }
+        }
+    }
+
+    /// A hole between a wave of `n` cubics, each 3 long and at a slope of 1 at most, and the same wave `gap`
+    /// above it, all `size` times as large but for the gap.
+    fn thin_strip(n: u32, size: f64, gap: f64) -> scx_brep::LoopRecord {
+        use scx_num::frame::Sense;
+        let drawn = |degree: usize, poles: Vec<[f64; 2]>, ends: usize| {
+            let knots = [vec![0.0; ends], vec![1.0; ends]].concat();
+            let knots = scx_nurbs::KnotVector::new(degree, knots).unwrap();
+            let curve = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+            scx_brep::UseGeom::Pcurve {
+                curve: scx_curve::Curve2::Nurbs(std::sync::Arc::new(curve)),
+                interval: scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+            }
+        };
+        let piece = |i: u32, up: f64| {
+            let x = 3.0 * f64::from(i);
+            let p = [[x, 0.0], [x + 1.0, 1.0], [x + 2.0, -1.0], [x + 3.0, 0.0]];
+            p.map(|[x, y]| [size * x, size * y + up]).to_vec()
+        };
+        let back = |mut p: Vec<[f64; 2]>| {
+            p.reverse();
+            p
+        };
+        let far = 3.0 * size * f64::from(n);
+        // up the near end, along the upper wave, down the far end and back: clockwise
+        let mut sides = vec![drawn(1, vec![[0.0, 0.0], [0.0, gap]], 2)];
+        sides.extend((0..n).map(|i| drawn(3, piece(i, gap), 4)));
+        sides.push(drawn(1, vec![[far, gap], [far, 0.0]], 2));
+        sides.extend((0..n).rev().map(|i| drawn(3, back(piece(i, 0.0)), 4)));
+        let uses = sides
+            .into_iter()
+            .zip(0..)
+            .map(|(geom, i)| scx_brep::EdgeUse::new(EdgeId::from_raw(i), Sense::Forward, geom));
+        scx_brep::LoopRecord::new(uses.collect())
+    }
+
+    /// A thin strip between two waves is cut again and again before the sign of its area shows, or does not:
+    /// each part is paid for, so it is stopped or spent on the way, and is given up after a fixed number of
+    /// them. The same waves well apart are told a hole at once.
+    #[test]
+    fn a_thin_loop_is_paid_for_as_it_is_cut() {
+        use super::super::{PARTS_MOST, UNITS_PER_PART, alone::tests::at_every_unit, loop_work};
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let easy = thin_strip(3, 1.0, 1.0);
+        let whole = at_every_unit(&|w| {
+            assert_eq!(w.is_outer(&easy, &plane)?, Outer::Read(Some(false)));
+            Ok(())
+        });
+        assert!(whole < 200 * UNITS_PER_PART, "{whole}");
+        let free = Stop::new();
+        // told in seconds, or not told at all
+        for (n, size) in [(1000, 1.0), (10, 100.0), (1000, 100.0)] {
+            let l = thin_strip(n, size, 2e-5);
+            let first = loop_work(&l).unwrap() as u64;
+            let most = first + UNITS_PER_PART * PARTS_MOST as u64;
+            let mut budget = Budget::unlimited();
+            let told = Walk::new(&mut budget, &free).is_outer(&l, &plane);
+            assert_eq!(told.unwrap(), Outer::Unread, "{n} {size}");
+            assert_eq!(budget.used(), most, "{n} {size}");
+            for parts in [0, 1, 1000] {
+                let stop = Stop::new();
+                let mut budget = Budget::unlimited();
+                let mut walk = Walk::new(&mut budget, &stop);
+                walk.fuse = Some(first + parts);
+                let told = walk.is_outer(&l, &plane);
+                assert!(matches!(told, Err(InsertError::Stopped)), "{n} {size}");
+                let spent = first + UNITS_PER_PART * parts;
+                assert_eq!(budget.used(), spent, "{n} {size}");
+                let mut budget = Budget::new(spent);
+                let told = Walk::new(&mut budget, &free).is_outer(&l, &plane);
+                assert!(matches!(told, Err(InsertError::Exhausted(_))), "{n} {size}");
             }
         }
     }

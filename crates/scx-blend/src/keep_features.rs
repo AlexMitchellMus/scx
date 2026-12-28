@@ -215,9 +215,20 @@ const LOOP_MOST: usize = 4096;
 /// twice, so this is a quarter of [`READ_PER_UNIT`].
 const POLES_PER_UNIT: usize = 4;
 
-/// What enclosing `l` comes to, in units: one for each use, and its pcurves' stored poles, those of a curve
-/// seen through a chart too, whatever part of them the use takes.
-fn loop_work(l: &scx_brep::LoopRecord) -> usize {
+/// How many enclosures of parts of its curved pcurves a loop may take, some 40 ms: a thin loop is cut again
+/// and again until the sign of its area shows, for seconds where it is long. A loop past it is not read.
+const PARTS_MOST: usize = 4096;
+
+/// The units of one such enclosure, a refined one of a cubic taking some 10 us.
+const UNITS_PER_PART: u64 = 8;
+
+/// The units of what enclosing `l` reads whatever comes of it: one for each use, and its pcurves' stored
+/// poles, those of a curve seen through a chart too, whatever part of them the use takes. `None` past
+/// [`LOOP_MOST`], the poles of a loop of more uses than that not counted.
+fn loop_work(l: &scx_brep::LoopRecord) -> Option<usize> {
+    if l.uses.len() > LOOP_MOST {
+        return None;
+    }
     let poles = |u: &scx_brep::EdgeUse| match &u.geom {
         UseGeom::Pcurve { curve, .. } => match curve {
             Curve2::Nurbs(n) => n.points().len(),
@@ -230,7 +241,7 @@ fn loop_work(l: &scx_brep::LoopRecord) -> usize {
         UseGeom::Point(_) => 0,
     };
     let poles: usize = l.uses.iter().map(poles).sum();
-    l.uses.len() + poles.div_ceil(POLES_PER_UNIT)
+    Some(l.uses.len() + poles.div_ceil(POLES_PER_UNIT)).filter(|work| *work <= LOOP_MOST)
 }
 
 /// Whether a loop is an outer one, as [`Walk::is_outer`] reads it.
@@ -238,7 +249,7 @@ fn loop_work(l: &scx_brep::LoopRecord) -> usize {
 enum Outer {
     /// What [`scx_brep::LoopRecord::is_outer`] says.
     Read(Option<bool>),
-    /// Past [`LOOP_MOST`]: nothing is known of it.
+    /// Past [`LOOP_MOST`] or [`PARTS_MOST`]: nothing is known of it.
     Unread,
 }
 
@@ -248,7 +259,7 @@ struct Walk<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     seen: u32,
-    /// How many units it still pays for before the stop is set.
+    /// How many times it still pays before the stop is set.
     #[cfg(test)]
     fuse: Option<u64>,
 }
@@ -264,12 +275,12 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// One unit more: `stop` polled, then the unit charged.
+    /// `units` more: `stop` polled, then they are charged.
     ///
     /// # Errors
     ///
     /// A spent budget and a stop.
-    fn pay(&mut self) -> Result<(), InsertError> {
+    fn pay(&mut self, units: u64) -> Result<(), InsertError> {
         #[cfg(test)]
         match &mut self.fuse {
             Some(0) => self.stop.set(),
@@ -277,7 +288,7 @@ impl<'a> Walk<'a> {
             None => {}
         }
         self.stop.check()?;
-        self.budget.charge(1)?;
+        self.budget.charge(units)?;
         Ok(())
     }
 
@@ -288,16 +299,17 @@ impl<'a> Walk<'a> {
     /// A spent budget and a stop.
     fn step(&mut self) -> Result<(), InsertError> {
         if self.seen == 0 {
-            self.pay()?;
+            self.pay(1)?;
         }
         self.seen = (self.seen + 1) % READ_PER_UNIT;
         Ok(())
     }
 
     /// Whether `l`, a loop on `surface` whose uses are walked already, is an outer one
-    /// ([`scx_brep::LoopRecord::is_outer`]). It encloses the loop afresh in one go, so all of its
-    /// [`loop_work`] is paid before it begins, `stop` polled with each unit, and a loop past [`LOOP_MOST`] is
-    /// neither paid for nor read.
+    /// ([`scx_brep::LoopRecord::is_outer`]). It encloses the loop afresh, so all of its [`loop_work`] is paid
+    /// before it begins, `stop` polled with each unit, and a loop past [`LOOP_MOST`] is neither paid for nor
+    /// read. Then each enclosure of a part is paid for, and `stop` polled, before it is made, and the read is
+    /// given up where [`PARTS_MOST`] of them do not tell.
     ///
     /// # Errors
     ///
@@ -307,14 +319,27 @@ impl<'a> Walk<'a> {
         l: &scx_brep::LoopRecord,
         surface: &Surface,
     ) -> Result<Outer, InsertError> {
-        let work = loop_work(l);
-        if work > LOOP_MOST {
+        let Some(work) = loop_work(l) else {
             return Ok(Outer::Unread);
-        }
+        };
         for _ in 0..work {
-            self.pay()?;
+            self.pay(1)?;
         }
-        Ok(Outer::Read(l.is_outer(surface)))
+        let mut left = PARTS_MOST;
+        // the error of a read given up is none
+        let read = l.is_outer_paid(surface, |parts| {
+            let Some(rest) = left.checked_sub(parts) else {
+                return Err(None);
+            };
+            left = rest;
+            self.pay(UNITS_PER_PART.saturating_mul(parts as u64))
+                .map_err(Some)
+        });
+        match read {
+            Ok(outer) => Ok(Outer::Read(outer)),
+            Err(None) => Ok(Outer::Unread),
+            Err(Some(e)) => Err(e),
+        }
     }
 }
 
