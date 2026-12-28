@@ -21,14 +21,15 @@
 //!
 //! **When.** The end alone moves, all its neighbours are flat, and they close it whole by the end of the move: the
 //! furthest place of the space is shown to stand no further than the end is sent ([`furthest`]), or past that by
-//! less than the resolution, which is then all that would be left of the end (not between nets, where that rest
-//! stays). In doubt the other routes have the move. An end that only loses a side is left to the other routes: that
+//! less than the resolution, which is then all that would be left of the end (with a net
+//! among the faces that rest stays, but for a thousandth of the resolution). In doubt the other routes have the move. An end that only loses a side is left to the other routes: that
 //! is a corner of four faces coming apart, beside which the end goes on. A move that closes no side pays for the
 //! end's outline alone. The sides that the end draws back along bound the space and are no part of it, so each must
 //! be there already over all of the space: past an edge that bends as its edge with the end does lies the open (or,
 //! for a rib, the stock), and the space does no more there. At one that bends the other way another part of the
 //! body stands in the end's way, and the other routes have it.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use scx_boolean::BooleanOp;
@@ -37,8 +38,10 @@ use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId};
 use scx_local::{LocalError, Meter};
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
+use scx_num::predicates::orient3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
 #[cfg(test)]
@@ -180,7 +183,8 @@ impl Space {
         }
         // Used up is only an end of which nothing is left, or that is shown to be thinner than the resolution
         // (Brett's D190: what is as thick as that stays, rounding allowed for). The tolerance that corners are found by
-        // has no say in it. Between nets the thin rest stays too: the cut along them may be refused.
+        // has no say in it. With a net among them the thin rest is taken for gone up to that rounding alone: the cut
+        // along nets may be refused.
         let plane = |f: &FaceId| {
             let f = body.face(*f);
             f.is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
@@ -191,8 +195,22 @@ impl Space {
         } else {
             zone * LEVEL
         };
-        let left = furthest(&tip, zone, meter)?.map(|far| (far - Ivl::from(d.abs())).hi);
-        if left.is_none_or(|left| left >= gone) {
+        let mut off = Vec::with_capacity(tip.walls.len());
+        for (&f, &on) in tip.walls.iter().zip(&tip.planes) {
+            let Some(o) = body
+                .face(f)
+                .map(|f| face_off(f, on, meter))
+                .transpose()?
+                .flatten()
+            else {
+                return Ok(None);
+            };
+            off.push(o);
+        }
+        let Some(own) = face_off(face, (at, n), meter)? else {
+            return Ok(None);
+        };
+        if !ends_by(&tip, (&off, own), (d.abs(), gone), zone, meter)? {
             return Ok(None);
         }
         let space = Self {
@@ -455,33 +473,99 @@ fn closes(corners: &[Point3], sides: &[Side], way: Vec3, tol: f64) -> bool {
 /// end closes, and a bound this near the furthest corner found is as good as any.
 const LEVEL: f64 = 1e-3;
 
+/// How far the flat face `f` may stand off the plane `(at, n)` read of it ([`Face::outward_flat`]), over its own
+/// parameters and where it runs on past them ([`Face::net_cover_past`]): the furthest of a net's control points, in
+/// intervals. `None` where that is not known.
+fn face_off(
+    f: Face<'_>,
+    on: (Point3, Vec3),
+    meter: &mut Meter<'_>,
+) -> Result<Option<f64>, LocalError> {
+    let net = match f.surface() {
+        Surface::Plane(_) => return Ok(Some(0.0)),
+        Surface::Nurbs(net) => net,
+        _ => return Ok(None),
+    };
+    let Some((_, past)) = f.net_cover_past() else {
+        return Ok(None);
+    };
+    let off = net_off(net, on, meter)?;
+    // The points' heights are twice this apart at most.
+    let off = Ivl::from(off) * (Ivl::from(1.0) + Ivl::from(2.0) * Ivl::from(past));
+    Ok(off.hi.is_finite().then_some(off.hi))
+}
+
+/// The furthest that a control point of `net` stands off the plane `(at, n)`.
+fn net_off(
+    net: &NurbsSurface<3>,
+    (at, n): (Point3, Vec3),
+    meter: &mut Meter<'_>,
+) -> Result<f64, LocalError> {
+    let n = enclosed(n);
+    let height = |[x, y, z]: [f64; 3], w: f64| {
+        let w = Ivl::from(w);
+        let from = [(x, at.x), (y, at.y), (z, at.z)].map(|(p, q)| Ivl::from(p) - Ivl::from(q) * w);
+        let h = dot(from, n) / w;
+        h.hi.max(-h.lo)
+    };
+    let (points, weights) = match (net.weighted_points(), net.weights()) {
+        (Some(p), Some(w)) => (p.points(), w.points()),
+        _ => (net.points().points(), &[][..]),
+    };
+    let mut off = 0.0_f64;
+    for (k, &p) in points.iter().enumerate() {
+        meter.spend(1)?;
+        off = off.max(height(p, weights.get(k).copied().unwrap_or(1.0)));
+    }
+    Ok(off)
+}
+
+/// Whether the space `tip` is shown to end within `gone` past the end sent `goes` far. Its sides stand no further
+/// than `off` off their planes, and the end itself `own`.
+fn ends_by(
+    tip: &Tip,
+    (off, own): (&[f64], f64),
+    (goes, gone): (f64, f64),
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let sent = length(enclosed(tip.plane.1)) * Ivl::from(goes);
+    let left = furthest(tip, off, zone, meter)?.map(|far| far + Ivl::from(own) - sent);
+    Ok(left.is_some_and(|left| left.hi < gone))
+}
+
+/// A side of the space: its plane, and how far the face may stand off it.
+type Support = ((Point3, Vec3), f64);
+
 /// No point of the space `tip` stands further along the way of its end than this, from the end's plane; `None` where
-/// that is not shown.
+/// that is not shown. Each side is within `off` of its plane.
 ///
-/// With `n` the way and `m_i . x <= c_i` the planes of the space, `n = sum k_i m_i + r` with every `k_i >= 0` gives
-/// `n . x <= sum k_i c_i + |r| |x|`. That holds whatever the `k_i` are, so they are taken in plain numbers from three planes that
-/// meet at the furthest corners, and the bound is worked out in intervals.
-fn furthest(tip: &Tip, zone: f64, meter: &mut Meter<'_>) -> Result<Option<Ivl>, LocalError> {
+/// With `n` the way and `m_i . x <= c_i + e_i` the sides of the space, `n = sum k_i m_i` over three of them with every
+/// `k_i >= 0` gives `n . x <= sum k_i (c_i + e_i)`: what a side is off its plane counts as often as its share, thousands of
+/// times between sides that are nearly parallel. The corners found only choose the three; the bound owes nothing to
+/// them.
+fn furthest(
+    tip: &Tip,
+    off: &[f64],
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Ivl>, LocalError> {
     let (from, n) = tip.plane;
     let far = |p: Point3| n.dot(p - from);
     meter.spend(2 * tip.corners.len())?;
-    let top = tip.corners.iter().map(|p| far(*p)).reduce(f64::max);
-    let Some(top) = top else {
+    let Some(top) = tip.corners.iter().map(|p| far(*p)).reduce(f64::max) else {
         return Ok(None);
     };
-    // The space reaches no further than its corners do, but for the tolerance they are found by.
-    let reach = tip.corners.iter().map(|p| (*p - from).length());
-    let reach = Ivl::from(reach.fold(0.0, f64::max) + 8.0 * zone);
     let near = top - 4.0 * zone;
-    let mut at = Vec::new();
-    for (plane, ring) in tip.planes.iter().zip(tip.rings.iter().skip(1)) {
+    let mut at: Vec<Support> = Vec::new();
+    for ((&plane, &off), ring) in tip.planes.iter().zip(off).zip(tip.rings.iter().skip(1)) {
         meter.spend(ring.len())?;
         if ring
             .iter()
             .filter_map(|&k| tip.corners.get(k))
             .any(|p| far(*p) >= near)
         {
-            at.push(*plane);
+            at.push((plane, off));
         }
     }
     let mut best: Option<Ivl> = None;
@@ -489,7 +573,7 @@ fn furthest(tip: &Tip, zone: f64, meter: &mut Meter<'_>) -> Result<Option<Ivl>, 
         for (j, b) in at.iter().enumerate().skip(i + 1) {
             for c in at.iter().skip(j + 1) {
                 meter.spend(1)?;
-                let bound = bounded((from, n), [*a, *b, *c], reach);
+                let bound = bounded((from, n), [*a, *b, *c]);
                 if let Some(bound) = bound.filter(|x| best.is_none_or(|y| x.hi < y.hi)) {
                     best = Some(bound);
                     if bound.hi <= top + zone * LEVEL {
@@ -502,28 +586,41 @@ fn furthest(tip: &Tip, zone: f64, meter: &mut Meter<'_>) -> Result<Option<Ivl>, 
     Ok(best)
 }
 
-/// The bound of [`furthest`] from three planes; `None` where they do not close the way.
-fn bounded((from, n): (Point3, Vec3), planes: [(Point3, Vec3); 3], reach: Ivl) -> Option<Ivl> {
-    let [a, b, c] = planes.map(|p| p.1);
-    let whole = a.dot(b.cross(c));
-    if whole.abs() <= EFF_ZERO_RAD {
+/// The bound of [`furthest`] from three sides; `None` where they do not close the way. The shares are Cramer's, their
+/// signs exact and their sizes enclosed.
+fn bounded((from, n): (Point3, Vec3), sides: [Support; 3]) -> Option<Ivl> {
+    let whole = sides.map(|s| s.0.1);
+    let (turn, size) = (turns(whole), det(whole));
+    if turn == Ordering::Equal || (size.lo <= 0.0 && size.hi >= 0.0) {
         return None;
     }
-    let shares = [b.cross(c), c.cross(a), a.cross(b)].map(|x| n.dot(x) / whole);
-    // One that is less than nothing by rounding is nothing: what that leaves over is counted.
-    if !shares.iter().all(|k| *k >= -EFF_ZERO_RAD) {
-        return None;
+    let mut height = Ivl::from(0.0);
+    for (i, ((q, m), off)) in sides.into_iter().enumerate() {
+        let mut part = whole;
+        *part.get_mut(i)? = n;
+        let turned = turns(part);
+        if turned == Ordering::Equal {
+            continue;
+        }
+        if turned != turn {
+            return None;
+        }
+        let share = det(part) / size;
+        let share = Ivl::new(share.lo.max(0.0), share.hi);
+        height = height + share * (dot(apart(q, from), enclosed(m)) + Ivl::from(off));
     }
-    let (mut over, mut height) = (enclosed(n), Ivl::from(0.0));
-    for (k, (q, m)) in shares.into_iter().zip(planes) {
-        let (k, m) = (Ivl::from(k.max(0.0)), enclosed(m));
-        height = height + k * dot(apart(q, from), m);
-        let [x, y, z] = over;
-        let [u, v, w] = m;
-        over = [x - k * u, y - k * v, z - k * w];
-    }
-    let bound = height + length(over) * reach;
-    bound.hi.is_finite().then_some(bound)
+    height.hi.is_finite().then_some(height)
+}
+
+/// The sign of the determinant with these rows, exact.
+fn turns([a, b, c]: [Vec3; 3]) -> Ordering {
+    orient3d(a.to_point(), b.to_point(), c.to_point(), Point3::ORIGIN)
+}
+
+/// That determinant, enclosed.
+fn det([a, b, c]: [Vec3; 3]) -> Ivl {
+    let ([ax, ay, az], [bx, by, bz], [cx, cy, cz]) = (enclosed(a), enclosed(b), enclosed(c));
+    ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
 }
 
 /// Whether the edge `e` in the plane of the convex ring `at` (in order, counter-clockwise seen against `m`)

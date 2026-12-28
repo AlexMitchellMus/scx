@@ -12,6 +12,8 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath::{sin_cos, tan};
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::Net;
 use scx_planar::{Region, Segment};
 
 fn block(a: [f64; 3], b: [f64; 3], cx: &mut Cx<'_>) -> Brep {
@@ -144,4 +146,77 @@ fn the_look_for_a_place_that_is_gone_is_paid_for() {
     assert!((1_000..1_100).contains(&all), "{all}");
     let closing = read(&mut Meter::new(&mut free, &stop)).unwrap().unwrap();
     assert!(closing.faces.iter().all(|f| f.met.is_empty()));
+}
+
+/// An end on y = 0 sent along y between x = 0 and a side `x + y / 2000 = 0.001`, z from 0 to 1. Their planes close at
+/// y = 2. On a net that bows off its plane by 8e-9 at both edges, which is flat enough to be read as a plane, the side
+/// closes there at 2.000016: the way to the closing is 2,000 times the way across. So an end sent just as far as the planes say is
+/// not used up; on the plane itself it is.
+#[test]
+fn what_a_net_is_off_its_plane_counts_by_how_shallow_it_closes() {
+    let stop = Stop::new();
+    let mut free = Budget::unlimited();
+    let meter = &mut Meter::new(&mut free, &stop);
+    let bow = 8e-9;
+    let x = |y: f64| 0.001 - 0.0005 * y;
+    let pole = |(y, z): (f64, f64)| [x(y) + if z == 0.5 { -bow } else { bow }, y, z];
+    let poles = [0.0, 4.0].map(|y| [(y, 0.0), (y, 0.5), (y, 1.0)]);
+    let net = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 4.0, 4.0]).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(2, 3, poles.concat().into_iter().map(pole).collect()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let across = Vec3::new(1.0, 0.0005, 0.0).normalized().unwrap().as_vec();
+    let side = (Point3::new(x(0.0), 0.0, 0.0), across);
+    let bowed = net_off(&net, side, meter).unwrap();
+    assert!((bowed - bow).abs() < 1e-14, "{bowed}");
+
+    let doc = Document::default();
+    let cx = &mut PlainCx::new();
+    let ids = block([0.0; 3], [1.0; 3], &mut cx.cx(&doc));
+    let walls = ids.faces().take(4).map(Face::id).collect();
+    let corners = vec![
+        Point3::ORIGIN,
+        Point3::new(x(0.0), 0.0, 0.0),
+        Point3::new(x(0.0), 0.0, 1.0),
+        Point3::new(0.0, 0.0, 1.0),
+    ];
+    let planes = vec![
+        (Point3::ORIGIN, -Vec3::Z),
+        side,
+        (Point3::new(0.0, 0.0, 1.0), Vec3::Z),
+        (Point3::ORIGIN, -Vec3::X),
+    ];
+    let end = (Point3::ORIGIN, Vec3::Y);
+    let tip = Tip::among(corners, end, walls, planes, 2e-5, meter)
+        .unwrap()
+        .unwrap();
+    let zone = 1e-5;
+    let (planar, on_net) = ([0.0; 4], [0.0, bowed, 0.0, 0.0]);
+    for (off, closes) in [(planar, 2.0), (on_net, 2.000_016)] {
+        let far = furthest(&tip, &off, zone, meter).unwrap().unwrap();
+        assert!(
+            (far.hi - closes).abs() < 1e-9 && far.hi >= closes - 1e-12,
+            "{far:?}"
+        );
+    }
+    // What is left may be under the resolution between planes, and a thousandth of that with a net.
+    let (thin, none) = (zone * (1.0 - LEVEL), zone * LEVEL);
+    for (goes, on_planes, on_nets) in [
+        (1.99998, false, false),
+        (1.999_991, true, false),
+        (2.0, true, false),
+        (2.000_01, true, false),
+        (2.000_017, true, true),
+        (3.0, true, true),
+    ] {
+        let said = [(planar, thin), (on_net, none)]
+            .map(|(off, gone)| ends_by(&tip, (&off, 0.0), (goes, gone), zone, meter).unwrap());
+        assert_eq!(said, [on_planes, on_nets], "{goes}");
+    }
+    // An end that is itself off its plane comes that much later.
+    let late = ends_by(&tip, (&planar, 2e-8), (2.0, none), zone, meter).unwrap();
+    assert!(!late && ends_by(&tip, (&planar, 0.0), (2.0, none), zone, meter).unwrap());
 }
