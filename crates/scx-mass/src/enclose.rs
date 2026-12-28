@@ -1120,12 +1120,10 @@ fn torn(s: &Surface, dir: Dir, x: Ivl) -> bool {
     let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
         return false;
     };
-    knots.chunk_by(|a, b| a == b).any(|run| {
-        run.len() > kv.degree()
-            && run
-                .first()
-                .is_some_and(|&k| first < k && k < last && x.lo <= k && k <= x.hi)
-    })
+    // perf: a cell looks at the knots in its range alone, not at all of a long net's.
+    let near = between(knots, 0.0, (x.lo, x.hi));
+    near.chunk_by(|a, b| a == b)
+        .any(|run| run.len() > kv.degree() && run.first().is_some_and(|&k| first < k && k < last))
 }
 
 /// Every patch a box `[u] x [v]` meets, as its part of the box: `[u] x [v]` cut at the lines
