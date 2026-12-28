@@ -77,6 +77,9 @@ pub enum EditableUnsupported {
     /// A planar face whose Coons patch folds: its normal is not the face's at a point of the
     /// grid inside its box (an outline that is not convex enough).
     Folds,
+    /// A planar face whose edges the Coons patch does not take ([`EditableError::Patch`] says why
+    /// to a caller of [`editable_sheet`]).
+    NoPatch,
     /// A face that is not its box in uv: more than one loop, or a use whose pcurve is not an
     /// axis line on a side of the box.
     NotBox,
@@ -91,6 +94,7 @@ impl fmt::Display for EditableUnsupported {
             Self::Sides { count } => write!(f, "a planar face of {count} edges, not three or four"),
             Self::Collapsed => f.write_str("a planar face with a collapsed edge"),
             Self::Folds => f.write_str("the Coons patch of the plane's edges folds"),
+            Self::NoPatch => f.write_str("the plane's edges make no Coons patch"),
             Self::NotBox => f.write_str("the face is not its box in uv"),
             Self::NoForm => f.write_str("the surface has no exact NURBS form"),
         }

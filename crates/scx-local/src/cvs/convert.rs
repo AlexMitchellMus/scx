@@ -1,0 +1,308 @@
+// Written for solidcorex. Apache-2.0.
+//! Faces put on NURBS surfaces, each on its own net where it has one (PF11032): the pin's ops
+//! `surface_cvs::convert_faces`.
+//!
+//! A face has a net of its own where [`face_net`](super::face_net) reads one: an analytic face
+//! that is its whole box in uv has its exact form's, a plane face of three or four edges its Coons
+//! spline's. It is put on that net, each use along its side of the net's box, so it reads
+//! untrimmed after and an edit of the net takes it. Any other face is put on its exact image over
+//! its uv box ([`scx_bodyq::nurbs_image`]) with its pcurves as they were, and stays trimmed there.
+//!
+//! **What does not change.** The faces, edges and vertices keep their ids, and every edge its
+//! curve, interval, ends and accuracy: two converted faces, or a converted face and one left as
+//! it is, share the edge they shared. Only the face's surface and its own uses change. A face of
+//! three edges takes one more edge, collapsed at its loop's first vertex: the side its net draws to
+//! a point (the body's idiom for a pole, as a cone's apex; the pin's face drops that side).
+//!
+//! **A plane face's uses** run along its net's sides at their edges' own pace: a line or a
+//! polynomial spline affinely, a conic in its angle ([`scx_curve::AngleLine2`]), a rational spline
+//! as [`scx_surface::pcurve_standing`] proves. An edge with no such exact pcurve (an arc cut
+//! from a longer one across a quarter of its circle) would need another curve, so that face takes its
+//! image and says so ([`NurbsForm::Trimmed`]). So does a face whose net the body's check would
+//! find a flaw of ([`scx_surface::nurbs_health`], as the pin's `net_passes`): where two edges run
+//! on smoothly at a corner, as at a plate's round end, the net has no normal there. The net is made of the edges, which lie on the
+//! plane only within their accuracy, so its points are put square on the plane, as the pin does:
+//! the face stays where it was, and each edge as far from it.
+
+use scx_bodyq::{Kept, nurbs_image};
+use scx_num::cert::Basis;
+use scx_surface::{Plane, Standing, nurbs_health, pcurve_standing};
+
+use super::{
+    Arc, Brep, Cx, Done, Draft, EdgeShape, EditableUnsupported, FaceId, FaceNet, Form, LocalDefect,
+    LocalError, LocalRefusal, NetMoved, NetUnsupported, NurbsSurface, Owed, Point3, Report,
+    Surface, UseGeom, absent, add_pole, affine_side, coons_ends, coons_pcurve, domain_box,
+    edit_net, marked, note_owed, pcurve_ends, plane_distance, pole_use, side_in, zone,
+};
+use crate::error::LocalCause;
+
+/// What [`convert_faces`] put a face on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NurbsForm {
+    /// It was on a NURBS surface already, and is unchanged.
+    Already,
+    /// Its own net, the one [`face_net`](super::face_net) reads before and after: the face is its
+    /// surface's whole box.
+    Net,
+    /// Its exact image over its uv box, its trims as they were; why it has no net of its own.
+    Trimmed(NetUnsupported),
+}
+
+/// One face [`convert_faces`] was asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceConverted {
+    /// The face.
+    pub face: FaceId,
+    /// What it is on now.
+    pub form: NurbsForm,
+    /// How far a plane's net is proved not to fold: [`Owed::CoonsFold`] where that is sampled,
+    /// `None` where nothing is owed. The body carries the debt as a whole, on no edge: a record on
+    /// an edge would change how later operations read it.
+    pub basis: Option<Basis>,
+}
+
+/// The body [`convert_faces`] made.
+#[derive(Debug)]
+pub struct Converted {
+    /// The body with the faces on their NURBS surfaces.
+    pub done: Done<NetMoved>,
+    /// Each face asked for, once, in the order asked.
+    pub faces: Vec<FaceConverted>,
+}
+
+/// How a face is converted.
+enum Plan {
+    Already,
+    /// On its own net; for a plane face, each use's pcurve in the loop's order.
+    Net {
+        surface: Arc<NurbsSurface<3>>,
+        form: Form,
+        uses: Vec<UseGeom>,
+    },
+    Image(Arc<NurbsSurface<3>>, NetUnsupported),
+}
+
+/// `body` with each of `faces` on a NURBS surface it lies on exactly: on its own net where it has
+/// one, so that a control-point edit takes it, else on its image over its box, trimmed
+/// ([module](self) docs). A repeat is one; a face on a NURBS surface already is left as it is. The
+/// pin's `convert_faces`.
+///
+/// Nothing is fitted or sampled, but the fold of a plane's spline where its net does not decide
+/// it: the body then owes [`Owed::CoonsFold`], and [`FaceConverted::basis`] names the face.
+///
+/// # Errors
+///
+/// [`LocalRefusal::NoFaces`] for none; [`LocalRefusal::NoFace`] for a face the body does not
+/// hold; [`NetUnsupported::Editable`] naming a face with no exact NURBS form (a sweep) or no
+/// bounded box, whatever else was asked with it; [`LocalError::Stopped`] when the stop flag was set.
+pub fn convert_faces(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Converted, LocalError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(LocalRefusal::OtherDocument.into());
+    }
+    if faces.is_empty() {
+        return Err(LocalRefusal::NoFaces.into());
+    }
+    let mut plans: Vec<(FaceId, Plan)> = Vec::new();
+    for &face in faces {
+        if plans.iter().any(|&(f, _)| f == face) {
+            continue;
+        }
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        plans.push((face, plan(body, face, cx)?));
+    }
+    let mut draft = body.edit();
+    let mut report = Vec::new();
+    for (face, plan) in plans {
+        let sampled = matches!(
+            &plan,
+            Plan::Net {
+                form: Form::Coons { sampled: true },
+                ..
+            }
+        );
+        let form = match plan {
+            Plan::Already => NurbsForm::Already,
+            Plan::Image(image, why) => {
+                let f = draft.face_mut(face).ok_or(LocalRefusal::NoFace(face))?;
+                f.surface = Surface::Nurbs(image);
+                NurbsForm::Trimmed(why)
+            }
+            Plan::Net { surface, uses, .. } => {
+                lay(body, &mut draft, face, surface, uses)?;
+                NurbsForm::Net
+            }
+        };
+        let basis = sampled.then_some(Basis::Sampled {
+            owed: Owed::CoonsFold,
+        });
+        report.push(FaceConverted { face, form, basis });
+    }
+    let mark = cx.scratch.owed_mark();
+    let (mut made, changes) = draft
+        .finish(cx.doc)
+        .map_err(|un| LocalDefect::Finish(un.cause))?;
+    if report.iter().any(|c| c.basis.is_some()) {
+        cx.scratch.owe(Owed::CoonsFold, None);
+    }
+    let steps = report.len() as u64;
+    let said = match note_owed(&mut made, cx.scratch, mark) {
+        Some(warnings) => Report::new(marked(warnings, &made), Vec::new(), Vec::new(), steps),
+        None => Report::empty(steps),
+    };
+    Ok(Converted {
+        done: Done::new(made, changes, said),
+        faces: report,
+    })
+}
+
+/// How face `face` of `body` is converted.
+fn plan(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<Plan, LocalError> {
+    let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
+    if matches!(f.surface(), Surface::Nurbs(_)) {
+        return Ok(Plan::Already);
+    }
+    let why = match edit_net(body, face, cx) {
+        Ok((net, form)) => {
+            let Surface::Plane(plane) = f.surface() else {
+                return Ok(Plan::Net {
+                    surface: net.surface,
+                    form,
+                    uses: Vec::new(),
+                });
+            };
+            let flaw = nurbs_health(&net.surface).flaws.first().copied();
+            let uses = match flaw {
+                Some(flaw) => Err(NetUnsupported::Flaw { face, flaw }.into()),
+                None => side_uses(body, f, &net),
+            };
+            match uses {
+                Ok(uses) => {
+                    return Ok(Plan::Net {
+                        surface: on_plane(net.surface, plane, zone(body))?,
+                        form,
+                        uses,
+                    });
+                }
+                Err(LocalError::Unsupported(LocalCause::Net(why))) => why,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(LocalError::Unsupported(LocalCause::Net(why))) => why,
+        Err(e) => return Err(e),
+    };
+    match nurbs_image(body, f).map_err(|e| LocalDefect::Image(Box::new(e)))? {
+        Ok(image) => Ok(Plan::Image(Arc::new(image), why)),
+        Err(Kept::NoBox) => Err(none(face, EditableUnsupported::NotBox)),
+        Err(_) => Err(none(face, EditableUnsupported::NoForm)),
+    }
+}
+
+fn none(face: FaceId, why: EditableUnsupported) -> LocalError {
+    NetUnsupported::Editable { face, why }.into()
+}
+
+/// The pcurve of each use of the plane face `f` along its side of its Coons spline `net`, at its
+/// edge's pace, from the side's one end to its other.
+///
+/// # Errors
+///
+/// [`NetUnsupported::Trimmed`] naming an edge with no exact pcurve there.
+fn side_uses(
+    body: &Brep,
+    f: scx_brep::Face<'_>,
+    net: &FaceNet,
+) -> Result<Vec<UseGeom>, LocalError> {
+    let domain = domain_box(&net.surface);
+    let surface = Surface::Nurbs(Arc::clone(&net.surface));
+    let mut out = Vec::new();
+    for (u, &(edge, side)) in f.uses().zip(&net.sides) {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Err(absent(edge).into());
+        };
+        let sense = u.record().sense;
+        if affine_side(e.shape()) {
+            out.push(coons_pcurve(domain, side, sense, *interval)?);
+            continue;
+        }
+        let trimmed = NetUnsupported::Trimmed { face: f.id(), edge };
+        // No closed form there, or one not proved on the side: the edge has no exact pcurve on it.
+        let Ok((pcurve, Standing::Exact)) =
+            pcurve_standing(curve, &surface, *interval, body.resolution())
+        else {
+            return Err(trimmed.into());
+        };
+        let geom = UseGeom::Pcurve {
+            curve: pcurve,
+            interval: *interval,
+        };
+        let (axis, _, [a, b]) = coons_ends(domain, side, sense);
+        // A side that is the same curve as the one opposite reads as either.
+        let along = pcurve_ends(&geom, axis).is_some_and(|[p, q]| (q - p) * (b - a) > 0.0);
+        if side_in(domain, &geom) != Some(side) || !along {
+            return Err(trimmed.into());
+        }
+        out.push(geom);
+    }
+    Ok(out)
+}
+
+/// `net` with each point put square on `plane`, itself where every point is on it to rounding.
+fn on_plane(
+    net: Arc<NurbsSurface<3>>,
+    plane: &Plane,
+    zone: f64,
+) -> Result<Arc<NurbsSurface<3>>, LocalError> {
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let size = |p: [f64; 3]| p.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+    let points = net.points();
+    let mut moves = Vec::new();
+    for i in 0..points.nrows() {
+        for j in 0..points.ncols() {
+            let Some(&p) = points.get(i, j) else {
+                continue;
+            };
+            let off = plane_distance(o, n.to_array(), p);
+            // what the distance's own three products and differences round to
+            let rounding = 16.0 * f64::EPSILON * (size(p) + size(o.to_array()));
+            if off.abs() > rounding {
+                moves.push(((i, j), (Point3::from_array(p) - n * off).to_array()));
+            }
+        }
+    }
+    if moves.is_empty() {
+        return Ok(net);
+    }
+    Ok(Arc::new(net.with_points_moved(&moves, zone)?))
+}
+
+/// Face `face` of `draft` on its net `surface`, a plane face's `uses` along the net's sides (with
+/// the pole of a three-sided one); an analytic face's uses are none here, and stay: its form is
+/// in its own uv. A use's recorded bound stays: the edge is as far from the net on the plane as it
+/// was from the plane.
+fn lay(
+    body: &Brep,
+    draft: &mut Draft,
+    face: FaceId,
+    surface: Arc<NurbsSurface<3>>,
+    uses: Vec<UseGeom>,
+) -> Result<(), LocalError> {
+    let domain = domain_box(&surface);
+    let pole = (uses.len() == 3)
+        .then(|| add_pole(body, draft, face))
+        .transpose()?;
+    let f = draft.face_mut(face).ok_or(LocalRefusal::NoFace(face))?;
+    f.surface = Surface::Nurbs(surface.with_smooth_periods());
+    let lp = f.loops.first_mut().ok_or(LocalDefect::Boundary)?;
+    for (u, geom) in lp.uses.iter_mut().zip(uses) {
+        u.geom = geom;
+    }
+    if let Some(e) = pole {
+        lp.uses.push(pole_use(e, domain)?);
+    }
+    Ok(())
+}

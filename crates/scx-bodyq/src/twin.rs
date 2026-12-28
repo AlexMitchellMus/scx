@@ -47,11 +47,11 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, FaceId, FinishCause};
+use scx_brep::{Brep, Document, Face, FaceId, FinishCause};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{ProceduralError, Surface, SurfaceError};
 
 /// Why a face of a twin keeps its own surface.
@@ -120,51 +120,13 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
     let mut kept: Vec<(FaceId, Kept)> = Vec::new();
     for f in body.faces() {
         let id = f.id();
-        let s = f.surface();
         if keep.contains(&id) {
             kept.push((id, Kept::Asked));
             continue;
         }
-        if matches!(s, Surface::Nurbs(_)) {
-            kept.push((id, Kept::Nurbs));
-            continue;
-        }
-        let Some(over) = f
-            .uv_box()
-            .and_then(|b| in_domain(s, b))
-            .map(|b| whole_bounded(s, b))
-        else {
-            kept.push((id, Kept::NoBox));
-            continue;
-        };
-        // A face spanning a period or more (PF5451, PF5973) is imaged over one whole turn,
-        // closed across its ends where its uvs run past that turn (`whole_turns`); the box
-        // and axes are chosen first and the image's answer is read once, so a sweep's face
-        // stays as `Kept::Inexact` whatever its box. perf: one image, where a face all round
-        // took two before.
-        let (over, axes) = whole_turns(s, over).unwrap_or((over, Vec::new()));
-        let image = |cause| TwinError::Image {
-            face: id,
-            over,
-            cause,
-        };
-        // the face's own reach, and how far its image may lie from it
-        let held = f.uv_extent().unwrap_or(over);
-        let zone = body.resolution().zone().mm();
-        let within = f.accuracy().map_or(zone, |a| a.length().mm().min(zone));
-        match s.to_nurbs_about(&over, &held, within) {
-            Ok(mut n) => {
-                for axis in axes {
-                    n = n
-                        .with_period(axis)
-                        .map_err(|e| image(SurfaceError::Nurbs(e)))?;
-                }
-                swaps.push((id, Surface::Nurbs(Arc::new(n))));
-            }
-            Err(SurfaceError::Procedural(ProceduralError::Inexact { .. })) => {
-                kept.push((id, Kept::Inexact));
-            }
-            Err(cause) => return Err(image(cause)),
+        match nurbs_image(body, f)? {
+            Ok(n) => swaps.push((id, Surface::Nurbs(Arc::new(n)))),
+            Err(why) => kept.push((id, why)),
         }
     }
     let rewritten: Vec<FaceId> = swaps.iter().map(|(id, _)| *id).collect();
@@ -182,6 +144,53 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
         rewritten,
         kept,
     })
+}
+
+/// The exact NURBS image of `body`'s face `f` over its uv box, in the face's own uv (module
+/// docs): what [`nurbs_twin`] puts the face on; or why the face keeps its surface.
+///
+/// # Errors
+///
+/// [`TwinError::Image`] where the kind refuses its image over the box.
+pub fn nurbs_image(body: &Brep, f: Face<'_>) -> Result<Result<NurbsSurface<3>, Kept>, TwinError> {
+    let s = f.surface();
+    if matches!(s, Surface::Nurbs(_)) {
+        return Ok(Err(Kept::Nurbs));
+    }
+    let Some(over) = f
+        .uv_box()
+        .and_then(|b| in_domain(s, b))
+        .map(|b| whole_bounded(s, b))
+    else {
+        return Ok(Err(Kept::NoBox));
+    };
+    // A face spanning a period or more (PF5451, PF5973) is imaged over one whole turn,
+    // closed across its ends where its uvs run past that turn (`whole_turns`); the box
+    // and axes are chosen first and the image's answer is read once, so a sweep's face
+    // stays as `Kept::Inexact` whatever its box. perf: one image, where a face all round
+    // took two before.
+    let (over, axes) = whole_turns(s, over).unwrap_or((over, Vec::new()));
+    let image = |cause| TwinError::Image {
+        face: f.id(),
+        over,
+        cause,
+    };
+    // the face's own reach, and how far its image may lie from it
+    let held = f.uv_extent().unwrap_or(over);
+    let zone = body.resolution().zone().mm();
+    let within = f.accuracy().map_or(zone, |a| a.length().mm().min(zone));
+    match s.to_nurbs_about(&over, &held, within) {
+        Ok(mut n) => {
+            for axis in axes {
+                n = n
+                    .with_period(axis)
+                    .map_err(|e| image(SurfaceError::Nurbs(e)))?;
+            }
+            Ok(Ok(n))
+        }
+        Err(SurfaceError::Procedural(ProceduralError::Inexact { .. })) => Ok(Err(Kept::Inexact)),
+        Err(cause) => Err(image(cause)),
+    }
 }
 
 /// The twin of `body` with only `faces` rewritten: [`nurbs_twin`] keeping every other face

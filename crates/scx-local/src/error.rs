@@ -212,6 +212,8 @@ pub enum LocalDefect {
     Reverse(ReverseError),
     /// An analytic face's exact form was not made for a face it takes (PF2961).
     Editable(EditableError),
+    /// A face's exact NURBS image was refused by its own surface ([`crate::convert_faces`]).
+    Image(Box<scx_bodyq::TwinError>),
     /// A side's corner could not be read on a valid body ([`scx_bodyq::past_corner`]).
     Corner(BodyqError),
     /// An offset field's sum the surface refused for its own reason ([`crate::field_face`]).
@@ -654,6 +656,7 @@ impl fmt::Display for LocalDefect {
             Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
             Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
             Self::Editable(e) => write!(f, "the face's exact form: {e}"),
+            Self::Image(e) => write!(f, "the face's NURBS image: {e}"),
             Self::Corner(e) => write!(f, "a side's corner could not be read: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
             Self::Field(e) => write!(f, "an offset field's sum was refused: {e}"),
@@ -1245,6 +1248,7 @@ impl scx_brep::Located for LocalDefect {
             Self::Tangency(c0) | Self::Query(c0) | Self::Corner(c0) => c0.loci(),
             Self::Reverse(c0) => c0.loci(),
             Self::Editable(c0) => c0.loci(),
+            Self::Image(c0) => c0.loci(),
             Self::Cap { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Extension { face, .. } => face.loci(),
             Self::Full(..)

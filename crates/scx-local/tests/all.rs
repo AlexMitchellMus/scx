@@ -41,6 +41,7 @@ mod move_drilled_twin;
 mod move_faces;
 mod moved_beside;
 mod net_check;
+mod net_convert;
 mod net_edit;
 mod net_edit_plane;
 mod net_sides;
