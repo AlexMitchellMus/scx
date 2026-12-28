@@ -89,6 +89,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, nurbs_segments};
 use scx_surface::{Plane, Surface};
 
+use crate::balance::noted;
 use crate::carry_on::{Wedge, concave_edge, failed, own, stopped, stops, wedge};
 use crate::edge_reach::{Found, Framed, Over, PIECES, lowest_over};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
@@ -4455,20 +4456,27 @@ fn all_into_walls(
     // the walls (row PF7336): any other rolls as before, and a reading left undecided would cost it this
     // route
     let mut filled = Vec::new();
-    // the rounds that come past a wall's foot, which the part without the walls may show as an outer edge
+    // the rounds that come past a wall's foot, which the part without the walls may show as an outer edge;
+    // read, looked up and carried over on one budget
+    let mut feet = cx.budget();
     let on_feet = match opts.edge_overflow {
-        EdgeOverflow::KeepEdges | EdgeOverflow::RollPast | EdgeOverflow::NoFarEdge => Vec::new(),
+        EdgeOverflow::KeepEdges | EdgeOverflow::RollPast | EdgeOverflow::NoFarEdge => {
+            BTreeSet::new()
+        }
         EdgeOverflow::KeepGrooveRim | EdgeOverflow::FeetDecided => {
-            crate::kept_first::past_feet(body, asks, cx)?
+            noted(&mut feet, cx, |b, cx| {
+                crate::kept_first::past_feet(body, asks, b, cx.stop)
+            })?
         }
     };
     let reads = match opts.edge_overflow {
         EdgeOverflow::KeepEdges => true,
         EdgeOverflow::RollPast | EdgeOverflow::NoFarEdge => false,
         EdgeOverflow::KeepGrooveRim | EdgeOverflow::FeetDecided => {
-            let picks = (each.iter().filter(|p| !on_feet.contains(&p.edge)))
-                .filter_map(|p| Some((asks.get(p.ask)?, p.edge)));
-            crate::kept_first::any_past_outer(&without, picks, cx)?
+            let picks = each.iter().filter_map(|p| Some((asks.get(p.ask)?, p.edge)));
+            noted(&mut feet, cx, |b, cx| {
+                crate::kept_first::any_past_outer(&without, picks, &on_feet, b, cx.stop)
+            })?
         }
     };
     if reads {
@@ -4509,10 +4517,10 @@ fn all_into_walls(
         return Ok(None);
     };
     // the rounds of several picks that keep an outer far edge once the walls are gone (row PF7336)
-    let on_feet: Vec<EdgeId> = (picked.iter().zip(&found))
-        .filter(|(e, _)| on_feet.contains(e))
-        .flat_map(|(_, now)| now.iter().copied())
-        .collect();
+    let now = (picked.iter().zip(&found)).map(|(&e, now)| (e, now.as_slice()));
+    let on_feet = noted(&mut feet, cx, |b, cx| {
+        crate::kept_first::feet_now(now, &on_feet, b, cx.stop)
+    })?;
     let blended =
         match crate::kept_first::without_walls(&without, &moved, &on_feet, &moved_opts, cx) {
             Ok(None) => crate::insert::blend_seams(

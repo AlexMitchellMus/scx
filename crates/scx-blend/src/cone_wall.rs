@@ -1611,7 +1611,15 @@ fn cut_back(
                 .any(|q| (q - *at).dot(*along) * sign >= -tol)
         })
         .collect();
-    let Some(kept) = crate::on_edge::cut_ends(w.clone(), across.iter(), inside, &caps, budget, cx)?
+    let Some(kept) = crate::on_edge::cut_ends(
+        w.clone(),
+        across.iter(),
+        inside,
+        &caps,
+        crate::balance::Share::Apart,
+        budget,
+        cx,
+    )?
     else {
         return Ok(None);
     };

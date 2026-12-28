@@ -14,7 +14,8 @@
 //! - the far edge is itself picked: its own round takes it away;
 //! - a picked round that keeps no edge rolls over it: one and the same piece of that edge bounds the face
 //!   the round runs off, runs side by side with it for a stretch, and is passed by it there, not only
-//!   reached;
+//!   reached. That is told of parallel straight edges, the round's between planes ([`crate::side_by_side`]);
+//!   where it is undecided the edge is not kept on a guess, and the round rolls past it, named as below;
 //! - at a face's concave corner the round there beside it keeps no far edge: the two are mitred, and a
 //!   mitre of a kept and a rolled round is not built;
 //! - a corner style, a setback or a swept turn is asked by name at the vertex where it meets another
@@ -28,7 +29,9 @@
 //! picked. Differences commute: where two regions meet at a convex corner or on a face they share, the
 //! result is both rounds alone intersected, with a crease (rule B). At a face's concave corner both
 //! rounds run on past the corner and what both take there goes too, which is their mitre: of the material
-//! that corner stands on, not of a tongue or a solid beyond a gap that the two also reach. The rest of
+//! that corner stands on, not of a tongue or a solid beyond a gap that the two also reach. Told inside the
+//! intersection of the two regions with the part: the pieces of it at the corner go, and one joined to
+//! them only by material outside that intersection does not. The rest of
 //! the request is blended on what is left ([`crate::insert::after_lead`]). Nothing is tried twice: a
 //! kept round whose region does not finish refuses the request.
 //!
@@ -54,10 +57,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::balance::{Share, on_balance};
 use crate::crease::CreaseError;
 use crate::insert::{Lead, Onward, after_lead};
 use crate::on_edge::{Touch, face_edges, faces_of};
 use crate::plan::Earlier;
+use crate::side_by_side::{Shape, Shapes, Told};
 use crate::{
     BlendAsk, BlendOptions, Blended, CornerChoice, EdgeOverflow, InsertError, MadeFace, Overflow,
     Plan, Size, TurnChoice,
@@ -88,7 +93,7 @@ enum Far {
 
 /// Pays for the lists this module walks: a unit of the budget and a look at the stop before each
 /// [`BLOCK`] items are read, whatever the items turn out to be.
-struct Walk<'a> {
+pub(crate) struct Walk<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     /// The items paid for and not yet read.
@@ -99,7 +104,7 @@ struct Walk<'a> {
 const BLOCK: usize = 16;
 
 impl<'a> Walk<'a> {
-    const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+    pub(crate) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
         Self {
             budget,
             stop,
@@ -112,7 +117,7 @@ impl<'a> Walk<'a> {
     /// # Errors
     ///
     /// A spent budget or a stop.
-    fn step(&mut self) -> Result<(), InsertError> {
+    pub(crate) fn step(&mut self) -> Result<(), InsertError> {
         if self.left == 0 {
             self.budget.charge(1)?;
             self.stop.check()?;
@@ -127,7 +132,7 @@ impl<'a> Walk<'a> {
     /// # Errors
     ///
     /// As [`Self::step`].
-    fn steps(&mut self, n: usize) -> Result<(), InsertError> {
+    pub(crate) fn steps(&mut self, n: usize) -> Result<(), InsertError> {
         (0..n).try_for_each(|_| self.step())
     }
 
@@ -214,7 +219,7 @@ pub(crate) fn first(
     cx: &mut Cx<'_>,
     feet: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<Vec<BlendAsk>, InsertError>,
 ) -> Result<Option<Blended>, InsertError> {
-    first_but(body, asks, &[], opts, cx, feet)
+    first_but(body, asks, &BTreeSet::new(), opts, cx, feet)
 }
 
 /// [`first`], the picks `on_feet` keeping none.
@@ -225,7 +230,7 @@ pub(crate) fn first(
 fn first_but(
     body: &Brep,
     asks: &[BlendAsk],
-    on_feet: &[EdgeId],
+    on_feet: &BTreeSet<EdgeId>,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     feet: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<Vec<BlendAsk>, InsertError>,
@@ -336,7 +341,7 @@ fn left_of(
 pub(crate) fn without_walls(
     body: &Brep,
     asks: &[BlendAsk],
-    on_feet: &[EdgeId],
+    on_feet: &BTreeSet<EdgeId>,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
@@ -359,31 +364,27 @@ pub(crate) fn without_walls(
 pub(crate) fn past_feet(
     body: &Brep,
     asks: &[BlendAsk],
-    cx: &mut Cx<'_>,
-) -> Result<Vec<EdgeId>, InsertError> {
-    let mut budget = cx.budget();
-    let mut read = || {
-        let mut on = Vec::new();
-        for ask in asks {
-            if !matches!((&ask.size, ask.section), (Size::Radius(_), Section::Circle)) {
-                continue;
-            }
-            for &e in &ask.edges {
-                let far = crate::outline::foot_beside(body, ask, (e, &[]), &mut budget, cx.stop)?;
-                if far.is_some_and(|far| !far.outer) {
-                    on.push(e);
-                }
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, InsertError> {
+    let mut on = BTreeSet::new();
+    for ask in asks {
+        if !matches!((&ask.size, ask.section), (Size::Radius(_), Section::Circle)) {
+            continue;
+        }
+        Walk::new(budget, stop).steps(ask.edges.len())?;
+        for &e in &ask.edges {
+            let far = crate::outline::foot_beside(body, ask, (e, &[]), budget, stop)?;
+            if far.is_some_and(|far| !far.outer) {
+                on.insert(e);
             }
         }
-        Ok(on)
-    };
-    let on = read();
-    cx.scratch.note_charged(budget.used());
-    on
+    }
+    Ok(on)
 }
 
 /// Whether one of `picks`, each an ask with an edge of `body`, is a round that comes past an outer far edge
-/// of a flat face beside it.
+/// of a flat face beside it, none `on_feet` read. Every pick is paid for, read or not.
 ///
 /// # Errors
 ///
@@ -392,22 +393,50 @@ pub(crate) fn past_feet(
 pub(crate) fn any_past_outer<'a>(
     body: &Brep,
     picks: impl Iterator<Item = (&'a BlendAsk, EdgeId)>,
-    cx: &mut Cx<'_>,
+    on_feet: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let mut budget = cx.budget();
-    let mut any = Ok(false);
+    let mut walk = Walk::new(budget, stop);
     for (ask, e) in picks {
-        if !matches!((&ask.size, ask.section), (Size::Radius(_), Section::Circle)) {
+        walk.step()?;
+        let rolls = matches!((&ask.size, ask.section), (Size::Radius(_), Section::Circle));
+        if !rolls || on_feet.contains(&e) {
             continue;
         }
-        any = crate::outline::foot_beside(body, ask, (e, &[]), &mut budget, cx.stop)
-            .map(|far| far.is_some_and(|far| far.outer && !far.slanted));
-        if !matches!(any, Ok(false)) {
-            break;
+        let far = crate::outline::foot_beside(body, ask, (e, &[]), walk.budget, stop)?;
+        if far.is_some_and(|far| far.outer && !far.slanted) {
+            return Ok(true);
         }
     }
-    cx.scratch.note_charged(budget.used());
-    any
+    Ok(false)
+}
+
+/// The edges each of `picked` has become (`now`), of those `on_feet`. Every pick and every edge is paid for,
+/// where there are any on feet.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn feet_now<'a>(
+    picked: impl Iterator<Item = (EdgeId, &'a [EdgeId])>,
+    on_feet: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, InsertError> {
+    let mut walk = Walk::new(budget, stop);
+    let mut out = BTreeSet::new();
+    if on_feet.is_empty() {
+        return Ok(out);
+    }
+    for (e, now) in picked {
+        walk.step()?;
+        if on_feet.contains(&e) {
+            walk.steps(now.len())?;
+            out.extend(now);
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a straight edge `e` between a plane and a cylinder may pass a far edge of the cylinder's
@@ -485,53 +514,11 @@ fn in_chain(
     Ok(false)
 }
 
-/// Whether edges `x` and `y` run side by side for a stretch longer than `tol`: of two known straight
-/// edges, their extents along `x` overlap; of two arcs about one axis, their turns do; of any others it is
-/// not told apart, and taken so.
-fn abreast(body: &Brep, x: EdgeId, y: EdgeId, tol: f64) -> bool {
-    let line = |e: EdgeId| crate::outline::line_edge(body, e).map(|(_, ends)| ends);
-    if let (Some([p, q]), Some(other)) = (line(x), line(y)) {
-        let Some(d) = (q - p).normalized().map(Vec3::from) else {
-            return true;
-        };
-        let [s, t] = other.map(|o: Point3| (o - p).dot(d));
-        return (q - p).dot(d).min(s.max(t)) - s.min(t).max(0.0) > tol;
-    }
-    let arc = |e: EdgeId| {
-        let ed = body.edge(e)?;
-        let EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            interval,
-        } = ed.shape()
-        else {
-            return None;
-        };
-        let half = 0.5 * (interval.max() - interval.min());
-        Some((c, half, ed.middle()?))
-    };
-    let (Some((c, half, m)), Some((k, other, n))) = (arc(x), arc(y)) else {
-        return true;
-    };
-    let a = Vec3::from(c.frame().z());
-    let between = k.frame().origin() - c.frame().origin();
-    let one_axis = a.cross(Vec3::from(k.frame().z())).length() <= crate::outline::DIR_TOL
-        && between.cross(a).length() <= body.resolution().approx().mm();
-    if !one_axis {
-        return true;
-    }
-    // how far the middles are turned from each other, against half of what each turns
-    let out = |p: Point3| {
-        let d = p - c.frame().origin();
-        d - a * d.dot(a)
-    };
-    let (m, n) = (out(m), out(n));
-    let apart = scx_num::fmath::atan2(m.cross(n).length(), m.dot(n));
-    (half + other - apart) * c.radius().mm() > tol
-}
-
 /// The pieces of the far edge `far` is of, along the picked edge `e`: of one in pieces `far` names any, which
 /// may stand beside another stretch of the pick's line (a strip notched across its middle). Of an edge
-/// not read, those of the face run off that are straight and parallel to a straight `e`.
+/// not read, those of the face run off that are straight and parallel to a straight `e`. An edge of which that
+/// is undecided ([`Told::Undecided`]) is among them: the far edge is not kept over a pick or a round that
+/// may be on it.
 ///
 /// # Errors
 ///
@@ -541,29 +528,22 @@ fn far_pieces(
     e: EdgeId,
     far: &Far,
     tol: f64,
+    shapes: &mut Shapes,
     walk: &mut Walk<'_>,
 ) -> Result<Vec<EdgeId>, InsertError> {
     let (off, on) = match far {
         Far::Kept(t) => (t.off, Some(t.far)),
         Far::Refused { off, edge, .. } => (*off, *edge),
     };
-    let way = |x: EdgeId| {
-        let (_, [p, q]) = crate::outline::line_edge(body, x)?;
-        (q - p).normalized().map(Vec3::from)
-    };
     let mut pieces = Vec::new();
     for x in walk.face_edges(body, off)? {
         walk.step()?;
         let of_it = match on {
-            Some(far) => crate::outline::one_curve(body, x, far),
-            None => {
-                x != e
-                    && way(e)
-                        .zip(way(x))
-                        .is_some_and(|(d, w)| d.cross(w).length() <= crate::outline::DIR_TOL)
-            }
+            Some(far) => shapes.piece_of(body, [x, far], walk)?,
+            None if x == e => Told::No,
+            None => shapes.along(body, [x, e], walk)?,
         };
-        if of_it && abreast(body, e, x, tol) {
+        if of_it != Told::No && of_it.and(shapes.abreast(body, [e, x], tol, walk)?) != Told::No {
             pieces.push(x);
         }
     }
@@ -684,7 +664,7 @@ fn alone(
 fn judge(
     body: &Brep,
     asks: &[BlendAsk],
-    on_feet: &[EdgeId],
+    on_feet: &BTreeSet<EdgeId>,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -697,8 +677,6 @@ fn judge(
         walk.step()?;
         asked.insert(e);
     }
-    walk.steps(on_feet.len())?;
-    let on_feet: BTreeSet<EdgeId> = on_feet.iter().copied().collect();
     let each = (asks.iter().enumerate()).flat_map(|(i, a)| a.edges.iter().map(move |&e| (e, i)));
     let corners = Corners::of(body, each, &mut walk)?;
     let mut picks: Vec<Pick> = Vec::new();
@@ -814,7 +792,8 @@ impl<'a> Run<'a> {
     }
 
     /// Whether the round of these edges, which runs off `face`, takes the edge `x`: a piece `x` that bounds
-    /// that face, runs side by side with one of these edges and is passed by its round.
+    /// that face, runs side by side with one of these edges and is passed by its round. Told of parallel
+    /// straight edges between planes; undecided of others that may.
     ///
     /// # Errors
     ///
@@ -825,20 +804,46 @@ impl<'a> Run<'a> {
         face: FaceId,
         x: EdgeId,
         tol: f64,
+        shapes: &mut Shapes,
         walk: &mut Walk<'_>,
-    ) -> Result<bool, InsertError> {
+    ) -> Result<Told, InsertError> {
         if !faces_of(body, x).contains(&face) {
-            return Ok(false);
+            return Ok(Told::No);
         }
+        let mut told = Told::No;
         for &y in &self.edges {
-            walk.step()?;
-            if abreast(body, x, y, tol)
-                && (self.ask).is_none_or(|a| crate::outline::comes_past(body, a, y, x))
-            {
-                return Ok(true);
+            let beside = shapes.abreast(body, [x, y], tol, walk)?;
+            if beside == Told::No {
+                continue;
+            }
+            match beside.and(self.passes(body, [y, x], shapes, walk)?) {
+                Told::Yes => return Ok(Told::Yes),
+                Told::Undecided => told = Told::Undecided,
+                Told::No => {}
             }
         }
-        Ok(false)
+        Ok(told)
+    }
+
+    /// Whether the round on its edge `y` comes past the edge `x`, and not only up to it.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn passes(
+        &self,
+        body: &Brep,
+        [y, x]: [EdgeId; 2],
+        shapes: &mut Shapes,
+        walk: &mut Walk<'_>,
+    ) -> Result<Told, InsertError> {
+        let (Shape::Line(l, _), Shape::Line(m, _)) =
+            (shapes.of(body, y, walk)?, shapes.of(body, x, walk)?)
+        else {
+            return Ok(Told::Undecided);
+        };
+        let past = (self.ask).and_then(|a| crate::outline::comes_past(body, a, (y, &l), &m));
+        Ok(past.map_or(Told::Undecided, Told::of))
     }
 }
 
@@ -896,6 +901,8 @@ fn give_up(
     }
     // a corner asked by name is looked up in these lists
     let named = opts.corner_at.len() + opts.edge_turns.len() + opts.setbacks.len();
+    // each edge read once
+    let mut shapes = Shapes::default();
     let mut hangs: Vec<HangsOn> = Vec::with_capacity(picks.len());
     for pick in picks.iter_mut() {
         let mut held = HangsOn::default();
@@ -904,7 +911,7 @@ fn give_up(
             hangs.push(held);
             continue;
         };
-        let far = far_pieces(body, e, read, tol, &mut walk)?;
+        let far = far_pieces(body, e, read, tol, &mut shapes, &mut walk)?;
         let mut gone = chained.contains(&e);
         for x in &far {
             walk.step()?;
@@ -936,9 +943,14 @@ fn give_up(
                     let (Some(run), Some(of)) = (runs.get(i), on.get(i)) else {
                         continue;
                     };
-                    if run.takes(body, f, x, tol, &mut walk)? {
-                        walk.steps(of.len())?;
-                        held.over.push(of.clone());
+                    match run.takes(body, f, x, tol, &mut shapes, &mut walk)? {
+                        Told::No => {}
+                        // undecided, the edge is not kept on a guess: it rolls past, and is named, unless
+                        // that round keeps an edge itself
+                        Told::Yes | Told::Undecided => {
+                            walk.steps(of.len())?;
+                            held.over.push(of.clone());
+                        }
                     }
                 }
             }
@@ -972,29 +984,7 @@ fn give_up(
     }
 }
 
-/// `f` run on what `budget` has left, what it spent charged to it once: what the scratch notes inside, and
-/// what only its report, `work`, carries.
-///
-/// # Errors
-///
-/// A spent budget.
-fn on_balance<T>(
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-    f: impl FnOnce(&mut Cx<'_>) -> T,
-    work: impl FnOnce(&T) -> u64,
-) -> Result<T, InsertError> {
-    let (before, since) = (budget.used(), cx.scratch.unreported());
-    let made = cx.metered(budget, f);
-    let inside = budget.used().saturating_sub(before);
-    let lost = cx.scratch.take_unreported(since);
-    let rest = work(&made).saturating_sub(inside).saturating_add(lost);
-    cx.scratch.note_charged(rest);
-    budget.charge(rest)?;
-    Ok(made)
-}
-
-/// `a` with `b` by `op`, on what `budget` has left ([`on_balance`]).
+/// `a` with `b` by `op`, on what `budget` has left ([`crate::balance`]).
 ///
 /// # Errors
 ///
@@ -1016,8 +1006,8 @@ fn booled(
 }
 
 /// What of `both`, taken past the corner at `at`, is of the corner's own material: all of it where the
-/// stock of `body` it holds is one piece, else the pieces that stand at the corner. Another that a gap
-/// parts from them is no part of the mitre.
+/// stock of `body` it holds is one piece, else the pieces that stand at the corner, connected inside this
+/// intersection. Another is no part of the mitre, a bridge outside the intersection or not.
 ///
 /// # Errors
 ///
@@ -1032,11 +1022,16 @@ fn at_the_corner(
     cx: &mut Cx<'_>,
 ) -> Result<Brep, InsertError> {
     let stock = booled((body, &both, BooleanOp::Intersect), refused, budget, cx)?.body;
-    let lumps: Vec<RegionId> = stock.lumps().collect();
     let tol = body.resolution().zone().mm();
     let mut walk = Walk::new(budget, cx.stop);
+    let mut lumps: Vec<RegionId> = Vec::new();
+    for lump in stock.lumps() {
+        walk.step()?;
+        lumps.push(lump);
+    }
     let mut here = Vec::new();
     for &lump in &lumps {
+        walk.step()?;
         let faces = (stock.region(lump).into_iter())
             .flat_map(scx_brep::Region::shells)
             .flat_map(scx_brep::Shell::faces);
@@ -1160,6 +1155,7 @@ fn concave_pairs(
 /// # Errors
 ///
 /// [`InsertError::KeptEdge`] where a region or its Boolean does not finish; a spent budget or a stop.
+// All on `budget`: what one round's strip and Booleans spent, the next has not.
 // perf: PF7336: one region and one Boolean for each kept round, as alone; at a concave corner two regions
 // and three Booleans more
 fn cut(
@@ -1192,12 +1188,8 @@ fn cut(
     for (e, ask, t) in &of.kept {
         // the faces made so far are carried over each cut
         Walk::new(budget, cx.stop).steps(1 + made.len())?;
-        // on what is left: its own steps on `own`, the makers inside on the scratch
-        let mut own = Budget::new(budget.remaining());
-        let cut = cx.metered(budget, |cx| {
-            crate::outline::cut_out(body, (&at, changes.as_ref()), t, &mut own, cx)
-        });
-        budget.charge(own.used())?;
+        let so_far = (&at, changes.as_ref());
+        let cut = crate::outline::cut_out(body, so_far, t, Share::One, budget, cx);
         let (done, c, faces, _) =
             cut.map_err(|err| crate::insert::asks_as_given(named(*e, err), &[*ask]))?;
         crate::keep_features::carry_made(&mut made, &mut [], &c, &done);
@@ -1374,16 +1366,21 @@ mod tests {
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let mut walk = Walk::new(&mut budget, &stop);
-            let of = |x: &EdgeId| run.takes(body, side, *x, tol, &mut walk).unwrap();
-            let beside = |x: &EdgeId| faces_of(body, *x).contains(&side);
-            let passed = |x: &EdgeId| {
-                abreast(body, *x, y, tol) && crate::outline::comes_past(body, &ask, y, *x)
+            let mut shapes = Shapes::default();
+            let mut of = |x: &EdgeId| {
+                run.takes(body, side, *x, tol, &mut shapes, &mut walk)
+                    .unwrap()
+                    == Told::Yes
             };
-            (
-                far.iter().map(beside).collect::<Vec<_>>(),
-                far.iter().map(passed).collect::<Vec<_>>(),
-                far.iter().any(of),
-            )
+            let beside = |x: &EdgeId| faces_of(body, *x).contains(&side);
+            let taken = far.iter().any(&mut of);
+            let passed = |x: &EdgeId| {
+                let mut shapes = Shapes::default();
+                shapes.abreast(body, [*x, y], tol, &mut walk).unwrap() == Told::Yes
+                    && run.passes(body, [y, *x], &mut shapes, &mut walk).unwrap() == Told::Yes
+            };
+            let passed = far.iter().map(passed).collect::<Vec<_>>();
+            (far.iter().map(beside).collect::<Vec<_>>(), passed, taken)
         };
         let y = edge(&ribbed, [3.0, 15.0, 35.5]);
         let far = [[3.0, 5.0, 40.0], [3.0, 15.0, 40.0]].map(|p| edge(&ribbed, p));
@@ -1417,8 +1414,14 @@ mod tests {
         let top = edge(&b, [0.0, 10.0, 3.0]);
         let under = edge(&b, [0.0, 10.0, 0.0]);
         let across = edge(&b, [0.0, -10.0, 0.0]);
-        assert!(abreast(&b, top, under, 1e-6));
-        assert!(!abreast(&b, top, across, 1e-6));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut told = |y| {
+            Shapes::default()
+                .abreast(&b, [top, y], 1e-6, &mut Walk::new(&mut budget, &stop))
+                .unwrap()
+        };
+        assert_eq!(told(under), Told::Yes);
+        assert_eq!(told(across), Told::No);
     }
 
     /// [`give_up`] of one pick whose edge cannot be kept, `asked` picked in all.
@@ -1472,7 +1475,8 @@ mod tests {
             };
             let doc = Document::default();
             let mut plain = PlainCx::new();
-            let made = without_walls(&b, &asks, &[], &opts, &mut plain.cx(&doc)).unwrap();
+            let made =
+                without_walls(&b, &asks, &BTreeSet::new(), &opts, &mut plain.cx(&doc)).unwrap();
             (made.map(|m| m.made.len()), plain.charged())
         };
         let (kept, spent) = run(EdgeOverflow::FeetDecided);
@@ -1548,7 +1552,11 @@ mod tests {
                 ask: None,
             };
             let mut walk = Walk::new(budget, stop);
-            assert!(!run.takes(b, side, tops[0], 1e-6, &mut walk)?);
+            let mut shapes = Shapes::default();
+            assert_eq!(
+                run.takes(b, side, tops[0], 1e-6, &mut shapes, &mut walk)?,
+                Told::No
+            );
             Ok(())
         });
         paid("picks with no corner between them", |n, budget, stop| {
@@ -1627,9 +1635,16 @@ mod tests {
             let doc = Document::default();
             let mut plain = PlainCx::new();
             let mut cx = plain.cx(&doc);
-            judge(&b, &asks, &[], &opts, &mut Budget::unlimited(), &mut cx)
-                .unwrap()
-                .map_or_else(Vec::new, |of| of.kept.iter().map(|k| k.0).collect())
+            judge(
+                &b,
+                &asks,
+                &BTreeSet::new(),
+                &opts,
+                &mut Budget::unlimited(),
+                &mut cx,
+            )
+            .unwrap()
+            .map_or_else(Vec::new, |of| of.kept.iter().map(|k| k.0).collect())
         };
         assert_eq!(kept(BlendOptions::default()), picks);
         let setback = |vertex| BlendOptions {
@@ -1672,7 +1687,7 @@ mod tests {
         let of = judge(
             &b,
             &asks,
-            &[],
+            &BTreeSet::new(),
             &opts,
             &mut Budget::unlimited(),
             &mut PlainCx::new().cx(&doc),
@@ -1706,5 +1721,251 @@ mod tests {
         let (made, used) = run(u64::MAX, &stop);
         assert_eq!(made.unwrap_err().kind(), ErrorKind::Cancelled);
         assert_eq!(used, 0);
+    }
+
+    /// Two rounds that keep their edges at the two ends of a trough, nothing in common: every strip and
+    /// every Boolean is on the one balance, so what is enough for either alone ends both, and what they
+    /// spent is reported.
+    #[test]
+    fn kept_rounds_apart_are_cut_on_one_balance() {
+        let whole = block([[0.0, 40.0], [0.0, 20.0], [0.0, 40.0]]);
+        let inside = block([[3.0, 37.0], [-1.0, 21.0], [5.0, 41.0]]);
+        let b = with(&whole, BooleanOp::Subtract, &inside);
+        let picks = [[0.0, 10.0, 40.0], [40.0, 10.0, 40.0]].map(|p| edge(&b, p));
+        let asks = [round(picks.to_vec(), 4.6)];
+        let opts = BlendOptions {
+            edge_overflow: EdgeOverflow::KeepGrooveRim,
+            ..BlendOptions::default()
+        };
+        let doc = Document::default();
+        let judged = || {
+            let mut own = PlainCx::new();
+            let (mut budget, none) = (Budget::unlimited(), BTreeSet::new());
+            judge(&b, &asks, &none, &opts, &mut budget, &mut own.cx(&doc))
+                .unwrap()
+                .unwrap()
+        };
+        let run = |of: &Judged, limit: u64| {
+            let (settings, stop) = (Settings::new(), Stop::new());
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let made = cut(&b, of, &mut budget, &mut cx).map(|_| ());
+            // nothing is left in no report, and nothing is noted that is not on the balance
+            assert_eq!(scratch.unreported(), 0, "{limit}");
+            assert!(scratch.charged() <= budget.used(), "{limit}");
+            (made, budget.used())
+        };
+        let of = judged();
+        assert_eq!(of.kept.len(), 2);
+        let alone = [0, 1].map(|i| {
+            let mut one = judged();
+            let kept = one.kept.swap_remove(i);
+            one.kept = vec![kept];
+            let (made, used) = run(&one, u64::MAX);
+            made.unwrap();
+            run(&one, used).0.unwrap();
+            used
+        });
+        let enough = alone[0].max(alone[1]);
+        let (made, all) = run(&of, u64::MAX);
+        made.unwrap();
+        assert!(
+            all > enough && all > alone[0] + alone[1] / 2,
+            "{all} of {alone:?}"
+        );
+        for limit in [enough, all / 4, all / 2, all - 1] {
+            let (made, used) = run(&of, limit);
+            assert_eq!(made.unwrap_err().kind(), ErrorKind::Exhausted, "{limit}");
+            assert!(used <= all, "{limit}: {used} of {all}");
+        }
+        run(&of, all).0.unwrap();
+        let opts = BlendOptions {
+            edge_overflow: EdgeOverflow::KeepEdges,
+            ..BlendOptions::default()
+        };
+        let made = crate::blend_with(&b, &asks, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert!(
+            made.done.report.work >= all,
+            "{} of {all}",
+            made.done.report.work
+        );
+    }
+
+    /// The top of a strip with a far edge in two pieces, and beyond a neck a curved edge that crosses their
+    /// line where three even samples of it stand. It is no piece of the far edge: a pick of it takes
+    /// nothing away. The second piece is one, and a pick of it does.
+    #[test]
+    fn a_curve_that_crosses_the_far_line_is_no_piece_of_the_far_edge() {
+        let doc = Document::default();
+        let p = |[x, y]: [f64; 2]| Point2::new(x, y);
+        // (20 + t, t (t - 1/3) (t - 2/3))
+        let bend = [
+            [20.0, 0.0],
+            [20.0 + 1.0 / 3.0, 2.0 / 27.0],
+            [20.0 + 2.0 / 3.0, -5.0 / 27.0],
+            [21.0, 2.0 / 9.0],
+        ]
+        .map(p);
+        let before = [
+            [21.0, 8.0],
+            [10.0, 8.0],
+            [10.0, 3.0],
+            [0.0, 3.0],
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.0],
+            [6.0, 1.0],
+            [6.0, 0.0],
+            [10.0, 0.0],
+            [10.0, -4.0],
+            [20.0, -4.0],
+        ]
+        .map(p);
+        let mut outline = vec![
+            Segment::cubic(bend[0], bend[1], bend[2], bend[3]),
+            Segment::line(bend[3], before[0]),
+        ];
+        outline.extend(before.windows(2).map(|w| Segment::line(w[0], w[1])));
+        outline.push(Segment::line(before[11], bend[0]));
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let span = Span {
+            start: Length::from_mm(0.0),
+            end: Length::from_mm(40.0),
+        };
+        let b = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let e = edge(&b, [5.0, 3.0, 40.0]);
+        let far = [[2.0, 0.0, 40.0], [8.0, 0.0, 40.0]].map(|p| edge(&b, p));
+        let curved = b
+            .edges()
+            .find(|x| {
+                let ends = [x.start().point(), x.end().point()];
+                ends.iter()
+                    .all(|p| p.x > 19.0 && p.z > 39.0 && p.y.abs() < 1.0)
+            })
+            .unwrap()
+            .id();
+        // the three samples all stand on it
+        assert!(crate::outline::one_curve(&b, curved, far[0]));
+        let top = *(faces_of(&b, e).iter())
+            .find(|f| faces_of(&b, far[0]).contains(f))
+            .unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let refused = || Far::Refused {
+            by: InsertError::Full,
+            off: top,
+            edge: Some(far[0]),
+        };
+        let mut shapes = Shapes::default();
+        {
+            let mut walk = Walk::new(&mut budget, &stop);
+            let mut told = |x| shapes.piece_of(&b, [x, far[0]], &mut walk).unwrap();
+            assert_eq!(told(curved), Told::No);
+            assert_eq!(told(far[1]), Told::Yes);
+            assert_eq!(told(e), Told::No);
+            let beside = shapes.abreast(&b, [e, curved], 1e-6, &mut walk).unwrap();
+            assert_eq!(beside, Told::Undecided);
+            let mut pieces = far_pieces(&b, e, &refused(), 1e-6, &mut shapes, &mut walk).unwrap();
+            pieces.sort_unstable();
+            let mut both = far.to_vec();
+            both.sort_unstable();
+            assert_eq!(pieces, both);
+        }
+        let mut keeps = |other: EdgeId| {
+            let mut picks = vec![Pick {
+                edge: e,
+                ask: 0,
+                far: Some(refused()),
+            }];
+            let asked = BTreeSet::from([e, other]);
+            let each = [(e, 0), (other, 0)].into_iter();
+            let corners = Corners::of(&b, each, &mut Walk::new(&mut budget, &stop)).unwrap();
+            let opts = BlendOptions::default();
+            let request = (&asked, &corners, &opts);
+            give_up(&b, &[], request, &mut picks, 1e-6, &mut budget, &stop).unwrap();
+            picks[0].far.is_some()
+        };
+        assert!(keeps(curved));
+        assert!(!keeps(far[1]));
+    }
+
+    /// An edge's poles are paid for once, however often it is compared.
+    #[test]
+    fn a_curve_s_poles_are_read_once_and_paid_for() {
+        let doc = Document::default();
+        let poles: Vec<Point2> = (0..8_u32)
+            .map(|i| Point2::new(f64::from(i), f64::from(i % 2)))
+            .collect();
+        let (first, last) = (poles[0], poles[7]);
+        let corner = Point2::new(0.0, 9.0);
+        let outline = vec![
+            Segment::bezier(&poles).unwrap(),
+            Segment::line(last, corner),
+            Segment::line(corner, first),
+        ];
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let span = Span {
+            start: Length::from_mm(0.0),
+            end: Length::from_mm(3.0),
+        };
+        let b = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let many = b
+            .edges()
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve: Curve::Nurbs(n), .. }
+                    if n.points().len() == 8)
+            })
+            .unwrap()
+            .id();
+        let stop = Stop::new();
+        // on `kinds` new tables, `times` on each
+        let read = |kinds: usize, times: usize, limit: u64| {
+            let mut budget = Budget::new(limit);
+            let mut walk = Walk::new(&mut budget, &stop);
+            let made = (0..kinds).try_for_each(|_| {
+                let mut shapes = Shapes::default();
+                (0..times).try_for_each(|_| shapes.of(&b, many, &mut walk).map(|_| ()))
+            });
+            (made.map_err(|e| e.kind()), budget.used())
+        };
+        // 1 + 8 items, then one a look: 16 to a unit
+        assert_eq!(read(16, 1, u64::MAX), (Ok(()), 9));
+        assert_eq!(read(1, 104, u64::MAX), (Ok(()), 7));
+        assert_eq!(read(16, 1, 8).0, Err(ErrorKind::Exhausted));
+    }
+
+    /// Which picks are on feet is paid for by the pick, hit or miss, on the caller's balance.
+    #[test]
+    fn picks_on_feet_are_looked_up_on_one_balance() {
+        let b = bar();
+        let e = edge(&b, [0.0, 10.0, 40.0]);
+        let ask = round(vec![e], 1.0);
+        let (none, on) = (BTreeSet::new(), BTreeSet::from([e]));
+        let other = BTreeSet::from([edge(&b, [3.0, 10.0, 40.0])]);
+        let stop = Stop::new();
+        let hits = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let picks = (0..1600).map(|_| (&ask, e));
+            let any = any_past_outer(&b, picks, &on, &mut budget, stop);
+            (any.map_err(|e| e.kind()), budget.used())
+        };
+        assert_eq!(hits(u64::MAX, &stop), (Ok(false), 100));
+        assert_eq!(hits(50, &stop).0, Err(ErrorKind::Exhausted));
+        let now = [e; 16];
+        let mut budget = Budget::unlimited();
+        let picks = || (0..100).map(|_| (e, &now[..]));
+        assert_eq!(feet_now(picks(), &on, &mut budget, &stop).unwrap(), on);
+        assert_eq!(budget.used(), 107);
+        assert_eq!(feet_now(picks(), &none, &mut budget, &stop).unwrap(), none);
+        assert_eq!(budget.used(), 107);
+        assert_eq!(feet_now(picks(), &other, &mut budget, &stop).unwrap(), none);
+        assert_eq!(budget.used(), 114);
+        stop.set();
+        assert_eq!(hits(u64::MAX, &stop).0, Err(ErrorKind::Cancelled));
+        assert!(feet_now(picks(), &on, &mut budget, &stop).is_err());
     }
 }

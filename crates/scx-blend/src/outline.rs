@@ -173,6 +173,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
 use scx_surface::{Surface, pcurve_of};
 
+use crate::balance::Share;
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
 use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
@@ -918,11 +919,16 @@ fn outward_beside(body: &Brep, f: FaceId, at: Point3, along: Option<Vec3>) -> Op
 /// The wedge of material at edge `e` between its two faces `faces`, an angle, read half way along
 /// it; `None` where a face is not analytic there, or the faces meet smoothly or fold.
 fn wedge(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<f64> {
+    let along = line_edge(body, e).and_then(|(l, _)| unit(&l));
+    wedge_along(body, e, faces, along)
+}
+
+/// [`wedge`], `along` the direction of a straight `e`.
+fn wedge_along(body: &Brep, e: EdgeId, faces: [FaceId; 2], along: Option<Vec3>) -> Option<f64> {
     let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
         return None;
     };
     let at = curve.point(interval.mid());
-    let along = line_edge(body, e).and_then(|(l, _)| unit(&l));
     let n0 = outward_beside(body, faces[0], at, along)?;
     let n1 = outward_beside(body, faces[1], at, along)?;
     let turn = scx_num::fmath::atan2(n0.cross(n1).length(), n0.dot(n1));
@@ -1114,35 +1120,36 @@ pub(crate) fn foot_beside(
     far_edge_beside(body, ask, e, false, budget, stop)
 }
 
-/// Whether the blend `ask` of `e` comes past the edge `x`, side by side with it, and not only up to it: told
-/// of two parallel straight edges between planes, taken so of any others.
-pub(crate) fn comes_past(body: &Brep, ask: &BlendAsk, e: EdgeId, x: EdgeId) -> bool {
-    let read = || {
-        let faces = <[FaceId; 2]>::try_from(faces_of(body, e)).ok()?;
-        let flat = |f: &FaceId| {
-            matches!(
-                body.face(*f).map(scx_brep::Face::surface),
-                Some(Surface::Plane(_))
-            )
-        };
-        if !faces.iter().all(flat) {
-            return None;
-        }
-        let ((l, _), (m, _)) = (line_edge(body, e)?, line_edge(body, x)?);
-        let (du, dm) = (unit(&l)?, unit(&m)?);
-        if du.cross(dm).length() > DIR_TOL {
-            return None;
-        }
-        let open = wedge(body, e, faces)?;
-        let into = [
-            Vec2::new(1.0, 0.0),
-            Vec2::new(scx_num::fmath::cos(open), scx_num::fmath::sin(open)),
-        ];
-        let back = reaches(ask, open, faces, into)?;
-        let apart = (m.origin() - l.origin()).cross(du).length();
-        Some(back[0].max(back[1]) - apart > body.resolution().approx().mm())
+/// Whether the blend `ask` of `e` on the line `l` comes past an edge on the line `m`, side by side with it,
+/// and not only up to it: told of parallel lines, `e` between planes, else `None`.
+pub(crate) fn comes_past(
+    body: &Brep,
+    ask: &BlendAsk,
+    (e, l): (EdgeId, &Line),
+    m: &Line,
+) -> Option<bool> {
+    let faces = <[FaceId; 2]>::try_from(faces_of(body, e)).ok()?;
+    let flat = |f: &FaceId| {
+        matches!(
+            body.face(*f).map(scx_brep::Face::surface),
+            Some(Surface::Plane(_))
+        )
     };
-    read().unwrap_or(true)
+    if !faces.iter().all(flat) {
+        return None;
+    }
+    let (du, dm) = (unit(l)?, unit(m)?);
+    if du.cross(dm).length() > DIR_TOL {
+        return None;
+    }
+    let open = wedge_along(body, e, faces, Some(du))?;
+    let into = [
+        Vec2::new(1.0, 0.0),
+        Vec2::new(scx_num::fmath::cos(open), scx_num::fmath::sin(open)),
+    ];
+    let back = reaches(ask, open, faces, into)?;
+    let apart = (m.origin() - l.origin()).cross(du).length();
+    Some(back[0].max(back[1]) - apart > body.resolution().approx().mm())
 }
 
 /// The far edge, a foot or an outer edge, the lone round `ask` of `e` reaches past; a round whose
@@ -4079,7 +4086,7 @@ pub(crate) fn keep(
     if !foot {
         crate::insert::kept_over_foot(body, plan, asks, (e, &t.nets), budget, cx)?;
     }
-    cut_out(body, (body, None), &t, budget, cx).map(Some)
+    cut_out(body, (body, None), &t, Share::Apart, budget, cx).map(Some)
 }
 
 /// The ball of `plan`'s lone round that keeps an outer far edge ([`decided`], [`keep`]), for a request of
@@ -4194,12 +4201,13 @@ impl Still {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Kept, InsertError> {
-        cut_out(body, (body, None), &self.0, budget, cx)
+        cut_out(body, (body, None), &self.0, Share::Apart, budget, cx)
     }
 }
 
 /// `at` less the region of the blend `t`, read on `body`, which keeps a far edge: `at` is `body`, or what
-/// the edits given made of it (other kept rounds of the request cut first, row `PF7336`).
+/// the edits given made of it (other kept rounds of the request cut first, row `PF7336`). The strip and the
+/// Booleans are on `budget` by `share`.
 ///
 /// # Errors
 ///
@@ -4208,6 +4216,7 @@ pub(crate) fn cut_out(
     body: &Brep,
     (at, so_far): (&Brep, Option<&scx_brep::Changes>),
     t: &Touch,
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Kept, InsertError> {
@@ -4217,7 +4226,7 @@ pub(crate) fn cut_out(
         chain: 0,
         cause: CreaseError::NoRound,
     };
-    let built = region(body, (at, so_far), t, res, budget, cx)?;
+    let built = region(body, (at, so_far), t, res, share, budget, cx)?;
     let def_res = Resolution::new(res.approx() * 2.0).ok_or_else(unmade)?;
     let (done, changes, rounds, round) = built;
     // what the Boolean states of the edges it made is of the planes the faces were read as
@@ -4340,7 +4349,7 @@ pub(crate) fn roll_past(
     };
     let res = cx.doc.resolution();
     let refused = |cause: CreaseError| InsertError::Crease { chain: 0, cause };
-    let (done, changes, rounds, _) = region(body, (body, None), &t, res, budget, cx)?;
+    let (done, changes, rounds, _) = region(body, (body, None), &t, res, Share::Apart, budget, cx)?;
     if let Some(refused) = crate::room::opened(body, (body, None), (e, 0), Some(r), &done, &changes)
     {
         return Err(refused);
@@ -5990,6 +5999,7 @@ fn region(
     (at, so_far): (&Brep, Option<&scx_brep::Changes>),
     t: &Touch,
     res: Resolution,
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<
@@ -6012,7 +6022,13 @@ fn region(
         crate::on_edge::section_of(t, res).ok_or_else(|| refused(CreaseError::NoRound))?;
     budget.charge(1)?;
     let w = if t.sect.circle {
-        revolve(&section, &t.sect.frame, t.turn, cx)
+        share
+            .run(
+                budget,
+                cx,
+                |cx| revolve(&section, &t.sect.frame, t.turn, cx),
+                |_| 0,
+            )?
             .map(|m| m.body)
             .map_err(|e| refused(CreaseError::Make(e)))?
     } else if t.cuts.is_empty() {
@@ -6021,11 +6037,17 @@ fn region(
             start: Length::from_mm(from),
             end: Length::from_mm(to),
         };
-        extrude(&section, &t.sect.frame, span, cx)
+        share
+            .run(
+                budget,
+                cx,
+                |cx| extrude(&section, &t.sect.frame, span, cx),
+                |_| 0,
+            )?
             .map(|m| m.body)
             .map_err(|e| refused(CreaseError::Make(e)))?
     } else {
-        crate::on_edge::cut_strip(&section, t, budget, cx)?
+        crate::on_edge::cut_strip(&section, t, share, budget, cx)?
             .ok_or_else(|| refused(CreaseError::NoRound))?
     };
     let tol = res.approx().mm();
@@ -6057,7 +6079,11 @@ fn region(
             .collect();
         }
     }
-    let done = match crate::set_aside::cut_of(at, &|e| on.contains(&e), &w, cx) {
+    let shared = match share {
+        Share::One => Some(budget),
+        Share::Apart => None,
+    };
+    let done = match crate::set_aside::cut_of(at, &|e| on.contains(&e), &w, shared, cx) {
         Ok(Some(done)) => done,
         Ok(None) => return Err(InsertError::InTheWay { edge: t.edge }),
         Err(e) => {
