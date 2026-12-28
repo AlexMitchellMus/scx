@@ -2456,6 +2456,54 @@ mod tests {
         }
     }
 
+    /// Row `PF9974`: the same place, a bar of 5 and one 5e-10 thinner. A seam `y` beside the neck crosses the other
+    /// wall at `sqrt(y^2 + 2 r g)` on the thin bar and `sqrt(y^2 - 2 r g)` on the thick one, `g` the gap of the walls
+    /// there. A rounding of the coordinates moves that by more than the reach, one of the stored axes does not.
+    #[test]
+    fn a_seam_far_out_of_bars_nearly_of_one_size_is_read_from_the_axes_too() {
+        let o = Point3::new(1e5, -7e4, 3e4);
+        let x = Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0);
+        let z = Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0);
+        let y = z.cross(x);
+        let (r, less) = (5.0, 5e-10);
+        let bar = |axis: Vec3, r: f64| {
+            let frame = Frame::new(o - axis * 10.0, axis, y).unwrap();
+            Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let (thick, thin) = (bar(z, r), bar(x, r - less));
+        let apart = analytic::axes_apart(&thick, &thin).unwrap();
+        assert!(apart.abs() < 1e-11, "{apart:e}");
+        for (own, other, sign) in [(&thick, &thin, -1.0), (&thin, &thick, 1.0)] {
+            for off in [0.0, 2e-5, 1.5e-4, 1e-3] {
+                let f = own.frame();
+                let (s, c) = fmath::sin_cos(off / r);
+                let out = f.x().as_vec() * c + f.y().as_vec() * s;
+                let from = f.origin() + out * own.radius().mm();
+                let l = Line::new(from, f.z().as_vec()).unwrap();
+                let span = Extent1d::new(0.0, 20.0).unwrap();
+                let got = generator_past(own, (&l, span), (other, Some(Necks::Branches)), 1e-5);
+                let past = off * off + sign * 2.0 * r * less;
+                if past < 0.0 {
+                    assert_eq!(got, Some(SeamPast::Clear), "{off}");
+                    continue;
+                }
+                let Some(SeamPast::Cuts {
+                    parted: true,
+                    at: Some(at),
+                }) = got
+                else {
+                    panic!("{off} {sign}: {got:?}");
+                };
+                for (t, s) in at.into_iter().zip([-1.0, 1.0]) {
+                    assert!(
+                        (t - 10.0 - s * past.sqrt()).abs() < 2e-6,
+                        "{off} {sign}: {at:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Row `PF9974`: bars of 10 m crossing square, their axes 8e-13 apart. A radius less that distance is the
     /// radius again in doubles, but it moves the crossings of a seam 0.00015 beside the neck from there to
     /// `sqrt(a^2 - 2 r d)`, 0.0000806, on the bar that reaches past the other, and to `sqrt(a^2 + 2 r d)`,

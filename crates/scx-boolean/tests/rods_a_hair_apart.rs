@@ -398,3 +398,43 @@ fn a_seam_by_a_neck_of_bars_that_touch_at_one_is_read_as_their_section_is_given(
         }
     }
 }
+
+/// Row `PF9974`: a bar of 25 and one 5e-10 thinner, turned in space 1e5 out. A rounding of the coordinates there is as
+/// large as the walls' gap at the necks, and a seam 1.6e-4 beside one, read off its stored line, was taken for a
+/// touch: the common part and the join were refused. The section is made from the axes, and so is the seam read.
+#[test]
+fn a_seam_far_out_beside_the_neck_of_bars_nearly_of_one_size_is_cut_where_their_axes_say() {
+    let (r, less) = (25.0, 5e-10);
+    let x = Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0);
+    let z = Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0);
+    let up = z.cross(x);
+    let at = Point3::new(1e5, -7e4, 3e4);
+    let bar = |r: f64, axis: Vec3, seam: f64| {
+        let (s, c) = fmath::sin_cos(seam);
+        let frame = Frame::new(at - axis * 60.0, axis, up * c + axis.cross(up) * s).unwrap();
+        let mm = Length::from_mm;
+        let made = cylinder(&frame, mm(r), mm(120.0), &Document::default());
+        made.unwrap().body
+    };
+    let whole = |r: f64| core::f64::consts::PI * r * r * 120.0;
+    let common = crossed(r - less, r, 0.0);
+    let a = bar(r, x, core::f64::consts::FRAC_PI_2);
+    let b = bar(r - less, z, 6.3e-6);
+    for (op, want) in [
+        (BooleanOp::Intersect, common),
+        (BooleanOp::Union, whole(r) + whole(r - less) - common),
+    ] {
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let body = with(Proofs::Sample, |cx| boolean(x, y, op, cx))
+                .unwrap_or_else(|e| panic!("{op:?}: {e:?}"))
+                .body;
+            let found = with(Proofs::Sample, |cx| check(&body, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{op:?}: {found:?}");
+            let mut budget = Budget::unlimited();
+            let to = RelAccuracy::new(1e-9).unwrap();
+            let v = volume(&body, to, &mut Scratch::new(), &mut budget, &Stop::new());
+            let v = v.unwrap_or_else(|e| panic!("{op:?}: {e:?}")).value;
+            assert!((v - want).abs() < 1e-7 * want, "{op:?}: {v} against {want}");
+        }
+    }
+}
