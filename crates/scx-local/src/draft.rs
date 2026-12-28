@@ -446,9 +446,11 @@ pub enum DraftUnsupported {
 /// drafts across an edge with no point proved a crease (module docs, "A face with no draft
 /// among others", row `PF3130`).
 ///
-/// A single planar end drafted through a convex polygonal right prism's base can
-/// use up a chain of walls. [`WarningKind::FaceUsedUp`] names the first of them.
-/// The work in the report is the end clip, the reading of round walls that may meet in a point at
+/// One end of a right prism drafted until it reaches the other end is made as the prism clipped
+/// by the drafted plane, as [`move_faces`](crate::move_faces) makes a turned one (#741): a
+/// [`WarningKind::FaceUsedUp`] warning names each run of walls used up.
+///
+/// The work in the report is the clip's, or the reading of round walls that may meet in a point at
 /// their cap (one unit a wall and an edge use, more where they do; `apex` module docs), the roof's
 /// reading, [`replace_faces`]' and the break-through check's surface and curve-surface
 /// intersections.

@@ -321,6 +321,10 @@ pub enum MoveUnsupported {
 /// `body` with each of `faces` moved by `by` and the body closed around them (module docs). A
 /// motion that leaves every surface as it was returns the body as it was.
 ///
+/// One end of a right prism turned until it reaches the other end, or past it, is made as the
+/// prism clipped by the turned plane (#741): the walls it runs out on go, each run of them with a
+/// [`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind::FaceUsedUp) warning.
+///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
 /// faces left standing ([`say_left_standing`]). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so.
@@ -739,8 +743,8 @@ fn moved_as_given(
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
-    // A turn has no common offset distance for the passes to read. A
-    // closing prism wall can instead be read at the requested end plane.
+    // A turn has no common distance for the passes to read, but an end of a prism that reaches
+    // the other end is told from the plane asked for alone.
     if sweep == Sweep::Asked
         && matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. })
         && let Some(done) = closing_end(body, &with, cx)?

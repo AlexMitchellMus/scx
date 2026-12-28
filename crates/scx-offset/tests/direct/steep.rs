@@ -6,8 +6,9 @@ use scx_brep::op::{NoTrace, Proofs, Settings};
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, MoveRefusal, MoveUnsupported, draft_faces, move_faces,
 };
-use scx_num::{fmath, vector3d::UnitVec3};
+use scx_num::{fmath, frame::Sense, vector2d::Point2, vector3d::UnitVec3};
 use scx_offset::{Join, offset_faces};
+use scx_planar::{Region, Segment};
 use scx_surface::Plane;
 
 fn both(mut test: impl FnMut(&Brep, FaceId, &mut Cx<'_>)) {
@@ -189,5 +190,172 @@ fn lowering_a_sloping_top_still_closes_by_shift_or_normal_offset() {
                 solid(body, count, volume, cx);
             }
         }
+    });
+}
+
+fn prism(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let region = Region::new(outer, holes, cx.doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.), mm(10.));
+    let b = scx_make::extrude(&region, &Frame::WORLD, span, cx)
+        .unwrap()
+        .body;
+    let lid = top(&b);
+    (b, lid)
+}
+
+fn polygon(p: &[[f64; 2]]) -> Vec<Segment> {
+    let next = p.iter().cycle().skip(1);
+    p.iter()
+        .zip(next)
+        .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+        .collect()
+}
+
+/// The faces said to be used up, and whether something under the resolution was left out.
+fn said<K>(done: &Done<K>) -> (Vec<usize>, bool) {
+    let used = done.report.warnings.iter().filter_map(|w| match w.kind {
+        WarningKind::FaceUsedUp { others, .. } => Some(others + 1),
+        _ => None,
+    });
+    let gone = |w: &Warning| matches!(w.kind, WarningKind::FeatureRemoved { .. });
+    (used.collect(), done.report.warnings.iter().any(gone))
+}
+
+/// The far side of the top comes to stand `h` over the foot, or as much under it.
+#[test]
+fn a_side_thinner_than_the_resolution_goes_with_a_warning() {
+    both(|b, lid, cx| {
+        for h in [
+            1e-4, 1.5e-5, 1.01e-5, 6e-6, 1e-6, 1e-8, -1e-8, -6e-6, -1.01e-5, -1e-4,
+        ] {
+            let slope: f64 = (10. - h) / 10.;
+            let by = turn(0., fmath::atan(slope));
+            let done = move_faces(b, &[lid], by, cx).unwrap();
+            let want = if h > 0. {
+                1000. - 500. * slope
+            } else {
+                500. / slope
+            };
+            let thin = h > 0. && h < 1e-5;
+            solid(&done.body, if h > 1e-5 { 6 } else { 5 }, want, cx);
+            let used = if h > 1e-5 { vec![] } else { vec![1] };
+            assert_eq!(said(&done), (used, thin), "{h}");
+            assert_eq!(done.body.removed().len(), usize::from(thin), "{h}");
+            let bound: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+            assert!((valid(&done.body, cx) - want).abs() <= bound + 1e-9, "{h}");
+        }
+    });
+}
+
+#[test]
+fn any_straight_section_is_cut_by_the_one_rule() {
+    both(|_, _, cx| {
+        let steep = turn(0., fmath::atan(2.)); // the height is 10 - 2x, nothing from x = 5 on
+        // An L: 4 wide over the triangle of 25, 6 more over x 0..4 of area 24.
+        let ell = [
+            [0., 0.],
+            [10., 0.],
+            [10., 4.],
+            [4., 4.],
+            [4., 10.],
+            [0., 10.],
+        ];
+        // A square whose far side is in two pieces in line.
+        let split = [[0., 0.], [10., 0.], [10., 5.], [10., 10.], [0., 10.]];
+        let square = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+        let circle = Segment::circle(Point2::new(5., 5.), 2., Sense::Reversed);
+        let mut round = polygon(&[[0., 0.], [10., 0.], [10., 7.], [7., 10.], [0., 10.]]);
+        let at = |x, y| Point2::new(x, y);
+        round[2] = Segment::arc(at(7., 7.), at(10., 7.), at(7., 10.), Sense::Forward);
+        let cases = [
+            ("ell", polygon(&ell), vec![], 7, 100. + 144.),
+            ("split", polygon(&split), vec![], 5, 250.),
+            // Half the hole is left: less twice the first moment of a half disc, 2 r^3 / 3.
+            (
+                "holed",
+                polygon(&square),
+                vec![vec![circle]],
+                6,
+                250. - 32. / 3.,
+            ),
+            ("round", round, vec![], 5, 250.),
+        ];
+        for (name, outer, holes, faces, volume) in cases {
+            let (b, lid) = prism(outer, holes, cx);
+            let done = move_faces(&b, &[lid], steep, cx).unwrap();
+            assert_eq!(done.body.faces().len(), faces, "{name}");
+            solid(&done.body, faces, volume, cx);
+            let gone = done.changes.faces.removed.len();
+            assert_eq!(said(&done), (vec![gone], false), "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_cut_that_parts_the_section_is_refused_by_name() {
+    both(|_, _, cx| {
+        // A U open to +x: turned down towards its web, the two arms stand apart.
+        let u = [
+            [0., 0.],
+            [10., 0.],
+            [10., 3.],
+            [4., 3.],
+            [4., 7.],
+            [10., 7.],
+            [10., 10.],
+            [0., 10.],
+        ];
+        let (b, lid) = prism(polygon(&u), vec![], cx);
+        let by = turn(10., -fmath::atan(2.)); // the height is 10 - 2 (10 - x)
+        assert!(matches!(
+            move_faces(&b, &[lid], by, cx),
+            Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::Separates { faces })))
+                if faces == [lid]
+        ));
+        // Down to the inner corner of an L: its two arms would meet in that corner alone.
+        let ell = [
+            [0., 0.],
+            [10., 0.],
+            [10., 4.],
+            [4., 4.],
+            [4., 10.],
+            [0., 10.],
+        ];
+        let (b, lid) = prism(polygon(&ell), vec![], cx);
+        let by = Motion::Rotate {
+            point: Point3::new(9., 9., 10.),
+            axis: (Vec3::X - Vec3::Y).normalized().unwrap(),
+            angle: fmath::atan(2_f64.sqrt()), // the height is 10 - (18 - x - y)
+        };
+        assert!(matches!(
+            move_faces(&b, &[lid], by, cx),
+            Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::Touches { faces })))
+                if faces == [lid]
+        ));
+    });
+}
+
+/// The other end gives the way of the walls, so a top that slants already goes on turning.
+#[test]
+fn a_top_turned_twice_ends_as_turned_once() {
+    both(|b, lid, cx| {
+        let part = |deg: f64| turn(0., deg.to_radians());
+        let slant = move_faces(b, &[lid], part(30.), cx).unwrap().body;
+        for (more, volume) in [(15., 500.), (30., 500. / 3_f64.sqrt())] {
+            let done = move_faces(&slant, &[lid], part(more), cx).unwrap();
+            solid(&done.body, 5, volume, cx);
+            assert_eq!(said(&done), (vec![1], false));
+        }
+    });
+}
+
+/// `scx_offset`'s own entry names the wall too, and makes the same body.
+#[test]
+fn both_entries_say_the_wall_that_goes() {
+    both(|b, lid, cx| {
+        let by = turn(0., 60_f64.to_radians());
+        let done = direct::move_faces(b, &[lid], by, cx).unwrap();
+        solid(&done.body, 5, 500. / 3_f64.sqrt(), cx);
+        assert_eq!(said(&done), (vec![1], false));
     });
 }

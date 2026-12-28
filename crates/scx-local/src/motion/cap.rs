@@ -7,6 +7,8 @@ use super::{
     Point3, Report, Surface, Vec3, out_side,
 };
 use scx_brep::EdgeShape;
+use scx_brep::op::{Closure, Mm, Removal, Removed, UsedUp, Warning, WarningKind};
+use scx_brep::{Entity, Vertex};
 use scx_curve::Curve;
 use scx_num::fmath;
 
@@ -15,6 +17,92 @@ struct Plan {
     axis: Vec3,
     normal: Vec3,
     point: Point3,
+    /// The corners of the fixed end taken as on the plane; `None` where every one within the
+    /// resolution is.
+    on: Option<BTreeSet<VertexId>>,
+    /// The farthest a corner taken onto the plane stood off it, past roundoff.
+    snapped: f64,
+}
+
+/// What is done where the plane passes a corner of a straight-sided section closely.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Near {
+    /// Its caller has another way of cutting there.
+    Left,
+    /// The corner is on the plane where what is left beside it is thinner than the resolution
+    /// ([`corners_on`]).
+    Taken,
+}
+
+/// The corners a plane is taken to pass through, and the farthest one stood off it.
+type On = (BTreeSet<VertexId>, f64);
+
+/// The corners of `base`, all of whose sides at them are straight, that `off` (the distance past
+/// the plane) puts on the plane: those there to roundoff, those under it that keep less than
+/// `zone` of their ruling, of a side cut there or of the width of the piece between, and those past it whose cut is shorter than
+/// `zone`. `None` where one of them stands farther off than half of `zone`, so that no edge
+/// through it lies on the plane, or where a corner beside an arc is near.
+fn corners_on(
+    base: scx_brep::Face<'_>,
+    off: impl Fn(Point3) -> f64,
+    cos: f64,
+    zone: f64,
+) -> Option<On> {
+    let mut on = BTreeSet::new();
+    let mut snapped = 0_f64;
+    let straight = |u: scx_brep::Use<'_>| {
+        matches!(
+            u.edge().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        )
+    };
+    for u in base.uses() {
+        let before = u.prev();
+        let at = u.start().point();
+        let gap = off(at);
+        // Far out the corner itself is rounded to its coordinates.
+        let placed = 64. * f64::EPSILON * (1. + at.distance(Point3::ORIGIN));
+        if gap.abs() <= placed {
+            on.insert(u.start().id());
+            continue;
+        }
+        if !straight(u) || !straight(before) {
+            if gap.abs() <= zone {
+                return None;
+            }
+            continue;
+        }
+        // Where the plane crosses the side to the corner beside this one.
+        let crossing = |far: Point3| {
+            let other = off(far);
+            (gap * other < 0.).then(|| at + (far - at) * (gap / (gap - other)))
+        };
+        let cuts = [before.start().point(), u.end().point()].map(crossing);
+        let near = if gap < 0. {
+            let ruling = -gap / cos;
+            ruling <= zone + placed
+                || cuts.iter().flatten().any(|x| {
+                    // The wall's piece left there is a right triangle, no wider than its height.
+                    let along = x.distance(at);
+                    along <= zone + placed
+                        || -gap <= 0.5 * zone
+                            && ruling * along <= zone * fmath::hypot(ruling, along)
+                })
+        } else {
+            matches!(cuts, [Some(a), Some(b)] if a.distance(b) <= zone + placed)
+        };
+        if near {
+            if gap.abs() > 0.5 * zone {
+                return None;
+            }
+            snapped = snapped.max(gap.abs());
+            on.insert(u.start().id());
+        }
+    }
+    Some((on, snapped))
 }
 
 fn plan(
@@ -22,6 +110,7 @@ fn plan(
     cap: FaceId,
     plane: &Surface,
     zone: f64,
+    near: Near,
     mut tick: impl FnMut() -> Result<(), LocalError>,
 ) -> Result<Option<Plan>, LocalError> {
     let Some(top) = body.face(cap) else {
@@ -33,7 +122,17 @@ fn plan(
     let Some(sign) = out_side(body, cap)? else {
         return Ok(None);
     };
-    let axis = p.frame().z().as_vec() * sign;
+    // An end that slants already is no square section: the way of the rulings is the other end's.
+    let axis = match near {
+        Near::Left => p.frame().z().as_vec() * sign,
+        Near::Taken => match other_end(body, top) {
+            Some(end) => match (end.surface(), out_side(body, end.id())?) {
+                (Surface::Plane(r), Some(s)) => r.frame().z().as_vec() * -s,
+                _ => return Ok(None),
+            },
+            None => return Ok(None),
+        },
+    };
     let normal = q.frame().z().as_vec() * sign;
     let point = q.frame().origin();
     let cos = normal.dot(axis);
@@ -71,12 +170,13 @@ fn plan(
     let Some((base, height)) = fixed else {
         return Ok(None);
     };
-    if height <= zone {
+    if near == Near::Left && height <= zone {
         return Ok(None);
     }
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
     let mut contact = false;
+    let mut arcs = false;
     let mut lids = BTreeSet::new();
     for lid in [base, top] {
         let mut adj = BTreeSet::new();
@@ -136,8 +236,19 @@ fn plan(
             let roundoff = 64.
                 * f64::EPSILON
                 * (1. + (e.start().point() - point).length() + (e.end().point() - point).length());
+            let straight = matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            );
+            arcs |= !straight;
             for gap in [lo, hi] {
                 if gap.abs() <= zone {
+                    if straight && near == Near::Taken {
+                        continue;
+                    }
                     if gap.abs() > roundoff {
                         return Ok(None);
                     }
@@ -151,7 +262,31 @@ fn plan(
             return Ok(None);
         }
     }
-    if low >= -zone || high < -zone || (contact && high > zone) {
+    let (on, snapped) = match near {
+        Near::Left => (None, 0.),
+        Near::Taken => {
+            let off = |p: Point3| (p - point).dot(normal);
+            let Some((on, snapped)) = corners_on(base, off, cos, zone) else {
+                return Ok(None);
+            };
+            if !arcs {
+                let under = base
+                    .uses()
+                    .filter(|u| !on.contains(&u.start().id()) && off(u.start().point()) < 0.)
+                    .count();
+                if under == 0 {
+                    return Err(super::MoveRefusal::NoSolid { faces: vec![cap] }.into());
+                }
+                if under == base.uses().count() {
+                    return Ok(None);
+                }
+            } else if low >= 0. {
+                return Err(super::MoveRefusal::NoSolid { faces: vec![cap] }.into());
+            }
+            (Some(on), snapped)
+        }
+    };
+    if (on.is_none() || arcs) && (low >= -zone || high < -zone || (contact && high > zone)) {
         return Ok(None);
     }
     for e in body.edges().filter(|e| !lids.contains(&e.id())) {
@@ -166,13 +301,15 @@ fn plan(
         normal,
         point,
         axis,
+        on,
+        snapped,
     }))
 }
 
 use scx_brep::{Draft, EdgeGeom, EdgeId, Origin, VertexId, VertexRecord};
 use scx_curve::Line;
 use scx_num::{extent1d::Extent1d, frame::Sense};
-use std::collections::BTreeMap;
+use std::{cmp::Ordering, collections::BTreeMap};
 type Path = Vec<(EdgeId, Sense)>;
 
 fn vertex(d: &Draft, v: VertexId) -> Option<Point3> {
@@ -233,29 +370,44 @@ fn put(
 fn wall_of(body: &Brep, e: EdgeId, lid: FaceId) -> Option<FaceId> {
     body.edge(e)?.fins().find(|f| f.face != lid).map(|f| f.face)
 }
-struct Cut {
+struct Cut<'a> {
     n: Vec3,
     o: Point3,
     zone: f64,
+    on: Option<&'a BTreeSet<VertexId>>,
 }
-impl Cut {
+impl Cut<'_> {
     fn off(&self, p: Point3) -> f64 {
         (p - self.o).dot(self.n)
     }
-    fn interval(&self, c: &Curve, iv: Extent1d) -> Option<Vec<Extent1d>> {
+    /// The side of the plane a corner of the fixed end is on: under it, on it or past it.
+    fn side(&self, v: Vertex<'_>) -> Ordering {
+        let off = self.off(v.point());
+        let on = match self.on {
+            Some(on) => on.contains(&v.id()),
+            None => off.abs() <= self.zone,
+        };
+        if on {
+            Ordering::Equal
+        } else {
+            off.total_cmp(&0.)
+        }
+    }
+    fn interval(&self, c: &Curve, iv: Extent1d, sides: [Ordering; 2]) -> Option<Vec<Extent1d>> {
         let a = iv.min();
         let b = iv.max();
         let z = self.zone;
         let mut knots = vec![a, b];
         match c {
             Curve::Line(_) => {
-                let (x, y) = (self.off(c.point(a)), self.off(c.point(b)));
-                if x.abs() <= z && y.abs() <= z {
+                if !sides.contains(&Ordering::Less) {
                     return Some(vec![]);
                 }
-                if (x > z && y < -z) || (y > z && x < -z) {
-                    knots.push(a + (b - a) * x / (x - y));
+                if !sides.contains(&Ordering::Greater) {
+                    return Some(vec![iv]);
                 }
+                let (x, y) = (self.off(c.point(a)), self.off(c.point(b)));
+                knots.push(a + (b - a) * x / (x - y));
             }
             Curve::Circle(r) => {
                 let f = r.frame();
@@ -300,7 +452,8 @@ fn direct(
     body: &Brep,
     cap: FaceId,
     plane: &Surface,
-    pl: &Plan,
+    (pl, near): (&Plan, Near),
+    pinched: &mut bool,
     cx: &Cx<'_>,
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<(Brep, scx_brep::Changes, BTreeSet<FaceId>)> {
@@ -320,6 +473,7 @@ fn direct(
         n,
         o: pl.point,
         zone: body.resolution().zone().mm(),
+        on: pl.on.as_ref(),
     };
     let z = cut.zone;
     let project = |p: Point3| p - axis * (cut.off(p) / dot);
@@ -374,14 +528,14 @@ fn direct(
         if (b.point() - a.point()).cross(axis).length() > z {
             return None;
         }
-        let off = cut.off(a.point());
-        if off > z {
-            continue;
-        }
-        if off.abs() <= z {
-            d.merge_vertex(b.id(), a.id())?;
-            pillars.insert(a.id(), (a.id(), None));
-            continue;
+        match cut.side(a) {
+            Ordering::Greater => continue,
+            Ordering::Equal => {
+                d.merge_vertex(b.id(), a.id())?;
+                pillars.insert(a.id(), (a.id(), None));
+                continue;
+            }
+            Ordering::Less => {}
         }
         let dst = project(a.point());
         d.vertex_mut(b.id())?.point = dst;
@@ -414,7 +568,7 @@ fn direct(
         else {
             return None;
         };
-        let mut ranges = cut.interval(c, *iv)?;
+        let mut ranges = cut.interval(c, *iv, [cut.side(e.start()), cut.side(e.end())])?;
         let seam = if let (Curve::Circle(r), Surface::Cylinder(_)) = (c, wall.surface()) {
             let f = r.frame();
             let x = cut.n.dot(f.x().as_vec());
@@ -550,16 +704,19 @@ fn direct(
                     j > 0,
                 )?
             };
-            let te = put(
-                &mut d,
-                other,
+            // A corner taken onto the plane is not where the moved side ends.
+            let upper = if pl.snapped > 0. && matches!(q, Curve::Line(_)) {
+                EdgeShape::Curve {
+                    curve: Curve::Line(Line::through(vertex(&d, a.1)?, vertex(&d, b.1)?).ok()?),
+                    interval: Extent1d::new(0., 1.)?,
+                }
+            } else {
                 EdgeShape::Curve {
                     curve: q.clone(),
                     interval: ivl.translated(shift.by())?,
-                },
-                [a.1, b.1],
-                j > 0,
-            )?;
+                }
+            };
+            let te = put(&mut d, other, upper, [a.1, b.1], j > 0)?;
             if outside.contains(&e.id()) {
                 outer.insert(be);
             }
@@ -623,7 +780,11 @@ fn direct(
     let mut contact = vec![];
     for (v, k) in ends {
         tick()?;
-        if k == 0 && cut.off(vertex(&d, v)?).abs() <= z {
+        let touches = match cut.on {
+            Some(on) => on.contains(&v),
+            None => cut.off(vertex(&d, v)?).abs() <= z,
+        };
+        if k == 0 && touches {
             contact.push((vertex(&d, v)? - pl.point).dot(tangent));
         }
         if k != 0 {
@@ -641,11 +802,16 @@ fn direct(
         tick()?;
         let i = contact.partition_point(|&x| x < left.0 - z);
         if contact.get(i).is_some_and(|&x| x <= right.0 + z) {
+            *pinched = true;
             return None;
         }
         let (_, a, sa) = left;
         let (_, b, sb) = right;
         if sa + sb != 0 || sa.abs() != 1 {
+            return None;
+        }
+        // The tip of a sharp corner, cut off narrower than the resolution.
+        if near == Near::Taken && right.0 - left.0 <= z {
             return None;
         }
         let id = if sa < 0 {
@@ -777,6 +943,9 @@ fn direct(
             d.remove_vertex(v.id())?;
         }
     }
+    if let Some(removed) = sliver(body, base, pl) {
+        d.note_removed(removed);
+    }
     if groups.len() > 1 && d.split_lumps().ok()? != groups.len() - 1 {
         return None;
     }
@@ -803,6 +972,17 @@ pub fn clip_end(
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<Option<Done<Moved>>, LocalError> {
+    clipped(body, cap, plane, Near::Left, cx, budget)
+}
+
+fn clipped(
+    body: &Brep,
+    cap: FaceId,
+    plane: &Surface,
+    near: Near,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Done<Moved>>, LocalError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(LocalRefusal::OtherDocument.into());
     }
@@ -814,15 +994,20 @@ pub fn clip_end(
             .charge(1)
             .map_err(|_| LocalError::from(MoveUnsupported::ClipBudget { face: cap }))
     };
-    let Some(pl) = plan(body, cap, plane, cx.doc.resolution().zone().mm(), &mut tick)? else {
+    let zone = cx.doc.resolution().zone().mm();
+    let Some(pl) = plan(body, cap, plane, zone, near, &mut tick)? else {
         return Ok(None);
     };
     let mut halt = Ok(());
-    let built = direct(body, cap, plane, &pl, cx, &mut || {
+    let mut pinched = false;
+    let built = direct(body, cap, plane, (&pl, near), &mut pinched, cx, &mut || {
         halt = tick();
         halt.as_ref().ok().copied()
     });
     halt?;
+    if pinched {
+        return Err(super::MoveRefusal::Touches { faces: vec![cap] }.into());
+    }
     let (made, changes, tips) = built.ok_or(MoveUnsupported::ClipSection { face: cap })?;
     let ids = made.faces().map(scx_brep::Face::id).collect();
     let read = tips
@@ -832,142 +1017,154 @@ pub fn clip_end(
 
     crate::replace::loops_hold_read(body, &made, &ids, &read, cx.stop)?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    Ok(Some(Done::new(
-        made,
-        changes,
-        Report::empty(budget.used() - start),
-    )))
+    let mut done = Done::new(made, changes, Report::empty(budget.used() - start));
+    done.report.closed = used_up(body, cap, pl.fixed, &done.changes.faces.removed);
+    Ok(Some(done))
 }
 
-/// A right prism with a strictly convex polygon for its section. A
-/// clipping line can then remove just one connected chain of walls.
-/// The end clipper checks the rulings and all adjacencies before editing.
-fn polygon_base<'a>(
-    body: &'a Brep,
-    cap: FaceId,
-    axis: Vec3,
-    cx: &Cx<'_>,
-) -> Result<Option<scx_brep::Face<'a>>, LocalError> {
-    let mut fixed = None;
-    for face in body.faces().filter(|f| f.id() != cap) {
-        cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        let Surface::Plane(r) = face.surface() else {
-            return Ok(None);
+/// The walls `gone` from between the end `cap` and the fixed end `base`, as closures: one for
+/// each run of them. A turn has no travel distance in mm.
+fn used_up(body: &Brep, cap: FaceId, base: FaceId, gone: &[FaceId]) -> Vec<Closure> {
+    let used = gone.iter().filter_map(|&face| {
+        // The warning reads the place on the finished body, the nearest to the wall's own foot.
+        let foot = body
+            .face(face)?
+            .uses()
+            .find(|u| u.edge().fins().any(|x| x.face == base))?
+            .edge()
+            .middle()?;
+        let used = UsedUp {
+            face,
+            at: [foot.x, foot.y, foot.z].map(Mm::new),
+            met: vec![cap, base],
+            asked: None,
         };
-        let normal = r.frame().z().as_vec();
-        if axis.dot(normal).abs() < 1e-12 {
-            continue;
-        }
-        if axis.cross(normal).length() >= 1e-12 || fixed.replace(face).is_some() {
-            return Ok(None);
-        }
+        Some((used, 0.))
+    });
+    let mut closed = Closure::events(body, used.collect(), body.resolution().zone().mm());
+    for c in &mut closed {
+        c.after = None;
     }
-    let Some(base) = fixed else {
-        return Ok(None);
-    };
-    if base.loops().len() != 1 {
-        return Ok(None);
-    }
-    let mut turn = None;
-    for u in base.uses() {
-        cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        if !matches!(
-            u.edge().shape(),
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-        ) {
-            return Ok(None);
-        }
-        let (a, b) = (u.start().point(), u.end().point());
-        let cross = (b - a).cross(u.next().end().point() - b).dot(axis);
-        if cross == 0. || turn.replace(cross > 0.).is_some_and(|s| s != (cross > 0.)) {
-            return Ok(None);
-        }
-    }
-    Ok(Some(base))
+    closed
 }
 
-/// A single end turned or drafted far enough to lose a whole wall.
-/// The height over each base edge is affine, so both endpoints must
-/// be at or beyond the new plane. Leave ordinary edits and uncertain
-/// contacts to their usual routes.
+/// The one face with no edge on `top`, where there is one.
+fn other_end<'a>(body: &'a Brep, top: scx_brep::Face<'a>) -> Option<scx_brep::Face<'a>> {
+    let beside: BTreeSet<FaceId> = top
+        .uses()
+        .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>())
+        .collect();
+    let mut apart = body
+        .faces()
+        .filter(|f| f.id() != top.id() && !beside.contains(&f.id()));
+    let end = apart.next()?;
+    apart.next().is_none().then_some(end)
+}
+
+/// What taking corners onto the plane may have moved of the volume: over the whole end, whose
+/// area is no more than a circle's of the same length round, by the farthest a corner stood off.
+fn sliver(body: &Brep, base: scx_brep::Face<'_>, pl: &Plan) -> Option<Removed> {
+    if pl.snapped == 0. {
+        return None;
+    }
+    let mut round = 0.;
+    for u in &base.record().loops.first()?.uses {
+        let e = body.edge(u.edge)?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        round += match curve {
+            Curve::Circle(c) => c.radius().mm() * interval.length(),
+            _ => e.start().point().distance(e.end().point()),
+        };
+    }
+    let area = round * round / (4. * core::f64::consts::PI) / pl.normal.dot(pl.axis);
+    Some(Removed {
+        how: Removal::Collapsed,
+        area,
+        bound: area * pl.snapped,
+        owed: None,
+    })
+}
+
+/// The one end of a right prism turned or drafted until it reaches the other end, or past it:
+/// the prism clipped by the plane asked for (#741). Said from the plane and the corners before
+/// anything is built: an end under which every ruling keeps more than the resolution is the
+/// replacement's; one that reaches a corner of the other end or passes it is made here, whether it
+/// takes off whole walls or only a corner. `None` for a body that is no such prism, and where
+/// [`corners_on`] says that no record holds what is left.
+///
+/// A corner beside which less than the resolution is left is on the plane ([`corners_on`]), with
+/// a [`WarningKind::FeatureRemoved`] warning and a record. Walls with nothing left are in the
+/// report as closures, one for each run of them.
+///
+/// perf: any other move or draft of one plane face pays a count of the faces, and a
+/// prism's the distance of each corner from the plane.
 pub(crate) fn closing_end(
     body: &Brep,
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    use scx_brep::op::{Closure, Mm, UsedUp};
-
     let [(cap, target @ Surface::Plane(q))] = with else {
         return Ok(None);
     };
     let Some(top) = body.face(*cap) else {
         return Ok(None);
     };
-    let Surface::Plane(p) = top.surface() else {
+    if body.shells().len() != 2 || top.uses().count() + 2 != body.faces().len() {
+        return Ok(None);
+    }
+    let Some(base) = other_end(body, top) else {
         return Ok(None);
     };
-    let axis = p.frame().z().as_vec();
+    let (Surface::Plane(p), Surface::Plane(end)) = (top.surface(), base.surface()) else {
+        return Ok(None);
+    };
     let n = q.frame().z().as_vec();
     // As for parallel ends, leave a nearly square turn to replacement:
     // projecting along the rulings cannot settle the face's orientation.
-    if axis.dot(n) <= crate::replace::SQUARE
-        || axis.cross(n).length() <= 1e-12
-        || body.shells().len() != 2
-        || top.loops().len() != 1
-        || top.uses().count() + 2 != body.faces().len()
+    if p.frame().z().as_vec().dot(n) <= crate::replace::SQUARE
+        || end.frame().z().as_vec().dot(n).abs() <= crate::replace::SQUARE
+        || end.frame().z().as_vec().cross(n).length() <= 1e-12
     {
         return Ok(None);
     }
     let Some(sign) = out_side(body, *cap)? else {
         return Ok(None);
     };
-    let Some(base) = polygon_base(body, *cap, axis, cx)? else {
-        return Ok(None);
-    };
-    let off = |x: Point3| (x - q.frame().origin()).dot(n) * sign;
+    let own: BTreeSet<VertexId> = top.uses().map(|u| u.start().id()).collect();
     let zone = body.resolution().zone().mm();
-    if !base
-        .uses()
-        .any(|u| off(u.start().point()) >= -zone && off(u.end().point()) >= -zone)
+    let reached = |x: Point3| (x - q.frame().origin()).dot(n) * sign >= -zone;
+    let round = top.uses().any(|u| {
+        let shape = u.edge().shape();
+        matches!(shape, EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
+    });
+    // An arc can reach past its ends: the clipper reads how far.
+    if !round
+        && !body
+            .vertices()
+            .any(|v| !own.contains(&v.id()) && reached(v.point()))
     {
         return Ok(None);
     }
-    if body.vertices().all(|v| off(v.point()) > zone) {
-        return Err(super::MoveRefusal::NoSolid { faces: vec![*cap] }.into());
-    }
     let mut budget = cx.budget();
-    let clipped = clip_end(body, *cap, target, cx, &mut budget);
+    let made = clipped(body, *cap, target, Near::Taken, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    let Ok(Some(mut done)) = clipped else {
+    let Ok(Some(mut done)) = made else {
         cx.scratch.note_unreported(budget.used());
-        return clipped;
+        return made;
     };
-    // Read the common edge on the finished body and the consumed
-    // walls from its history. A turn has no travel distance in mm.
-    let at = done
-        .body
-        .face(*cap)
-        .and_then(|f| {
-            f.uses()
-                .find(|u| u.edge().fins().any(|fin| fin.face == base.id()))
-        })
-        .and_then(|u| u.edge().middle())
-        .ok_or(MoveUnsupported::ClipSection { face: *cap })?;
-    let faces = done
-        .changes
-        .faces
-        .removed
-        .iter()
-        .map(|&face| UsedUp {
-            face,
-            at: [at.x, at.y, at.z].map(Mm::new),
-            met: vec![*cap, base.id()],
-            asked: None,
-        })
-        .collect();
-    done.report.closed.push(Closure { faces, after: None });
+    if done.body.lumps().count() > 1 {
+        cx.scratch.note_unreported(budget.used());
+        return Err(super::MoveRefusal::Separates { faces: vec![*cap] }.into());
+    }
+    if done.body.removed().len() > body.removed().len() {
+        done.report.warnings.push(Warning {
+            entity: Entity::Face(*cap),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        });
+    }
     Ok(Some(done))
 }
