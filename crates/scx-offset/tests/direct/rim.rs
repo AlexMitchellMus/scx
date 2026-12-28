@@ -46,6 +46,183 @@ fn volume(h: f64, lands: [f64; 2]) -> f64 {
     core::f64::consts::PI * (100. * h - loss)
 }
 
+// At distance d between the axes the final contact of a 45-degree
+// land of width w is at depth w + d, not w. Until then, integrate
+// the overlap of the cylindrical and conical disks in each section.
+#[test]
+fn two_partial_lands_end_at_their_last_generators() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 0.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let caps = ends.map(|id| off.changes.faces.kept(id)[0]);
+    let b = off.body;
+    for (depth, expected) in [
+        (0.499, 5027.176563390297),
+        (0.5, 5026.548245743669),
+        (0.501, 5025.919927212951),
+    ] {
+        let mut ids = caps;
+        for _ in 0..2 {
+            ids.reverse();
+            let result = direct::move_faces(&b, &ids, Motion::Offset(mm(-depth)), cx).unwrap();
+            let gone = depth >= 0.5;
+            assert_eq!(result.body.faces().len(), if gone { 3 } else { 5 });
+            assert!((valid(&result.body, cx) - expected).abs() < 1e-7);
+            no_tool(&result.changes);
+            for f in b.faces() {
+                let lost = gone && matches!(f.surface(), Surface::Cone(_));
+                assert_eq!(result.changes.faces.kept(f.id()).is_empty(), lost);
+            }
+            assert_eq!(result.report.warnings.len(), if gone { 2 } else { 0 });
+            for w in &result.report.warnings {
+                let WarningKind::FaceUsedUp {
+                    after: Some(after), ..
+                } = w.kind
+                else {
+                    panic!("{w:?}");
+                };
+                assert!((after.mm() - 0.5).abs() < 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_one_end_off_a_partial_land_keeps_the_opposite_trim() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 0.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let [lo, hi] = ends.map(|id| off.changes.faces.kept(id)[0]);
+    let b = off.body;
+    let before = valid(&b, cx);
+    for (cap, other, dz) in [(lo, hi, 0.5), (hi, lo, -0.7)] {
+        let mut full = PlainCx::new();
+        let motion = Motion::Translate(Vec3::Z * dz);
+        let cut = direct::move_faces(&b, &[cap], motion, &mut full.cx(&doc)).unwrap();
+        assert_eq!(cut.report.work, full.charged());
+        no_tool(&cut.changes);
+        for id in [cap, wall(&b), other] {
+            assert_eq!(cut.changes.faces.kept(id), [id]);
+        }
+        for edge in b.edges().filter(|e| {
+            e.ends().iter().all(|&v| {
+                let z = b.vertex(v).unwrap().point().z;
+                if cap == lo { z > 16. } else { z < 1. }
+            })
+        }) {
+            assert_eq!(
+                edge.geometry(),
+                cut.body.edge(edge.id()).unwrap().geometry()
+            );
+        }
+        let area = 100. * core::f64::consts::PI;
+        let want = (before + area * 17.) / 2. - dz.abs() * area;
+        assert_eq!(cut.body.faces().len(), 4);
+        assert!((valid(&cut.body, cx) - want).abs() < 1e-7);
+        // The pair search takes a share of what is left, so a smaller grant can also do with less work. It is the
+        // same body then, or `Exhausted`.
+        let work = cut.report.work;
+        for grant in [
+            0,
+            1,
+            work / 8,
+            work / 2,
+            work - 1,
+            work,
+            2 * work,
+            16 * work,
+        ] {
+            let mut short = PlainCx::with_budget(grant);
+            match direct::move_faces(&b, &[cap], motion, &mut short.cx(&doc)) {
+                Ok(done) => {
+                    assert!(grant > work / 2, "{grant}");
+                    assert!(done.report.work <= work.min(grant), "{grant}");
+                    assert!(scx_brep::op::deferred(&done.body).is_empty());
+                    assert_eq!(done.report.warnings, cut.report.warnings);
+                    assert_eq!(done.body.faces().len(), 4);
+                    assert!((valid(&done.body, cx) - want).abs() < 1e-7);
+                }
+                Err(e) => {
+                    assert_eq!(
+                        e.kind(),
+                        scx_num::error::ErrorKind::Exhausted,
+                        "{grant}: {e:?}"
+                    );
+                    assert!(grant < 16 * work);
+                }
+            }
+        }
+        let again = direct::move_faces(&cut.body, &[other], Motion::Offset(mm(-0.6)), cx).unwrap();
+        assert_eq!(again.body.faces().len(), 3);
+        assert!((valid(&again.body, cx) - area * (16.4 - dz.abs())).abs() < 1e-7);
+    }
+}
+
+/// The bevel goes with its last piece only where that is thinner than the resolution, measured
+/// along its slope at the widest. The wall's axis stands 0.3 off, so the end takes the last of the
+/// bevel along when it is 0.5 in; `left` of it remains at `0.5 - left / sqrt 2`. A piece as wide as
+/// the resolution may be refused, but never dropped.
+#[test]
+fn the_last_of_a_partial_bevel_goes_only_below_the_resolution() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 0.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let area = 100. * core::f64::consts::PI;
+    // The other end's bevel takes away the same as this one did.
+    let half = (valid(&off.body, cx) + area * 17.) / 2.;
+    for cap in ends.map(|id| off.changes.faces.kept(id)[0]) {
+        for (left, faces) in [
+            (2e-5, Some(5)),
+            (1e-5, None),
+            (9e-6, Some(4)),
+            (1e-9, Some(4)),
+        ] {
+            let depth = 0.5 - left / 2_f64.sqrt();
+            let got = direct::move_faces(&off.body, &[cap], Motion::Offset(mm(-depth)), cx);
+            let Some(faces) = faces else {
+                assert!(got.is_err() || got.is_ok_and(|d| d.body.faces().len() == 5));
+                continue;
+            };
+            let got = got.unwrap();
+            assert_eq!(got.body.faces().len(), faces, "{left:e}");
+            assert!((valid(&got.body, cx) - (half - depth * area)).abs() < 1e-7);
+        }
+    }
+}
+
+/// An end pushed in and far along itself in one move comes to the plane it was asked to, and the
+/// bevel it passes is gone, as without the way along.
+#[test]
+fn an_end_pushed_along_itself_too_passes_the_last_of_the_bevel() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 1_099_511_627_776.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let area = 100. * core::f64::consts::PI;
+    let half = (valid(&off.body, cx) + area * 17.) / 2.;
+    let cap = off.changes.faces.kept(ends[0])[0];
+    for along in [0., 1_048_576., -1_099_511_627_776.] {
+        let by = Motion::Translate(Vec3::new(along, 0., 0.7));
+        let got = direct::move_faces(&off.body, &[cap], by, cx).unwrap();
+        assert_eq!(got.body.faces().len(), 4, "{along}");
+        let low = got.body.vertices().map(|v| v.point().z);
+        let low = low.fold(f64::INFINITY, f64::min);
+        assert!((low - 0.7).abs() < 1e-9, "{along}: {low}");
+        assert!((valid(&got.body, cx) - (half - 0.7 * area)).abs() < 1e-7);
+    }
+}
+
 // Each horizontal slice is the overlap of disks of radii 10 and
 // min(9.8 + z, 9.8 + 17 - z), centres separated by the lateral travel.
 // The reference volumes integrate that lens area over the cap interval.
@@ -846,5 +1023,110 @@ fn a_wall_moved_along_itself_leaves_the_ends_where_they_stand() {
             "{along}: {z:?}"
         );
         assert!((valid(&got.body, cx) - 5_335.483_444_558_848).abs() < 1e-6);
+    }
+}
+
+/// The same bar with its seam stored as a line that starts `3 * far` below it, or above it for
+/// a line that runs down.
+fn seam_from(b: &Brep, far: f64, way: f64, cx: &Cx<'_>) -> Brep {
+    use scx_brep::EdgeShape;
+    let id = wall(b);
+    let face = b.face(id).unwrap();
+    let seam = face
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.fins().all(|f| f.face == id))
+        .unwrap();
+    let EdgeShape::Curve { curve, interval } = seam.shape() else {
+        panic!("a straight seam")
+    };
+    let scx_curve::Curve::Line(line) = curve else {
+        panic!("a straight seam")
+    };
+    let (p, q) = (line.point(interval.min()), line.point(interval.max()));
+    let (low, high) = if p.z < q.z { (p, q) } else { (q, p) };
+    assert_eq!((low.z, high.z), (0., 15.));
+    let start = Point3::new(low.x, low.y, -3. * far * way);
+    let line = scx_curve::Line::new(start, Vec3::Z * (3. * way)).unwrap();
+    let ends = if way > 0. {
+        [far, far + 5.]
+    } else {
+        [far - 5., far]
+    };
+    let up = seam.start().point().z < seam.end().point().z;
+    let ids = [seam.start().id(), seam.end().id()];
+    let ends_of = if up == (way > 0.) {
+        ids
+    } else {
+        [ids[1], ids[0]]
+    };
+    let flip = up != (way > 0.);
+    assert_eq!(face.loops().len(), 1);
+    let path: Vec<_> = face
+        .uses()
+        .map(|u| {
+            let turned = flip && u.edge().id() == seam.id();
+            let sense = if turned {
+                u.sense().reversed()
+            } else {
+                u.sense()
+            };
+            (u.edge().id(), sense)
+        })
+        .collect();
+    let mut d = b.edit();
+    let e = d.edge_mut(seam.id()).unwrap();
+    e.ends = ends_of;
+    e.shape = EdgeShape::Curve {
+        curve: scx_curve::Curve::Line(line),
+        interval: scx_num::extent1d::Extent1d::new(ends[0], ends[1]).unwrap(),
+    };
+    let fitted = d.exact_loops(face.surface(), &[path], cx.doc).unwrap();
+    d.edit_face(id, |r| r.loops = fitted).unwrap();
+    d.finish(cx.doc).unwrap().0
+}
+
+/// A seam whose line starts far off cannot be stopped on the new end: its parameters are too
+/// coarse. Such a bar is built anew, one whose line starts near keeps its far end.
+#[test]
+fn a_seam_stored_far_off_still_ends_on_the_new_cap() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock_of(15., cx);
+    let by = Motion::Translate(Vec3::new(-0.25, 0., 0.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let caps = ends.map(|id| off.changes.faces.kept(id)[0]);
+    let before = valid(&off.body, cx);
+    let area = 100. * core::f64::consts::PI;
+    let want = (before + area * 15.) / 2. - 0.5 * area;
+    for far in [0., 16_777_216., 68_719_476_736.] {
+        for way in [1., -1.] {
+            let b = seam_from(&off.body, far, way, cx);
+            for (cap, dz) in [(caps[0], 0.5), (caps[1], -0.5)] {
+                let case = format!("{far} {way} {dz}");
+                let motion = Motion::Translate(Vec3::Z * dz);
+                let cut = direct::move_faces(&b, &[cap], motion, cx).unwrap();
+                assert_eq!(cut.body.faces().len(), 4, "{case}");
+                assert!((valid(&cut.body, cx) - want).abs() < 1e-7, "{case}");
+                assert_eq!(cut.body.face(wall(&b)).is_some(), far == 0., "{case}");
+                for e in cut.body.edges() {
+                    let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                        continue;
+                    };
+                    let scx_curve::Curve::Line(line) = curve else {
+                        continue;
+                    };
+                    let ends = [interval.min(), interval.max()].into_iter().zip(e.ends());
+                    for (t, v) in ends {
+                        let at = cut.body.vertex(v).unwrap().point();
+                        // One rounding, of the height itself, however far off the line starts.
+                        let (o, d) = (line.origin(), line.direction());
+                        let short = (scx_num::eft::fma(d.z, t, o.z) - at.z).abs();
+                        assert!(short < 1e-9, "{case} {short}");
+                    }
+                }
+            }
+        }
     }
 }

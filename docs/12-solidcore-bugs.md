@@ -534,6 +534,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sheared-patch-curvature-misread`](#sheared-patch-curvature-misread): on a face whose parameters lean far along it, the round's test of the face's curvature reads a wrong curvature, the block's volume is read wrong, and a round that fits is refused.
 - [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
 - [`wall-moved-past-its-bevels-end-refused`](#wall-moved-past-its-bevels-end-refused): a bar's wall moved sideways past the narrow end of a bevel that stays is refused, though what is left is a sound solid.
+- [`end-pushed-past-an-open-bevel-refused`](#end-pushed-past-an-open-bevel-refused): a bar's end pushed in to where the last of a bevel that a moved wall had cut open is gone, or past it, is refused, though what is left is a plain end.
 - [`tapered-top-pushed-to-its-point-refused`](#tapered-top-pushed-to-its-point-refused): a tapered block's three- or five-sided top pushed out to where its walls meet, or past it, is refused `EdgeVanishes` by `offset_faces` and `transform_face`.
 - [`two-flats-moved-past-a-round-bar-refused`](#two-flats-moved-past-a-round-bar-refused): two flats of a round bar moved out together past the first contact are refused.
 - [`walls-moved-past-a-recess-at-a-ridge-refused`](#walls-moved-past-a-recess-at-a-ridge-refused): walls moved until a round notch over their edge parts into two windows, or two windows join, are refused, or give a wrong body.
@@ -5161,6 +5162,15 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_turned_top_offset_past_a_boss_t
 - scx: builds all of these at the truth, and back (PF9959, PR #695 by voki6).
 
 Evidence: scx-offset tests/direct/rim.rs `an_eccentric_wall_leaves_only_part_of_each_bevel`, `the_wall_and_the_bevels_may_each_have_a_seam_of_their_own`.
+
+### `end-pushed-past-an-open-bevel-refused`
+
+**The pin refuses to push a bar's end in past the last piece of a bevel that is off the bar's axis, though the result is a valid solid.** The bar of `wall-moved-past-its-bevels-end-refused`, its wall standing `d` off the bevel's axis; the end alone moved in by `a`. The last of the bevel is on the side where the wall stands farthest out, `a = 0.2 + d`: there the wall's whole disc lies inside the bevel, and the end is that disc.
+- The truth from there on: the bevel at the other end aside, a cylinder of radius 10 and height `17 - a`. With one bevel: 5183.6278785 at `d` 0.3, `a` 0.5.
+- The pin (e5dbdcde30, every fix on, probe): off the axis by 0.3 and by 1 it builds to 2e-5 short of that place, one bevel or two, nearly always. At the place itself, 0.001 past it, 0.2 past it and at `a = 2` it refuses all 36 moves: `PastSide`, or `EdgeVanishes` and `StageFailed` at `d` 0.1.
+- scx: builds these at the truth (PF9991, PR #714 by voki6).
+
+Evidence: scx-offset tests/direct/rim.rs `two_partial_lands_end_at_their_last_generators`, `moving_one_end_off_a_partial_land_keeps_the_opposite_trim`.
 
 ### `side-drafted-past-boss-end-refused`
 
