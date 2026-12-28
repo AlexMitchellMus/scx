@@ -175349,6 +175349,17 @@ A slit with a real gap, and a trim that crosses a line exactly at the common end
 - The pin refuses 9.9 at each of seven seam pairs.
 - Tests: scx-blend `arched_top_taken`. sampled: none. retries: none. slow-downs: none, a read of the two walls' edges where a round is off its face from the start.
 
+## PF11502 as built (12-28, PR #2380 by maxwxyz and our own tests): unequal rounds on both rims of an off-centre hole, at every seam
+
+- **The fault.** With the hole's rim 0.1 from the disc's, a seam decides which round starts off the flat. Where one did and the other did not, `overflow_first` cut the first alone, and that breaks the other's circle: `Corner`, `Interacts` or `TooTight`. Where both did, `returning_rims` asked for one radius.
+- **The author's part.** `unequal_rims_meet` (`crease.rs`), asked before the asks are parted: two rounds of two whole cylinder rims on one plane, by the sections the trim itself reads. `returning_rims` takes two radii: each round that starts off the flat reaches past the other rim, the two together leave flat at the wide end, and the disc's rail still crosses the hole.
+- **Joined with PF10717.** His limit was the radius less the resolution; it is the radius and the resolution, as for equal rounds, so that a wall as thick as the wider round builds at every seam.
+- **Table** (Sample, 9 to 16 seam pairs, either order of the picks, own closed-form integral, within 2e-5 mm3): 0.5/0.3 and 0.3/0.5 on walls from 0.01 to 0.80001; 0.5/0.05, 0.05/0.5, 0.8/0.2, 0.15/0.05 and 0.5/0.4999999 at 0.1 and 0.3; a leaning disc; a blind hole, a third hole not asked. None wrong, none main builds is lost.
+- **A round that takes the other's whole** at the narrow place (0.5 and 0.05 at 0.1) is right too: solidcore builds that one, 3136.611383, and main refused it at six of 16 seam pairs.
+- **Left**: a wall up to the resolution thinner than a radius is refused at some seams, and so is 0.8/0.2 at 0.1 with seams 200/27.6, as on main. A third blend in the same call (another hole's rim, or both rims at the bottom) leaves the pair to the seams as before. 0.05 on the disc with 0.5 in the hole is right with the rounds' own crossing left undecided by the full check at most seams (`SsiRefused`), on main too. PF11517's window beside a crossing.
+- solidcore (97225bb2a3) refuses 0.5/0.3, 0.3/0.5 and 0.15/0.05 at 9.9 and 0.5/0.3 at 9.4 at seven seam pairs: docs/12 `rounds-that-cross-beside-an-off-centre-hole-refused`.
+- Tests: scx-blend `arched_top_taken`, `crease.rs`. sampled: none. retries: none. slow-downs: a call of two unequal rounds one of which starts off a plane reads its two sections once more.
+
 ## PF10717 as built (12-28, PR #2365 by maxwxyz and our own commits): equal rounds on a wall between `r` and `2 r`
 
 - **The fault.** On such a wall the two rails cross on the flat and neither leaves it. The search for their meeting started from the nearest pair of samples, which the seams place; between the two crossings it read the pair as a touch, and the insert refused `TooLarge` with half the wall.
