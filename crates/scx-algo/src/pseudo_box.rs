@@ -76,13 +76,17 @@
 //!   which is what upstream's callers (all starting from a fresh box) got. A projection
 //!   whose box corners are not finite (a perspective eye on the view plane) fails: upstream
 //!   made a box of NaN, and `AreDisjoint` called NaN corners separated (#59).
-//!   [`PseudoBox::are_project_disjoint`] then answers `false`, "not known disjoint".
 //!   A perspective projection of a box not strictly on one side of the plane through the
 //!   eye parallel to the view plane fails too: its image is unbounded (the corners behind
 //!   the eye fold through infinity), where upstream answered a bounded box of the corners.
 //! - [`PseudoBox::are_disjoint`] answers `true` only for a gap larger than the rounding.
 //!   Upstream's limit is `SM_EFF_ZERO` at each distance from the origin, thus it called flat
 //!   boxes that cross far from the origin disjoint.
+//! - [`PseudoBox::are_project_disjoint`] does not compute the images: it tests the lines of
+//!   sight of the two boxes. Upstream compared the two projected boxes. The rounding of their
+//!   corners, and a perspective box made from a parallel projection, could show a gap between
+//!   images that overlap. An unbounded image is "not known disjoint". For a rotation, only
+//!   the heights along the axis are compared.
 //! - `IsAxisAligned`/`AreAligned` return a map of [`SignedAxis`] in place of `±1, ±2, ±3`.
 
 use scx_num::error::{Invalid, NumError, Result};
@@ -787,15 +791,146 @@ impl PseudoBox {
         self.face_normal_separates(other, limit) || other.face_normal_separates(self, limit)
     }
 
-    /// [`PseudoBox::are_disjoint`] for both boxes projected by `proj`
+    /// Whether the spans of the two boxes along `n` have a gap that [`is_clear`].
+    fn apart_along(&self, other: &Self, n: Vec3, limit: f64) -> bool {
+        let (lo, hi) = self.span_along(n);
+        let (other_lo, other_hi) = other.span_along(n);
+        is_clear((other_lo - hi).max(lo - other_hi), n, limit)
+    }
+
+    /// The least and the largest `n · (x - eye)` over the points `x` of the box.
+    fn span_from(&self, eye: Point3, n: Vec3) -> (f64, f64) {
+        let at = n.dot(eye.to_vec());
+        let (lo, hi) = self.span_along(n);
+        (lo - at, hi - at)
+    }
+
+    /// The side of the plane through `eye` across `n` that holds the whole box: `Some(true)`
+    /// for the side that `n` points to. `None` for a box that is not clear of the plane.
+    fn side_of(&self, eye: Point3, n: Vec3, limit: f64) -> Option<bool> {
+        let (lo, hi) = self.span_from(eye, n);
+        if is_clear(lo, n, limit) {
+            Some(true)
+        } else if is_clear(-hi, n, limit) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a plane through `eye` shows a gap between the images of the two boxes. The
+    /// planes tried hold an edge of this box and are turned a little to `other`. `facing` says
+    /// that the two boxes are on one side of the plane through `eye` across `normal`. If so,
+    /// the images are apart when a tried plane has the boxes on its two sides. If not, the
+    /// images are apart when the boxes are on one side of it.
+    fn edge_separates(
+        &self,
+        other: &Self,
+        eye: Point3,
+        normal: Vec3,
+        facing: bool,
+        limit: f64,
+    ) -> bool {
+        let [b0, b1, b2] = self.basis.vectors;
+        let [r0, r1, r2, r3, r4, r5, _, r7] = self.corners().map(|c| c - eye);
+        // the ends of `other` nearest to and farthest from the plane through the eye across `n`
+        let ends = |n: Vec3| {
+            let (lo, hi) = other.span_from(eye, n);
+            if lo > 0.0 { (lo, hi) } else { (hi, lo) }
+        };
+        let (_, depth) = ends(normal);
+        [
+            (r0, b0),
+            (r3, b0),
+            (r4, b0),
+            (r7, b0),
+            (r0, b1),
+            (r1, b1),
+            (r4, b1),
+            (r5, b1),
+            (r0, b2),
+            (r1, b2),
+            (r2, b2),
+            (r3, b2),
+        ]
+        .into_iter()
+        .any(|(r, b)| {
+            let n = r.cross(b);
+            let (gap, end) = ends(n);
+            // The two ends have one sign if the plane does not cut `other`. It touches this
+            // box. In the image, half of the gap comes on each side of the turned plane.
+            gap * end > 0.0 && {
+                let n = n - normal * (0.5 * gap / depth);
+                match (self.side_of(eye, n, limit), other.side_of(eye, n, limit)) {
+                    (Some(s), Some(t)) => (s == t) != facing,
+                    _ => false,
+                }
+            }
+        })
+    }
+
+    /// Whether the images of the two boxes under `proj` have a gap between them
     /// (`AreProjectDisjoint`; `AreDisjoint` with a projection normal is the
-    /// [`Projection::Parallel`] case through the origin). `false` when either projection
-    /// fails.
+    /// [`Projection::Parallel`] case). `true` is a proven gap. `false` says only that no gap
+    /// larger than the rounding was found.
+    ///
+    /// The images are not computed: the rounding of a projected corner grows with the
+    /// distance of the plane. Two points have one image exactly when one line of sight holds
+    /// them, thus the test is on the boxes, and the distance of the plane does not matter:
+    /// - [`Projection::Parallel`]: the spans of the boxes along an `n = normal × b` have a
+    ///   gap, where `b` is a basis vector of a box. A step along `normal` keeps `n · x`.
+    /// - [`Projection::Perspective`]: a plane through the eye has the images on its two
+    ///   sides. Each box must be on one side of the plane through the eye parallel to the
+    ///   view plane, because its image is unbounded otherwise. An eye on the view plane has
+    ///   no images, and gives `false`.
+    /// - [`Projection::Rotation`]: the spans of the boxes along the axis have a gap. A turn
+    ///   about the axis keeps the height along it. Boxes that are apart only in their
+    ///   distances from the axis give `false`.
+    ///
+    /// # The limit
+    ///
+    /// Let `u = 2^-53`, and let `m` be the sum of the largest `|end|` of the six intervals
+    /// and, for a perspective, of the largest `|coordinate|` of the eye. For an `n` with no
+    /// coordinate above 1, the errors of a gap are:
+    /// - `11 u m` for the spans, and `2 u m` for their difference;
+    /// - `3 u m` for the rounding of `normal × b`, because a step along `normal` from one box
+    ///   to the other is not longer than `m`. The rounding of `n` does not matter for a
+    ///   perspective, because the test is good for each plane through the eye;
+    /// - `12 u` times the coordinate of the eye for `n · eye` and the difference with it. The
+    ///   same limit, for the vector from the eye to `point`, tells an eye on the view plane.
+    ///
+    /// The sum is at most `16 u m`. The limit is `64 u m`, or `EFF_ZERO` where that is larger.
+    /// The rest is for the rounding of the boxes themselves, as in
+    /// [`PseudoBox::are_disjoint`].
     #[must_use]
     pub fn are_project_disjoint(&self, other: &Self, proj: &Projection) -> bool {
-        match (self.project_to_plane(proj), other.project_to_plane(proj)) {
-            (Ok(this), Ok(that)) => this.are_disjoint(&that),
-            _ => false,
+        let reach = self.reach() + other.reach();
+        let limit = |size: f64| EFF_ZERO.max(32.0 * f64::EPSILON * size);
+        match *proj {
+            Projection::Parallel { normal, .. } => {
+                let [a0, a1, a2] = self.basis.vectors;
+                let [b0, b1, b2] = other.basis.vectors;
+                [a0, a1, a2, b0, b1, b2]
+                    .into_iter()
+                    .any(|b| self.apart_along(other, normal.cross(b), limit(reach)))
+            }
+            Projection::Perspective { point, normal, eye } => {
+                let to_plane = point - eye;
+                let depth = normal.dot(to_plane).abs();
+                let seen = is_clear(depth, *normal, limit(to_plane.max_dimension()));
+                let limit = limit(reach + eye.max_dimension());
+                match (
+                    self.side_of(eye, *normal, limit),
+                    other.side_of(eye, *normal, limit),
+                ) {
+                    (Some(s), Some(t)) if seen => {
+                        self.edge_separates(other, eye, *normal, s == t, limit)
+                            || other.edge_separates(self, eye, *normal, s == t, limit)
+                    }
+                    _ => false,
+                }
+            }
+            Projection::Rotation { axis, .. } => self.apart_along(other, *axis, limit(reach)),
         }
     }
 
@@ -1094,6 +1229,13 @@ impl PseudoBox {
         }
         Extent3d::hull(self.corners())
     }
+}
+
+/// Whether `gap`, a difference of values `n · x`, is larger than its rounding: `limit` is for
+/// an `n` with no coordinate above 1. An infinite gap is an overflow and proves nothing. A
+/// NaN fails the two comparisons.
+fn is_clear(gap: f64, n: Vec3, limit: f64) -> bool {
+    gap < f64::INFINITY && gap >= limit * n.max_dimension().max(1.0)
 }
 
 const fn axis_index(axis: Axis) -> usize {

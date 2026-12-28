@@ -217,6 +217,143 @@ fn a_small_gap_near_the_origin_is_told_and_an_overflow_is_not() {
     }
 }
 
+/// Lines of sight that go through the two boxes, in numbers with no rounding: the images have
+/// a common point at each place of the plane. The parallel step (1, 2, 0) goes from
+/// (-1, 1, 0) to (0, 3, 0). Seen from the origin, the second box of the perspective pair is
+/// the first one times 2. A quarter turn about z takes the first box of the last pair into
+/// the second one. `bug:projected-boxes-called-disjoint`.
+#[test]
+fn boxes_on_one_line_of_sight_are_not_project_disjoint() {
+    let boxed = |lo, hi| box_of(BoxBasis::AXES, lo, hi);
+    let axis = |x, y, z| Vec3::new(x, y, z).normalized().unwrap();
+    let (a, b) = (
+        boxed([-1.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+        boxed([-1.0, 3.0, 0.0], [1.0, 4.0, 1.0]),
+    );
+    for k in [0.0, 1e4, 2e4, 1e5, 1e7] {
+        let proj = Projection::Parallel {
+            point: Point3::new(2.0 * k, -k, 0.0),
+            normal: axis(1.0, 2.0, 0.0),
+        };
+        assert!(!a.are_project_disjoint(&b, &proj), "{k}");
+        assert!(!b.are_project_disjoint(&a, &proj), "{k}");
+    }
+    let (a, b) = (
+        boxed([10.0, 0.0, 10.0], [11.0, 1.0, 11.0]),
+        boxed([20.0, 0.0, 20.0], [22.0, 2.0, 22.0]),
+    );
+    for z in [1.0, 10.0, -5.0] {
+        let proj = Projection::Perspective {
+            point: Point3::new(0.0, 0.0, z),
+            normal: axis(0.0, 0.0, 1.0),
+            eye: Point3::ORIGIN,
+        };
+        assert!(!a.are_project_disjoint(&b, &proj), "{z}");
+        assert!(!b.are_project_disjoint(&a, &proj), "{z}");
+    }
+    let (a, b) = (
+        boxed([2.0, 0.0, 0.0], [3.0, 1.0, 1.0]),
+        boxed([-1.0, 2.0, 0.0], [0.0, 3.0, 1.0]),
+    );
+    let proj = Projection::Rotation {
+        point: Point3::ORIGIN,
+        axis: axis(0.0, 0.0, 1.0),
+        x_axis: axis(1.0, 0.0, 0.0),
+    };
+    assert!(!a.are_project_disjoint(&b, &proj) && !b.are_project_disjoint(&a, &proj));
+    let above = boxed([-1.0, 2.0, 1.5], [0.0, 3.0, 2.0]);
+    assert!(a.are_project_disjoint(&above, &proj) && above.are_project_disjoint(&a, &proj));
+}
+
+/// Random boxes with their centres on one line of sight have a common image. After a move
+/// that is longer than the sum of the half diagonals (2.24 each), square to the parallel
+/// direction, the images are apart. For the perspective, a box at the distance 10 from the
+/// eye is in a cone with the half angle asin(0.224), about 13 degrees. The images are apart
+/// if the angle between the lines to the centres is 30 degrees.
+#[test]
+fn project_disjoint_tells_common_images_from_clear_gaps() {
+    let mut rng = Rng::new(0x51de);
+    for size in [0.0, 1e3, 1e5, 1e6] {
+        for case in 0..2000 {
+            let boxed = |rng: &mut Rng, c: Vec3, scale: f64| {
+                let [x, y, z] = random_frame(rng);
+                let basis = BoxBasis::new(*x, *y, *z).unwrap();
+                box_about(basis, c.to_point(), [scale, 2.0 * scale, 0.0])
+            };
+            let told = |a: &PseudoBox, b: &PseudoBox, proj: Projection, apart: bool| {
+                assert_eq!(
+                    [
+                        a.are_project_disjoint(b, &proj),
+                        b.are_project_disjoint(a, &proj)
+                    ],
+                    [apart; 2],
+                    "size {size}, case {case}: {a:?} {b:?} {proj:?}"
+                );
+            };
+            let [n, across, _] = random_frame(&mut rng);
+            let eye = random_vec(&mut rng, size);
+            let point = random_vec(&mut rng, 1e6).to_point();
+            let a = boxed(&mut rng, eye + *n * 10.0, 1.0);
+            let step = eye + *n * (10.0 * rng.next_signed_unit());
+            let parallel = Projection::Parallel { point, normal: n };
+            told(&a, &boxed(&mut rng, step, 1.0), parallel, false);
+            told(
+                &a,
+                &boxed(&mut rng, step + *across * 4.5, 1.0),
+                parallel,
+                true,
+            );
+            let perspective = Projection::Perspective {
+                point,
+                normal: (*n + *across * 0.3).normalized().unwrap(),
+                eye: eye.to_point(),
+            };
+            let turned = *n * 0.75_f64.sqrt() + *across * 0.5;
+            for far in [20.0, 5.0, -10.0] {
+                let scale = f64::abs(far) / 10.0;
+                let on = boxed(&mut rng, eye + *n * far, scale);
+                told(&a, &on, perspective, false);
+                let off = boxed(&mut rng, eye + turned * far, scale);
+                told(&a, &off, perspective, true);
+            }
+        }
+    }
+}
+
+/// The limit of a projected gap does not depend on the distance of the plane. A box across
+/// the plane through the eye has no bounded image, and an eye on the view plane has no image.
+/// An overflow proves nothing.
+#[test]
+fn a_small_projected_gap_is_told_and_an_unbounded_image_is_not() {
+    let a = box_of(BoxBasis::AXES, [-1.0; 3], [0.0, 1.0, 1.0]);
+    let at = |gap: f64| box_of(BoxBasis::AXES, [gap, -1.0, 5.0], [1.0, 1.0, 6.0]);
+    let normal = Vec3::Z.normalized().unwrap();
+    let along = Projection::Parallel {
+        point: Point3::new(1e9, 1e9, 1e9),
+        normal,
+    };
+    assert!(a.are_project_disjoint(&at(1.5 * EFF_ZERO), &along));
+    assert!(!a.are_project_disjoint(&at(0.5 * EFF_ZERO), &along));
+    assert!(!a.are_project_disjoint(&at(0.0), &along));
+    let seen_from = |z: f64| Projection::Perspective {
+        point: Point3::new(0.0, 0.0, 9.0),
+        normal,
+        eye: Point3::new(0.0, 0.0, z),
+    };
+    let b = at(0.5);
+    assert!(a.are_project_disjoint(&b, &seen_from(-2.0)));
+    assert!(a.are_project_disjoint(&b, &seen_from(8.0)));
+    // the last eye is on the view plane
+    for z in [-1.0, 0.0, 1.0, 5.5, 9.0] {
+        assert!(!a.are_project_disjoint(&b, &seen_from(z)), "{z}");
+    }
+    let low = box_of(turned(), [-1.7e308; 3], [-1.6e308; 3]);
+    let high = box_of(turned(), [1.6e308; 3], [1.7e308; 3]);
+    for proj in [along, seen_from(-2.0), seen_from(1e308)] {
+        assert!(!low.are_project_disjoint(&high, &proj));
+    }
+}
+
 /// A box whose basis is a cycle of the axes puts each interval on its own basis vector's axis:
 /// basis `[y, z, x]` with `x` along the third interval. Closed form: x spans the third interval,
 /// y the first, z the second. Controls: the identity and a sign flip (`x` and `z` reversed, so
