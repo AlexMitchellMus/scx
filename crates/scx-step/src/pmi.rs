@@ -266,6 +266,12 @@ pub enum Skip {
     /// A general tolerance past the values read of a file, which count each time several parts
     /// share them.
     TooManyTolerances,
+    /// A document passed over when choosing a part's dimensioning standard. Once per
+    /// document and context, even when several references apply it there.
+    Standard {
+        /// The `PRODUCT_DEFINITION_CONTEXT` the document is applied to.
+        context: u64,
+    },
     /// The file's drawn PMI (`DRAUGHTING_CALLOUT` and its kinds), all in one entry with the
     /// first one: how the annotations are drawn, not what they say.
     Callouts(usize),
@@ -274,7 +280,8 @@ pub enum Skip {
 /// An entity the reader left out, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The datum feature, dimension, tolerance, datum target or note; of callouts the first.
+    /// The datum feature, dimension, tolerance, datum target, note or document; of callouts
+    /// the first.
     pub entity: u64,
     /// Why.
     pub why: Skip,
@@ -575,13 +582,13 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
     skipped.extend(losses::callouts(&r.all));
     done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
-        let standards = Reader::standards(&r.all);
+        let standards = Reader::standards(&r.all, Some(&mut skipped));
         for (&shape, (pmi, _)) in &mut parts {
             let pd = r
                 .find(shape)
                 .and_then(|e| e.params().get(2))
                 .and_then(Param::as_ref_id);
-            pmi.standard = pd.and_then(|pd| standards.get(&pd).map(|(_, s)| s.owned()));
+            pmi.standard = pd.and_then(|pd| standards.get(&pd).map(|s| s.standard.owned()));
         }
     }
     Read {
@@ -795,8 +802,8 @@ pub(crate) const SUPPLEMENTAL: [&str; 19] = [
 /// ([`Pmi::general`]) are.
 pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
     let all = ex.in_id_order();
-    let standards = Reader::standards(&all).into_values();
-    let mut out: BTreeSet<u64> = standards.map(|(document, _)| document).collect();
+    let standards = Reader::standards(&all, None).into_values();
+    let mut out: BTreeSet<u64> = standards.map(|s| s.document).collect();
     if generals::any(&all) {
         out.extend(Reader::new(ex).general(&mut BTreeMap::new(), &mut Vec::new()));
     }
@@ -932,16 +939,31 @@ fn first_named<T>(found: impl Iterator<Item = T>, named: impl Fn(&T) -> bool) ->
     first
 }
 
-/// Gives `key` the standard `found`, with its document, unless it has one: one RP 4.1 names takes
-/// the place of another.
-fn keep_named<'a>(
-    kept: &mut BTreeMap<u64, (u64, FileStandard<'a>)>,
-    key: u64,
-    found: (u64, FileStandard<'a>),
-) {
-    let slot = kept.entry(key).or_insert(found);
-    if found.1.named && !slot.1.named {
-        *slot = found;
+/// A standard and the link it came from. A name from RP 4.1 breaks ties only between
+/// documents for the same purpose. Otherwise keep the first in entity id order.
+#[derive(Clone, Copy)]
+struct AppliedStandard<'a> {
+    document: u64,
+    context: u64,
+    standard: FileStandard<'a>,
+    dimensioning: bool,
+}
+
+impl AppliedStandard<'_> {
+    /// Choose once per context, then once per product definition. Do not expand a shared
+    /// context's documents for each part that refers to it.
+    fn offer(self, choices: &mut BTreeMap<u64, Self>, key: u64, passed: &mut BTreeSet<(u64, u64)>) {
+        let kept = choices.entry(key).or_insert(self);
+        if (kept.context, kept.document) == (self.context, self.document) {
+            return;
+        }
+        let rank = |s: &Self| (s.dimensioning, s.standard.named);
+        let other = if rank(&self) > rank(kept) {
+            std::mem::replace(kept, self)
+        } else {
+            self
+        };
+        passed.insert((other.context, other.document));
     }
 }
 
@@ -1201,12 +1223,12 @@ impl<'a> Reader<'a> {
         self.find(id).ok_or(Skip::Broken)
     }
 
-    /// The dimensioning standard of each product definition that has one (RP 4.1 §4), with its
-    /// document: one applied to a context the product definition is associated with, equivalent
-    /// to a standard's product (ISO) or edition (ASME). One RP 4.1 names comes before another, which
-    /// counts only in a context of dimensioning; a standard of presentation (§4, Figure 2) is none. One pass over the file, and one
-    /// over each kind of link found.
-    fn standards<'f>(all: &InIdOrder<'f>) -> BTreeMap<u64, (u64, FileStandard<'f>)> {
+    /// One standard per product definition (RP 4.1 §4). A recognised name outside
+    /// dimensioning is a fallback for older files, never one on a presentation context.
+    fn standards<'f>(
+        all: &InIdOrder<'f>,
+        skipped: Option<&mut Vec<Skipped>>,
+    ) -> BTreeMap<u64, AppliedStandard<'f>> {
         let refs = |p: Option<&Param>| -> Vec<u64> {
             let refs = losses::members(p).iter();
             refs.filter_map(Param::as_ref_id).collect()
@@ -1214,8 +1236,10 @@ impl<'a> Reader<'a> {
         let (mut contexts, mut applied, mut equivalent) = (Vec::new(), Vec::new(), Vec::new());
         for (_, e) in all.iter() {
             if e.has("PRODUCT_DEFINITION_CONTEXT_ASSOCIATION") {
-                let p = e.params();
-                contexts.push((refs(p.first()), refs(p.get(1))));
+                let p = losses::attributes(e, "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION", 0);
+                if let Some(&pd) = refs(p.first()).first() {
+                    contexts.extend(refs(p.get(1)).into_iter().map(|c| (pd, c)));
+                }
             } else if e.has("APPLIED_DOCUMENT_REFERENCE") {
                 let document = losses::attributes(e, "DOCUMENT_REFERENCE", 0);
                 let items = losses::attributes(e, "APPLIED_DOCUMENT_REFERENCE", 2);
@@ -1224,6 +1248,9 @@ impl<'a> Reader<'a> {
                 let p = losses::attributes(e, "DOCUMENT_PRODUCT_ASSOCIATION", 0);
                 equivalent.push((refs(p.get(2)), refs(p.get(3))));
             }
+        }
+        if applied.is_empty() || contexts.is_empty() {
+            return BTreeMap::new();
         }
         let str_at = |id: u64, k: usize| {
             all.get(id)
@@ -1242,46 +1269,74 @@ impl<'a> Reader<'a> {
             };
             FileStandard::of(product, edition)
         };
-        let dimensions = |context: u64| {
-            let application = all
-                .get(context)
-                .and_then(|e| e.params().get(1)?.as_ref_id())
-                .and_then(|a| str_at(a, 0));
-            application == Some(DIMENSIONING)
-        };
-        // Each document's standard, then each context's, then each product definition's: the
-        // first in id order of several, one RP 4.1 names before another.
+        // A document can be equivalent to a product (ISO) or a formation (ASME).
         let mut of_document = BTreeMap::new();
         for (documents, related) in &equivalent {
             let found = related.iter().filter_map(|&r| standard_of(r));
             if let Some(standard) = first_named(found, |s| s.named) {
                 for &d in documents {
-                    keep_named(&mut of_document, d, (d, standard));
+                    let kept = of_document.entry(d).or_insert(standard);
+                    if standard.named && !kept.named {
+                        *kept = standard;
+                    }
                 }
             }
         }
+        // A document on another kind of item, such as a general tolerance, is not
+        // a standard passed over here. Look up each shared context only once.
+        let mut applications = BTreeMap::new();
+        for &(_, context) in &contexts {
+            applications.entry(context).or_insert_with(|| {
+                let e = all.get(context)?;
+                let frame = losses::attributes(e, "APPLICATION_CONTEXT_ELEMENT", 0);
+                str_at(frame.get(1)?.as_ref_id()?, 0)
+            });
+        }
+        let mut passed = BTreeSet::new();
         let mut of_context = BTreeMap::new();
         for (documents, items) in &applied {
-            let found = documents.iter().filter_map(|d| of_document.get(d));
-            if let Some(&found) = first_named(found, |f| f.1.named) {
-                for &i in items {
-                    keep_named(&mut of_context, i, found);
+            let found = documents
+                .iter()
+                .filter_map(|&d| Some((d, *of_document.get(&d)?)));
+            let found = first_named(found, |f| f.1.named);
+            for &context in items {
+                let Some(&app) = applications.get(&context) else {
+                    continue;
+                };
+                let dimensioning = app == Some(DIMENSIONING);
+                let presentation = app.is_some_and(|s| {
+                    s.eq_ignore_ascii_case("model based 3D annotation presentation")
+                });
+                if let Some((document, standard)) = found
+                    && !presentation
+                    && (dimensioning || standard.named)
+                {
+                    AppliedStandard {
+                        document,
+                        context,
+                        standard,
+                        dimensioning,
+                    }
+                    .offer(&mut of_context, context, &mut passed);
+                } else if (dimensioning || presentation)
+                    && let Some(&document) = documents.first()
+                {
+                    passed.insert((context, document));
                 }
             }
         }
         let mut out = BTreeMap::new();
-        for (pd, context) in &contexts {
-            let Some(&pd) = pd.first() else {
-                continue;
-            };
-            for &c in context {
-                // Other documents hang on a part's other contexts: a material's, a drawing's.
-                if let Some(&(document, standard)) = of_context.get(&c)
-                    && (standard.named || dimensions(c))
-                {
-                    keep_named(&mut out, pd, (document, standard));
-                }
+        for (pd, context) in contexts {
+            if let Some(s) = of_context.get(&context) {
+                s.offer(&mut out, pd, &mut passed);
             }
+        }
+        if let Some(skipped) = skipped {
+            skipped.extend(passed.into_iter().map(|(context, entity)| Skipped {
+                entity,
+                why: Skip::Standard { context },
+                lost: Vec::new(),
+            }));
         }
         out
     }

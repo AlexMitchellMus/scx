@@ -37,6 +37,8 @@ mod losses;
 mod nets;
 #[path = "placements.rs"]
 mod placements;
+#[path = "standards.rs"]
+mod standards;
 #[path = "tolerances.rs"]
 mod tolerances;
 
