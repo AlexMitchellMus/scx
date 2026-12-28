@@ -1,15 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! A cap can carry its round farther than the sharp edge would go.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use crate::sc_b12::{
-    block, cut, extrude_in, face_at, fillet, frame, mm, plane, polygon, sound, sphere, vol, with_cx,
+    block, cut, extrude_in, face_at, fillet, frame, mm, p2, plane, polygon, sound, sphere, vol,
+    with_cx,
 };
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
 use scx_local::Motion;
 use scx_num::vector3d::Vec3;
 use scx_offset::{OffsetError, direct};
+use scx_planar::{Segment, Sense};
 
 #[test]
 fn the_recess_still_cuts_the_round_after_it_loses_the_sharp_edge() {
@@ -198,4 +200,26 @@ fn a_drag_no_distance_can_build_is_refused_when_it_is_prepared() {
         }
         assert!(direct::prepare(&b, &[cap], cx).is_err());
     });
+}
+
+/// The round drawn in the profile, before the top: a piece of it comes before the top's face, and
+/// each face still goes with its own replacement.
+#[test]
+fn a_round_that_comes_before_its_cap_is_carried_with_it() {
+    let (y, z) = (WALL - RHO, 1. - RHO);
+    let mut side = polygon(&[[WALL, z], [y, 1.], [-17., 1.], [-17., -18.], [WALL, -18.]]);
+    side[0] = Segment::arc(p2(y, z), p2(WALL, z), p2(y, 1.), Sense::Forward);
+    let across = frame([0.; 3], [1., 0., 0.], [0., 1., 0.]);
+    let stock = extrude_in(&across, side, Vec::new(), -16., 16.);
+    let b = cut(&stock, &sphere([0.; 3], R));
+    let cap = face_at(&b, [12., 0., 1.]);
+    let k = RHO * core::f64::consts::FRAC_1_SQRT_2;
+    let first = [-12., 12.].map(|x| face_at(&b, [x, y + k, z + k]) < cap);
+    assert!(first.contains(&true));
+    let up = with_cx(|cx| direct::move_faces(&b, &[cap], Motion::Offset(mm(0.3)), cx)).unwrap();
+    risen("raised", &b, &up.body, 1.3, false);
+    assert_eq!(
+        up.changes.faces.kept(cap),
+        vec![face_at(&up.body, [12., 0., 1.3])]
+    );
 }

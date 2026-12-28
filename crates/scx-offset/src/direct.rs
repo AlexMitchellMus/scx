@@ -1409,6 +1409,14 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    // The searches below read a replacement by its place in the pick.
+    debug_assert!(
+        match request {
+            Request::Supports(with) => with.iter().map(|(id, _)| id).eq(faces),
+            Request::Motion(_) => true,
+        },
+        "the picks stand in the order of their replacements"
+    );
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
