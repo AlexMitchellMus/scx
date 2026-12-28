@@ -587,7 +587,8 @@ impl PathMotion {
             }
         } else {
             let mut all: Option<Point3<T>> = None;
-            for (i, leg) in self.legs.iter().enumerate() {
+            let met = self.legs_met(lo, hi);
+            for (i, leg) in self.legs.iter().enumerate().take(met.end).skip(met.start) {
                 // The first and last legs extend past the path's ends.
                 let s0 = if i == 0 { f64::NEG_INFINITY } else { leg.start };
                 let s1 = self.legs.get(i + 1).map_or(f64::INFINITY, |n| n.start);
@@ -610,6 +611,23 @@ impl PathMotion {
             p
         } else {
             placed(&self.place, p)
+        }
+    }
+
+    /// The legs that hold some of the arc lengths `lo < hi` inside, found by bisection.
+    fn legs_met(&self, lo: f64, hi: f64) -> core::ops::Range<usize> {
+        let from = self.legs.partition_point(|l| l.start <= lo);
+        let to = self.legs.partition_point(|l| l.start < hi);
+        from.saturating_sub(1)..to.max(1)
+    }
+
+    /// How many legs [`PathMotion::eval`] reads over the `u` range `lo..hi`.
+    pub(crate) fn legs_over(&self, lo: f64, hi: f64) -> usize {
+        let (lo, hi) = if self.flip { (-hi, -lo) } else { (lo, hi) };
+        if lo < hi {
+            self.legs_met(lo, hi).len()
+        } else {
+            1
         }
     }
 

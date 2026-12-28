@@ -807,6 +807,83 @@ impl Spine {
         (self, moved)
     }
 
+    /// The spine with the last piece joined past its top (`after`, else past its bottom) ended at
+    /// its own parameter `to`, and the fold at the joint taken in on the way there: the piece
+    /// leaves the joint along the spine and comes to `to` as it did, the same point and the same
+    /// tangent. For a joint whose fold is real but less than a section shows, where one face runs on
+    /// along the next edge to the section at `to`: with the fold left in, the sections either side
+    /// of the joint stand apart by the fold times their reach, and with the piece turned as a whole,
+    /// the section at `to` is off the next edge's own by as much.
+    ///
+    /// The piece is made as one cubic span ([`one_span`]) and one control point of it moves, the one
+    /// beside the joint, so the turn is spread over the whole piece and its rate is bounded
+    /// ([`OneSpan::turns_within`]). No point moves by more than that control point.
+    ///
+    /// `None` where that can not be shown, and the caller keeps the spine it has:
+    /// - the piece is no line, no arc of a circle or an ellipse under a quarter turn, and no
+    ///   polynomial of degree three or less without a knot between the joint and `to`. A knot of
+    ///   full multiplicity ends the stretch a turn can be spread over, and the speed of a rational
+    ///   spline's parameter is not bounded by its chord;
+    /// - a section `reach` long would go back by more than half of what the spine goes on. A caller
+    ///   whose section has a rail slower than the spine gives `reach` over that rail's share of the
+    ///   spine's speed;
+    /// - the points are so large beside the piece that their rounding could spend that room
+    ///   ([`OneSpan::off`]);
+    /// - as made, at the joint or at `to`, the section stands more than `within` from the one it is
+    ///   to be, at its point or `reach` from it, or the spine there has no speed;
+    /// - nothing is joined there, or `to` is the joint.
+    #[must_use]
+    pub fn unfolded_at_last_joint(
+        mut self,
+        after: bool,
+        to: f64,
+        reach: f64,
+        within: f64,
+    ) -> Option<Self> {
+        let (side, last) = if after {
+            (Approach::Below, self.after.last())
+        } else {
+            (Approach::Above, self.before.last())
+        };
+        let p = last?.clone();
+        let own = self.jet::<1>(p.joint, side).d[0];
+        let (form, scale) = one_span(&p.curve, p.at, to)?.leaving_along(own, p.scale, reach)?;
+        let form = Curve::Nurbs(Arc::new(form));
+        // read back from the curve as stored, each end from inside the piece: the joint against the
+        // spine it leaves, the far end against the curve it came from
+        let from = |c: &Curve, u: f64, other: f64| {
+            let inside = if other > u {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            c.jet::<1>(u, inside)
+        };
+        let (joint, far) = (from(&form, p.at, to), from(&form, to, p.at));
+        let asked = from(&p.curve, to, p.at);
+        let one = |at: Point3, d: Vec3, want: Point3, along: Vec3| {
+            let turn = fmath::atan2(d.cross(along).length(), d.dot(along));
+            let speeds = [d.length(), along.length()];
+            speeds.iter().all(|s| s.is_finite() && *s > 0.0)
+                && turn * reach <= within
+                && (at - want).length() <= within
+        };
+        if !(one(joint.point, joint.d[0] * scale, p.curve.point(p.at), own)
+            && one(far.point, far.d[0], asked.point, asked.d[0]))
+        {
+            return None;
+        }
+        let last = if after {
+            self.after.last_mut()
+        } else {
+            self.before.last_mut()
+        };
+        if let Some(p) = last {
+            (p.curve, p.scale) = (form, scale);
+        }
+        Some(self)
+    }
+
     /// The spine with the last joint past its top (`after`, else past its bottom) on a knot that
     /// either curve has within the curve check's inner pole zone ([`INNER_POLE_ZONE`]) of it, the
     /// nearest (row `PF7282`: the first pass cuts its intersection curve at a vertex `3e-13` from
@@ -964,6 +1041,258 @@ impl Spine {
             *d *= f;
         }
         j
+    }
+}
+
+/// A stretch of a curve as one Bezier span of degree one to three, from a joint at `u = 0` to its
+/// far end at `u = 1`: a polynomial, or the quadratic of a conic's arc under a quarter turn, whose
+/// end weights are 1 and whose middle weight `w` is under 1.
+#[derive(Debug)]
+struct OneSpan {
+    /// The curve's own parameters at the joint and at the far end.
+    ends: [f64; 2],
+    /// The control points from the joint on, two to four of them.
+    points: Vec<Point3>,
+    /// The middle weight of an arc's quadratic, 1 for a polynomial.
+    w: f64,
+    /// At least the largest length that went into a point, mm: the curve's own origin, centre and
+    /// radius or control points, and the way along it.
+    size: f64,
+}
+
+/// The curve `c` from `at` to `to` as one span, where it has a form that takes a bounded turn: a
+/// line, an arc of a circle or an ellipse under a quarter turn (the quadratic through its ends
+/// whose middle point is where the end tangents meet, of weight `cos h`, `h` half the angle), or a
+/// polynomial NURBS curve of degree three or less, both parameters in one of its spans. `None` for
+/// any other. A binary search of a NURBS curve's knots and its span's control points, however large
+/// the net.
+fn one_span(c: &Curve, at: f64, to: f64) -> Option<OneSpan> {
+    let long = to - at;
+    if !(long.is_finite() && long != 0.0) {
+        return None;
+    }
+    let (points, w, size) = match c {
+        Curve::Line(_) => {
+            let start = c.jet::<1>(at, Approach::Above);
+            let way = start.d[0].length() * (at.abs() + to.abs());
+            let points = vec![start.point, c.point(to)];
+            (points, 1.0, far_of(&[start.point]) + way)
+        }
+        // not by [`Curve::nurbs_over`], which is cut where the curve's own angle passes a quarter
+        // turn: an edge that starts at one but for a fold starts beside a cut
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let half = 0.5 * long;
+            if half.abs() >= core::f64::consts::FRAC_PI_4 {
+                return None;
+            }
+            // the tangents meet at `tan h` times the derivative by the angle
+            let start = c.jet::<1>(at, Approach::Above);
+            let middle = start.point + start.d[0] * fmath::tan(half);
+            let radius = match c {
+                Curve::Circle(c) => c.radius().mm(),
+                Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+                _ => return None,
+            };
+            let points = vec![start.point, middle, c.point(to)];
+            let size = far_of(&points) + 3.0 * radius;
+            (points, fmath::cos(half), size)
+        }
+        Curve::Nurbs(n) if n.weights().is_none() && n.degree() <= 3 => {
+            let (points, size) = span_controls(n, at, to)?;
+            (points, 1.0, size)
+        }
+        _ => return None,
+    };
+    Some(OneSpan {
+        ends: [at, to],
+        points,
+        w,
+        size,
+    })
+}
+
+/// How far the farthest of `points` is from the origin.
+fn far_of(points: &[Point3]) -> f64 {
+    (points.iter().map(|p| (*p - Point3::ORIGIN).length())).fold(0.0, f64::max)
+}
+
+/// Whether `c` from `at` to `to` is of a form [`Spine::unfolded_at_last_joint`] can take a fold in
+/// over: a line, an arc of a circle or an ellipse under a quarter turn, or a polynomial of degree
+/// three or less with no knot between. Asked of a net of any size at the cost of one of its spans.
+#[must_use]
+pub fn takes_a_fold(c: &Curve, at: f64, to: f64) -> bool {
+    one_span(c, at, to).is_some()
+}
+
+/// The Bezier control points from `at` to `to` of the polynomial `n`, both in one of its spans: the
+/// polar form of the span at `p - i` times `at` and `i` times `to` (Ramshaw; Piegl and Tiller, *The
+/// NURBS Book*, 2nd ed., §5.3). With how far the span's own control points reach from the origin. `None` where a
+/// knot or an end of the domain is between them.
+fn span_controls(n: &scx_nurbs::NurbsCurve<3>, at: f64, to: f64) -> Option<(Vec<Point3>, f64)> {
+    let (p, knots, dom) = (n.degree(), n.knots(), n.domain());
+    let (lo, hi) = (at.min(to), at.max(to));
+    let s = n.knot_vector().span(lo, Approach::Above).ok()?;
+    if lo < dom.min() || hi > dom.max() || hi > *knots.get(s + 1)? {
+        return None;
+    }
+    let net = n.points().get(s.checked_sub(p)?..=s)?;
+    let net: Vec<Point3> = net.iter().copied().map(Point3::from_array).collect();
+    let points = (0..=p)
+        .map(|i| {
+            let mut q = net.clone();
+            for r in 1..=p {
+                let u = if r <= i { to } else { at };
+                for j in (r..=p).rev() {
+                    let (a, b) = (*knots.get(s - p + j)?, *knots.get(s + 1 + j - r)?);
+                    let (from, on) = (*q.get(j - 1)?, *q.get(j)?);
+                    *q.get_mut(j)? = from + (on - from) * ((u - a) / (b - a));
+                }
+            }
+            q.get(p).copied()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((points, far_of(&net)))
+}
+
+impl OneSpan {
+    /// The control points of `W^2` times the derivative by `u`, `W` the span's denominator.
+    fn hodograph(&self) -> Vec<Vec3> {
+        match *self.points {
+            [a, b, c] if self.w < 1.0 => {
+                vec![(b - a) * (2.0 * self.w), c - a, (c - b) * (2.0 * self.w)]
+            }
+            _ => {
+                #[expect(clippy::cast_precision_loss, reason = "a degree is at most three")]
+                let p = (self.points.len() - 1) as f64;
+                let on = self.points.iter().skip(1);
+                (self.points.iter().zip(on))
+                    .map(|(a, b)| (*b - *a) * p)
+                    .collect()
+            }
+        }
+    }
+
+    /// How far a control point of the cubic, as stored, may be from the one meant: at most
+    /// `32 eps` of [`OneSpan::size`]. A coordinate is a point of a line or a conic (three terms), or
+    /// three levels of the polar form, each a weighted mean of two whose weight has three
+    /// roundings: at most `9 eps size`. Raising the degree adds `2 eps size`, and setting the point
+    /// beside the joint one more. Over the three coordinates that is under `21 eps size`, and the
+    /// rest is for the weights, whose own roundings move a point by a few `eps` of the span.
+    fn off(&self) -> f64 {
+        32.0 * f64::EPSILON * self.size
+    }
+
+    /// Whether a section `reach` long goes back by no more than half of what the span goes on, at
+    /// each place of it as stored, once the derivative by `u` at the joint is turned by `turn`.
+    ///
+    /// **The move.** With `W = (1 - u)^2 + 2 w u (1 - u) + u^2`, `w = 1` for a polynomial, the
+    /// cubic's inner weights are `s = (1 + 2 w) / 3`, and moving the control point beside the joint
+    /// by `d / (3 s)` adds `d f`, `f = u (1 - u)^2 / W`. In `x = u / (1 - u)`, `H = 1 + 2 w x + x^2`,
+    /// `f = x / ((1 + x) H)`, and the derivative by `u` is `(1 + x)^2` times the one by `x`:
+    /// - `H^2 f' = 1 - (1 + 2 w) x^2 - 2 x^3`;
+    /// - `H^3 f''` has the coefficients `[-4 w, -6 - 12 w, -18 - 12 w, -16 - 4 w, 0, 6, 2]`, from
+    ///   the constant up.
+    ///
+    /// For `sqrt(1/2) <= w <= 1` the absolute values are, term by term, at most those of `H^2` and
+    /// of `4 H^3 = [4, 24 w, 12 + 48 w^2, 48 w + 32 w^3, 12 + 48 w^2, 24 w, 4]`. So `|f'| <= 1` and
+    /// `|f''| <= 4` for every `x >= 0`, and at `u = 1` by continuity.
+    ///
+    /// **The storing.** Control points off by `e` ([`OneSpan::off`]) add `N / W`, `N` the cubic of
+    /// those errors under the weights (at most 1): `|N| <= e`, `|N'| <= 6 e`, `|N''| <= 24 e`. With
+    /// `W >= (1 + w) / 2 >= 0.853`, `|W'| <= 2 (1 - w) <= 0.586` and `|W''| <= 1.172` that is at
+    /// most `8 e` to the first derivative and `41 e` to the second.
+    ///
+    /// **The turn.** So the first derivative is off the curve's own by at most `a = |d| + 8 e` and
+    /// the second by at most `b = 4 |d| + 41 e`. With `v` a least speed of both and `m` the curve's
+    /// largest second derivative, the reciprocal speeds differ by at most `a / v^2` and the
+    /// directions by a sine of at most `a / v`, so the unit tangent turns faster than the curve's by
+    /// at most `(b + 2 m a / v) / v`. The slower rail's share in `reach` is read at the section, and
+    /// the half of the speed left over is for what it changes on the way.
+    ///
+    /// The least speed is the least of the hodograph's control points along the chord (`W <= 1`),
+    /// so a span whose speed falls to nothing, that turns by a quarter turn off its chord, or that
+    /// comes back to its start and has none, is not taken. What is read here from rounded points is given the same `8 e` and `41 e`.
+    fn turns_within(&self, turn: f64, reach: f64) -> bool {
+        let q = self.hodograph();
+        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
+            return false;
+        };
+        let chord = *last - *first;
+        let long = chord.length();
+        // a span that comes back to its start has no chord to go along, and `f64::min` passes over
+        // a number that is none
+        if !(long.is_finite() && long > 0.0) {
+            return false;
+        }
+        let along = chord * (1.0 / long);
+        let ways: Vec<f64> = q.iter().map(|q| q.dot(along)).collect();
+        if !ways.iter().all(|w| w.is_finite()) {
+            return false;
+        }
+        let least = ways.into_iter().fold(f64::INFINITY, f64::min);
+        let most = q.iter().map(|q| q.length()).fold(0.0, f64::max);
+        let step = (q.iter().zip(q.iter().skip(1)))
+            .map(|(a, b)| (*b - *a).length())
+            .fold(0.0, f64::max);
+        #[expect(clippy::cast_precision_loss, reason = "at most three control points")]
+        let by = (q.len() - 1) as f64;
+        // `W` is least in the middle, `(1 + w) / 2`, and steepest at the ends
+        let (low, steep) = (0.5 * (1.0 + self.w), 2.0 * (1.0 - self.w));
+        let (first, second) = (8.0 * self.off(), 41.0 * self.off());
+        let m = by * step / (low * low) + 2.0 * most * steep / (low * low * low) + second;
+        // `turn` is read from the rounded points too
+        let turn = turn + first;
+        let (a, b) = (turn + first, 4.0 * turn + second);
+        let v = least - first - a;
+        v > 0.0 && reach * (b + 2.0 * m * a / v) <= 0.5 * v * v
+    }
+
+    /// The span as a cubic on its own parameters that leaves the joint along `own`, the spine's
+    /// derivative there, and comes to its far end as it did; with its `du/dt`, of the sign of
+    /// `scale`, at which it leaves with the spine's speed too. `None` where [`Self::turns_within`]
+    /// says no, or the numbers are not finite.
+    fn leaving_along(
+        &self,
+        own: Vec3,
+        scale: f64,
+        reach: f64,
+    ) -> Option<(scx_nurbs::NurbsCurve<3>, f64)> {
+        let [at, to] = self.ends;
+        let start = *self.hodograph().first()?;
+        let speed = start.length();
+        // `u` runs from the joint on: along the spine where the piece does, against it before
+        let away = (to - at).signum() * scale.signum();
+        let want = own * (away * speed / own.length());
+        if !self.turns_within((want - start).length(), reach) {
+            return None;
+        }
+        // raised to a cubic, the end weights 1 still
+        let (mut points, side) = match *self.points {
+            [a, b] => (
+                vec![a, a + (b - a) * (1.0 / 3.0), a + (b - a) * (2.0 / 3.0), b],
+                1.0,
+            ),
+            [a, b, c] => {
+                let side = (1.0 + 2.0 * self.w) / 3.0;
+                let on = 2.0 * self.w / (3.0 * side);
+                (vec![a, a + (b - a) * on, c + (b - c) * on, c], side)
+            }
+            [a, b, c, d] => (vec![a, b, c, d], 1.0),
+            _ => return None,
+        };
+        let joint = *points.first()?;
+        *points.get_mut(1)? = joint + want * (1.0 / (3.0 * side));
+        let rate = own.length() * (to - at).abs() / speed;
+        if to < at {
+            points.reverse();
+        }
+        let (lo, hi) = (at.min(to), at.max(to));
+        let knots = vec![lo, lo, lo, lo, hi, hi, hi, hi];
+        let knots = scx_nurbs::KnotVector::new(3, knots).ok()?;
+        let points = points.into_iter().map(Point3::to_array).collect();
+        let weights = (self.w < 1.0).then(|| vec![1.0, side, side, 1.0]);
+        let form = scx_nurbs::NurbsCurve::new(knots, points, weights).ok()?;
+        (rate.is_finite() && rate > 0.0).then_some((form, rate.copysign(scale)))
     }
 }
 
@@ -2010,6 +2339,275 @@ mod tests {
                     "{u}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_piece_unfolded_at_its_joint_leaves_along_the_spine_and_ends_as_it_did() {
+        const R: f64 = 3.2;
+        let line = Line::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        // the arc read from its zero angle, or from a hair beside it, where its quarters part
+        let shapes = [Some(0.0), Some(3e-7), Some(-3e-7), None];
+        for (after, round, fold) in [true, false].into_iter().flat_map(|after| {
+            [6e-6, -6e-6, 3e-7, 2e-8, 1e-4]
+                .into_iter()
+                .flat_map(move |fold| shapes.map(|round| (after, round, fold)))
+        }) {
+            let joint = if after { 1.0 } else { 0.0 };
+            let at = Point3::new(0.0, joint, 0.0);
+            // square to a tangent `fold` off the line's
+            let out = Vec3::new(fmath::cos(fold), fmath::sin(fold), 0.0);
+            let start = round.unwrap_or(0.0);
+            let next: Curve = if round.is_some() {
+                let up = Vec3::new(-out.y, out.x, 0.0);
+                let zero = out * fmath::cos(start) - up * fmath::sin(start);
+                let frame = Frame::new(at - out * R, Vec3::new(0.0, 0.0, 1.0), zero).unwrap();
+                scx_curve::Circle::new(frame, Length::from_mm(R), Sense::Forward)
+                    .unwrap()
+                    .into()
+            } else {
+                Line::new(at, Vec3::new(-out.y, out.x, 0.0)).unwrap().into()
+            };
+            let folded = Spine::from(Curve::Line(line))
+                .joined(after, joint, next.clone(), start, after, 1e-12)
+                .unwrap();
+            let (side, beyond) = if after {
+                (Approach::Below, Approach::Above)
+            } else {
+                (Approach::Above, Approach::Below)
+            };
+            let turn = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
+            for to in [2e-3, 0.02] {
+                let to = start + if after { to } else { -to };
+                let s = folded
+                    .clone()
+                    .unfolded_at_last_joint(after, to, 0.5, 1e-8)
+                    .unwrap();
+                let p = if after { s.after() } else { s.before() }.last().unwrap();
+                let (own, past) = (s.jet::<1>(joint, side), s.jet::<1>(joint, beyond));
+                assert!(
+                    (own.d[0] - past.d[0]).length() < 1e-11,
+                    "{after} {round:?} {fold}"
+                );
+                // read from inside the piece, whose end it is
+                let end = s.jet::<1>(p.t(to), side);
+                let want = next.jet::<1>(to, Approach::Above);
+                assert!((end.point - want.point).length() < 1e-14);
+                assert!(
+                    turn(end.d[0], want.d[0]) < 1e-11,
+                    "{after} {round:?} {fold}"
+                );
+                let long = (want.point - at).length();
+                for k in 1..8 {
+                    let q = s.point(joint + (p.t(to) - joint) * f64::from(k) / 8.0);
+                    let off = if round.is_some() {
+                        ((q - (at - out * R)).length() - R).abs()
+                    } else {
+                        (q - at).dot(out).abs()
+                    };
+                    assert!(
+                        off <= long * fold.abs() + 1e-14,
+                        "{after} {round:?} {fold}: {off}"
+                    );
+                }
+            }
+        }
+        // 1e-4 times 0.9 is 9e-5, more than an eighth of 7e-4 and less than one of 8e-4
+        let turned = Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::new(1e-4, 1.0, 0.0)).unwrap();
+        let s = Spine::from(Curve::Line(line))
+            .joined(true, 1.0, Curve::Line(turned), 0.0, true, 1e-12)
+            .unwrap();
+        assert!(
+            s.clone()
+                .unfolded_at_last_joint(true, 7e-4, 0.9, 1e-8)
+                .is_none()
+        );
+        assert!(s.unfolded_at_last_joint(true, 8e-4, 0.9, 1e-8).is_some());
+    }
+
+    /// A line along +Y with the clamped cubic of `knots` joined at its near end, whose control
+    /// points stand on a line `1e-5` off the spine's (`a` of each its place along it) but the last,
+    /// 0.005 to its side; before the spine where not `after`, all turned half way round.
+    fn onto_a_cubic(after: bool, inner: &[f64], a: &[f64], weights: Option<Vec<f64>>) -> Spine {
+        let way = if after { 1.0 } else { -1.0 };
+        let mut points: Vec<[f64; 3]> =
+            (a.iter()).map(|a| [way * 1e-5 * a, way * a, 0.0]).collect();
+        points.last_mut().unwrap()[0] += way * 0.005;
+        let knots = [&[0.0; 4], inner, &[1.0; 4]].concat();
+        let n = scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(3, knots).unwrap(),
+            points,
+            weights,
+        )
+        .unwrap();
+        let line = Line::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        Spine::from(Curve::Line(line))
+            .joined(after, 0.0, Curve::Nurbs(Arc::new(n)), 0.0, true, 1e-12)
+            .unwrap()
+    }
+
+    /// A fold no chord bounds the taking in of is left to the caller, on both sides of the spine: a
+    /// rational cubic, whose second weight sets its speed at the joint (it was answered with the
+    /// whole fold left), and a spline whose first span ends at a full knot, over which alone the
+    /// turn could be spread (it was answered with a bend of 2 per mm for `h` of 2e-5). One span of
+    /// the same poles is taken, straight at the joint and with the little bend its length asks for.
+    #[test]
+    fn a_fold_is_not_taken_in_where_its_rate_is_not_bounded() {
+        let one = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+        for after in [true, false] {
+            let (side, beyond) = if after {
+                (Approach::Below, Approach::Above)
+            } else {
+                (Approach::Above, Approach::Below)
+            };
+            for w in [1.5, 2.0, 4.0, 10.0] {
+                let s = onto_a_cubic(after, &[], &one, Some(vec![1.0, w, 1.0, 1.0]));
+                assert!(s.unfolded_at_last_joint(after, 1.0, 0.9, 1e-8).is_none());
+            }
+            for h in [1e-5, 2e-5, 0.01] {
+                let on = |k: f64| h + (1.0 - h) * k / 3.0;
+                let a = [0.0, h / 3.0, 2.0 * h / 3.0, h, on(1.0), on(2.0), 1.0];
+                let s = onto_a_cubic(after, &[h; 3], &a, None)
+                    .last_joint_on_break(after, 2.2e-5)
+                    .tangent_at_last_joint(after)
+                    .0;
+                assert!(s.unfolded_at_last_joint(after, 1.0, 0.9, 1e-8).is_none());
+            }
+            // the probe is on the side asked: the fold is there, and one weight or one span takes it
+            let folded = onto_a_cubic(after, &[], &one, None);
+            let (own, past) = (folded.jet::<1>(0.0, side), folded.jet::<1>(0.0, beyond));
+            assert!((own.d[0] - past.d[0]).length() > 9e-6 && own.d[0].dot(past.d[0]) > 0.0);
+            let s = folded
+                .unfolded_at_last_joint(after, 1.0, 0.9, 1e-8)
+                .unwrap();
+            let (own, past) = (s.jet::<1>(0.0, side), s.jet::<2>(0.0, beyond));
+            assert!((own.d[0] - past.d[0]).length() < 1e-14);
+            let bend = past.d[1].cross(past.d[0]).length();
+            assert!(bend <= 4.1e-5, "{after}: {bend}");
+        }
+    }
+
+    /// Far from the origin the control points round, and a short piece's bend and its end tangent
+    /// with them: a line 1.2e-4 long at 2^23 mm bent by 0.78 per mm for a fold of 1e-5, and one of
+    /// 5e-4 at 2^26 came out straight on, its section at the end 9e-6 off for 1e-8 asked. Both are
+    /// left to the caller, before the spine and after it, and are taken at the origin.
+    #[test]
+    fn a_fold_is_not_taken_in_where_storing_the_points_spends_the_room() {
+        const WITHIN: f64 = 1e-5 / 1024.0;
+        for (x, h) in [(8_388_608.0, 1.2e-4), (67_108_864.0, 5e-4)] {
+            for after in [true, false] {
+                let joined = |x: f64| {
+                    let at = Point3::new(x, 0.0, 0.0);
+                    let line = |d| Curve::Line(Line::new(at, d).unwrap());
+                    let to = if after { h } else { -h };
+                    let next = line(Vec3::new(1e-5, 1.0, 0.0));
+                    let s = Spine::from(line(Vec3::Y))
+                        .joined(after, 0.0, next.clone(), 0.0, after, 1e-12)
+                        .unwrap();
+                    (s.unfolded_at_last_joint(after, to, 0.9, WITHIN), next, to)
+                };
+                for x in [x, -x] {
+                    assert!(joined(x).0.is_none(), "{x} {after}");
+                }
+                let (s, next, to) = joined(0.0);
+                let s = s.unwrap();
+                let p = if after { s.after() } else { s.before() }.last().unwrap();
+                let (side, beyond) = if after {
+                    (Approach::Below, Approach::Above)
+                } else {
+                    (Approach::Above, Approach::Below)
+                };
+                let turn = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
+                let past = s.jet::<2>(0.0, beyond);
+                assert!(turn(past.d[0], Vec3::Y) * 0.9 <= WITHIN);
+                let speed = past.d[0].length();
+                let bend = past.d[0].cross(past.d[1]).length() / (speed * speed * speed);
+                assert!(0.9 * bend <= 0.5, "{after}: {bend}");
+                let end = s.jet::<1>(p.t(to), side);
+                assert!(turn(end.d[0], next.jet::<1>(to, side).d[0]) * 0.9 <= WITHIN);
+            }
+        }
+    }
+
+    /// A cubic that comes back to its start has no chord to read a least speed along: it was taken,
+    /// and stood still half way along (`h` its first control point's height). It is left to the
+    /// caller, before the spine and after it; the same first leg in a cubic that goes on is taken,
+    /// and moves all the way.
+    #[test]
+    fn a_fold_is_not_taken_in_over_a_span_that_comes_back() {
+        for (after, h) in [true, false]
+            .into_iter()
+            .flat_map(|after| [1e-8, 1e-5, 1.0].map(|h: f64| (after, h)))
+        {
+            let way = if after { 1.0 } else { -1.0 };
+            let unfolded = |h: f64, on: [f64; 2]| {
+                let points = [
+                    [0.0, 0.0],
+                    [(1.0 - h * h).sqrt(), h],
+                    [on[0], 0.0],
+                    [on[1], 0.0],
+                ]
+                .map(|[x, y]| [way * x, way * y, 0.0]);
+                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+                let next = scx_nurbs::NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+                let line = Line::new(Point3::ORIGIN, Vec3::X).unwrap();
+                Spine::from(Curve::Line(line))
+                    .joined(after, 0.0, Curve::Nurbs(Arc::new(next)), 0.0, true, 1e-12)
+                    .unwrap()
+                    .unfolded_at_last_joint(after, 1.0, 0.9, 1e-5 / 1024.0)
+            };
+            assert!(unfolded(h, [1.0, 0.0]).is_none(), "{after} {h}");
+            if h < 1.0 {
+                let s = unfolded(h, [2.0, 3.0]).unwrap();
+                let p = if after { s.after() } else { s.before() }.last().unwrap();
+                for k in 0..=8 {
+                    let d = p.curve.jet::<1>(f64::from(k) / 8.0, Approach::Above).d[0];
+                    assert!((d.x * way - 3.0).abs() < 1e-4, "{after} {h} {k}: {d:?}");
+                }
+            }
+        }
+    }
+
+    /// Part of a span is the same curve: the control points between two parameters of one of a
+    /// spline's spans, either way round, give its points, and a stretch over a knot gives none.
+    #[test]
+    fn the_control_points_of_part_of_a_span_give_its_points() {
+        let n = scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0])
+                .unwrap(),
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.2, 0.1],
+                [2.0, -0.4, 0.3],
+                [3.0, 0.5, -0.2],
+                [4.0, 0.1, 0.6],
+                [5.0, 0.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        for (at, to) in [(0.3, 0.7), (0.35, 0.6), (0.6, 0.35), (0.0, 0.2), (1.0, 0.7)] {
+            let (q, _) = span_controls(&n, at, to).unwrap();
+            let q = <[Point3; 4]>::try_from(q)
+                .unwrap()
+                .map(|q| q - Point3::ORIGIN);
+            for k in 0..=8 {
+                let u = f64::from(k) / 8.0;
+                let v = 1.0 - u;
+                let p = q[0] * (v * v * v)
+                    + q[1] * (3.0 * v * v * u)
+                    + q[2] * (3.0 * v * u * u)
+                    + q[3] * (u * u * u);
+                let want = Curve::Nurbs(Arc::new(n.clone())).point(at + (to - at) * u);
+                assert!(
+                    (Point3::ORIGIN + p - want).length() < 1e-14,
+                    "{at} {to} {u}"
+                );
+            }
+        }
+        for (at, to) in [(0.2, 0.4), (0.4, 0.2), (0.8, 1.1), (-0.1, 0.1)] {
+            assert!(span_controls(&n, at, to).is_none());
         }
     }
 

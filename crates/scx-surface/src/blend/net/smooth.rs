@@ -51,6 +51,8 @@ pub(super) enum Fail {
     NoSeries,
     /// The enclosures were too wide: bisect.
     Over,
+    /// Two enclosures of one section do not meet.
+    Apart,
 }
 
 fn lifted<const N: usize>(v: &Vec3<Ser>) -> VN<N> {

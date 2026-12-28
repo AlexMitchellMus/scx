@@ -10,7 +10,7 @@ use scx_num::frame::Frame;
 use scx_p21::exchange::{Param, Record as P21Record};
 use scx_p21::protocol::Ap242Edition;
 
-use super::super::{axis_item, geometry, p42, r, refs, s};
+use super::super::{axis_item, construction, geometry, p42, r, refs, s};
 use super::records::Check;
 use super::{E, Out, PmiCause, R, centre, logical, real};
 use crate::pmi::{
@@ -455,15 +455,8 @@ impl Out<'_, '_, '_> {
     /// `item` as supplemental geometry beside the representation `shape`, and identified with
     /// `aspect` (RP 4.1 §5.1.4, §6.8).
     pub(super) fn supplemental(&mut self, shape: u64, aspect: u64, item: u64) -> R<()> {
-        let context = self.at.ctx;
-        let supplemental = self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION",
-            vec![s("supplemental geometry"), refs(&[item]), r(context)],
-        )?;
-        self.add(
-            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
-            vec![s("supplemental geometry"), s(""), r(shape), r(supplemental)],
-        )?;
+        let supplemental = construction::supplemental(self.w, shape, self.at.ctx, &[item])?;
+        self.done.supplemental += 1;
         self.add(
             "GEOMETRIC_ITEM_SPECIFIC_USAGE",
             vec![s(""), Param::Unset, r(aspect), r(supplemental), r(item)],

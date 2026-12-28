@@ -5,7 +5,7 @@
 
 **Purpose:** Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length.
 
-**Layer:** 6 · **Path:** `scx_mass` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 47 (47 with a doc comment)
+**Layer:** 6 · **Path:** `scx_mass` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 66 (66 with a doc comment)
 
 ### Entry-point functions
 
@@ -13,10 +13,11 @@
 |---|---|---|---|
 | `scx_mass::area` | `fn area(body: &Brep, accuracy: RelAccuracy, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Estimate, MassError>` | [body.rs](../../crates/scx-mass/src/body.rs) | The boundary's area: every face but those between two solid regions, sheets included. |
 | `scx_mass::edge_length` | `fn edge_length(edge: Edge<'_>, accuracy: RelAccuracy, budget: &mut Budget, stop: &Stop) -> Result<Estimate, MassError>` | [edge.rs](../../crates/scx-mass/src/edge.rs) | The edge's length; zero for a collapsed edge. |
-| `scx_mass::enclose_net_volume` | `fn enclose_net_volume(body: &Brep, width: f64, budget: &mut Budget, stop: &Stop) -> Result<VolumeEnclosure, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `enclose_volume` for the body whose procedural faces are their nets (a NURBS surface each, within `Procedural::bound` of the definition in value): a true enclosure of that body, with no term for the gap between a net and its definition, whose slope the net does not certify. |
+| `scx_mass::enclose_net_volume` | `fn enclose_net_volume(body: &Brep, width: f64, budget: &mut Budget, stop: &Stop) -> Result<VolumeEnclosure, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `enclose_volume` for the body whose procedural faces are their nets (a NURBS surface each, within `Procedural::bound` of the definition in value): a true enclosure of that body, with no term for the gap between a net and its definition, whose slope the net does not certify, nor for a definition that rests on an estimate (`scx_surface::Surface::rests_on`). |
 | `scx_mass::enclose_shell` | `fn enclose_shell(body: &Brep, shell: ShellId, width: f64, budget: &mut Budget, stop: &Stop) -> Result<VolumeEnclosure, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | An enclosure of the volume a shell bounds, its faces counted from the shell's side: positive for a region's outer shell, negative for the outside's shell round a solid. |
 | `scx_mass::enclose_volume` | `fn enclose_volume(body: &Brep, width: f64, budget: &mut Budget, stop: &Stop) -> Result<VolumeEnclosure, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | An enclosure of the volume of the body's solid, refined until it is at most `width` wide (or the cell cap or the floor first: see `VolumeEnclosure::settle`). |
 | `scx_mass::face_area` | `fn face_area(face: Face<'_>, accuracy: RelAccuracy, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Estimate, MassError>` | [body.rs](../../crates/scx-mass/src/body.rs) | One face's area. |
+| `scx_mass::face_area_moment` | `fn face_area_moment(face: Face<'_>, about: Point3, accuracy: RelAccuracy, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<AreaMoment, MassError>` | [body.rs](../../crates/scx-mass/src/body.rs) | One face's area and that area's first moment about `about`: what the face adds to `Mass::area` and `Mass::area_first`, whatever is on its sides. |
 | `scx_mass::faceted_volume` | `fn faceted_volume(body: &Brep) -> Result<f64, MassError>` | [faceted.rs](../../crates/scx-mass/src/faceted.rs) | The volume the solid regions of `body` enclose, when every face is a plane bounded by straight edges: the exact polygonal sum, rounded once (see the module). |
 | `scx_mass::mass` | `fn mass(body: &Brep, spec: &MassSpec, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Mass, MassError>` | [body.rs](../../crates/scx-mass/src/body.rs) | The body's mass properties (`Mass`) as `spec` asks. |
 | `scx_mass::net_volume_certified` | `fn net_volume_certified(body: &Brep, shell: ShellId, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<SignedVolume, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `net_volume_signed`, refined past the sign until the enclosure lies four times its width from zero (`SignedVolume::is_firm` with room to spare), so a chain of changes (`net_volume_since`) can start from it. |
@@ -24,15 +25,24 @@
 | `scx_mass::net_volume_signed` | `fn net_volume_signed(body: &Brep, shell: ShellId, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<SignedVolume, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `net_volume_sign`, with the enclosure that decided it: the certificate `net_volume_since` starts from. |
 | `scx_mass::net_volume_since` | `fn net_volume_since(before: &Brep, after: &Brep, shell: ShellId, prior: SignedVolume, budget: &mut Budget, stop: &Stop) -> Result<VolumeEnclosure, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | An enclosure of the volume `shell` bounds in `after` (as `enclose_shell` counts it, procedural faces read as their nets), from `prior`, the shell's certified volume in `before` (`net_volume_signed`, or an earlier call of this): the change between the two face sets is enclosed and added to `prior`, refined until the sum excludes zero (or the cell cap or the floor first: see `VolumeEnclosure::settle`; the caller then falls back to `net_volume_certified` on `after`). |
 | `scx_mass::outward` | `fn outward(body: &Brep, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<(), MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | Checks that every shell faces the way its region says: the outside's shells are not `Sign::Positive`, and every other region has a positive (outer) shell. |
-| `scx_mass::volume` | `fn volume(body: &Brep, accuracy: RelAccuracy, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Estimate, MassError>` | [body.rs](../../crates/scx-mass/src/body.rs) | The volume enclosed by the solid regions, with its error estimate. |
+| `scx_mass::resolved_sign` | `fn resolved_sign(body: &Brep, shell: ShellId, zone: f64, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Sign, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `volume_sign`, sought only as far as a solid at least `zone` across needs it: where `solid_sign` refuses a shell as bounding no volume, its sign is left undecided, for that refusal rests on an estimate of the shell's area. |
+| `scx_mass::shell_closed` | `fn shell_closed(body: &Brep, shell: ShellId) -> Result<(), MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | Whether `shell` is closed: the uses of each of its edges by its faces, a sheet's two sides cancelling, balance, so that it has an inside and a volume to enclose. |
+| `scx_mass::shell_estimate` | `fn shell_estimate(body: &Brep, shell: scx_brep::ShellId, accuracy: RelAccuracy, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<(f64, f64), MassError>` | [body.rs](../../crates/scx-mass/src/body.rs) | An estimate of the volume `shell` bounds, by its faces' integrals about the body's reference (no bound comes with it), and the sum of its faces' \|flux\|: the pin's `shell_volume_estimate` (`solidcore_step::kernel`), whose caller may keep the sides a shell is read with on it when the volume is that side's by a share of the flux, never turn one (`scx_step`'s orientation under Sample, row PF4357). |
+| `scx_mass::solid_sign` | `fn solid_sign(body: &Brep, shell: ShellId, zone: f64, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Sign, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `volume_sign` for a shell that must bound a solid at least `zone` across: refused with `MassUnsupported::NoVolume` as soon as the enclosure is proved inside ±`zone` × the shell's area / `THIN_RATIO`, less than a ball `zone` across bounds for its area, the least of any solid every part of which is that thick (a slab has half its thickness per area, a rod a quarter): a sheet closed on itself, a patch that is the face it fills. |
+| `scx_mass::volume` | `fn volume(body: &Brep, accuracy: RelAccuracy, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Estimate, MassError>` | [body.rs](../../crates/scx-mass/src/body.rs) | The volume enclosed by the solid regions, with its error estimate: the integration's own. |
 | `scx_mass::volume_sign` | `fn volume_sign(body: &Brep, shell: ShellId, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Sign, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | The certified sign of the volume a shell bounds (as `enclose_shell` counts it): refined until its enclosure excludes zero. A shell of sheets only is `Sign::Zero`. |
+| `scx_mass::volume_signed` | `fn volume_signed(body: &Brep, shell: ShellId, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<SignedVolume, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `volume_sign`, with the enclosure that decided it (a procedural face's net pad included: `Nets::Refused`). |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_mass::AreaMoment` | `struct AreaMoment` | [spec.rs](../../crates/scx-mass/src/spec.rs) | One face's area and that area's first moment (`face_area_moment`). |
 | `scx_mass::Estimate` | `struct Estimate` | [spec.rs](../../crates/scx-mass/src/spec.rs) | A value and the integrator's estimate of its error: an estimate, not a proved bound. |
 | `scx_mass::Mass` | `struct Mass` | [spec.rs](../../crates/scx-mass/src/spec.rs) | A body's mass properties about `Mass::about`: the volume integrals at unit density, the boundary's area integrals, and each one's error estimate in `Mass::error`. |
+| `Mass::moved` | `fn moved(&self, motion: &Motion) -> Option<Self>` | [moved.rs](../../crates/scx-mass/src/moved.rs) | The mass properties of the measured body moved by `motion`: the volume and the area kept to the bit, the reference moved with the body and the moments turned about it. |
+| `Mass::placed` | `fn placed(&self, at: &Placement, accuracy: RelAccuracy) -> Option<Self>` | [placed.rs](../../crates/scx-mass/src/placed.rs) | The mass properties of a copy placed by `at`: `Mass::moved`, the errors widened by what the copy's own rounded records may add. |
+| `Mass::placed_for_inertia` | `fn placed_for_inertia(&self, at: &Placement, accuracy: RelAccuracy) -> Option<Self>` | [placed.rs](../../crates/scx-mass/src/placed.rs) | `Mass::placed` for a reader of `Mass::inertia`: `None` as well where what is added may move an entry of the tensor by over `accuracy` of its trace, the volume and the first moment being as far off as they state, which is an estimate (`Mass::rounding_estimated`). |
 | `Mass::mass` | `fn mass(&self) -> f64` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The mass: the volume times the density. |
 | `Mass::centroid` | `fn centroid(&self) -> Option<Point3>` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The centre of volume, or `None` for no volume. |
 | `Mass::area_centroid` | `fn area_centroid(&self) -> Option<Point3>` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The centre of area, or `None` for no area. |
@@ -45,6 +55,15 @@
 | `MassSpec::with_density` | `const fn with_density(self, density: f64) -> Self` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The same at `density`, checked when measured. |
 | `MassSpec::with_about` | `const fn with_about(self, about: Point3) -> Self` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The same about `about`, checked when measured. |
 | `scx_mass::MassUnsupported` | `enum MassUnsupported` | [error.rs](../../crates/scx-mass/src/error.rs) | What this method does not measure yet. |
+| `scx_mass::Motion` | `struct Motion` | [moved.rs](../../crates/scx-mass/src/moved.rs) | A rigid move and how far it may stand from the exact one: the product of several moves is rounded, and its error is part of what `Mass::moved` states. |
+| `Motion::map` | `const fn map(&self) -> &Affine` | [moved.rs](../../crates/scx-mass/src/moved.rs) | The map. |
+| `Motion::is_rigid` | `fn is_rigid(&self) -> bool` | [moved.rs](../../crates/scx-mass/src/moved.rs) | Whether the map, its own error in it, is still read as a rigid move: what `Mass::moved` takes. |
+| `Motion::then` | `fn then(&self, next: &Self) -> Self` | [moved.rs](../../crates/scx-mass/src/moved.rs) | This move, then `next`: one map, its error both moves' and the product's rounding. |
+| `scx_mass::Placement` | `struct Placement` | [placed.rs](../../crates/scx-mass/src/placed.rs) | A copy's place: the rigid move from its source and bounds of how far its stored records stand from the source's exact image under it. |
+| `Placement::between` | `fn between(source: &Brep, copy: &Brep, map: &Affine) -> Option<Self>` | [placed.rs](../../crates/scx-mass/src/placed.rs) | How far `copy` stands from the exact image of `source` under the rigid map `map`, read from both bodies' records; nothing is integrated. |
+| `Placement::motion` | `const fn motion(&self) -> &Motion` | [placed.rs](../../crates/scx-mass/src/placed.rs) | The move. |
+| `Placement::drift` | `const fn drift(&self) -> f64` | [placed.rs](../../crates/scx-mass/src/placed.rs) | The most a point of the copy stands from the exact image, in millimetres. |
+| `Placement::then` | `fn then(&self, next: &Self) -> Self` | [placed.rs](../../crates/scx-mass/src/placed.rs) | This placement, then `next` of the copy it made: the bounds of both, each read between a body and its own copy, over the one move. |
 | `scx_mass::RelAccuracy` | `struct RelAccuracy` | [spec.rs](../../crates/scx-mass/src/spec.rs) | A relative accuracy: finite, in `(0, 1]`. |
 | `RelAccuracy::new` | `fn new(value: f64) -> Result<Self, MassError>` | [spec.rs](../../crates/scx-mass/src/spec.rs) | `value`, checked. |
 | `RelAccuracy::get` | `const fn get(self) -> f64` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The value. |
@@ -80,6 +99,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
+| `scx_mass::AreaMoment` | `AreaMoment` | [spec.rs](../../crates/scx-mass/src/spec.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::CELL_BUDGET` | `CELL_BUDGET` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::Estimate` | `Estimate` | [spec.rs](../../crates/scx-mass/src/spec.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::Mass` | `Mass` | [spec.rs](../../crates/scx-mass/src/spec.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
@@ -89,7 +109,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mass::MassRefusal` | `MassRefusal` | [error.rs](../../crates/scx-mass/src/error.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::MassSpec` | `MassSpec` | [spec.rs](../../crates/scx-mass/src/spec.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::MassUnsupported` | `MassUnsupported` | [error.rs](../../crates/scx-mass/src/error.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::Motion` | `Motion` | [moved.rs](../../crates/scx-mass/src/moved.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::ORDER` | `ORDER` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::Placement` | `Placement` | [placed.rs](../../crates/scx-mass/src/placed.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::RelAccuracy` | `RelAccuracy` | [spec.rs](../../crates/scx-mass/src/spec.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::Settle` | `Settle` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::Sign` | `Sign` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
@@ -102,6 +124,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mass::enclose_shell` | `enclose_shell` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::enclose_volume` | `enclose_volume` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::face_area` | `face_area` | [body.rs](../../crates/scx-mass/src/body.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::face_area_moment` | `face_area_moment` | [body.rs](../../crates/scx-mass/src/body.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::faceted_volume` | `faceted_volume` | [faceted.rs](../../crates/scx-mass/src/faceted.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::mass` | `mass` | [body.rs](../../crates/scx-mass/src/body.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::net_volume_certified` | `net_volume_certified` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
@@ -109,8 +132,13 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mass::net_volume_signed` | `net_volume_signed` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::net_volume_since` | `net_volume_since` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::outward` | `outward` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::resolved_sign` | `resolved_sign` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::shell_closed` | `shell_closed` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::shell_estimate` | `shell_estimate` | [body.rs](../../crates/scx-mass/src/body.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::solid_sign` | `solid_sign` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::volume` | `volume` | [body.rs](../../crates/scx-mass/src/body.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::volume_sign` | `volume_sign` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::volume_signed` | `volume_signed` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 
 <!-- api:end -->
 

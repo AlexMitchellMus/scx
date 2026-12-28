@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use scx_base::hash::{Rng, mix};
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
 use scx_num::cert::{
@@ -23,7 +24,6 @@ use scx_num::cert::{
     NoteId, Owed, Recorded, Site, Stamp, Unproved,
 };
 use scx_num::frame::Sense;
-use scx_num::hash::{Rng, mix};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -1766,6 +1766,24 @@ pub enum WarningKind {
         /// The face, of the body given.
         face: FaceId,
     },
+    /// The flat face that was moved ran on past the end of a face beside it, on which it could as
+    /// well have stopped flush (row `PF10599`, Brett's D188): a slope pushed up past the top of the step
+    /// it leans on goes on over that top, as a lip. Both bodies are right, and nothing in the body given
+    /// says which was meant. The entity is the moved face, an id of the body given. One warning for each
+    /// face passed so, wherever the face started, as long as it stands further past than it did; one that comes out sideways
+    /// under the corner, by the mouth of a notch, is told too. Nothing is
+    /// said where the end stopped, where a lip was only carried along, or where the face beside it was used
+    /// up whole.
+    EndRunsOn {
+        /// The face it ran on past, an id of the body given.
+        beside: FaceId,
+    },
+    /// Whether the entity, a face that was moved, ran on past the end of a face beside it
+    /// ([`Self::EndRunsOn`]) was not read to the end. The body is as asked, and what was found is named as
+    /// usual. Either it stands past such a face and how a corner of it came there could not be told (a round
+    /// wall, four faces at the corner), or the reading's own small grant ran out. Then the moved faces after it
+    /// in the order asked were not read either.
+    EndRunsOnUnread,
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
@@ -1859,7 +1877,8 @@ pub enum NotHonoured {
     /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
     /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
     /// that shares a corner with it, or in a request where one pick's cut reaches another's that
-    /// would keep its foot, or that foot (row `PF7858`).
+    /// would keep its foot, or that foot (row `PF7858`). Or a round of a request of several gives its
+    /// outer far edge up to another pick there, or runs along a tangent chain (row `PF7336`).
     EdgeRolledPast,
     /// The pick (a round asked to end at `vertex` on the tangent plane of the face its wall
     /// stands on, `SurfaceExtension::Tangent`) ends there on that face carried on instead, as

@@ -454,6 +454,11 @@ fn straight(piece: &CurvePiece) -> impl Iterator<Item = Extent1d> + '_ {
 fn pace(piece: &CurvePiece, radius: f64) -> Option<f64> {
     let pace = match &piece.curve {
         Curve::Circle(c) => c.radius().mm() + radius,
+        Curve::Ellipse(e) => {
+            // Centre speed <= major, tangent turn per radian <= major / minor.
+            let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
+            a.max(b) * (1.0 + radius / a.min(b))
+        }
         Curve::Nurbs(n) if n.degree() != 1 => return None,
         Curve::Line(_) | Curve::Nurbs(_) => {
             let [a, b] = piece.ends();

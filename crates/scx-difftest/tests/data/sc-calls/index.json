@@ -1185,7 +1185,7 @@
   {
    "case": "blends/blend_with-944fbd6d732d",
    "op": "blend_with",
-   "expect": "refused"
+   "expect": "ok"
   },
   {
    "case": "booleans/boolean-f97759cc29e3",

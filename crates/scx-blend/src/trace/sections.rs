@@ -79,6 +79,8 @@ pub(crate) struct Piece {
     pub(crate) blend: Blend,
     pub(crate) faces: [FaceId; 2],
     pub(crate) over: [f64; 2],
+    /// Whether it rolls on the run's own supports, which the run's joints are read on.
+    pub(crate) own: bool,
 }
 
 /// The most false-position steps of a seam section's solve.
@@ -247,6 +249,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [end, s.at.0],
+            own: false,
         });
     }
     below.reverse();
@@ -255,6 +258,7 @@ pub(crate) fn pieces(
         blend: run.blend().clone(),
         faces: run.faces(),
         over: [from, to],
+        own: true,
     });
     for (k, s) in up.iter().enumerate() {
         let end = up.get(k + 1).map_or(hi, |n| n.at.0);
@@ -262,6 +266,7 @@ pub(crate) fn pieces(
             blend: s.blend.clone(),
             faces: s.faces,
             over: [s.at.0, end],
+            own: false,
         });
     }
     // a swap at the run's reach itself leaves a piece of no length there, which the sheet

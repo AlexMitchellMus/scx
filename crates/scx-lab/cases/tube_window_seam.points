@@ -35,8 +35,7 @@ point seam_clear_nurbs
   expect truth 3116.942690241 tol 0.00001 bug curved-wall-window-rounded-comes-out-small
 
 point chamfer_all
-  note Every edge chamfered at 0.9; the most that fits is 0.9953. Measured failure: both kernels refuse every size. V 3101.9271, the three chamfers of each corner run on to one point, by quadrature outside both kernels; a straight bore and a flat wall take that corner today.
-  row PF10809
+  note Every edge chamfered at 0.9; the most that fits is 0.9953. V 3101.9271, the three chamfers of each corner run on to one point, by quadrature outside both kernels. solidcore refuses every size here.
   mode sample
   param blend chamfer
   param nurbs off
@@ -44,12 +43,10 @@ point chamfer_all
   param seam 90.0
   param which all
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  expect ahead
 
 point chamfer_convex
-  note Only the convex edges chamfered, the concave ones left sharp. Measured failure: scx refuses. V 3093.549997 by quadrature outside both kernels; solidcore builds 3093.542063, near what feet set off by the chord and not the arc give (docs/12).
-  row PF10810
+  note Only the convex edges chamfered, the concave ones left sharp. V 3093.549997 by quadrature outside both kernels; solidcore builds 3093.542063, near what feet set off by the chord and not the arc give (docs/12).
   mode sample
   param blend chamfer
   param nurbs off
@@ -57,13 +54,10 @@ point chamfer_convex
   param seam 90.0
   param which convex
   pin {"area":2406.922361021255,"edges":40,"faces":16,"outcome":"valid","rank":4,"vertices":26,"volume":3093.5420634109714}
-  pin_wrong chamfer-section-chord-setback truth 3093.549997
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect truth 3093.549997 tol 0.00005 bug chamfer-section-chord-setback
 
 point round_convex
-  note Only the convex edges rounded, the concave ones left sharp. Measured failure: scx refuses. solidcore's body is right: the rolling balls by quadrature outside both kernels give 3113.355090.
-  row PF10810
+  note Only the convex edges rounded, the concave ones left sharp. The rolling balls by quadrature outside both kernels give 3113.355090.
   mode sample
   param blend round
   param nurbs off
@@ -71,5 +65,4 @@ point round_convex
   param seam 90.0
   param which convex
   pin {"area":2414.453059410314,"edges":45,"faces":16,"outcome":"valid","rank":4,"vertices":31,"volume":3113.3550903996943}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect match

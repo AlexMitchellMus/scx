@@ -391,7 +391,7 @@ impl<'m> Reader<'m> {
     }
 
     fn root(&mut self, v: usize) -> usize {
-        scx_num::union_find::root(&mut self.parent, v)
+        scx_base::union_find::root(&mut self.parent, v)
     }
 
     fn vertex(&mut self, i: usize) -> Result<[f64; 3], Cause> {
@@ -537,6 +537,13 @@ impl<'m> Reader<'m> {
                 }
                 if !first(&mut self.listed.coedges, ci) {
                     return Err(twice(Kind::Coedge, cid));
+                }
+                if matches!(c.pcurve, Some(Pcurve::NurbsWeighted(_))) {
+                    return Err(Cause::Unsupported {
+                        kind: Kind::Coedge,
+                        id: cid.clone(),
+                        name: "NURBS pcurve of weighted points".to_owned(),
+                    });
                 }
                 let ei = self.ids.get(Kind::Edge, &c.edge)?;
                 match self.edge(ei)? {
@@ -693,6 +700,7 @@ impl<'m> Reader<'m> {
         for (fid, k, fi) in listed {
             let mut rec = Recognize {
                 accuracy,
+                hull: None,
                 budget: &mut budget,
                 stop: cx.stop,
             };
@@ -1209,5 +1217,7 @@ fn pcurve2(p: &Pcurve) -> Option<MadeCurve2> {
             let c = scx_nurbs::NurbsCurve::new(kv, n.points.clone(), n.weights.clone()).ok()?;
             MadeCurve2::Nurbs(std::sync::Arc::new(c))
         }
+        // Refused by name where the coedge is read.
+        Pcurve::NurbsWeighted(_) => return None,
     })
 }

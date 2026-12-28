@@ -16,7 +16,7 @@
 //! Newton steps. The height and its rates the pin's band and corner readers take from
 //! `Inverse` are not kept here (no reader); see the ledger.
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 
@@ -67,22 +67,35 @@ struct GraphDerivative {
 
 /// The pin's refusals here (its `bad`), and the stop.
 pub(crate) const STOPPED: &str = "stopped";
+/// The caller's budget ran out.
+pub(crate) const SPENT: &str = "exhausted";
+
+/// Pays for one cell or step of a search before it is read; the stop is looked at first.
+fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), &'static str> {
+    stop.check().map_err(|_| STOPPED)?;
+    budget.charge(1).map_err(|_| SPENT)
+}
 
 impl Flank<'_> {
     /// The graph's derivative, proved on a covering of `source` (the pin's
     /// `graph_derivative`): one wide interval may lose the normal's dependencies, so an
     /// undecided cell is halved, up to the pin's 4096 cells and depth 32.
-    fn graph_derivative(&self, source: Ivl, family: Ivl) -> Result<GraphDerivative, &'static str> {
+    fn graph_derivative(
+        &self,
+        source: Ivl,
+        family: Ivl,
+        budget: &mut Budget,
+    ) -> Result<GraphDerivative, &'static str> {
         let increasing = self.radius.rate.lo > 0.0;
         if !increasing && self.radius.rate.hi >= 0.0 {
             return Err("thread source radial direction is unresolved");
         }
         let mut pending = vec![(source, 0_u32)];
-        let mut budget = 4096_usize;
+        let mut cells = 4096_usize;
         let mut result: Option<Ivl> = None;
         while let Some((cell, depth)) = pending.pop() {
-            self.stop.check().map_err(|_| STOPPED)?;
-            budget = budget
+            pay(budget, self.stop)?;
+            cells = cells
                 .checked_sub(1)
                 .ok_or("thread graph certificate budget exceeded")?;
             let value = self.section.family_bounds(
@@ -116,13 +129,20 @@ impl Flank<'_> {
     }
 
     /// The line parameter where the section's radius is `radius`, enclosed, within `x` (the
-    /// pin's `inverse`).
+    /// pin's `inverse`). A unit of `budget` for each cell and step, before it is read.
     ///
     /// # Errors
     ///
-    /// No unique regular crossing is isolated, or the graph is not proved.
-    pub(crate) fn inverse(&self, x: Ivl, radius: Affine, family: Ivl) -> Result<Ivl, &'static str> {
-        self.inverse_cell(x, radius, family)?
+    /// No unique regular crossing is isolated, or the graph is not proved; [`STOPPED`] and
+    /// [`SPENT`].
+    pub(crate) fn inverse(
+        &self,
+        x: Ivl,
+        radius: Affine,
+        family: Ivl,
+        budget: &mut Budget,
+    ) -> Result<Ivl, &'static str> {
+        self.inverse_cell(x, radius, family, budget)?
             .ok_or("thread radial inverse chart is unresolved")
     }
 
@@ -134,12 +154,13 @@ impl Flank<'_> {
         mut x: Ivl,
         radius: Affine,
         family: Ivl,
+        budget: &mut Budget,
     ) -> Result<Option<Ivl>, &'static str> {
         let enclose = |source: Ivl| {
             self.section
                 .family_bounds(source.lo, source.hi, self.radial, self.distance.at(family))
         };
-        let derivative = self.graph_derivative(x, family)?;
+        let derivative = self.graph_derivative(x, family, budget)?;
         let increasing = derivative.radius.lo > 0.0;
         let target = radius.at(family);
         let (Some(left), Some(right)) = (enclose(Ivl::from(x.lo))?, enclose(Ivl::from(x.hi))?)
@@ -156,6 +177,7 @@ impl Flank<'_> {
             return Ok(None);
         }
         for _ in 0..48 {
+            pay(budget, self.stop)?;
             let mid = x.mid();
             let Some(at) = enclose(Ivl::from(mid))? else {
                 return Ok(None);

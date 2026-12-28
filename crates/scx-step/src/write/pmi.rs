@@ -117,6 +117,8 @@ pub(crate) struct Unstated {
 /// The records' entities, and what the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
+    /// Construction items written for these records, including centres and affected planes.
+    pub supplemental: usize,
     /// The entity of each record.
     pub records: Vec<(Record, RecordOut)>,
     pub unstated: Vec<Unstated>,

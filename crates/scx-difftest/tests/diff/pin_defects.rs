@@ -2309,34 +2309,100 @@ fn pb_corners(r: &BoxR) -> Vec<V> {
 }
 
 /// Whether the perspective image of `r` from `p.e` onto the plane through `p.p` along `p.n`
-/// is undefined, with slack around each boundary: the eye on the view plane (every ray
-/// meets the plane at the eye or nowhere), the box reaching the plane through the eye
-/// parallel to the view plane (its image is unbounded), or a basis vector at the plane's
-/// point seen along a ray parallel to the plane (its image is at infinity).
-fn pb_perspective_undefined(r: &BoxR, p: &ProjR) -> bool {
-    const SLACK: f64 = 1e-9;
+/// is unbounded, with slack around each boundary: the eye on the view plane (every ray
+/// meets the plane at the eye or nowhere), or the box reaching the plane through the eye
+/// parallel to the view plane.
+fn pb_perspective_unbounded(r: &BoxR, p: &ProjR) -> bool {
     let n = direction(p.n);
-    let near = |d: V| far_dot3(d, n).abs() <= SLACK * (1.0 + len3(d));
-    if near(sub3(p.p, p.e)) {
+    if pb_along_view_plane(sub3(p.p, p.e), n) {
         return true;
     }
     let sides: Vec<f64> = pb_corners(r)
         .into_iter()
         .map(|c| {
             let d = sub3(c, p.e);
-            let s = far_dot3(d, n);
-            if s.abs() <= SLACK * (1.0 + len3(d)) {
+            if pb_along_view_plane(d, n) {
                 0.0
             } else {
-                s.signum()
+                far_dot3(d, n).signum()
             }
         })
         .collect();
-    let one_side = sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0);
-    !one_side
+    !(sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0))
+}
+
+/// Whether the step `d` is square to the unit normal `n`, with slack.
+fn pb_along_view_plane(d: V, n: V) -> bool {
+    far_dot3(d, n).abs() <= 1e-9 * (1.0 + len3(d))
+}
+
+/// Whether the pin's box of the perspective image of `r` is undefined: the image is
+/// ([`pb_perspective_unbounded`]), or a basis vector at the plane's point is seen along a ray
+/// parallel to the plane (its image is at infinity).
+fn pb_perspective_undefined(r: &BoxR, p: &ProjR) -> bool {
+    let n = direction(p.n);
+    pb_perspective_unbounded(r, p)
         || r.b
             .iter()
-            .any(|b| near(add3(sub3(p.p, p.e), direction(*b))))
+            .any(|b| pb_along_view_plane(add3(sub3(p.p, p.e), direction(*b)), n))
+}
+
+/// The widest gap between the true images of `a` and `b`, and the size of their coordinates.
+/// It is negative for images with a common inside, and `None` where an image is unbounded.
+///
+/// A corner's image has two coordinates square to the normal: its own ones in a parallel
+/// projection, those of its ray from the eye at the depth 1 in a perspective. A turn about an
+/// axis keeps the height along it, so there the height is the one coordinate (scx does not
+/// look at the distance from the axis). An image is the convex hull of the corners' images,
+/// and two hulls in the plane are apart along the line through two of the corners' images or
+/// square to it.
+fn pb_image_gap(a: &BoxR, b: &BoxR, p: &ProjR) -> Option<(f64, f64)> {
+    if p.kind == 1 && (pb_perspective_unbounded(a, p) || pb_perspective_unbounded(b, p)) {
+        return None;
+    }
+    let n = direction(p.n);
+    let least = (0..3).min_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs()))?;
+    let mut e = [0.0; 3];
+    e[least] = 1.0;
+    let u = direction(cross3(n, e));
+    let v = cross3(n, u);
+    let image = |c: V| match p.kind {
+        0 => [dot3(c, u), dot3(c, v)],
+        1 => {
+            let d = sub3(c, p.e);
+            [dot3(d, u) / dot3(d, n), dot3(d, v) / dot3(d, n)]
+        }
+        _ => [dot3(c, n), 0.0],
+    };
+    let [a, b] = [a, b].map(|r| pb_corners(r).into_iter().map(image).collect::<Vec<_>>());
+    let all: Vec<[f64; 2]> = a.iter().chain(&b).copied().collect();
+    let size = all.iter().fold(1.0_f64, |m, c| m.max(biggest(c)));
+    let mut gap = f64::NEG_INFINITY;
+    for (i, q) in all.iter().enumerate() {
+        for r in &all[..i] {
+            let d = [r[0] - q[0], r[1] - q[1]];
+            if biggest(&d) <= 1e-9 * size {
+                continue;
+            }
+            let [x, y] = direction(d);
+            for t in [[x, y], [-y, x]] {
+                let ends = |c: &[[f64; 2]]| {
+                    c.iter()
+                        .map(|c| c[0] * t[0] + c[1] * t[1])
+                        .fold([f64::INFINITY, f64::NEG_INFINITY], |m, h| {
+                            [m[0].min(h), m[1].max(h)]
+                        })
+                };
+                let ([al, ah], [bl, bh]) = (ends(&a), ends(&b));
+                // two images on one line: nothing is told square to it
+                if ah.max(bh) - al.min(bl) > 1e-9 * size {
+                    gap = gap.max(bl - ah).max(al - bh);
+                }
+            }
+        }
+    }
+    // images at one point: no gap
+    Some((if gap == f64::NEG_INFINITY { 0.0 } else { gap }, size))
 }
 
 /// `PseudoBox::project_to_plane` in perspective where the image is undefined
@@ -2364,24 +2430,33 @@ pub fn pb_project() -> PinDefect<(BoxR, ProjR), Option<Option<BoxParts>>> {
     }
 }
 
-/// `PseudoBox::are_project_disjoint` where either box's perspective image is undefined
-/// ([`pb_perspective_undefined`]): nothing shows the images apart, so scx answers `false`
-/// (not proven disjoint); the pin compares its boxes of NaN or of a folded image
-/// ([`pb_project`]) and finds them apart. The check: `false`, and an undefined image.
-/// `bug:perspective-box-called-disjoint`.
+/// `PseudoBox::are_project_disjoint` where the pin compares the boxes of [`pb_project`].
+///
+/// These boxes do not hold the images in a perspective (the pin takes the image of a box from
+/// the images of its axes) or in a rotation, so the pin separates images that meet. A box of a
+/// parallel image is wider than the image, and the pin misses gaps. For an unbounded
+/// perspective image the pin compares boxes of NaN. The check: `true` exactly where the true
+/// images have a gap ([`pb_image_gap`]), either answer for a gap or an overlap of rounding
+/// size, and `false` for an unbounded image, which nothing shows apart.
+///
+/// For a rotation this check compares only the heights along the axis. Thus it also accepts
+/// `false` where the images are apart in their distance from the axis. There the `true` of the
+/// pin can be correct, and the answer of scx is a loss and not a repair.
+/// `bug:perspective-box-called-disjoint`, `bug:projected-boxes-called-disjoint`.
 pub fn pb_project_disjoint() -> PinDefect<(BoxR, BoxR, ProjR), Option<bool>> {
     PinDefect {
-        reason: "the pin separates unbounded perspective images",
+        reason: "the pin compares boxes that do not hold the images, or are wider",
         applies: Applies::Disagreeing,
         check: |(a, b, p), r| {
-            if p.kind != 1 || !(pb_perspective_undefined(a, p) || pb_perspective_undefined(b, p)) {
-                return Err(format!("both images are defined: {r:?}"));
-            }
-            match r {
-                Some(false) => Ok(()),
-                _ => Err(format!(
-                    "undefined images are not proven disjoint, not {r:?}"
-                )),
+            let Some(apart) = *r else {
+                return Err("two boxes and a projection have an answer".to_owned());
+            };
+            match pb_image_gap(a, b, p) {
+                None if apart => Err("an unbounded image is not proven disjoint".to_owned()),
+                Some((gap, size)) if apart != (gap > 0.0) && gap.abs() > 1e-9 * size => {
+                    Err(format!("the images' gap is {gap:e}, not {r:?}"))
+                }
+                _ => Ok(()),
             }
         },
     }
@@ -3477,6 +3552,26 @@ fn small_set_checks_refuse_a_wrong_fit() {
         loop_truth(&ring, f64::NAN, n, b * b, &at[1..]),
         "answers to",
     );
+    // the middles of its sides are on a side, but the side's ends are in two quadrants about them:
+    // the pin measures it
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert!(!near_in_one_quadrant(&ring, 1e-3 * b, axes));
+    // the centroid is the origin; the first side is 1.5556 from it, its ends are 1.5620 from it and
+    // in one quadrant, and each other side is as far as those ends or farther
+    let cut = Pts(vec![
+        [1.0, 1.2, 0.0],
+        [1.2, 1.0, 0.0],
+        [12.0, -10.0, 0.0],
+        [-4.2, -4.2, 0.0],
+        [-10.0, 12.0, 0.0],
+    ]);
+    assert!(near_in_one_quadrant(&cut, 1.56, axes));
+    assert!(!near_in_one_quadrant(&cut, 1.55, axes));
+    assert!(!near_in_one_quadrant(&cut, 1.57, axes));
+    // seen along axes turned by 45 degrees, that side's ends are in two quadrants
+    let h = 0.5_f64.sqrt();
+    let turned = [[h, h, 0.0], [-h, h, 0.0]];
+    assert!(!near_in_one_quadrant(&cut, 1.56, turned));
 }
 
 /// `best_fit_plane`'s truth check, which the point-set defects below use.
@@ -3613,14 +3708,19 @@ pub type LoopOut = Option<(f64, Vec<&'static str>)>;
 /// A loop through a small set: the pin's normal is the wrong one of [`gu_small_set_plane`], and
 /// the area and the containment are seen along it. The check: the set's fit is right
 /// ([`small_plane`]); the area is the polygon's along the set's own normal, which is the fit's
-/// (square to a linear set's line); a query within the tolerance of a point is on the boundary,
+/// (square to a linear set's line); a query within the tolerance of a segment is on the boundary,
 /// one clear of the loop by the tolerance is not, and is inside by the turns the loop makes
-/// about it as seen along the normal. A query between, or nearer the seen loop than rounding,
-/// has no one answer, nor has any at a tolerance that is NaN.
-/// `bug:small-point-set-fit-direction`.
+/// about it as seen along the normal. A query as far from a segment as the tolerance, or nearer
+/// the seen loop than rounding, has no one answer, nor has any at a tolerance that is NaN, nor
+/// one near only a segment shorter than `SM_EFF_ZERO`, which both kernels measure from its start.
+///
+/// The pin also measures no distance to a segment whose ends are in one quadrant about the
+/// query. For a set that is not small this is the only defect: the check asks for a query the pin
+/// must miss ([`near_in_one_quadrant`]), and for the normal of the points ([`extreme`]).
+/// `bug:small-point-set-fit-direction`, `bug:loop-boundary-in-one-quadrant-missed`.
 pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
     PinDefect {
-        reason: "the pin's loop takes its normal from the plane fit, wrong for a small set",
+        reason: "the pin's loop takes its normal from the plane fit, wrong for a small set; and it measures no distance to a segment whose ends are in one quadrant about the query",
         applies: Applies::Disagreeing,
         check: |(pts, tol), r| {
             use crate::t_gutil::{xdir, xpt, xtype};
@@ -3635,8 +3735,18 @@ pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
                 f.max_plane_gap,
                 f.max_centroid_gap,
             );
-            small_plane(pts, tol, &fit)?;
             let set = scx_algo::point_set::PointSet::new(p, tol).map_err(|e| format!("{e:?}"))?;
+            let [x, y, _] = set.frame().map(|a| a.to_array());
+            if unit_scatter(pts, f.point.to_array())?.1 < 1.0 {
+                small_plane(pts, tol, &fit)?;
+            } else if near_in_one_quadrant(pts, tol, [x, y]) {
+                // the pin's normal is right for this set, but not its boundary
+                let (c, n) = fit_centre(pts, &fit)?;
+                let (m, _, room) = unit_scatter(pts, c)?;
+                extreme(&m, n, true, room)?;
+            } else {
+                return Err("the set is not small, and the pin measures each near segment".into());
+            }
             let (n, d) = (
                 set.normal().to_array(),
                 fit.2.ok_or("the fit has a direction")?,
@@ -3652,6 +3762,41 @@ pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
             loop_truth(pts, tol, n, *area, at)
         },
     }
+}
+
+/// The rounding of a distance from a query to the loop through `pts`.
+fn loop_room(pts: &Pts) -> f64 {
+    let far = pts.0.iter().fold(0.0_f64, |m, a| {
+        m.max(biggest(a)).max(biggest(&sub3(*a, pts.0[0])))
+    });
+    64.0 * GU_U * far
+}
+
+/// The distance from the origin to the segment from `a` to `b`.
+fn near(a: V, b: V) -> f64 {
+    let ab = sub3(b, a);
+    let l = dot3(ab, ab);
+    let t = if l > 0.0 {
+        (-dot3(a, ab) / l).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    len3(add3(a, scale3(ab, t)))
+}
+
+/// Whether the pin must miss the boundary for a query of `ps_loop`: a segment is within the
+/// tolerance, each point is farther than it, and each segment that is not clear of the tolerance
+/// has its two ends in one quadrant of `axes` about the query.
+fn near_in_one_quadrant(pts: &Pts, tol: f64, axes: [V; 2]) -> bool {
+    let (p, room) = (&pts.0, loop_room(pts));
+    let quadrant = |v: V| axes.map(|a| dot3(v, a) > 0.0);
+    crate::t_pset::queries(pts).iter().any(|&q| {
+        let to: Vec<V> = p.iter().map(|&a| sub3(a, q)).collect();
+        let sides = || to.iter().zip(to.iter().cycle().skip(1));
+        to.iter().all(|&a| len3(a) > tol + room)
+            && sides().any(|(&a, &b)| near(a, b) + room <= tol)
+            && sides().all(|(&a, &b)| near(a, b) > tol + room || quadrant(a) == quadrant(b))
+    })
 }
 
 fn loop_truth(pts: &Pts, tol: f64, n: V, area: f64, at: &[&str]) -> Result<(), String> {
@@ -3675,30 +3820,24 @@ fn loop_truth(pts: &Pts, tol: f64, n: V, area: f64, at: &[&str]) -> Result<(), S
         // no query is within or clear of a tolerance that is no number
         return Ok(());
     }
-    let far = p.iter().fold(size, |m, a| m.max(biggest(a)));
-    let room = 64.0 * GU_U * far;
-    // the distance from the origin to the segment `a b`
-    let near = |a: V, b: V| {
-        let ab = sub3(b, a);
-        let l = dot3(ab, ab);
-        let t = if l > 0.0 {
-            (-dot3(a, ab) / l).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        len3(add3(a, scale3(ab, t)))
-    };
+    let room = loop_room(pts);
     let flat = |a: V| sub3(a, scale3(n, dot3(a, n)));
     for (&q, &got) in qs.iter().zip(at) {
         let about = |i: usize| (sub3(p[i], q), sub3(next(i), q));
-        let point = p.iter().map(|&a| len3(sub3(a, q))).fold(f64::MAX, f64::min);
         let edge = (0..p.len())
             .map(|i| near(about(i).0, about(i).1))
+            .fold(f64::MAX, f64::min);
+        // both kernels measure a segment shorter than `SM_EFF_ZERO` from its start only
+        let told = (0..p.len())
+            .map(|i| match about(i) {
+                (a, _) if len3(sub3(next(i), p[i])) < 1.01 * NO_LENGTH => len3(a),
+                (a, b) => near(a, b),
+            })
             .fold(f64::MAX, f64::min);
         let seen = (0..p.len())
             .map(|i| near(flat(about(i).0), flat(about(i).1)))
             .fold(f64::MAX, f64::min);
-        let want = if point + room <= tol {
+        let want = if told + room <= tol {
             "OnBoundary"
         } else if edge <= tol + room || seen <= room {
             continue;

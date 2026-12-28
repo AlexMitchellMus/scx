@@ -91,6 +91,7 @@ mod angle_feet;
 mod apart;
 mod arched_top;
 mod asked_rail;
+mod balance;
 mod ball_crease;
 mod ball_ends;
 mod ball_filled;
@@ -136,6 +137,7 @@ mod enters_past_end;
 mod error;
 mod far_edge;
 mod fill;
+mod fill_ends;
 mod fill_past_rim;
 mod fit;
 pub mod fit_search;
@@ -157,6 +159,7 @@ mod join_gap;
 pub mod keep_edge;
 mod keep_features;
 mod kept;
+mod kept_first;
 mod law_ball;
 mod law_coons;
 mod law_corner;
@@ -194,6 +197,7 @@ mod past_part;
 mod past_voids;
 mod patched_corners;
 mod pieces;
+mod pinched_end;
 mod pinched_wall;
 mod plan;
 mod planar_bands;
@@ -221,6 +225,7 @@ mod set_aside;
 mod setback;
 mod short_box;
 mod short_seam;
+mod side_by_side;
 mod side_strip;
 mod side_trim;
 mod size;
@@ -288,7 +293,8 @@ pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scal
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
 pub use flat_end::{
-    FlatEnd, flat_ends, name_ends_left, say_ends_gone, with_flat_ends, with_flat_ends_covered,
+    FlatEnd, ends_stay, flat_ends, name_ends_left, say_ends_gone, with_flat_ends,
+    with_flat_ends_covered,
 };
 pub use foot::Unread;
 pub use full::{BlendedFull, FullAsk, FullError, MadeFull, blend_full};

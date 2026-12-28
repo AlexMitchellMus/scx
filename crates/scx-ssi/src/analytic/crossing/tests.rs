@@ -14,7 +14,7 @@ use scx_surface::{Closed, Cylinder, Surface};
 
 use super::{Pair, Stretch};
 use crate::analytic::coaxial::Revolution;
-use crate::analytic::{Intersection, IntersectionCurve, intersect};
+use crate::analytic::{Intersection, IntersectionCurve, intersect, seam_crossed};
 
 /// A cylinder of radius `r` and half length `h` about the unit axis `z` through `o`.
 #[derive(Clone, Copy, Debug)]
@@ -606,6 +606,63 @@ fn the_near_tee_outside_the_crossing_limit_has_both_lobes() {
                 let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(i) / 1024.;
                 let p = c.curve.point(t);
                 assert!(a.off(p).0.abs() <= bound && b.off(p).0.abs() <= bound);
+            }
+        }
+    }
+}
+
+/// Two bars of 5000, their axes square and `1e-6` apart (issue #804): the branches pass each other
+/// 0.2 mm apart at both necks, so the section is one loop however large the bars are.
+#[test]
+fn large_rods_a_hair_apart_have_one_loop() {
+    for (r, d) in [(5000.0, 1e-6), (5000.0, 1.9e-5), (50_000.0, 1e-6)] {
+        let tag = format!("r {r} d {d:e}");
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, r, 3.0 * r);
+        let b = Rod::new(
+            Point3::new(0.0, d, 0.0),
+            core::f64::consts::FRAC_PI_2,
+            0.0,
+            r,
+            3.0 * r,
+        );
+        let found = curves(&tag, &a, &b);
+        assert_eq!(found.len(), 1, "{tag}");
+        assert!(closed(&found[0]), "{tag}");
+        holds(&tag, &a, &b, &found);
+    }
+}
+
+/// Which rulings of a wall the section crosses on both sides of a neck, for bars of radius 5 along z
+/// and x whose axes stand `d` apart in y. At the top the first bar's wall is inside the second's, and
+/// every ruling of it meets both branches, `w = sqrt(2 r d)` from the neck or more; underneath it is
+/// outside, and only a ruling farther than `w` from the neck meets the section. The second bar's
+/// the other way round.
+#[test]
+fn a_ruling_is_crossed_on_both_sides_of_a_neck_or_not_at_all() {
+    let r: f64 = 5.0;
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for d in [1e-6, 1e-5] {
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, r, 3.0 * r);
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let b = Rod::new(Point3::new(0.0, d, 0.0), quarter, 0.0, r, 3.0 * r);
+        let w = (2.0 * r * d).sqrt();
+        for (x, y, own, inside_on_top) in [(&a, &b, 0.0, true), (&b, &a, d, false)] {
+            let ((sx, ex), (sy, ey)) = (x.surface(), y.surface());
+            for top in [true, false] {
+                for out in [-2.0, -1.1, -0.9, -0.5, 0.0, 0.5, 0.9, 1.1, 2.0] {
+                    let across = out * w;
+                    let up = (r * r - across * across).sqrt();
+                    let at_height = own + if top { up } else { -up };
+                    // Off the first bar's axis along x, off the second's along z.
+                    let at = if inside_on_top {
+                        Point3::new(across, at_height, 0.0)
+                    } else {
+                        Point3::new(0.0, at_height, across)
+                    };
+                    let told = seam_crossed((&sx, &ex), (&sy, &ey), [Accuracy::ZERO; 2], res, at);
+                    let want = top == inside_on_top || out.abs() > 1.0;
+                    assert_eq!(told, want, "{d:e}, {inside_on_top}, {top}, {out}");
+                }
             }
         }
     }

@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use std::hash::BuildHasher;
 use std::time::Duration;
 
+use scx_base::hash::FixedState;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_num::budget::Stop;
-use scx_num::hash::FixedState;
 use scx_p21::exchange::Exchange;
 use scx_p21::units::Units;
 use scx_step::pmi;
@@ -262,6 +262,10 @@ fn rewrite(ex: &Exchange, stop: &Stop, seen: &mut Answer) -> Result<(), Broken> 
 fn trap(text: &str) -> Result<(), Broken> {
     fn down(n: u64) -> u64 {
         std::hint::black_box(if n == 0 { 0 } else { down(n - 1) + n })
+    }
+    // Simulate a replay setup error, including when a cut first exposes this exact input.
+    if text == "EXIT2" {
+        std::process::exit(2);
     }
     let holds = |word: &str| text.contains(word);
     assert!(!holds("PANIC"), "asked for");

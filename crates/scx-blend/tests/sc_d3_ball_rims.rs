@@ -783,8 +783,10 @@ const FLAT: [f64; 3] = [1.0, 0.0, 0.0];
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
 /// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
-/// volume they take off, and so do eleven of the eighteen rounds (rows `PF8635` and `PF8857`); the other
-/// rounds are refused by name, those of every ball that is a net with the plate.
+/// volume they take off, and so do eleven of the eighteen rounds (rows `PF8635` and `PF8857`). Six more
+/// cross the seam of a wall that is a net in a plate of nets (row `PF8923`): the sheet is the sampled
+/// fit there, and they are 1.6e-6 to 3.4e-6 of the volume short. The last, the ball lying on its side that is a net with
+/// the plate, is refused by name.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -867,7 +869,14 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                     sound(&case, &after);
                     let taken = vol(b) - vol(&after);
                     // a chamfer or a round on a net is a sampled ring (row PF8635)
-                    let within = if promoted { 1e-7 } else { 1e-6 * want };
+                    // over a net wall's seam beside a net the round's sheet is sampled too (row
+                    // PF8923)
+                    let over_seam = round && *nets == "all";
+                    let within = match (promoted, over_seam) {
+                        (true, _) => 1e-7,
+                        (false, true) => 4e-6 * want,
+                        (false, false) => 1e-6 * want,
+                    };
                     assert!((taken - want).abs() < within, "{case}: {taken} for {want}");
                 }
             }
@@ -876,15 +885,21 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let [leans, over] = [[0.3, -0.4, 0.86], [-0.5, 0.2, 0.7]].map(Hole::Ball);
     let built = [
         (leans, 6.0, "planes"),
+        (leans, 6.0, "all"),
         (over, 5.5, "planes"),
+        (over, 5.5, "all"),
         (Hole::Ball([0.0, 0.0, 1.0]), 6.0, "planes"),
+        (Hole::Ball([0.0, 0.0, 1.0]), 6.0, "all"),
         (Hole::Ball(FLAT), 5.5, "planes"),
         (Hole::Ball(FLAT), 5.5, "wall"),
         (Hole::Bore, 6.0, "planes"),
+        (Hole::Bore, 6.0, "all"),
         (Hole::Bore, 6.0, "wall"),
         (Hole::Bore, 5.5, "planes"),
+        (Hole::Bore, 5.5, "all"),
         (Hole::Bore, 5.5, "wall"),
         (Hole::Cone, 5.5, "planes"),
+        (Hole::Cone, 5.5, "all"),
         (Hole::Cone, 5.5, "wall"),
     ];
     assert_eq!(rounds, built);

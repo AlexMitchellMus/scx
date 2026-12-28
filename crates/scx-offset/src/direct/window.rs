@@ -932,15 +932,18 @@ fn supports(
                             .ok_or_else(|| may_pass((f, g)));
                     }
                 },
-                Request::Supports(with) => scx_local::replace_faces(body, with, cx)
-                    .and_then(|d| scx_local::without_cut_open(body, ids, d, cx))
-                    .and_then(|d| scx_local::without_web_tips(body, d, cx))
-                    .and_then(|d| match sweep {
-                        // The ball is cut here: put right as a hollow too it would open twice.
-                        Sweep::Alone => Ok(d),
-                        Sweep::Taken | Sweep::Known(_) => scx_local::without_engulfed(body, d, cx),
-                    })
-                    .map(Done::kind),
+                Request::Supports(with) => match sweep {
+                    Sweep::Taken => scx_local::replace_faces_unread(body, with, cx),
+                    Sweep::Alone | Sweep::Known(_) => scx_local::replace_faces(body, with, cx)
+                        .and_then(|d| scx_local::without_cut_open(body, ids, d, cx))
+                        .and_then(|d| scx_local::without_web_tips(body, d, cx))
+                        .and_then(|d| match sweep {
+                            // The ball is cut here: put right as a hollow too it would open twice.
+                            Sweep::Alone => Ok(d),
+                            _ => scx_local::without_engulfed(body, d, cx),
+                        })
+                        .map(Done::kind),
+                },
             }
             .map_err(OffsetError::of_move)
         },

@@ -564,3 +564,337 @@ fn two_rounds_meeting_at_a_corner_split_nothing() {
         );
     }
 }
+
+/// Two posts on a plate, with the cylinder seams at the given angles in degrees.
+/// Round both feet in one operation (#641).
+fn post_feet(gap: f64, seams: [f64; 2], r: f64) -> Result<Brep, scx_blend::InsertError> {
+    let mut body = boxed([-20.0, -10.0, -10.0], [40.0, 20.0, 10.0]);
+    let x = 5.0 + gap / 2.0;
+    for (at, angle) in [-x, x].into_iter().zip(seams) {
+        let (s, c) = fmath::sin_cos(angle.to_radians());
+        let frame = Frame::new(
+            Point3::new(at, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(c, s, 0.0),
+        )
+        .unwrap();
+        let post = with_cx(|cx| cylinder(&frame, mm(5.0), mm(8.0), cx))
+            .unwrap()
+            .body;
+        body = with_cx(|cx| boolean(&body, &post, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+    }
+    let edges = edges_where(&body, |p| {
+        p.z.abs() < 1e-9 && (fmath::hypot(p.x.abs() - x, p.y) - 5.0).abs() < 1e-9
+    });
+    assert_eq!(edges.len(), 2);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| scx_blend::blend(&body, &[ask], cx)).map(|out| out.done.body)
+}
+
+#[test]
+fn two_post_feet_touch_even_when_both_seams_start_at_the_contact() {
+    let seams = [
+        [0.0, 180.0],
+        [0.0, 0.0],
+        [180.0, 180.0],
+        [1.0, 179.0],
+        [37.0, 37.0],
+        [90.0, 90.0],
+    ];
+    for (gap, r) in [(2.0, 1.0), (4.0, 2.0), (2.0, 0.9999)] {
+        // Pappus: the area and first moment about the post wall of a square
+        // less a quarter disc, swept about an axis 5 mm from the wall.
+        let area = r * r * (1.0 - PI / 4.0);
+        let moment = r * r * r * (5.0 / 6.0 - PI / 4.0);
+        let want = 8000.0 + 400.0 * PI + 4.0 * PI * (5.0 * area + moment);
+        for pair in seams {
+            let case = format!("gap {gap}, r {r}, seams {pair:?}");
+            let b = post_feet(gap, pair, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(b.regions().filter(|v| v.is_solid()).count(), 1, "{case}");
+            assert_eq!(b.faces().count(), 12, "{case}");
+            assert!(loops_apart(&b), "{case}");
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            assert!(report.is_clean(), "{case}: {report:?}");
+            with_cx(|cx| scx_check::contract(&b, cx, Contacts::Manifold)).unwrap();
+            let got = vol(&b);
+            assert!((got - want).abs() < 1e-6, "{case}: {got} vs {want}");
+        }
+    }
+}
+
+#[test]
+fn overlapping_post_feet_name_the_radius_that_fits() {
+    let gap = 1.9998;
+    let seams = [0.0, 180.0];
+    let Err(scx_blend::InsertError::TooLarge { fits, .. }) = post_feet(gap, seams, 1.0) else {
+        panic!("overlapping rounds should report the size that fits");
+    };
+    assert!((fits - gap / 2.0).abs() < 1e-9, "fits {fits}");
+    post_feet(gap, seams, fits).unwrap();
+}
+
+/// A foot of a row of blends: where its axis stands, its seam in degrees, whether it is a post
+/// (or a bore through the plate), its radius, its size and whether that is a chamfer's.
+#[derive(Clone, Copy, Debug)]
+struct RowFoot {
+    x: f64,
+    seam: f64,
+    post: bool,
+    wall: f64,
+    r: f64,
+    flat: bool,
+}
+
+/// A 60 x 40 x 10 plate with `feet`, blended in `turns`, each one call, and its volume by
+/// Pappus: a square less a quarter disc for a round, half a square for a chamfer.
+fn row_of_feet(feet: &[RowFoot], turns: &[&[usize]]) -> (Brep, f64) {
+    let mut body = boxed([-30.0, -20.0, -10.0], [60.0, 40.0, 10.0]);
+    let mut want = 24000.0;
+    for f in feet {
+        let (s, c) = match f.seam {
+            180.0 => (0.0, -1.0),
+            a => fmath::sin_cos(a.to_radians()),
+        };
+        let z = if f.post { 0.0 } else { -12.0 };
+        let frame = Frame::new(
+            Point3::new(f.x, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(c, s, 0.0),
+        )
+        .unwrap();
+        let h = if f.post { 8.0 } else { 14.0 };
+        let bar = with_cx(|cx| cylinder(&frame, mm(f.wall), mm(h), cx))
+            .unwrap()
+            .body;
+        let op = if f.post {
+            BooleanOp::Union
+        } else {
+            BooleanOp::Subtract
+        };
+        body = with_cx(|cx| boolean(&body, &bar, op, cx)).unwrap().body;
+        let (area, moment) = if f.flat {
+            (f.r * f.r / 2.0, f.r * f.r * f.r / 6.0)
+        } else {
+            let k = PI / 4.0;
+            (f.r * f.r * (1.0 - k), f.r * f.r * f.r * (5.0 / 6.0 - k))
+        };
+        let ring = 2.0 * PI * (f.wall * area + moment);
+        let disc = PI * f.wall * f.wall;
+        want += if f.post {
+            8.0 * disc + ring
+        } else {
+            -10.0 * disc - ring
+        };
+    }
+    for turn in turns {
+        let asks: Vec<BlendAsk> = turn
+            .iter()
+            .map(|&i| {
+                let f = feet[i];
+                let edges = edges_where(&body, |p| {
+                    p.z.abs() < 1e-9 && (fmath::hypot(p.x - f.x, p.y) - f.wall).abs() < 1e-9
+                });
+                assert!(!edges.is_empty());
+                let (size, section) = if f.flat {
+                    let set = scx_blend::Chamfer::Equal(mm(f.r));
+                    (Size::Chamfer(set), Section::Chord)
+                } else {
+                    (Size::Radius(mm(f.r)), Section::Circle)
+                };
+                BlendAsk {
+                    edges,
+                    size,
+                    section,
+                }
+            })
+            .collect();
+        body = with_cx(|cx| scx_blend::blend(&body, &asks, cx))
+            .unwrap_or_else(|e| panic!("{feet:?} {turns:?}: {e:?}"))
+            .done
+            .body;
+    }
+    (body, want)
+}
+
+/// `b` is one sound solid of volume `want`, with no vertex on two loops of a face and no two
+/// vertices at one place.
+fn one_contact(case: &str, b: &Brep, want: f64) {
+    assert!(loops_apart(b), "{case}");
+    let at: Vec<Point3> = b.vertices().map(scx_brep::Vertex::point).collect();
+    for (i, p) in at.iter().enumerate() {
+        assert!(
+            at.iter().skip(i + 1).all(|q| (*p - *q).length() > 1e-4),
+            "{case}: two vertices at {p:?}"
+        );
+    }
+    let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(report.is_clean(), "{case}: {report:?}");
+    with_cx(|cx| scx_check::contract(b, cx, Contacts::Manifold)).unwrap();
+    let got = vol(b);
+    assert!((got - want).abs() < 1e-6, "{case}: {got} vs {want}");
+}
+
+/// Both seams at the contact, for unlike feet and in every order: a round against a round of
+/// another size, a chamfer, a bore's rim. Made one after the other, the second foot's rail starts
+/// on the vertex the first one left, and used to keep one of its own there (#641).
+#[test]
+fn unlike_feet_touch_at_both_seams_in_every_order() {
+    let foot = |x, seam, post, wall, r, flat| RowFoot {
+        x,
+        seam,
+        post,
+        wall,
+        r,
+        flat,
+    };
+    let first = foot(-6.0, 0.0, true, 5.0, 1.0, false);
+    for second in [
+        foot(6.0, 180.0, true, 5.0, 1.0, false),
+        foot(5.0, 180.0, true, 3.0, 2.0, false),
+        foot(6.0, 180.0, true, 5.0, 1.0, true),
+        foot(6.0, 180.0, false, 5.0, 1.0, false),
+    ] {
+        let turns: [&[&[usize]]; 3] = [&[&[0, 1]], &[&[0], &[1]], &[&[1], &[0]]];
+        for turns in turns {
+            let (b, want) = row_of_feet(&[first, second], turns);
+            one_contact(&format!("{second:?} {turns:?}"), &b, want);
+        }
+    }
+}
+
+/// A foot's rail that starts on the vertex of a wall nobody rounds: the plate's face takes that
+/// vertex once.
+#[test]
+fn a_foot_reaches_the_seam_of_a_bare_post_or_bore() {
+    for post in [true, false] {
+        let bare = RowFoot {
+            x: 6.0,
+            seam: 180.0,
+            post,
+            wall: 5.0,
+            r: 0.0,
+            flat: false,
+        };
+        let foot = RowFoot {
+            x: -6.0,
+            seam: 0.0,
+            post: true,
+            r: 2.0,
+            ..bare
+        };
+        let (b, want) = row_of_feet(&[foot, bare], &[&[0]]);
+        one_contact(&format!("bare post {post}"), &b, want);
+    }
+}
+
+/// Three feet in a row: the middle one's seam at one contact, inside its rail at the other.
+#[test]
+fn three_feet_in_a_row_touch_at_two_points() {
+    for seams in [[0.0, 180.0, 180.0], [0.0, 0.0, 180.0], [0.0, 180.0, 90.0]] {
+        let feet = [0, 1, 2].map(|i| RowFoot {
+            x: [-12.0, 0.0, 12.0][i],
+            seam: seams[i],
+            post: true,
+            wall: 5.0,
+            r: 1.0,
+            flat: false,
+        });
+        let turns: [&[&[usize]]; 2] = [&[&[0, 1, 2]], &[&[0, 2], &[1]]];
+        for turns in turns {
+            let (b, want) = row_of_feet(&feet, turns);
+            one_contact(&format!("seams {seams:?} {turns:?}"), &b, want);
+        }
+    }
+}
+
+/// The body with a post of radius 5 at `x`, its seam on the side `way` along x, its foot rounded
+/// by 1.
+fn with_rounded_post(body: &Brep, x: f64, way: f64) -> Brep {
+    let towards = Vec3::new(way, 0.0, 0.0);
+    let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), towards).unwrap();
+    let post = with_cx(|cx| cylinder(&frame, mm(5.0), mm(8.0), cx))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(body, &post, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let edges = edges_where(&body, |p| {
+        p.z.abs() < 1e-9 && (fmath::hypot(p.x - x, p.y) - 5.0).abs() < 1e-7
+    });
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| scx_blend::blend(&body, &[ask], cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// The second foot's rail starts off the vertex the first one left, within the coincidence: it
+/// takes the vertex, whose record then covers how far the rail was moved. The coincidence is the
+/// larger of the zone and the vertex's own record, and the rounding of copies at that size past
+/// it. So a record is raised only where the rail starts within that rounding, 3.7e-9 at 1e6 mm out.
+/// Where it starts on the vertex, or within what is recorded, nothing is added.
+#[test]
+fn a_rail_moved_onto_an_old_vertex_is_covered_by_its_record() {
+    let far_out = 1_048_576.0;
+    for (x, off, own, raised) in [
+        (0.0, 0.0, None, false),
+        (0.0, 2e-5, Some(3e-5), false),
+        (far_out, 1.0e-5 + 2e-9, None, true),
+        (far_out, 3.0e-5 + 2e-9, Some(3e-5), true),
+    ] {
+        let case = format!("x {x}, off {off}, own {own:?}");
+        let plate = boxed([x - 30.0, -20.0, -10.0], [60.0, 40.0, 10.0]);
+        let first = with_rounded_post(&plate, x - 6.0, 1.0);
+        let near =
+            |v: &scx_brep::Vertex<'_>| (v.point() - Point3::new(x, 0.0, 0.0)).length() < 1e-4;
+        let old = first.vertices().find(near).unwrap().id();
+        let mut d = first.edit();
+        if let Some(own) = own {
+            d.vertex_mut(old).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(mm(own)).unwrap(),
+                basis: Basis::Sampled {
+                    owed: Owed::RailMeetings,
+                },
+            }));
+        }
+        let first = d.finish(&Document::default()).unwrap().0;
+        let b = with_rounded_post(&first, x + 6.0 + off, -1.0);
+        let at: Vec<_> = b.vertices().filter(near).collect();
+        assert_eq!(at.len(), 1, "{case}: {at:?}");
+        let v = at[0];
+        assert!(loops_apart(&b), "{case}");
+        // the farthest end of an edge there
+        let mut far = 0.0_f64;
+        for e in v.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            for (end, t) in e.ends().into_iter().zip([interval.min(), interval.max()]) {
+                if end == v.id() {
+                    far = far.max((curve.point(t) - v.point()).length());
+                }
+            }
+        }
+        assert!((far - off).abs() < 1e-9, "{case}: {far}");
+        let had = own.unwrap_or(0.0);
+        let has = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        if raised {
+            assert!(far > had.max(1e-5), "{case}: {far}");
+            assert!(has >= far && has < far + 1e-8, "{case}: {has} for {far}");
+        } else {
+            assert_eq!(has, had, "{case}");
+        }
+        let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert!(report.is_clean(), "{case}: {report:?}");
+    }
+}

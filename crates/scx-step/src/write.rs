@@ -64,6 +64,7 @@
 //! for is a typed [`WriteError`].
 mod attributes;
 pub mod composite;
+mod construction;
 pub mod drawn;
 mod edition;
 mod error;
@@ -98,6 +99,7 @@ use attributes::{Attributes, Bearer};
 pub use attributes::{Attribute, AttributeCounts, AttributePlace};
 
 pub use composite::Composite;
+pub use construction::Construction;
 pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{
@@ -458,6 +460,11 @@ pub struct Part<'a> {
     pub description: &'a str,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
+    /// Its construction geometry, also when the part has no bodies. Written in one list
+    /// beside the part's shape, read back in [`crate::ProductTree::construction`].
+    /// An invalid item or more than [`crate::MAX_CONSTRUCTION`] items in a file,
+    /// including those written for PMI, refuses the export.
+    pub construction: Vec<Construction<'a>>,
     /// Its placed children.
     pub children: Vec<Child<'a>>,
     /// Its user attributes, which [`crate::attributes`] reads back.
@@ -1028,6 +1035,16 @@ fn loosest(b: &Brep) -> f64 {
         .fold(b.resolution().zone().mm(), f64::max)
 }
 
+/// The entity written first for each face of `written`, where any is `asked` for.
+fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64> {
+    let of = if asked { written } else { &[] };
+    let mut first = BTreeMap::new();
+    for &(face, entity) in of {
+        first.entry(face).or_insert(entity);
+    }
+    first
+}
+
 /// Writes the part tree under `root` as one AP242 file.
 ///
 /// `cx` gives the document (its resolution is the context's uncertainty), the budget, the stop
@@ -1217,11 +1234,16 @@ fn instances(
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
     let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
-    if !order
+    let has_construction = order
         .iter()
         .filter_map(|&i| parts.get(i))
-        .flat_map(|p| &p.bodies)
-        .any(|b| b.body.faces().len() > 0)
+        .any(|p| !p.construction.is_empty());
+    if !has_construction
+        && !order
+            .iter()
+            .filter_map(|&i| parts.get(i))
+            .flat_map(|p| &p.bodies)
+            .any(|b| b.body.faces().len() > 0)
         && external.is_empty()
         && drawn.kept.is_empty()
     {
@@ -1497,6 +1519,8 @@ fn instances(
     let mut models: BTreeSet<String> = BTreeSet::new();
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
+    // The reader lists the part's own items and those written for PMI together.
+    let mut construction_left = crate::MAX_CONSTRUCTION;
     let mut attributes = Attributes::new(opts.validation.is_some(), ctx, unit_ids[0], unit_ids[1]);
     for &pi in &order {
         let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) else {
@@ -1538,6 +1562,13 @@ fn instances(
         if let Some(file) = external.get(&pi) {
             files::reference(&mut w, file, d, srep, ctx)?;
         }
+        construction_left = construction_left.checked_sub(p.construction.len()).ok_or(
+            WriteError::ConstructionLimit {
+                part: pi,
+                item: construction_left,
+            },
+        )?;
+        construction::write(&mut w, pi, &p.construction, srep, ctx, cx.stop)?;
         identified.part(pi, d, pds);
         for slot in [
             (&mut pd, d),
@@ -1605,6 +1636,8 @@ fn instances(
                     styled.push(style(&mut w, item, c)?);
                 }
             }
+            let asked = !b.faces.is_empty() || !written.loose.is_empty();
+            let by_face = first_of_each(&written.faces, asked);
             for (f, c) in b.faces {
                 let not_its = || WriteError::Body {
                     part: pi,
@@ -1615,7 +1648,7 @@ fn instances(
                 };
                 b.body.face(*f).ok_or_else(not_its)?;
                 // A face no shell uses is not written, so it has nothing to style (as the pin).
-                if let Some(&(_, id)) = written.faces.iter().find(|x| x.0 == *f) {
+                if let Some(&id) = by_face.get(f) {
                     styled.push(style(&mut w, id, c)?);
                 }
             }
@@ -1653,7 +1686,7 @@ fn instances(
             // `as_form`): listed with the net's gap, and the write owes its certificate, in
             // the provenance it hands back (PF3474).
             for &(f, gap) in &written.loose {
-                let entity = written.faces.iter().find(|w| w.0 == f).map(|w| w.1);
+                let entity = by_face.get(&f).copied();
                 if let (Some(entity), Some(accuracy)) = (entity, gap) {
                     out.accuracies.push(EntityAccuracy { entity, accuracy });
                 }
@@ -1839,6 +1872,18 @@ fn instances(
                 pmi::Written::default()
             } else {
                 pmi::write(&mut w, &anchors, records, validation)?
+            };
+            construction_left = match construction_left.checked_sub(done.supplemental) {
+                Some(left) => left,
+                // The PMI names its items itself, so a file without a list of its own loses
+                // nothing where the reader's list ends.
+                None if !has_construction => 0,
+                None => {
+                    return Err(WriteError::ConstructionLimit {
+                        part: pi,
+                        item: p.construction.len() + construction_left,
+                    });
+                }
             };
             identified.records(pi, done.entities);
             anchored.records(pi, done.others);

@@ -1215,3 +1215,45 @@ fn a_sweep_run_on_is_one_sweep_with_itself() {
         &wall(&round, [0.3, 1.1], 0.0)
     ));
 }
+
+/// A range of `u` reads the legs it meets and no others: it is the join of its parts between the
+/// joints, whichever way the motion runs, and past the path's ends the end legs run on.
+#[test]
+fn a_range_reads_the_legs_it_meets() {
+    let legs: Vec<Piece> = (0..40)
+        .map(|i| Piece::Line {
+            from: p(0.0, 0.0, f64::from(i)),
+            to: p(0.0, 0.0, f64::from(i + 1)),
+        })
+        .collect();
+    let forth = PathMotion::new(Path::new(&legs, res()).unwrap(), 0.9, 1.5, res()).unwrap();
+    let back = forth.reversed();
+    let g = p(1.0, 2.0, 0.0).map(Ivl::from);
+    for (m, sign) in [(&forth, 1.0), (&back, -1.0)] {
+        for (lo, hi, met) in [
+            (3.25, 3.5, 1),
+            (3.0, 4.0, 1),
+            (2.5, 4.0, 2),
+            (3.0, 7.5, 5),
+            (-2.0, 0.0, 1),
+            (-2.0, 1.5, 2),
+            (38.5, 44.0, 2),
+            (40.0, 44.0, 1),
+            (-1.0, 41.0, 40),
+            (7.0, 7.0, 1),
+        ] {
+            let ends =
+                |a: f64, b: f64| Ivl::new((sign * a).min(sign * b), (sign * a).max(sign * b));
+            let u = ends(lo, hi);
+            assert_eq!(m.legs_over(u.lo, u.hi), met, "{lo} {hi}");
+            let mut cuts = vec![lo];
+            cuts.extend((1..40).map(f64::from).filter(|&c| lo < c && c < hi));
+            cuts.push(hi);
+            let parts = (cuts.windows(2)).map(|w| m.eval(ends(w[0], w[1]), g, Approach::Above));
+            let whole = parts
+                .reduce(|a, b| Point3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z)))
+                .unwrap();
+            assert_eq!(m.eval(u, g, Approach::Above), whole, "{lo} {hi}");
+        }
+    }
+}

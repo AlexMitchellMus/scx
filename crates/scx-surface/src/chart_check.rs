@@ -29,6 +29,10 @@
 //! the [`BOXES`]th box tried within one knot span, is [`PcurveError::Undecided`], never a
 //! pass. The walk takes no choice from the budget, so a span decided within it gives the
 //! same answer every time.
+//!
+//! It is neither charged nor polled, so its work is bounded before it starts ([`Most`]). A curve
+//! that has a fit to fall back on is walked within [`BOXES`] boxes in all, however many its spans,
+//! and only where its spans are no more than that ([`Most::whole`]).
 
 use scx_curve::{Curve, OnChart};
 use scx_num::extent1d::Extent1d;
@@ -49,6 +53,48 @@ pub(crate) const BOXES: usize = 1 << 14;
 /// line `OnChart` lifts by at a point (a few ulps of the coordinate).
 const MARGIN: f64 = 1e-9;
 
+/// How many boxes a walk may try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Most {
+    /// [`BOXES`] within each knot span: one not decided by then is [`PcurveError::Undecided`].
+    EachSpan,
+    /// This many in all. A walk that needs more is [`Verdict::Spent`].
+    Whole(usize),
+}
+
+impl Most {
+    /// [`BOXES`] in all, for a `curve` of no more spans than that inside `over`; `None` for one of
+    /// more, as each span takes a box at least. Only the knots inside `over` are read, and no more
+    /// of them than settle it.
+    pub(crate) fn whole(curve: &Curve, over: Extent1d) -> Option<Self> {
+        let inner = ends_within(knots_within(curve, over), over.min());
+        (inner.take(BOXES).count() < BOXES).then_some(Self::Whole(BOXES))
+    }
+}
+
+/// The knots of `curve` strictly inside `over`, found by halving; none for a curve without knots.
+fn knots_within(curve: &Curve, over: Extent1d) -> &[f64] {
+    let Curve::Nurbs(n) = curve else {
+        return &[];
+    };
+    let knots = n.knots();
+    let from = knots.partition_point(|&k| k <= over.min());
+    let to = knots.partition_point(|&k| k < over.max());
+    knots.get(from..to).unwrap_or_default()
+}
+
+/// Each knot of `knots`, ascending, past `from` and once.
+fn ends_within(knots: &[f64], from: f64) -> impl Iterator<Item = f64> {
+    let mut last = from;
+    knots.iter().copied().filter(move |&k| {
+        let next = k > last;
+        if next {
+            last = k;
+        }
+        next
+    })
+}
+
 /// What the walk found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Verdict {
@@ -56,12 +102,15 @@ pub(crate) enum Verdict {
     Clear,
     /// The lift leaves the band (the band rule's refusal).
     Band,
+    /// The boxes allowed in all ([`Most::Whole`]) ran out: nothing is told of the curve.
+    Spent,
 }
 
 /// The walk over `pc`'s span `over`: [`Verdict::Clear`] or [`Verdict::Band`];
 /// [`PcurveError::CrossesPole`] at a crossing of the axis, within `tol`, that the samples
 /// missed; [`PcurveError::Undecided`] where neither can be proved. `axis` is whether the
-/// surface has an axis to keep off (not a plane's or a cylinder's), `periods` the chart's.
+/// surface has an axis to keep off (not a plane's or a cylinder's), `periods` the chart's,
+/// `most` how far the walk may go.
 pub(crate) fn certify(
     curve: &Curve,
     pc: &OnChart,
@@ -70,6 +119,7 @@ pub(crate) fn certify(
     tol: f64,
     axis: bool,
     periods: [Option<f64>; 2],
+    most: Most,
 ) -> Result<Verdict, PcurveError> {
     if !axis && periods.iter().all(Option::is_none) {
         return Ok(Verdict::Clear);
@@ -91,19 +141,25 @@ pub(crate) fn certify(
     let mut a = lo;
     // Each right end, with whether a box holding `[a, end]` was already proved off the axis
     // (a sub-box of a clear box is clear: the enclosures are inclusion-monotone).
-    let mut ends = vec![(hi, !axis)];
-    // The knots inside the span, each the end of a first box (`seeds`, ascending).
-    let mut seeds = Vec::new();
-    if let Curve::Nurbs(n) = curve {
-        for &k in n.knots() {
-            if k > lo && k < hi && seeds.last().is_none_or(|&s| k > s) {
-                seeds.push(k);
-            }
-        }
-    }
-    ends.extend(seeds.iter().rev().map(|&k| (k, !axis)));
+    let mut ends: Vec<(f64, bool)> = Vec::new();
+    // The knots inside the span, each the end of a first box, taken as the walk comes to them.
+    let mut seeds = ends_within(knots_within(curve, over), lo).chain([hi]);
     let mut tried = 0_usize;
-    while let Some(&(b, known)) = ends.last() {
+    loop {
+        let Some(&(b, known)) = ends.last() else {
+            // A knot span decided: the next one has its own count of boxes.
+            let Some(end) = seeds.next() else {
+                return Ok(Verdict::Clear);
+            };
+            ends.push((end, !axis));
+            if most == Most::EachSpan {
+                tried = 0;
+            }
+            continue;
+        };
+        if matches!(most, Most::Whole(boxes) if tried >= boxes) {
+            return Ok(Verdict::Spent);
+        }
         tried += 1;
         let m = 0.5 * (a + b);
         let inner = a < m && m < b;
@@ -148,18 +204,13 @@ pub(crate) fn certify(
             ends.pop();
             a = b;
             d_a = next;
-            // A knot span decided: the next one has its own count of boxes.
-            if seeds.binary_search_by(|s| s.total_cmp(&b)).is_ok() {
-                tried = 0;
-            }
             continue;
         }
-        if !inner || tried >= BOXES {
+        if !inner || (most == Most::EachSpan && tried >= BOXES) {
             return Err(PcurveError::Undecided { at: a, check });
         }
         ends.push((m, axis_clear));
     }
-    Ok(Verdict::Clear)
 }
 
 /// The box `t` (middle `m`) is clear of the axis: `x^2 + y^2 > tol2` over it.

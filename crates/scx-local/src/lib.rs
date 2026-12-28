@@ -80,6 +80,7 @@ mod remove;
 mod replace;
 pub mod ring;
 mod roof;
+mod runs_on;
 mod seams;
 mod subdivide;
 mod swept;
@@ -89,7 +90,7 @@ mod web_tip;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
-pub use crevice::split_lobes;
+pub use crevice::{Halted, part_loops, split_lobes};
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
     resolve_plane_loops_crossing_themselves,
@@ -130,7 +131,7 @@ pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
-    move_faces_alone, move_faces_through, move_faces_unread,
+    move_faces_alone, move_faces_through, move_faces_unread, replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use project_trim::{
@@ -143,7 +144,9 @@ pub use replace::{
     Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
     replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
 };
+pub use runs_on::{Meter, only_a_lip, say_runs_on};
 pub use seams::ball::{ball_in_one, ball_run_on};
+pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use swept::moved_through;

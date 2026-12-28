@@ -571,6 +571,9 @@ pub enum NoPart42Form {
     AxisInParameterSpace,
     /// A surface curve or a 3D offset curve, in a 2D parameter space.
     SpaceCurveInParameterSpace,
+    /// Associated geometry that was only named when it was read
+    /// ([`Associated::Unread`](crate::part42::geom::Associated::Unread)).
+    UnreadGeometry,
 }
 
 impl NoPart42Form {
@@ -582,6 +585,7 @@ impl NoPart42Form {
             Self::MixedUnitVector => "mixed_unit_vector",
             Self::AxisInParameterSpace => "axis_in_parameter_space",
             Self::SpaceCurveInParameterSpace => "space_curve_in_parameter_space",
+            Self::UnreadGeometry => "unread_geometry",
         }
     }
 }
@@ -601,6 +605,7 @@ impl fmt::Display for NoPart42Form {
             Self::SpaceCurveInParameterSpace => {
                 "a surface curve or 3D offset curve in a parameter space has no ISO 10303-42 form"
             }
+            Self::UnreadGeometry => "geometry that was only named when it was read",
         })
     }
 }
@@ -1059,6 +1064,7 @@ mod tests {
             Unwritable::Geometry(NoPart42Form::MixedUnitVector),
             Unwritable::Geometry(NoPart42Form::AxisInParameterSpace),
             Unwritable::Geometry(NoPart42Form::SpaceCurveInParameterSpace),
+            Unwritable::Geometry(NoPart42Form::UnreadGeometry),
         ];
         let entity = [
             EntityCause::Missing,

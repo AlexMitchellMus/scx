@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_curve::{Chart, ChartKind, Curve, Curve2, Line, Line2, OnChart};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::rational::Rational;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -15,6 +18,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use super::super::frames::Within;
+use super::super::side::{BLOCK, half_angle};
+use super::super::uses::Work;
 use super::{told, way_of};
 use crate::sheet_blend::{
     BlendSide, ChainLine, Leave, SheetBlendError, SheetBlendRefusal, blend_edges, section_frames,
@@ -114,11 +119,12 @@ fn v(x: f64, y: f64, z: f64) -> Vec3 {
 
 /// The frames of an edge read each way: square out of the face, along `out` and against it.
 fn all_ways(b: &Brep, e: &[EdgeId], out: Vec3) -> Vec<SectionFrame> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut f = section_frames_outward(b, e, out, 7).unwrap();
     f.extend(section_frames(b, e, out, 7, 0.1).unwrap());
     f.extend(section_frames(b, e, -out, 7, 0.1).unwrap());
-    f.extend(section_frames_across(b, e, out, 7, 0.1).unwrap());
-    f.extend(section_frames_across(b, e, -out, 7, 0.1).unwrap());
+    f.extend(section_frames_across(b, e, out, 7, 0.1, &mut budget, &stop).unwrap());
+    f.extend(section_frames_across(b, e, -out, 7, 0.1, &mut budget, &stop).unwrap());
     f
 }
 
@@ -270,7 +276,7 @@ fn an_edge_at_rest_at_its_end_is_read() {
         doc().resolution(),
     )
     .unwrap();
-    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     let b = face(&plane, &Bound::Region(r), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
@@ -306,7 +312,7 @@ fn a_reversed_face_is_read_on_its_own_side() {
 /// The face of the sheet whose uv is its `x, y` in mm (knots at 10), inside `outer`: made on the
 /// plane and laid on the sheet, so its curved edges are exact where the sheet is flat.
 fn curved(s: &Surface, outer: Vec<Segment>) -> Brep {
-    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     let r = Region::new(outer, vec![], doc().resolution()).unwrap();
     let made = face(&plane, &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
     let mut d = made.body.edit();
@@ -342,12 +348,7 @@ fn curved_edges_that_touch_the_knot_are_read_on_the_face_s_side() {
             vec![
                 Segment::line(at(0.0, 0.0), at(10.0, 0.0)),
                 Segment::line(at(10.0, 0.0), at(10.0, 5.0)),
-                Segment::arc(
-                    at(5.0, 5.0),
-                    at(10.0, 5.0),
-                    at(5.0, 10.0),
-                    scx_num::frame::Sense::Forward,
-                ),
+                Segment::arc(at(5.0, 5.0), at(10.0, 5.0), at(5.0, 10.0), Sense::Forward),
                 Segment::line(at(5.0, 10.0), at(0.0, 0.0)),
             ],
         );
@@ -474,7 +475,7 @@ fn a_blend_from_a_face_trimmed_at_a_crease_meets_it_level() {
 /// the edge as it arrives, not to the way its curve goes on past it.
 #[test]
 fn an_edge_s_end_is_read_from_inside_it() {
-    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
     let made = trimmed(&plane, &square, &[]);
     let f = made.faces().next().unwrap().id();
@@ -661,6 +662,8 @@ fn a_slanting_edge_beside_the_knot_is_read_where_it_is() {
                 0.1,
                 EndOrder::G3,
                 doc().resolution(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
             )
             .unwrap();
             for off in [0.5, 0.9, 1.05, 1.1, 2.0, 10.0].map(|n| n * zone) {
@@ -957,7 +960,7 @@ fn standing_still(body: &Brep, face: FaceId, edge: EdgeId, s: &Surface, at: [f64
             let k = KnotVector::new(1, knots).unwrap();
             let c = NurbsCurve::<2>::new(k, poles, None).unwrap();
             u.geom = UseGeom::Pcurve {
-                curve: scx_curve::Curve2::Nurbs(Arc::new(c)),
+                curve: Curve2::Nurbs(Arc::new(c)),
                 interval: *over,
             };
         }
@@ -966,16 +969,21 @@ fn standing_still(body: &Brep, face: FaceId, edge: EdgeId, s: &Surface, at: [f64
     d.finish(&doc()).unwrap().0
 }
 
-/// The edge whose middle is at `(x, y, 0)`.
-fn edge_at(b: &Brep, [x, y]: [f64; 2]) -> EdgeId {
+/// The edge whose middle is at `mid`.
+fn edge_mid(b: &Brep, mid: Point3) -> EdgeId {
     let near = |e: &scx_brep::Edge<'_>| match e.shape() {
         EdgeShape::Curve { curve, interval } => {
             let middle = curve.point(0.5 * (interval.min() + interval.max()));
-            middle.distance(Point3::new(x, y, 0.0)) < 1e-9
+            middle.distance(mid) < 1e-9
         }
         EdgeShape::Collapsed => false,
     };
     b.edges().find(near).unwrap().id()
+}
+
+/// The edge whose middle is at `(x, y, 0)`.
+fn edge_at(b: &Brep, [x, y]: [f64; 2]) -> EdgeId {
+    edge_mid(b, Point3::new(x, y, 0.0))
 }
 
 /// A flat square sheet up to the knot, its edge on the knot standing still at its middle; and that
@@ -991,18 +999,23 @@ fn still_sheet(times: usize) -> (Brep, EdgeId) {
     (standing_still(&b, f, e, &s, [10.0, 5.0]), e)
 }
 
-/// As [`still_sheet`], the top of a box.
-fn still_box(times: usize) -> (Brep, EdgeId) {
-    let s = sheet_over([10.0; 2], times, 0.0, false);
+/// A box under the square of side 10 in `z = 0`.
+fn flat_box() -> Brep {
     let size = [10.0; 3].map(scx_num::units::Length::from_mm);
-    let below = scx_num::frame::Frame::new(
+    let below = Frame::new(
         Point3::new(0.0, 0.0, -10.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
     let made = crate::block(&below, size, &mut PlainCx::new().cx(&doc())).unwrap();
-    let b = made.body;
+    made.body
+}
+
+/// As [`still_sheet`], the top of a box.
+fn still_box(times: usize) -> (Brep, EdgeId) {
+    let s = sheet_over([10.0; 2], times, 0.0, false);
+    let b = flat_box();
     let e = edge_at(&b, [10.0, 5.0]);
     let top = b
         .edge(e)
@@ -1034,7 +1047,9 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
     };
     let ask = |b: &Brep, e: EdgeId, to: Vec3, what: &str| {
         no_way(section_frames(b, &[e], to, 5, 0.1), what);
-        no_way(section_frames_across(b, &[e], to, 5, 0.1), what);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let across = section_frames_across(b, &[e], to, 5, 0.1, &mut budget, &stop);
+        no_way(across, what);
         no_way(section_frames_outward(b, &[e], to, 5), what);
         for leave in [Leave::Along, Leave::Across] {
             let line = ChainLine::new(
@@ -1046,6 +1061,8 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
                 0.1,
                 EndOrder::G3,
                 doc().resolution(),
+                &mut budget,
+                &stop,
             );
             assert!(
                 matches!(
@@ -1064,6 +1081,19 @@ fn a_support_face_is_not_chosen_past_an_undetermined_way() {
         for to in [v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)] {
             ask(&block, e, to, "a box");
         }
+
+        // no face bounds all three, and no station falls on the middle one: it still has a say in
+        // the side the chain is left on, but none in frames that leave it as they are told
+        let plain = flat_box();
+        let upright = edge_mid(&plain, Point3::new(10.0, 0.0, -5.0));
+        let chain = [upright, e, edge_at(&plain, [5.0, 10.0])];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let to = v(1.0, 0.0, 1.0);
+        section_frames(&block, &chain, to, 2, 0.1).unwrap();
+        let mut across =
+            |b: &Brep| section_frames_across(b, &chain, to, 2, 0.1, &mut budget, &stop);
+        across(&plain).unwrap();
+        no_way(across(&block), "an edge without a station");
     }
 }
 
@@ -1133,6 +1163,8 @@ fn an_undetermined_way_is_refused_only_above_what_the_knot_keeps() {
                         0.1,
                         order,
                         doc().resolution(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
                     );
                     let line = line.and_then(|l| l.frame_of(&l.at(0.5 * l.length())?));
                     assert_eq!(line.is_ok(), held + times <= 3, "{what}: {line:?}");
@@ -1173,14 +1205,7 @@ fn moved_sheet(by: &scx_num::math::Affine, mid: Point3) -> (Brep, EdgeId) {
     let mut d = still_sheet(1).0.edit();
     d.transform(by, &doc()).unwrap();
     let (b, _) = d.finish(&doc()).unwrap();
-    let near = |e: &scx_brep::Edge<'_>| match e.shape() {
-        EdgeShape::Curve { curve, interval } => {
-            let middle = curve.point(0.5 * (interval.min() + interval.max()));
-            middle.distance(mid) < 1e-9
-        }
-        EdgeShape::Collapsed => false,
-    };
-    let e = b.edges().find(near).unwrap().id();
+    let e = edge_mid(&b, mid);
     (b, e)
 }
 
@@ -1255,6 +1280,235 @@ fn a_seam_s_angle_is_to_the_face_the_blend_leaves() {
         let angle = made.seams[0].angle_at_stations;
         assert!(angle.abs() < 1e-7, "{times} times, {order:?}: {angle}");
     }
+}
+
+/// The side a chain is left on reads the face's normals over a net's patches: each is charged,
+/// also under an edge that has no knots of its own.
+#[test]
+fn the_patches_under_an_edge_are_charged_with_its_side() {
+    let at = |i: u32| f64::from(i) * 0.25;
+    let mut knots: Vec<f64> = (0..=40).map(at).collect();
+    knots.insert(0, 0.0);
+    knots.push(10.0);
+    let k = KnotVector::new(1, knots).unwrap();
+    let points = (0..=40).flat_map(|i| (0..=40).map(move |j| [at(i), at(j), 0.0]));
+    let net = Net::new(41, 41, points.collect()).unwrap();
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k.clone(), k, net, None).unwrap(),
+    ));
+    let corners = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]].map(Point2::from_array);
+    let sides = (0..3).map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
+    let b = curved(&s, sides.collect());
+    let e = edge(&b, &s, [5.0, 5.0]);
+    // eight pieces, each across five patches each way and at most one more at either end
+    paid(&b, &[e], v(1.0, 1.0, 0.0), 200..600);
+}
+
+/// What the side of `chain` costs lies in `about`; no smaller grant does, and none is overdrawn by
+/// more than a block and its piece: the stop, polled with each charge, is never further off.
+fn paid(b: &Brep, chain: &[EdgeId], toward: Vec3, about: std::ops::Range<u64>) {
+    let ask = |budget: &mut Budget| {
+        section_frames_across(b, chain, toward, 5, 0.1, budget, &Stop::new()).map(|_| ())
+    };
+    let mut spent = Budget::unlimited();
+    ask(&mut spent).unwrap();
+    let all = spent.used();
+    assert!(about.contains(&all), "{all}");
+    ask(&mut Budget::new(all)).unwrap();
+    for limit in (0..all).step_by(7).chain([all - 1]) {
+        let mut short = Budget::new(limit);
+        assert!(matches!(
+            ask(&mut short),
+            Err(SheetBlendError::Surface(
+                scx_surface::SurfaceError::Exhausted(_)
+            ))
+        ));
+        assert!(short.used() - limit <= BLOCK as u64, "{limit}");
+    }
+}
+
+/// So is each patch of a blend's own net, which its normals are read from: here a chamfer of 200
+/// spans that is the plane `z = 0` with the parameters `x, y`, cut along its diagonal.
+#[test]
+fn the_patches_of_a_blend_under_an_edge_are_charged_with_its_side() {
+    use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+    use scx_surface::{BlendSurface, Definition, Plane, Procedural};
+    let along = v(1.0, 0.0, 0.0);
+    let support = |y: f64, z: Vec3| {
+        let f = Frame::new(Point3::new(0.0, y, 0.0), z, along).unwrap();
+        let rail = Line2::new(
+            Point2::new(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(1.0, 0.0),
+        );
+        Support::new(
+            Arc::new(Surface::Plane(Plane::new(f))),
+            Side::Front,
+            Curve2::Line(rail.unwrap()),
+        )
+    };
+    let blend = Blend::new(
+        [
+            support(0.0, v(0.0, 1.0, -1.0)),
+            support(1.0, v(0.0, -1.0, -1.0)),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, 0.5, -0.5), along).unwrap()),
+        Size::ChordWidth(scx_num::units::Length::from_mm(1.0)),
+        Section::Chord,
+    )
+    .unwrap();
+    let stations: Vec<f64> = (1..200).map(f64::from).collect();
+    let net = blend
+        .to_nurbs_sampled(
+            Extent1d::new(0.0, 200.0).unwrap(),
+            &[],
+            &stations,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let s = Surface::Procedural(Arc::new(
+        Procedural::new(Definition::Blend(BlendSurface::from(net))).unwrap(),
+    ));
+    let at = s.point(Point2::new(50.0, 0.25));
+    assert!(at.distance(Point3::new(50.0, 0.25, 0.0)) < 1e-9, "{at:?}");
+    let corners = [[0.0, 0.0], [200.0, 0.0], [200.0, 1.0]].map(Point2::from_array);
+    let sides = (0..3).map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
+    let b = curved(&s, sides.collect());
+    let e = edge(&b, &s, [100.0, 0.5]);
+    paid(&b, &[e], v(0.0, 1.0, 0.0), 200..300);
+}
+
+/// The cone of the normals under `geom` from a grant of `limit`, and what was charged.
+fn cone_paid(
+    s: &Surface,
+    geom: &UseGeom,
+    ends: [f64; 2],
+    limit: u64,
+) -> (Result<Option<f64>, SheetBlendError>, u64) {
+    let (mut budget, stop) = (Budget::new(limit), Stop::new());
+    let mut work = Work {
+        budget: &mut budget,
+        stop: &stop,
+    };
+    let got = half_angle(s, geom, ends, &mut work);
+    (got, budget.used())
+}
+
+/// A wall swept along a path of many legs is charged for the legs under a piece and the spans of
+/// its profile, however few patches its net has; a short piece meets few of them.
+#[test]
+fn the_legs_of_a_path_under_an_edge_are_charged() {
+    use scx_surface::frames::{Path, Piece};
+    use scx_surface::{PathMotion, Procedural, Sweep};
+    let res = scx_num::units::Resolution::new(scx_num::units::Length::from_mm(1e-3)).unwrap();
+    let at = |i: u32| Point3::new(0.0, 0.0, f64::from(i));
+    let legs: Vec<Piece> = (0..300)
+        .map(|i| Piece::Line {
+            from: at(i),
+            to: at(i + 1),
+        })
+        .collect();
+    let path = Path::new(&legs, res).unwrap();
+    let motion = PathMotion::new(path, 0.0, 1.0, res).unwrap();
+    // a straight profile of ten spans
+    let mut knots: Vec<f64> = (0..=10).map(f64::from).collect();
+    knots.insert(0, 0.0);
+    knots.push(10.0);
+    let points = (0..=10).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+    let profile = NurbsCurve::<3>::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+    let over = Extent1d::new(0.0, 10.0).unwrap();
+    let swept = Sweep::new(&Curve::Nurbs(Arc::new(profile)), over, motion).unwrap();
+    let s = Surface::from(Procedural::new(swept).unwrap());
+    let ruling = |v0: f64, slope: f64| UseGeom::Pcurve {
+        curve: Curve2::Line(
+            Line2::new(
+                Point2::new(0.0, v0),
+                scx_num::vector2d::Vec2::new(1.0, slope),
+            )
+            .unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 300.0).unwrap(),
+    };
+    // a unit pays for the first piece: the legs, and the profile's spans past it
+    for (geom, ends, paid) in [
+        (ruling(5.5, 0.0), [150.25, 150.75], 1..3),
+        (ruling(5.5, 0.0), [150.5, 190.5], 41..43),
+        (ruling(0.5, 0.2), [0.5, 40.5], 49..51),
+    ] {
+        let (got, used) = cone_paid(&s, &geom, ends, u64::MAX);
+        assert!(got.unwrap().is_some_and(|h| h < 1e-6), "{ends:?}");
+        assert!(paid.contains(&used), "{ends:?}: {used}");
+        assert!(cone_paid(&s, &geom, ends, used - 1).0.is_err());
+    }
+    // more than is read at once: not asked for, and not paid
+    let (got, used) = cone_paid(&s, &ruling(5.5, 0.0), [0.0, 300.0], u64::MAX);
+    assert_eq!((got.unwrap(), used), (None, 0));
+}
+
+/// A pcurve that is a curve in space seen through its surface's chart is charged for the spans of
+/// that curve; over more than a block of them none is read.
+#[test]
+fn the_spans_of_a_curve_on_a_chart_are_charged() {
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    for spans in [1, 40, BLOCK, BLOCK + 1] {
+        let at = |i: usize| i as f64;
+        let mut knots: Vec<f64> = (0..=spans).map(at).collect();
+        knots.insert(0, 0.0);
+        knots.push(at(spans));
+        let line = NurbsCurve::<3>::new(
+            KnotVector::new(1, knots).unwrap(),
+            (0..=spans).map(|i| [at(i), 2.0, 0.0]).collect(),
+            None,
+        );
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+        let ends = [0.0, at(spans)];
+        let on = OnChart::new(
+            Curve::Nurbs(Arc::new(line.unwrap())),
+            chart,
+            Extent1d::new(ends[0], ends[1]).unwrap(),
+            ends.map(|x| Point2::new(x, 2.0)),
+        );
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::OnChart(Arc::new(on.unwrap())),
+            interval: Extent1d::new(ends[0], ends[1]).unwrap(),
+        };
+        let ask = |limit| cone_paid(&plane, &geom, ends, limit);
+        let (got, used) = ask(u64::MAX);
+        let read = spans <= BLOCK;
+        assert_eq!(got.unwrap().is_some(), read, "{spans}");
+        assert_eq!(used, if read { spans as u64 - 1 } else { 0 }, "{spans}");
+        if used > 0 {
+            assert!(ask(used - 1).0.is_err(), "{spans}");
+        }
+    }
+}
+
+/// An edge's use is found by a look through its face, which is charged use by use, once for all
+/// the edges of a chain.
+#[test]
+fn the_uses_of_a_face_are_looked_through_once_and_charged() {
+    let n = 400_u32;
+    let at = |i: u32| {
+        let a = f64::from(i % n) * std::f64::consts::TAU / f64::from(n);
+        Point2::new(
+            100.0 * scx_num::fmath::cos(a),
+            100.0 * scx_num::fmath::sin(a),
+        )
+    };
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1)));
+    let b = curved(&plane, sides.collect());
+    let rim: Vec<EdgeId> = (b.faces().next().unwrap().uses())
+        .map(|u| u.record().edge)
+        .collect();
+    let toward = v(1.0, 0.0, 0.0);
+    let n = u64::from(n);
+    // the last edge of the loop alone, with its five stations
+    paid(&b, &rim[rim.len() - 1..], toward, n..n + 20);
+    // the whole rim: the face once, then a few units an edge
+    paid(&b, &rim, toward, 6 * n..7 * n);
 }
 
 /// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.

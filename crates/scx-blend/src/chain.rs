@@ -558,6 +558,11 @@ impl Chain {
         self.behind.contains(&v)
     }
 
+    /// How many joints [`Chain::behind_at`] looks through.
+    pub(crate) const fn behind_count(&self) -> usize {
+        self.behind.len()
+    }
+
     /// Row `PF2876`: whether the joint at `v` is a plain Join, the side edge between its
     /// links' other faces read smooth by the plan (the rounds' reach and the creases near
     /// taken into account, `plan::side_at`), not joined across a sharp one.

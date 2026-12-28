@@ -605,7 +605,9 @@ fn a_concave_round_crossing_a_finite_wall_is_trimmed_at_its_creases() {
 
 /// The pin's WR-631: the same concave round beside an unrelated convex overflow (the edge at
 /// (20, 0), round 3 over its 1 high side) is refused in either order
-/// (`OverflowWithConcaveBlend`).
+/// (`OverflowWithConcaveBlend`), and so it is where the convex round rolls past. By default that
+/// one keeps the side's far edge, whatever else is picked (PF7336, Brett D123), and nothing
+/// overflows: the body is the two rounds each made alone.
 #[test]
 fn a_concave_crash_does_not_allow_an_unrelated_convex_overflow() {
     let body = finite_concave_crash_bar(true);
@@ -620,12 +622,23 @@ fn a_concave_crash_does_not_allow_an_unrelated_convex_overflow() {
             size: Size::Radius(mm(3.0)),
             section: Section::Circle,
         };
-        let got = with_cx(|cx| blend(&body, &[ask], cx));
-        eprintln!(
-            "concave crash + cliff, reverse {reverse}: {:?}",
-            got.as_ref().map(|_| ())
-        );
+        let past = BlendOptions {
+            edge_overflow: EdgeOverflow::RollPast,
+            ..BlendOptions::default()
+        };
+        let got = with_cx(|cx| blend_with(&body, core::slice::from_ref(&ask), &past, cx));
         assert!(got.is_err(), "reverse {reverse}");
+        let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+        assert!(solid(&got.done.body), "reverse {reverse}");
+        // the 10 x 1 x 20 side added to the bar of the test above, less its round's section
+        let full = 9.0 * (1.0 - PI / 4.0);
+        let clipped = 6.0 - 9.0 * PI / 4.0 + 2.0_f64.sqrt() + 4.5 * fmath::asin(1.0 / 3.0);
+        let want = 1750.0 + 10.0 * (full + clipped) - 20.0 * lost_keeping_the_edge(1.0, 3.0);
+        let v = vol(&got.done.body);
+        assert!(
+            (v - want).abs() < 1e-8 * want,
+            "reverse {reverse}: {v} vs {want}"
+        );
     }
 }
 

@@ -1502,6 +1502,31 @@ impl Curve {
         gap: Length,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
+        let free = &mut Budget::unlimited();
+        self.proved_apart_within(interval, other, other_interval, gap, free, stop)
+    }
+
+    /// [`Curve::proved_apart`] on `budget`: each pair of ranges is paid for, by the enclosures it
+    /// makes, and the stop heard, before it is read.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] when `budget` runs out, [`CurveError::Stopped`] when `stop` is
+    /// set: neither says anything of the curves.
+    pub fn proved_apart_within(
+        &self,
+        interval: Extent1d,
+        other: &Self,
+        other_interval: Extent1d,
+        gap: Length,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let units = |c: &Self| match c {
+            Self::Nurbs(n) => enclosure_units(c) + n.points().len() as u64 / 16,
+            _ => 1,
+        };
+        let units = [units(self), units(other)];
         let gap = gap.mm();
         let clear = |p: &Ivl, q: &Ivl| p.hi < q.lo && round_down(q.lo - p.hi) >= gap;
         for (curve, d) in [(self, interval), (other, other_interval)] {
@@ -1522,6 +1547,8 @@ impl Curve {
             if visits > MAX_PIECES {
                 return Ok(false);
             }
+            let made = |h: &Option<Rc<Held>>, u: u64| if h.is_some() { 0 } else { u };
+            budget.charge(made(&ha, units[0]) + made(&hb, units[1]))?;
             let ha = ha.unwrap_or_else(|| Held::of(self, a));
             let hb = hb.unwrap_or_else(|| Held::of(other, b));
             let (x, y) = (ha.boxed, hb.boxed);

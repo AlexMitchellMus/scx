@@ -5,7 +5,7 @@
 
 **Purpose:** Fabrication features: the cuts that let parts made separately fit together. This crate is the home of the fabrication family (FC1). Tab and slot and other joints land here later.
 
-**Layer:** 9 · **Path:** `scx_fabrication` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 36 (36 with a doc comment)
+**Layer:** 11 · **Path:** `scx_fabrication` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 36 (36 with a doc comment)
 
 ### Entry-point functions
 

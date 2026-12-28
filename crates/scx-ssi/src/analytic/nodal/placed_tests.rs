@@ -118,7 +118,9 @@ fn held(got: &Closed<Intersection>, [a, b]: [&Face; 2], nodes: usize, slack: f64
 
 /// A ball and a post that touches it inside, built on the class and stored where it stands: one
 /// node and two lobes at every place, both orders, and so for one off the class by a gap its walls
-/// are proved to touch at, wherever it stands. Past that the pair is the general path's.
+/// are proved to touch at, wherever it stands. Past that, up to twice the tolerance, there is no node
+/// and the walls meet in the curves of `ball_post`, or the pair is the general path's where those
+/// would turn too tightly beside the touch; farther off it is always the general path's.
 #[test]
 fn a_ball_and_its_post_turned_and_far_out_meet_in_the_node() {
     for (big, r) in [
@@ -148,7 +150,13 @@ fn a_ball_and_its_post_turned_and_far_out_meet_in_the_node() {
             for gap in [1e-8, -1e-8, 1e-6, -1e-6, 1e-3, -1e-3] {
                 let beside = post_at(gap);
                 let got = solve(&sphere, &beside);
-                assert!(matches!(got, Closed::General), "{what}, {gap} off: {got:?}");
+                let what = format!("{what}, {gap} off");
+                let general = matches!(got, Closed::General);
+                assert!(general || gap.abs() < 1e-5, "{what}: {got:?}");
+                assert!(!general || gap.abs() != 1e-6 || r != 0.5 * big, "{what}");
+                if !general {
+                    held(&got, [&sphere, &beside], 0, slack, &what);
+                }
             }
         }
     }
@@ -443,6 +451,26 @@ fn the_faces_accuracy_does_not_raise_what_is_stated_of_a_near_touch() {
     assert!(told > 60 && not > 60, "{told} {not}");
 }
 
+/// `2e-5` off touching either way, a ball and a post are the general path's at the document's
+/// tolerance of `1e-5`, and between faces recorded at `2e-5` they meet in the curves of `ball_post`,
+/// each within what it states of both walls and with no node.
+#[test]
+fn a_gap_of_twice_the_tolerance_is_answered_by_the_tolerance_it_is_asked_at() {
+    let at = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), X, Z).unwrap();
+    let one = ball(frame(&at, [0.0; 3], Z, X), 10.0);
+    for gap in [2e-5, -2e-5] {
+        let two = post(frame(&at, [5.0 + gap, 0.0, 0.0], Z, X), 5.0, 15.0);
+        for (places, how) in [(Places::AsStored, "as stored"), (Places::Stated, "stated")] {
+            let what = format!("{gap} {how}");
+            let fine = asked(&one, &two, places, 0.0);
+            assert!(matches!(fine, Closed::General), "{what}: {fine:?}");
+            let coarse = asked(&one, &two, places, 2e-5);
+            let slack = 2.0 * rounding_of_copies(10.0).mm();
+            held(&coarse, [&one, &two], 0, slack, &what);
+        }
+    }
+}
+
 /// What the check is told ([`Places::Stated`]): the touch's curves with a distance that holds the
 /// whole section, only where that is within half the document's tolerance (1e-5 here). Past it, a gap past the
 /// tolerance among them, nothing is said. A cut, which asks as stored, gets nothing at any of these
@@ -461,8 +489,8 @@ fn a_caller_that_only_asks_is_told_a_section_proved_near_the_touch() {
         (10.0, -2e-12, false),
         (10.0, 8e-12, false),
         (10.0, -8e-12, false),
-        (10.0, 2e-5, false),
-        (10.0, -2e-5, false),
+        (10.0, 5e-5, false),
+        (10.0, -5e-5, false),
     ] {
         let (r, what) = (big / 2.0, format!("{big} {gap}"));
         let d = r + gap;

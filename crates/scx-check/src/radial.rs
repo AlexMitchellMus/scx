@@ -16,7 +16,7 @@
 //!
 //! **The certificate.** Over a piece `[a, b]` of the interval the pass encloses `T`
 //! ([`Curve::enclose_jet_over`]), each use's uv ([`Curve2::enclose_over`]) and the normal
-//! over that box ([`Surface::normal_over`]; an offset's direction from its base's,
+//! over that box ([`Surface::normal_less_travel_over`]; an offset's direction from its base's,
 //! [`Surface::normal_direction_over`]), and so `S` and `C`. A pair keeps its order over
 //! the piece when its angle stays out of `[-w, w]` (mod a turn), `w` the pair's spread:
 //! `C < 0` (the angle is past a quarter turn either way), or `S > m`, or `S < -m`, with
@@ -79,7 +79,6 @@
 //! [`Why::Tangent`] when the edge has three or more fins; a two-fin edge folded that way is
 //! the contact classifier's (`CF3`, [`Undecided::FacesTangent`]), not this pass's.
 
-use core::cell::OnceCell;
 use core::f64::consts::TAU;
 
 use scx_brep::{Brep, Edge, EdgeShape, Fin, UseGeom};
@@ -155,9 +154,6 @@ struct Leg<'a> {
     /// Whether the use runs along a stalled side of its surface, whose normal is read as
     /// the limit across it ([`leg_normal`]).
     stalled: bool,
-    /// The lower bound of the chart's normal's length at the middle ([`Normal::Chart`];
-    /// `0` where it is not read there), found when first asked.
-    middle: OnceCell<f64>,
     /// The use's reach: how far its pcurve's image may lie from the edge's curve at the same
     /// parameter (the gaps pass proves it within that, [`crate::gaps`]).
     lift: f64,
@@ -274,7 +270,6 @@ impl<'a> Edgewise<'a> {
                 spread,
                 leave,
                 stalled,
-                middle: OnceCell::new(),
                 lift: reach_mm(u.bound(), zone),
             });
         }
@@ -408,9 +403,10 @@ impl<'a> Edgewise<'a> {
     }
 
     /// The certificate over the whole interval for the pairs `ask` (indices into
-    /// [`Edgewise::pairs`]), one unit of `budget` per fin enclosure; pieces in order from
-    /// the start, so the answer is the same on every run.
-    pub(crate) fn certify(&self, ask: &[usize], budget: &mut Budget) -> Verdict {
+    /// [`Edgewise::pairs`]), one unit of `budget` per fin enclosure, read or not; pieces in
+    /// order from the start, so the answer is the same on every run. A set `stop` ends it at
+    /// the next piece as a spent budget does, for the caller to tell from it.
+    pub(crate) fn certify(&self, ask: &[usize], budget: &mut Budget, stop: &Stop) -> Verdict {
         if ask.is_empty() {
             return Verdict::Kept;
         }
@@ -454,7 +450,13 @@ impl<'a> Edgewise<'a> {
         // Per pair, the stretches from each end that its first-order term proves (see
         // [`Edgewise::tie_stretch`]), found when the pair first fails a piece.
         let mut ties: Vec<Option<[f64; 2]>> = vec![None; self.pairs.len()];
+        // Per leg, the lower bound of its chart's normal's length at the edge's middle
+        // ([`Edgewise::excused`]), read and paid for when first asked.
+        let mut middles: Vec<Option<f64>> = vec![None; self.legs.len()];
         while let Some((a, b, todo, misses)) = stack.pop() {
+            if stop.is_set() {
+                return open(a, b, Why::Exhausted);
+            }
             if a == b {
                 if let Some(v) = self.kink(a, &todo, budget) {
                     return v;
@@ -504,8 +506,10 @@ impl<'a> Edgewise<'a> {
             }
             let mid = 0.5 * (a + b);
             let halves = a < mid && mid < b && b - a > floor;
-            if self.excused(&at, &left, !halves) {
-                continue;
+            match self.excused(&at, &left, !halves, &mut middles, budget) {
+                Some(true) => continue,
+                Some(false) => {}
+                None => return open(a, b, Why::Exhausted),
             }
             if self.at_vertex(a, b) {
                 continue;
@@ -935,31 +939,44 @@ impl<'a> Edgewise<'a> {
     /// one scale. A ball's normal read about its axis ([`Normal::Scaled`]) is never
     /// degenerate, `|sense (p - o)| = r` at every point, so it excuses nothing; its
     /// direction is decided or the piece is halved (pole-defect-review-1 F1).
-    fn excused(&self, at: &Leaves, left: &[usize], floor: bool) -> bool {
+    ///
+    /// A leg's middle (`0` where its chart's normal is not read there) is read once a
+    /// certificate, for one unit, and kept in `middles`; `None` where `budget` does not hold it.
+    fn excused(
+        &self,
+        at: &Leaves,
+        left: &[usize],
+        floor: bool,
+        middles: &mut [Option<f64>],
+        budget: &mut Budget,
+    ) -> Option<bool> {
         if length_hi(at.t) <= SMALL * self.speed {
-            return true;
+            return Some(true);
         }
         let mid = 0.5 * (self.lo + self.hi);
-        left.iter()
-            .filter_map(|&k| self.pairs.get(k))
-            .flat_map(|p| [p.a, p.b])
-            .any(|i| {
-                let (Some(leg), Some(Some(n))) = (
-                    self.legs.get(i),
-                    at.normals.get(i).map(|n| n.and_then(Normal::chart)),
-                ) else {
-                    return false;
-                };
-                if floor && holds_zero(n) {
-                    return true;
-                }
-                let m = *leg.middle.get_or_init(|| {
-                    leg_normal(leg, mid, mid)
-                        .and_then(Normal::chart)
-                        .map_or(0.0, length_lo)
-                });
-                length_hi(n) <= SMALL * m
-            })
+        for i in (left.iter().filter_map(|&k| self.pairs.get(k))).flat_map(|p| [p.a, p.b]) {
+            let (Some(leg), Some(Some(n))) = (
+                self.legs.get(i),
+                at.normals.get(i).map(|n| n.and_then(Normal::chart)),
+            ) else {
+                continue;
+            };
+            if floor && holds_zero(n) {
+                return Some(true);
+            }
+            let slot = middles.get_mut(i)?;
+            let m = if let Some(m) = *slot {
+                m
+            } else {
+                budget.charge(1).ok()?;
+                let own = leg_normal(leg, mid, mid).and_then(Normal::chart);
+                *slot.insert(own.map_or(0.0, length_lo))
+            };
+            if length_hi(n) <= SMALL * m {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// Whether pair `k` keeps its order along the whole edge in closed form: both fins lie
@@ -1206,7 +1223,9 @@ fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Normal> {
         Surface::Procedural(p) if matches!(p.definition(), Definition::Offset(_)) => {
             leg.surface.normal_direction_over(bx).map(Normal::Scaled)
         }
-        s => s.normal_over(bx).map(Normal::Chart),
+        // A long narrow round's normal along its rim, without the rim's own length in it (row
+        // `PF10743`).
+        s => s.normal_less_travel_over(bx).map(Normal::Chart),
     }
 }
 
@@ -1442,12 +1461,20 @@ pub(crate) fn run(
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        one(edge, zone, contact, scope, proofs, &mut sub, &mut out);
+        one(edge, zone, contact, scope, proofs, &mut sub, stop, &mut out);
         out.short |= sub.used() > share;
-        // A share is at most what is left, so this charge fits.
-        budget.record(sub.used().min(share));
+        hand_back(budget, &sub, stop)?;
     }
     Ok(out)
+}
+
+/// Charges `budget` with what an edge's certificate spent of its share `sub`, then asks `stop`:
+/// the certificate ends at a set flag as at a spent share, so no answer is made of it, and its
+/// work is told all the same.
+fn hand_back(budget: &mut Budget, sub: &Budget, stop: &Stop) -> Result<(), CheckError> {
+    // A share is at most what is left, so this charge fits.
+    budget.record(sub.used().min(sub.limit()));
+    stop.check().map_err(|_| CheckError::Cancelled)
 }
 
 /// Whether the angles of an edge's consecutive pairs, none tied, turn once about it
@@ -1493,6 +1520,7 @@ fn one(
     scope: Scope,
     proofs: Proofs,
     budget: &mut Budget,
+    stop: &Stop,
     out: &mut Found,
 ) {
     let id = edge.id();
@@ -1508,7 +1536,7 @@ fn one(
         });
         return;
     };
-    settle(&w, edge, zone, contact, scope, proofs, budget, out);
+    settle(&w, edge, zone, contact, scope, proofs, budget, stop, out);
 }
 
 /// The rest of [`one`], for the edge as `w` reads it.
@@ -1520,6 +1548,7 @@ fn settle(
     scope: Scope,
     proofs: Proofs,
     budget: &mut Budget,
+    stop: &Stop,
     out: &mut Found,
 ) {
     let id = edge.id();
@@ -1600,8 +1629,8 @@ fn settle(
     out.unchecked.extend(w.lens_owed().map(|owed| (id, owed)));
     // A tied pair's order holds along the whole line edge: its faces' sections are the same at
     // every point of it ([`sections`]), or the difference of their bends is linear along it and
-    // has one sign at both ends ([`sides`]), or they are a ball and its torus ([`ball`]). The
-    // others are certified.
+    // has one sign at both ends, or the plane supports the whole cone up to its apex
+    // ([`sides`]), or they are a ball and its torus ([`ball`]). The others are certified.
     let ask: Vec<usize> = (0..w.pairs().len())
         .filter(|&k| {
             w.pairs()
@@ -1618,7 +1647,7 @@ fn settle(
             &mut *budget,
             (w, ask.as_slice()),
             |_, _| Ok(scope == Scope::Feature),
-            |budget, (w, ask)| Ok(w.certify(ask, budget)),
+            |budget, (w, ask)| Ok(w.certify(ask, budget, stop)),
             |_, lic, (w, ask)| crate::sampled::radial_order_at_point(lic, w, ask),
         )
         .unwrap_or_else(|never: core::convert::Infallible| match never {})
@@ -1661,7 +1690,7 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use scx_brep::Document;
-    use scx_num::budget::Budget;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::interval::Ivl;
     use scx_testkit::bodies::{Kind, generate};
 
@@ -1710,6 +1739,7 @@ mod tests {
                 Scope::Full,
                 proofs,
                 &mut budget,
+                &Stop::new(),
                 &mut out,
             );
             let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
@@ -1823,6 +1853,7 @@ mod tests {
                 Scope::Full,
                 Proofs::Prove,
                 &mut budget,
+                &Stop::new(),
                 &mut out,
             );
             let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
@@ -1873,6 +1904,233 @@ mod tests {
             let got = read(walls, &[-FRAC_PI_2, FRAC_PI_2], 0.05, 1e-2);
             assert_eq!(got, (Some((touch, wrong)), true, false));
         }
+    }
+
+    /// PF10801 (#656): a plane on a cone along its seam ruling, up to the tip. The faces' own order
+    /// round it is kept, and none of the five others here is: found where the two part by more than
+    /// the contact tolerance, else left open. The faces are right in all of them, only their order
+    /// is changed. So for steep, flat and tiny cones, the
+    /// tip at either end, a cone as wide at its foot as it is high, the plane's normal either way,
+    /// and the plane tilted within the contact tolerance over the ruling. The edge's line may stand
+    /// off the ruling, along the normal or across, its accuracy stating how far: at thirty times
+    /// the contact tolerance the order is left open. So it is where the plane leaves the tip and the
+    /// line leaves the ruling, each by less than the tolerance and the line's end by more off the
+    /// plane, and is read where that end is within it.
+    #[test]
+    fn four_fins_put_out_of_order_round_a_ruling_to_the_tip_are_not_kept() {
+        use super::{Finding, Found, Leg, Pair, Proofs, Scope, settle, sides};
+        use scx_curve::{Curve2, Line, Line2};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::Approach;
+        use scx_surface::{Plane, Surface};
+        use scx_testkit::bodies::made::cone;
+
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let mut found_wrong = 0;
+        for (r, h) in [
+            (5.0, 10.0),
+            (1.0, 1.0),
+            (0.01, 0.02),
+            (0.002, 0.002),
+            (10.0, 1.0),
+            (0.5, 100.0),
+            (500.0, 1000.0),
+        ] {
+            for tip_first in [true, false] {
+                let radii = if tip_first { [0.0, r] } else { [r, 0.0] };
+                let at = Frame::new(
+                    Point3::new(3.0, -2.0, 1.0),
+                    Vec3::new(1.0, 2.0, 3.0),
+                    Vec3::X,
+                );
+                let body = cone(&at.unwrap(), radii.map(mm), mm(h), &doc).unwrap().body;
+                let straight = |e: &scx_brep::Edge<'_>| {
+                    matches!(
+                        e.shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: Curve::Line(_),
+                            ..
+                        }
+                    )
+                };
+                let edge = body.edges().find(straight).unwrap();
+                let contact = body.resolution().contact();
+                let zone = body.resolution().zone().mm();
+                let seam = Edgewise::new(edge, zone).unwrap();
+                let (lo, hi) = (seam.lo, seam.hi);
+                let mid = 0.5 * (lo + hi);
+                let tan = seam
+                    .curve
+                    .tangent_dir(mid, Approach::Above)
+                    .unwrap()
+                    .as_vec();
+                let out = seam.legs[0]
+                    .surface
+                    .normal(seam.legs[0].pc.point(mid), [Approach::Above; 2])
+                    .unwrap()
+                    .as_vec();
+                let foot = seam.curve.point(lo);
+                let speed = (seam.curve.point(hi) - foot).length() / (hi - lo);
+                let c = contact.mm();
+                let lines = [
+                    (0.0, out),
+                    (0.3 * c, out),
+                    (-0.3 * c, out),
+                    (0.3 * c, out.cross(tan)),
+                    (30.0 * c, out),
+                    (-30.0 * c, out),
+                    (30.0 * c, out.cross(tan)),
+                    (0.06 * c, out),
+                    (-0.06 * c, out),
+                ]
+                .map(|(off, way)| {
+                    let line = Line::new(seam.curve.point(0.0) + way * off, tan * speed);
+                    (off, Curve::Line(line.unwrap()))
+                });
+                let mut tilts = vec![0.0, 1e-9, -1e-9];
+                // the plane leaves the tip by nearly the contact tolerance, and the line both
+                let long = speed * (hi - lo);
+                if !tip_first && r == 5.0 {
+                    tilts.extend([0.985, -0.985, 0.9, -0.9].map(|share| share * c / long));
+                }
+                for flip in [1.0, -1.0] {
+                    for tilt in tilts.iter().copied() {
+                        let m = (out + tan * tilt).normalized().unwrap().as_vec() * flip;
+                        let plane = Surface::Plane(Plane::new(Frame::new(foot, m, tan).unwrap()));
+                        let pc = Curve2::Line(
+                            Line2::new(Point2::new(-speed * lo, 0.0), Vec2::new(speed, 0.0))
+                                .unwrap(),
+                        );
+                        // the ring of the four fins, the plane's added to the seam's two
+                        let ring = |order: [usize; 4]| {
+                            let mut w = Edgewise::new(edge, zone).unwrap();
+                            for sense in [1.0, -1.0] {
+                                let leave = scx_brep::radial_tie::Leave {
+                                    bend: 0.0,
+                                    kmax: 0.0,
+                                    quadric: Some(0.0),
+                                };
+                                w.legs.push(Leg {
+                                    fin: w.legs[0].fin,
+                                    surface: &plane,
+                                    pc: &pc,
+                                    sense: Ivl::from(sense),
+                                    spread: w.legs[0].spread,
+                                    leave,
+                                    stalled: false,
+                                    lift: w.legs[0].lift,
+                                });
+                            }
+                            let mut legs: Vec<_> = w.legs.drain(..).map(Some).collect();
+                            w.legs = order.map(|k| legs[k].take().unwrap()).into();
+                            let dirs: Vec<Vec3> = (w.legs.iter())
+                                .map(|l| {
+                                    let n = l.surface.normal(l.pc.point(mid), [Approach::Above; 2]);
+                                    n.unwrap().as_vec().cross(tan) * l.sense.lo
+                                })
+                                .collect();
+                            let from = |a: Vec3, b: Vec3| {
+                                scx_num::fmath::atan2(a.cross(b).dot(tan), a.dot(b))
+                            };
+                            w.pairs = (0..4)
+                                .map(|a| {
+                                    let b = (a + 1) % 4;
+                                    Pair {
+                                        a,
+                                        b,
+                                        theta: from(dirs[a], dirs[b]),
+                                        spread: w.legs[a].spread + w.legs[b].spread,
+                                    }
+                                })
+                                .collect();
+                            w
+                        };
+                        // The cone lies on the -out side: from the plane's fin along `d` round by
+                        // `-out` the cone's fin along `d`, its fin along `-d`, the plane's.
+                        let w = ring([0, 1, 2, 3]);
+                        let d = out.cross(tan);
+                        let along = |k: usize| {
+                            let l = &w.legs[k];
+                            let n = l.surface.normal(l.pc.point(mid), [Approach::Above; 2]);
+                            (n.unwrap().as_vec().cross(tan) * l.sense.lo).dot(d) > 0.0
+                        };
+                        let of = |from: [usize; 2], way| {
+                            from.into_iter().find(|&k| along(k) == way).unwrap()
+                        };
+                        // `d` turned a quarter about `tan` is `out`, so counter-clockwise from the
+                        // plane's fin along `-d` comes `-out`
+                        let kept = [
+                            of([2, 3], false),
+                            of([0, 1], false),
+                            of([0, 1], true),
+                            of([2, 3], true),
+                        ];
+                        for p in [
+                            [0, 1, 2, 3],
+                            [0, 1, 3, 2],
+                            [0, 2, 1, 3],
+                            [0, 2, 3, 1],
+                            [0, 3, 1, 2],
+                            [0, 3, 2, 1],
+                        ] {
+                            for (off, line) in &lines {
+                                let leaves = tilt.abs() > 1e-8;
+                                let slight = off.abs() == 0.06 * c;
+                                if leaves != slight || (leaves && off.signum() != tilt.signum()) {
+                                    continue;
+                                }
+                                let what = format!("{r} {h} {tip_first} {flip} {tilt} {off} {p:?}");
+                                let mut w = ring(p.map(|k| kept[k]));
+                                if *off != 0.0 {
+                                    w.curve = line;
+                                    for leg in &mut w.legs {
+                                        leg.lift = leg.lift.max(off.abs()).max(2.0 * c);
+                                    }
+                                }
+                                for proofs in [Proofs::Prove, Proofs::Sample] {
+                                    let mut out = Found::default();
+                                    let mut budget = Budget::unlimited();
+                                    settle(
+                                        &w,
+                                        edge,
+                                        zone,
+                                        contact,
+                                        Scope::Full,
+                                        proofs,
+                                        &mut budget,
+                                        &Stop::new(),
+                                        &mut out,
+                                    );
+                                    let found = (out.list.iter())
+                                        .any(|f| matches!(f, Finding::RadialOrder { .. }));
+                                    let open = !out.undecided.is_empty();
+                                    if p == [0, 1, 2, 3] {
+                                        let read = sides::tie_angles(&w, edge, zone, contact);
+                                        assert!(!found, "{what}: {read:?}");
+                                        if leaves {
+                                            // 1.045 of the tolerance off the plane at the tip, or 0.96
+                                            let far = (tilt * long + off).abs() > c;
+                                            assert_eq!(open, far, "{what}: {read:?}");
+                                        }
+                                        assert!(!open || *off != 0.0, "{what}: {read:?}");
+                                        assert!(open || off.abs() < c, "{what}: {read:?}");
+                                    } else {
+                                        assert!(found || open, "{what}: a changed order is kept");
+                                        found_wrong += usize::from(found);
+                                        assert!(found || r < 0.1 || *off != 0.0, "{what}: open");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found_wrong > 0);
     }
 
     /// Row PF6831: beside a cone and a cylinder touching along the edge, whose tie is read by their
@@ -1948,6 +2206,7 @@ mod tests {
                 Scope::Full,
                 Proofs::Prove,
                 &mut budget,
+                &Stop::new(),
                 &mut out,
             );
             let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
@@ -2309,7 +2568,7 @@ mod tests {
     /// any limit the orders are the whole answer or are told short.
     #[test]
     fn a_share_spent_as_a_swap_is_narrowed_is_told() {
-        use super::{Finding, Proofs, Scope, Stop, Undecided, run};
+        use super::{Finding, Proofs, Scope, Undecided, run};
         let b = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
         let edge = b.edges().find(|e| e.fins().len() == 2).unwrap().id();
         let (k, a, kink) = (110.0, 0.6, None);
@@ -2368,7 +2627,7 @@ mod tests {
         w.pairs[0].theta = -w.pairs[0].theta;
         let ask = |limit: u64| {
             let mut budget = Budget::new(limit);
-            let Verdict::Open { why, .. } = w.certify(&[0], &mut budget) else {
+            let Verdict::Open { why, .. } = w.certify(&[0], &mut budget, &Stop::new()) else {
                 panic!("decided");
             };
             (why, budget.used())
@@ -2378,6 +2637,190 @@ mod tests {
         assert!(used < 1 << 30, "{used}");
         assert_eq!(ask(used), (Why::Ceiling, used));
         assert_eq!(ask(used / 2).0, Why::Exhausted);
+    }
+
+    /// A quarter round of radius 0.01 on the rim of a post of radius 10, 0.07 radians of it in
+    /// one span, read along the lid: its normal there is the lid's all along, and the box says
+    /// so whole. The normal of the net's own partials holds the rim's length across the round
+    /// and does not tell up from down.
+    #[test]
+    fn a_small_rounds_normal_is_told_along_its_whole_rim() {
+        use super::{Normal, leg_normal};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::extent2d::Extent2d;
+        use scx_num::fmath::{cos, sin};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+        let (post, r, a) = (10.0, 0.01, 0.035);
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        // The rim's arc about z, and the section from the post's wall up to the lid z = 0: the
+        // middle poles stand out where the end tangents meet.
+        let arc = [(-a, 1.0), (0.0, cos(a)), (a, 1.0)];
+        let section = [(post, -r, 1.0), (post, 0.0, h), (post - r, 0.0, 1.0)];
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (turn, wu) in arc {
+            for (out, z, wv) in section {
+                let out = out / wu;
+                points.push([out * cos(turn), out * sin(turn), z]);
+                weights.push(wu * wv);
+            }
+        }
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(
+            knots(),
+            knots(),
+            Net::new(3, 3, points).unwrap(),
+            Some(Net::new(3, 3, weights).unwrap()),
+        )
+        .unwrap();
+        let round: Surface = Arc::new(net).into();
+        let lid = Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap());
+        let body = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 2).unwrap();
+        let mut w = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+        w.legs[0].surface = &round;
+        w.legs[0].pc = &lid;
+        w.legs[0].stalled = false;
+        let Some(Normal::Chart(n)) = leg_normal(&w.legs[0], 0.0, 1.0) else {
+            panic!("no normal")
+        };
+        // |S_u x S_v| at the rim's middle: the arc's speed there, 4 (post - r) tan(a / 2),
+        // by the section's at its end, 2 h r.
+        let half = 0.5 * a;
+        let length = 4.0 * (post - r) * sin(half) / cos(half) * 2.0 * h * r;
+        assert!(n.z.lo > 0.0, "{n:?}");
+        assert!(n.z.lo < length && length < n.z.hi, "{length} {n:?}");
+        let rim = Extent2d::from_bounds(0.0, 1.0, 1.0, 1.0).unwrap();
+        let own = round.normal_over(rim).unwrap();
+        assert!(own.z.lo < 0.0 && own.z.hi > 0.0, "{own:?}");
+    }
+
+    /// A stop that comes in an edge's certificate ends the check, and what the edge spent is told.
+    #[test]
+    fn a_stopped_edges_work_is_charged() {
+        let (run, set) = (Stop::new(), Stop::new());
+        set.set();
+        // spent within the share, and past it: a charge that fails is recorded, the share is told
+        for (spent, told) in [(4, 4), (11, 10)] {
+            for stop in [&run, &set] {
+                let mut budget = Budget::new(100);
+                budget.record(7);
+                let mut sub = Budget::new(10);
+                sub.record(spent);
+                let ended = super::hand_back(&mut budget, &sub, stop);
+                assert_eq!(ended.is_err(), stop.check().is_err());
+                assert_eq!(budget.used(), 7 + told);
+            }
+        }
+    }
+
+    /// An edge of a block, one use straight along a net of 4,096 spans in the other face's own
+    /// plane, the faces folded on each other so that no piece is decided. Every read is paid for
+    /// before it is made, a leg's middle and a read that gives no normal too: a short grant ends
+    /// the certificate within a piece of it, a set flag before the first.
+    #[test]
+    fn a_dense_nets_certificate_ends_with_its_grant_and_its_flag() {
+        use super::{Verdict, Why};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+        const SPANS: usize = 4096;
+        let body = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 2).unwrap();
+        let mut w = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+        let (lo, hi) = (w.lo, w.hi);
+        let (from, to) = (w.curve.point(lo), w.curve.point(hi));
+        // `far` is the weight on the strip's far side: 1e-20 beside 1 is lost in the rounding, so
+        // no box that reaches that side has a normal.
+        let strip = |side: scx_num::vector3d::Vec3, far: f64| -> Surface {
+            let at = |k: usize| k as f64 / SPANS as f64;
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(at));
+            knots.push(1.0);
+            let points = (0..=SPANS)
+                .flat_map(|k| {
+                    let p = from + (to - from) * at(k);
+                    [p, p + side].map(|p| [p.x, p.y, p.z])
+                })
+                .collect();
+            let weights = (0..=SPANS).flat_map(|_| [1.0, far]).collect();
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(SPANS + 1, 2, points).unwrap(),
+                Some(Net::new(SPANS + 1, 2, weights).unwrap()),
+            );
+            Arc::new(net.unwrap()).into()
+        };
+        let along = |v0: f64, v1: f64| {
+            let d = Vec2::new(1.0 / (hi - lo), (v1 - v0) / (hi - lo));
+            Curve2::Line(Line2::new(Point2::new(-lo * d.x, v0 - lo * d.y), d).unwrap())
+        };
+        let (straight, slant) = (along(0.0, 0.0), along(1.0, 0.1));
+        let all = &mut Budget::unlimited();
+        let leaving = |w: &Edgewise<'_>, i: usize, budget: &mut Budget| {
+            let p = w.enclose(lo, hi, &[0], budget).ok().unwrap().p[i];
+            scx_num::vector3d::Vec3::new(p.x.mid(), p.y.mid(), p.z.mid())
+        };
+        let own = leaving(&w, 1, all);
+        let side = own * (1.0 / own.length());
+        // the use leaves the edge to the side the other does, whichever way its sense runs
+        let toward = if w.legs[0].sense.lo * w.legs[1].sense.lo > 0.0 {
+            side
+        } else {
+            -side
+        };
+        let mut sheets = [strip(toward, 0.5), strip(toward, 1e-20)];
+        w.legs[0].stalled = false;
+        w.legs[0].pc = &straight;
+        w.pairs[0].spread = 4.0;
+        {
+            let mut trial = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+            trial.legs[0].surface = &sheets[0];
+            trial.legs[0].pc = &straight;
+            if leaving(&trial, 0, all).dot(own) < 0.0 {
+                sheets = [strip(-toward, 0.5), strip(-toward, 1e-20)];
+            }
+        }
+        let (run, set) = (Stop::new(), Stop::new());
+        set.set();
+        for (sheet, pc, ends) in [
+            (&sheets[0], &straight, Why::Precision),
+            (&sheets[1], &slant, Why::Enclosure),
+        ] {
+            w.legs[0].surface = sheet;
+            w.legs[0].pc = pc;
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let Verdict::Open { why, .. } = w.certify(&[0], &mut budget, stop) else {
+                    panic!("decided");
+                };
+                (why, budget.used())
+            };
+            let (why, used) = ask(1 << 40, &run);
+            assert_eq!(why, ends);
+            assert!(used >= 8, "{used}");
+            for limit in [0, 1, 3, used / 2] {
+                let (why, spent) = ask(limit, &run);
+                assert_eq!(why, Why::Exhausted, "grant {limit} of {used}");
+                assert!(limit < spent && spent <= limit + 8, "{spent} of {limit}");
+            }
+            assert_eq!(ask(1 << 40, &set), (Why::Exhausted, 0));
+        }
+        // each leg's middle: one unit, once a certificate, and none read past the grant
+        w.legs[0].surface = &sheets[0];
+        w.legs[0].pc = &straight;
+        let at = w.enclose(lo, hi, &[0], all).ok().unwrap();
+        let mut read = vec![None; w.legs.len()];
+        let mut ask = |budget: &mut Budget| w.excused(&at, &[0], false, &mut read, budget);
+        assert_eq!(ask(&mut Budget::new(0)), None);
+        let mut grant = Budget::new(2);
+        for _ in 0..2 {
+            assert_eq!(ask(&mut grant), Some(false));
+            assert_eq!(grant.used(), 2);
+        }
     }
 
     #[test]

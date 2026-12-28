@@ -145,7 +145,7 @@ impl Goes {
 
     /// How far that takes a plane through `at` with the normal `out`, along it; `None` where
     /// the plane turns.
-    fn travel(&self, at: Point3, out: Vec3) -> Option<f64> {
+    pub(crate) fn travel(&self, at: Point3, out: Vec3) -> Option<f64> {
         let far = match self {
             Self::Out(d) => *d,
             Self::By(v) => v.dot(out),

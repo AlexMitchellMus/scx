@@ -21,7 +21,10 @@
 // split, and failed for a leaf there); the two-tree orderings leave a third tree's children in
 // order (the pin failed). `SolutionRequested::FindAmbiguities` and
 // `SolverOperation::{SurfaceProjectedIntersect}`'s curve-on-surface test stay out: the first
-// is unused, the second reads curves (the curve crate's hook).
+// is unused, the second reads curves (the curve crate's hook). The directed tests use the
+// tolerance, and a margin that grows with the size (the pin: 1e-6 on a square, no tolerance);
+// the spheres are sure to hold their boxes, and the perspective test bounds the whole image of a
+// sphere (the pin: four offsets from its centre).
 //! A global solver: a depth-first search over the branches of up to [`MAX_OBJECTS`]
 //! [`SplitTree`]s (one node of each), which culls a branch by its boxes, solves it locally
 //! once every node is a leaf, and otherwise splits its largest node and visits the two
@@ -43,12 +46,14 @@
 //! | [`split_choice`], [`Split`], [`ChildOrder`] | `FindBestSubdivisionNode`, `sm_FindLargestNonLeaf` |
 //! | [`record_nodes`] | `SmGlobalSolver::LocalSolve` |
 //! | `solve`'s `&mut Budget` | (not upstream: solidcore `MAX_SOLVE_BRANCHES`) |
+//! | [`Accumulator::add_sorted_paid`], [`Looks`] | (not upstream: the joins for a caller with a budget) |
 //! | `solve`'s `&Stop` | the cancel token of `SmGlobalSolver` |
 //! | [`Unfinished`] | (not upstream: the solutions found before a failure) |
 
 // The box tests keep a branch when a bound is NaN, as upstream: `!(a > b)`, not `a <= b`.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::convert::Infallible;
 use core::fmt;
 
 use crate::error::{SolveError, SolveFailure};
@@ -59,8 +64,8 @@ use crate::solution::{
     identical,
 };
 use crate::split_tree::{Node, NodeId, SplitTree};
-use scx_num::budget::{Budget, Stop};
-use scx_num::extent3d::Extent3d;
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::extent3d::{Extent3d, SphereBound};
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::is_zero;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
@@ -90,7 +95,8 @@ pub enum Operation {
     Find,
     /// The nearest intersections along a ray from the first tree's box (`SM_SO_RAYFIRE`).
     Rayfire {
-        /// The ray direction (`opt_vectors[0]`).
+        /// The ray direction, of unit length (`opt_vectors[0]`): the box test reads the
+        /// distance along the ray in its lengths.
         direction: Vec3,
     },
     /// Minimise the 3D signed distance along `direction` (`SM_SO_3D_SIGNED_DIRECTED_MINIMIZE`).
@@ -139,13 +145,15 @@ pub enum Operation {
         normal: UnitVec3,
     },
     /// Intersect the objects rotated about an axis into a plane
-    /// (`SM_SO_ROTATED_PROJECTED_INTERSECT`).
+    /// (`SM_SO_ROTATED_PROJECTED_INTERSECT`): two points meet when they are as far along the
+    /// axis and as far from it, on whichever sides of it.
     RotatedProjectedIntersect {
         /// A point of the axis (`opt_vectors[0]`).
         point: Point3,
         /// The axis (`opt_vectors[1]`).
         axis: UnitVec3,
-        /// The plane's x axis (`opt_vectors[2]`).
+        /// The plane's x axis (`opt_vectors[2]`), which only places the picture: no test here
+        /// reads it.
         x_axis: UnitVec3,
     },
     /// Intersect the objects' perspective projections (`SM_SO_PERSPECTIVE_INTERSECT`).
@@ -169,7 +177,8 @@ pub enum Operation {
     ProjectedTangency,
     /// The minimum pivot angle about `pivot` (`SM_SO_SIGNED_PIVOT_MINIMIZE`).
     SignedPivotMinimize {
-        /// The pivot axis (`opt_vectors[0]`).
+        /// The pivot axis, of unit length (`opt_vectors[0]`): the box test reads the distance
+        /// from it in the square of its length.
         axis: Vec3,
         /// The pivot point (`opt_vectors[1]`).
         pivot: Point3,
@@ -240,8 +249,9 @@ impl Operation {
         )
     }
 
-    /// Whether [`Accumulator::add_sorted`] keeps only the solutions within tolerance of the
-    /// best.
+    /// Whether [`Accumulator::add_sorted`] drops the solutions at the end that are not within
+    /// tolerance of the first. The first is sure to be the best only where the key orders by the
+    /// value.
     const fn trims_to_best(&self) -> bool {
         matches!(
             self,
@@ -310,12 +320,70 @@ pub enum Join {
 }
 
 /// The solutions of a solve and the best squared value so far (`m_cSolutions`,
-/// `m_dBestAnswerSoFarSq`).
-#[derive(Debug, Clone, PartialEq)]
+/// `m_dBestAnswerSoFarSq`). Two are equal when their options, solutions and best values are.
+#[derive(Debug, Clone)]
 pub struct Accumulator<O> {
     options: SolveOptions,
     best_sq: f64,
     solutions: Vec<Solution<O>>,
+    /// The mode of the last join. `None` before the first join: then nothing is known.
+    settled: Option<Join>,
+    /// No solution before this index combines in that mode with a later one, if neither of the two
+    /// is `loose`.
+    compared: usize,
+    /// The indices of the solutions that changed after they were compared with the others, in
+    /// ascending order, each once.
+    loose: Vec<usize>,
+}
+
+/// What the joins remember about their pairs is no part of the value.
+impl<O: PartialEq> PartialEq for Accumulator<O> {
+    fn eq(&self, other: &Self) -> bool {
+        self.options == other.options
+            && self.best_sq == other.best_sq
+            && self.solutions == other.solutions
+    }
+}
+
+/// How many looks at held solutions make a unit of a caller's budget: about 5 to 15 us.
+pub const LOOKS_A_UNIT: usize = 1024;
+
+/// The looks at held solutions that a caller with a budget pays for
+/// ([`Accumulator::add_sorted_paid`]). One count serves all the insertions of a caller, so that many
+/// short ones are paid for too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Looks {
+    unpaid: usize,
+}
+
+impl Looks {
+    /// No look yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { unpaid: 0 }
+    }
+
+    /// Counts `more` looks. Each full [`LOOKS_A_UNIT`] of them charges a unit to `budget`, and
+    /// `stop` is asked then.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] when the budget runs out, and [`Stopped`] when the flag is set.
+    pub fn take<E: From<Exhausted> + From<Stopped>>(
+        &mut self,
+        more: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), E> {
+        self.unpaid = self.unpaid.saturating_add(more);
+        if self.unpaid >= LOOKS_A_UNIT {
+            let units = self.unpaid / LOOKS_A_UNIT;
+            self.unpaid %= LOOKS_A_UNIT;
+            budget.charge(units as u64)?;
+            stop.check()?;
+        }
+        Ok(())
+    }
 }
 
 impl<O: SolutionObject> Accumulator<O> {
@@ -327,7 +395,7 @@ impl<O: SolutionObject> Accumulator<O> {
 
     /// An accumulator for `options` holding `solutions` already (a caller that solves in
     /// pieces). They are kept as given: [`Accumulator::add_sorted`] places new ones among
-    /// them.
+    /// them, and its joins then compare the given ones too.
     #[must_use]
     pub fn with_solutions(options: SolveOptions, solutions: Vec<Solution<O>>) -> Self {
         let none = if options.operation.maximizes() {
@@ -340,6 +408,9 @@ impl<O: SolutionObject> Accumulator<O> {
             options,
             best_sq,
             solutions,
+            settled: None,
+            compared: 0,
+            loose: Vec::new(),
         }
     }
 
@@ -369,8 +440,11 @@ impl<O: SolutionObject> Accumulator<O> {
     }
 
     /// Appends `solution` unsorted and unchecked (`m_cSolutions.Add`, as
-    /// [`record_nodes`] does).
+    /// [`record_nodes`] does). The joins of the next [`Accumulator::add_sorted`] compare it with
+    /// the others.
     pub fn push(&mut self, solution: Solution<O>) {
+        // the largest index: the list stays in order
+        self.loose.push(self.solutions.len());
         self.solutions.push(solution);
     }
 
@@ -387,6 +461,16 @@ impl<O: SolutionObject> Accumulator<O> {
     /// first for [`Keep::Best`], and for the operations that look for a best drops the
     /// solutions at the end that are not within tolerance of the first.
     ///
+    /// The joins go on until no two held solutions combine, for any number of solutions. For
+    /// [`Operation::Intersect`], a tight point splits a range that it is in: the two parts touch,
+    /// and only the next insertion can join them again ([`Join::Touching`]). A duplicate that is
+    /// replaced starts no join either: the next insertion compares it, if its place or its value
+    /// changed.
+    ///
+    /// The work has no bound but the number of solutions: a list of `n` can cost `n^2` pairs for
+    /// one insertion, and more with many joins. A caller with a budget uses
+    /// [`Accumulator::add_sorted_paid`].
+    ///
     /// `same(new, held)` is the duplicate test (upstream's `IdenticalSolutions` override);
     /// [`Prefer::First`] keeps `new`.
     pub fn add_sorted_by(
@@ -396,13 +480,72 @@ impl<O: SolutionObject> Accumulator<O> {
         join: Join,
         same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
     ) {
+        let free = |_| Ok::<(), Infallible>(());
+        let Ok(()) = self.insert(solution, key, join, same, free);
+    }
+
+    /// [`Accumulator::add_sorted`] for a caller with a budget. It counts in `looks` each held
+    /// solution that it looks at, each pair that it compares and each entry that it moves, in every
+    /// walk, and it asks `stop` once at the start.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] when the budget runs out, and [`Stopped`] when `stop` is set. The solutions
+    /// held then are no answer: the new one can be missing, and ranges that meet can be apart. A
+    /// later insertion compares all the pairs again.
+    pub fn add_sorted_paid<E: From<Exhausted> + From<Stopped>>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        looks: &mut Looks,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), E> {
+        stop.check()?;
+        let larger = self.options.operation.maximizes();
+        let same = |a: &Solution<O>, b: &Solution<O>| identical(a, b, larger);
+        self.insert(solution, key, join, same, |n| looks.take(n, budget, stop))
+    }
+
+    /// The insertion ([`Accumulator::add_sorted_by`]), and what it remembers after an error: nothing.
+    fn insert<E>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let end = self.insert_paid(solution, key, join, same, &mut pay);
+        if end.is_err() {
+            self.settled = None;
+            self.compared = 0;
+            self.loose = Vec::new();
+        }
+        end
+    }
+
+    /// The steps of the insertion. Each tells `pay` its work before it does it, and the first error
+    /// of `pay` ends them: each solution looked at, each pair, and each entry moved, dropped or
+    /// adjusted. A move of a tail in one piece is one call.
+    fn insert_paid<E>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
         let op = self.options.operation;
         let tol = self.options.tolerance;
+        pay(1)?;
         if !self.track_best(solution.value()) {
-            return;
+            return Ok(());
         }
         // duplicates (values within SM_EFF_ZERO_SQRT and parameters within a scaled zero)
-        for held in &mut self.solutions {
+        for (i, held) in self.solutions.iter_mut().enumerate() {
+            pay(1)?;
             if let Pairing::Identical(prefer) = same(solution, held) {
                 let mut kept = match prefer {
                     Prefer::First => *solution,
@@ -410,23 +553,36 @@ impl<O: SolutionObject> Accumulator<O> {
                 };
                 kept.contact = held.contact.merged(solution.contact);
                 kept.shared_contact = None;
+                // what a join reads: the contact decides none
+                if !kept.same_place(held) {
+                    mark(&mut self.loose, i, pay)?;
+                }
                 *held = kept;
-                return;
+                return Ok(());
             }
         }
-        let at = self
-            .solutions
-            .iter()
-            .position(|held| goes_before(op.maximizes(), key, solution, held))
-            .unwrap_or(self.solutions.len());
+        let mut at = 0;
+        while let Some(held) = self.solutions.get(at) {
+            pay(1)?;
+            if goes_before(op.maximizes(), key, solution, held) {
+                break;
+            }
+            at += 1;
+        }
+        pay(self.solutions.len() - at)?;
         self.solutions.insert(at, *solution);
-        self.join_ranges(join);
+        raise(&mut self.loose, at, pay)?;
+        self.join_ranges(join, pay)?;
         if self.options.keep == Keep::Best {
             self.solutions.truncate(1);
         }
         if op.trims_to_best() {
-            self.trim_to_best(tol);
+            self.trim_to_best(tol, pay)?;
         }
+        let held = self.solutions.len();
+        self.loose
+            .truncate(self.loose.partition_point(|&i| i < held));
+        Ok(())
     }
 
     /// Updates the best for a solution of value `v`; false when the solution is too far
@@ -458,36 +614,98 @@ impl<O: SolutionObject> Accumulator<O> {
         true
     }
 
-    /// Joins every pair that combines, until no pair does (or 100 solutions are held).
-    fn join_ranges(&mut self, join: Join) {
+    /// Joins every pair that combines, until a walk over the pairs joins none. The first call
+    /// for a mode knows nothing, and compares all the pairs.
+    fn join_ranges<E>(
+        &mut self,
+        join: Join,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.settled != Some(join) {
+            self.settled = Some(join);
+            self.compared = 0;
+            self.loose = Vec::new();
+        }
+        while self.join_first(join, pay)? {}
+        Ok(())
+    }
+
+    /// Joins the first pair that combines, in the order of the pairs; false when no pair does.
+    /// Before `compared` it tests only the pairs with a loose solution, because no other pair
+    /// combines. A join leaves the solutions before it compared, so that the next walk does not
+    /// start again from nothing. A point that splits a range ([`combine`]) changes both: they
+    /// stay loose after the walk.
+    fn join_first<E>(
+        &mut self,
+        join: Join,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let op = self.options.operation;
-        let mut done = false;
-        while !done && self.solutions.len() < 100 && !self.solutions.is_empty() {
-            done = true;
-            'outer: for k in 0..self.solutions.len() {
-                for j in k + 1..self.solutions.len() {
-                    let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
-                        break;
-                    };
-                    let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
-                        break;
-                    };
-                    if let Some(combined) = combine(op, min, max, join) {
-                        *min = combined;
-                        self.solutions.remove(j);
-                        done = false;
-                        break 'outer;
+        let n = self.solutions.len();
+        let mut split = Vec::new();
+        for k in 0..n {
+            pay(1)?;
+            // the loose ones after `k` start here
+            let mut next = self.loose.partition_point(|&i| i <= k);
+            let is_loose = next > 0 && self.loose.get(next - 1) == Some(&k);
+            let mut all = self.compared <= k || is_loose;
+            let mut j = k;
+            loop {
+                if all {
+                    j += 1;
+                } else {
+                    j = self.loose.get(next).copied().unwrap_or(n);
+                    next += 1;
+                }
+                if j >= n {
+                    break;
+                }
+                pay(1)?;
+                let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
+                    break;
+                };
+                let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
+                    break;
+                };
+                let kind = max.kind();
+                if let Some(combined) = combine(op, min, max, join) {
+                    pay(n - j)?;
+                    *min = combined;
+                    self.solutions.remove(j);
+                    if self.compared <= k {
+                        self.compared = k;
+                        self.loose = split;
+                    } else if j < self.compared {
+                        self.compared -= 1;
+                    }
+                    lower(&mut self.loose, j, pay)?;
+                    mark(&mut self.loose, k, pay)?;
+                    return Ok(true);
+                }
+                if max.kind() != kind {
+                    // from here on in this row `loose` is not read
+                    all = true;
+                    for i in [k, j] {
+                        mark(&mut self.loose, i, pay)?;
+                        mark(&mut split, i, pay)?;
                     }
                 }
             }
         }
+        self.compared = n;
+        self.loose = split;
+        Ok(false)
     }
 
     /// Drops the solutions at the end whose value differs from the first's by more than
     /// the tolerance (for rayfire, the objects' tolerances).
-    fn trim_to_best(&mut self, tol: f64) {
+    fn trim_to_best<E>(
+        &mut self,
+        tol: f64,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
         let (Some(first), Some(last)) = (self.solutions.first(), self.solutions.last()) else {
-            return;
+            return Ok(());
         };
         let first_value = first.value();
         let this_tol = if matches!(self.options.operation, Operation::Rayfire { .. }) {
@@ -496,15 +714,73 @@ impl<O: SolutionObject> Accumulator<O> {
         } else {
             tol
         };
-        while self.solutions.len() > 1
-            && self
-                .solutions
-                .last()
-                .is_some_and(|s| (first_value - s.value()).abs() > this_tol)
-        {
+        while self.solutions.len() > 1 {
+            pay(1)?;
+            let is_far = |s: &Solution<O>| (first_value - s.value()).abs() > this_tol;
+            if !self.solutions.last().is_some_and(is_far) {
+                break;
+            }
             self.solutions.pop();
         }
+        Ok(())
     }
+}
+
+/// Puts the index `i` into the ascending list `loose`, unless it is there.
+fn mark<E>(
+    loose: &mut Vec<usize>,
+    i: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if let Err(at) = loose.binary_search(&i) {
+        pay(loose.len() - at + 1)?;
+        loose.insert(at, i);
+    }
+    Ok(())
+}
+
+/// The ascending indices `loose` after the insertion of a solution at `at`, which is loose too.
+fn raise<E>(
+    loose: &mut Vec<usize>,
+    at: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let first = loose.partition_point(|&i| i < at);
+    for block in loose
+        .get_mut(first..)
+        .unwrap_or_default()
+        .chunks_mut(LOOKS_A_UNIT)
+    {
+        pay(block.len())?;
+        for i in block {
+            *i += 1;
+        }
+    }
+    mark(loose, at, pay)
+}
+
+/// The ascending indices `loose` after the removal of the solution at `at`.
+fn lower<E>(
+    loose: &mut Vec<usize>,
+    at: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let first = loose.partition_point(|&i| i < at);
+    if loose.get(first) == Some(&at) {
+        pay(loose.len() - first)?;
+        loose.remove(first);
+    }
+    for block in loose
+        .get_mut(first..)
+        .unwrap_or_default()
+        .chunks_mut(LOOKS_A_UNIT)
+    {
+        pay(block.len())?;
+        for i in block {
+            *i -= 1;
+        }
+    }
+    Ok(())
 }
 
 /// `smos_Max` of two: `a > b ? a : b`.
@@ -975,30 +1251,34 @@ fn closest_t(p: Point3, v: Vec3, q: Point3) -> f64 {
     geom::line::line_closest_point(p, v, q).unwrap_or(0.0)
 }
 
-fn unit_or_z(v: Vec3) -> Vec3 {
-    v.normalized().map_or(Vec3::Z, |u| *u)
-}
-
-/// The largest squared length of the offsets `center ± dir r` perspective projected
-/// relative to `center` (the radius loops of the perspective test).
-fn max_projected_radius_sq(
+/// The radius around the perspective image of `center` that holds the image of the sphere, for
+/// `view` = (point of the plane, unit normal, eye). None when the sphere comes to the plane
+/// through the eye: there an image can be at each distance.
+///
+/// With the eye as the origin, `c` the centre, `z = c.n` and `h` the height of the plane, the
+/// images of `c + d` and of `c` differ by `h (z d - (d.n) c) / (z (z + d.n))`. The numerator is
+/// `h n x (d x c)`, thus for `|d| <= r` they differ by at most `h r |c| / (z (z - r))`. The
+/// image of the centre is not the centre of the image: offsets in some directions do not give
+/// this bound.
+///
+/// `pad` is the margin for the rounding. It goes on the radius for `c` and `z`, on the height,
+/// and on the result for the image of the centre, which grows with `|c| / z` as they do.
+fn image_radius(
     center: Point3,
-    dirs: [Vec3; 2],
     radius: f64,
     view: (Point3, Vec3, Point3),
-) -> f64 {
-    let [d1, d2] = dirs;
+    pad: f64,
+) -> Option<f64> {
     let (plane_point, normal, eye) = view;
-    let mut max_sq = 0.0;
-    for offset in [d1 * radius, -d1 * radius, d2 * radius, -d2 * radius] {
-        // (solidcore WR-608: the vector form already adds its base to the offset)
-        let r = offset.perspective_project_to_plane(center, plane_point, normal, eye);
-        let r_sq = r.length_squared();
-        if r_sq > max_sq {
-            max_sq = r_sq;
-        }
+    let away = center - eye;
+    let depth = away.dot(normal).abs();
+    let radius = radius + pad;
+    let clear = depth - radius;
+    if !(clear > pad) {
+        return None;
     }
-    max_sq
+    let height = (plane_point - eye).dot(normal).abs() + pad;
+    Some((height * (radius / clear) + pad) * (away.length() / depth))
 }
 
 /// `BranchMayContainAnswers`: whether nodes with `boxes` may hold solutions of `op` at
@@ -1018,6 +1298,78 @@ pub fn may_contain(op: &Operation, boxes: &[Extent3d], tolerance: f64, best_sq: 
         Operation::Maximize => farthest_may_beat(b0, b1, tol, best_sq),
         _ => may_contain_two(op, boxes, b0, b1, tol, best_sq),
     }
+}
+
+/// The share of the size that [`enclosing_sphere`] adds to a radius: `32 u`, `u = 2^-53`.
+const RADIUS_PAD: f64 = 16.0 * f64::EPSILON;
+
+/// The share of the size, times the spread, that [`directed`] keeps for its own rounding:
+/// `512 u`, `u = 2^-53`.
+const DIRECTED_PAD: f64 = 256.0 * f64::EPSILON;
+
+/// The share of the size that a sphere test along one direction adds to the tolerance, for its
+/// own rounding: `128 u`, `u = 2^-53`.
+///
+/// With `S` the size, one projection of a centre along the direction is wrong by at most
+/// `37 u S` (`52 u S` for a signed distance, whose sign can be wrong too). A length adds
+/// `14 u S`, the sums and the square at most `48 u S`, and the scale of [`projected_extreme`]
+/// `28 u S`, but that test has no sign: each sum is less than `128 u S`.
+const LINE_PAD: f64 = 64.0 * f64::EPSILON;
+
+/// The share of the size that a sphere test around an axis adds to the tolerance, for its own
+/// rounding: `256 u`, `u = 2^-53`. The size includes the point on the axis.
+///
+/// With `S` the size, a centre turned around the axis is wrong by at most `50 u S`, so the two
+/// centres by `100 u S`. The length and the sums add at most `40 u S`.
+///
+/// The perspective test uses the same share of a size that includes the eye and the point of
+/// the plane ([`image_radius`]).
+const AXIS_PAD: f64 = 128.0 * f64::EPSILON;
+
+/// The least size of a margin, so that the margin is more than the loss of a square that
+/// underflows (a length below 1e-161).
+const LEAST_SIZE: f64 = 1e-135;
+
+/// The size from which the sphere tests prune nothing: the square of a distance between points
+/// of a larger one can overflow, and an infinite distance is more than any radius.
+const LARGEST_SIZE: f64 = 1e150;
+
+/// The parameter of the foot of `q` on the line `p + t v` for a sphere test, `None` where the
+/// test must keep its pair: `v` has no direction ([`geom::line::line_closest_point`]), or is so
+/// long that `t` can lose digits, or a product with it overflow.
+fn foot_parameter(p: Point3, v: Vec3, q: Point3) -> Option<f64> {
+    if !(v.length_squared() < 1e200) {
+        return None;
+    }
+    geom::line::line_closest_point(p, v, q)
+}
+
+/// The size from which the perspective test prunes nothing. An image can be `2^48` times as
+/// far from the eye as the size ([`image_radius`]), and the square of that must be finite.
+const LARGEST_VIEW: f64 = 1e138;
+
+/// The size that bounds the rounding of a test of `b`: its largest coordinate, and at least
+/// [`LEAST_SIZE`].
+fn rounding_size(b: &Extent3d) -> f64 {
+    b.max_dimension().max(LEAST_SIZE)
+}
+
+/// The size that bounds the rounding of a test of `b0` and `b1` ([`rounding_size`]).
+fn pair_size(b0: &Extent3d, b1: &Extent3d) -> f64 {
+    rounding_size(b0).max(rounding_size(b1))
+}
+
+/// [`Extent3d::sphere_bound`] with a radius that is sure to hold the box: the rounded radius
+/// can be too small, and is 0 for `[1 + e, 1 + 2 e]^3` and `[0, 1e-170]^3`.
+///
+/// With `u = 2^-53` and `S` the size, the rounded centre is at most `3.5 u S` from the middle,
+/// so the farthest corner is at most `7 u S` farther than the corner that gives the radius.
+/// The rounding of the radius is at most `7 u S`, and that of the sum here `2 u S`. The sum
+/// is less than `32 u S` ([`RADIUS_PAD`]).
+fn enclosing_sphere(b: &Extent3d) -> SphereBound {
+    let mut s = b.sphere_bound();
+    s.radius += RADIUS_PAD * rounding_size(b);
+    s
 }
 
 /// The minimise test: the boxes' nearest points may be within the tolerance of the best.
@@ -1074,29 +1426,44 @@ fn may_contain_two(
         Operation::ProjectedMinimize { normal } | Operation::ProjectedMaximize { normal } => {
             projected_extreme(op.maximizes(), normal, b0, b1, tol, best_sq)
         }
-        Operation::ProjectedIntersect { .. }
-        | Operation::RotatedProjectedIntersect { .. }
-        | Operation::PerspectiveIntersect { .. } => projected_intersect(op, b0, b1, tol),
+        Operation::ProjectedIntersect { .. } | Operation::PerspectiveIntersect { .. } => {
+            projected_intersect(op, b0, b1, tol)
+        }
+        Operation::RotatedProjectedIntersect { point, axis, .. } => {
+            turned_intersect(point, *axis, b0, b1, tol)
+        }
         Operation::DirectedMinimize { normal, direction }
         | Operation::SignedDirectedMinimize { normal, direction }
         | Operation::DirectedMaximize { normal, direction } => {
-            directed(op, normal, direction, b0, b1, best_sq)
+            directed(op, normal, direction, b0, b1, tol, best_sq)
         }
         Operation::SignedPivotMinimize { axis, pivot } => {
             // the distances of the sphere centres from the pivot axis differ by more than
             // the radii: no pivot brings one sphere onto the other
-            let s1 = b0.sphere_bound();
-            let s2 = b1.sphere_bound();
+            let s1 = enclosing_sphere(b0);
+            let s2 = enclosing_sphere(b1);
             let v1 = axis.cross(s1.center - pivot).cross(axis);
             let v2 = axis.cross(s2.center - pivot).cross(axis);
+            let size = pair_size(b0, b1).max(pivot.max_dimension());
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            let tol = tol + AXIS_PAD * size;
             !((v1.length() - v2.length()).abs() - tol > s1.radius + s2.radius)
         }
         Operation::Rayfire { direction } => rayfire(direction, b0, b1, tol, best_sq),
         Operation::Signed3dDirectedMinimize { direction } => {
-            let s1 = b0.sphere_bound();
-            let s2 = b1.sphere_bound();
-            let t = closest_t(s1.center, direction, s2.center);
+            let s1 = enclosing_sphere(b0);
+            let s2 = enclosing_sphere(b1);
+            let size = pair_size(b0, b1);
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            let Some(t) = foot_parameter(s1.center, direction, s2.center) else {
+                return true;
+            };
             let closest = s1.center + t * direction;
+            let tol = tol + LINE_PAD * size.max(tol);
             // the spheres do not meet along the direction
             if closest.distance(s2.center) > s1.radius + s2.radius + tol {
                 return false;
@@ -1135,8 +1502,8 @@ fn projected_extreme(
     tol: f64,
     best_sq: f64,
 ) -> bool {
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     let scale = normal.dot(normal);
     if scale <= 0.0 || !scale.is_finite() {
         return true;
@@ -1145,7 +1512,13 @@ fn projected_extreme(
     let Some(projected) = point_project_to_plane(s2.center, s1.center, normal) else {
         return true;
     };
+    let size = pair_size(b0, b1);
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
     let centres = s1.center.distance(projected) * scale;
+    // the tolerance is in the objective's units, and so is the margin
+    let tol = tol + LINE_PAD * (size * scale).max(tol);
     let r1 = s1.radius * scale + tol;
     let r2 = s2.radius * scale;
     let bound = if maximizes {
@@ -1164,25 +1537,29 @@ fn projected_extreme(
     !excluded
 }
 
-/// The projected, rotated and perspective intersection tests: the spheres projected to a
-/// common plane do not meet.
+/// The rotated intersection test: the spheres are apart along the axis. A turn about it keeps
+/// each point's height along it. The distances from the axis are not compared: a pair that
+/// differs in them alone is kept.
+fn turned_intersect(point: Point3, axis: Vec3, b0: &Extent3d, b1: &Extent3d, tol: f64) -> bool {
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
+    let size = pair_size(b0, b1).max(point.max_dimension());
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
+    let apart = (s2.center - s1.center).dot(axis).abs();
+    !(apart - s1.radius - s2.radius > tol + AXIS_PAD * size)
+}
+
+/// The projected and perspective intersection tests: the spheres projected to a common plane
+/// do not meet.
 fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -> bool {
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     // the tolerance goes on one radius
     let mut r1 = s1.radius + tol;
     let mut r2 = s2.radius;
     let (p1, p2) = match *op {
-        Operation::RotatedProjectedIntersect {
-            point,
-            axis,
-            x_axis,
-        } => (
-            s1.center
-                .rotate_project_point_to_plane(point, *axis, *x_axis),
-            s2.center
-                .rotate_project_point_to_plane(point, *axis, *x_axis),
-        ),
         Operation::PerspectiveIntersect {
             plane_point,
             normal,
@@ -1195,22 +1572,30 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
             let p2 = s2
                 .center
                 .perspective_project_point_to_plane(plane_point, n, eye);
-            // a sphere projects to an ellipse: bound its largest radius
-            let dirs = |c: Point3| {
-                let eye_vec = c - eye;
-                let d1 = unit_or_z(eye_vec.cross(n)); // across the eye vector and the normal
-                let d2 = unit_or_z(d1.cross(eye_vec)); // across the eye vector, in the normal's plane
-                [d1, d2]
-            };
-            r1 -= tol;
+            let size = pair_size(b0, b1)
+                .max(tol)
+                .max(plane_point.max_dimension())
+                .max(eye.max_dimension());
+            if !(size < LARGEST_VIEW) {
+                return true;
+            }
             let view = (plane_point, n, eye);
-            let max1 = max_projected_radius_sq(s1.center, dirs(s1.center), r1, view);
-            let max2 = max_projected_radius_sq(s2.center, dirs(s2.center), r2, view);
-            r1 = sqrt(max1) + tol;
-            r2 = sqrt(max2);
+            let pad = AXIS_PAD * size;
+            let image1 = image_radius(s1.center, s1.radius, view, pad);
+            let image2 = image_radius(s2.center, s2.radius, view, pad);
+            let (Some(image1), Some(image2)) = (image1, image2) else {
+                return true;
+            };
+            r1 = image1 + tol;
+            r2 = image2;
             (p1, p2)
         }
         Operation::ProjectedIntersect { normal } => {
+            let size = pair_size(b0, b1);
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            r1 += LINE_PAD * size;
             match point_project_to_plane(s2.center, s1.center, *normal) {
                 Some(p2) => (s1.center, p2),
                 None => return true,
@@ -1222,27 +1607,45 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
 }
 
 /// The directed tests: the sphere centres project apart along the direction by more than
-/// the radii, or nearer or farther than the best allows.
+/// the radii and the tolerance, or nearer or farther than the best allows.
+///
+/// The margin for the rounding: with `u = 2^-53`, `S` the size and `k >= 1` the spread, a
+/// centre projected two times is wrong by at most `74 u S`, and about `11 u S k` for the
+/// rounded cross product. A wrong sign of the signed distance adds about `172 u S k`, and the
+/// lengths, the sums and the squares about `76 u S`. The sum is less than `512 u S k`
+/// ([`DIRECTED_PAD`]). When `u k` is not small, that margin is more than each distance here.
+/// The radii carry their own margin ([`enclosing_sphere`]).
 fn directed(
     op: &Operation,
     normal: Vec3,
     direction: Vec3,
     b0: &Extent3d,
     b1: &Extent3d,
+    tol: f64,
     best_sq: f64,
 ) -> bool {
     // a plane through one centre whose normal is across the direction: the other centre is
     // farther from it than the radii
     let plane_normal = direction.cross(normal);
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     // a direction along the normal, or a normal too short, prunes nothing (upstream's NaN
     // projection fails every test below)
     let Some(proj) = point_project_to_plane(s2.center, s1.center, plane_normal) else {
         return true;
     };
-    let sum = s1.radius + s2.radius;
-    if proj.distance_squared(s2.center) > sum * sum + EFF_ZERO_SQRT {
+    // one over the sine of the angle between the direction and the normal: the rounding of
+    // the cross product turns the plane by up to this many roundings
+    let spread =
+        sqrt(direction.length_squared() * normal.length_squared() / plane_normal.length_squared());
+    let size = pair_size(b0, b1).max(tol);
+    // a spread below 0.5 is an underflow or an overflow, and the squares of a larger size can
+    // overflow
+    if !(spread > 0.5 && size < LARGEST_SIZE) {
+        return true;
+    }
+    let reach = s1.radius + s2.radius + tol + DIRECTED_PAD * size * spread;
+    if proj.distance_squared(s2.center) > reach * reach {
         return false;
     }
     // then onto the projection plane through the first centre
@@ -1257,15 +1660,15 @@ fn directed(
             } else {
                 v.length()
             };
-            let min = along - s1.radius - s2.radius;
+            let min = along - reach;
             !(min * min.abs() > best_sq)
         }
         Operation::DirectedMinimize { .. } => {
-            let min = proj.distance(s1.center) - s1.radius - s2.radius;
+            let min = proj.distance(s1.center) - reach;
             !(min > 0.0 && min * min > best_sq)
         }
         Operation::DirectedMaximize { .. } => {
-            let max = proj.distance(s1.center) + s1.radius + s2.radius;
+            let max = proj.distance(s1.center) + reach;
             !(max * max < best_sq)
         }
         _ => true,
@@ -1276,15 +1679,24 @@ fn directed(
 /// box, starts past it, or reaches it only beyond the best.
 fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: f64, best_sq: f64) -> bool {
     let start = b0.min();
-    let s = b1.sphere_bound();
-    let t = closest_t(start, direction, s.center);
+    let s = enclosing_sphere(b1);
+    // the size includes the start, a corner of the first box
+    let size = pair_size(b0, b1);
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
+    let Some(t) = foot_parameter(start, direction, s.center) else {
+        return true;
+    };
     let closest = start + t * direction;
+    let margin = LINE_PAD * size;
+    let tol = tol + margin;
     // the sphere misses the line
     if closest.distance(s.center) > s.radius + tol {
         return false;
     }
     // the sphere is behind the start
-    if t + s.radius < 0.0 {
+    if t + s.radius + margin < 0.0 {
         return false;
     }
     // the sphere is farther along than the best
@@ -1481,6 +1893,36 @@ mod tests {
             let boxes = [point(0.0), point(x)];
             let may = may_contain(&Operation::AtDistance(1.0), &boxes, 1e-3, f64::INFINITY);
             assert_eq!(may, kept, "{x}");
+        }
+    }
+
+    /// The sphere holds its box where the rounded radius is 0 or too small, near the origin
+    /// and far from it.
+    #[test]
+    fn the_enclosing_sphere_holds_the_box() {
+        let cube = |lo: f64, hi: f64| {
+            Extent3d::spanning(Point3::new(lo, lo, lo), Point3::new(hi, hi, hi)).expect("finite")
+        };
+        let e = f64::EPSILON;
+        let mut boxes = vec![
+            cube(1.0 + e, 1.0 + 2.0 * e),
+            cube(0.0, 1e-170),
+            cube(0.0, 0.0),
+        ];
+        assert!(boxes.iter().all(|b| b.sphere_bound().radius == 0.0));
+        for i in 1..200 {
+            let t = f64::from(i) * 0.37;
+            for size in [1e-9, 1.0, 1e12] {
+                let corner = Point3::new(t * size, -2.0 * t * size, 0.3 * t * size);
+                let sides = Vec3::new(1.0 / t, 0.01 * t, 0.7) * size;
+                boxes.extend(Extent3d::spanning(corner, corner + sides));
+            }
+        }
+        assert_eq!(boxes.len(), 600);
+        for b in boxes {
+            let s = enclosing_sphere(&b);
+            // `radius_upper` is rounded outward: at least the distance of each corner
+            assert!(s.radius >= b.radius_upper(s.center), "{b:?}");
         }
     }
 

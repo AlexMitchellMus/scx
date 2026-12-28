@@ -622,9 +622,11 @@ pub enum ShellWhy {
     /// (`offset_faces::sharpen_inside_rounds`, #33441), here a refusal. Also any shell whose
     /// result still holds an open face as it was, whatever made it (row `PF7356`). Also a side a
     /// pocket cuts in pieces, some open, where a closed piece is not flat or not square to a face
-    /// it meets at a concave edge, so that its own wall is not read (row `PF10232`).
+    /// it meets at a concave edge, so that its own wall is not read (row `PF10232`). Also an
+    /// opening that the material filling a pocket, grown by the wall, may stand under (row
+    /// `PF10834`: the V between two bars' overlapping mouths, its two faces left closed).
     OpeningLost {
-        /// The open face lost, or the closed piece.
+        /// The open face lost or narrowed, or the closed piece.
         face: FaceId,
     },
     /// An inward shell with a slot or notch whose floor, moved in, lands on the wall behind it
@@ -633,6 +635,13 @@ pub enum ShellWhy {
     /// be taken off that offset on their own.
     LandedCut {
         /// The floor that lands.
+        face: FaceId,
+    },
+    /// A pocket with a thread whose turns run into each other at this wall (row `PF10713`,
+    /// `crate::thread_bands`), where the pocket's filling is not read as that thread: its grown
+    /// groove may not be taken off in bands, and no other way gives it.
+    ThreadTurnsMeet {
+        /// One of the thread's flanks.
         face: FaceId,
     },
     /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
@@ -1129,6 +1138,12 @@ impl OffsetError {
         }
     }
 
+    /// The offset's error for one of a reading that only spends and polls: the stop and the spent budget
+    /// as its own.
+    pub(crate) fn of_read(e: LocalError) -> Self {
+        Self::of_spent(e.kind()).unwrap_or(Self::Local(e))
+    }
+
     /// Whether this is a change of topology the join cannot follow: the routes that take
     /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
     /// read it so.
@@ -1577,6 +1592,7 @@ impl scx_brep::Located for ShellWhy {
             Self::RimSplits { face }
             | Self::OpeningLost { face }
             | Self::LandedCut { face }
+            | Self::ThreadTurnsMeet { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),

@@ -455,12 +455,13 @@
 //! generator: `Surface::along` from the definition's formula) is read here as that
 //! definition instead, whose points are the face's: no pad, and every enclosure the proof
 //! reads (speeds, partials, boxes, images) is the face's own. Its asks still read the net;
-//! the band's proof is of the face's points, which is all the asks' cut needs. Only where
-//! the two pads alone are predicted to leave no band ([`pads_leave_no_band`]): elsewhere
-//! the net's tighter enclosures prove more (a drafted wall's net within 1e-6 proves its
-//! smooth joints' bands, its definition's wider partials none, which left the pairs
-//! refused). Decided from the pads and the surfaces before anything is asked (`cross`,
-//! `pair`).
+//! the band's proof is of the face's points, which is all the asks' cut needs. Read it where
+//! the two pads alone are predicted to leave no band ([`pads_leave_no_band`]) or a straight
+//! meridian screw flank's net reaches the allowance with rim records at a shared edge
+//! (#742). Elsewhere the net's tighter enclosures prove more. A drafted wall's net
+//! within 1e-6 proves its smooth joints' bands. The wider partials of its definition
+//! proved none, which left the pairs refused. The choice is made before any ask
+//! (`cross`, `pair`).
 //!
 //! **Sharp creases** (row `PF5874`). [`pads_leave_no_band`] predicts, from the pads alone,
 //! when the individual estimate through an edge (Cramer's, each side on its own) consumes
@@ -2299,6 +2300,7 @@ fn band_of(
                         plane,
                         kept,
                         budget,
+                        stop,
                     )
                 };
                 let v = if for_ball || matches!(counts, Counts::Finer(_)) {
@@ -2477,6 +2479,7 @@ fn band_of(
                         plane,
                         kept,
                         budget,
+                        stop,
                     )
                 };
                 match prove(sides, budget)? {
@@ -3383,6 +3386,7 @@ fn proved(
     plane: Option<&PlaneOf>,
     kept: &mut KeptBoxes,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<Verdict> {
     let points = cuts.points((t0, t1));
     let n = points.len() - 1;
@@ -3554,6 +3558,7 @@ fn proved(
         }
         for (k, &(lo, hi)) in reach.iter().enumerate() {
             budget.charge(1).ok()?;
+            stop.check().ok()?;
             // The parameters known to be reached: between the pcurve's images at the ends
             // of the piece and its two neighbours.
             let (tl, th) = (cut(k.saturating_sub(1)), cut(k + 2));
@@ -3579,9 +3584,9 @@ fn proved(
                 Extent2d::from_bounds(lo, c0, hi, c1)?
             };
             let bx = surface.box_over(uv)?;
-            // The partial into the band, from its side toward its far side: the piece's
-            // parts taken once and read along the three axes (the same bits as
-            // `Surface::along` on each). Not where no pair reads it (`floored`).
+            // The partial into the band, from its side toward its far side, without a rational
+            // net's travel along the side (`Surface::partial_across`, row `PF10743`). Not
+            // where no pair reads it (`floored`).
             let across = if floored {
                 None
             } else if stalled {
@@ -3589,14 +3594,8 @@ fn proved(
                 let j = surface.swept_jet_over(uv)?;
                 Some(if band.across == 0 { j.suu } else { j.svv })
             } else {
-                let form = surface.along_form(uv)?;
-                let mut d = [Ivl::from(0.0); 3];
-                for (dk, axis) in d.iter_mut().zip(axes()) {
-                    let a = form.along(axis)?;
-                    let du = if band.across == 0 { a.du } else { a.dv };
-                    *dk = if band.high { -du } else { du };
-                }
-                Some(Vec3::new(d[0], d[1], d[2]))
+                let d = surface.partial_across(axis, uv)?;
+                Some(if band.high { -d } else { d })
             };
             let slack = (Ivl::from(over) * Ivl::from(speed) + Ivl::from(off)).hi;
             for c in [bx.min(), bx.max()] {
@@ -4340,6 +4339,102 @@ mod tests {
         [side(0), side(1)]
     }
 
+    /// Bands on two dense rational walls: each strip is one unit and is paid before it is read,
+    /// so a short grant ends the proof within a strip of it, a set flag at the first strip, and
+    /// a strip that gives no partial is paid like any other.
+    #[test]
+    fn a_dense_walls_band_ends_with_its_grant_and_its_flag() {
+        use scx_num::vector2d::Vec2;
+        use scx_num::vector3d::Point3;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        const SPANS: usize = 4096;
+        const N: usize = 64;
+        // the strip `y` from `low` to `low + 1` of the plane z = 0, `x` from 0 to 1; `far` is the
+        // weight on its side away from y = 0
+        let wall = |low: f64, far: f64| -> Surface {
+            let at = |k: usize| k as f64 / SPANS as f64;
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(at));
+            knots.push(1.0);
+            let points = (0..=SPANS)
+                .flat_map(|k| [[at(k), low, 0.0], [at(k), low + 1.0, 0.0]])
+                .collect();
+            let ends = if low < 0.0 { [far, 1.0] } else { [1.0, far] };
+            let weights = (0..=SPANS).flat_map(|_| ends).collect();
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots).unwrap_or_else(|e| panic!("{e}")),
+                KnotVector::new(1, vec![low, low, low + 1.0, low + 1.0])
+                    .unwrap_or_else(|e| panic!("{e}")),
+                Net::new(SPANS + 1, 2, points).unwrap_or_else(|e| panic!("{e}")),
+                Some(Net::new(SPANS + 1, 2, weights).unwrap_or_else(|e| panic!("{e}"))),
+            );
+            std::sync::Arc::new(net.unwrap_or_else(|e| panic!("{e}"))).into()
+        };
+        let pcurve = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let edge = Curve::Line(
+            scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap_or_else(|_| unreachable!()),
+        );
+        let ask = |walls: &[Surface; 2], width: f64, limit: u64, stop: &Stop| {
+            let sides = [0, 1].map(|k| {
+                let (lo, hi) = if k == 0 { (-1.0, 0.0) } else { (0.0, 1.0) };
+                let bx = Extent2d::from_bounds(0.0, lo, 1.0, hi).unwrap_or_else(|| unreachable!());
+                let band = Band {
+                    across: 1,
+                    high: k == 0,
+                    side: 0.0,
+                    width,
+                    along: None,
+                };
+                Side {
+                    acc: 1e-7,
+                    pad: 0.0,
+                    ends: (&[], bx),
+                    kind: Kind::Side {
+                        surface: &walls[k],
+                        pcurve: &pcurve,
+                        band,
+                        uv: band.whole(bx).unwrap_or_else(|| unreachable!()),
+                        off: 0.0,
+                        speeds: OnceCell::from(Some([1.0, 1.0])),
+                    },
+                }
+            });
+            let mut budget = Budget::new(limit);
+            let found = proved(
+                &edge,
+                None,
+                (0.0, 1.0),
+                false,
+                &sides,
+                Cut::even(N),
+                1e-5,
+                true,
+                None,
+                &mut KeptBoxes::default(),
+                &mut budget,
+                stop,
+            );
+            (found.is_some(), budget.used())
+        };
+        let (run, set) = (Stop::new(), Stop::new());
+        set.set();
+        let sound = [wall(-1.0, 0.5), wall(0.0, 0.5)];
+        let (whole, used) = ask(&sound, 0.05, 1 << 40, &run);
+        assert!(whole && used > 2 * N as u64, "{used}");
+        for limit in [0, 1, N as u64 / 2, 2 * N as u64 - 1] {
+            assert_eq!(ask(&sound, 0.05, limit, &run), (false, limit + 1));
+        }
+        assert_eq!(ask(&sound, 0.05, 1 << 40, &set), (false, 1));
+        // a band out to the side whose weight is lost in the rounding of the other's
+        let lost = [wall(-1.0, 1e-20), wall(0.0, 1e-20)];
+        assert_eq!(ask(&lost, 1.0, 1 << 40, &run), (false, 1));
+        assert_eq!(ask(&lost, 1.0, 0, &run), (false, 1));
+    }
+
     /// [`speeds`] from [`axis_speeds`] (one [`Surface::along_form`] read along the three
     /// axes) is bit for bit [`Surface::along`] on each axis, summed as before, on a cylinder
     /// and on its rational NURBS form over a box of several knot spans.
@@ -4926,6 +5021,7 @@ mod tests {
                 None,
                 &mut KeptBoxes::default(),
                 budget,
+                &Stop::new(),
             )
             .unwrap_or_else(|| unreachable!())
         };
@@ -5262,6 +5358,7 @@ mod tests {
                 None,
                 &mut KeptBoxes::default(),
                 budget,
+                &Stop::new(),
             )
             .unwrap_or_else(|| unreachable!())
         };
@@ -5303,6 +5400,7 @@ mod tests {
                 None,
                 &mut KeptBoxes::default(),
                 &mut Budget::unlimited(),
+                &Stop::new(),
             )
             .unwrap_or_else(|| unreachable!())
         };
@@ -6310,6 +6408,7 @@ mod tests {
                     None,
                     &mut KeptBoxes::default(),
                     &mut Budget::unlimited(),
+                    &Stop::new(),
                 ) {
                     Some(Verdict::Proved(tubes, stretches)) => Some((n, tubes, stretches)),
                     _ => None,
@@ -6377,6 +6476,7 @@ mod tests {
             None,
             &mut KeptBoxes::default(),
             &mut Budget::unlimited(),
+            &Stop::new(),
         );
         let Some(Verdict::Proved(_, stretches)) = found else {
             panic!("not proved");
@@ -6587,6 +6687,7 @@ mod tests {
                     None,
                     &mut KeptBoxes::default(),
                     budget,
+                    &Stop::new(),
                 )
                 .unwrap_or_else(|| unreachable!())
             };

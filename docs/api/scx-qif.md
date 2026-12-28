@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 81 (81 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 82 (82 with a doc comment)
 
 ### Entry-point functions
 
@@ -63,6 +63,7 @@
 | `scx_qif::read::Model` | `struct Model` | [model.rs](../../crates/scx-qif/src/read/model.rs) | A part read from a document. |
 | `scx_qif::read::ModelBody` | `struct ModelBody` | [model.rs](../../crates/scx-qif/src/read/model.rs) | A body read from a document. |
 | `scx_qif::read::NotRead` | `struct NotRead` | [document.rs](../../crates/scx-qif/src/read/document.rs) | An element that is not read. |
+| `scx_qif::read::PlanReference` | `enum PlanReference` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The plan an inspection names (QIF 3.0 `InspectionTraceabilityType`). |
 | `scx_qif::read::Position` | `struct Position` | [error.rs](../../crates/scx-qif/src/read/error.rs) | A place in a document. Lines end at a line feed, a carriage return, or the two together. |
 | `Position::START` | `const START: Self` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The first character of a document. |
 | `scx_qif::read::Quantity` | `enum Quantity` | [units.rs](../../crates/scx-qif/src/read/units.rs) | What a value measures. |
@@ -152,6 +153,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::read::Model` | `Model` | [model.rs](../../crates/scx-qif/src/read/model.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ModelBody` | `ModelBody` | [model.rs](../../crates/scx-qif/src/read/model.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::NotRead` | `NotRead` | [document.rs](../../crates/scx-qif/src/read/document.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::PlanReference` | `PlanReference` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Position` | `Position` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Quantity` | `Quantity` | [units.rs](../../crates/scx-qif/src/read/units.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ReadError` | `ReadError` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |

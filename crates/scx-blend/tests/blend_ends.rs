@@ -249,10 +249,10 @@ fn a_stop_that_cannot_keep_a_slanted_far_edge_is_refused_by_name() {
     }
 }
 
-/// Picked with another edge a round keeps no far edge; one asked to stop square says that it rolled past
-/// it, as one asked for by nothing does.
+/// Picked with another edge a round keeps its far edge as alone (PF7336), one asked to stop square too, and
+/// then nothing is said.
 #[test]
-fn a_stop_picked_with_another_edge_says_that_it_rolled_past() {
+fn a_stop_picked_with_another_edge_keeps_its_far_edge() {
     let b = rounded_upright();
     let wide = asked(&b, true, 11.0);
     let far = edge_at(&b, [10.0, 7.5, 0.0]);
@@ -283,12 +283,12 @@ fn a_stop_picked_with_another_edge_says_that_it_rolled_past() {
         };
         let stopped = made(&stopping());
         let took = vol(&b) - vol(&stopped.done.body);
-        let want = 10.0 * round_section(11.0, false) + 15.0 * (1.0 - PI / 4.0);
+        let want = 10.0 * round_section(11.0, true) + 15.0 * (1.0 - PI / 4.0);
         assert!(
             (took - want).abs() < 1e-5,
             "{proofs:?}: took {took}, want {want}"
         );
-        assert_eq!(past(&stopped), [Entity::Edge(wide.edges[0])], "{proofs:?}");
+        assert_eq!(past(&stopped), [], "{proofs:?}");
     }
 }
 

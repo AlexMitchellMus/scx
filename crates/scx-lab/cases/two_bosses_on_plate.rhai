@@ -7,8 +7,9 @@
 // What the sliders change. The foot of a boss of radius R whose wall leans in by `lean` rounds
 // to R + r tan(45 - lean/2) on the plate's top, and the plate ends 12 from its middle line:
 //   boss A runs over the plate's long sides past r = 2 / tan(42.5 deg) = 2.182617,
-//   boss B past r = 4.5 (each builds some way past it). Up to there the foot is a whole ring, past it the plate's long sides
-//   cut it, and past r 5.5 / tan(42.5 deg) it would meet boss B's ring.
+//   boss B past r = 4.5 (each builds some way past it). Up to there the foot is a whole ring; right
+//   there it touches both sides, and the plate's top is two faces that meet at the two touches
+//   (foot_a 2 with lean 0, foot_b 4.5: PF11009); past it the plate's long sides cut it, and past r 5.5 / tan(42.5 deg) it would meet boss B's ring.
 //
 // Volumes in closed form (tests: none of it from a kernel): the plate (63 24 - (4 - pi) 100) 10,
 // the frustum, the cylinder pi 7.5^2 20, and each whole ring by Pappus. Past the sides the ring
@@ -61,8 +62,9 @@ let out = plate;
 let faces = 14;
 let whole = true;
 if foot_a > 0.0 {
-    let inside = foot_a * sin_deg(45.0 - lean / 2.0) / cos_deg(45.0 - lean / 2.0) < 2.0;
-    whole = inside;
+    let past = foot_a * sin_deg(45.0 - lean / 2.0) / cos_deg(45.0 - lean / 2.0) - 2.0;
+    whole = past <= 0.00001;
+    if past.abs() <= 0.00001 { faces += 1; }        // the ring touches both sides: the top in two
     out = round(out, between(face(block, "+z"), a), foot_a);
     faces += 1;
     volume += ring.call(10.0, foot_a, lean);
@@ -70,7 +72,8 @@ if foot_a > 0.0 {
     show(out);
 }
 if foot_b > 0.0 {
-    whole = whole && foot_b < 4.5;
+    whole = whole && foot_b - 4.5 <= 0.00001;
+    if (foot_b - 4.5).abs() <= 0.00001 { faces += 1; }
     out = round(out, between(face(block, "+z"), b), foot_b);
     faces += 1;
     volume += ring.call(7.5, foot_b, 0.0);

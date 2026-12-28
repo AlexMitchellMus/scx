@@ -29,7 +29,12 @@ fn bernstein<T: Ring>(u: Jet<T>) -> ([Jet<T>; 4], [Jet<T>; 4]) {
     let (uu, ww, uw) = (u * u, w * w, u * w);
     (
         [ww * w, (u * ww).scale(3.0), (uu * w).scale(3.0), uu * u],
-        [ww.scale(-3.0), ww.scale(3.0) - uw.scale(6.0), uw.scale(6.0) - uu.scale(3.0), uu.scale(3.0)],
+        [
+            ww.scale(-3.0),
+            ww.scale(3.0) - uw.scale(6.0),
+            uw.scale(6.0) - uu.scale(3.0),
+            uu.scale(3.0),
+        ],
     )
 }
 
@@ -122,8 +127,18 @@ pub fn hermite<T: Ring>(s: Jet<T>) -> ([Jet<T>; 4], [Jet<T>; 4]) {
     let ss = s * s;
     let sm1 = s - one;
     (
-        [ss * (s.scale(2.0) - Jet::cst(3.0)) + one, s * sm1 * sm1, ss * (Jet::cst(3.0) - s.scale(2.0)), ss * sm1],
-        [(s * sm1).scale(6.0), (s.scale(3.0) - one) * sm1, (s * sm1).scale(-6.0), s * (s.scale(3.0) - Jet::cst(2.0))],
+        [
+            ss * (s.scale(2.0) - Jet::cst(3.0)) + one,
+            s * sm1 * sm1,
+            ss * (Jet::cst(3.0) - s.scale(2.0)),
+            ss * sm1,
+        ],
+        [
+            (s * sm1).scale(6.0),
+            (s.scale(3.0) - one) * sm1,
+            (s * sm1).scale(-6.0),
+            s * (s.scale(3.0) - Jet::cst(2.0)),
+        ],
     )
 }
 
@@ -132,8 +147,12 @@ impl HermiteNet {
     /// its domain.
     pub fn of<S: Surface>(def: &S, nu: usize, nv: usize) -> Self {
         let [u0, u1, v0, v1] = def.domain();
-        let ku: Vec<f64> = (0..=nu).map(|i| u0 + (u1 - u0) * i as f64 / nu as f64).collect();
-        let kv: Vec<f64> = (0..=nv).map(|j| v0 + (v1 - v0) * j as f64 / nv as f64).collect();
+        let ku: Vec<f64> = (0..=nu)
+            .map(|i| u0 + (u1 - u0) * i as f64 / nu as f64)
+            .collect();
+        let kv: Vec<f64> = (0..=nv)
+            .map(|j| v0 + (v1 - v0) * j as f64 / nv as f64)
+            .collect();
         let mut node = Vec::new();
         for &u in &ku {
             for &v in &kv {
@@ -154,18 +173,28 @@ impl HermiteNet {
 }
 
 fn spans(k: &[f64], lo: f64, hi: f64) -> Vec<usize> {
-    (0..k.len() - 1).filter(|&i| k[i] <= hi && lo <= k[i + 1]).collect()
+    (0..k.len() - 1)
+        .filter(|&i| k[i] <= hi && lo <= k[i + 1])
+        .collect()
 }
 
 impl Surface for HermiteNet {
     fn domain(&self) -> [f64; 4] {
-        [self.ku[0], self.ku[self.ku.len() - 1], self.kv[0], self.kv[self.kv.len() - 1]]
+        [
+            self.ku[0],
+            self.ku[self.ku.len() - 1],
+            self.kv[0],
+            self.kv[self.kv.len() - 1],
+        ]
     }
     fn patches(&self, u: [f64; 2], v: [f64; 2]) -> Vec<(usize, [f64; 4])> {
         let mut out = Vec::new();
         for i in spans(&self.ku, u[0], u[1]) {
             for j in spans(&self.kv, v[0], v[1]) {
-                out.push((i * self.nv() + j, [self.ku[i], self.ku[i + 1], self.kv[j], self.kv[j + 1]]));
+                out.push((
+                    i * self.nv() + j,
+                    [self.ku[i], self.ku[i + 1], self.kv[j], self.kv[j + 1]],
+                ));
             }
         }
         out
@@ -192,8 +221,18 @@ impl Surface for HermiteNet {
                 // S = sum va vb P + hu sa vb Pu + hv va sb Pv + hu hv sa sb Puv, and its
                 // derivatives in s and t (divided by hu and hv below)
                 let w = [va * vb, jhu * sa * vb, jhv * va * sb, jhu * jhv * sa * sb];
-                let wu = [dva * vb, jhu * dsa * vb, jhv * dva * sb, jhu * jhv * dsa * sb];
-                let wv = [va * dvb, jhu * sa * dvb, jhv * va * dsb, jhu * jhv * sa * dsb];
+                let wu = [
+                    dva * vb,
+                    jhu * dsa * vb,
+                    jhv * dva * sb,
+                    jhu * jhv * dsa * sb,
+                ];
+                let wv = [
+                    va * dvb,
+                    jhu * sa * dvb,
+                    jhv * va * dsb,
+                    jhu * jhv * sa * dsb,
+                ];
                 for (q, data) in nd.iter().enumerate() {
                     for k in 0..3 {
                         let c = Jet::cst(data[k]);

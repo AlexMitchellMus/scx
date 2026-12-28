@@ -5,11 +5,13 @@
 //! kink; a missed split costs only bisections, never accuracy. A trim's own quick turn beside a
 //! pole lies on no line: [`crate::kronrod::Travel`] finds it.
 
-use scx_curve::Curve2;
 use scx_curve::arcs::Arcs;
+use scx_curve::{Curve, Curve2, ParamShift};
 use std::cmp::Ordering;
+use std::ops::RangeInclusive;
 
 use scx_num::domain::ParamDomain;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -25,8 +27,23 @@ pub(crate) enum Dir {
 }
 
 /// The break lines of `s` across `dir` strictly inside `(lo, hi)`, in order: a closed net's
-/// on each of its copies ([`net_lines`]).
+/// on each of its copies ([`net_lines`]), or on its own knots only where those cannot be told.
+/// They are places to split at: that none is given does not say that none lies there
+/// ([`sure_breaks`] does).
 pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
+    sure_breaks(s, dir, lo, hi, Lines::Breaks)
+        .unwrap_or_else(|| own_lines(s, dir, (lo, hi), Lines::Breaks))
+}
+
+/// Every break line of `s` across `dir` in `(lo, hi)`, in order, a net's as `which` says; `None`
+/// where they cannot all be told ([`net_lines`], [`Arcs::breaks`]).
+pub(crate) fn sure_breaks(
+    s: &Surface,
+    dir: Dir,
+    lo: f64,
+    hi: f64,
+    which: Lines,
+) -> Option<Vec<f64>> {
     let domain = s.domain();
     let arcs = match (s, dir) {
         (
@@ -36,11 +53,11 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
         (Surface::Sphere(_), Dir::V) => Some(Arcs::half()),
         (Surface::Torus(_), Dir::V) => domain.v.period().map(Arcs::turn),
         (Surface::Nurbs(_) | Surface::Procedural(_), _) => {
-            return net_lines(s, dir, (lo, hi), Lines::Breaks);
+            return net_lines(s, dir, (lo, hi), which);
         }
         _ => None,
     };
-    arcs.and_then(|a| a.breaks(lo, hi)).unwrap_or_default()
+    arcs.map_or_else(|| Some(Vec::new()), |a| a.breaks(lo, hi))
 }
 
 /// The lines that bound a trim window's cell across `dir` (PF2015): [`surface_breaks`]
@@ -53,6 +70,7 @@ pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
         return surface_breaks(s, dir, lo, hi);
     }
     net_lines(s, dir, (lo, hi), Lines::Cells)
+        .unwrap_or_else(|| own_lines(s, dir, (lo, hi), Lines::Cells))
 }
 
 /// Which of a net's knot lines [`net_lines`] gives.
@@ -64,9 +82,9 @@ pub(crate) enum Lines {
     Cells,
     /// The inner knots strictly inside `(lo, hi)`, and no end knot (the enclosure's `rough`
     /// lines: an end span's formula continued past its end is as smooth as inside it), except
-    /// a closed net's cuts, the ends of its copies, that `(lo, hi)` runs past by more than a
-    /// rounding: across a cut the next copy's first span follows the last, not the last
-    /// span's formula continued ([`cuts_within`]).
+    /// a closed net's cuts, the ends of its copies, that `(lo, hi)` runs past, however little:
+    /// across a cut the next copy's first span follows the last, not the last span's formula
+    /// continued ([`cuts_within`]).
     Inner,
 }
 
@@ -80,101 +98,201 @@ pub(crate) enum Lines {
 ///
 /// Two copies meet at an end knot, `last` of one a rounding off `first` of the next: it is
 /// taken once, the net's own where it is one of them, and otherwise the copy's nearer the net.
-/// A range over [`MAX_PATCHES`](crate::enclose::MAX_PATCHES) periods long is cut on the net's
-/// own knots only, as the enclosure bounds the patches a cell meets.
-pub(crate) fn net_lines(s: &Surface, dir: Dir, (lo, hi): (f64, f64), which: Lines) -> Vec<f64> {
-    let Some(n) = s.net() else {
-        return Vec::new();
-    };
-    let axis = match dir {
-        Dir::U => ParamAxis::U,
-        Dir::V => ParamAxis::V,
-    };
-    let knots = n.knots(axis);
-    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
-        return Vec::new();
-    };
-    let within = |x: f64| match which {
-        Lines::Cells => lo <= x && x <= hi,
-        Lines::Breaks | Lines::Inner => lo < x && x < hi,
-    };
-    let mut out: Vec<f64> = Vec::new();
-    for &k in knots {
-        let kept = which != Lines::Inner || (first < k && k < last);
-        if kept && within(k) && out.last().is_none_or(|&l| l < k) {
-            out.push(k);
-        }
-    }
+/// `None` where the copies cannot all be told ([`copies_over`]): an empty list says that no line
+/// lies in the range.
+pub(crate) fn net_lines(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    which: Lines,
+) -> Option<Vec<f64>> {
+    let mut out = own_lines(s, dir, (lo, hi), which);
+    let axis = axis_of(dir);
     let ParamDomain::Periodic { period, base, .. } = patch::copies(s, axis) else {
-        return out;
+        return Some(out);
     };
-    if !(period > 0.0 && (hi - lo) / period < crate::enclose::MAX_PATCHES as f64) {
-        return out;
-    }
-    let (m0, m1) = (
-        ((lo - base) / period).floor() - 1.0,
-        ((hi - base) / period).floor(),
-    );
-    if !(m0.is_finite() && m1.is_finite()) {
-        return out;
-    }
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis));
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Some(out);
+    };
+    let copies = copies_over(period, [base, last], (lo, hi))?;
     let own = out.len();
-    let mut m = m0;
-    while m <= m1 {
-        if m != 0.0 {
-            let at = m * period;
-            // A copy above the net's keeps its last end knot, one below its first: the end
-            // knot toward the net is the neighbour copy's.
-            let on_copy = |x: f64| match which {
-                Lines::Inner => first + at < x && x < last + at,
-                Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
-                Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
-            };
-            out.extend(
-                knots
-                    .iter()
-                    .map(|&k| k + at)
-                    .filter(|&x| on_copy(x) && within(x)),
-            );
+    // perf: a copy that starts past the range has no line in it but its start, which is the
+    // copy's below it.
+    let top = ((hi - base) / period).floor();
+    for m in copies.map(|m| m as f64).take_while(|&m| m <= top) {
+        if m == 0.0 {
+            continue;
         }
-        m += 1.0;
+        let at = m * period;
+        // A copy above the net's keeps its last end knot, one below its first: the end
+        // knot toward the net is the neighbour copy's.
+        let on_copy = |x: f64| match which {
+            Lines::Inner => first + at < x && x < last + at,
+            Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
+            Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
+        };
+        out.extend(
+            (knots.iter().map(|&k| k + at)).filter(|&x| on_copy(x) && which.holds((lo, hi), x)),
+        );
     }
     if which == Lines::Inner {
-        out.extend(cuts_within(period, base, (lo, hi)));
+        out.extend(cuts_within(period, [base, last], (lo, hi))?);
     }
     if out.len() > own {
         out.sort_by(f64::total_cmp);
         out.dedup();
     }
+    Some(out)
+}
+
+fn axis_of(dir: Dir) -> ParamAxis {
+    match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    }
+}
+
+impl Lines {
+    /// Whether a line at `x` counts over `(lo, hi)`.
+    fn holds(self, (lo, hi): (f64, f64), x: f64) -> bool {
+        match self {
+            Self::Cells => lo <= x && x <= hi,
+            Self::Breaks | Self::Inner => lo < x && x < hi,
+        }
+    }
+}
+
+/// [`net_lines`] on the net's own knots alone.
+fn own_lines(s: &Surface, dir: Dir, over: (f64, f64), which: Lines) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis_of(dir)));
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return out;
+    };
+    for &k in knots {
+        let kept = which != Lines::Inner || (first < k && k < last);
+        if kept && which.holds(over, k) && out.last().is_none_or(|&l| l < k) {
+            out.push(k);
+        }
+    }
     out
 }
 
-/// The cuts `base + m period` of a closed direction that `(lo, hi)` runs past by more than a
-/// rounding on both sides, in order: where a range ends at a cut, its enclosure is grown
-/// past it by a rounding ([`ParamDomain::up_to_cut`]'s scale), and is read on the one copy.
+/// The knots gone over between two calls of a walk's `poll`.
+pub(crate) const POLL: usize = 1 << 12;
+
+/// [`net_lines`]'s [`Lines::Inner`] for a column that may have only so much room: the same
+/// lines, or `None` once there are more than `most` or the memory for them is declined. Only the
+/// knots inside `(lo, hi)` are gone over, with a `poll` before each [`POLL`] of them, whose
+/// error ends the walk. Where the copies cannot all be told ([`copies_over`]) it gives no line,
+/// which says nothing of the range: the column then has the one span, found to cross them.
+pub(crate) fn inner_lines_within<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    most: usize,
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<f64>>, E> {
+    let axis = axis_of(dir);
+    let mut out: Vec<f64> = Vec::new();
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis));
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Ok(Some(out));
+    };
+    // The copies the range meets and the cuts between them; the net's own knots alone where it
+    // does not close.
+    let (copies, period, cuts) = match patch::copies(s, axis) {
+        ParamDomain::Periodic { period, base, .. } => {
+            let ends = [base, last];
+            let told = copies_over(period, ends, (lo, hi)).zip(cuts_within(period, ends, (lo, hi)));
+            let Some((copies, cuts)) = told else {
+                return Ok(Some(out));
+            };
+            (copies, period, cuts)
+        }
+        _ => (0..=0, 0.0, Vec::new()),
+    };
+    let mut cuts = cuts.into_iter().peekable();
+    let mut keep = |x: f64| {
+        // In order but for a rounding where two copies meet, which the end sorts out.
+        if out.last() == Some(&x) {
+            return true;
+        }
+        if out.len() >= most || out.try_reserve(1).is_err() {
+            return false;
+        }
+        out.push(x);
+        true
+    };
+    let mut walked = 0_usize;
+    for m in copies {
+        let at = m as f64 * period;
+        let from = knots.partition_point(|&k| !(lo < k + at && first + at < k + at));
+        let to = knots.partition_point(|&k| k + at < hi && k + at < last + at);
+        for &k in knots.get(from..to).unwrap_or(&[]) {
+            if walked.is_multiple_of(POLL) {
+                poll()?;
+            }
+            walked += 1;
+            while let Some(c) = cuts.next_if(|&c| c <= k + at) {
+                if !keep(c) {
+                    return Ok(None);
+                }
+            }
+            if !keep(k + at) {
+                return Ok(None);
+            }
+        }
+    }
+    for c in cuts {
+        if !keep(c) {
+            return Ok(None);
+        }
+    }
+    if !out.is_sorted() {
+        out.sort_unstable_by(f64::total_cmp);
+        out.dedup();
+    }
+    Ok(Some(out))
+}
+
+/// The numbers of the copies of a closed net that `(lo, hi)` may meet, one more each way as the
+/// quotients round; `ends` as [`patch::copy_start`] takes them. `None` over more than
+/// [`MAX_PATCHES`](crate::enclose::MAX_PATCHES) periods, and so far out that one copy cannot be
+/// told from the next, by its number or by the float it starts at.
+fn copies_over(period: f64, ends: [f64; 2], (lo, hi): (f64, f64)) -> Option<RangeInclusive<i64>> {
+    // `2^52`: each whole number to here and a few more is a float.
+    const COUNTED: f64 = 4_503_599_627_370_496.0;
+    let [base, _] = ends;
+    let (a, b) = ((lo - base) / period, (hi - base) / period);
+    if !(period > 0.0
+        && (hi - lo) / period < crate::enclose::MAX_PATCHES as f64
+        && a.abs().max(b.abs()) < COUNTED)
+    {
+        return None;
+    }
+    let (m0, m1) = (a.floor() as i64 - 1, b.ceil() as i64 + 1);
+    let start = |m: i64| patch::copy_start(period, ends, m as f64);
+    (m0..=m1)
+        .all(|m| start(m) < start(m + 1))
+        .then_some(m0..=m1)
+}
+
+/// The cuts of a closed direction ([`patch::copy_start`]) strictly inside `(lo, hi)`, in order,
+/// however little it runs past them; `None` where they cannot be told ([`copies_over`]).
 ///
 /// A cell across a cut read as one patch takes one copy's end span continued past the cut,
 /// which is not the surface there: on a coil whose profile seam runs through a face cut by a
 /// plane, the net's enclosure of the cut piece missed the net's volume by 3.2e-4 (coil-sign-2).
-fn cuts_within(period: f64, base: f64, (lo, hi): (f64, f64)) -> Vec<f64> {
-    let (m0, m1) = (
-        ((lo - base) / period).floor(),
-        ((hi - base) / period).ceil(),
-    );
-    let mut out = Vec::new();
-    if !(m0.is_finite() && m1.is_finite() && period > 0.0) {
-        return out;
-    }
-    let mut m = m0;
-    while m <= m1 {
-        let c = base + m * period;
-        let near = scx_num::domain::cut_rounding(period, c);
-        if lo + near < c && c < hi - near {
-            out.push(c);
-        }
-        m += 1.0;
-    }
-    out
+fn cuts_within(period: f64, ends: [f64; 2], (lo, hi): (f64, f64)) -> Option<Vec<f64>> {
+    let starts = copies_over(period, ends, (lo, hi))?;
+    Some(
+        starts
+            .map(|m| patch::copy_start(period, ends, m as f64))
+            .filter(|&c| lo < c && c < hi)
+            .collect(),
+    )
 }
 
 /// A span of `v` this small a part of its face's `v` range is short: far below any feature,
@@ -250,6 +368,254 @@ pub(crate) fn curve_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     }
 }
 
+/// A pcurve of a NURBS curve at a moved parameter over `[lo, hi]`: the curve's knots strictly
+/// inside its domain whose joins may lie there (a few roundings more), its degree and the shift.
+/// The join of such a knot lies between floats of the pcurve's parameter
+/// ([`scx_curve::OnChart::knots`] rounds it).
+fn moved(c: &Curve2, lo: f64, hi: f64) -> Option<(&[f64], usize, ParamShift)> {
+    let Curve2::OnChart(o) = c else { return None };
+    let Curve::Nurbs(n) = o.curve() else {
+        return None;
+    };
+    let shift = o.shift();
+    if shift == ParamShift::NONE {
+        return None;
+    }
+    let ((low, high), own) = (n.knot_vector().ends(), unmoved(shift, lo, hi));
+    let near = 64.0 * f64::EPSILON * (own.lo.abs().max(own.hi.abs()) + shift.by().abs());
+    let inner = inside(n.knots(), low.max(own.lo - near), high.min(own.hi + near));
+    Some((inner, n.degree(), shift))
+}
+
+/// The knots that [`control_range`] and [`line_hits`] walk over `[lo, hi]`.
+pub(crate) fn spline_knots(c: &Curve2, lo: f64, hi: f64) -> usize {
+    match c {
+        Curve2::Nurbs(_) => knots_of(c, lo, hi),
+        _ => 0,
+    }
+}
+
+/// Counts the numbers of a spline trim that were walked, for the tests that pin them.
+#[inline]
+pub(crate) fn looked_at(n: usize) {
+    #[cfg(test)]
+    seen::add(n);
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+#[cfg(test)]
+mod seen {
+    use std::sync::{Mutex, PoisonError};
+    use std::thread::{ThreadId, current};
+
+    /// Each test's own count: a test runs in one thread.
+    static LOOKED: Mutex<Vec<(ThreadId, usize)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn add(n: usize) {
+        let mut all = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let me = current().id();
+        match all.iter_mut().find(|x| x.0 == me) {
+            Some(x) => x.1 += n,
+            None => all.push((me, n)),
+        }
+    }
+
+    /// All that this thread's walks have counted so far.
+    pub(crate) fn count() -> usize {
+        let all = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let me = current().id();
+        all.iter().find(|x| x.0 == me).map_or(0, |x| x.1)
+    }
+}
+#[cfg(test)]
+pub(crate) use seen::count as looked_so_far;
+
+/// How many knots the joins of a trim over `[lo, hi]` are read from.
+pub(crate) fn knots_of(c: &Curve2, lo: f64, hi: f64) -> usize {
+    match c {
+        Curve2::Nurbs(n) => inside(n.knots(), lo, hi).len(),
+        Curve2::OnChart(o) => match (moved(c, lo, hi), o.curve()) {
+            (Some((knots, ..)), _) => knots.len(),
+            (None, Curve::Nurbs(n)) => inside(n.knots(), lo, hi).len(),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// [`knots_of`] an edge's curve.
+pub(crate) fn edge_knots(c: &Curve, lo: f64, hi: f64) -> usize {
+    match c {
+        Curve::Nurbs(n) => inside(n.knots(), lo, hi).len(),
+        _ => 0,
+    }
+}
+
+/// The curve's own parameter over `[lo, hi]` of a pcurve moved by `shift`, enclosed as the
+/// pcurve's evaluation takes it.
+fn unmoved(shift: ParamShift, lo: f64, hi: f64) -> Ivl {
+    Ivl::new(lo, hi) * Ivl::from(shift.stretch()) - Ivl::from(shift.by())
+}
+
+/// [`curve_joins`] with a join between two floats given as two, one on either side of it, far
+/// enough off that a range which ends there does not reach the knot by rounding. What lies
+/// between the two is read as [`Corners`] says.
+pub(crate) fn sure_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
+    let Some((knots, p, shift)) = moved(c, lo, hi) else {
+        return curve_joins(c, lo, hi);
+    };
+    let mut out = Vec::new();
+    for (k, smooth) in joins(knots, p, f64::NEG_INFINITY, f64::INFINITY) {
+        let at = (Ivl::from(k) + Ivl::from(shift.by())) / Ivl::from(shift.stretch());
+        // The rounding is of the shift's size, which can be many floats of a small parameter.
+        let read = unmoved(shift, at.lo, at.lo);
+        let least = (read.hi - read.lo) / shift.stretch() / 8.0;
+        let (mut a, mut b, mut step) = (at.lo, at.hi, (at.hi - at.lo).max(least));
+        for _ in 0..64 {
+            let (below, above) = (unmoved(shift, a, a).hi <= k, unmoved(shift, b, b).lo >= k);
+            if below && above {
+                break;
+            }
+            a = if below { a } else { a - step };
+            b = if above { b } else { b + step };
+            step *= 2.0;
+        }
+        out.extend([a, b].map(|t| (t, smooth)));
+    }
+    out.retain(|j| lo < j.0 && j.0 < hi);
+    in_order(&mut out);
+    out
+}
+
+/// The joins of a moved pcurve over a range, on the curve's own parameter: no float of the
+/// pcurve's says where they are. None for any other trim.
+#[derive(Debug, Default)]
+pub(crate) struct Corners {
+    /// The pcurve's shift, and at `k` the knots across which it is `C^k`, in order.
+    at: Option<(ParamShift, Vec<Vec<f64>>)>,
+}
+
+impl Corners {
+    /// Those of `c` over `[lo, hi]` that are rougher than `C^top`.
+    pub(crate) fn of(c: &Curve2, lo: f64, hi: f64, top: usize) -> Self {
+        let at = moved(c, lo, hi).map(|(knots, p, shift)| {
+            let mut at = vec![Vec::new(); top.min(p)];
+            for (k, smooth) in joins(knots, p, f64::NEG_INFINITY, f64::INFINITY) {
+                if let Some(x) = at.get_mut(smooth) {
+                    x.push(k);
+                }
+            }
+            (shift, at)
+        });
+        Self { at }
+    }
+
+    /// Whether one rougher than `C^n` may lie strictly inside `(lo, hi)`: only the
+    /// derivatives' hull over the range then holds both sides of it. `n` is at most `top`.
+    /// perf: a search a smoothness, however many knots lie inside.
+    pub(crate) fn within(&self, lo: f64, hi: f64, n: usize) -> bool {
+        self.at.as_ref().is_some_and(|(shift, at)| {
+            let own = unmoved(*shift, lo, hi);
+            at.iter()
+                .take(n)
+                .any(|k| !inside(k, own.lo, own.hi).is_empty())
+        })
+    }
+}
+
+/// `joins` sorted, each place once and as rough as its roughest (`-0.0` and `0.0` are one place).
+pub(crate) fn in_order(joins: &mut Vec<(f64, usize)>) {
+    // `-0.0 + 0.0` is `0.0`
+    let at = |j: &(f64, usize)| j.0 + 0.0;
+    joins.sort_by(|a, b| at(a).total_cmp(&at(b)).then(a.1.cmp(&b.1)));
+    joins.dedup_by(|b, a| a.0 == b.0);
+}
+
+/// [`curve_joins`] of an edge's curve.
+pub(crate) fn edge_joins(c: &Curve, lo: f64, hi: f64) -> Vec<(f64, usize)> {
+    match c {
+        Curve::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
+        _ => Vec::new(),
+    }
+}
+
+/// The range of each coordinate of `c` over `[t0, t1]` by its control points, whose hull holds
+/// it, with no rounding ([`spline_knots`] and a few points are walked): a pcurve that lies on a line of its surface has just the line's float
+/// there. `None` for another kind than a polynomial spline, or outside its domain.
+pub(crate) fn control_range(c: &Curve2, t0: f64, t1: f64) -> Option<[Ivl; 2]> {
+    let Curve2::Nurbs(n) = c else { return None };
+    // A rational curve's points may be its homogeneous ones divided, and so rounded.
+    let (d, knots, p) = (n.domain(), n.knots(), n.degree());
+    if n.weights().is_some() || !(d.min() <= t0 && t0 < t1 && t1 <= d.max()) {
+        return None;
+    }
+    // Point `i` weighs over `[knots[i], knots[i + p + 1]]`.
+    let first = (knots.partition_point(|&k| k <= t0)).saturating_sub(p + 1);
+    let end = knots.partition_point(|&k| k < t1);
+    let points = n.points().get(first..end.min(n.points().len()))?;
+    looked_at(points.len());
+    let mut held = points.iter();
+    let at = |q: &[f64; 2]| q.map(Ivl::from);
+    let one = at(held.next()?);
+    Some(
+        held.map(at)
+            .fold(one, |[a, b], [x, y]| [a.hull(x), b.hull(y)]),
+    )
+}
+
+/// How many times at most `c` crosses one line `u = const` or `v = const` over `[t0, t1]`
+/// (where it runs along the line it does not cross it): the zeros of a coordinate less a
+/// constant. A span of a spline of degree `p` has `p`, a rational one too, its numerator
+/// being of that degree. Infinite where no count is known.
+pub(crate) fn line_hits(c: &Curve2, t0: f64, t1: f64) -> f64 {
+    match c {
+        // Each coordinate is constant or goes one way.
+        Curve2::Line(_) | Curve2::AngleLine(_) | Curve2::BoostLine(_) => 1.0,
+        Curve2::Parabola(_) | Curve2::Hyperbola(_) => 2.0,
+        // Two in each turn; 6 is less than a turn, so no rounding loses one.
+        Curve2::Circle(_) | Curve2::Ellipse(_) | Curve2::AngleWave(_) => {
+            2.0 * (((t1 - t0) / 6.0).floor() + 1.0)
+        }
+        // perf: counted, not listed.
+        Curve2::Nurbs(n) => {
+            let inner = inside(n.knots(), t0, t1);
+            looked_at(inner.len());
+            (n.degree() * (inner.chunk_by(|a, b| a == b).count() + 1)) as f64
+        }
+        Curve2::OnChart(o) => chart_hits(c, o, t0, t1),
+        _ => f64::INFINITY,
+    }
+}
+
+/// [`line_hits`] of a 3-D curve read through a chart, which a net in its cylinder's own uv keeps.
+/// On a plane and on a cylinder a line `u = const` or `v = const` lies in a plane of space, so the
+/// curve crosses it at zeros of a linear function of its point: a spline's of degree `p` has `p`
+/// in a span at most, a rational one too, and a conic's two (in each turn of a closed one). Not
+/// counted on the other charts.
+fn chart_hits(c: &Curve2, o: &scx_curve::OnChart, t0: f64, t1: f64) -> f64 {
+    use scx_curve::ChartKind;
+    if !matches!(
+        o.chart().kind(),
+        ChartKind::Plane | ChartKind::Cylinder { .. }
+    ) {
+        return f64::INFINITY;
+    }
+    match o.curve() {
+        Curve::Line(_) => 1.0,
+        Curve::Parabola(_) | Curve::Hyperbola(_) => 2.0,
+        // As a circle's own pcurve, over the curve's own parameter.
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let own = unmoved(o.shift(), t0, t1);
+            2.0 * (((own.hi - own.lo) / 6.0).floor() + 1.0)
+        }
+        // A knot counts as often as it stands there, and one a rounding outside counts too.
+        Curve::Nurbs(n) => (n.degree() * (knots_of(c, t0, t1) + 1)) as f64,
+        // A kind that no count is known of.
+        _ => f64::INFINITY,
+    }
+}
+
 /// The samples a trim piece over `[lo, hi]` is searched for crossings at, each `(t, point)`:
 /// for a spline of degree `p` (a NURBS or an exact pcurve with knots), `4 (p + 1)` in each
 /// span between its own `breaks`, as the pin's `trim_curve_breaks` samples each knot span
@@ -289,14 +655,18 @@ pub(crate) fn crossing_samples(
     out
 }
 
+/// The part of the sorted `knots` strictly inside `(lo, hi)`.
+fn inside(knots: &[f64], lo: f64, hi: f64) -> &[f64] {
+    let from = knots.partition_point(|&k| k <= lo);
+    let to = knots.partition_point(|&k| k < hi).max(from);
+    knots.get(from..to).unwrap_or(&[])
+}
+
 /// The distinct values of the sorted `knots` of a degree-`p` curve strictly inside
 /// `(lo, hi)`, each with `p` less its multiplicity (at least `0`).
 fn joins(knots: &[f64], p: usize, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     let mut out: Vec<(f64, usize)> = Vec::new();
-    for &k in knots {
-        if !(lo < k && k < hi) {
-            continue;
-        }
+    for &k in inside(knots, lo, hi) {
         match out.last_mut() {
             Some((l, c)) if *l == k => *c = c.saturating_sub(1),
             _ => out.push((k, p.saturating_sub(1))),
@@ -508,22 +878,219 @@ pub(crate) fn bracket(
 #[cfg(test)]
 mod tests {
 
-    /// coil-sign-2: a closed net's cuts inside a range by more than a rounding are lines
-    /// (across one lies the next copy's first span); a cut the range only touches, or
-    /// passes by a rounding (an enclosure of a range ending there), is not.
+    /// coil-sign-2: a closed net's cuts inside a range are lines, however little the range
+    /// runs past them (across one lies the next copy's first span); a cut the range only
+    /// touches is not.
     #[test]
     fn a_closed_net_s_cuts_are_lines_where_a_range_runs_past_them() {
-        assert_eq!(cuts_within(1.0, 0.0, (-0.165, 0.165)), vec![0.0]);
-        assert_eq!(cuts_within(1.0, 0.0, (-1.5, 1.2)), vec![-1.0, 0.0, 1.0]);
-        assert!(cuts_within(1.0, 0.0, (0.0, 0.5)).is_empty());
-        assert!(cuts_within(1.0, 0.0, (-1e-17, 1.0 + 1e-16)).is_empty());
-        assert!(cuts_within(1.0, 0.0, (0.2, 0.8)).is_empty());
+        let cuts = |lo, hi| cuts_within(1.0, [0.0, 1.0], (lo, hi)).unwrap();
+        assert_eq!(cuts(-0.165, 0.165), vec![0.0]);
+        assert_eq!(cuts(-1.5, 1.2), vec![-1.0, 0.0, 1.0]);
+        assert!(cuts(0.0, 0.5).is_empty());
+        assert!(cuts(0.0, 1.0).is_empty());
+        // However little a range runs past a cut, the surface past it is the next copy's.
+        assert_eq!(cuts(-1e-17, 1.0), vec![0.0]);
+        assert_eq!(cuts(0.0, 1.0_f64.next_up()), vec![1.0]);
+        assert_eq!(cuts(-1e-17, 1.0_f64.next_up()), vec![0.0, 1.0]);
+        // On every copy, a cut that rounds too: at the float it is written as, one side of it
+        // being the next copy's and the range that ends there not past it.
+        for m in -40..=40 {
+            let c = patch::copy_start(0.8 - 0.1, [0.1, 0.8], f64::from(m));
+            let past = |lo, hi| cuts_within(0.8 - 0.1, [0.1, 0.8], (lo, hi)).unwrap();
+            assert_eq!(past(c.next_down(), c.next_up()), vec![c], "{m}");
+            assert!(
+                past(c, c + 0.1).is_empty() && past(c - 0.1, c).is_empty(),
+                "{m}"
+            );
+        }
+        assert!(cuts(0.2, 0.8).is_empty());
+    }
+
+    /// A net of 200,000 spans: with room for a few lines the walk ends at once, it goes over the
+    /// knots of its range alone, and a stop during it ends it there.
+    #[test]
+    fn a_dense_net_is_walked_no_further_than_there_is_room() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        const N: u32 = 200_000;
+        let at = |i: u32| f64::from(i) / f64::from(N);
+        let mut knots = vec![0.0];
+        knots.extend((0..=N).map(at));
+        knots.push(1.0);
+        let points = [0.0, 1.0]
+            .into_iter()
+            .flat_map(|x| (0..=N).map(move |i| [x, at(i), 0.0]))
+            .collect();
+        let s = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, knots).unwrap(),
+                Net::new(2, N as usize + 1, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        // The looks at the stop flag, which is set at the `stop`th.
+        let walk = |range, most, stop| {
+            let mut looks = 0;
+            let r = inner_lines_within(&s, Dir::V, range, most, || {
+                looks += 1;
+                if looks == stop { Err(()) } else { Ok(()) }
+            });
+            (r, looks)
+        };
+        let all = N as usize - 1;
+        assert_eq!(walk((0.0, 1.0), 2, 0), (Ok(None), 1));
+        assert_eq!(walk((0.0, 1.0), all - 1, 0).0, Ok(None));
+        let (r, looks) = walk((0.0, 1.0), all, 0);
+        assert_eq!(r.unwrap().unwrap().len(), all);
+        assert_eq!(looks, all.div_ceil(POLL));
+        assert_eq!(walk((0.0, 1.0), all, 3), (Err(()), 3));
+        // Ten spans near the far end: no look goes to the knots before them.
+        let (r, looks) = walk((at(N - 20), at(N - 9)), all, 0);
+        assert_eq!((r.unwrap().unwrap().len(), looks), (10, 1));
     }
 
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::Torus;
+
+    /// Where a copy cannot be told from the next, by its number or by the float it starts at, and
+    /// over too many periods, no list is given: an empty one would say that nothing is crossed.
+    #[test]
+    fn cuts_that_cannot_be_told_are_not_an_empty_list() {
+        const M: f64 = 9_007_199_254_740_992.0;
+        let cuts = |by: f64, lo: f64, hi: f64| cuts_within(1.0, [by, by + 1.0], (lo, hi));
+        for far in [M / 2.0, M - 2.0, M, 4.0 * M] {
+            for far in [far, -far] {
+                assert_eq!(cuts(0.0, far, far + 1.0), None, "{far}");
+            }
+        }
+        assert_eq!(cuts(0.0, M / 4.0 - 0.5, M / 4.0 + 0.5), Some(vec![M / 4.0]));
+        // The net's own knots far out: few copies on, two starts are one float.
+        let at = M - 8.0;
+        assert_eq!(cuts(at, at - 1.0, at + 2.0), Some(vec![at, at + 1.0]));
+        assert_eq!(cuts(at, at + 7.0, at + 10.0), None);
+        for (lo, hi) in [(0.0, 64.0), (f64::NEG_INFINITY, 0.5), (0.5, f64::INFINITY)] {
+            assert_eq!(cuts(0.0, lo, hi), None);
+        }
+        assert_eq!(cuts(0.0, 0.0, 63.5).unwrap().len(), 63);
+    }
+
+    /// The two zeros are one place, which keeps the rougher join whatever their order.
+    #[test]
+    fn joins_at_the_two_zeros_are_one() {
+        for (a, b) in [(-0.0, 0.0), (0.0, -0.0)] {
+            for (m, n) in [(6, 0), (0, 6)] {
+                let mut joins = vec![(1.0, 2), (a, m), (-1.0, 3), (b, n)];
+                in_order(&mut joins);
+                assert_eq!(joins, vec![(-1.0, 3), (0.0, 0), (1.0, 2)]);
+            }
+        }
+    }
+
+    /// A knot that a large shift puts at or beside 0: the parameter there is far finer than the
+    /// shift's rounding, and the two joins still stand outside it, close to the knot.
+    #[test]
+    fn a_moved_knot_near_zero_has_two_sure_joins() {
+        use scx_num::extent1d::Extent1d;
+        use scx_num::vector3d::Point3;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use std::sync::Arc;
+        let (lo, hi) = (999.0, 1001.0);
+        for (knot, stretch) in [(1000.0, 1.0), (1000.0, 0.3), (1000.0 + 1e-12, 1.0)] {
+            let knots = KnotVector::new(1, vec![lo, lo, knot, hi, hi]).unwrap();
+            let points = vec![[0.0; 3], [0.5, 0.0, 0.0], [2.0, 0.0, 0.0]];
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            let plane = scx_curve::ChartKind::Plane;
+            let chart = scx_curve::Chart::new(Frame::WORLD, Sense::Forward, plane).unwrap();
+            let ends = [lo, hi].map(|t| chart.inverse(Point3::new(t - lo, 0.0, 0.0)));
+            let over = Extent1d::new(lo, hi).unwrap();
+            let shift = ParamShift::try_affine(-1000.0, stretch).unwrap();
+            let on = scx_curve::OnChart::new(c, chart, over, ends).unwrap();
+            let c = Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()));
+            let (a, b) = (shift.apply(lo), shift.apply(hi));
+            let joins = sure_joins(&c, a, b);
+            let [(x, 0), (y, 0)] = joins[..] else {
+                panic!("{joins:?}");
+            };
+            assert!(x < y && y - x < 1e-11, "{joins:?}");
+            let corners = Corners::of(&c, a, b, 1);
+            assert!(corners.within(x, y, 1), "{joins:?}");
+            assert!(
+                !corners.within(a, x, 1) && !corners.within(y, b, 1),
+                "{joins:?}"
+            );
+        }
+    }
+
+    /// A curve on a cylinder read through its chart: cubic waves about the line `u = 0` cross it no
+    /// more often than counted, each knot counted as often as it stands (a sharp corner on the line
+    /// is one crossing), at a moved parameter too, however its knots round there. A circle is
+    /// counted by its turns, and on a sphere nothing is.
+    #[test]
+    fn a_curve_on_a_cylinder_is_counted_by_its_planes() {
+        use scx_curve::{Chart, ChartKind, Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Length;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use std::sync::Arc;
+        let r = 10.0;
+        let radius = Length::from_mm(r);
+        let chart = |k| Chart::new(Frame::WORLD, Sense::Forward, k).unwrap();
+        let on = |curve: Curve, kind, (lo, hi): (f64, f64), shift| {
+            let (chart, over) = (chart(kind), Extent1d::new(lo, hi).unwrap());
+            let ends = [lo, hi].map(|t| chart.inverse(curve.point(t)));
+            let on = OnChart::new(curve, chart, over, ends).unwrap();
+            Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()))
+        };
+        let wall = ChartKind::Cylinder { radius };
+        // Beside the wall by 1e-12 at most: `y` alone matters.
+        let simple = (vec![1.0, 2.0], vec![1.0, -4.0, 4.0, -4.0, 4.0, -1.0]);
+        let sharp = (
+            vec![1.0, 1.0, 1.0, 2.0, 2.0],
+            vec![1.0, -4.0, 4.0, 0.0, -4.0, 4.0, -4.0, 4.0, -1.0],
+        );
+        for (inner, ys) in [simple, sharp] {
+            let knots = [&[0.0; 4][..], &inner, &[3.0; 4]].concat();
+            let points = (0_u8..).zip(&ys).map(|(i, y)| [r, y * 1e-6, f64::from(i)]);
+            let k = KnotVector::new(3, knots).unwrap();
+            let wave = NurbsCurve::new(k, points.collect(), None).unwrap();
+            let wave = Curve::Nurbs(Arc::new(wave));
+            for (by, stretch) in [(0.0, 1.0), (0.3, 7.0), (1e6, 0.3), (-1e9, 1.0)] {
+                let shift = ParamShift::try_affine(by, stretch).unwrap();
+                let c = on(wave.clone(), wall, (0.0, 3.0), shift);
+                // How often it is seen to cross over `[a, b]` of its own parameter, and the count.
+                let read = |a: f64, b: f64| {
+                    let [a, b] = [a, b].map(|t| shift.apply(t));
+                    let at = |i: u16| c.point(a + (b - a) * f64::from(i) / 3000.0).x;
+                    let sides: Vec<f64> = (0..=3000).map(at).filter(|&u| u != 0.0).collect();
+                    let met = sides.windows(2).filter(|w| w[0] * w[1] < 0.0).count();
+                    (met as f64, line_hits(&c, a, b))
+                };
+                let (met, all) = read(0.0, 3.0);
+                assert_eq!(all, 3.0 * (inner.len() + 1) as f64);
+                assert!(2.0 <= met && met <= all, "{met} of {all}");
+                assert_eq!(read(0.1, 0.9).1, 3.0);
+                // Up to a knot and from it: with it or without it, by how it rounds.
+                for (lo, hi) in [(0.1, 1.0), (1.0, 2.0), (2.0, 2.9)] {
+                    let (met, some) = read(lo, hi);
+                    assert!(some >= 3.0 && met <= some && some <= all, "{met} of {some}");
+                }
+            }
+        }
+        let circle = Circle::new(Frame::WORLD, radius, Sense::Forward).unwrap();
+        let c = on(circle.into(), wall, (0.0, 3.0), ParamShift::NONE);
+        assert_eq!(line_hits(&c, 0.0, 3.0), 2.0);
+        let ball = on(
+            circle.into(),
+            ChartKind::Sphere,
+            (0.0, 3.0),
+            ParamShift::NONE,
+        );
+        assert_eq!(line_hits(&ball, 0.0, 3.0), f64::INFINITY);
+    }
 
     /// The pin's `a_cut_of_a_straight_pcurve_visits_only_the_knot_lines_it_crosses`: of a
     /// thousand lines, a straight piece over `[0, 1]` is bisected against the one it

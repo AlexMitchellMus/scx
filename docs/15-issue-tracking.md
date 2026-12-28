@@ -107,7 +107,7 @@ A comment or a pull request alone doesn't reserve an issue, and it never takes o
 
 While an issue is yours, our own agents are to leave it to you.
 
-Please hold at most two issues at a time. If we hear nothing for about three days and you have no open pull request, we may ask whether you are still on it. If there is no answer a day later, we may make it free again. You can ask for it again if nobody else has it.
+Take only as many issues as you can handle; there is no fixed number. Until you have opened a pull request for an issue, post regular updates on it, so that everyone can see you are actively working on it: what you have found, what you are trying, or that you are still on it. Most work here is done by coding agents and moves fast, so we need an update every few hours; a line or two is enough. If you pause, say so and say when you will be back. If we see no update and no pull request for about 8 hours, we may ask whether you are still on it. If there is no answer 8 hours after that, we may make it free again. You can ask for it again if nobody else has it.
 
 You don't need an issue for a small fix. Open the pull request and explain the problem there.
 

@@ -103,12 +103,12 @@ fn part(place: &Place, lean: f64) -> (Brep, EdgeId) {
     (body, edge)
 }
 
-fn rounded(body: &Brep, edge: EdgeId, r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
+fn rounded(body: &Brep, edges: &[EdgeId], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
     let mut settings = Settings::new();
     settings.proofs = proofs;
     let ask = BlendAsk {
-        edges: vec![edge],
+        edges: edges.to_vec(),
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
@@ -136,10 +136,92 @@ fn a_round_on_a_groove_floors_end_stops_on_the_wall_beside_it() {
         let (body, edge) = part(&place, lean);
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let case = format!("{place:?}, lean {lean}, r {r}, {proofs:?}");
-            let out = rounded(&body, edge, r, proofs).unwrap();
+            let out = rounded(&body, &[edge], r, proofs).unwrap();
             sound(&case, &out);
             let got = vol(&body) - vol(&out);
             assert!(rel(got, want) < 1e-5, "{case}: took {got}, not {want}");
         }
     }
+}
+
+/// The two upright edges of the wall beside the groove, leaning or straight (rows `PF10878`, `PF9720`): each round ends on the level its wall stands on, the
+/// tangent plane of the groove's floor along the wall's foot, and leaves a ledge there between the
+/// foot, the disc's rim and its own section. The volume one takes is by Gauss sums, made by no
+/// kernel: over the ball's path and the round's angle, and again as the area cut from each level.
+/// solidcore ends them on the floor's cylinder carried on back under the wall, which rises there.
+#[test]
+fn rounds_on_a_walls_uprights_end_on_the_level_it_stands_on() {
+    let sizes = [
+        (LEVEL, 5.0, 0.1, 0.022_731_298_3),
+        (LEVEL, 5.0, 0.5, 0.589_508_868_4),
+        (LEVEL, 5.0, 1.0, 2.473_231_461_1),
+        (LEVEL, 5.0, 2.0, 10.960_286_468_3),
+        (LEVEL, 5.0, 3.0, 27.634_588_897_2),
+        (LEVEL, 1.0, 2.0, 10.495_155_101_7),
+        (LEVEL, 10.0, 2.0, 11.395_125_195_3),
+        (LEVEL, 0.0, 0.5, 0.560_660_209_8),
+        (LEVEL, 0.0, 1.0, 2.348_076_728_2),
+        (LEVEL, 0.0, 2.0, 10.363_524_669_1),
+        (LEVEL, 0.0, 3.0, 25.998_813_688_5),
+        (TURNED, 5.0, 2.0, 10.960_286_468_3),
+        (TURNED, 0.0, 2.0, 10.363_524_669_1),
+    ];
+    for (place, lean, r, one) in sizes {
+        let (body, _) = part(&place, lean);
+        let back = 5.0 * fmath::tan(lean.to_radians());
+        let along = ((18.0 - back) * (18.0 - back) - back * back).sqrt();
+        let [right, left] = [along, -along].map(|x| edge_at(&body, at(&place, [x, -back, 5.0])));
+        for (edges, want) in [
+            (vec![right], one),
+            (vec![left], one),
+            (vec![right, left], 2.0 * one),
+        ] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let case = format!("{place:?}, lean {lean}, r {r}, {edges:?}, {proofs:?}");
+                let out = rounded(&body, &edges, r, proofs).unwrap();
+                sound(&case, &out);
+                let got = vol(&body) - vol(&out);
+                // a sampled band is marched to the tolerance
+                let within = match proofs {
+                    Proofs::Prove => 1e-6,
+                    _ => 1e-5 * (1.0 + want),
+                };
+                assert!(
+                    (got - want).abs() < within,
+                    "{case}: took {got}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// Row `PF10878`: a blind bore from below that opens on that level inside the corner the round takes
+/// stands across the end's cap, at a crowded vertex as at a plain one: the cap is not proved, and the
+/// upright is refused. The same bore beside the corner leaves the round as it is.
+#[test]
+fn a_bore_through_a_crowded_ledge_refuses_the_upright() {
+    let (body, _) = part(&LEVEL, 5.0);
+    let back = 5.0 * fmath::tan(5.0_f64.to_radians());
+    let along = ((18.0 - back) * (18.0 - back) - back * back).sqrt();
+    let bored = |x: f64, y: f64| {
+        let way = |z: f64| Vec3::new(0.0, 0.0, z);
+        let foot = Frame::new(Point3::new(x, y, -20.0), way(1.0), Vec3::new(1.0, 0.0, 0.0));
+        let ring = vec![Segment::circle(p2(0.0, 0.0), 0.02, Sense::Forward)];
+        let bored = cut(&body, &extrude_in(&foot.unwrap(), ring, vec![], 0.0, 20.05));
+        let edge = edge_at(&bored, [along, -back, 5.0]);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let out = rounded(&bored, &[edge], 2.0, proofs);
+            match (x > 17.0, out) {
+                (false, Ok(out)) => {
+                    sound("beside", &out);
+                    let got = vol(&bored) - vol(&out);
+                    assert!((got - 10.960_286_468_3).abs() < 2e-4, "took {got}");
+                }
+                (true, Err(_)) => {}
+                (across, out) => panic!("across {across}: {:?}", out.map(|b| vol(&b))),
+            }
+        }
+    };
+    bored(17.75, -0.2);
+    bored(10.0, -8.0);
 }

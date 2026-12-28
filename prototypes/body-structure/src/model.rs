@@ -85,7 +85,9 @@ impl FaceCells {
             .get_or_init(|| {
                 CELL_COMPUTES.fetch_add(1, Relaxed);
                 let t: f64 = trims.iter().map(|t| t.iter().sum::<f64>()).sum();
-                (0..TREE_LEN).map(|i| surface[i % surface.len()] + t + i as f64).collect()
+                (0..TREE_LEN)
+                    .map(|i| surface[i % surface.len()] + t + i as f64)
+                    .collect()
             })
             .clone()
     }
@@ -152,16 +154,37 @@ impl Source {
             for i in 0..w {
                 let f = fid(i, j);
                 let s = f as f64;
-                let uses = [(eh(i, j), true), (ev(i + 1, j), true), (eh(i, j + 1), false), (ev(i, j), false)]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(k, (edge, forward))| Use { edge, forward, trim: geo(TRIM_LEN, s + k as f64) })
-                    .collect();
+                let uses = [
+                    (eh(i, j), true),
+                    (ev(i + 1, j), true),
+                    (eh(i, j + 1), false),
+                    (ev(i, j), false),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(k, (edge, forward))| Use {
+                    edge,
+                    forward,
+                    trim: geo(TRIM_LEN, s + k as f64),
+                })
+                .collect();
                 loops.push(Loop { face: f, uses });
-                faces.push(Face { loops: vec![f], surface: geo(SURFACE_LEN, s), tol: 1e-7, cells: Arc::default() });
+                faces.push(Face {
+                    loops: vec![f],
+                    surface: geo(SURFACE_LEN, s),
+                    tol: 1e-7,
+                    cells: Arc::default(),
+                });
             }
         }
-        Self { w, h, faces, loops, edges, verts }
+        Self {
+            w,
+            h,
+            faces,
+            loops,
+            edges,
+            verts,
+        }
     }
 
     /// A square patch of about `k` faces starting at face (w/3, h/3): an edit's footprint.
@@ -186,7 +209,9 @@ impl Source {
     /// `k` faces spread over the body (deterministic): the worst case for chunked sharing.
     pub fn scattered(&self, k: usize) -> Vec<u32> {
         let n = self.faces.len();
-        let mut out: Vec<u32> = (0..k).map(|i| ((i * n) / k + (i * 7) % (n / k).max(1)) as u32 % n as u32).collect();
+        let mut out: Vec<u32> = (0..k)
+            .map(|i| ((i * n) / k + (i * 7) % (n / k).max(1)) as u32 % n as u32)
+            .collect();
         out.sort_unstable();
         out.dedup();
         out
@@ -198,7 +223,10 @@ pub struct Lcg(pub u64);
 impl Lcg {
     #[inline]
     pub fn next(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 33) as usize) % n
     }
 }

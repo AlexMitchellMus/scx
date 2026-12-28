@@ -339,7 +339,10 @@ impl<const N: usize> TmN<N> {
     }
 
     /// `sqrt(f)` where f's range over `[-1, 1]` is positive; otherwise the square roots of
-    /// that range's non-negative part (as [`Ivl::sqrt`]), a constant.
+    /// that range's non-negative part (as [`Ivl::sqrt`], the whole line if it has none), a
+    /// constant. The constant stands for a positive range too where the root's Taylor
+    /// polynomial, bounded term by term, goes too far below 0 to bound the remainder: for
+    /// example for a [`Tm`] of `0.01 + t^2`.
     #[must_use]
     pub fn sqrt_tm(self) -> Self {
         let r = self.range();

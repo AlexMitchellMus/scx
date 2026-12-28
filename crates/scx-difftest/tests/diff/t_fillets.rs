@@ -151,7 +151,12 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 60] = [
+const DIFFERS: [(&str, &str); 61] = [
+    // both rounds keep their far edges (Brett D123): its truth is in [`TRUTHS`]
+    (
+        "12342-round-wall-and-ledge-edges-r5-refused#0",
+        "bug:far-edge-kept-only-when-picked-alone",
+    ),
     // the rim is kept (Brett D134, a round wider than the side beside it): its truth is in [`TRUTHS`]
     (
         "1080-fillet-sloped-basin-1-mm-rim-r4#3",
@@ -620,7 +625,15 @@ const DIFFERS: [(&str, &str); 60] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 136] = [
+const TRUTHS: [(&str, usize, f64, f64); 137] = [
+    // the wall's round of 5 keeps the far edge of its 4 mm face (row PF7336, Brett D123): the
+    // case's 9242.426134805 and 42 * 4 (5 - sqrt(5^2 - 1^2)) not taken
+    (
+        "12342-round-wall-and-ledge-edges-r5-refused",
+        0,
+        9259.39758123,
+        ACCURACY,
+    ),
     (
         "1080-fillet-sloped-basin-1-mm-rim-r4",
         3,

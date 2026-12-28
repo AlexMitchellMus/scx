@@ -164,8 +164,14 @@ pub fn boolean(a: &Body, b: &Body, op: BooleanOp) -> Made {
         let at = ops::boolean::refuting_point(a, b, op, body, dips, 0.0).ok()?;
         at.map(|_| Err(Refusal::Refuted))
     };
+    // an answer in place of a refusal is to be right at every dip; one that cannot be placed says no
+    let shown = |made: &Made, dips: &[[f64; 3]]| {
+        made.as_ref().is_ok_and(|body| {
+            ops::boolean::right_at_every_point(a, b, op, body.as_ref(), dips).unwrap_or(false)
+        })
+    };
     let contacts =
-        || ops::session::settling_contacts_held(read, |m| stands(m) && !lost(m), refuted);
+        || ops::session::settling_contacts_held(read, |m| stands(m) && !lost(m), refuted, shown);
     let attempt = || {
         if !balls {
             return contacts();

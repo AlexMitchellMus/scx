@@ -75,7 +75,9 @@
 
 mod cap;
 mod ends;
+mod unread;
 pub use cap::clip_end;
+pub use unread::replace_faces_unread;
 
 use std::collections::BTreeSet;
 
@@ -84,6 +86,7 @@ use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
@@ -98,6 +101,7 @@ use crate::left_standing::{Goes, say_left_standing};
 use crate::passes::{PassError, Squeezed};
 use crate::read_nets::{Pick, Read};
 use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, replace_carrying};
+use crate::runs_on::say_runs_on;
 use crate::swept::{Apart, Swept};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
@@ -317,7 +321,8 @@ pub enum MoveUnsupported {
 /// motion that leaves every surface as it was returns the body as it was.
 ///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
-/// faces left standing ([`say_left_standing`]).
+/// faces left standing ([`say_left_standing`]). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// outside the work reported; where it ends early `EndRunsOnUnread` says so.
 ///
 /// # Errors
 ///
@@ -336,7 +341,8 @@ pub fn move_faces(
         .say_used_up(body, faces);
     let goes = |&f: &FaceId| Some((f, Goes::of(body.face(f)?, by)));
     let asks: Vec<_> = faces.iter().filter_map(goes).collect();
-    Ok(say_left_standing(done, body, &asks, cx))
+    let done = say_left_standing(done, body, &asks, cx);
+    say_runs_on(done, body, &asks, cx)
 }
 
 /// [`move_faces`] for a caller that reads the result's crossings itself (`scx-offset`'s direct
@@ -641,7 +647,7 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    let done = crate::swept::read_through(&read, &onto, Apart::Left, cx)?;
+    let done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, cx)?;
     if matches!(done, Swept::Made(_)) && !cx.promotes() {
         return Err(MoveRefusal::PassesAsNet {
             faces: with.iter().map(|w| w.0).collect(),
@@ -992,7 +998,6 @@ fn continued(s: &Surface, face: FaceId) -> Result<(Surface, Extent2d), LocalErro
 }
 
 fn nurbs_offset_cause(e: OffsetError, face: FaceId) -> LocalError {
-    use scx_num::error::ErrorKind;
     match e {
         OffsetError::NotFinite { .. } => MoveRefusal::NotFinite.into(),
         OffsetError::Overflow => MoveRefusal::OffsetOverflow { face }.into(),

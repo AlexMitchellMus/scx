@@ -285,20 +285,55 @@ fn validate_node(node: &Node, i: usize) -> Result<(), Error> {
 impl Graph {
     /// Validate storage and parameters. External keys resolve only at query time.
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_polling(|| Ok(()))
+    }
+
+    /// Like [`Self::validate`], polling cancellation during the node scan.
+    /// The caller accounts for graph work separately. This does not
+    /// resolve external keys or perform field queries.
+    pub fn validate_with_stop(&self, stop: &Stop) -> Result<(), Error> {
+        self.validate_polling(|| stop.check().map_err(|_| Error::Cancelled))
+    }
+
+    fn validate_polling(&self, mut poll: impl FnMut() -> Result<(), Error>) -> Result<(), Error> {
+        poll()?;
         if self.nodes.len() > NODE_LIMIT {
             return Err(Error::Limit);
         }
         check((self.root as usize) < self.nodes.len())?;
         for (i, node) in self.nodes.iter().enumerate() {
+            poll()?;
             validate_node(node, i)?;
         }
-        Ok(())
+        poll()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_validation_stops_before_a_late_invalid_node() {
+        let mut graph = Graph {
+            root: 0,
+            nodes: vec![Node::X; NODE_LIMIT - 1],
+        };
+        graph.nodes.push(Node::Constant(f64::NAN));
+        let stop = Stop::new();
+        assert_eq!(graph.validate_with_stop(&stop), Err(Error::Invalid));
+        let mut polls = 0;
+        let result = graph.validate_polling(|| {
+            polls += 1;
+            if polls == 3 {
+                stop.set();
+            }
+            stop.check().map_err(|_| Error::Cancelled)
+        });
+        assert_eq!(result, Err(Error::Cancelled));
+        assert_eq!(graph.validate_with_stop(&stop), Err(Error::Cancelled));
+        assert_eq!(graph.validate(), Err(Error::Invalid));
+    }
+
     #[test]
     fn round_trip_all_tags_and_reject_partial_data() -> Result<(), Error> {
         let g = Graph {
