@@ -177275,3 +177275,13 @@ A curved wall tapered inward past its least radius of curvature, and one just sh
 - **Measured:** 160 calls, rib and groove, turned and 2e4 mm out, panels down to 1.01e-5 wide: the body of the unsplit walls wherever each panel reaches the contact.
 - **Left of step 3:** faces from a curved trace, several middle faces, leaning walls that run together, split walls in a call of several asks.
 - Tests: `full_split_walls.rs`, `full_round/tracing.rs`. sampled: none, the trace claims nothing between its stations and no body rests on it. retries: none.
+
+## PF11453 as built (2026-12-28): a blend beside a step ends on the plane of a side that narrows
+
+- **Case**: a wall 3 thick, an opening through it with half width 15 + m x to a depth `at`, a step straight out behind that, on past the wall's ends. The opening's front top edge is blended deeper than the wall. No wall stands behind the step, so the blend ends on the sides' planes (the step rule of PF6593): a chamfer of 5 takes 315 + 27 m.
+- **What it was**: 312.833 for 301.5 at m = -0.5, 311.533 for 293.4 at -0.8, 302 for 234 at -3, a clean solid without a word; rounds alike (114.107 for 112.022). Square and widening sides were right.
+- **Cause**: the route into the walls gave back the material past a plane square to the edge at its end (`EndWall::regions`, `EndWall::solid`). Where the side leans in along the edge, what lies between that plane and the side's own was cut and not given back.
+- **Now**: where the blend ends on a wall's own plane (`Bound::Around`) all behind that plane is given back, `EndWall::on_plane`. Where it follows a run of walls nothing changed.
+- **Against main cb5f373b86**: 7,360 rows with a step (slopes -3 to 0.3, sides alike or not, the step at one end or both, made by a cut or by adding blocks, upright or leaning, 1, 2.6 or 1e-5 short of the wall's thickness deep; chamfers and rounds to 16). 1,980 wrong rows are right, none right is lost, no refusal changed. 64 more are a chamfer or round of exactly 3 with a corner that draws back at the other end: the step's end is right now, the other end follows its corner as main does, held for PF11167. In 20,158 window rows without a step nothing changed.
+- Left, as on main: a round of 16 where the step leaves a skin of 1e-5 takes 853.459 for 265.246 (it does not keep the ceiling's far edge). Beside a slanted side the sizes that end between the step and the wall's far face are refused, `PastSideEdge`.
+- Tests: scx-blend `window_blend_ends.rs`, `a_blend_beside_a_step_ends_on_the_plane_of_a_side_that_narrows`. sampled: none new. retries: none. slow-downs: none expected (one region cut fewer), not measured. splits: none. solidcore bugs: `blend-beside-a-step-behind-a-slanted-side-refused`.

@@ -10342,3 +10342,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (97225bb2a3, `offset_faces`): refuses them all by the round (`edge_rests.rs`). Before #42682 it left the round behind, as scx did.
 - scx: builds them.
 - Row: PF11200. Evidence: crates/scx-offset/tests/round_on_an_edge.rs.
+
+### `blend-beside-a-step-behind-a-slanted-side-refused`
+
+**A window's outer edge, blended deeper than the skin its slanted side runs through, is refused.**
+
+- Input: a wall x 0 to 3, y -30 to 30, z 0 to 60, with an opening z 15 to 45 whose half width is 15 + m x to x = 1 and goes out past the wall's ends from there. Its edge at x = 0, z = 45 is chamfered or rounded by 2 or 5, `m` -0.5, 0 or 0.3.
+- Truth: nothing stands behind the step, so the blend ends on the planes of the sides: a chamfer of 5 takes 315 + 27 m mm3.
+- solidcore (a892a8b7ea, every fix on, run): at m = 0 it builds 2 (60 and 25.752220) and refuses 5, naming 2.99 for the chamfer. At -0.5 it refuses both sizes: `BlendFailed`, and `TooLarge` naming 0.99 for the chamfer of 5. At 0.3 it refuses both, `TooLarge`.
+- scx: 5 is right, slanted or not (PF11453; before, sides that narrow took too much without a word). Beside a slanted side the sizes that end between the step and the wall's far face are refused too (1.2 and 2.9 run).
+- Evidence: crates/scx-blend/tests/window_blend_ends.rs, `a_blend_beside_a_step_ends_on_the_plane_of_a_side_that_narrows`.
