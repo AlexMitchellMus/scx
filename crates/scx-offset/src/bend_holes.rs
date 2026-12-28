@@ -59,7 +59,7 @@ use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -189,11 +189,12 @@ fn surface_of(body: &Brep, f: FaceId, rd: Reads<'_>) -> Option<Surface> {
     surface_within(body, f, all, rd, &mut Budget::unlimited()).ok()?
 }
 
-/// [`surface_of`], a net read as one of `kinds` alone, its certificate on `budget`.
+/// [`surface_of`], a net read as one of `kinds` alone, the parts its box is read from
+/// ([`Face::uv_box_by`]) and its certificate on `budget`.
 ///
 /// # Errors
 ///
-/// [`recognize_kinds`]'s.
+/// [`recognize_kinds`]'s, stopped or exhausted on the way to the box too.
 fn surface_within(
     body: &Brep,
     f: FaceId,
@@ -206,8 +207,17 @@ fn surface_within(
     };
     match face.surface() {
         s @ (Surface::Nurbs(_) | Surface::Procedural(_)) if rd.promotes => {
-            let (Some(zone), Some(over)) = (Accuracy::new(body.resolution().zone()), face.uv_box())
-            else {
+            let Some(zone) = Accuracy::new(body.resolution().zone()) else {
+                return Ok(None);
+            };
+            // the box's first read may enclose thousands of parts of a thin face's curves
+            let over = face.uv_box_by(|parts| {
+                rd.stop.check().map_err(|_| SurfaceError::Stopped)?;
+                // a box read before is asked for whole: it ends at the unit a first read ends at
+                let parts = parts.min(budget.remaining().saturating_add(1));
+                budget.charge(parts).map_err(SurfaceError::Exhausted)
+            })?;
+            let Some(over) = over else {
                 return Ok(None);
             };
             // O(the face's patches): one certificate, a leaf query.
@@ -304,7 +314,7 @@ impl<'a> Look<'a> {
     /// The surface of face `f`, a net read as one of `kinds` alone.
     ///
     /// **Cost.** For a net a unit for each use and for each control point of its pcurve, whether the
-    /// face's box is filled by then or not, and the certificate.
+    /// face's box is filled by then or not, the parts of curves the box is read from, and the certificate.
     fn read_as(
         &self,
         f: FaceId,
@@ -316,7 +326,7 @@ impl<'a> Look<'a> {
             && self.rd.promotes
             && net(face.surface())
         {
-            // its box over uv, before the first read of it: the stored numbers of each use
+            // the stored numbers its box over uv is read from: the box itself pays for its parts alone
             for u in face.uses() {
                 let points = usize::try_from(u.geom().stored_points()).unwrap_or(usize::MAX);
                 read(budget, points.saturating_add(1), self.rd.stop)?;
@@ -1019,8 +1029,8 @@ fn touches(body: &Brep, face: Face<'_>, own: &Cylinder, (p, n): (Point3, Vec3)) 
 }
 
 /// [`touches`] of the cylinder `own`, whose material lies inside it where `way` is 1, over the box `over`:
-/// the gap beside its middle and the lean over the farther of its corners from there are together at most
-/// `tol`, proved. The gap is `(p - o) . n - ((m - o) . z) (z . n) - way r` for the axis through `o` along
+/// the gap beside its middle and the lean over the farthest that a point of the box lies from there along
+/// the axis are together at most `tol`, proved. The gap is `(p - o) . n - ((m - o) . z) (z . n) - way r` for the axis through `o` along
 /// `z` and the middle `m`, exact in the stored numbers: `o` may be anywhere along the axis and `p`
 /// anywhere on the plane, and what a rounding there would take off the gap is in it.
 fn touches_over(
@@ -1032,23 +1042,24 @@ fn touches_over(
 ) -> bool {
     let (low, high) = (over.min(), over.max());
     let mid = low + (high - low) * 0.5;
-    let (o, z, n) = (
-        own.frame().origin(),
-        vec3(own.frame().z().as_vec()),
-        vec3(n),
-    );
+    let (o, along) = (own.frame().origin(), own.frame().z().as_vec());
+    let (z, n) = (vec3(along), vec3(n));
     let lean = dot3(&z, &n);
     let gap = dot3(&difference3(p, o), &n)
         .sub(&dot3(&difference3(mid, o), &z).mul(&lean))
         .sub(&Expansion::of(way * own.radius().mm()));
-    let far = |c: Point3| {
-        norm3_upper([
-            Ivl::difference(c.x, mid.x).mag(),
-            Ivl::difference(c.y, mid.y).mag(),
-            Ivl::difference(c.z, mid.z).mag(),
-        ])
-    };
-    let run = Ivl::from(lean.enclosure().mag()) * Ivl::from(far(low).max(far(high)));
+    // the middle is rounded, so on each axis either end may be the farther one from it
+    let reach = [
+        (along.x, low.x, mid.x, high.x),
+        (along.y, low.y, mid.y, high.y),
+        (along.z, low.z, mid.z, high.z),
+    ]
+    .into_iter()
+    .fold(Ivl::from(0.0), |sum, (z, low, mid, high)| {
+        let far = |end: f64| Ivl::difference(end, mid).mag();
+        sum + Ivl::from(z.abs()) * Ivl::from(far(low).max(far(high)))
+    });
+    let run = Ivl::from(lean.enclosure().mag()) * Ivl::from(reach.hi);
     (Ivl::from(gap.enclosure().mag()) + run).hi <= tol
 }
 
@@ -2080,8 +2091,10 @@ mod tests {
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Draft, EdgeGeom, ShellRecord, VertexRecord};
     use scx_curve::{Curve, Line};
+    use scx_make::Bound;
     use scx_num::cert::{Basis, Recorded};
     use scx_num::extent1d::Extent1d;
+    use scx_surface::Plane;
 
     /// A lean of 8e-7 is under any angle worth reading, and 4e-5 off after 50 mm.
     #[test]
@@ -2153,6 +2166,33 @@ mod tests {
             assert!(touch(0.0, slide), "{slide}");
             for gap in [fmath::powi(2.0, -14), -fmath::powi(2.0, -14)] {
                 assert!(!touch(gap, slide), "{slide} {gap}");
+            }
+        }
+    }
+
+    /// A box 2^40 out, where its middle rounds off towards one side: the farthest point along the axis is
+    /// then at a corner beside the two opposite ones, and the lean over it is past the resolution. A lean a
+    /// hundredth less is not.
+    #[test]
+    fn a_lean_is_read_to_the_farthest_corner_from_a_rounded_middle() {
+        let (far, u) = (fmath::powi(2.0, 40), fmath::powi(2.0, -12));
+        for (lean, touches) in [(9.996_093_75e-6, false), (9.9e-6, true)] {
+            for (a, turned) in [(lean, false), (-lean, false), (lean, true), (-lean, true)] {
+                // the same with x and y changed over
+                let at = |x: f64, y: f64, z: f64| {
+                    let (x, y) = if turned { (y, x) } else { (x, y) };
+                    Point3::new(x, y, z)
+                };
+                let low = at(far, far + u, 7.999_99);
+                let high = at(far + 1.0 + u, far + 1.0 + 2.0 * u, 8.000_01);
+                let over = Extent3d::from_corners(low, high).unwrap();
+                let (x, y) = (far + 0.5, far + 0.5 + 2.0 * u);
+                let n = at(a, -a, (1.0 - 2.0 * a * a).sqrt()).to_vec();
+                let axis = Frame::new(at(x, y, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::Z).unwrap();
+                let own = Cylinder::new(axis, Length::from_mm(8.0), Sense::Forward).unwrap();
+                let p = at(x, y, 8.0 / n.z);
+                let got = touches_over(&own, 1.0, over, (p, n), 1e-5);
+                assert_eq!(got, touches, "{a} {turned}");
             }
         }
     }
@@ -2319,6 +2359,94 @@ mod tests {
         assert!(
             took[0] > 0 && took[1] > 0 && took[2..] == [0, 0],
             "{took:?}"
+        );
+    }
+
+    /// A flat net between a cubic wave and the same wave a hair above it. Its box costs far more than the
+    /// outline: the outline's price alone, or a grant that ends in the rounds that halve the curves' parts
+    /// further, or a stop, ends the read with nothing kept, and the whole price reads it.
+    #[test]
+    fn a_thin_net_s_box_is_paid_for_to_its_end() {
+        // four boxes a curve, and its parts at each of the eight cuts
+        const CUTS: u64 = 2 * 4 * (1 + 1 + 1 + 2 + 4 + 8 + 16 + 32 + 64);
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (long, up) = (200.0, 4e-5);
+        let p = Point2::new;
+        let sides = vec![
+            Segment::cubic(
+                p(0.0, 0.0),
+                p(long, long),
+                p(2.0 * long, -long),
+                p(3.0 * long, 0.0),
+            ),
+            Segment::line(p(3.0 * long, 0.0), p(3.0 * long, up)),
+            Segment::cubic(
+                p(3.0 * long, up),
+                p(2.0 * long, up - long),
+                p(long, up + long),
+                p(0.0, up),
+            ),
+            Segment::line(p(0.0, up), p(0.0, 0.0)),
+        ];
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let made = scx_make::face(&plane, &Bound::Region(region), &mut cx).unwrap();
+        let f = made.faces;
+        let over = made.body.face(f).unwrap().uv_box().unwrap();
+        let net = Arc::new(plane.to_nurbs(&over).unwrap());
+        let cold = || {
+            let mut fresh = made.body.edit();
+            fresh.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::clone(&net));
+            let done = fresh.finish_unoriented(&doc);
+            done.map_err(|u| u.cause).unwrap().0
+        };
+        let b = cold();
+        let face = b.face(f).unwrap();
+        let outline: u64 = face.uses().map(|u| 1 + u.geom().stored_points()).sum();
+        let mut parts = 0;
+        face.uv_box_by(|n| {
+            parts += n;
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert!(parts > CUTS + 1, "{parts}");
+        for past in [0, 1, CUTS + 1, parts - 1] {
+            let b = cold();
+            let mut budget = Budget::new(outline + past);
+            let short = Look::new(&b, reads(&cx)).surface(f, &mut budget);
+            assert!(
+                matches!(short, Err(OffsetError::Exhausted)),
+                "{past}: {short:?}"
+            );
+            assert!(!b.face(f).unwrap().uv_box_is_read(), "{past}");
+            assert!(budget.used() > outline + past);
+        }
+        let b = cold();
+        let stopped = Stop::new();
+        stopped.set();
+        let halted = Reads {
+            stop: &stopped,
+            ..reads(&cx)
+        };
+        let ample = &mut Budget::unlimited();
+        let short = surface_within(&b, f, RecognizeKinds::All, halted, ample);
+        assert!(matches!(short, Err(SurfaceError::Stopped)), "{short:?}");
+        assert!(!b.face(f).unwrap().uv_box_is_read());
+        // the box read for the first time, and read before
+        let mut whole = [0; 2];
+        for used in &mut whole {
+            let mut budget = Budget::unlimited();
+            let read = Look::new(&b, reads(&cx)).surface(f, &mut budget);
+            assert!(matches!(read, Ok(Some(Surface::Plane(_)))), "{read:?}");
+            assert!(b.face(f).unwrap().uv_box_is_read());
+            *used = budget.used();
+        }
+        assert!(
+            whole[0] > outline + parts && whole[0] == whole[1],
+            "{whole:?}"
         );
     }
 
