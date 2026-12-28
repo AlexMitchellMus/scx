@@ -3820,7 +3820,18 @@ fn taken(
             if r.turned.is_some()
                 && let Some(face) = strayed(body, step, plan, r, walls, &cut, &others)
             {
-                return Err(refuse(RollWhy::Blocked { face }));
+                // a wall the round's rail only touches took the touch, wherever its rim starts
+                let mut touched = Vec::new();
+                if !fill {
+                    touched = touched_walls(body, r, tol, budget, cx.stop)?;
+                }
+                if touched.is_empty() {
+                    return Err(refuse(RollWhy::Blocked { face }));
+                }
+                touched.extend(&others);
+                if let Some(face) = strayed(body, step, plan, r, walls, &cut, &touched) {
+                    return Err(refuse(RollWhy::Blocked { face }));
+                }
             }
             // a run-on that changed a face farther off answers the refusal it had before
             let ran = pasts.map(|p| p.map(|(g, _)| g));
@@ -8960,6 +8971,71 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
         }
     }
     out
+}
+
+/// The walls whose round rim the rail of the whole circle `r` touches on a flat, from within or
+/// from outside: the two circles come within `tol` of a tangency (#649, a wall between two rims as
+/// thick as the round). The region then reaches the wall at the touch alone, and the Boolean joins
+/// the two there. [`openings`] names the walls a rail runs over; this one runs over none.
+///
+/// # Errors
+///
+/// A spent budget or a stop: every use of the flats is charged.
+fn touched_walls(
+    body: &Brep,
+    r: &Round,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut out = Vec::new();
+    let Some(t) = r.turned.filter(|t| t.whole) else {
+        return Ok(out);
+    };
+    for (f, foot) in r.faces.iter().zip(r.feet) {
+        let Some(flat) = body.face(*f) else {
+            continue;
+        };
+        let Surface::Plane(plane) = flat.surface() else {
+            continue;
+        };
+        let axis = held(Vec3::from(plane.frame().z()));
+        let rail = (between(r.start, t.centre) + held(foot))
+            .norm_squared()
+            .sqrt();
+        for u in flat.uses() {
+            stop.check()?;
+            budget.charge(1)?;
+            let edge = u.edge();
+            let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } = edge.shape()
+            else {
+                continue;
+            };
+            if edge.id() == r.edge {
+                continue;
+            }
+            let radius = Ivl::from(c.radius().mm());
+            let across = held(Vec3::from(c.frame().z())).cross(axis);
+            if (radius * across.norm_squared().sqrt()).hi > tol {
+                continue;
+            }
+            let d = between(c.frame().origin(), t.centre).norm_squared().sqrt();
+            let touches = |far: Ivl| (d - far).lo <= tol && (d - far).hi >= -tol;
+            // round one centre the rail misses the rim or runs along it
+            let apart = d.lo > tol;
+            if apart
+                && [rail - radius, radius - rail, rail + radius]
+                    .into_iter()
+                    .any(touches)
+            {
+                out.extend(edge.fins().map(|g| g.face).filter(|g| g != f));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The radius of `r` where it is a circle of constant size on its two planes along a line
