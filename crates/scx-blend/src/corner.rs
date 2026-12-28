@@ -9208,9 +9208,13 @@ pub(crate) fn mitre(
         }
         // a cylinder or torus round and a net round on one support, their side rails leaving
         // apart: the pin's side-face turn (rows `PF1144`, `PF1631`); so too an analytic
-        // chamfer and a held chamfer's net on one plane support (row `PF5596`)
+        // chamfer and a held chamfer's net on one plane support (row `PF5596`), and on a curved
+        // one at its concave corner, as two nets there (rows `PF5738`, `PF10810`: a window's
+        // rims on a tapered bore)
         if (crate::turn::round_and_net(all, [a, b])? && shares_support(all, [a, b])?)
-            || (crate::turn::chamfer_and_net(all, [a, b])? && plane_shared(body, all, [a, b])?)
+            || (crate::turn::chamfer_and_net(all, [a, b])?
+                && (plane_shared(body, all, [a, b])?
+                    || concave_support_corner(body, plan, all, v, [a, b], budget, stop)?))
         {
             return crate::turn::net_side_turn(
                 body,
