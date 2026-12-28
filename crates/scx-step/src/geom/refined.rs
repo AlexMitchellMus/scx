@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::Exhausted;
 use scx_num::rational::{Rational as Q, Refusal};
 use scx_num::units::{Accuracy, Length};
 use scx_p21::part42::geom::{BSplineSurface, KnotSpec, Logical, P3, Surface, SurfaceForm};
@@ -26,6 +27,25 @@ const MAX_NODES: usize = 4096;
 const MAX_PRODUCTS: usize = 65_536;
 
 type Result<T> = core::result::Result<T, Fault>;
+
+/// Why an expansion ended without a surface.
+enum Halt {
+    Fault(Fault),
+    Exhausted(Exhausted),
+    Cancelled,
+}
+
+impl From<Fault> for Halt {
+    fn from(why: Fault) -> Self {
+        Self::Fault(why)
+    }
+}
+
+impl From<Refusal> for Halt {
+    fn from(why: Refusal) -> Self {
+        Self::Fault(why.into())
+    }
+}
 
 impl From<Refusal> for Fault {
     fn from(_: Refusal) -> Self {
@@ -125,8 +145,11 @@ pub(crate) fn on_face(
     };
     let (b, moved) = input
         .expand(ex, reader, rec, plans)
-        .map_err(fail)?
-        .ok_or(BuildError::Cancelled)?;
+        .map_err(|halt| match halt {
+            Halt::Fault(cause) => fail(cause),
+            Halt::Exhausted(why) => BuildError::Exhausted(why),
+            Halt::Cancelled => BuildError::Cancelled,
+        })?;
     let loss = Note::LocalRefinementLost {
         face,
         surface,
@@ -281,9 +304,9 @@ impl<'a> Input<'a> {
         &self,
         ex: &Exchange,
         reader: &Reader<'_>,
-        rec: &Recognize<'_>,
+        rec: &mut Recognize<'_>,
         plans: Option<(&quadratic::Plan, &quadratic::Plan)>,
-    ) -> Result<Option<(BSplineSurface, f64)>> {
+    ) -> core::result::Result<(BSplineSurface, f64), Halt> {
         let [du, dv] = self.domain;
         let u = knots(self.u, du)?;
         let v = knots(self.v, dv)?;
@@ -302,18 +325,18 @@ impl<'a> Input<'a> {
             .enumerate()
         {
             if rec.stop.is_set() {
-                return Ok(None);
+                return Err(Halt::Cancelled);
             }
             let scale = number(scale)?;
             if !(0.0 < scale && scale <= 1.0) {
-                return Err(Fault::Scaling);
+                return Err(Fault::Scaling.into());
             }
             let w = match self.weights {
                 None => 1.0,
                 Some(weights) => number(weights.get(i).ok_or(Fault::Support)?)?,
             };
             if w <= 0.0 {
-                return Err(Fault::Weight);
+                return Err(Fault::Weight.into());
             }
             let point = reader.point(at(point)?).map_err(|_| Fault::Support)?;
             let (hu, hv) = (local_basis(ex, pu)?, local_basis(ex, pv)?);
@@ -328,11 +351,12 @@ impl<'a> Input<'a> {
                     continue;
                 }
                 if rec.stop.is_set() {
-                    return Ok(None);
+                    return Err(Halt::Cancelled);
                 }
                 let factor = a.try_mul(&scale)?;
                 for (node, b) in row.iter_mut().zip(&vs) {
                     if !b.is_zero() {
+                        pay(rec, node.growth())?;
                         node.add(&factor.try_mul(b)?, &weight, point)?;
                     }
                 }
@@ -343,11 +367,12 @@ impl<'a> Input<'a> {
         let mut weights = self.weights.map(|_| Vec::with_capacity(rows));
         for row in net {
             if rec.stop.is_set() {
-                return Ok(None);
+                return Err(Halt::Cancelled);
             }
             let mut ps = Vec::with_capacity(cols);
             let mut ws = Vec::new();
             for node in row {
+                pay(rec, FINISH * node.growth())?;
                 let (p, w) = node.finish(&mut moved)?;
                 ps.push(p);
                 if weights.is_some() {
@@ -360,7 +385,7 @@ impl<'a> Input<'a> {
             }
         }
         if moved > rec.accuracy.length().mm() {
-            return Err(Fault::Rounding);
+            return Err(Fault::Rounding.into());
         }
         let mult = |n: usize| {
             (0..n)
@@ -371,7 +396,7 @@ impl<'a> Input<'a> {
             Some((a, b)) => (2, a.mult, b.mult),
             None => (1, mult(u.len()), mult(v.len())),
         };
-        Ok(Some((
+        Ok((
             BSplineSurface {
                 u_degree: degree,
                 v_degree: degree,
@@ -388,7 +413,7 @@ impl<'a> Input<'a> {
                 self_intersect: Logical::Unknown,
             },
             moved,
-        )))
+        ))
     }
 }
 
@@ -462,7 +487,27 @@ struct Node {
     weight: Q,
 }
 
+/// Charge the work of a node beyond the one unit paid for each of its terms before the start.
+fn pay(rec: &mut Recognize<'_>, units: u64) -> core::result::Result<(), Halt> {
+    if units == 0 {
+        return Ok(());
+    }
+    rec.budget.charge(units).map_err(Halt::Exhausted)
+}
+
+// A node is finished with about four times the arithmetic of adding a term to it.
+const FINISH: u64 = 4;
+
 impl Node {
+    /// What the next term costs beyond its one unit. Terms whose knots share no factor make the
+    /// exact sums longer and longer, and the time grows with the square of their length.
+    fn growth(&self) -> u64 {
+        // The sum can come out short while the coordinates stay long.
+        let all = [&self.sum, &self.weight].into_iter().chain(&self.xyz);
+        let words = all.map(Q::bits).max().map_or(0, |bits| bits as u64 / 128);
+        words * words / 64
+    }
+
     fn empty() -> Self {
         Self {
             sum: Q::zero(),
