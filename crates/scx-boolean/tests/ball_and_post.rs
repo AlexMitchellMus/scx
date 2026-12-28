@@ -77,7 +77,7 @@ impl Pair {
     /// volume within `slack`, `common` for the common part, which has `faces` faces.
     fn holds(&self, ops: &[BooleanOp], seams: [f64; 2], (common, slack): (f64, f64), faces: usize) {
         let [ball, post] = self.bodies(seams);
-        let balls = 4.0 * PI / 3.0 * self.big.powi(3);
+        let balls = 4.0 * PI / 3.0 * self.big * self.big * self.big;
         let posts = 3.0 * PI * self.big * self.r * self.r;
         for proofs in [Proofs::Prove, Proofs::Sample] {
             for &op in ops {
