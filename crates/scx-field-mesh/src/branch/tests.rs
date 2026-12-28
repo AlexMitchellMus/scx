@@ -567,15 +567,12 @@ fn a_fitted_wall_can_cross_itself_and_the_contact_check_finds_it() -> Result<(),
         tolerance: 0.25,
         max_cells: 100_000,
     };
-    let crosses = |make: fn(
-        &[&dyn Field],
-        &[Op],
-        Aabb,
-        Settings,
-        &mut Budget,
-        &Stop,
-    ) -> Result<Mesh, MeshError>|
-     -> Result<bool, MeshError> {
+    let crosses = |fitted: bool| -> Result<bool, MeshError> {
+        let make = if fitted {
+            fitted_with_budget
+        } else {
+            mesh_with_budget
+        };
         let program = [F(0), F(1), Minus];
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mesh = make(
@@ -588,8 +585,8 @@ fn a_fitted_wall_can_cross_itself_and_the_contact_check_finds_it() -> Result<(),
         )?;
         Ok(matches!(mesh.self_contact(5_000_000)?, Contact::Found(..)))
     };
-    assert!(!crosses(mesh_with_budget)?);
-    assert!(crosses(fitted_with_budget)?);
+    assert!(!crosses(false)?);
+    assert!(crosses(true)?);
     Ok(())
 }
 
