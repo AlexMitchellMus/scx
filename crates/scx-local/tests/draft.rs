@@ -2104,6 +2104,18 @@ mod closing_arcs {
     }
 
     /// The warnings of a draft within the resolution of the closing one: one on each cone.
+    /// Whether `e` says by name that the ordinary draft makes no such top: never a spent budget or
+    /// a stop.
+    fn small(e: &LocalError) -> bool {
+        !e.spent()
+            && matches!(
+                e,
+                LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::ClosesBand { .. } | ReplaceRefusal::GapDoesNotClose { .. }
+                ))
+            )
+    }
+
     fn collapsed(done: &Done<Drafted>) -> usize {
         let how = scx_brep::op::Removal::Collapsed;
         let left = |w: &&Warning| w.kind == WarningKind::FeatureRemoved { how };
@@ -2177,7 +2189,7 @@ mod closing_arcs {
             for (body, cones) in [(&post(0.0, 37.0), 1), (&slot, 2), (&square, 4)] {
                 match run(body, 0.0, (5.0 - left) / 10.0, Proofs::Prove) {
                     Ok(done) => assert!(closes && collapsed(&done) == cones, "{left}"),
-                    Err(e) => assert!(!closes && !matches!(e, LocalError::Defect(_)), "{e:?}"),
+                    Err(e) => assert!(!closes && small(&e), "{e:?}"),
                 }
             }
         }
@@ -2371,7 +2383,7 @@ mod closing_arcs {
                     let tag = format!("{at:?} {turned} {gap}: {stored:?}");
                     if stored[0] != stored[1] {
                         assert!(
-                            matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_))),
+                            matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_)) && !e.spent()),
                             "{tag}: {got:?}"
                         );
                         continue;
@@ -2396,6 +2408,113 @@ mod closing_arcs {
             }
         }
         assert!(lost > 0);
+    }
+
+    /// A slot shape 10 high whose ends differ by `d` in radius, its sides their common tangents,
+    /// drafted by `slope` with the wider end named first or last.
+    fn uneven(
+        d: f64,
+        slope: f64,
+        wide_first: bool,
+        proofs: Proofs,
+    ) -> Result<Done<Drafted>, LocalError> {
+        let p = Point2::new;
+        // the sides' outward normals are (-d / 20, +-n)
+        let (m, n) = (-d / 20.0, (1.0 - (d / 20.0) * (d / 20.0)).sqrt());
+        let on = |x: f64, r: f64, s: f64| p(x + r * m, s * r * n);
+        let (a, b) = (5.0, 5.0 + d);
+        let outline = vec![
+            Segment::line(on(-10.0, a, -1.0), on(10.0, b, -1.0)),
+            Segment::arc(
+                p(10.0, 0.0),
+                on(10.0, b, -1.0),
+                on(10.0, b, 1.0),
+                Sense::Forward,
+            ),
+            Segment::line(on(10.0, b, 1.0), on(-10.0, a, 1.0)),
+            Segment::arc(
+                p(-10.0, 0.0),
+                on(-10.0, a, 1.0),
+                on(-10.0, a, -1.0),
+                Sense::Forward,
+            ),
+        ];
+        let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(10.0));
+        let body = with_cx(|cx| scx_make::extrude(&region, &plain(), span, cx))
+            .unwrap()
+            .body;
+        let key = |f: &scx_brep::Face<'_>| match f.surface() {
+            Surface::Cylinder(c) => c.frame().origin().x,
+            _ => 0.0,
+        };
+        let side = |f: &scx_brep::Face<'_>| !matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5);
+        let mut picked: Vec<_> = body
+            .faces()
+            .filter(side)
+            .map(|f| (key(&f), f.id()))
+            .collect();
+        assert_eq!(picked.len(), 4);
+        picked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if wide_first {
+            picked.reverse();
+        }
+        let picked: Vec<_> = picked.into_iter().map(|x| x.1).collect();
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        draft_faces(&body, &picked, &floor(), up(), fmath::atan(slope), &mut cx)
+    }
+
+    /// Every end is held to the resolution by its own radius: where one of two would leave a top
+    /// that wide the draft does not close, whichever wall is named first (t2 1362B), and where a
+    /// pole is further short of the cap likewise. With both ends inside, both orders close alike.
+    #[test]
+    fn the_wall_named_first_does_not_speak_for_the_others() {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for d in [1e-10, 1e-9, 3e-9, 4e-9] {
+                // across the limit: tops of T - d and T + d; poles d and more to each side of T
+                let wide = (5.0 - 5e-6 + d / 2.0) / 10.0;
+                let short = (5.0 + d / 2.0) / (10.0 - 1e-5);
+                for slope in [wide, short] {
+                    for first in [false, true] {
+                        let got = uneven(d, slope, first, proofs);
+                        let named = |e: &LocalError| {
+                            small(e) || matches!(e, LocalError::Unsupported(_)) && !e.spent()
+                        };
+                        assert!(
+                            got.as_ref().is_err_and(named),
+                            "{d} {slope} {first}: {got:?}"
+                        );
+                    }
+                }
+                // wholly inside on either side
+                for left in [4.99e-6, 1e-6, -1e-6] {
+                    let slope = (5.0 + d / 2.0 - left) / 10.0;
+                    let [one, two] = [false, true].map(|first| {
+                        let done = uneven(d, slope, first, proofs).unwrap();
+                        assert_eq!(done.body.faces().len(), 5, "{d} {left} {first}");
+                        assert_eq!(collapsed(&done), 2);
+                        sound(&done.body, proofs);
+                        let [gone] = done.body.removed() else {
+                            panic!("one record of what was left out");
+                        };
+                        // the wider end's own film
+                        let more = 5.0 * PI * 5.0 * (left.abs() + d / 2.0);
+                        assert!(gone.bound >= more, "{gone:?}");
+                        let at = done
+                            .body
+                            .vertices()
+                            .map(scx_brep::Vertex::point)
+                            .collect::<Vec<_>>();
+                        (at, gone.bound, vol(&done.body))
+                    });
+                    assert_eq!(one.0, two.0, "{d} {left}");
+                    assert!((one.1 - two.1).abs() <= 1e-12 * one.1);
+                    assert_eq!(one.2.to_bits(), two.2.to_bits());
+                }
+            }
+        }
     }
 
     /// The lens turned: its walls' stored centres decide on a leaning axis too, up the pull,
@@ -2451,7 +2570,7 @@ mod closing_arcs {
                             assert_eq!(walls[0].2, walls[1].2, "{tag}");
                             if walls[0].1 != walls[1].1 {
                                 assert!(
-                                    matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_))),
+                                    matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_)) && !e.spent()),
                                     "{tag}: {got:?}"
                                 );
                                 continue;

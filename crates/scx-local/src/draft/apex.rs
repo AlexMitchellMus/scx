@@ -16,6 +16,7 @@
 //! All of it is read from the body's own fixed rim. Where on the neutral plane its origin lies
 //! says nothing of the draft, a coordinate square to the pull nothing of a height, and one along
 //! it nothing of where an axis stands: the poles that become one tip are held to each apart.
+//! No arc speaks for the others: the lengths are the worst over all, whichever wall is named first.
 //! And only walls whose stored axes are one line get one tip, however large the coordinates.
 
 use core::f64::consts::TAU;
@@ -73,7 +74,8 @@ impl Reading<'_> {
 /// The draft that closes `body`'s cap, or `None` where none does: the one asked, or the one
 /// within the resolution of it (module docs).
 // perf: a draft with a cone among its walls reads their edges once, and one within the
-// resolution of closing once more, with its walls made again.
+// resolution of closing once more, with its walls made again. The unit a use is paid for in
+// `rims` covers the few sums made on its arc after.
 pub(super) fn closing(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -89,23 +91,22 @@ pub(super) fn closing(
     let Some(rims) = rims(body, with, d, read)? else {
         return Ok(None);
     };
-    // The rim left at the cap, negative past the pole, and how far the pole is before it.
     let slope = fmath::tan(d.angle.abs());
-    let left = rims.radius - slope * rims.height;
-    let before = rims.height - rims.radius / slope;
-    let rounding = GRAIN * rims.radius + slope * rims.along;
-    let exact = left.abs() <= rounding.min(NIL * zone) && before.abs() <= NIL * zone;
-    // A top as wide as the resolution, or not told from one that is, is the ordinary
-    // replacement's, whatever that makes of it.
-    let kept = !exact && 2.0 * (left + rims.doubt(slope, d.angle.abs())) >= zone;
+    let ends = rims.ends(slope, d.angle.abs());
+    // A top as wide as the resolution at any arc, or not told from one that is, is the ordinary
+    // replacement's, whatever that makes of it: a residual that rounds to nothing is told too.
     // So is a pole further short of the cap, which leaves no top at all.
-    if kept || before > zone {
+    if 2.0 * ends.widest >= zone || ends.short > zone {
         return Ok(None);
     }
+    let rounding = GRAIN * rims.radius[1] + slope * rims.along;
+    let exact = ends.off <= rounding.min(NIL * zone) && ends.short.max(ends.past) <= NIL * zone;
+    // One angle for all the walls, by the middle of the arcs' radii and heights.
+    let [radius, height] = [rims.radius, rims.height].map(|[lo, hi]| lo + (hi - lo) / 2.0);
     let angle = if exact {
         d.angle
     } else {
-        fmath::atan2(rims.radius, rims.height).copysign(d.angle)
+        fmath::atan2(radius, height).copysign(d.angle)
     };
     // About the fixed rim itself, so nothing of the neutral plane's origin is in the walls.
     let near = Pull {
@@ -114,7 +115,9 @@ pub(super) fn closing(
         ..*d
     };
     read.pay(with.len())?;
-    let faces: Vec<FaceId> = with.iter().map(|w| w.0).collect();
+    // In the order of the body, not of the picks: what is made does not turn on which came first.
+    let mut faces: Vec<FaceId> = with.iter().map(|w| w.0).collect();
+    faces.sort_unstable();
     let (stated, not) = stated_each(body, &faces, &near)?;
     if !not.is_empty() {
         return Ok(None);
@@ -126,17 +129,21 @@ pub(super) fn closing(
         with,
         moves,
         angle,
-        sliver: (!exact).then(|| rims.sliver(left.abs())),
+        sliver: (!exact).then(|| rims.sliver(rims.film(&ends, fmath::tan(angle.abs())))),
     }))
 }
 
 /// The rims of the walls asked, read before any new surface is placed.
 struct Rims {
-    /// A vertex of the fixed rim.
+    /// The vertex of the fixed rim whose id is least.
     foot: Point3,
-    /// The closing arcs' radius, and the cap's height over the fixed rim along the pull.
-    radius: f64,
-    height: f64,
+    /// The closing arcs, each its radius and the height of its centre over `foot` along the pull.
+    arcs: Vec<[f64; 2]>,
+    /// The least and the greatest of those radii and of those heights.
+    radius: [f64; 2],
+    height: [f64; 2],
+    /// How far the ends of the fixed rim are from one height.
+    feet: f64,
     /// What rounding leaves of a length along the pull here, and of one across it, mm.
     along: f64,
     across: f64,
@@ -144,28 +151,76 @@ struct Rims {
     base: Ivl,
 }
 
+/// What the walls leave at the cap at the angle asked: the worst over all the closing arcs, so no
+/// arc speaks for another, and none for having been read first.
+#[derive(Debug)]
+struct Ends {
+    /// The greatest radius left at an arc, by as much more as it may be off: negative where every
+    /// pole is past the reach of that.
+    widest: f64,
+    /// The greatest radius left or passed, as read.
+    off: f64,
+    /// The furthest a pole is short of the cap along the pull, and past it.
+    short: f64,
+    past: f64,
+}
+
 impl Rims {
-    /// How far the radius left at the cap, `radius - slope * height`, may be off: the two lengths
-    /// as stored and the slope of the angle each to [`STEP`]. Not the wide [`GRAIN`], by which
-    /// no far cap could be told narrow.
-    fn doubt(&self, slope: f64, angle: f64) -> f64 {
-        let height = self.along * (STEP / GRAIN);
-        let turn = (1.0 + slope * slope) * angle * self.height;
-        STEP * (self.radius + turn) + slope * height
+    fn ends(&self, slope: f64, angle: f64) -> Ends {
+        let mut ends = Ends {
+            widest: f64::NEG_INFINITY,
+            off: 0.0,
+            short: 0.0,
+            past: 0.0,
+        };
+        for &[radius, height] in &self.arcs {
+            let left = radius - slope * height;
+            let doubt = self.doubt([radius, height], slope, angle);
+            ends.widest = ends.widest.max(left + doubt);
+            ends.off = ends.off.max(left.abs());
+            let short = height - radius / slope;
+            ends.short = ends.short.max(short);
+            ends.past = ends.past.max(-short);
+        }
+        ends
     }
 
-    /// The film between the walls as asked and as closed: nowhere thicker than `left`, since
+    /// How far the radius left at an arc, `radius - slope * height`, may be off: the two lengths
+    /// as stored and the slope of the angle each to [`STEP`], and the foot of the fixed rim that
+    /// is not the arc's own. Not the wide [`GRAIN`], by which no far cap could be told narrow.
+    fn doubt(&self, [radius, height]: [f64; 2], slope: f64, angle: f64) -> f64 {
+        let stored = self.along * (STEP / GRAIN) + self.feet;
+        let turn = (1.0 + slope * slope) * angle * height;
+        STEP * (radius + turn) + slope * stored
+    }
+
+    /// The most the walls as asked and as closed at `slope` may part at an arc: what the asked one
+    /// leaves there or passes, and what the closed one does, whose slope is that of all.
+    fn film(&self, ends: &Ends, slope: f64) -> f64 {
+        let angle = fmath::atan(slope);
+        let closed = self.ends(slope, angle);
+        let doubt = |[r, h]: &[f64; 2]| self.doubt([*r, *h], slope, angle);
+        let doubt = self.arcs.iter().map(doubt).fold(0.0, f64::max);
+        ends.off + closed.off + 2.0 * doubt
+    }
+
+    /// The film between the walls as asked and as closed: nowhere thicker than `film`, since
     /// both turn about the fixed rim, and no section of either is longer round than that rim.
-    fn sliver(&self, left: f64) -> Removed {
-        let [r, h] = [self.radius, self.height].map(Ivl::from);
+    fn sliver(&self, film: f64) -> Removed {
+        let [r, h] = [self.radius, self.height].map(|x| Ivl::from(x[1]));
         let area = (self.base * (r * r + h * h).sqrt()).hi;
         Removed {
             how: Removal::Collapsed,
             area,
-            bound: (Ivl::from(area) * Ivl::from(left)).hi,
+            bound: (Ivl::from(area) * Ivl::from(film)).hi,
             owed: None,
         }
     }
+}
+
+/// The least and the greatest of `a` and `x`.
+fn range(a: Option<[f64; 2]>, x: f64) -> [f64; 2] {
+    a.map_or([x; 2], |[lo, hi]| [lo.min(x), hi.max(x)])
 }
 
 /// The size of `p` along unit `n`, each coordinate at its own share: one square to `n` has none.
@@ -179,8 +234,8 @@ fn aside(p: Point3, n: Vec3) -> f64 {
     (p.x * share(n.x)).abs() + (p.y * share(n.y)).abs() + (p.z * share(n.z)).abs()
 }
 
-/// `None` where the walls' arcs away from the fixed rim are not of one radius at one height, or
-/// the fixed rim is not on the neutral plane.
+/// `None` where the walls' arcs away from the fixed rim are not of one radius at one height, any
+/// two to a zone, or the fixed rim is not on the neutral plane.
 fn rims(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -188,8 +243,9 @@ fn rims(
     read: &mut Reading<'_>,
 ) -> Result<Option<Rims>, LocalError> {
     let zone = body.resolution().zone().mm();
-    let mut top: Option<(f64, Point3)> = None;
-    let mut foot = None;
+    let mut top: Vec<(f64, Point3)> = Vec::new();
+    let mut foot: Option<(VertexId, Point3)> = None;
+    let (mut from, mut feet) = (None, None);
     let (mut along, mut across) = (0.0_f64, 0.0_f64);
     let mut base = Ivl::from(0.0);
     let mut low = 0.0_f64;
@@ -209,7 +265,13 @@ fn rims(
             }
             if h[0] <= zone && h[1] <= zone {
                 low = low.max(h[0]).max(h[1]);
-                foot.get_or_insert(ends[0]);
+                let from = *from.get_or_insert(ends[0]);
+                for v in [e.start(), e.end()] {
+                    if foot.is_none_or(|(id, _)| v.id() < id) {
+                        foot = Some((v.id(), v.point()));
+                    }
+                    feet = Some(range(feet, (v.point() - from).dot(d.dir)));
+                }
                 base = base
                     + match curve {
                         Curve::Circle(c) => {
@@ -227,29 +289,37 @@ fn rims(
                 continue;
             }
             if let (Curve::Circle(c), true) = (curve, round) {
-                let (r, o) = (c.radius().mm(), c.frame().origin());
-                match top {
-                    None => top = Some((r, o)),
-                    Some((r0, o0))
-                        if (r - r0).abs() <= zone && (o - o0).dot(d.dir).abs() <= zone => {}
-                    Some(_) => return Ok(None),
-                }
+                top.push((c.radius().mm(), c.frame().origin()));
             }
         }
     }
-    let (Some((radius, centre)), Some(foot)) = (top, foot) else {
+    let (Some((_, foot)), Some(feet)) = (foot, feet) else {
         return Ok(None);
     };
-    let height = (centre - foot).dot(d.dir).abs();
-    let size = radius.max(height);
+    let height = |o: Point3| (o - foot).dot(d.dir).abs();
+    let arcs: Vec<_> = top.into_iter().map(|(r, o)| [r, height(o)]).collect();
+    let mut all = None;
+    for &[r, h] in &arcs {
+        let (radius, height) = all.map_or((None, None), |(r, h)| (Some(r), Some(h)));
+        all = Some((range(radius, r), range(height, h)));
+    }
+    let Some((radius, height)) = all else {
+        return Ok(None);
+    };
+    if [radius, height].iter().any(|[lo, hi]| hi - lo > zone) {
+        return Ok(None);
+    }
+    let size = radius[1].max(height[1]);
     let (along, across) = (GRAIN * (along + size), GRAIN * (across + size));
     // The fixed rim keeps its curves, so it has to be the walls' line on the neutral plane, as
     // far as an origin away from the body tells where that is.
     let off = along + 8.0 * f64::EPSILON * seen(d.origin, d.normal);
     Ok((low <= off.min(zone)).then_some(Rims {
         foot,
+        arcs,
         radius,
         height,
+        feet: feet[1] - feet[0],
         along,
         across,
         base,
@@ -471,8 +541,8 @@ fn walls(
 }
 
 /// The one tip of each run of arcs that share an end, whichever walls they are on: the end first
-/// met, at its arc's pole. `None` where a pole of the run is further than `within` from that very
-/// one, along the pull `dir` or across it, or where its wall's stored axis is not that one's
+/// met, at its arc's pole. `None` where the poles of the run are further than `within` from one
+/// another, along the pull `dir` or across it (the diagonal of their box), or where its wall's stored axis is not that one's
 /// ([`Axis::is_one_with`]): the arcs are about two axes.
 fn tips(
     arcs: &[Closed],
@@ -502,14 +572,26 @@ fn tips(
         out.insert(v, (keep, pole));
         axes.insert(v, axis);
     }
+    // Along the pull, and each coordinate of what is across it: least and greatest in each run.
+    let mut spread: BTreeMap<VertexId, [Option<[f64; 2]>; 4]> = BTreeMap::new();
     for (ends, pole, axis) in arcs {
         read.on()?;
-        let off = *pole - out.get(&ends[0])?.1;
+        let &(keep, tip) = out.get(&ends[0])?;
+        if !axes.get(&ends[0])?.is_one_with(axis) {
+            return None;
+        }
+        let off = *pole - tip;
         let up = off.dot(dir);
-        if up.abs() > within[0]
-            || (off - dir * up).length() > within[1]
-            || !axes.get(&ends[0])?.is_one_with(axis)
-        {
+        let side = off - dir * up;
+        let run = spread.entry(keep).or_default();
+        for (at, x) in run.iter_mut().zip([up, side.x, side.y, side.z]) {
+            *at = Some(range(*at, x));
+        }
+    }
+    for run in spread.into_values() {
+        read.on()?;
+        let [up, x, y, z] = run.map(|at| at.map_or(0.0, |[lo, hi]| hi - lo));
+        if up > within[0] || Vec3::new(x, y, z).length() > within[1] {
             return None;
         }
     }
@@ -876,6 +958,31 @@ mod tests {
             }
         }
         assert!(small > 0);
+    }
+
+    /// Residuals that round to nothing are no proof of a point: these lengths leave 6.1e-6, more
+    /// than half the resolution, and both read as zero (t2 1362B).
+    #[test]
+    fn a_residual_that_rounds_to_nothing_is_still_held_to_its_doubt() {
+        let zone = Document::default().resolution().zone().mm();
+        let (h, r) = (68_719_476_738.0, 72_155_450_574.900_01_f64);
+        let angle = fmath::atan(1.05);
+        let slope = fmath::tan(angle);
+        let lone = |r: f64, h: f64| Rims {
+            foot: Point3::ORIGIN,
+            arcs: vec![[r, h]],
+            radius: [r; 2],
+            height: [h; 2],
+            feet: 0.0,
+            along: GRAIN * (h + r.max(h)),
+            across: GRAIN * r.max(h),
+            base: Ivl::from(TAU * r),
+        };
+        let far = lone(r, h).ends(slope, angle);
+        assert_eq!((far.off, far.short, far.past), (0.0, 0.0, 0.0));
+        assert!(2.0 * far.widest >= zone, "{far:?}");
+        let near = lone(10.5, 10.0).ends(slope, angle);
+        assert!(near.off < 1e-14 && 2.0 * near.widest < 1e-12, "{near:?}");
     }
 
     /// Two stored axes are one line only where their numbers say so: a separation of one step of
