@@ -7,11 +7,13 @@
 
 use core::f64::consts::PI;
 
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, EdgeId};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, Extended, LocalError, LocalRefusal, Measure, extend_sheet,
+    remove_faces,
 };
 use scx_make::{Bound, face};
 use scx_num::budget::Stop;
@@ -25,7 +27,7 @@ use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Cone, Cylinder, Sphere, Surface, Torus};
 
-use crate::common::{class, doc, edge_through, mm, rel, total_area};
+use crate::common::{class, doc, edge_through, mm, rel, total_area, with_cx};
 
 const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
@@ -172,10 +174,7 @@ fn a_tube_cut_in_height_too_grows_to_a_turn_and_no_further() {
         quarter(1.0, high),
     ]);
     let three = sewn(&[quarter(0.0, low), quarter(1.0, low), quarter(0.0, high)]);
-    for (b, area) in [
-        (&four, PI * R * H),
-        (&three, 0.5 * PI * R * (H + 5.0)),
-    ] {
+    for (b, area) in [(&four, PI * R * H), (&three, 0.5 * PI * R * (H + 5.0))] {
         let side = [2.0, 9.0].map(|h| edge_through(b, on(&s, 0.0, h)));
         grows(b, &side, 21.0, Measure::AllAlong, area + 21.0 * H);
         wraps(b, &side, 23.0, Measure::AllAlong);
@@ -194,7 +193,9 @@ fn a_tube_with_a_flange_grows_to_the_flange_and_no_further() {
         )
         .unwrap();
         let c = [[0.0, 0.0], [3.0, 0.0], [3.0, H], [0.0, H]].map(Point2::from);
-        let ring = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4])).collect();
+        let ring = (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect();
         let r = Region::new(ring, vec![], doc().resolution()).unwrap();
         scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc()))
             .unwrap()
@@ -206,36 +207,55 @@ fn a_tube_with_a_flange_grows_to_the_flange_and_no_further() {
         flange,
     ]);
     let e = [edge_through(&b, on(&s, 0.0, 5.0))];
-    grows(
-        &b,
-        &e,
-        21.0,
-        Measure::AllAlong,
-        (PI * R + 21.0 + 3.0) * H,
-    );
+    grows(&b, &e, 21.0, Measure::AllAlong, (PI * R + 21.0 + 3.0) * H);
     wraps(&b, &e, 23.0, Measure::AllAlong);
 }
 
-/// A far side that leans: a helix from angle `pi` at the bottom to `pi - 0.6` at the top. The
-/// near side meets it first at the bottom, `pi R` away.
+/// A far side that leans: an arc of an ellipse, on a plane tilted about x, from angle `pi` at the
+/// bottom to `pi - 0.6` at the top. The near side meets it first at the bottom, `pi R` away.
 #[test]
 fn a_tube_with_a_leaning_far_side_grows_to_its_nearest_point() {
     let s = tube(false);
-    let c = [
-        [0.5 * PI, 0.0],
-        [PI, 0.0],
-        [PI - 0.6, H],
-        [0.5 * PI, H],
-    ]
-    .map(|[a, h]| Point2::new(a * R, h));
-    let ring = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4])).collect();
-    let r = Region::new(ring, vec![], doc().resolution()).unwrap();
-    let far = face(&s, &Bound::Region(r), &mut PlainCx::new().cx(&doc()))
-        .unwrap()
-        .body;
+    let lean = fmath::sin(0.6);
+    let far = with_cx(|cx| {
+        let rod = scx_make::cylinder(&Frame::WORLD, mm(R), mm(H), cx)
+            .unwrap()
+            .body;
+        // x below 0, y above the plane through the x axis that reaches R sin 0.6 at the top
+        let up = Vec3::new(0.0, R * lean, H);
+        let f = Frame::new(Point3::ORIGIN, up, Vec3::new(-1.0, 0.0, 0.0)).unwrap();
+        // f's y is up x (-x): on the side of -y
+        let f = Frame::new(
+            f.origin() - f.y().as_vec() * 40.0 - f.z().as_vec() * 40.0,
+            up,
+            f.x().as_vec(),
+        );
+        let f = f.unwrap();
+        let wedge = [
+            f,
+            Frame::new(f.origin() + f.y().as_vec() * 40.0, up, f.x().as_vec()).unwrap(),
+        ]
+        .map(|f| {
+            scx_make::block(&f, [40.0, 40.0, 90.0].map(mm), cx)
+                .unwrap()
+                .body
+        });
+        let quarter = wedge
+            .iter()
+            .map(|w| boolean(&rod, w, BooleanOp::Intersect, cx).unwrap().body)
+            .find(|q| q.bounding_box().unwrap().max().y > 0.9 * R)
+            .unwrap();
+        let others: Vec<_> = quarter
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        remove_faces(&quarter, &others, cx).unwrap().done.body
+    });
     let b = sewn(&[part(&s, [0.0, 0.5 * PI], [0.0, H]), far]);
+    assert_eq!(b.faces().len(), 2);
     let e = [edge_through(&b, on(&s, 0.0, 5.0))];
-    let area = (PI - 0.3) * R * H;
+    let area = (PI - 0.6 + (1.0 - fmath::cos(0.6)) / lean) * R * H;
     for d in [10.0, 21.9] {
         grows(&b, &e, d, Measure::AllAlong, area + d * H);
     }
@@ -258,7 +278,12 @@ fn a_cone_a_ball_and_a_ring_of_two_faces_grow_to_a_turn_and_no_further() {
     let mid = R + 0.5 * H * t;
     let cases = [
         (&cone, [0.0, H], [mid, 0.5 * H], mid * H / fmath::cos(0.2)),
-        (&ball, [-half, half], [R, 0.0], 2.0 * R * R * fmath::sin(half)),
+        (
+            &ball,
+            [-half, half],
+            [R, 0.0],
+            2.0 * R * R * fmath::sin(half),
+        ),
         (
             &ring,
             [-half, half],

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Owing;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -30,7 +30,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, same_surface};
 
 use super::{ExtendRefusal, ExtendUnsupported, Grow, Moved, SQUARE, Turn};
-use crate::error::{LocalError, absent};
+use crate::error::LocalError;
+use crate::replace::absent;
 
 /// The most pieces one edge is cut into: a limit on the work, past which it is not settled.
 const MAX_PIECES: usize = 4096;
@@ -293,7 +294,7 @@ impl Grow<'_, '_> {
                         let (budget, stop) = (&mut *self.work.budget, self.work.stop);
                         let swept = round.sweeps(curve, *interval, turn.by.abs(), tol, || {
                             stop.check().map_err(|_| LocalError::Stopped)?;
-                            Ok(budget.charge(1)?)
+                            Ok(budget.charge(1).map_err(CurveError::Exhausted)?)
                         })?;
                         match swept {
                             Some(true) => return Err(ExtendRefusal::Wraps(e).into()),
