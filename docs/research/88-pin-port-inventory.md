@@ -175897,3 +175897,13 @@ line with a flat triangle and past its end is at its distance, where both copies
 - Not resolved: open rims, and a rim split at vertices. The same balls and cones cut in half by a plane through their axis: 192 moves on main, 38 right by half the closed form, 154 refused, none wrong.
 - Forgone: carrying the wall's net on to the crossing on the round's side, which would build the 13.
 - Tests: scx-offset `direct/rim_net.rs`. sampled: none new. retries: none. slow-downs: not measured.
+
+## PF10811 as built (2026-12-27): the volume's enclosure keeps the corners its columns drop (#1020)
+
+`scx-mass` `enclose.rs`, `patch.rs`. `merge_close` drops a column end within 8 eps of another one, and that end can be a corner of the trim. The cell over it read the formula of one side: a box of 120 was proved at 90. Each piece and strip now always keeps its joins, and a cell with one inside is taken apart there; a run one float wide is read about its start where its middle rounds onto its end.
+
+- Our own search, 4,200 boxes (degree 1 to 5, one to three groups of short spans at the ends and inside, parameters from -1 to 1e6, trims through a chart, trims whose short knots differ from the edge's): of the 3,500 without a moved pcurve main states a wrong volume for 1,746, now for none.
+- The narrow parts at a crossing of a surface's line (`slivers`) are taken off before the runs and read by the box form. That form joins the enclosures of every span the box meets (`NurbsCurve::pieces`, `hull_with`): by reading, and by 631 bodies with a corner inside such a part, near the origin and 2e4 out: none wrong, 344 of them out of a budget of 300,000. The author's proof takes this as given.
+- 148 STEP files of the repository, 609 answers: 139 files keep their bits and cells. Nine have a knot within 8 eps of another end; their enclosures overlap main's. Instructions: median +0.1%, at most +1.2%, but +9% on one elliptic ring (57,119 to 74,246 cells).
+- Open, on main too and repaired in #1029: a corner of the 3-D edge alone, and a pcurve with a moved parameter.
+- sampled: none. retries: none. slow-downs: the nine files above.
