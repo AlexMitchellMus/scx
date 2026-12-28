@@ -5,9 +5,8 @@ continuing a face round a free-form curve) their ends lie on an offset curve wit
 NURBS form, and the strip's far edge is the least-squares curve through them on the edge's own
 basis, the edge taken on more knots until that curve passes within the tolerance (the
 approximation tolerance, or a law extension's own) at six places in each span and at every
-place the rulings were classified at. The strip is exactly the ruled surface between the edge
+place the rulings were classified at, both the curve and the edge under it read against the
+body's own edge. The strip is exactly the ruled surface between the edge
 and that curve. Owed: a certified bound of the distance from the fitted curve to the rulings'
 ends over the whole edge, between those places too, or the exact image of the edge where the
-rulings make one (an affine map is already taken exactly). Whether a strip off its plane passes
-through itself is a search by samples as well (`NurbsSurface::crosses_itself`): a crossing it
-finds is proved, one it misses is not reported.
+rulings make one (an affine map is already taken exactly).

@@ -34,7 +34,7 @@
 //! | `base_curve`, `cubic_if_straight`, `without_smooth_joints`, `halved`, `halved_to` | `base_form` over [`scx_curve::Curve::nurbs_over`]; `cubic_if_straight` by exact degree elevation; `without_smooth_joints` by the certified knot removal; `follow`'s rounds and `knots_for`, by Boehm insertion |
 //! | `followed`, `far_curves` with `close`, `rational_basis` (#40705) | [`follow`] (Sampled): banded, one strip at a time, more knots beside the edge's own than elsewhere |
 //! | `far_curves` faired, `chosen`'s smoother strip where one that follows folds or crosses itself | not ported: that strip is not as wide as asked and nothing says so. Refused: [`StripRefusal::Folds`], [`StripRefusal::CrossesItself`] |
-//! | `turns_back` (#42061), `crossed_face_loops` | `follow`'s `crossing`: a flat strip's outline |
+//! | `turns_back` (#42061), `crossed_face_loops` | [`clear`]: a flat strip's rows and outline, a strip along one direction by its edge seen along it, any other by samples ([`Owed::RuledStripClear`]) |
 //! | `Joint::new`, `side`, `corner_faces`, `Strip::face`, `revolved`, `polygon`, `face_of` | `joint`, `Joint::side`, `corner_faces`, `strip_face` over the core makers (whole) |
 //! | `sheet_of` (SMLib stitching) | [`scx_stitch::stitch`] with [`Want::Sheets`] |
 //!
@@ -45,6 +45,7 @@
 //! `CLOSE_PER_SPAN`); the pin's `eps` (`1e-9 (1 + size + distance)`) is kept as its classification
 //! tolerance.
 
+mod clear;
 mod follow;
 
 use core::fmt;
@@ -669,6 +670,34 @@ enum Affine {
 }
 
 impl Affine {
+    /// Whether the map takes each reading's point to the end of its ruling within `tol`; one about
+    /// an axis is made by turning the first ruling, and each reading has to lie on that too.
+    fn holds(&self, samples: &[Reading], d: f64, tol: f64) -> bool {
+        let end = |s: &Reading| s.p + s.ruling * d;
+        let turned = match *self {
+            Self::Translate(_) => true,
+            Self::Radial { c, a, .. } => {
+                let of = |p: Point3| {
+                    let along = (p - c).dot(a);
+                    ((p - c - a * along).length(), along)
+                };
+                let off = |p: Point3, q: Point3| {
+                    let ((r, h), (s, k)) = (of(p), of(q));
+                    fmath::hypot(r - s, h - k)
+                };
+                samples.first().is_some_and(|f| {
+                    samples
+                        .iter()
+                        .all(|s| off(s.p, f.p) <= tol && off(end(s), end(f)) <= tol)
+                })
+            }
+        };
+        turned
+            && samples
+                .iter()
+                .all(|s| self.apply(s.p).distance(end(s)) <= tol)
+    }
+
     fn apply(&self, p: Point3) -> Point3 {
         match *self {
             Self::Translate(v) => p + v,
@@ -746,7 +775,23 @@ struct Sampled {
 /// ones, or [`PER_SPAN`] for each span of the face beside it where that is a net, and
 /// [`PER_SPAN`] inside each span of the edge itself where it is one, with its knots: a bend
 /// between two even places is on some span of either.
-fn watched(edge: &Edge<'_>, base: &NurbsCurve<3>, curve: &Curve) -> Vec<f64> {
+fn watched(
+    edge: &Edge<'_>,
+    base: &NurbsCurve<3>,
+    curve: &Curve,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, StripError> {
+    let beside = edge.body.face(edge.face).map_or(0, |f| match f.surface() {
+        Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
+            .map(|a| n.knot_vector(a).knots().len())
+            .iter()
+            .sum(),
+        _ => 0,
+    });
+    // the knots read, and the places listed of each and sorted
+    let listed = (1 + PER_SPAN) * (beside + base.knots().len()) + SAMPLES;
+    follow::pay_list(listed, budget, stop)?;
     let spans = |k: &KnotVector| k.breakpoints().count().saturating_sub(1);
     let face = edge.body.face(edge.face).map_or(0, |f| match f.surface() {
         Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
@@ -771,14 +816,20 @@ fn watched(edge: &Edge<'_>, base: &NurbsCurve<3>, curve: &Curve) -> Vec<f64> {
         at.sort_by(f64::total_cmp);
         at.dedup();
     }
-    at
+    Ok(at)
 }
 
+/// The rulings at the places of `watch`, and the affine map of the strip if there is one: found
+/// within `eps`, as the pin's, and kept only where it is as wide as asked, within `near`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the edge, its field, the two tolerances and the work"
+)]
 fn sampled(
     edge: &Edge<'_>,
     base: &NurbsCurve<3>,
     field: &Field,
-    eps: f64,
+    [eps, near]: [f64; 2],
     watch: &[f64],
     budget: &mut Budget,
     stop: &Stop,
@@ -796,13 +847,13 @@ fn sampled(
         samples
             .iter()
             .flat_map(|s| [s.p, s.p + s.ruling * d])
-            .all(|q| (q - first.p).dot(nn).abs() <= eps)
+            .all(|q| (q - first.p).dot(nn).abs() <= eps.min(near))
     });
     Ok(Sampled {
         first,
         last,
         planar,
-        affine: affine(&samples, d, eps),
+        affine: affine(&samples, d, eps).filter(|m| m.holds(&samples, d, near)),
     })
 }
 
@@ -841,33 +892,32 @@ fn cubic_if_straight(c: NurbsCurve<3>) -> Result<NurbsCurve<3>, StripError> {
 }
 
 /// `c` without the joints it does not need: at each interior knot repeated to its degree, one
-/// copy removed when the certified bound of the move stays within `tol` (the pin's
+/// copy removed while the certified bound of the whole move from `c` stays within `tol` (the pin's
 /// `without_smooth_joints`). A rational curve stays as it is, as the pin leaves it.
-fn without_smooth_joints(c: NurbsCurve<3>, tol: f64) -> NurbsCurve<3> {
+fn without_smooth_joints(
+    c: &NurbsCurve<3>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NurbsCurve<3>, StripError> {
+    follow::pay_list(c.knots().len(), budget, stop)?;
+    let mut curve = c.clone();
     if c.weights().is_some() {
-        return c;
+        return Ok(curve);
     }
-    let p = c.degree();
-    let d = c.domain();
-    let mut joints: Vec<f64> = Vec::new();
-    for &k in c.knots() {
-        if k > d.min()
-            && k < d.max()
-            && !joints.contains(&k)
-            && c.knot_vector().multiplicity(k) >= p
-        {
-            joints.push(k);
+    let (p, d) = (c.degree(), c.domain());
+    for (t, m) in c.knot_vector().breakpoints() {
+        if m < p || t <= d.min() || t >= d.max() {
+            continue;
         }
-    }
-    let mut curve = c;
-    for t in joints {
-        if let Ok(r) = curve.remove_knot(t, 1, tol)
+        follow::pay(1 + curve.points().len() / 64, budget, stop)?;
+        if let Ok(r) = curve.remove_knot_against(c, t, 1, tol)
             && r.removed == 1
         {
             curve = r.curve;
         }
     }
-    curve
+    Ok(curve)
 }
 
 /// The rational basis of `c` at `t` and its first two derivatives: (control point index,
@@ -1533,6 +1583,8 @@ struct Plan {
     eps: f64,
     strips: Vec<Strip>,
     free: Vec<bool>,
+    /// Whether each is proved not to meet itself.
+    proved: Vec<bool>,
 }
 
 fn checked(r: &RuledStrip) -> Result<Rulings, StripError> {
@@ -1599,12 +1651,12 @@ fn planned(
     let rulings = checked(r)?;
     let d = r.distance;
     let handles = &r.handles;
-    if handles.len() > 10_000
-        || handles
-            .iter()
-            .flatten()
-            .any(|h| h.len() > 100_000 || h.iter().any(|p| !p.is_finite()))
-    {
+    if handles.len() > 10_000 || handles.iter().flatten().any(|h| h.len() > 100_000) {
+        return refused(StripRefusal::Handles { strip: 0, want: 0 });
+    }
+    let listed = handles.iter().flatten().map(Vec::len).sum::<usize>();
+    follow::pay_list(listed, budget, stop)?;
+    if handles.iter().flatten().flatten().any(|p| !p.is_finite()) {
         return refused(StripRefusal::Handles { strip: 0, want: 0 });
     }
     let size = body
@@ -1612,6 +1664,17 @@ fn planned(
         .map_or(0.0, |b| (b.max() - b.min()).length());
     // the pin's classification tolerance
     let eps = 1e-9 * (1.0 + size + d);
+    let tol = tol.unwrap_or_else(|| res.approx().mm().min(1e-3 * d));
+    // what a strip taken as exact may be off the width asked: no less than a coordinate is rounded
+    let largest = body.bounding_box().map_or(0.0, |b| {
+        let of = |p: Point3| {
+            p.to_array()
+                .into_iter()
+                .fold(0.0, |m: f64, x| m.max(x.abs()))
+        };
+        of(b.min()).max(of(b.max()))
+    });
+    let near = tol.max(32.0 * f64::EPSILON * (largest + d));
     let (chain, closed) = chain(body, edges)?;
     let n = chain.len();
     // the faces beside each chain edge, and whether each one's loop runs it the chain's way
@@ -1740,12 +1803,12 @@ fn planned(
     let mut readings = Vec::with_capacity(n);
     let mut watches = Vec::with_capacity(n);
     for (side, (form, curve, _)) in sides.iter().zip(&forms) {
-        let watch = watched(side, form, curve);
-        readings.push(sampled(side, form, &field, eps, &watch, budget, stop)?);
+        let watch = watched(side, form, curve, budget, stop)?;
+        let tols = [eps, near];
+        readings.push(sampled(side, form, &field, tols, &watch, budget, stop)?);
         watches.push(watch);
     }
     let zone = res.zone().mm();
-    let tol = tol.unwrap_or_else(|| res.approx().mm().min(1e-3 * d));
     let mut far = Vec::with_capacity(n);
     for (k, (((form, _, _), s), (side, watch))) in forms
         .iter()
@@ -1759,6 +1822,7 @@ fn planned(
             if given.is_some() {
                 return refused(StripRefusal::HandlesForExact { strip: k });
             }
+            follow::pay_list(4 * form.points().len(), budget, stop)?;
             let pts: Vec<Point3> = form
                 .points()
                 .iter()
@@ -1769,8 +1833,9 @@ fn planned(
         }
         // a free strip's far curve lies in its edge's spline space: a straight edge is taken as
         // its cubic, and an edge's joints it does not need are removed (the pin's notes)
+        follow::pay_list(form.points().len(), budget, stop)?;
         let own = cubic_if_straight(form.clone())?;
-        let needed = without_smooth_joints(own.clone(), eps);
+        let needed = without_smooth_joints(&own, eps.min(tol), budget, stop)?;
         let ends = [s.first, s.last];
         far.push(if let Some(given) = given {
             let base = follow::knots_for(&own, &needed, given.len() + 2, budget, stop)?
@@ -1790,16 +1855,18 @@ fn planned(
         } else {
             let free = follow::Free {
                 edge: side,
+                own: &own,
                 field: &field,
                 place: k,
                 ends,
                 watch,
             };
-            follow::followed(&free, &own, &needed, tol, budget, stop)?
+            follow::followed(&free, &needed, tol, budget, stop)?
         });
     }
     let mut strips = Vec::with_capacity(n);
     let mut free = Vec::with_capacity(n);
+    let mut proved = Vec::with_capacity(n);
     for (k, s) in readings.iter().enumerate() {
         let (base, top) = far
             .get(k)
@@ -1814,32 +1881,30 @@ fn planned(
             .map(|c| c.0)
             .ok_or(StripError::Refused(StripRefusal::Edges(0)))?;
         let given = handles.get(k).is_some_and(Option::is_some);
-        // Handles are the caller's own far curve: its rulings need not stand square to the edge,
-        // and what is asked of it is that the strip does not lie on itself. A far edge that is
-        // one point is the tip its rulings meet in.
-        let tip = top.points().iter().all(|p| {
-            top.points()
-                .first()
-                .is_some_and(|q| Point3::from_array(*p).distance(Point3::from_array(*q)) <= zone)
-        });
-        if !given && !tip && follow::folds(&base, &top, zone, budget, stop)? {
-            return refused(StripRefusal::Folds { strip: k });
-        }
         free.push(s.affine.is_none());
-        let strip = Strip::new(e, curve, base, top, s, d, eps);
-        // a line's strip and an arc's own ring or cone, once unfolded, cannot
-        let plain = strip.line
-            || strip.cone.is_some()
-            || matches!(
-                (&s.affine, &strip.plane),
-                (Some(Affine::Radial { .. }), Some(_))
-            );
-        if !plain {
-            let shut = strip.start.at.distance(strip.end.at) <= zone;
-            if let Some(at) = follow::crossing(&strip, shut, zone, budget, stop)? {
-                return refused(StripRefusal::CrossesItself { strip: k, at });
-            }
-        }
+        let strip = Strip::new(e, curve, base, top, s, d, eps.min(0.5 * near));
+        // Handles are the caller's own far curve: its rulings need not stand square to the edge.
+        proved.push(clear::clear(
+            &clear::Asked {
+                base: &strip.base,
+                top: &strip.top,
+                place: k,
+                along: match s.affine {
+                    Some(Affine::Translate(v)) => Some(v),
+                    _ => None,
+                },
+                given,
+                plain: strip.line
+                    || strip.cone.is_some()
+                    || matches!(
+                        (&s.affine, &strip.plane),
+                        (Some(Affine::Radial { .. }), Some(_))
+                    ),
+                zone,
+            },
+            budget,
+            stop,
+        )?);
         strips.push(strip);
     }
     Ok(Plan {
@@ -1848,6 +1913,7 @@ fn planned(
         eps,
         strips,
         free,
+        proved,
     })
 }
 
@@ -1942,6 +2008,7 @@ fn built(
         eps,
         strips,
         free,
+        proved,
     } = plan(body, edges, r, tol, cx)?;
     let rulings = checked(r)?;
     let n = chain.len();
@@ -1978,6 +2045,10 @@ fn built(
         if free.get(j).copied().unwrap_or(false) {
             // Sampled: the far edge is the pin's fit to the rulings' ends (Owed doc)
             cx.scratch.owe(Owed::RuledFarCurve, None);
+        }
+        if !proved.get(j).copied().unwrap_or(false) {
+            // Sampled: it was searched for places where it meets itself and none was found
+            cx.scratch.owe(Owed::RuledStripClear, None);
         }
     }
     for (j, jt) in joints.iter().enumerate() {

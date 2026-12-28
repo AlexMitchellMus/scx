@@ -27,7 +27,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surfacing::ruled::{
-    RuledStrip, Rulings, StripError, StripRefusal, far_handles, ruled_strip,
+    Ruled, RuledStrip, Rulings, StripError, StripRefusal, far_handles, ruled_strip,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -235,6 +235,12 @@ fn meant(d: f64, angle: f64, flip: bool, (length, turn): (f64, f64)) -> f64 {
     d * length + 0.5 * d * d * angle.to_radians().cos() * turn * side
 }
 
+/// Whether the strip carries a debt of this name.
+fn owes(s: &Ruled, name: &str) -> bool {
+    let warnings = &s.done.report.warnings;
+    warnings.iter().any(|w| format!("{w:?}").contains(name))
+}
+
 /// Off a wavy wall's top edge, on both sides, at five angles and widths from a thousandth of a
 /// millimetre up: every ruling ends where asked, to the approximation tolerance, at 4001 places,
 /// and the area is the integral's. (Main gave 156.5 for 29.3 mm2 at 0.5 wide.)
@@ -253,6 +259,9 @@ fn a_strip_off_a_wavy_edge_is_as_wide_as_asked_all_along() {
                 };
                 let s = with_cx(|cx| ruled_strip(&b, &[edge], &r, cx)).unwrap();
                 assert_eq!((s.done.body.faces().len(), s.free[0]), (1, true));
+                assert!(owes(&s, "RuledFarCurve"));
+                // flat, it is proved to lie clear of itself; leaning, it is searched
+                assert_eq!(owes(&s, "RuledStripClear"), angle != 0.0, "{d} {angle}");
                 let off = off_rulings(&s.done.body, &top, d, &off_the_wall(angle, flip));
                 assert!(off <= NEAR.min(1.1e-3 * d), "{d} {angle} {flip}: {off:e}");
                 let (got, want) = (area_of(&s.done.body), meant(d, angle, flip, measures));
@@ -704,5 +713,120 @@ fn a_flat_strip_off_an_arc_moves_its_centre() {
             matches!(e, StripError::Refused(StripRefusal::CrossesItself { .. })),
             "{end} {d}: {e}"
         );
+    }
+}
+
+/// An edge that starts and ends level, with a slope of 1/32 halfway.
+fn step() -> NurbsCurve<3> {
+    plane_curve(
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0625], [3.0, 0.0625]],
+    )
+}
+
+/// However large the body: 0.001 off the top of a wall 100 000 high the edge moved along its first
+/// ruling misses the ruling halfway by 3.124e-5, less than the pin's 1e-9 of the size, and is no
+/// answer. A strip along one direction off the same wall is that edge moved, exactly.
+#[test]
+fn a_narrow_strip_off_a_tall_wall_is_as_wide_as_asked() {
+    let foot = step();
+    for tall in [20.0, 100_000.0] {
+        let (b, face, top) = wall(&foot, tall);
+        let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+        for d in [0.001, 0.01] {
+            let made = |rulings| {
+                with_cx(|cx| ruled_strip(&b, &[edge], &strip(d, rulings, face), cx)).unwrap()
+            };
+            let s = made(Rulings::Normal);
+            assert_eq!(s.free, [true], "{tall} {d}");
+            let off = off_rulings(&s.done.body, &top, d, &off_the_wall(0.0, false));
+            assert!(off <= 1.1e-3 * d, "{tall} {d}: {off:e}");
+            let s = made(Rulings::Direction(Vec3::new(0.0, -1.0, 0.0)));
+            assert_eq!(s.free, [false], "{tall} {d}");
+            let off = off_rulings(&s.done.body, &top, d, &|_, _| Vec3::new(0.0, -1.0, 0.0));
+            assert!(off <= 1e-9, "{tall} {d}: {off:e}");
+            assert!(!owes(&s, "RuledStripClear"), "{tall} {d}");
+        }
+    }
+}
+
+/// Handles whose far edge rises all the way and stays between the strip's sides, and whose strip
+/// still folds: `x = 3u + v (9u - 27u^2 + 18u^3)`, `y = (3u^2 - 2u^3)/16 + v` is `(3/2, 331/432)`
+/// at `(1/3, 3/4)` and at `(1/2, 635/864)`. With the two handles in their order it does not, and
+/// covers 1 over the edge's 3 across.
+#[test]
+fn handles_that_fold_a_strip_inside_a_simple_outline_are_refused() {
+    let (b, face, top) = wall(&step(), 10.0);
+    let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+    let made = |xs: [f64; 2]| {
+        let r = RuledStrip {
+            flip: true,
+            handles: vec![Some(vec![
+                Point3::new(xs[0], 1.0, 10.0),
+                Point3::new(xs[1], 1.0625, 10.0),
+            ])],
+            ..strip(1.0, Rulings::Normal, face)
+        };
+        with_cx(|cx| ruled_strip(&b, &[edge], &r, cx))
+    };
+    assert_eq!(
+        made([4.0, -1.0]).unwrap_err(),
+        StripError::Refused(StripRefusal::Folds { strip: 0 })
+    );
+    let s = made([1.0, 2.0]).unwrap();
+    assert!((area_of(&s.done.body) - 3.0).abs() < 1e-6);
+    assert!(!owes(&s, "RuledStripClear"));
+    // leaning rulings that stay in order are no fold: they lean 3/2 u (1 - u) along an edge that
+    // climbs 3/8 u (1 - u), and lose the integral of the product, 9/16 of 1/30
+    let s = made([1.5, 2.5]).unwrap();
+    assert!((area_of(&s.done.body) - 2.98125).abs() < 1e-6);
+}
+
+/// `(t^2, t^3 - t, t)` for `t` in `[-2, 2]` is over itself at `t = -1` and `1`, 2 apart: a strip
+/// straight up from it passes through itself when it is higher than that, on one span or on many.
+#[test]
+fn a_strip_up_through_itself_is_refused_on_any_number_of_spans() {
+    // the blossoms of t^2, t^3 - t and t
+    let points = [[-2.0; 3], [-2.0, -2.0, 2.0], [-2.0, 2.0, 2.0], [2.0; 3]]
+        .iter()
+        .map(|[a, b, c]| {
+            let t = (a + b + c) / 3.0;
+            [(a * b + b * c + c * a) / 3.0, a * b * c - t, t]
+        })
+        .collect();
+    let knots = [[-2.0; 4], [2.0; 4]].concat();
+    let one = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+    let mut many = one.clone();
+    for k in 1..64 {
+        many = many.insert_knot(-2.0 + f64::from(k) / 16.0, 1).unwrap();
+    }
+    for edge in [one, many] {
+        let rows = edge
+            .points()
+            .iter()
+            .flat_map(|p| [*p, [p[0] + 9.0, p[1], p[2]]])
+            .collect();
+        let surface = NurbsSurface::new(
+            edge.knot_vector().clone(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(edge.points().len(), 2, rows).unwrap(),
+            None,
+        )
+        .unwrap();
+        let made = with_cx(|cx| scx_make::nurbs_sheet(surface, None, cx)).unwrap();
+        let (id, ..) = edge_on(&made.body, jet(&edge, 0.5).0);
+        let up = |d: f64| {
+            let r = strip(d, Rulings::Direction(Vec3::Z), made.faces);
+            with_cx(|cx| ruled_strip(&made.body, &[id], &r, cx))
+        };
+        let spans = edge.points().len() - 3;
+        let e = up(3.0).unwrap_err();
+        let StripError::Refused(StripRefusal::CrossesItself { strip: 0, at }) = e else {
+            panic!("{spans}: {e}")
+        };
+        assert!((at.x - 1.0).hypot(at.y) < 1e-4, "{spans}: {at:?}");
+        let s = up(1.9).unwrap();
+        assert_eq!(s.free, [false], "{spans}");
+        assert!(!owes(&s, "RuledStripClear"), "{spans}");
     }
 }
