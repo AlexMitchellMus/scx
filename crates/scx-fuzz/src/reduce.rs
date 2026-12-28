@@ -25,8 +25,11 @@ fn finding(target: Target, file: &Path) -> Result<Option<String>, String> {
             .filter(|(name, _)| !name.is_empty())
             .map(|(name, _)| Some(name.to_owned()))
             .ok_or_else(|| "replay exited 1 without naming a finding".to_owned()),
-        // Only a signal has no exit code. In particular, 2 means replay itself failed.
+        // A crash: a signal has no exit code, and where there are no signals (Windows) the code
+        // is outside what a program gives itself.
         None => Ok(Some(out.status.to_string())),
+        Some(code) if !(0..=255).contains(&code) => Ok(Some(out.status.to_string())),
+        // In particular, 2 means replay itself failed.
         Some(code) => {
             let detail = String::from_utf8_lossy(&out.stderr);
             let mut error = format!("replay exited {code}");
@@ -65,11 +68,6 @@ fn without(
 fn scratch(out: &Path) -> Result<(PathBuf, fs::File), String> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
     for n in 0..100 {
         let mut name = out.as_os_str().to_owned();
         name.push(format!(".reduce-{}-{n}", std::process::id()));

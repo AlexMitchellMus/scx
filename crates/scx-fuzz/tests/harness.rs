@@ -250,6 +250,24 @@ fn a_reduced_input_keeps_its_finding() {
     }
 }
 
+/// The output can be the input itself, and is a file like any other new one: others may read it
+/// where the user's own settings say so.
+#[test]
+fn an_input_is_reduced_in_place() {
+    let dir = dir("reduce-in-place");
+    let (file, other) = (dir.join("input.step"), dir.join("other.step"));
+    for path in [&file, &other] {
+        std::fs::write(path, "ONE;RULE;TWO").unwrap();
+    }
+    let name = file.to_str().unwrap();
+    let out = scx_fuzz(&["reduce", "trap", name, name]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "RULE");
+    let rights = |path: &Path| std::fs::metadata(path).unwrap().permissions();
+    assert_eq!(rights(&file), rights(&other));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
 /// Removing the first record leaves a different finding. It must not be accepted.
 #[test]
 fn another_finding_does_not_count() {
