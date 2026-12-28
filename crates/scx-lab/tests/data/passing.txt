@@ -228,6 +228,10 @@ scx dish_loft_rails top_knife
 scx dish_loft_rails top_knife_nurbs
 scx drafted_tray rim_chamfer
 scx drafted_tray rim_chamfer_nurbs
+scx eccentric_seal_groove bore_chamfer
+scx eccentric_seal_groove both_chamfer
+scx eccentric_seal_groove closed_chamfer
+scx eccentric_seal_groove closed_chamfer_nurbs
 scx edge_of_one_face all
 scx edge_of_one_face notch_all
 scx edge_of_one_face notch_all_half
