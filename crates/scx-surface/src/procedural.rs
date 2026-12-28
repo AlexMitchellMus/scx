@@ -300,10 +300,11 @@ pub enum ProceduralError {
     /// ([`scx_curve::OffsetError::Hermite`]), or the aim is under the rows' rounding. Its
     /// kind. Nothing falls back to another fit.
     DraftRow(scx_curve::CurveError),
-    /// A drafted wall's row at a height, close under its fold, turns tighter than the shape of a
-    /// curve of its size may (test 14's tolerance, [`scx_curve::bounded_radius_tol`]), or is not
-    /// proved not to: the wall does not fold, but an edge along the row would not be one the
-    /// body check passes. `Refused`.
+    /// A drafted wall's row at a height, close under its fold, for which the speed and the radius of
+    /// curvature the body check asks of an edge of its size (test 14's tolerance,
+    /// [`scx_curve::bounded_radius_tol`], in the box that is largest however the wall is placed) are
+    /// not established. The wall does not fold. Most such rows do turn tighter; the first of them,
+    /// just under the bound, would pass the check as they lie. `Refused`.
     TightRow {
         /// The row's height.
         height: f64,
@@ -469,7 +470,7 @@ impl fmt::Display for ProceduralError {
             Self::DraftRow(_) => f.write_str("a drafted wall's offset row has no proved fit"),
             Self::TightRow { height, least } => write!(
                 f,
-                "a drafted wall's row at height {height} mm turns tighter than {least} mm, just short of its fold"
+                "a drafted wall's row at height {height} mm, just short of its fold, is not established to turn no tighter than {least} mm and to keep its speed"
             ),
             Self::Section(cause) => write!(f, "{cause}"),
         }

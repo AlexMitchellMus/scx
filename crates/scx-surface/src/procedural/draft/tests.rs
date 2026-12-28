@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
-use super::DraftWall;
+use super::{DraftWall, ruled};
 use crate::procedural::{Definition, Fold, NetProof, Procedural, ProceduralError};
 
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
@@ -694,6 +694,64 @@ fn a_ruled_wall_is_fitted_up_to_its_fold() {
     assert!(matches!(
         at(0.501),
         Err(ProceduralError::SelfIntersecting { .. })
+    ));
+}
+
+/// Row PF7924: the size a row's turn is asked against is a bound of its diameter in one pass over its
+/// points, never under it and at most 1/200 over, whichever way it lies and wherever.
+#[test]
+fn a_rows_size_is_at_least_its_diameter_and_little_more() {
+    for turn in 0..40 {
+        let (sin, cos) = fmath::sin_cos(0.08 * f64::from(turn));
+        for (wide, far) in [(3.0, 0.0), (0.2, 1e4), (0.0, -70.0)] {
+            // a rhombus of diagonals 10 and 2 `wide`
+            let points = [[5.0, 0.0], [0.0, wide], [-5.0, 0.0], [0.0, -wide]]
+                .map(|[x, y]| [far + x * cos - y * sin, far + x * sin + y * cos]);
+            let size = ruled::across(&points);
+            assert!((10.0..10.05).contains(&size), "{turn} {wide}: {size}");
+        }
+    }
+}
+
+/// Row PF7924: a wall of many spans close to its fold is proved like any other, within the work its
+/// rows share, and a row that work does not reach is refused by name. The parabola on 512 spans,
+/// leaning to 0.99 of its least radius.
+#[test]
+fn a_dense_row_near_its_fold_is_proved_within_its_work() {
+    let spans = 512;
+    let n = f64::from(spans);
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..spans).map(|i| f64::from(i) / n));
+    knots.extend([1.0; 3]);
+    // the blossom of (2u - 1, (2u - 1)^2)
+    let points: Vec<[f64; 3]> = knots
+        .windows(4)
+        .map(|w| [2.0 * w[1] - 1.0, 2.0 * w[2] - 1.0])
+        .map(|[a, b]| [0.5 * (a + b), a * b, 0.0])
+        .take(spans as usize + 2)
+        .collect();
+    let g = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+    let w = DraftWall::new(
+        &Curve::Nurbs(Arc::new(g)),
+        ext(0.0, 1.0),
+        UP,
+        0.495,
+        ext(0.0, 1.0),
+        Length::from_mm(1e-8),
+    )
+    .unwrap();
+    assert_eq!(w.fold(), Fold::Clear);
+    let s = Procedural::new(w).unwrap();
+    assert!(s.bound() <= 1e-8, "{}", s.bound());
+
+    let row = |k: f64| {
+        let k2 = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(k2, vec![[-1.0, k], [0.0, -k], [1.0, k]], None).unwrap()
+    };
+    assert!(ruled::holds_shape(&row(1.0), 1.0, &mut 100).is_ok());
+    assert!(matches!(
+        ruled::holds_shape(&row(1.0), 1.0, &mut 1),
+        Err(ProceduralError::TightRow { height: 1.0, .. })
     ));
 }
 

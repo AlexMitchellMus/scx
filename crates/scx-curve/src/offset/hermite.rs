@@ -48,7 +48,8 @@
 //! zero (the distance passes a radius of curvature on the concave side). The distance bound does
 //! not use the factor: a caller that has proved the offset regular itself says so
 //! ([`Regular::Known`]) and has a fit right up to the fold. How the fit turns there is not in
-//! that bound; [`turns_no_tighter`] proves it of the fit itself.
+//! that bound; [`turns_no_tighter`] proves it of the stored fit itself, from its derivatives in
+//! outward rounding: halving rounded positions can lose a turn altogether.
 //!
 //! | solidcore at the pin (`nurbs::planar_offset`) | here |
 //! |---|---|
@@ -64,7 +65,8 @@
 
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::fmath::hypot;
-use scx_nurbs::bezier::{bezier_spans, elevate, product_matrix, split};
+use scx_num::interval::Ivl;
+use scx_nurbs::bezier::{bezier_spans, binomial, elevate, product_matrix, split};
 use scx_nurbs::fit::{HeldKnot, fit_shared_knots};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
@@ -300,93 +302,293 @@ fn dot_poly(a: &[P2], b: &[P2]) -> Option<Vec<f64>> {
     Some(x.iter().zip(&y).map(|(p, q)| p + q).collect())
 }
 
-/// Whether the offset by `d` of the piece with the hodographs `b1`, `b2` and `s = |B'|^2` is
-/// proved regular from its coefficients as they are: `1 + d c / |B'|^3 >= MIN_SPEED_RATIO`,
-/// `c = B' x B''`. Where `d c >= 0` it is at least 1; elsewhere `(1 - m)^2 s^3 - d^2 c^2 > 0`
-/// proves it.
-fn is_regular(b1: &[P2], b2: &[P2], s: &[f64], d: f64) -> Option<bool> {
-    let c = cross_poly(b1, b2).unwrap_or_else(|| vec![0.0]);
-    if coeff_min(&scale(&c, d)) >= 0.0 {
-        return Some(true);
+/// A polynomial's coefficients in the Bernstein form, enclosed, each times its binomial: a product
+/// is then the plain convolution, by whole numbers alone, and the signs are the coefficients'.
+type Scaled = Vec<Ivl>;
+
+/// One span of a curve by its derivatives `C'` and `C''` in the curve's own parameter: their Bezier
+/// coefficients over the span, enclosed. Halving halves these. The positions are never halved:
+/// far from the origin the rounding of a halved position is more than a short span's turn, and
+/// what is differentiated from it need not hold the curve's (row `PF7924`).
+struct Bends {
+    d1: Vec<[Ivl; 2]>,
+    d2: Vec<[Ivl; 2]>,
+}
+
+/// The enclosed combination `(x a + y b) / (a + b)`, the point itself where the other's weight is
+/// exactly 0.
+fn between(x: [Ivl; 2], a: Ivl, y: [Ivl; 2], b: Ivl) -> [Ivl; 2] {
+    let zero = Ivl::from(0.0);
+    if b == zero {
+        return x;
     }
-    let m = 1.0 - MIN_SPEED_RATIO;
-    above(s, m * m, &c, d * d)
+    if a == zero {
+        return y;
+    }
+    let whole = a.add_ulp(b);
+    [0, 1].map(|i: usize| match (x.get(i), y.get(i)) {
+        (Some(x), Some(y)) => x.mul_ulp(a).add_ulp(y.mul_ulp(b)).div_ulp(whole),
+        _ => Ivl::whole(),
+    })
 }
 
-/// Whether `m s^3 - n c^2 > 0` is proved from its coefficients, `s` and `c` polynomials on one
-/// interval, by more than `ROUNDING` of the terms.
-fn above(s: &[f64], m: f64, c: &[f64], n: f64) -> Option<bool> {
-    let s3 = product(&product(s, s)?, s)?;
-    let c2 = product(c, c)?;
-    let lhs = scale(&s3, m);
-    let rhs = scale(&elevate_poly(&c2, s3.len().saturating_sub(c2.len()))?, n);
-    let slack = ROUNDING * coeff_max_abs(&lhs).max(coeff_max_abs(&rhs));
-    Some(coeff_min(&sub(&lhs, &rhs)) > slack)
+/// The derivative's B-spline points on one span: `ctrl` the span's `p + 1` points and `knots` the
+/// `2 p` knots about it. Each divisor is at least the span's length.
+fn derived(ctrl: &[[Ivl; 2]], knots: &[f64]) -> Vec<[Ivl; 2]> {
+    let p = ctrl.len().saturating_sub(1);
+    ctrl.windows(2)
+        .zip(knots.iter().zip(knots.iter().skip(p)))
+        .filter_map(|(w, (&t0, &t1))| {
+            let &[x, y] = w else { return None };
+            let len = Ivl::from(t1).sub_ulp(Ivl::from(t0));
+            let by = |x: Ivl, y: Ivl| Ivl::from(p as f64).mul_ulp(y.sub_ulp(x)).div_ulp(len);
+            Some([by(x[0], y[0]), by(x[1], y[1])])
+        })
+        .collect()
 }
 
-/// Whether the offset by `d` of `pieces` is close to a fold: somewhere its speed is not proved at
-/// least [`MIN_SPEED_RATIO`] of the profile's, within the splits a finished fit is proved in.
-#[must_use]
-pub fn near_fold(pieces: &[Piece], d: f64) -> bool {
-    fn clear(bz: &[P2], d: f64, depth: u32) -> bool {
-        let b1 = hodograph(bz);
-        let b2 = hodograph(&b1);
-        let Some(s) = dot_poly(&b1, &b1) else {
+/// The Bezier points over the span `[a, b]` of the B-spline points `ctrl` on it, `knots` the `2 p`
+/// knots about it: the blossom at `a` and `b` (knot insertion, enclosed).
+fn over_span(ctrl: &[[Ivl; 2]], knots: &[f64], a: f64, b: f64) -> Option<Vec<[Ivl; 2]>> {
+    let p = ctrl.len().checked_sub(1)?;
+    (0..=p)
+        .map(|m| {
+            let mut d = ctrl.to_vec();
+            for r in 1..=p {
+                let u = if r <= p - m { a } else { b };
+                d = d
+                    .windows(2)
+                    .enumerate()
+                    .map(|(j, w)| {
+                        let (&t0, &t1) = (knots.get(j + r - 1)?, knots.get(j + p)?);
+                        let &[x, y] = w else { return None };
+                        let [to, from] =
+                            [(t1, u), (u, t0)].map(|(p, q)| Ivl::from(p).sub_ulp(Ivl::from(q)));
+                        Some(between(x, to, y, from))
+                    })
+                    .collect::<Option<_>>()?;
+            }
+            d.first().copied()
+        })
+        .collect()
+}
+
+/// The span of `c` that starts at its knot `k`; `None` where the knots there are not `c`'s.
+fn bends(c: &NurbsCurve<2>, k: usize) -> Option<Bends> {
+    let p = c.degree();
+    let first = k.checked_sub(p)?;
+    let ctrl: Vec<[Ivl; 2]> = c
+        .points()
+        .get(first..=k)?
+        .iter()
+        .map(|q| q.map(Ivl::from))
+        .collect();
+    let knots = c.knots().get(first + 1..=k + p)?;
+    let (&a, &b) = (c.knots().get(k)?, c.knots().get(k + 1)?);
+    let inner = |t: &[f64]| t.get(1..t.len().saturating_sub(1)).map(<[f64]>::to_vec);
+    let q1 = derived(&ctrl, knots);
+    let k1 = inner(knots)?;
+    let d1 = over_span(&q1, &k1, a, b)?;
+    let d2 = if p < 2 {
+        vec![[Ivl::from(0.0); 2]]
+    } else {
+        over_span(&derived(&q1, &k1), &inner(&k1)?, a, b)?
+    };
+    Some(Bends { d1, d2 })
+}
+
+/// The Bezier points `c` over each half of their span, enclosed (de Casteljau at 1/2).
+fn halved(c: &[[Ivl; 2]]) -> [Vec<[Ivl; 2]>; 2] {
+    let half = Ivl::from(0.5);
+    let (mut left, mut right) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
+    let mut d = c.to_vec();
+    while let (Some(&l), Some(&r)) = (d.first(), d.last()) {
+        left.push(l);
+        right.push(r);
+        d = d
+            .windows(2)
+            .filter_map(|w| match *w {
+                [x, y] => Some([
+                    x[0].add_ulp(y[0]).mul_ulp(half),
+                    x[1].add_ulp(y[1]).mul_ulp(half),
+                ]),
+                _ => None,
+            })
+            .collect();
+    }
+    right.reverse();
+    [left, right]
+}
+
+/// The binomials of `degree`; not a number (nothing is proved with it) past the whole doubles.
+fn binomials(degree: usize) -> Vec<f64> {
+    (0..=degree)
+        .map(|i| binomial(degree, i).unwrap_or(f64::NAN))
+        .collect()
+}
+
+/// The coordinate `i` of the Bezier points `c`, [`Scaled`].
+fn scaled(c: &[[Ivl; 2]], i: usize) -> Scaled {
+    c.iter()
+        .zip(binomials(c.len().saturating_sub(1)))
+        .map(|(q, w)| {
+            q.get(i)
+                .copied()
+                .unwrap_or_else(Ivl::whole)
+                .mul_ulp(Ivl::from(w))
+        })
+        .collect()
+}
+
+fn convolved(f: &[Ivl], g: &[Ivl]) -> Scaled {
+    let mut out = vec![Ivl::from(0.0); (f.len() + g.len()).saturating_sub(1)];
+    for (i, &x) in f.iter().enumerate() {
+        for (o, &y) in out.iter_mut().skip(i).zip(g) {
+            *o = o.add_ulp(x.mul_ulp(y));
+        }
+    }
+    out
+}
+
+fn combined(f: &[Ivl], g: &[Ivl], with: fn(Ivl, Ivl) -> Ivl) -> Scaled {
+    f.iter().zip(g).map(|(&x, &y)| with(x, y)).collect()
+}
+
+/// The most spans and halves the turn proofs of one wall read together ([`near_fold`] and
+/// [`turns_no_tighter`] of both its rows): each read is a few hundred products. Reading every span
+/// of two generators and two rows on one knot vector of twice [`MAX_OFFSET_SPANS`] once takes
+/// 12 of these 32 parts, the rest is for the halves.
+pub const MAX_TURN_WORK: usize = 32 * MAX_OFFSET_SPANS;
+
+/// What a turn proof asks at every point of a curve, with `s = |C'|^2` and `c = C' x C''`:
+/// `s >= slow`, and `cube s^3 > square c^2` unless `lean c >= 0`.
+struct Ask {
+    slow: Ivl,
+    cube: Ivl,
+    square: Ivl,
+    lean: Option<f64>,
+    /// How often a span is halved at most.
+    splits: u32,
+}
+
+impl Ask {
+    /// Whether it is proved everywhere on `curve`. `left` pays one for each span prepared and one
+    /// for each span or half read, before it, and nothing is proved once it is spent.
+    fn proved(&self, curve: &NurbsCurve<2>, left: &mut usize) -> bool {
+        let p = curve.degree();
+        if curve.weights().is_some() || p == 0 {
             return false;
-        };
-        is_regular(&b1, &b2, &s, d) == Some(true)
-            || depth < MAX_BOUND_SPLITS
-                && split(bz, 0.5)
-                    .is_ok_and(|(l, r)| clear(&l, d, depth + 1) && clear(&r, d, depth + 1))
+        }
+        let ends = curve.knots().windows(2).enumerate();
+        ends.skip(p)
+            .take(curve.points().len().saturating_sub(p))
+            .filter(|(_, w)| matches!(w, [a, b] if a < b))
+            .all(|(k, _)| pay(left) && bends(curve, k).is_some_and(|b| self.over(&b, 0, left)))
     }
-    !pieces.iter().all(|p| clear(&p.cps, d, 0))
+
+    /// [`Self::proved`] over one span: by its coefficients, or by those of its halves. A value at
+    /// an end that is proved not to be as asked ends it.
+    fn over(&self, b: &Bends, depth: u32, left: &mut usize) -> bool {
+        if !pay(left) {
+            return false;
+        }
+        let [x1, y1] = [0, 1].map(|i| scaled(&b.d1, i));
+        let [x2, y2] = [0, 1].map(|i| scaled(&b.d2, i));
+        let s = combined(&convolved(&x1, &x1), &convolved(&y1, &y1), Ivl::add_ulp);
+        let c = combined(&convolved(&x1, &y2), &convolved(&y1, &x2), Ivl::sub_ulp);
+        let over: Scaled = s
+            .iter()
+            .zip(binomials(s.len().saturating_sub(1)))
+            .map(|(s, w)| s.sub_ulp(self.slow.mul_ulp(Ivl::from(w))))
+            .collect();
+        let s3 = convolved(&convolved(&s, &s), &s);
+        let c2 = convolved(&c, &c);
+        // raised to the degree of `s^3`: times the powers of (1 - t) + t
+        let raise: Scaled = binomials(s3.len().saturating_sub(c2.len()))
+            .into_iter()
+            .map(Ivl::from)
+            .collect();
+        let turn: Scaled = s3
+            .iter()
+            .zip(convolved(&c2, &raise))
+            .map(|(&s3, c2)| self.cube.mul_ulp(s3).sub_ulp(self.square.mul_ulp(c2)))
+            .collect();
+        let away: Option<Scaled> = self
+            .lean
+            .map(|d| c.iter().map(|c| c.mul_ulp(Ivl::from(d))).collect());
+        // the first and the last coefficient are the values at the ends
+        let fails = |over: Option<&Ivl>, turn: Option<&Ivl>, away: Option<Option<&Ivl>>| {
+            over.is_none_or(|v| v.hi < 0.0)
+                || turn.is_none_or(|v| v.hi <= 0.0)
+                    && away.is_none_or(|v| v.is_none_or(|v| v.hi < 0.0))
+        };
+        let ends = |f: fn(&Scaled) -> Option<&Ivl>| fails(f(&over), f(&turn), away.as_ref().map(f));
+        if ends(|p| p.first()) || ends(|p| p.last()) {
+            return false;
+        }
+        let not_below = |p: &Scaled| p.iter().all(|v| v.lo >= 0.0);
+        if not_below(&over)
+            && (away.as_ref().is_some_and(not_below) || turn.iter().all(|v| v.lo > 0.0))
+        {
+            return true;
+        }
+        if depth >= self.splits {
+            return false;
+        }
+        let ([l1, r1], [l2, r2]) = (halved(&b.d1), halved(&b.d2));
+        self.over(&Bends { d1: l1, d2: l2 }, depth + 1, left)
+            && self.over(&Bends { d1: r1, d2: r2 }, depth + 1, left)
+    }
+}
+
+/// One of `left`, where there is one.
+fn pay(left: &mut usize) -> bool {
+    left.checked_sub(1).map(|l| *left = l).is_some()
+}
+
+fn squared(x: f64) -> Ivl {
+    Ivl::from(x).mul_ulp(Ivl::from(x))
+}
+
+/// Whether the offset by `d` of `profile` is close to a fold: somewhere its speed is not proved at
+/// least [`MIN_SPEED_RATIO`] of the profile's, within the splits a finished fit is proved in and
+/// the work `left` ([`MAX_TURN_WORK`]). Read from the profile's enclosed derivatives, so `false` is
+/// proved of the stored curve.
+#[must_use]
+pub fn near_fold(profile: &NurbsCurve<2>, d: f64, left: &mut usize) -> bool {
+    // 1 + d c / |B'|^3 >= m: at least 1 where d c >= 0, elsewhere (1 - m)^2 s^3 > d^2 c^2
+    let kept = Ivl::from(1.0).sub_ulp(Ivl::from(MIN_SPEED_RATIO));
+    let ask = Ask {
+        slow: Ivl::from(0.0),
+        cube: kept.mul_ulp(kept),
+        square: squared(d),
+        lean: Some(d),
+        splits: MAX_BOUND_SPLITS,
+    };
+    !ask.proved(profile, left)
 }
 
 /// The halvings of a span in which [`turns_no_tighter`] is proved: the least of a radius just
 /// above the bound is closed in on quadratically in the length.
 const MAX_TURN_SPLITS: u32 = 24;
 
-/// Whether `curve` is proved to turn nowhere within the radius `radius` and to run nowhere slower
-/// than `speed`: `|C'|^2 >= speed^2` and `|C'|^6 > radius^2 (C' x C'')^2` by their Bernstein
-/// coefficients, a span halved while they are not all above. `false` for a curve that does, one
-/// not a clamped polynomial, or one not proved within [`MAX_TURN_SPLITS`] halvings. A bound on a
-/// curve's distance from another says nothing of either.
+/// Whether `curve`, as stored, is proved to turn nowhere within the radius `radius` and to run
+/// nowhere slower than `speed`: `|C'|^2 >= speed^2` and `|C'|^6 > radius^2 (C' x C'')^2` by the
+/// Bernstein coefficients of its derivatives, enclosed from its control points and halved as
+/// derivatives, a span halved while they are not all above. `false` where that is not
+/// established: for a curve that turns tighter or runs slower, a rational one, or one not proved
+/// within [`MAX_TURN_SPLITS`] halvings or the work `left` ([`MAX_TURN_WORK`]). A bound on a curve's
+/// distance from another says nothing of either.
 #[must_use]
-pub fn turns_no_tighter(curve: &NurbsCurve<2>, radius: f64, speed: f64) -> bool {
-    // `h` the length of the whole span's parameter: `cps` is read in its own [0, 1]
-    fn clear(cps: &[P2], h: f64, radius: f64, speed: f64, depth: u32) -> bool {
-        let b1 = hodograph(cps);
-        let b2 = hodograph(&b1);
-        let Some(s) = dot_poly(&b1, &b1) else {
-            return false;
-        };
-        let least = (speed * h) * (speed * h);
-        // the end coefficients are the values there
-        let slow = |v: Option<&f64>| v.is_none_or(|v| v.is_nan() || *v < least);
-        if slow(s.first()) || slow(s.last()) {
-            return false;
-        }
-        let c = cross_poly(&b1, &b2).unwrap_or_else(|| vec![0.0]);
-        let tight = |s: Option<&f64>, c: Option<&f64>| {
-            let (Some(s), Some(c)) = (s, c) else {
-                return true;
-            };
-            s * s * s <= radius * radius * c * c
-        };
-        if tight(s.first(), c.first()) || tight(s.last(), c.last()) {
-            return false;
-        }
-        coeff_min(&s) >= least && above(&s, 1.0, &c, radius * radius) == Some(true)
-            || depth < MAX_TURN_SPLITS
-                && split(cps, 0.5).is_ok_and(|(l, r)| {
-                    clear(&l, 0.5 * h, radius, speed, depth + 1)
-                        && clear(&r, 0.5 * h, radius, speed, depth + 1)
-                })
-    }
-    pieces(curve).is_some_and(|ps| {
-        ps.iter()
-            .all(|p| clear(&p.cps, p.b - p.a, radius, speed, 0))
-    })
+pub fn turns_no_tighter(curve: &NurbsCurve<2>, radius: f64, speed: f64, left: &mut usize) -> bool {
+    let ask = Ask {
+        slow: squared(speed),
+        cube: Ivl::from(1.0),
+        square: squared(radius),
+        lean: None,
+        splits: MAX_TURN_SPLITS,
+    };
+    ask.proved(curve, left)
 }
 
 /// The proved bound of `|F - O|` for the profile piece `bz` and the fitted piece `fz`, both
@@ -427,7 +629,21 @@ fn piece_bound(
     let s = dot_poly(&b1, &b1)?;
     let s_min = coeff_min(&s);
     let s_mag = coeff_max_abs(&s);
-    let regular = known == Regular::Known || is_regular(&b1, &b2, &s, d)?;
+    // the offset regular: 1 + d c / |B'|^3 >= MIN_SPEED_RATIO, c = B' x B''. Where d c >= 0
+    // it is at least 1; elsewhere (1 - m)^2 s^3 - d^2 c^2 > 0 proves it
+    let c = cross_poly(&b1, &b2).unwrap_or_else(|| vec![0.0]);
+    let regular = known == Regular::Known || coeff_min(&scale(&c, d)) >= 0.0 || {
+        let s3 = product(&product(&s, &s)?, &s)?;
+        let c2 = product(&c, &c)?;
+        let m = (1.0 - MIN_SPEED_RATIO) * (1.0 - MIN_SPEED_RATIO);
+        let lhs = scale(&s3, m);
+        let rhs = scale(
+            &elevate_poly(&c2, s3.len().saturating_sub(c2.len()))?,
+            d * d,
+        );
+        let h = sub(&lhs, &rhs);
+        coeff_min(&h) > ROUNDING * coeff_max_abs(&lhs).max(coeff_max_abs(&rhs))
+    };
     // F on the offset's side: p d >= 0
     let side = coeff_min(&scale(&p, d)) >= 0.0;
     if !(regular && side && s_min > ROUNDING * s_mag && s_min > 0.0) {
@@ -918,25 +1134,100 @@ mod tests {
             (0.1, 1.000_001, false),
         ] {
             assert_eq!(
-                turns_no_tighter(&c, radius, speed),
+                turns_no_tighter(&c, radius, speed, &mut { MAX_TURN_WORK }),
                 holds,
                 "{radius} {speed}"
             );
         }
+        // an offset to the left, where it turns, is near its fold from nine tenths of 1/2 on
+        for (d, near) in [(-0.449, false), (-0.451, true), (5.0, false)] {
+            assert_eq!(near_fold(&c, d, &mut { MAX_TURN_WORK }), near, "{d}");
+        }
     }
 
-    /// Row PF7924: an offset is near its fold from nine tenths of the least radius on.
+    /// The quintic on `knots` with the points `(i 2^-27, up + q_i 2^-46)`: at `up` 64 the last is
+    /// one spacing of the doubles.
+    fn short_turn(knots: Vec<f64>, q: &[f64], up: f64) -> NurbsCurve<2> {
+        let [x, e] = [27_u64, 46].map(|k| 1.0 / (1_u64 << k) as f64);
+        let points = (0..)
+            .zip(q)
+            .map(|(i, q)| [f64::from(i) * x, up + q * e])
+            .collect();
+        NurbsCurve::new(KnotVector::new(5, knots).unwrap(), points, None).unwrap()
+    }
+
+    /// Row PF7924: a turn is not lost where the span is short and far from the origin. The quintic's
+    /// derivatives at 1/2 are `(5 x, 5 e)` and `(0, 15 e)` over its unit parameter, a radius of
+    /// 0.0065104 mm, its least. Halved as rounded points at 64, both halves came out with no second
+    /// derivative inside, so a radius of 0.01 was called proved, and the offset by 0.0062, at 0.048
+    /// of the profile's speed, clear of its fold. The same with 64 taken away. And over two spans,
+    /// whose knot has to be filled up: the least radius 0.0033957, turning right (a separate script,
+    /// from the B-spline's own derivatives).
     #[test]
-    fn an_offset_is_near_its_fold_from_nine_tenths_of_the_radius() {
-        let pcs = vec![Piece {
-            a: -1.0,
-            b: 1.0,
-            cps: vec![[-1.0, 1.0], [0.0, -1.0], [1.0, 1.0]],
-        }];
-        // to the left, where the parabola turns: a negative distance
-        assert!(!near_fold(&pcs, -0.449));
-        assert!(near_fold(&pcs, -0.451));
-        assert!(!near_fold(&pcs, 5.0));
+    fn a_short_turn_far_from_the_origin_is_not_lost() {
+        let h = 1.0 / f64::from(1 << 20);
+        let one = [vec![0.0; 6], vec![h; 6]].concat();
+        let two = [vec![0.0; 6], vec![0.5 * h], vec![h; 6]].concat();
+        for up in [64.0, 0.0] {
+            for (knots, q, least, side) in [
+                (
+                    &one,
+                    &[0.0, 0.0, 0.0, 1.0, 3.0, 5.0][..],
+                    0.006_510_416,
+                    -1.0,
+                ),
+                (
+                    &two,
+                    &[0.0, 0.0, 0.0, 1.0, 3.0, 5.0, 5.0][..],
+                    0.003_395_7,
+                    1.0,
+                ),
+            ] {
+                let c = short_turn(knots.clone(), q, up);
+                let turns = |r| turns_no_tighter(&c, r, 0.01, &mut { MAX_TURN_WORK });
+                assert!(!turns(0.01) && !turns(1.001 * least), "{up} {least}");
+                assert!(turns(0.999 * least), "{up} {least}");
+                let near = |d| near_fold(&c, d, &mut { MAX_TURN_WORK });
+                assert!(near(-0.0062) && near(side * 0.91 * least), "{up} {least}");
+                assert!(!near(side * 0.89 * least), "{up} {least}");
+            }
+        }
+    }
+
+    /// Row PF7924: the turn proofs pay for each span prepared and each span or half read, failed ones
+    /// too, and prove nothing once the work is spent. A row of 2,048 spans takes two each; a proof
+    /// that cannot close (the radius asked a rounding under the least) stops at its depth.
+    #[test]
+    fn the_turn_proofs_end_with_their_work() {
+        let spans = 2 * MAX_OFFSET_SPANS;
+        let n = i32::try_from(spans).unwrap();
+        let mut knots = vec![0.0; 3];
+        knots.extend((1..n).map(f64::from));
+        knots.extend([f64::from(n); 3]);
+        // the parabola y = x^2 / 2^12, its points at the knots' means
+        let at = |i: usize| 0.5 * (knots[i + 1] + knots[i + 2]);
+        let points = (0..spans + 2)
+            .map(|i| [at(i), knots[i + 1] * knots[i + 2] / 4096.0])
+            .collect();
+        let c = NurbsCurve::new(KnotVector::new(2, knots.clone()).unwrap(), points, None).unwrap();
+        // both proofs share it
+        let mut left = 4 * spans;
+        assert!(turns_no_tighter(&c, 2000.0, 0.9, &mut left));
+        assert_eq!(left, 2 * spans);
+        assert!(!near_fold(&c, -1000.0, &mut left));
+        assert_eq!(left, 0);
+        let mut left = 4 * spans - 1;
+        assert!(turns_no_tighter(&c, 2000.0, 0.9, &mut left));
+        assert!(near_fold(&c, -1000.0, &mut left));
+        assert_eq!(left, 0);
+
+        let k = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 2.0, 2.0, 2.0]).unwrap();
+        let c = NurbsCurve::new(k, vec![[-1.0, 1.0], [0.5, -2.0], [2.0, 4.0]], None).unwrap();
+        let mut left = MAX_TURN_WORK;
+        assert!(!turns_no_tighter(&c, 0.5, 0.5, &mut left));
+        let used = MAX_TURN_WORK - left;
+        assert!((10..200).contains(&used), "{used}");
+        assert!(!turns_no_tighter(&c, 0.49, 0.5, &mut 3));
     }
 
     /// Row PF2635: a profile tangent-continuous at its knot (one derivative there) but with

@@ -2027,12 +2027,13 @@ fn a_cubics_wall_folding_at_its_smooth_joints_is_refused_at_the_height_it_folds(
 /// Row `PF8931`: up to the height where it folds the wall is drafted as at any other, also where
 /// its top's offset is within a tenth of the least radius, where the speed of that row falls
 /// under what its fit used to ask (a `Defect` at 6.9 to 7.6 for 0.05 rad, 4 to 4.38 for 0.087).
+/// 4.361 is close under the first height refused `Rim`, 4.3622 (below).
 #[test]
 fn a_cubics_wall_just_short_of_its_fold_builds() {
     let r = region(folding_spline(), vec![]);
     for (draft, heights) in [
         (0.05_f64, [5.0, 6.9, 7.25, 7.6]),
-        (0.087, [3.0, 4.0, 4.3, 4.36]),
+        (0.087, [4.0, 4.3, 4.36, 4.361]),
     ] {
         let t = fmath::tan(draft);
         for h in heights {

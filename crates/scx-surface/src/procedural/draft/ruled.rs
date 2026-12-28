@@ -32,8 +32,8 @@
 //! fitted: a polynomial NURBS generator of degree at most the fit's, its control points within
 //! rounding of one plane square to the direction. Every other wall is fitted in two
 //! directions ([`super::fit_over`]). A wall whose fold check is clear is fitted up to its fold
-//! ([`Regular::Known`], row `PF7924`), but for the last stretch, where its row would turn tighter
-//! than the body check lets an edge ([`ProceduralError::TightRow`]). A row with no proved fit
+//! ([`Regular::Known`], row `PF7924`), but for the last stretch, where its row is not proved to turn
+//! as gently, and run as fast, as the body check asks of an edge ([`ProceduralError::TightRow`]). A row with no proved fit
 //! (too many spans, a fit not proved, an offset within [`offset_hermite::MIN_SPEED_RATIO`] of a fold where the fold check is
 //! undecided) is refused by name, [`ProceduralError::DraftRow`]; nothing falls back to the
 //! two-direction fit.
@@ -102,8 +102,8 @@ pub(super) fn polynomial(g: &NurbsCurve<3>) -> bool {
 /// # Errors
 ///
 /// [`ProceduralError::DraftRow`] for a row with no proved fit within `within` (or `within`
-/// not above the rows' rounding); [`ProceduralError::TightRow`] for a row turning too tight just
-/// short of its fold ([`holds_shape`]); [`ProceduralError::Net`] and [`ProceduralError::NotFinite`]
+/// not above the rows' rounding); [`ProceduralError::TightRow`] for a row close to its fold and
+/// not proved to turn gently enough ([`holds_shape`]); [`ProceduralError::Net`] and [`ProceduralError::NotFinite`]
 /// for a net that cannot be built or placed.
 pub(super) fn fit(
     wall: &DraftWall,
@@ -198,9 +198,11 @@ pub(super) fn fit(
     if bound.is_nan() || bound > within {
         return Err(refused(offset_hermite::Refusal::NotProved));
     }
+    // no balance reaches a wall's fit: the turn proofs of its rows share one of their own
+    let mut left = offset_hermite::MAX_TURN_WORK;
     for ((row, &d), h) in laid.iter().zip(&distances).zip([h0, h1]) {
-        if known == Regular::Known && d != 0.0 && offset_hermite::near_fold(&pieces, d) {
-            holds_shape(row, h)?;
+        if known == Regular::Known && d != 0.0 && offset_hermite::near_fold(&plane, d, &mut left) {
+            holds_shape(row, h, &mut left)?;
         }
     }
     let [lo, hi] = laid.as_slice() else {
@@ -230,27 +232,55 @@ pub(super) fn fit(
     Ok((placed, grown, Ended::Within))
 }
 
+/// The directions [`across`] measures a row's points along, over the half turn.
+const WIDTHS: u32 = 16;
+
+/// At least the diameter of `points`, and at most `1 / cos(pi / 32) = 1.0049` of it: the widest they
+/// are along [`WIDTHS`] directions, over the cosine of half the angle between two of them, which is
+/// the most the diameter's own direction is off the nearest. The rounding of a width is counted
+/// far over.
+pub(super) fn across(points: &[[f64; 2]]) -> f64 {
+    let Some(&[x0, y0]) = points.first() else {
+        return 0.0;
+    };
+    let step = core::f64::consts::PI / f64::from(WIDTHS);
+    let widest = (0..WIDTHS)
+        .map(|i| {
+            let (sin, cos) = scx_num::fmath::sin_cos(step * f64::from(i));
+            let (lo, hi) = points
+                .iter()
+                .map(|&[x, y]| (x - x0) * cos + (y - y0) * sin)
+                .fold((0.0_f64, 0.0_f64), |(lo, hi), w| (lo.min(w), hi.max(w)));
+            hi - lo
+        })
+        .fold(0.0, f64::max);
+    widest / scx_num::fmath::cos(0.5 * step) * (1.0 + offset_hermite::ROUNDING)
+}
+
 /// [`ProceduralError::TightRow`] unless `row`, the wall's at the height `h`, is proved to turn no
 /// tighter and run no slower than the body check asks of an edge along it, or of that edge's
-/// trim on a plane, however the body and the plane lie. Tests 11 to 14 read a curve against the
+/// trim on a plane, wherever a rigid placement lays them. Tests 11 to 14 read a curve against the
 /// diagonal of its box in the coordinates it is stored in. A planar set of diameter `D` is at
 /// most `D |q|` wide along an axis, `q` the axis laid in its plane, and over three axes square to
 /// each other the `|q|^2` add up to 2: the diagonal is at most `sqrt(2) D`.
+///
+/// The proof is of `row` as stored in its plane. That a placement keeps it holds in exact
+/// arithmetic: the lifted and placed net is rounded after it, which its bound of distance counts
+/// and no bound of its derivatives does.
+///
 /// Asked only of a row close to its fold ([`offset_hermite::near_fold`]), where the row's bound,
-/// one of distance, says nothing of how it turns.
-fn holds_shape(row: &NurbsCurve<2>, h: f64) -> Result<(), ProceduralError> {
-    let points = row.points();
-    let across = points
-        .iter()
-        .enumerate()
-        .flat_map(|(i, a)| points.iter().skip(i + 1).map(move |b| (a, b)))
-        .map(|(a, b)| (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]))
-        .fold(0.0, f64::max);
-    let size = (2.0 * across).sqrt();
+/// one of distance, says nothing of how it turns. `left` is the wall's
+/// ([`offset_hermite::MAX_TURN_WORK`]): a row it does not reach is refused.
+pub(super) fn holds_shape(
+    row: &NurbsCurve<2>,
+    h: f64,
+    left: &mut usize,
+) -> Result<(), ProceduralError> {
+    let size = 2f64.sqrt() * across(row.points());
     let len = row.domain().length();
     let least = bounded_radius_tol(size, len);
     let slowest = size / len / BOUNDED_SCALE_PARTS;
-    if offset_hermite::turns_no_tighter(row, least, slowest) {
+    if offset_hermite::turns_no_tighter(row, least, slowest, left) {
         Ok(())
     } else {
         Err(ProceduralError::TightRow { height: h, least })

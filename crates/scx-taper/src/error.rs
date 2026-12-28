@@ -72,8 +72,9 @@ pub enum TaperRefusal {
         radius: Length,
     },
     /// The drafted wall of a cubic or a Bézier does not fold below the span's end, but ends so
-    /// close to its fold that its top rim turns tighter than an edge of its size may
-    /// ([`scx_surface::ProceduralError::TightRow`]).
+    /// close to its fold that its top rim is not established to have the speed and the radius of
+    /// curvature an edge of its size needs ([`scx_surface::ProceduralError::TightRow`]). The bound
+    /// holds for every placement, so the lowest heights refused have rims the check would pass.
     Rim {
         /// The segment.
         segment: SegmentRef,
@@ -326,7 +327,7 @@ impl fmt::Display for TaperError {
             ),
             Self::Refused(TaperRefusal::Rim { at, .. }) => write!(
                 f,
-                "the drafted wall of a segment is so close to its fold at height {} mm that its rim turns too tight for an edge",
+                "the drafted wall of a segment is so close to its fold at height {} mm that its rim is not established to turn gently enough for an edge",
                 at.mm()
             ),
             Self::Refused(TaperRefusal::Oblique { cos }) => write!(
