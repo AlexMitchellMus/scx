@@ -551,9 +551,9 @@ fn a_wall_far_thinner_than_a_cell_stays_clear_until_it_is_fitted() -> Result<(),
 }
 
 #[test]
-fn a_fitted_wall_can_cross_itself_and_the_contact_check_finds_it() -> Result<(), MeshError> {
-    // A shell 0.001 thick on cells of 0.125. The control for the test above:
-    // there "no crossing found" may also mean that the check did not decide.
+fn a_fitted_wall_backs_off_before_it_crosses_itself() -> Result<(), MeshError> {
+    // A shell 0.001 thick on cells of 0.125. Fitted without looking at the
+    // other wall it crosses itself.
     let center = [0.11, 0.07, -0.05];
     let outer = Sphere {
         center,
@@ -567,7 +567,8 @@ fn a_fitted_wall_can_cross_itself_and_the_contact_check_finds_it() -> Result<(),
         tolerance: 0.25,
         max_cells: 100_000,
     };
-    let crosses = |fitted: bool| -> Result<bool, MeshError> {
+    // The triangles alone: unresolved cells would leave the check undecided.
+    let wall = |fitted: bool| -> Result<Mesh, MeshError> {
         let make = if fitted {
             fitted_with_budget
         } else {
@@ -575,7 +576,7 @@ fn a_fitted_wall_can_cross_itself_and_the_contact_check_finds_it() -> Result<(),
         };
         let program = [F(0), F(1), Minus];
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mesh = make(
+        let mut mesh = make(
             &[&outer, &inner],
             &program,
             DOMAIN,
@@ -583,10 +584,26 @@ fn a_fitted_wall_can_cross_itself_and_the_contact_check_finds_it() -> Result<(),
             &mut budget,
             &stop,
         )?;
-        Ok(matches!(mesh.self_contact(5_000_000)?, Contact::Found(..)))
+        mesh.unresolved.clear();
+        Ok(mesh)
     };
-    assert!(!crosses(false)?);
-    assert!(crosses(true)?);
+    let raw = wall(false)?;
+    assert_eq!(raw.self_contact(5_000_000)?, Contact::Clear);
+    let mut fitted = wall(true)?;
+    assert_ne!(raw.vertices, fitted.vertices);
+    assert_eq!(fitted.self_contact(5_000_000)?, Contact::Clear);
+    // The control: one outer vertex pushed in through the inner wall.
+    let radius = |p: Vec3| norm(sub(p, center));
+    let far = fitted
+        .vertices
+        .iter_mut()
+        .max_by(|a, b| radius(**a).total_cmp(&radius(**b)))
+        .ok_or(MeshError::InvalidInput)?;
+    for (x, c) in far.iter_mut().zip(center) {
+        *x += 0.05 * (c - *x);
+    }
+    let contact = fitted.self_contact(5_000_000)?;
+    assert!(matches!(contact, Contact::Found(..)));
     Ok(())
 }
 
