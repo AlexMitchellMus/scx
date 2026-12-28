@@ -456,6 +456,9 @@ struct Touch {
     support: FaceId,
     /// What its edge owes where the touch is not made: the meetings it stands for, and its own.
     stands_for: Vec<Unsplit>,
+    /// The rail's end it is at, where the next rail goes on: it is made only where that one finds it
+    /// too, each having read its own side (row `PF11330`).
+    joint: Option<VertexId>,
 }
 
 /// A meeting of a rail with `edge` read at samples that `edge` gets no corner for: the place and
@@ -475,6 +478,9 @@ struct EndTouches {
     taken: Vec<bool>,
     /// What is owed at a touch where the rail itself ends, which takes no hit and gets no split.
     ends_there: Vec<Unsplit>,
+    /// For each hit, the rail's own end on a vertex of the edge up to which the two are proved within
+    /// the reach, the hit's stretch and all between: samples of that stretch owe nothing.
+    proved_to: Vec<Option<Point3>>,
 }
 
 /// Row `PF11009`: a rail and the edges beside it over a stretch, no place of it read past the
@@ -778,6 +784,44 @@ fn touch_stretches(
         out.push(next);
     }
     Ok(out)
+}
+
+/// Row `PF11330`: the meeting `at` of a rail and an edge (each curve with its range, the rail's
+/// first) where one of the two is at an end of its range, with the other at the foot of that end, and
+/// the distance between them: the nearer, where both are. `None` where neither is.
+fn end_met(
+    on: [(&Curve, Extent1d); 2],
+    at: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<([f64; 2], f64)>, InsertError> {
+    let [(rail, ri), (edge, ei)] = on;
+    let [r, e] = at;
+    let mut foot = |p: Point3, c: &Curve, over: Extent1d| match c.invert_within(
+        p,
+        Some(&over),
+        budget,
+        stop,
+    ) {
+        Ok(foot) => {
+            let f = c.foot_within(&over, p, foot);
+            Ok(Some((f.at, f.distance)))
+        }
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    };
+    let mut best: Option<([f64; 2], f64)> = None;
+    if r == ri.min() || r == ri.max() {
+        best = foot(rail.point(r), edge, ei)?.map(|(to, gap)| ([r, to], gap));
+    }
+    if (e == ei.min() || e == ei.max())
+        && let Some((to, gap)) = foot(edge.point(e), rail, ri)?
+        && best.is_none_or(|b| gap < b.1)
+    {
+        best = Some(([to, e], gap));
+    }
+    Ok(best)
 }
 
 /// Row `PF8450`: whether samples alone say that the curves run together all over `on`, a stretch
@@ -27083,7 +27127,23 @@ impl Insert<'_> {
                     let stretches =
                         touch_stretches(&met.meets, &rc, (&ec, ei), reach, budget, self.stop)?;
                     for on in stretches {
-                        let Stretch { along, gap, .. } = on;
+                        let Stretch {
+                            mut along, mut gap, ..
+                        } = on;
+                        // a meeting moved to an end of either has the other's parameter still where
+                        // the two were nearest, a little along: that end's own foot tells the gap
+                        // (row PF11330)
+                        if along[0][0] == along[0][1]
+                            && !coincide(gap, &ec.point(along[1][0]))
+                            && let Some((at, to)) = end_met(
+                                [(&rc, ri), (&ec, ei)],
+                                along.map(|a| a[0]),
+                                budget,
+                                self.stop,
+                            )?
+                        {
+                            (along, gap) = (at.map(|t| [t; 2]), to);
+                        }
                         let [tr, te] = along.map(|[a, b]| 0.5 * (a + b));
                         // a stretch's gap is read at its ends; its touch is held to the
                         // coincidence where it is placed
@@ -27116,6 +27176,9 @@ impl Insert<'_> {
                 }
                 let meets = Meets::of(&hits, &rec, budget, self.stop)?;
                 let mut inside: Vec<(usize, Touch)> = Vec::new();
+                // the touches left without a corner because seven places say that the two are one from
+                // there to an end they share ([`one_to_an_end`]), by hit
+                let mut on_samples: Vec<(usize, Unsplit)> = Vec::new();
                 // row PF4241: a meeting inside both is a touch only where the rail keeps to
                 // one side of the edge on both sides of it; one it crosses leaves the face
                 for (i, h) in hits.iter().enumerate().filter(|(_, h)| h.inside) {
@@ -27193,7 +27256,8 @@ impl Insert<'_> {
                     };
                     let split = [(&rc, ri, tr), (&h.curve, h.interval, te)];
                     if let Some((end, most)) = one_to_an_end(split, within, budget, self.stop)? {
-                        self.owe_unsplit(h.edge, end, most);
+                        let (edge, gap) = (h.edge, most);
+                        on_samples.push((i, Unsplit { edge, at: end, gap }));
                         continue;
                     }
                     let touch = Touch {
@@ -27205,6 +27269,7 @@ impl Insert<'_> {
                         proved: h.proved,
                         support: face,
                         stands_for: Vec::new(),
+                        joint: None,
                     };
                     inside.push((i, touch));
                 }
@@ -27212,7 +27277,15 @@ impl Insert<'_> {
                     found: at_ends,
                     taken,
                     ends_there,
+                    proved_to,
                 } = self.touches_at_ends(r, (&rc, ri), (&hits, &meets), (face, &rec), budget)?;
+                for (i, u) in on_samples {
+                    // row PF11330: owed, but where the stretch to that end is proved after all
+                    let proved = proved_to.get(i).copied().flatten();
+                    if !proved.is_some_and(|q| coincide(q.distance(u.at), &q)) {
+                        self.owe_unsplit(u.edge, u.at, u.gap);
+                    }
+                }
                 let is_taken = |i: usize| taken.get(i) == Some(&true);
                 // a touch inside both that is one of these is taken there, once
                 found.extend(
@@ -27230,7 +27303,22 @@ impl Insert<'_> {
                 found.extend(at_ends);
             }
         }
-        for touch in found {
+        let mut joints: BTreeMap<(VertexId, FaceId), Touch> = BTreeMap::new();
+        for mut touch in found {
+            // a touch where two rails join, once each has found it: at the edge's own vertex, where
+            // either has it on its stretch
+            if let Some(v) = touch.joint {
+                let key = (v, touch.support);
+                let Some(other) = joints.remove(&key) else {
+                    joints.insert(key, touch);
+                    continue;
+                };
+                let (gap, proved) = (touch.gap.max(other.gap), touch.proved && other.proved);
+                if matches!(other.on_edge, Place::At(_)) {
+                    touch = other;
+                }
+                (touch.gap, touch.proved) = (gap, proved);
+            }
             let bad = InsertError::Loop {
                 face: touch.support,
             };
@@ -27324,8 +27412,10 @@ impl Insert<'_> {
     /// into an end, split as one inside.
     ///
     /// Only where the rail lies in the support on both sides of the place, read on the input's face
-    /// half way to the next meeting; a rail that crosses out of it there, an open rail's own end, or
-    /// two vertices that are not one point, is no touch of this kind and stays as it was.
+    /// half way to the next meeting; a rail that crosses out of it there, an open rail's own end where
+    /// no other rail goes on, or two vertices that are not one point, is no touch of this kind and
+    /// stays as it was. Where the arcs of a ring join on the touch (row `PF11330`), each reads its own
+    /// side and gives the touch, and [`Self::touch_edges_across`] makes it once both have.
     ///
     /// Gives the touches, which of the hits they take, and what is owed where the rail's own end is
     /// the touch. A touch is proved only where each of its
@@ -27374,6 +27464,7 @@ impl Insert<'_> {
             scx_num::tol::within_coincidence_tol(self.body.resolution(), gap, none, none, size)
         };
         let (mut found, mut taken) = (Vec::new(), vec![false; hits.len()]);
+        let mut proved_to = vec![None; hits.len()];
         let mut ends_there = Vec::new();
         for (k, g) in groups.iter().enumerate() {
             let mut of: Vec<&Hit> = Vec::with_capacity(g.of.len());
@@ -27428,12 +27519,46 @@ impl Insert<'_> {
                     best = Some((on, h));
                 }
             }
-            let Some(([tr, te, gap], h)) = best else {
+            // an open rail's own end on the edge, where the touch is within reach of it, or where the
+            // rail has none of its own in the stretch, which then lies past that end
+            let mut joint = None;
+            if turn.is_none() {
+                for (k, (v, at)) in ends.into_iter().zip([ri.min(), ri.max()]).enumerate() {
+                    spend(budget, self.stop)?;
+                    let Some(q) = place(v) else { continue };
+                    let near = match best {
+                        Some(([tr, ..], _)) => q.distance(point(tr)) <= reach,
+                        // a stretch's own end is read to a rounding only
+                        None => {
+                            from <= at && at <= to
+                                || [from, to].iter().any(|t| q.distance(point(*t)) <= reach)
+                        }
+                    };
+                    if !near || joint.is_some() {
+                        continue;
+                    }
+                    for &h in &of {
+                        let foot = h
+                            .curve
+                            .invert_within(q, Some(&h.interval), budget, self.stop);
+                        match foot {
+                            Ok(Inversion::Inside(f)) if coincide(f.distance, &q) => {
+                                joint = Some((k, v, q, [at, f.at, f.distance], h));
+                                break;
+                            }
+                            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let Some(([tr, te, gap], h)) = joint.map(|j| (j.3, j.4)).or(best) else {
                 continue;
             };
             let p = point(tr);
             let by = |v: &VertexId| place(*v).is_some_and(|q| q.distance(p) <= reach);
-            if turn.is_none() && ends.iter().any(by) {
+            if turn.is_none() && joint.is_none() && ends.iter().any(by) {
                 continue;
             }
             let mut read = ReadBeside {
@@ -27503,6 +27628,36 @@ impl Insert<'_> {
                     own = Some((ends[0], q, way));
                 }
             }
+            let near_end = joint.is_some();
+            // the support's vertex on the stretch may be the open rail's own end, or one with it
+            if turn.is_none()
+                && joint.is_none()
+                && let Some(q) = corner.as_ref().and_then(|c| place(c.0))
+            {
+                let on_it = |v: VertexId| place(v).filter(|p| coincide(p.distance(q), &q));
+                joint = (ends.into_iter().zip([ri.min(), ri.max()]).enumerate())
+                    .find_map(|(k, (v, at))| Some((k, v, on_it(v)?, [at, te, gap], h)));
+            }
+            if let Some((_, v, q, [at, ..], _)) = joint {
+                // the edge ends there already: there is nothing to split
+                if vertices.contains_key(&v) {
+                    if read.proved && from <= at && at <= to {
+                        for &i in &g.of {
+                            spend(budget, self.stop)?;
+                            if let Some(p) = proved_to.get_mut(i) {
+                                *p = Some(q);
+                            }
+                        }
+                    }
+                    ends_there.extend((!near_end && !read.proved).then_some(Unsplit {
+                        edge: h.edge,
+                        at: q,
+                        gap: gap.max(read.gap),
+                    }));
+                    continue;
+                }
+                own = Some((v, q, read));
+            }
             let (on_rail, on_edge, gap, way) = match (own, corner) {
                 // on the side already: the touch is there, whatever other corner is nearer
                 (Some((v, _, way)), _) if vertices.contains_key(&v) => {
@@ -27542,8 +27697,14 @@ impl Insert<'_> {
                     (Place::Split(wrapped(tr)), Place::Split(te), gap, read)
                 }
             };
+            // only the next rail knows the side past the joint
+            let past = joint.map(|j| j.0);
             let mut stays = true;
-            for t in between {
+            for (_, t) in between
+                .into_iter()
+                .enumerate()
+                .filter(|(k, _)| past != Some(*k))
+            {
                 let s = whole.surface();
                 let uv = match s.invert(point(t), None, None, budget, self.stop) {
                     Ok(inv) => inv.foot().at,
@@ -27592,6 +27753,23 @@ impl Insert<'_> {
                 Place::At(_) => true,
             };
             let made = splits(on_rail, ri) && splits(on_edge, h.interval);
+            if let Some((_, v, ..)) = joint {
+                // its hits are not taken: it is made only where the next rail finds it too
+                if made {
+                    found.push(Touch {
+                        rail: r,
+                        on_rail,
+                        edge: h.edge,
+                        on_edge,
+                        gap,
+                        proved: read.proved,
+                        support: face,
+                        stands_for: Vec::new(),
+                        joint: Some(v),
+                    });
+                }
+                continue;
+            }
             let stands_for = stands_for(&of, made, own, budget, self.stop)?;
             if !made {
                 ends_there.extend(stands_for);
@@ -27606,6 +27784,7 @@ impl Insert<'_> {
                 proved: read.proved,
                 support: face,
                 stands_for,
+                joint: None,
             });
             for &i in &g.of {
                 if let Some(t) = taken.get_mut(i) {
@@ -27617,6 +27796,7 @@ impl Insert<'_> {
             found,
             taken,
             ends_there,
+            proved_to,
         })
     }
 
@@ -27671,10 +27851,13 @@ impl Insert<'_> {
                 Err(_) => return Ok(Some(ReadBeside { gap, proved: false })),
             };
             let by = turn.unwrap_or(0.0);
+            // the vertex may be the stretch's own end, its foot a rounding outside; each piece is
+            // proved or not wherever it is cut
+            let off = |t: &f64| (t - t.clamp(a, b)).abs();
             [foot - by, foot, foot + by]
                 .into_iter()
-                .find(|t| a <= *t && *t <= b)
-                .unwrap_or(0.5 * (a + b))
+                .min_by(|s, t| off(s).total_cmp(&off(t)))
+                .map_or(0.5 * (a + b), |t| t.clamp(a, b))
         };
         let mut proved = true;
         for (h, [from, to]) in pair.into_iter().zip([[a, cut], [cut, b]]) {

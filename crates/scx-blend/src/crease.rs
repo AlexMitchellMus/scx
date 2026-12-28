@@ -1317,7 +1317,9 @@ fn walled_off(
                 Fill::Crossed(f) => Some(f),
                 Fill::Unread => None,
             };
-            if let Some(face) = face {
+            if let Some(face) = face
+                && !only_touches(body, plan, &r, tol, budget)?
+            {
                 return Ok(Some(Overflow::Off { chain, edge, face }));
             }
         }
@@ -12161,6 +12163,60 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, joins: &BTreeSet<VertexId>, t
         None if t.whole => Fill::Unread,
         _ => Fill::Walls(walls),
     }
+}
+
+/// Row `PF11330`: whether the turned round `r` is past no rim of its flat faces by the resolution or
+/// more ([`Swath::past_touching`]): a rail that touches one at the most stays on its face, and the touch is the insert's
+/// to make (`Insert::touches_at_ends`, row `PF11009`), for an arc of a ring as for a whole one. The
+/// ring kept behind such a wall would be cut along no width. `false` where a rim or an end is not read.
+///
+/// # Errors
+///
+/// A spent budget.
+fn only_touches(
+    body: &Brep,
+    plan: &Plan,
+    r: &Round,
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<bool, InsertError> {
+    let Some(t) = r.turned else {
+        return Ok(false);
+    };
+    for (f, foot) in r.faces.iter().zip(&r.feet) {
+        let Some(face) = body.face(*f) else {
+            return Ok(false);
+        };
+        let Surface::Plane(p) = face.surface() else {
+            continue;
+        };
+        if Vec3::from(p.frame().z()).cross(t.axis).length() > crate::fill_past_rim::SQUARE {
+            continue;
+        }
+        let rail = r.start + *foot;
+        let centre = t.centre + t.axis * (rail - t.centre).dot(t.axis);
+        let sweep = (!t.whole).then_some(t.sweep);
+        let Some(swath) = Swath::new(centre, t.axis, (r.start, rail), sweep, tol) else {
+            return Ok(false);
+        };
+        let (swath, true) = ends_run_out(body, plan, *f, r, &t, swath) else {
+            return Ok(false);
+        };
+        let Some(swath) = swath.past_touching() else {
+            return Ok(false);
+        };
+        for u in face.uses() {
+            budget.charge(1)?;
+            let e = u.record().edge;
+            if e == r.edge || !t.whole && at_ends(body, r, e) {
+                continue;
+            }
+            if !body.edge(e).is_some_and(|x| rim_clear(x, &swath, t.axis)) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The walls of the rims of the flat face `f` a turned round reaches (`reached`), each with what

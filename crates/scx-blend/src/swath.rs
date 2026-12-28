@@ -15,6 +15,7 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_num::fmath;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -134,6 +135,23 @@ impl Swath {
             .filter(|(from, to)| to - from < TAU);
         }
         Some(self)
+    }
+
+    /// The swath less the resolution at its two circles, not grown by it: a rim is met where the rail
+    /// is past it by the resolution or more, and one it only touches, by less, is outside. Exactly the
+    /// resolution counts as past, so the circles stand wider than that by what may hide it: the
+    /// rounding of the copies ([`rounding_of_copies`]) and the height of the longest chord that
+    /// [`Self::met`] does not read, one as long as the resolution (`tol^2 / 8 r`, taken twice). That is
+    /// 2.6e-12 of the 1e-5 at a radius of 10. `None` where nothing is left.
+    pub(crate) fn past_touching(self) -> Option<Self> {
+        let size = [self.centre.x, self.centre.y, self.centre.z]
+            .into_iter()
+            .fold(0.0_f64, |m, c| m.max(c.abs()))
+            + self.far;
+        let hidden = rounding_of_copies(size).mm() + self.tol * self.tol / (4.0 * self.near);
+        let less = 2.0 * self.tol - hidden;
+        let (near, far) = (self.near + less, self.far - less);
+        (less > 0.0 && near < far).then_some(Self { near, far, ..self })
     }
 
     /// The whole ring the swath is part of.
@@ -561,6 +579,35 @@ mod tests {
             true,
         );
         assert!(matches!(s.met(&away), Rim::Clear));
+    }
+
+    /// Row `PF11330`: a rail that touches a straight side, or is past it by less than the resolution, is
+    /// not past it; by exactly the resolution it is. The same moved away, where the sizes are read a
+    /// rounding off.
+    #[test]
+    fn past_by_the_resolution_is_past_and_by_less_is_a_touch() {
+        for off in [0.0, 37.3, 1000.7] {
+            for (past, met) in [
+                (-1e-5, false),
+                (0.0, false),
+                (8e-6, false),
+                (9.9999e-6, false),
+                (1e-5, true),
+                (1.0001e-5, true),
+                (2e-5, true),
+            ] {
+                let c = at(off, off);
+                let rail = at(off, off - 12.0 - past);
+                let s = Swath::new(c, Vec3::X, (at(off, off - 10.0), rail), None, TOL).unwrap();
+                let side = s.line(at(off - 30.0, off - 12.0), at(off + 30.0, off - 12.0));
+                let read = s.past_touching().unwrap().met(&side.unwrap());
+                assert_eq!(
+                    !matches!(read, Rim::Clear),
+                    met,
+                    "{past} at {off}: {read:?}"
+                );
+            }
+        }
     }
 
     /// Row `PF8781`: an end whose side runs from the arc straight at the axis leaves the ring

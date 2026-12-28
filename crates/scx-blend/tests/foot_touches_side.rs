@@ -12,7 +12,6 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_blend::InsertError;
 use scx_boolean::{Cut, Imprint, imprint, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
@@ -106,38 +105,37 @@ fn meetings_owed(b: &Brep) -> Vec<(Point3, f64)> {
         .collect()
 }
 
-/// Where a line on the top ends `x` beside the touches at the two sides, the ring and the side may be
-/// one from the touch to the line's end on samples alone. The body says so there, at both, where
-/// `owed`, and nowhere else.
+/// Where a line on the top ends `x` beside the touches at the two sides, the ring (radius 12) is
+/// `12 - sqrt(144 - x^2)` from the side there, 4.2e-6 at 0.01: one with it, as is all between that
+/// and the touch. The body owes nothing where that is proved. Where `owed`, one meeting there is read
+/// on samples: the body says so at both, with that gap, and nowhere else.
 fn owes_its_touches(case: &str, out: &Brep, x: f64, owed: bool) {
     let all = meetings_owed(out);
     assert_eq!(all.len(), if owed { 2 } else { 0 }, "{case}: {all:?}");
+    let sag = SIDE - (SIDE * SIDE - x * x).sqrt();
     for side in [-SIDE, SIDE] {
-        let there =
-            |(at, gap): &(Point3, f64)| at.distance(p3([x, side, 0.0])) < 1e-9 && *gap < 1e-5;
+        let there = |(at, gap): &(Point3, f64)| {
+            at.distance(p3([x, side, 0.0])) < 1e-9 && (gap - sag).abs() < 1e-9
+        };
         assert_eq!(all.iter().any(there), owed, "{case} at {side}: {all:?}");
     }
-}
-
-/// `b` with the foot at `c` rounded `r`.
-fn blended(b: &Brep, c: [f64; 2], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
-    let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let ask = scx_blend::BlendAsk {
-        edges: foot(b, c),
-        size: scx_blend::Size::Radius(mm(r)),
-        section: Section::Circle,
-    };
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend(b, &[ask], &mut cx).map(|made| made.done.body)
 }
 
 /// `b` with the foot at `c` rounded `r` in both modes: clean, one solid, `before` and the ring,
 /// within `off`. Gives the body of the last.
 fn rounded(case: &str, b: &Brep, c: [f64; 2], r: f64, before: f64, off: f64) -> Brep {
+    let picks = foot(b, c);
     let bodies = [Proofs::Prove, Proofs::Sample].map(|proofs| {
-        let made = blended(b, c, r, proofs).unwrap();
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let ask = scx_blend::BlendAsk {
+            edges: picks.clone(),
+            size: scx_blend::Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_blend::blend(b, &[ask], &mut cx).unwrap().done.body;
         sound(&format!("{case} {proofs:?}"), &made);
         let gap = vol(&made) - (before + ring(r));
         assert!(gap.abs() < off, "{case} {proofs:?}: volume off by {gap:e}");
@@ -199,8 +197,7 @@ fn the_bosss_seam_may_fall_on_the_touch() {
 }
 
 /// A line drawn on the top from side to side, at the touch and a hair beside it: the plate's sides
-/// have a vertex where it ends, and the touch takes that one. 0.01 beside it the foot is refused, as
-/// not rolling on (row `PF11330`, open), where one drawn all round the part is made.
+/// have a vertex where it ends, and the touch takes that one.
 #[test]
 fn a_line_drawn_on_the_top_may_end_at_the_touch() {
     let small = cylinder([20.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 5.0);
@@ -217,14 +214,6 @@ fn a_line_drawn_on_the_top_may_end_at_the_touch() {
             .done
             .body;
         let case = format!("a line at {x}");
-        if x == 0.01 {
-            for proofs in [Proofs::Prove, Proofs::Sample] {
-                let got = blended(&drawn, [0.0, 0.0], 2.0, proofs);
-                let refused = matches!(got, Err(InsertError::Unrolled { .. }));
-                assert!(refused, "{case} {proofs:?}: {got:?}");
-            }
-            continue;
-        }
         let out = rounded(
             &case,
             &drawn,
@@ -236,6 +225,75 @@ fn a_line_drawn_on_the_top_may_end_at_the_touch() {
         assert!(tops(&out) >= 2, "{case}");
         owes_its_touches(&case, &out, x, false);
     }
+}
+
+/// `b` with a bare vertex at each of `points`, on the edge of the top that passes there.
+fn pricked(b: &Brep, points: &[[f64; 3]]) -> Brep {
+    points.iter().fold(b.clone(), |b, &p| {
+        let (e, t) = b
+            .edges()
+            .find_map(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                let steps = |t: f64| curve.point(t).distance(p3(p));
+                let t = match curve {
+                    Curve::Line(l) => {
+                        let v = l.direction();
+                        (p3(p) - l.origin()).dot(v) / v.dot(v)
+                    }
+                    Curve::Circle(_) => (0..3)
+                        .map(|k| fmath::atan2(p[1], p[0]) - 0.6 + f64::from(k - 1) * 2.0 * PI)
+                        .find(|t| interval.contains_value(*t, 0.0) && steps(*t) < 1e-9)?,
+                    _ => return None,
+                };
+                (interval.contains_value(t, 0.0) && steps(t) < 1e-9).then_some((e.id(), t))
+            })
+            .unwrap();
+        with_cx(|cx| scx_local::split_edge(&b, e, t, cx))
+            .unwrap()
+            .done
+            .body
+    })
+}
+
+/// No line at all, but a bare vertex in the plate's sides, in the boss's foot, or in both beside
+/// each other, at and near the touch on either side of it.
+#[test]
+fn a_bare_vertex_beside_the_touch_changes_nothing() {
+    let small = cylinder([20.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 5.0);
+    let b = union(&union(&plate(SIDE), &boss([0.0, 0.0], 0.6)), &small);
+    let mut wrong = Vec::new();
+    for d in [0.0, 1e-5, 2e-5, 3e-5, 1e-4, 1e-3, 0.01, 0.05, 1.0] {
+        for x in [d, -d] {
+            let y = (BOSS * BOSS - x * x).sqrt();
+            let sides = [[x, -SIDE, 0.0], [x, SIDE, 0.0]];
+            let feet = [[x, -y, 0.0], [x, y, 0.0]];
+            let all = [sides, feet].concat();
+            for (r, on, points) in [
+                (2.0, "sides", &sides[..]),
+                (2.0, "foot", &feet[..]),
+                (2.0, "both", &all[..]),
+                (1.999_992, "foot", &feet[..]),
+                (1.999_992, "both", &all[..]),
+                (2.000_008, "both", &all[..]),
+                (2.000_008, "foot", &feet[..]),
+            ] {
+                let case = format!("{r}, {on} at {x}");
+                let off = if r == 2.0 { 1e-8 } else { 1e-6 };
+                let got = std::panic::catch_unwind(|| {
+                    let given = pricked(&b, points);
+                    let before = PLATE + POST + PI * 45.0;
+                    let out = rounded(&case, &given, [0.0, 0.0], r, before, off);
+                    assert_eq!(tops(&out), 2, "{case}");
+                });
+                if got.is_err() {
+                    wrong.push(case);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// The same line drawn all round the part, over the boss's wall and foot too, 0.01 beside the
@@ -259,7 +317,7 @@ fn a_line_drawn_round_the_part_may_end_beside_the_touch() {
             1e-8,
         );
         assert_eq!(tops(&out), 2, "{case}");
-        owes_its_touches(&case, &out, x, x != 0.0);
+        owes_its_touches(&case, &out, x, x.abs() == 0.01);
     }
 }
 
