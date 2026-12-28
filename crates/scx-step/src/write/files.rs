@@ -11,6 +11,7 @@ use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
+use scx_num::budget::Stop;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{DataSection, Exchange, FileName, Header, P21Error, Writer};
 
@@ -46,9 +47,18 @@ impl Written {
     /// The second name must be a distinct plain file name of at most 255
     /// ASCII letters, digits, dots, underscores or hyphens. It is written
     /// verbatim in every reference, without escaping or path resolution.
-    pub fn into_point_files(self, name: &str) -> Result<(File, File, Provenance), WriteError> {
-        let (file, provenance) = self.into_parts();
-        let ex = file.exchange;
+    ///
+    /// # Errors
+    ///
+    /// Those two, and [`WriteError::Cancelled`] where `stop` is set.
+    pub fn into_point_files(
+        self,
+        name: &str,
+        stop: &Stop,
+    ) -> Result<(File, File, Provenance), WriteError> {
+        let (File { exchange: ex, text }, provenance) = self.into_parts();
+        // The two files have texts of their own.
+        drop(text);
         let mut model = ex.header.file_name().unwrap_or_default();
         if name.len() > 255
             || name.ends_with('.')
@@ -66,6 +76,7 @@ impl Written {
         let (mut anchor, mut reference) = (String::new(), String::new());
         let mut left = crate::external::MAX_EXTERNAL_TEXT;
         for (id, instance) in ex.instances() {
+            stop.check().map_err(|_| WriteError::Cancelled)?;
             if let Some(label) = point_name(instance).filter(|label| label.len() <= left) {
                 left -= label.len();
                 points.push((id, instance.clone()));
@@ -86,6 +97,7 @@ impl Written {
             Exchange::new(header, DataSection::new(None, data).0)
         };
         let mut root = member(&model, local, "4;2");
+        root.anchor.clone_from(&ex.anchor);
         root.reference = Some(reference);
         name.clone_into(&mut model.name);
         let mut part = member(&model, points, "4;1");

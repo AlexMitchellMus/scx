@@ -36,7 +36,7 @@ them.
   give `external::points::Delivery::new` the root key and a map of parsed exchanges. Pass the
   exchange from `bind_points()` to `read` or `import` and keep its per-reference findings.
   `write::Written::into_point_files` writes such a pair in memory. The application chooses
-  and limits the files. A point takes its units from the representation using it.
+  and limits the files, and gives `bind_points` a budget and a stop. A point takes its units from the representation using it.
 - Tessellated shapes, kept as meshes beside the bodies.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
   PMI (dimensions, tolerances and datums).
