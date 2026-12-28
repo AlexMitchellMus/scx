@@ -278,6 +278,9 @@ pub(super) struct Stretch {
 pub(super) struct Locus {
     /// The steps of each side it was followed beside, the straight run past its end last.
     sides: [Vec<Step>; 2],
+    /// By side, how many of its first steps are straight.
+    straight: [usize; 2],
+    /// In order; none ends at a lower level than one before it.
     stretches: Vec<Stretch>,
     level: f64,
 }
@@ -290,13 +293,13 @@ impl Locus {
         if level >= self.level {
             return None;
         }
-        let s = self.stretches.iter().find(|s| level <= s.to)?;
-        let on_first = |side: &[Step], foot: usize| {
-            foot == 0 || side.iter().take(foot + 1).all(|s| s.round.is_none())
-        };
+        let s = self
+            .stretches
+            .get(self.stretches.partition_point(|s| s.to < level))?;
         let [a, b] = &self.sides;
         let [i, j] = s.feet;
-        if !(on_first(a, i) && on_first(b, j)) {
+        let [m, n] = self.straight;
+        if !((i == 0 || i < m) && (j == 0 || j < n)) {
             return None;
         }
         let [p, q] = first;
@@ -557,9 +560,13 @@ impl Corner {
                 .find(|e| e.2 && gone(e) <= near)
                 .unwrap_or(&first);
             (p, level) = (q, l);
+            // (one may end by the slack under the one before it: no level is its own)
+            let before_it = stretches
+                .last()
+                .map_or(f64::NEG_INFINITY, |s: &Stretch| s.to);
             stretches.push(Stretch {
                 feet: [i, j],
-                to: level,
+                to: level.max(before_it),
             });
             if a.along(q) >= a.length - slack {
                 i += 1;
@@ -570,8 +577,12 @@ impl Corner {
             let out = last || level > inner + slack;
             let ended = (i == before.len() && self.whole[0]) || (j == after.len() && self.whole[1]);
             if out || ended {
+                let straight = sides
+                    .each_ref()
+                    .map(|s| s.iter().take_while(|s| s.round.is_none()).count());
                 let locus = Locus {
                     sides,
+                    straight,
                     stretches,
                     level,
                 };

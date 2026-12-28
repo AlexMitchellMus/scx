@@ -130,7 +130,7 @@
 //! two mitre planes of one run meeting inside its section (a run shorter than its mitres),
 //! which SolidCraft does not check either.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{
     BooleanError, BooleanOp, Fact, Incidences, boolean_all, boolean_given_with, trim,
@@ -1108,13 +1108,28 @@ struct Section<'a> {
     x: Vec3,
     y: Vec3,
     zone: f64,
+    /// Looked at as the outline is read; once it is set what is read counts for nothing, which
+    /// [`Section::halted`] says.
+    stop: &'a Halt,
 }
 
 impl Section<'_> {
     /// How far the section reaches from `from` along `d` (SolidCraft's `reach_along`):
     /// exactly for lines, arcs and circles ([`reach`]).
     fn reach(&self, from: Point3, d: Vec3) -> f64 {
-        (self.origin - from).dot(d) + reach(self.outer, (self.x.dot(d), self.y.dot(d)), self.zone)
+        let flat = (self.x.dot(d), self.y.dot(d));
+        let most = self
+            .outer
+            .chunks(flat_loss::POLL)
+            .take_while(|_| !self.stop.is_set())
+            .map(|part| reach(part, flat, self.zone))
+            .fold(f64::MIN, f64::max);
+        (self.origin - from).dot(d) + most
+    }
+
+    /// An error once the caller has stopped: asked after the outline is read.
+    fn halted(&self) -> Result<(), MakeError> {
+        Ok(self.stop.check()?)
     }
 
     /// How far the section, placed at the start of `piece`, stands off square to it along its
@@ -1151,6 +1166,7 @@ impl Section<'_> {
         let u_span = (self.reach(m.at, axis) + self.reach(m.at, -axis)).max(0.0);
         let v_span = (self.reach(m.at, binormal) + self.reach(m.at, -binormal)).max(0.0);
         let span = (ahead + behind).max(u_span).max(v_span);
+        self.halted()?;
         Ok((behind / cos_half) * 1.1 + span * 1e-3 + self.zone)
     }
 
@@ -1239,6 +1255,7 @@ impl Section<'_> {
         let (u0, u1) = (u_min - pad_u, u_max + pad_u);
         let (v0, v1) = (v_min - pad_v, v_max + pad_v);
         let depth = n_max + pad_n;
+        self.halted()?;
         let frame =
             Frame::new(at + u * u0 + v * v0, n, u).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         let size = [
@@ -2297,6 +2314,38 @@ pub(super) fn cut_flat_wrong(
     asks: &mut Asks<'_>,
     stop: &Halt,
 ) -> Result<Told, MakeError> {
+    let Some(q) = curved(path, region, (x, y), spared, res, asks, stop)? else {
+        return Ok(Told::Right);
+    };
+    let mut pay = |work: u64| crossing::charge(asks, work, stop);
+    let told = flat_loss::told(&q.asked, q.whole, res.zone().mm(), stop, &mut pay)?;
+    Ok(if told == Told::Right && !q.unread.is_empty() {
+        Told::Unread(q.unread)
+    } else {
+        told
+    })
+}
+
+/// What [`cut_flat_wrong`] asks of a path.
+pub(super) struct Curved {
+    pub(super) asked: Vec<flat_loss::Asked>,
+    /// The corners not judged, in order.
+    pub(super) unread: Vec<usize>,
+    /// The sweep's volume but for its corners.
+    pub(super) whole: f64,
+}
+
+/// The corners of `path` as [`cut_flat_wrong`] reads them; `None` where no cut on a plane is off
+/// a curve.
+pub(super) fn curved(
+    path: &Path,
+    region: &Region,
+    (x, y): (Vec3, Vec3),
+    spared: &[usize],
+    res: Resolution,
+    asks: &mut Asks<'_>,
+    stop: &Halt,
+) -> Result<Option<Curved>, MakeError> {
     let zone = res.zone().mm();
     let mut pay = |work: u64| crossing::charge(asks, work, stop);
     let mut pieces: Vec<(Piece, f64)> = Vec::new();
@@ -2305,11 +2354,13 @@ pub(super) fn cut_flat_wrong(
         pieces.push((*p, f));
     }
     if !pieces.iter().any(|(p, _)| matches!(p, Piece::Arc { .. })) {
-        return Ok(Told::Right);
+        return Ok(None);
     }
     let Some(all) = cuts(path, res, &[], true) else {
-        return Ok(Told::Right);
+        return Ok(None);
     };
+    pay(u64::try_from(spared.len()).unwrap_or(u64::MAX))?;
+    let spared: BTreeSet<usize> = spared.iter().copied().collect();
     let edges = core::iter::once(region.outer())
         .chain(region.holes())
         .map(|l| l.segments().len())
@@ -2327,6 +2378,7 @@ pub(super) fn cut_flat_wrong(
             x: st.turn.apply(x),
             y: st.turn.apply(y),
             zone,
+            stop,
         })
     };
     // the volume but for the corners: the profile's area times the way its centroid takes
@@ -2391,8 +2443,8 @@ pub(super) fn cut_flat_wrong(
             continue;
         };
         let spare = spared.contains(&m.corner);
-        // the profile's reach is asked for a score of times
-        pay(edges.saturating_mul(20))?;
+        // two boxes, each asks for the profile's reach a score of times and three
+        pay(edges.saturating_mul(46))?;
         // the profile as the run into the corner carries it
         let (into, out) = (m.from.as_vec(), m.to.as_vec());
         let axis = into
@@ -2512,6 +2564,10 @@ pub(super) fn cut_flat_wrong(
             before.last().copied(),
             after.last().copied().and_then(after_of),
         ];
+        // the profile's reach four times for the box here, and for how far a run goes on past a
+        // corner six times: at both ends of both sides, and of every run; and the outline
+        let runs = u64::try_from(spans.len()).unwrap_or(u64::MAX);
+        pay(edges.saturating_mul(runs.saturating_mul(12).saturating_add(30)))?;
         let past = [lead(ends_at[0])?, lead(ends_at[1])?];
         // a box of a corner at `at` in this one's plane; `None` where it leans out of it
         let flat = |at: Point3, cut: &Box3| -> Option<locus::Cut> {
@@ -2601,16 +2657,15 @@ pub(super) fn cut_flat_wrong(
         let reach = [-sec.reach(m.at, -inward), sec.reach(m.at, inward)];
         let up = m.to.as_vec().cross(inward);
         let height = sec.reach(m.at, up) + sec.reach(m.at, -up);
+        sec.halted()?;
         let seen = |v: Vec3| Vec2::new(sec.x.dot(v), sec.y.dot(v));
         let level = (seen(inward), (sec.origin - m.at).dot(inward));
-        let outline = flat_loss::Outline::new(region, level, seen(up), area, reach, height);
+        let outline = flat_loss::Outline::new(region, level, seen(up), reach, height, stop)?;
         let [Some(into), Some(out)] = [flat(m.at, &cuts[0]), flat(m.at, &cuts[1])] else {
             unread.push(m.corner);
             continue;
         };
         let far = [far(0)?, far(1)?];
-        // (each corner at a run's end asks for the profile's reach)
-        pay(edges.saturating_mul(u64::try_from(4 * spans.len()).unwrap_or(u64::MAX)))?;
         let runs = spans.iter().map(run).collect();
         asked.push(flat_loss::Asked {
             name: m.corner,
@@ -2624,13 +2679,14 @@ pub(super) fn cut_flat_wrong(
             corner,
         });
     }
-    let told = flat_loss::told(&asked, whole, zone, &mut pay)?;
-    Ok(if told == Told::Right && !unread.is_empty() {
-        unread.sort_unstable();
-        Told::Unread(unread)
-    } else {
-        told
-    })
+    // (a run whose far reach was read after a stop is not known: that is no answer)
+    stop.check()?;
+    unread.sort_unstable();
+    Ok(Some(Curved {
+        asked,
+        unread,
+        whole,
+    }))
 }
 
 /// Refuses by the corner's name a sweep [`cut_flat_wrong`] does not tell to be right, but for
@@ -3012,12 +3068,15 @@ fn swept(
         Profile::Region(r) => r.outer().segments(),
         Profile::Chain(c) => c.segments(),
     };
+    // (these are read whole: what they are asked is not only what [`Section::halted`] ends)
+    let going = Halt::new();
     let section = |(origin, x, y): (Point3, Vec3, Vec3)| Section {
         outer,
         origin,
         x,
         y,
         zone,
+        stop: &going,
     };
     let is_arc = |i: usize| matches!(pieces.get(i), Some((Piece::Arc { .. }, _)));
 
@@ -4874,6 +4933,42 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
 
+    /// A stop as a section of many pieces is read is the answer of what was to be read.
+    #[test]
+    fn a_stop_while_the_outline_is_read_is_no_answer() {
+        let n = 2 * flat_loss::POLL;
+        let at = |i: usize| {
+            let turn = 2.0 * core::f64::consts::PI * (i % n) as f64 / n as f64;
+            let (sin, cos) = fmath::sin_cos(turn);
+            Point2::new(cos, sin)
+        };
+        let outer: Vec<Segment> = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
+        let m = Mitre {
+            at: Point3::ORIGIN,
+            from: UnitVec3::X,
+            to: UnitVec3::Y,
+            corner: 0,
+        };
+        let stop = Halt::new();
+        let sec = Section {
+            outer: &outer,
+            origin: Point3::ORIGIN,
+            x: Vec3::Y,
+            y: Vec3::Z,
+            zone: 1e-5,
+            stop: &stop,
+        };
+        assert!((sec.reach(Point3::ORIGIN, Vec3::Y) - 1.0).abs() < 1e-5);
+        assert!(sec.lead(&m, true).is_ok() && sec.cutter(&m, true, Vec3::X, 1.0, None).is_ok());
+        stop.set();
+        for e in [
+            sec.lead(&m, true).err(),
+            sec.cutter(&m, true, Vec3::X, 1.0, None).err(),
+        ] {
+            assert!(matches!(e, Some(MakeError::Stopped(_))), "{e:?}");
+        }
+    }
+
     /// The cutter's face lies on its mitre plane, so what is a hair past the plane is a hair
     /// into the cutter: 2.5e-10 of it is lost to the coordinates' rounding on these planes some
     /// ten million mm out, and there the cutter may not rule the piece out before the section is
@@ -5043,6 +5138,7 @@ mod tests {
                 x: Vec3::Y,
                 y: Vec3::Z,
                 zone: 1e-5,
+                stop: &Halt::new(),
             };
             // the plane's normal is the box's width, the line its height
             let face = Frame::new(from + off, Vec3::X, n).unwrap();
@@ -5071,6 +5167,7 @@ mod tests {
             x: Vec3::new(-sin, cos, 0.0),
             y: Vec3::Z,
             zone: 1e-5,
+            stop: &Halt::new(),
         };
         let line = Piece::Line {
             from: Point3::ORIGIN,

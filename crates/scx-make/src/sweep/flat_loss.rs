@@ -16,9 +16,10 @@
 //!   their places at the two ends of a slab hold those between, and with them the angles and
 //!   the slope of the difference. What a cutter takes of an arc that comes back past the plane
 //!   is held the same way. Nothing is taken off for what the other run may hold of it.
-//! - **In the plane**, a profile that fills the box round it (its area says so) and holds the
+//! - **In the plane**, a profile that fills the box round it but for [`FILLS`] of it and holds the
 //!   path or lies outside the corner. There a point of the corner's plane is in a run's
-//!   sweep or not, at every height alike. Each side's band is divided in cells, and a cell is
+//!   sweep or not, at every height alike; what the profile leaves out of its box, all along the
+//!   runs, is counted as lost. Each side's band is divided in cells, and a cell is
 //!   settled where the distances from its middle, a cell's radius to either side, put the whole
 //!   of it in what is left of the other side's run or of the next one's past that
 //!   ([`InPlane::held`]), or of any run of the path, if it has no more than [`PIECES`] pieces
@@ -41,6 +42,7 @@ use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::BinaryHeap;
 
+use scx_num::budget::{Stop, Stopped};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Vec2;
@@ -59,8 +61,12 @@ const STEPS: usize = 1 << 14;
 /// What some dozens of floating point operations may be off by, of the greatest size in them.
 const ROUND: f64 = 1e-14;
 
-/// How much of the box round it a profile may leave out and still fill it.
+/// How much of the box round it a profile may leave out and still be read as the box; what it
+/// leaves out is then counted as lost ([`InPlane::missed`]).
 const FILLS: f64 = 1e-9;
+
+/// The pieces of a profile read between two looks at whether to stop.
+pub(super) const POLL: usize = 1024;
 
 /// What the volume estimated from below, and sums of many parts, may be off by, of the whole.
 const SUMS: f64 = 1e-10;
@@ -215,23 +221,25 @@ pub(super) struct Outline {
     /// The levels it lies between and how high it is.
     reach: [f64; 2],
     height: f64,
-    /// Whether it fills the box of the two.
-    fills: bool,
+    /// No less than the area it leaves out of the box of the two.
+    missing: f64,
+    /// How many pieces it has.
+    pieces: usize,
     /// What an area between two levels may be off by.
     slack: f64,
 }
 
 impl Outline {
     /// `region`, whose point `q` stands at the level `level.0 . q + level.1` and the height
-    /// `up . q`; `area` its area so seen, `reach` and `height` its box.
+    /// `up . q`; `reach` and `height` its box so seen.
     pub(super) fn new(
         region: &Region,
         level: (Vec2, f64),
         up: Vec2,
-        area: f64,
         reach: [f64; 2],
         height: f64,
-    ) -> Self {
+        stop: &Stop,
+    ) -> Result<Self, Stopped> {
         let seen = |v: Vec2| Vec2::new(level.0.dot(v), up.dot(v));
         let edge = |s: &Segment| {
             let from = seen(s.start().to_vec()) + Vec2::new(level.1, 0.0);
@@ -260,50 +268,92 @@ impl Outline {
                 _ => None,
             }
         };
-        let loops: Option<Vec<Vec<Edge>>> = core::iter::once(region.outer())
-            .chain(region.holes())
-            .map(|l| l.segments().iter().map(edge).collect())
-            .collect();
         let [outer, inner] = reach;
-        let size = |e: &Edge| {
-            let all = match e {
-                Edge::Line([a, b]) => a.length() + b.length(),
-                Edge::Round { mid, c, s, .. } => mid.length() + c.length() + s.length(),
-            };
-            fmath::powi(all + level.1.abs() + outer.abs() + inner.abs(), 2)
+        let wide = inner - outer;
+        let mut loops = Some(Vec::new());
+        // what areas may be off by: of any levels, and of the whole counted from its edge
+        let (mut slack, mut off) = (0.0, 0.0);
+        let (mut pieces, mut filled) = (0, 0.0);
+        for (k, l) in core::iter::once(region.outer())
+            .chain(region.holes())
+            .enumerate()
+        {
+            pieces += l.segments().len();
+            let mut edges = Vec::new();
+            let mut area = 0.0;
+            for part in l.segments().chunks(POLL) {
+                stop.check()?;
+                for e in part.iter().map(edge) {
+                    let Some(e) = e else {
+                        loops = None;
+                        break;
+                    };
+                    let all = match e {
+                        Edge::Line([a, b]) => a.length() + b.length(),
+                        Edge::Round { mid, c, s, .. } => mid.length() + c.length() + s.length(),
+                    };
+                    let size = all + level.1.abs() + outer.abs() + inner.abs();
+                    slack += ROUND * size * size;
+                    off += ROUND
+                        * size
+                        * match e {
+                            Edge::Line(_) => wide + height,
+                            Edge::Round { .. } => size,
+                        };
+                    area += e.held(outer, inner);
+                    edges.push(e);
+                }
+                if loops.is_none() {
+                    break;
+                }
+            }
+            filled += if k == 0 { area.abs() } else { -area.abs() };
+            if let Some(loops) = &mut loops {
+                loops.push(edges);
+            }
+        }
+        // (also where the reading ended early)
+        stop.check()?;
+        let missing = if loops.is_some() {
+            (wide * height - filled).max(0.0) + off
+        } else {
+            f64::INFINITY
         };
-        let slack = ROUND * loops.iter().flatten().flatten().map(size).sum::<f64>();
-        Self {
+        Ok(Self {
             loops,
             reach,
             height,
-            fills: area >= (1.0 - FILLS) * (inner - outer) * height,
+            missing,
+            pieces,
             slack,
-        }
+        })
     }
 
-    /// How many pieces it has.
-    fn len(&self) -> usize {
-        self.loops
-            .as_ref()
-            .map_or(1, |l| l.iter().map(Vec::len).sum())
+    /// Whether it is read as the box round it.
+    fn fills(&self) -> bool {
+        let [outer, inner] = self.reach;
+        self.missing <= FILLS * (inner - outer) * self.height
     }
 
     /// The area between the levels `from` and `to`: by Green's theorem the integral along the
     /// outline of the level, held to `from` and `to`, over the height.
-    fn between(&self, [from, to]: [f64; 2]) -> Between {
+    fn between(&self, [from, to]: [f64; 2], stop: &Stop) -> Result<Between, Stopped> {
         let all = Between::about((to - from) * self.height, ROUND * (to - from) * self.height);
         let Some(loops) = &self.loops else {
-            return all.hull(Between::ZERO);
+            return Ok(all.hull(Between::ZERO));
         };
         let mut area = 0.0;
         for (k, l) in loops.iter().enumerate() {
-            let one: f64 = l.iter().map(|e| e.held(from, to)).sum();
+            let mut one = 0.0;
+            for part in l.chunks(POLL) {
+                stop.check()?;
+                one += part.iter().map(|e| e.held(from, to)).sum::<f64>();
+            }
             area += if k == 0 { one.abs() } else { -one.abs() };
         }
-        Between::about(area, self.slack)
+        Ok(Between::about(area, self.slack)
             .at_least(0.0)
-            .capped(all.most)
+            .capped(all.most))
     }
 }
 
@@ -427,7 +477,7 @@ pub(super) struct Far {
 }
 
 impl Asked {
-    /// How many pieces its sides have.
+    /// How many pieces its sides and the path's runs have.
     fn steps(&self) -> usize {
         let runs = self.runs.iter().flatten().map(|r| 3 * r.steps.len() + 2);
         self.corner.sides.iter().map(Vec::len).sum::<usize>() + runs.sum::<usize>()
@@ -490,6 +540,7 @@ struct ByLevel<'a> {
     own: [f64; 2],
     /// The angle between each side and the plane at the corner.
     half: Between,
+    stop: &'a Stop,
 }
 
 /// A part of what is read, with the loss it may hold.
@@ -506,6 +557,8 @@ enum What {
     /// Levels of the arc first on this side, for what the cutter takes where it comes back.
     Back(usize, [f64; 2]),
     Cell(Cell),
+    /// A bound that halving does not narrow.
+    Bound,
 }
 
 impl PartialEq for Part {
@@ -548,15 +601,25 @@ fn cot(a: Between) -> Between {
 }
 
 impl<'a> ByLevel<'a> {
-    /// `None` where the locus is not known as far in as the profile reaches.
-    fn new(asked: &'a Asked, zone: f64) -> Option<Self> {
-        let halving = asked.corner.halving()?;
+    /// `None` where the locus is not known as far in as the profile reaches, if that is over the
+    /// `zone` ([`ByLevel::strip`]).
+    fn new(asked: &'a Asked, zone: f64, stop: &'a Stop) -> Result<Option<Self>, Stopped> {
         let [_, inner] = asked.outline.reach;
-        let locus = if inner > zone {
-            Some(asked.corner.locus_to(inner, asked.past, zone)?)
+        let locus = if inner > 0.0 {
+            asked.corner.locus_to(inner, asked.past, zone)
         } else {
             None
         };
+        stop.check()?;
+        Ok(if locus.is_none() && inner > zone {
+            None
+        } else {
+            Self::on(asked, locus, stop)
+        })
+    }
+
+    fn on(asked: &'a Asked, locus: Option<Locus>, stop: &'a Stop) -> Option<Self> {
+        let halving = asked.corner.halving()?;
         let long = |side: &[Step]| side.iter().map(|s| s.length).sum::<f64>();
         let carried = |side: &[Step], past: Option<f64>| {
             let mut s = *side.first()?;
@@ -581,6 +644,7 @@ impl<'a> ByLevel<'a> {
             own: [own(a, p), own(b, q)],
             first,
             half: Between::about(half, ROUND),
+            stop,
         })
     }
 
@@ -723,56 +787,73 @@ impl<'a> ByLevel<'a> {
         .times(radius)
     }
 
-    fn slab(&self, levels: [f64; 2], feet: &[[Feet; 2]; 2]) -> Between {
+    fn slab(&self, levels: [f64; 2], feet: &[[Feet; 2]; 2]) -> Result<Between, Stopped> {
         let [p, q] = feet;
-        self.longer(levels, [p, q])
-            .size()
-            .times(self.asked.outline.between(levels))
+        let area = self.asked.outline.between(levels, self.stop)?;
+        Ok(self.longer(levels, [p, q]).size().times(area))
     }
 
-    fn taken_back(&self, side: usize, levels: [f64; 2]) -> Between {
+    fn taken_back(&self, side: usize, levels: [f64; 2]) -> Result<Between, Stopped> {
         let long = self.back(side, levels);
         if long.most <= 0.0 {
-            return Between::ZERO;
+            return Ok(Between::ZERO);
         }
-        long.times(self.asked.outline.between(levels))
+        Ok(long.times(self.asked.outline.between(levels, self.stop)?))
     }
 
-    /// The first parts to read; `None` where the feet are not known.
-    fn parts(&self, of: usize, zone: f64) -> Option<Vec<Part>> {
+    /// No less than the plane and the locus can part by between two levels, wherever the locus
+    /// runs: all the two sides' runs have there.
+    fn strip(&self, levels: [f64; 2]) -> Result<Between, Stopped> {
+        let sides = self.asked.corner.sides.iter().zip(self.asked.past);
+        let long = sides.fold(Between::ZERO, |long, (side, past)| {
+            let past = past.unwrap_or(0.0);
+            side.iter()
+                .map(|s| stretch(s, levels).times(Between::of(s.length, s.length)))
+                .fold(long.plus(Between::of(past, past)), Between::plus)
+        });
+        let area = self.asked.outline.between(levels, self.stop)?;
+        Ok(long.times(area).hull(Between::ZERO))
+    }
+
+    /// The first parts to read; `None` where the feet are not known, if the profile reaches
+    /// farther in than the `zone`.
+    fn parts(&self, of: usize, zone: f64) -> Result<Option<Vec<Part>>, Stopped> {
         let [outer, inner] = self.asked.outline.reach;
         let mut out = Vec::new();
-        if self.locus.is_some() {
-            let levels = [outer.max(0.0), inner];
-            let feet = [self.feet(levels[0])?, self.feet(inner)?];
-            out.push(Part {
-                of,
-                loss: self.slab(levels, &feet),
-                what: What::Slab(levels, feet),
-            });
+        let levels = [outer.max(0.0), inner];
+        if levels[0] < levels[1] {
+            let (loss, what) = match self.feet(levels[0]).zip(self.feet(inner)) {
+                Some((p, q)) => (self.slab(levels, &[p, q])?, What::Slab(levels, [p, q])),
+                None if inner <= zone => (self.strip(levels)?, What::Bound),
+                None => return Ok(None),
+            };
+            out.push(Part { of, what, loss });
         }
         let zero = 0.0f64.clamp(outer, inner);
         for side in 0..2 {
             for levels in [[outer, zero], [zero, inner]] {
-                if levels[1] - levels[0] > zone {
+                if levels[0] < levels[1] {
                     out.push(Part {
                         of,
-                        loss: self.taken_back(side, levels),
+                        loss: self.taken_back(side, levels)?,
                         what: What::Back(side, levels),
                     });
                 }
             }
         }
-        Some(out)
+        Ok(Some(out))
     }
 
     /// No less than the volume the corner takes of the profile's area times the path's length.
-    fn taken(&self) -> f64 {
-        if self.locus.is_none() {
-            return 0.0;
-        }
+    fn taken(&self) -> Result<f64, Stopped> {
         let [outer, inner] = self.asked.outline.reach;
         let least = outer.max(0.0);
+        if inner <= least {
+            return Ok(0.0);
+        }
+        if self.locus.is_none() {
+            return Ok(self.strip([least, inner])?.most);
+        }
         let step = (inner - least) / f64::from(COARSE);
         let mut all = Between::ZERO;
         for k in 1..=COARSE {
@@ -780,7 +861,7 @@ impl<'a> ByLevel<'a> {
             let levels = [to - step, to];
             // the feet go away from the corner: farthest at the inner level
             let Some(feet) = self.feet(to.min(inner)) else {
-                return f64::INFINITY;
+                return Ok(f64::INFINITY);
             };
             let long = self.first.iter().zip(self.own).zip(&feet).fold(
                 Between::ZERO,
@@ -789,9 +870,9 @@ impl<'a> ByLevel<'a> {
                     long.plus(foot.times(shrink(s.bend(), levels)))
                 },
             );
-            all = all.plus(long.times(self.asked.outline.between(levels)));
+            all = all.plus(long.times(self.asked.outline.between(levels, self.stop)?));
         }
-        all.most
+        Ok(all.most)
     }
 }
 
@@ -871,6 +952,16 @@ struct Band {
 }
 
 impl Band {
+    /// No less than how long it is at any of its levels.
+    fn long(&self) -> f64 {
+        let [from, to] = self.along;
+        match self.lead {
+            // straight from the plane to the corner
+            Some(lean) => lean * (-self.levels[0]).max(0.0) * (1.0 + ROUND),
+            None => (stretch(&self.step, self.levels).most * (to - from)).next_up(),
+        }
+    }
+
     /// Whether the disc of radius `e` about `p` lies past the start of the stretch, before its
     /// end, and between the levels `outer` and `inner`.
     fn lies(&self, p: Vec2, e: f64, [outer, inner]: [f64; 2]) -> [Lies; 3] {
@@ -978,6 +1069,9 @@ struct InPlane<'a> {
     runs: Vec<Option<[Vec<Band>; 3]>>,
     /// What a distance may be off by.
     slack: f64,
+    /// No less than what the runs hold less at some heights than at others: a point given to a
+    /// run is given to it at all heights, and the profile leaves out some of its box.
+    missed: f64,
 }
 
 impl<'a> InPlane<'a> {
@@ -1089,14 +1183,23 @@ impl<'a> InPlane<'a> {
             }
             Some([start, end, own().collect()])
         });
-        let runs = runs.collect();
+        let runs: Vec<Option<[Vec<Band>; 3]>> = runs.collect();
+        let (bands, next) = ([a, b], [m, n]);
+        let long: f64 = bands
+            .iter()
+            .chain(&next)
+            .chain(runs.iter().flatten().flatten())
+            .flatten()
+            .map(Band::long)
+            .sum();
         Some(Self {
             asked,
             runs,
-            bands: [a, b],
-            next: [m, n],
+            bands,
+            next,
             beyond: [p, q],
             slack: 10.0 * ROUND * size,
+            missed: long * asked.outline.missing * (1.0 + SUMS),
         })
     }
 
@@ -1333,25 +1436,37 @@ pub(super) fn told(
     corners: &[Asked],
     whole: f64,
     zone: f64,
+    stop: &Stop,
     pay: &mut dyn FnMut(u64) -> Result<(), MakeError>,
 ) -> Result<Told, MakeError> {
     let work = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     let mut readings = Vec::with_capacity(corners.len());
     let mut parts = BinaryHeap::new();
-    // the loss at each corner, and what is left of the volume where they all are cut
+    // the loss at each corner and at all, and what is left of the volume where they all are cut
     let mut lost: Vec<Between> = vec![Between::ZERO; corners.len()];
+    let mut all = Between::ZERO;
     let mut left = whole;
+    // by corner, what halving a part of it takes
+    let mut price = Vec::with_capacity(corners.len());
     for (of, asked) in corners.iter().enumerate() {
         let steps = asked.steps();
-        pay(work(steps + asked.outline.len()))?;
+        pay(work(steps.saturating_mul(2)))?;
+        let pieces = asked.outline.pieces;
         let [outer, _] = asked.outline.reach;
-        let first = if asked.outline.fills && outer <= zone {
+        // (the bands and what holds a point of them ask nothing of the least level but that it is
+        // the profile's, so one that starts a little inside is read here as well)
+        let first = if asked.outline.fills() && outer <= zone {
             let Some(r) = InPlane::new(asked, zone) else {
                 return Ok(Told::Lost(asked.name));
             };
             let cells = r.cells();
             pay(work(cells.len().saturating_mul(steps)))?;
-            let mut first = Vec::with_capacity(cells.len());
+            let mut first = Vec::with_capacity(cells.len() + 1);
+            first.push(Part {
+                of,
+                what: What::Bound,
+                loss: Between::about(0.0, r.missed),
+            });
             for c in cells {
                 let (loss, gone) = r.read(&c);
                 left -= gone;
@@ -1362,24 +1477,28 @@ pub(super) fn told(
                 });
             }
             readings.push(Reading::InPlane(r));
+            price.push(work(steps));
             first
         } else {
-            let Some(r) = ByLevel::new(asked, zone) else {
+            let Some(r) = ByLevel::new(asked, zone, stop)? else {
                 return Ok(Told::Lost(asked.name));
             };
-            pay(work(asked.outline.len()).saturating_mul(u64::from(COARSE)))?;
-            left -= r.taken();
-            let Some(first) = r.parts(of, zone) else {
+            // the slabs, and the first five parts
+            pay(work(pieces).saturating_mul(u64::from(COARSE) + 5))?;
+            left -= r.taken()?;
+            let Some(first) = r.parts(of, zone)? else {
                 return Ok(Told::Lost(asked.name));
             };
             readings.push(Reading::ByLevel(r));
+            price.push(work(pieces.saturating_mul(2)));
             first
         };
         for p in first {
             if let Some(l) = lost.get_mut(of) {
                 *l = l.plus(p.loss);
             }
-            if p.loss.doubt() > 0.0 {
+            all = all.plus(p.loss);
+            if p.loss.doubt() > 0.0 && !matches!(p.what, What::Bound) {
                 parts.push(p);
             }
         }
@@ -1392,58 +1511,59 @@ pub(super) fn told(
             .map_or(Told::Right, |(c, _)| Told::Lost(c.name))
     };
     for _ in 0..STEPS.saturating_mul(corners.len()) {
-        let all = lost.iter().fold(Between::ZERO, |a, b| a.plus(*b));
         // (a sum that is no number is no yes)
         if all.most <= FLAT_CUTS * (left - SUMS * whole) - SUMS * SUMS * whole {
             return Ok(Told::Right);
         }
         if all.least > FLAT_CUTS * whole {
-            return Ok(worst(&lost));
+            break;
         }
         let Some(part) = parts.pop() else { break };
-        let (Some(reading), Some(asked)) = (readings.get(part.of), corners.get(part.of)) else {
+        let (Some(reading), Some(asked), Some(price)) = (
+            readings.get(part.of),
+            corners.get(part.of),
+            price.get(part.of),
+        ) else {
             break;
         };
+        pay(*price)?;
         let halves = match (reading, &part.what) {
             (Reading::InPlane(r), What::Cell(c)) => {
-                pay(work(asked.steps()))?;
                 let Some(step) = r.step(c) else { break };
                 left += r.read(c).1;
                 c.halves(step).map(|c| {
                     let (loss, gone) = r.read(&c);
                     left -= gone;
-                    Some((What::Cell(c), loss))
+                    (What::Cell(c), loss)
                 })
             }
             (Reading::ByLevel(r), &What::Slab([from, to], [p, q])) => {
-                pay(work(asked.outline.len()))?;
                 let mid = 0.5 * (from + to);
-                r.feet(mid).map_or([None, None], |m| {
-                    [([from, mid], [p, m]), ([mid, to], [m, q])].map(|(l, f)| {
-                        let loss = r.slab(l, &f);
-                        Some((What::Slab(l, f), loss))
-                    })
-                })
+                // a foot not known between two that are: the corner is not told
+                let Some(m) = r.feet(mid) else {
+                    return Ok(Told::Lost(asked.name));
+                };
+                let half = |l, f| Ok::<_, Stopped>((What::Slab(l, f), r.slab(l, &f)?));
+                [half([from, mid], [p, m])?, half([mid, to], [m, q])?]
             }
             (Reading::ByLevel(r), &What::Back(side, [from, to])) => {
-                pay(work(asked.outline.len()))?;
                 let mid = 0.5 * (from + to);
-                [[from, mid], [mid, to]].map(|l| Some((What::Back(side, l), r.taken_back(side, l))))
+                let half = |l| Ok::<_, Stopped>((What::Back(side, l), r.taken_back(side, l)?));
+                [half([from, mid])?, half([mid, to])?]
             }
             _ => break,
         };
         let Some(l) = lost.get_mut(part.of) else {
             break;
         };
-        // the part's own share out of the sum, its halves' in, rounded outward as the rest
-        l.least = (l.least - part.loss.least).next_down();
-        l.most = (l.most - part.loss.most).next_up();
-        for half in halves {
-            // a foot not known between two that are: the corner is not told
-            let Some((what, loss)) = half else {
-                return Ok(Told::Lost(asked.name));
-            };
+        // the part's own share out of the sums, its halves' in, rounded outward as the rest
+        for sum in [&mut *l, &mut all] {
+            sum.least = (sum.least - part.loss.least).next_down();
+            sum.most = (sum.most - part.loss.most).next_up();
+        }
+        for (what, loss) in halves {
             *l = l.plus(loss);
+            all = all.plus(loss);
             if loss.doubt() > 0.0 {
                 parts.push(Part {
                     of: part.of,
@@ -1453,6 +1573,7 @@ pub(super) fn told(
             }
         }
     }
+    pay(work(corners.len()))?;
     Ok(worst(&lost))
 }
 
@@ -1469,9 +1590,9 @@ mod tests {
     use scx_num::vector3d::{Point3, UnitVec3, Vec3};
     use scx_planar::{Region, Segment};
 
-    use super::super::cornered::cut_flat_wrong;
+    use super::super::cornered::{Curved, curved, cut_flat_wrong};
     use super::super::walls::crossing::Asks;
-    use super::{Outline, Told};
+    use super::{FILLS, InPlane, Outline, POLL, Told, told as judge};
     use crate::error::{MakeError, Unsupported};
     use crate::frames::{Path, Piece};
 
@@ -1578,6 +1699,213 @@ mod tests {
         }
     }
 
+    /// A corner beside an arc of radius 1e-4, under a profile that reaches `inner` to the inside:
+    /// the path, and the same the other way.
+    fn small(inner: f64) -> ([Path; 2], Region) {
+        let (r, l) = (1e-4, 3e-4);
+        let arc = PI * r / 3.0;
+        let paths = [
+            path(&[(l, 0.0, FRAC_PI_2), (arc, 1.0 / r, 0.0)]),
+            path(&[(arc, 1.0 / r, FRAC_PI_2), (l, 0.0, 0.0)]),
+        ];
+        let four = [[-2e-5, 0.0], [inner, 0.0], [inner, 1e-4], [-2e-5, 9e-5]];
+        (paths, region(ring(&four), vec![]))
+    }
+
+    /// A profile that reaches in by less than the resolution loses what a larger one does: of
+    /// `x` from -9e-6 to 9e-6, 1.0968e-17 of 6.9179e-13, 1.6e-5 of the whole.
+    #[test]
+    fn a_reach_under_the_resolution_counts() {
+        let d = 9e-6;
+        let four = [[-d, 0.0], [d, 0.0], [d, 1e-4], [-d, 9e-5]];
+        let thin = region(ring(&four), vec![]);
+        for p in small(d).0 {
+            assert_eq!(told(&p, &thin), Told::Lost(0));
+        }
+        // above it, and where so little is lost that it is right
+        for (inner, want) in [
+            (3e-5, Told::Lost(0)),
+            (9e-6, Told::Lost(0)),
+            (1e-6, Told::Right),
+        ] {
+            let (paths, region) = small(inner);
+            for p in paths {
+                assert_eq!(told(&p, &region), want, "{inner}");
+            }
+        }
+    }
+
+    /// A line of 10, a corner of 150 degrees, a line of 3e-5 and an arc that leaves the plane: the
+    /// curve the runs meet on is followed 8.04e-6 in, as far as the short line's end.
+    fn not_followed() -> Path {
+        let (sin, cos) = fmath::sin_cos(5.0 * PI / 6.0);
+        let way = Vec3::new(cos, sin, 0.0);
+        let on = Point3::ORIGIN + way * 3e-5;
+        let axis = Vec3::new(sin, -cos, 0.0).normalized().unwrap();
+        let pieces = [
+            Piece::Line {
+                from: Point3::new(-10.0, 0.0, 0.0),
+                to: Point3::ORIGIN,
+            },
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: on,
+            },
+            Piece::Arc {
+                centre: on + Vec3::Z * 30.0,
+                axis,
+                start: on,
+                angle: 0.7,
+            },
+        ];
+        Path::new(&pieces, Resolution::DEFAULT).unwrap()
+    }
+
+    /// A profile that is no box, from `outer` to `inner` inside the path.
+    fn slanted(outer: f64, inner: f64) -> Region {
+        region(
+            ring(&[[outer, 0.0], [inner, 0.0], [inner, 1.0], [0.9 * outer, 1.0]]),
+            vec![],
+        )
+    }
+
+    /// Where the curve is not followed all the runs have at the levels inside is counted, 8.5e-5
+    /// here, and over the resolution the corner is not told.
+    #[test]
+    fn a_curve_not_followed_is_no_yes() {
+        for (outer, inner, want) in [
+            (-1.0, 1e-6, Told::Right),
+            (-1.0, 8.5e-6, Told::Lost(0)),
+            (-20.0, 8.5e-6, Told::Right),
+            (-20.0, 3e-5, Told::Lost(0)),
+        ] {
+            let got = told(&not_followed(), &slanted(outer, inner));
+            assert_eq!(got, want, "{outer} {inner}");
+        }
+    }
+
+    /// The corners read of `path`.
+    fn read(path: &Path, region: &Region) -> Curved {
+        let mut budget = Budget::new(u64::MAX);
+        let mut asks = Asks::new(&mut budget);
+        let (axes, res) = ((Vec3::Y, Vec3::Z), Resolution::DEFAULT);
+        curved(path, region, axes, &[], res, &mut asks, &Stop::new())
+            .unwrap()
+            .unwrap()
+    }
+
+    /// What a profile leaves out of the box it is read as is counted, all along the runs.
+    #[test]
+    fn what_a_box_leaves_out_is_counted() {
+        let c = 3e-5;
+        let cut = ring(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0 - c],
+            [1.0 - c, 1.0],
+            [0.0, 1.0],
+        ]);
+        let cut = region(cut, vec![]);
+        let q = read(&line_and_quarter()[0], &cut);
+        let asked = &q.asked[0];
+        assert!(asked.outline.fills());
+        let missing = asked.outline.missing;
+        assert!(missing >= 0.5 * c * c && missing < 0.5 * c * c + 1e-11);
+        // the line of 2000 and the arc, of 3.1 on its line and less inside
+        let missed = InPlane::new(asked, 1e-5).unwrap().missed;
+        assert!(missed >= 2003.0 * missing, "{missed}");
+        // more than that is no box
+        let c = (4.0 * FILLS).sqrt();
+        let cut = ring(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0 - c],
+            [1.0 - c, 1.0],
+            [0.0, 1.0],
+        ]);
+        let q = read(&line_and_quarter()[0], &region(cut, vec![]));
+        assert!(!q.asked[0].outline.fills());
+    }
+
+    /// A disc drawn with `n` lines.
+    fn gon(n: u32, r: f64) -> Region {
+        let points: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let (sin, cos) = fmath::sin_cos(2.0 * PI * f64::from(i) / f64::from(n));
+                [r * cos, r * sin]
+            })
+            .collect();
+        region(ring(&points), vec![])
+    }
+
+    /// A stop that comes while a profile of many pieces is read ends that reading, before more
+    /// work is asked for; also where the reading would have found nothing.
+    #[test]
+    fn a_stop_in_the_middle_of_a_reading_ends_it() {
+        let many = gon(3 * u32::try_from(POLL).unwrap(), 0.5);
+        let q = read(&line_and_quarter()[0], &many);
+        // set as the work of the `at`th step is granted
+        let late = |q: &Curved, at: usize| {
+            let (stop, mut asked) = (Stop::new(), 0);
+            let told = judge(&q.asked, q.whole, 1e-5, &stop, &mut |_| {
+                stop.check()?;
+                asked += 1;
+                if asked == at {
+                    stop.set();
+                }
+                Ok(())
+            });
+            (told, asked)
+        };
+        for at in 1..=6 {
+            let (told, asked) = late(&q, at);
+            assert!(matches!(told, Err(MakeError::Stopped(_))), "{at}: {told:?}");
+            assert_eq!(asked, at);
+        }
+        let none = read(&not_followed(), &slanted(-1.0, 3e-5));
+        assert!(matches!(late(&none, 1).0, Err(MakeError::Stopped(_))));
+
+        let set = Stop::new();
+        set.set();
+        let outline = &q.asked[0].outline;
+        assert!(outline.between([0.0, 0.1], &set).is_err());
+        let level = (Vec2::new(1.0, 0.0), 0.0);
+        let up = Vec2::new(0.0, 1.0);
+        let bent = region(
+            vec![
+                Segment::bezier(&[
+                    Point2::new(0.0, 0.0),
+                    Point2::new(0.2, -0.5),
+                    Point2::new(0.5, -0.6),
+                    Point2::new(0.8, -0.5),
+                    Point2::new(1.0, 0.0),
+                ])
+                .unwrap(),
+                Segment::line(Point2::new(1.0, 0.0), Point2::new(0.0, 0.0)),
+            ],
+            vec![],
+        );
+        for r in [&many, &bent] {
+            assert!(Outline::new(r, level, up, [0.0, 1.0], 1.0, &set).is_err());
+        }
+    }
+
+    /// Of many corners alike, each to be halved many times, a halving is paid for the same however
+    /// many there are.
+    #[test]
+    fn a_halving_is_paid_for_alike_however_many_corners_there_are() {
+        let used = |n: usize| {
+            let p = path(&vec![(4.0, 0.1, 0.3); n]);
+            let (told, used) = ask(&p, &gon(12, 0.5), u64::MAX, &Stop::new());
+            assert_eq!(told.unwrap(), Told::Right);
+            used
+        };
+        let (few, many) = (used(100), used(400));
+        // (every corner needs some halvings, of twelve pieces twice)
+        assert!(few > 100 * 12 * (46 + 30 + 37 + 48), "{few}");
+        assert!(many < 5 * few, "{many} of {few}");
+    }
+
     /// The area between two levels of a disc, a disc with a hole and a polygon, the levels
     /// between its vertices, against circular segments and trapezia.
     #[test]
@@ -1601,10 +1929,10 @@ mod tests {
         );
         let seen = |r: &Region, reach: [f64; 2], height: f64| {
             let level = (Vec2::new(1.0, 0.0), 0.0);
-            Outline::new(r, level, Vec2::new(0.0, 1.0), r.area(), reach, height)
+            Outline::new(r, level, Vec2::new(0.0, 1.0), reach, height, &Stop::new()).unwrap()
         };
         let o = seen(&ringed, [-2.0, 2.0], 4.0);
-        assert!(!o.fills);
+        assert!(!o.fills());
         for [a, b] in [
             [-2.0, 2.0],
             [1.9, 2.0],
@@ -1613,7 +1941,7 @@ mod tests {
             [0.0, 1e-3],
         ] {
             let want = segment(2.0, b) - segment(2.0, a) - segment(1.5, b) + segment(1.5, a);
-            let got = o.between([a, b]);
+            let got = o.between([a, b], &Stop::new()).unwrap();
             assert!(
                 got.least <= want + 1e-14 && got.most >= want - 1e-14,
                 "{got:?} {want}"
@@ -1625,8 +1953,8 @@ mod tests {
             vec![],
         );
         let o = seen(&leaning, [0.0, 3.0], 1.0);
-        assert!(!o.fills);
-        let got = o.between([0.25, 0.75]);
+        assert!(!o.fills());
+        let got = o.between([0.25, 0.75], &Stop::new()).unwrap();
         assert!(
             (got.most - 0.25).abs() < 1e-10 && got.least <= 0.25,
             "{got:?}"

@@ -1567,8 +1567,9 @@ pub enum WarningKind {
     /// A sweep's path corner, numbered `corner` along the path, beside an arc that bends out of
     /// the plane of the two ways there: the walls are cut on the plane halving the corner, the
     /// mitre plane, though the runs meet as far from the one as from the other on a curved
-    /// surface, so a little of the sweep near the inside of the corner may be missing (row
-    /// `PF11451`). On the body's solid region.
+    /// surface, so some of the sweep near the inside of the corner may be missing (row
+    /// `PF11451`). How much is not told, and no bound is given: it grows with the section's reach
+    /// to the inside and with the arc's bend. On the body's solid region.
     CornerCutFlat {
         /// The corner's number along the path.
         corner: usize,
