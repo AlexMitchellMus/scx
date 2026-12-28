@@ -397,7 +397,7 @@ impl Grow<'_, '_> {
             let (budget, stop) = (&mut *self.work.budget, self.work.stop);
             step(1, budget, stop)?;
             let Some(turn) = m.turn else { continue };
-            let surface = |f: FaceId| body.face(f).map(|f| f.surface());
+            let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
             let mut known = None;
             for (k, (f, sheet)) in read.iter().enumerate() {
                 step(1, budget, stop)?;
