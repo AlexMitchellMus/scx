@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
-use scx_brep::{Brep, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, EdgeShape, Face, FaceId, Loop, UseGeom};
 use scx_curve::circle_gap::distance_range;
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::{Extent3d, Hull3d};
@@ -24,7 +24,10 @@ use crate::motion::TANGENT_ANGLE;
 /// The faces of one body by their boxes: read once for every wedge of a request.
 pub struct Faces<'a> {
     body: &'a Brep,
+    /// The body's own box.
+    bounds: Option<Extent3d>,
     ids: Vec<FaceId>,
+    boxes: Vec<Extent3d>,
     /// Those without a box, which may be anywhere.
     open: Vec<FaceId>,
     tree: BoxTree<Extent3d>,
@@ -40,35 +43,85 @@ pub fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError>
     Ok(budget.charge(n as u64).map_err(CurveError::Exhausted)?)
 }
 
+/// How many knots a curve holds: none for a line or a conic.
+fn knots(curve: &Curve) -> usize {
+    match curve {
+        Curve::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    }
+}
+
+fn knots_of(on: &UseGeom) -> usize {
+    match on {
+        UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            ..
+        } => n.knots().len(),
+        UseGeom::Pcurve {
+            curve: Curve2::OnChart(c),
+            ..
+        } => knots(c.curve()),
+        _ => 0,
+    }
+}
+
+fn poles(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        _ => 0,
+    }
+}
+
 fn tick(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
     pay(1, budget, stop)
 }
 
 impl<'a> Faces<'a> {
-    /// One unit for each face.
+    /// The boxes are filled on first read, from every use, edge and vertex of the body and the
+    /// knots and poles under them. All of that is asked of `pay` before it is read, face by face,
+    /// and asked the same where the boxes are at hand already.
     ///
     /// # Errors
     ///
-    /// The stop, or the budget spent.
-    pub fn of(body: &'a Brep, budget: &mut Budget, stop: &Stop) -> Result<Self, LocalError> {
-        let (mut ids, mut open, mut boxes) = (Vec::new(), Vec::new(), Vec::new());
+    /// The first one of `pay`.
+    pub fn of<E>(body: &'a Brep, pay: &mut dyn FnMut(usize) -> Result<(), E>) -> Result<Self, E> {
+        let mut read = 0;
         for f in body.faces() {
-            tick(budget, stop)?;
-            match f.bounding_box() {
-                Some(b) => {
-                    ids.push(f.id());
-                    boxes.push(b);
-                }
-                None => open.push(f.id()),
-            }
+            pay(1 + f.loops().len())?;
+            let uses: usize = f.loops().map(Loop::len).sum();
+            pay(uses)?;
+            pay(poles(f.surface()) + f.uses().map(|u| knots_of(u.geom())).sum::<usize>())?;
+            let _filled = f.surface_box();
+            read += 1 + uses;
         }
+        for e in body.edges() {
+            pay(1)?;
+            if let EdgeShape::Curve { curve, .. } = e.shape() {
+                pay(knots(curve))?;
+            }
+            let _filled = e.curve_box();
+        }
+        // What is left grows those boxes by the accuracies and lays them in one tree.
+        pay(read + body.edges().len() + body.vertices().len())?;
+        let bounds = body.bounding_box();
+        let index = body.face_tree();
+        let all = index.root().map_or(&[][..], |r| r.faces());
+        let (ids, boxes): (Vec<_>, Vec<_>) = all.iter().copied().unzip();
         let tree = BoxTree::new(&boxes);
         Ok(Self {
             body,
+            bounds,
             ids,
-            open,
+            boxes,
+            open: index.unboxed().to_vec(),
             tree,
         })
+    }
+
+    /// The body's own box, as [`Brep::bounding_box`].
+    #[must_use]
+    pub const fn bounds(&self) -> Option<Extent3d> {
+        self.bounds
     }
 
     /// Whether every face but those of `own` is told apart, by more than the zone, from the
@@ -106,7 +159,7 @@ impl<'a> Faces<'a> {
         };
         let clear = |i: usize, budget: &mut Budget| {
             tick(budget, stop)?;
-            let Some(&id) = self.ids.get(i) else {
+            let (Some(&id), Some(b)) = (self.ids.get(i), self.boxes.get(i)) else {
                 return Ok(false);
             };
             if own.contains(&id) {
@@ -115,7 +168,7 @@ impl<'a> Faces<'a> {
             let Some(face) = self.body.face(id) else {
                 return Ok(false);
             };
-            apart(face, &solid, axes, zone, budget, stop)
+            apart((face, b), &solid, axes, zone, budget, stop)
         };
         let met = self.tree.visit(&over, zone, &mut Overlaps::new(), |i, _| {
             match clear(i, budget) {
@@ -203,19 +256,16 @@ pub fn meet(p: (Point3, Vec3), q: (Point3, Vec3), r: (Point3, Vec3)) -> Option<P
     Some(p.0 + (c.cross(a) * y + a.cross(b) * z) * (1.0 / whole))
 }
 
-/// Whether one of `axes`, or the normal of a flat face, parts `face` from `solid` by more
-/// than `gap`.
+/// Whether one of `axes`, or the normal of a flat face, parts `face`, which lies in the box `b`,
+/// from `solid` by more than `gap`.
 fn apart(
-    face: Face<'_>,
+    (face, b): (Face<'_>, &Extent3d),
     solid: &Convex<'_>,
     axes: &[Vec3],
     gap: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
-    let Some(b) = face.bounding_box() else {
-        return Ok(false);
-    };
     // A flat face bounded by lines and arcs lies between their extremes along any axis, each to
     // the rim's accuracy; any other face within its box.
     let normal = match face.surface() {
@@ -242,6 +292,7 @@ fn apart(
     }
     let mut slack = gap;
     if read {
+        pay(points.len(), budget, stop)?;
         slack += face.rim_accuracy().map_or(0.0, |a| a.length().mm());
     } else {
         points = b.corners().to_vec();

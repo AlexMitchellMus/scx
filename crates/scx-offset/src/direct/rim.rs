@@ -9,7 +9,9 @@ use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface
 use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{EdgeId, EdgeShape, Face};
 use scx_curve::Circle;
+use scx_local::room::Faces;
 use scx_num::expansion::Expansion;
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,18 +380,16 @@ impl Cut {
     // recovered by healing has B >= 0 and W <= 0, so a lower bound on
     // the affine residual proves that the cut takes the whole wedge.
     // Test the box corners to include drift along a nearly parallel rail.
+    // `bounds` is the body's own box.
     fn clears(
         &self,
-        body: &Brep,
+        (body, bounds): (&Brep, scx_num::extent3d::Extent3d),
         bevel: (Point3, Vec3),
         wall: (Point3, Vec3),
         (a, c): (f64, f64),
         q: Point3,
     ) -> bool {
         let n = self.target.normal();
-        let Some(bounds) = body.bounding_box() else {
-            return false;
-        };
         let noise = (EPS * bounds.max_length())
             .max(spacing(q, n))
             .min(body.resolution().zone().mm() * 1e-4);
@@ -410,11 +410,12 @@ impl Cut {
             .then(|| (n.cross(w).dot(d) / dd, n.cross(b).dot(d) / dd))
     }
 
-    fn land(
+    fn land<'a>(
         &self,
-        body: &Brep,
+        body: &'a Brep,
         edge: scx_brep::Edge<'_>,
         picks: &BTreeSet<FaceId>,
+        stock: &mut Option<Faces<'a>>,
         tick: &mut dyn FnMut() -> Option<()>,
     ) -> Option<(FaceId, FaceId, Point3, f64)> {
         use crate::thin::outward_plane;
@@ -497,7 +498,16 @@ impl Cut {
             let reach = (self.origin - q).dot(self.normal);
             // A bevel no wider than the zone is passed like any other. Held to the
             // zone, one half of it could go and the other stay by their rounding.
-            if reach <= 0. || !self.clears(body, bevel, plane, share, q) {
+            if reach <= 0. {
+                return None;
+            }
+            // The body's boxes are read once, for the first bevel that comes so far.
+            if stock.is_none() {
+                let mut pay = |n: usize| (0..n).try_for_each(|_| tick()).ok_or(());
+                *stock = Some(Faces::of(body, &mut pay).ok()?);
+            }
+            let bounds = stock.as_ref()?.bounds()?;
+            if !self.clears((body, bounds), bevel, plane, share, q) {
                 return None;
             }
             if opposite.is_none_or(|(.., other)| reach > other) {
@@ -524,6 +534,7 @@ pub(super) fn flats(
         Request::Motion(Motion::Offset(d)) if d.mm() < 0. => {}
         Request::Motion(_) => return Ok(None),
     }
+    let mut stock = None;
     let Some(lands) = super::end::scan(cx, budget, |tick| {
         let mut gone = Lands::new();
         let mut picks = BTreeSet::new();
@@ -547,7 +558,9 @@ pub(super) fn flats(
             };
             for u in face.uses() {
                 tick()?;
-                if let Some((id, wall, q, reach)) = cut.land(body, u.edge(), &picks, tick) {
+                if let Some((id, wall, q, reach)) =
+                    cut.land(body, u.edge(), &picks, &mut stock, tick)
+                {
                     let used = UsedUp {
                         face: id,
                         at: [q.x, q.y, q.z].map(Mm::new),
@@ -592,8 +605,11 @@ pub(super) fn flats(
     // Another face may stand where the gap would close, as a small round just
     // beside the end of a bevel does. The bevels stay in place there too. No two
     // of them touch, so each is asked for alone.
+    let Some(stock) = stock else {
+        return Ok(None);
+    };
     let before = budget.used();
-    let free = wedges_free(body, &lands, budget, cx.stop);
+    let free = wedges_free(body, &stock, &lands, budget, cx.stop);
     cx.scratch.note_charged(budget.used() - before);
     if !free.map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or(OffsetError::Local(e)))? {
         return Ok(None);
@@ -607,11 +623,11 @@ pub(super) fn flats(
 /// charged before it is done. A wedge that is not read counts as filled.
 fn wedges_free(
     body: &Brep,
+    faces: &Faces<'_>,
     lands: &Lands,
     budget: &mut scx_num::budget::Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<bool, scx_local::LocalError> {
-    let faces = scx_local::room::Faces::of(body, budget, stop)?;
     for (&id, (used, _)) in lands {
         let mut spent = None;
         let mut pay = |n| {
@@ -644,11 +660,9 @@ struct Wedge {
 impl Wedge {
     /// Between the bevel `id`, its cap and each wall along it, from end to end. A flat end runs on
     /// to where cap and wall meet. A ball, a ring or a bore square to the bevel ends the wedge
-    /// somewhere on itself, so between its own two extremes; a ball or bore that the whole bevel
-    /// lies on one side of, between that extreme and its middle, where the two sides come
-    /// together. `None` for any other end.
-    /// One unit for each edge of the bevel, and again for each ball, ring or bore round it, and one
-    /// for each wall at each end.
+    /// somewhere on itself ([`Round::ends`]). `None` for any other end.
+    /// Two units for each edge of the bevel, and one for each wall, once and again at each end and
+    /// for each ball, ring or bore.
     fn of(
         body: &Brep,
         id: FaceId,
@@ -660,18 +674,14 @@ impl Wedge {
         let bevel = outward_plane(land)?;
         let top = outward_plane(body.face(cap)?)?;
         let axis = top.1.cross(bevel.1).normalized()?.as_vec();
-        let edges = land.uses().count();
-        pay(edges)?;
+        pay(land.loops().len())?;
+        pay(2 * land.loops().map(scx_brep::Loop::len).sum::<usize>())?;
         let mut own = BTreeSet::from([id, cap]);
         let mut corners: Vec<Point3> = land.uses().map(|u| u.start().point()).collect();
-        let lies = |at: Point3| {
-            let on = corners.iter().map(|&p| (p - at).dot(axis));
-            on.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| {
-                (lo.min(h), hi.max(h))
-            })
-        };
+        let from = *corners.first()?;
+        let over = along(land, from, axis);
         let mut axes = vec![axis, bevel.1, top.1];
-        let (mut walls, mut ends) = (Vec::new(), Vec::new());
+        let (mut walls, mut ends, mut rounds) = (Vec::new(), Vec::new(), Vec::new());
         for u in land.uses() {
             let next = u.edge().fins().find(|f| f.face != id)?.face;
             if !own.insert(next) {
@@ -687,22 +697,38 @@ impl Wedge {
                 }
                 continue;
             }
-            let (at, far, halves) = match face.surface() {
-                Surface::Sphere(s) => (s.frame().origin(), s.radius().mm(), true),
+            let (at, far, kind) = match face.surface() {
+                Surface::Sphere(s) => (s.frame().origin(), s.radius().mm(), Kind::Ball),
                 Surface::Torus(t) => {
                     let far = t.major().mm() + t.minor().mm();
-                    (t.frame().origin(), far, false)
+                    (t.frame().origin(), far, Kind::Ring)
                 }
                 Surface::Cylinder(c) if c.frame().z().as_vec().dot(axis).abs() <= EPS => {
-                    (c.frame().origin(), c.radius().mm(), true)
+                    let along = Kind::Bore(c.frame().z().as_vec());
+                    (c.frame().origin(), c.radius().mm(), along)
                 }
                 _ => return None,
             };
-            pay(edges)?;
-            let (lo, hi) = lies(at);
-            let near = if halves && lo >= 0. { 0. } else { -far };
-            let last = if halves && hi <= 0. { 0. } else { far };
-            ends.extend([near, last].map(|r| (at + axis * r, axis)));
+            rounds.push(Round { at, far, kind });
+        }
+        if !rounds.is_empty() {
+            // Where the lines that the cap, the bevel and each wall meet in pass `from`: all of the
+            // wedge lies between them.
+            pay(1 + walls.len())?;
+            let here = (from, axis);
+            let mut lines = vec![scx_local::room::meet(top, bevel, here)?];
+            for &wall in &walls {
+                lines.push(scx_local::room::meet(wall, bevel, here)?);
+                lines.push(scx_local::room::meet(top, wall, here)?);
+            }
+            // The bevel's rim is where its edges say to their accuracy.
+            let off = land.rim_accuracy().map_or(0., |a| a.length().mm());
+            for round in &rounds {
+                pay(1 + walls.len())?;
+                let [near, last] =
+                    round.ends(here, &lines, over, off, body.resolution().zone().mm());
+                ends.extend([near, last].map(|h| (from + axis * h, axis)));
+            }
         }
         for &end in &ends {
             pay(1 + walls.len())?;
@@ -717,6 +743,101 @@ impl Wedge {
         }
         axes.extend([bevel.1.cross(axis), top.1.cross(axis)]);
         Some(Self { corners, axes, own })
+    }
+}
+
+/// How far the flat face `land` reaches along `axis` from `from`, all of its edges and not their
+/// ends alone; `None` where one is not read.
+fn along(land: Face<'_>, from: Point3, axis: Vec3) -> Option<Extent1d> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for u in land.uses() {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return None;
+        };
+        let (a, b) = scx_curve::circle_gap::distance_range(curve, *interval, from, axis)?;
+        if !a.is_finite() || !b.is_finite() {
+            return None;
+        }
+        (lo, hi) = (lo.min(a), hi.max(b));
+    }
+    Extent1d::new(lo, hi)
+}
+
+/// A round face that ends a bevel: no point of it is farther than `far` along the bevel from its
+/// middle there.
+struct Round {
+    at: Point3,
+    far: f64,
+    kind: Kind,
+}
+
+enum Kind {
+    Ball,
+    Ring,
+    /// Along this unit vector, square to the bevel.
+    Bore(Vec3),
+}
+
+impl Round {
+    /// Between which heights along `axis` from `from` it ends the wedge whose edges run along
+    /// `axis` through `lines`, points level with `from`: between its two extremes, or between one
+    /// of them and its middle.
+    ///
+    /// The half is enough where the bevel, which reaches `over`, lies on that side of the middle
+    /// and each of the wedge's lines goes through the ball or bore. How far off the middle a line
+    /// along `axis` passes is a convex function of where it goes, so every line in the wedge goes
+    /// through it too, and between the two places where it does lies the middle. The end that runs on
+    /// from the bevel's own, on its side, stays there until cap and wall meet.
+    ///
+    /// The middle of a bore not quite square to the bevel moves along it: it is taken over the
+    /// whole wedge, wherever on its axis the bore is said from. `off` is how far the bevel's rim may
+    /// be from its edges, `zone` the body's.
+    fn ends(
+        &self,
+        (from, axis): (Point3, Vec3),
+        lines: &[Point3],
+        over: Option<Extent1d>,
+        off: f64,
+        zone: f64,
+    ) -> [f64; 2] {
+        let to = self.at - from;
+        let size = [from, self.at]
+            .iter()
+            .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+            .fold(self.far, f64::max);
+        let noise = off + scx_num::tol::rounding_of_copies(size).mm();
+        let mid = to.dot(axis);
+        let (mut lo, mut hi) = (mid, mid);
+        let mut through = !matches!(self.kind, Kind::Ring);
+        if let Kind::Bore(z) = self.kind {
+            (lo, hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &p in lines {
+                let here = mid + (p - self.at).dot(z) * z.dot(axis);
+                (lo, hi) = (lo.min(here), hi.max(here));
+            }
+        }
+        (lo, hi) = (lo - noise, hi + noise);
+        for &p in lines {
+            let d = p - self.at;
+            let aside = match self.kind {
+                Kind::Bore(z) => d.dot(axis.cross(z)).abs(),
+                _ => (d - axis * d.dot(axis)).length(),
+            };
+            through &= aside + noise + zone <= self.far;
+        }
+        let half = |on: bool| through && on;
+        [
+            if half(over.is_some_and(|o| o.min() >= hi)) {
+                lo
+            } else {
+                lo - self.far
+            },
+            if half(over.is_some_and(|o| o.max() <= lo)) {
+                hi
+            } else {
+                hi + self.far
+            },
+        ]
     }
 }
 
@@ -777,7 +898,7 @@ mod tests {
         (b, ends)
     }
 
-    fn read(
+    fn read_flats(
         b: &Brep,
         ends: &[FaceId],
         budget: &mut Budget,
@@ -811,7 +932,7 @@ mod tests {
             let (b, ends) = bars(n, blocked);
             assert_eq!(ends.len(), n);
             let mut budget = Budget::unlimited();
-            let taken = read(&b, &ends, &mut budget, &go).unwrap();
+            let taken = read_flats(&b, &ends, &mut budget, &go).unwrap();
             assert_eq!(taken, blocked.is_none(), "{n} {blocked:?}");
             (budget.used(), b, ends)
         };
@@ -829,15 +950,188 @@ mod tests {
         assert!(off <= 4, "{two} {four} {eight}");
         let (used, b, ends) = work(4, Some(3));
         for limit in 0..used {
-            let got = read(&b, &ends, &mut Budget::new(limit), &go);
+            let got = read_flats(&b, &ends, &mut Budget::new(limit), &go);
             assert_eq!(got, Err(ErrorKind::Exhausted), "{limit} of {used}");
         }
-        assert_eq!(read(&b, &ends, &mut Budget::new(used), &go), Ok(false));
+        assert_eq!(
+            read_flats(&b, &ends, &mut Budget::new(used), &go),
+            Ok(false)
+        );
         let stopped = Stop::new();
         stopped.set();
-        let faces = scx_local::room::Faces::of(&b, &mut Budget::unlimited(), &stopped);
-        assert_eq!(faces.err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
-        let got = read(&b, &ends, &mut Budget::unlimited(), &stopped);
+        let got = read_flats(&b, &ends, &mut Budget::unlimited(), &stopped);
+        assert_eq!(got, Err(ErrorKind::Cancelled));
+    }
+
+    fn block(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+        let [x, y, z] = at;
+        let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&f, size.map(Length::from_mm), cx)
+            .unwrap()
+            .body
+    }
+
+    fn joined(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Brep {
+        boolean(a, b, op, cx).unwrap().body
+    }
+
+    /// A bar along Y from y = 0.3 with a bevel 1.6 wide, and a ball of 1 about (_, 0, _) on the bevel's
+    /// middle line over its end. The bevel meets the ball at y = 0.6 on both rails and runs round
+    /// between them to y = -1: its corners alone all lie before the middle.
+    #[test]
+    fn a_bevel_that_runs_round_a_ball_reaches_past_its_corners() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let leg = 1.6 / 2_f64.sqrt();
+        let c = 10. - 0.5 * leg;
+        let bar = block([0., 0.3, 0.], [10., 9.7, 10.], cx);
+        let n = Vec3::new(1., 0., 1.).normalized().unwrap().as_vec();
+        // The ball's seam comes to the bevel's plane within the bar: no corner on the arc.
+        let at = Frame::new(Point3::new(c, 0., c), n, Vec3::Y).unwrap();
+        let ball = scx_make::sphere(&at, Length::from_mm(1.), cx).unwrap().body;
+        let whole = joined(&bar, &ball, BooleanOp::Union, cx);
+        let over = Frame::new(Point3::new(c, -20., c) - n.cross(Vec3::Y) * 20., n, Vec3::Y);
+        let size = [40.; 3].map(Length::from_mm);
+        let tool = scx_make::block(&over.unwrap(), size, cx).unwrap().body;
+        let b = joined(&whole, &tool, BooleanOp::Subtract, cx);
+        let flat = |m: Vec3| {
+            let on = |f: &Face<'_>| {
+                f.outward_flat()
+                    .is_some_and(|(_, o)| (o - m).length() < 1e-9)
+            };
+            b.faces().find(on).unwrap().id()
+        };
+        let (land, cap) = (flat(n), flat(Vec3::X));
+        assert!(
+            b.face(land)
+                .unwrap()
+                .uses()
+                .all(|u| u.start().point().y > 0.59)
+        );
+        let w = Wedge::of(&b, land, cap, &mut |_| Some(())).unwrap();
+        let least = w.corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        assert!(least <= -1. && least > -1.001, "{least}");
+    }
+
+    /// One bore across a bevel along X, said from its place there and from 1e15 off along an axis
+    /// 1e-14 from square, where its frame stands at x = 10. What stands where it ends the wedge is
+    /// found from either.
+    #[test]
+    fn a_bore_ends_a_wedge_where_it_is_and_not_where_its_frame_stands() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let from = Point3::new(5., 0., 0.);
+        let lines = [from, from + Vec3::Y * 0.5, from + Vec3::Z * 0.5];
+        let over = Extent1d::new(-4.1, 5.);
+        let small = |cx: &mut Cx<'_>| block([0.2, 0.1, 0.1], [0.4, 0.1, 0.1], cx);
+        let past = block([30.; 3], [1.; 3], cx);
+        let solid = joined(&past, &small(cx), BooleanOp::Union, cx);
+        let slot = block([0.2, 0.1, 0.1], [0.4, 0.1, 9.], cx);
+        let stock = block([-20., -5., -5.], [40., 10., 10.], cx);
+        let pocket = joined(&stock, &slot, BooleanOp::Subtract, cx);
+        let clear = |b: &Brep, [near, last]: [f64; 2]| {
+            let corners: Vec<_> = lines
+                .iter()
+                .flat_map(|&p| [near, last].map(|h| p + Vec3::X * h))
+                .collect();
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let faces = Faces::of(b, &mut |_| Ok::<(), ()>(())).unwrap();
+            let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+            faces
+                .keep_clear(&corners, &axes, &BTreeSet::new(), &mut budget, &stop)
+                .unwrap()
+        };
+        let z = Vec3::new(1e-14, 0., 1.);
+        for at in [Point3::ORIGIN, Point3::new(10., 0., 1e15)] {
+            let kind = Kind::Bore(z);
+            let round = Round { at, far: 1., kind };
+            let ends = round.ends((from, Vec3::X), &lines, over, 0., 1e-5);
+            assert!(ends[0] <= -5. && ends[1] >= -4., "{at:?} {ends:?}");
+            assert!(!clear(&solid, ends) && !clear(&pocket, ends), "{at:?}");
+        }
+        // Where the far frame stands there is nothing.
+        assert!(clear(&solid, [4., 6.]) && clear(&pocket, [4., 6.]));
+        // From near by the half before the middle is enough; a bore that a line of the wedge
+        // passes by has no such half.
+        for (far, least) in [(1., -5.), (0.4, -5.4)] {
+            let kind = Kind::Bore(z);
+            let at = Point3::ORIGIN;
+            let round = Round { at, far, kind };
+            let ends = round.ends((from, Vec3::X), &lines, over, 0., 1e-5);
+            assert!((ends[0] - least).abs() < 1e-9, "{far} {ends:?}");
+        }
+    }
+
+    /// A face of many sides far from every bevel is read for its box all the same. Its sides are
+    /// asked for before that, and a refusal or a stop at any time ends the reading there.
+    #[test]
+    fn a_far_face_of_many_sides_is_paid_for_before_it_is_read() {
+        const SIDES: usize = 3000;
+        let (bar, ends) = bars(1, None);
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let points: Vec<Point3> = [0., 5.]
+            .iter()
+            .flat_map(|&z| {
+                (0..SIDES).map(move |i| {
+                    let (s, c) =
+                        scx_num::fmath::sin_cos(std::f64::consts::TAU * i as f64 / SIDES as f64);
+                    Point3::new(-500. + 100. * c, 100. * s, z)
+                })
+            })
+            .collect();
+        let mut loops = vec![
+            (0..SIDES).rev().collect::<Vec<_>>(),
+            (SIDES..2 * SIDES).collect(),
+        ];
+        loops.extend((0..SIDES).map(|i| {
+            let j = (i + 1) % SIDES;
+            vec![i, j, j + SIDES, i + SIDES]
+        }));
+        let cx = &mut pc.cx(&doc);
+        let far = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+        let b = joined(&bar, &far, BooleanOp::Union, cx);
+        let ends: Vec<_> = ends
+            .iter()
+            .map(|&e| {
+                let (o, n) = bar.face(e).unwrap().outward_flat().unwrap();
+                let same = |f: &Face<'_>| {
+                    f.outward_flat().is_some_and(|(p, m)| {
+                        (m - n).length() < 1e-9 && (p - o).dot(n).abs() < 1e-9
+                    })
+                };
+                let near = |f: &Face<'_>| f.uses().all(|u| u.start().point().x > -400.);
+                b.faces().find(|f| near(f) && same(f)).unwrap().id()
+            })
+            .collect();
+        let read = |limit: usize| {
+            let mut asked = Vec::new();
+            let got = Faces::of(&b, &mut |n| {
+                asked.push(n);
+                if asked.len() > limit { Err(()) } else { Ok(()) }
+            });
+            (got.is_ok(), asked)
+        };
+        let (done, asked) = read(usize::MAX);
+        assert!(done && asked.iter().filter(|&&n| n == SIDES).count() >= 2);
+        assert!(asked.iter().sum::<usize>() >= 2 * 6 * SIDES);
+        for limit in [0, 1, 5, asked.len() / 2, asked.len() - 1] {
+            assert_eq!(read(limit), (false, asked[..=limit].to_vec()));
+        }
+        let go = Stop::new();
+        let mut budget = Budget::unlimited();
+        assert_eq!(read_flats(&b, &ends, &mut budget, &go), Ok(true));
+        let used = budget.used();
+        for limit in [0, 100, SIDES as u64, 6 * SIDES as u64, used / 2, used - 1] {
+            let got = read_flats(&b, &ends, &mut Budget::new(limit), &go);
+            assert_eq!(got, Err(ErrorKind::Exhausted), "{limit} of {used}");
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let got = read_flats(&b, &ends, &mut Budget::unlimited(), &stopped);
         assert_eq!(got, Err(ErrorKind::Cancelled));
     }
 }
