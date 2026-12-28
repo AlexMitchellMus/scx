@@ -7,17 +7,28 @@
 
 use std::sync::Arc;
 
-use scx_curve::Curve2;
+use scx_curve::{Circle2, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame2, Sense};
 use scx_num::rational::Rational;
-use scx_num::vector2d::Point2;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::{KeptSide, NoSide, way_of};
+use super::{KeptSide, NoSide, terms_of};
 use crate::surface::Surface;
+
+/// The way of `c` at `t` to rising parameters, read on its side `inside`.
+fn way_of(c: &NurbsCurve<2>, t: f64, inside: Approach) -> Option<[f64; 2]> {
+    let way = terms_of(c, t, inside, false)?.way;
+    Some(if inside == Approach::Below {
+        way.map(|d| -d)
+    } else {
+        way
+    })
+}
 
 /// `x` moved by `n` steps of the doubles.
 fn ulps(mut x: f64, n: i64) -> f64 {
@@ -168,9 +179,10 @@ fn exactly(c: &NurbsCurve<2>, t: &Rational) -> [Rational; 3] {
     p.remove(0)
 }
 
-/// The way of random curves whose first controls are 0 to 4 roundings apart is the one an exact
-/// evaluation `2^-1280` beside the place finds, at both ends, between them and past them, with
-/// weights and without.
+/// How each parameter of random curves whose first controls are 0 to 4 roundings apart first changes
+/// is what an exact evaluation `2^-1280` beside the place finds, at both ends, between them and past
+/// them, with weights and without: none only where it is constant. The way is the lowest of those
+/// terms, with the same signs.
 #[test]
 fn a_way_agrees_with_an_exact_step_along_the_curve() {
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
@@ -230,18 +242,11 @@ fn a_way_agrees_with_an_exact_step_along_the_curve() {
         };
         let ([x0, y0, w0], [x1, y1, w1]) = (exactly(&c, &at), exactly(&c, &on.unwrap()));
         let moved = |a: &Rational, b: &Rational| {
-            let d = b
-                .checked_div(&w1)
-                .unwrap()
-                .checked_sub(&a.checked_div(&w0).unwrap());
-            if inside == Approach::Above {
-                d.unwrap()
-            } else {
-                d.unwrap().negated()
-            }
+            let b = b.checked_div(&w1).unwrap();
+            b.checked_sub(&a.checked_div(&w0).unwrap()).unwrap()
         };
         let step = [moved(&x0, &x1), moved(&y0, &y1)];
-        let Some(way) = way_of(&c, t, inside) else {
+        let Some(terms) = terms_of(&c, t, inside, true) else {
             assert!(
                 step.iter().all(Rational::is_zero),
                 "case {case}: a way untold"
@@ -249,17 +254,13 @@ fn a_way_agrees_with_an_exact_step_along_the_curve() {
             still += 1;
             continue;
         };
+        assert!(terms.whole, "case {case}");
+        let (first, way) = (terms.first(), way_of(&c, t, inside).unwrap());
+        let out = if inside == Approach::Below { -1.0 } else { 1.0 };
         for k in 0..2 {
-            if way[k] == 0.0 {
-                // no part of the first term: a higher one, next to nothing beside the other's
-                let scaled = Rational::from_f64(scx_num::rational::scale_by_pow2(1.0, 60)).unwrap();
-                let big = step[k].abs().checked_mul(&scaled).unwrap();
-                let less = big.checked_cmp(&step[1 - k].abs());
-                assert_eq!(less, Some(std::cmp::Ordering::Less), "case {case}: {way:?}");
-            } else {
-                let told = if way[k] > 0.0 { 1 } else { -1 };
-                assert_eq!(told, step[k].signum(), "case {case}: {way:?}");
-            }
+            let told = i8::from(first[k] > 0.0) - i8::from(first[k] < 0.0);
+            assert_eq!(told, step[k].signum(), "case {case}: {first:?}");
+            assert!(out * way[k] * first[k] >= 0.0, "case {case}: {way:?}");
         }
     }
     assert!(still < 60, "{still} curves stand still");
@@ -470,4 +471,93 @@ fn whether_an_edge_passes_the_knot_has_no_origin() {
             assert_eq!(kept.sides([0.0, 1.0])[0], want, "{by} {d}");
         }
     }
+}
+
+/// The clamped quadratic with the controls `p`, over [0, 1].
+fn bent(p: [[f64; 2]; 3]) -> Curve2 {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(k, p.to_vec(), None).unwrap()))
+}
+
+/// The heights of the normals [`at_start`] reads, for the edge `p` from (1, 1) down along the knot
+/// `u = 1`, as stored and stored backwards with the sense reversed.
+fn down_the_knot(s: &Surface, p: [[f64; 2]; 3]) -> [Result<[f64; 2], NoSide>; 2] {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let uv = Point2::new(1.0, 1.0);
+    let [a, b, c] = p;
+    [
+        (bent(p), Sense::Forward, 0.0),
+        (bent([c, b, a]), Sense::Reversed, 1.0),
+    ]
+    .map(|(edge, sense, t)| {
+        let kept = KeptSide::at(s, &edge, over, sense, t, 2)?;
+        let across = kept.sides_across(s, uv, Vec3::new(0.0, -1.0, 0.0))?;
+        let read = s.normal(uv, across).unwrap().as_vec();
+        Ok([kept.normal(s, uv).unwrap().z, read.z])
+    })
+}
+
+/// t2's edge (1369Y): `u = 1 - t^2 / 2`, `v = 1 - t` starts along the knot and bends away from it onto
+/// the floor, and all of it but its start is there, so the floor is read. Bent the other way it is on
+/// the wall, and straight down the knot the face is on its left, the wall. Stored backwards the bend
+/// is the even term at the high end.
+#[test]
+fn an_edge_that_bends_away_from_the_knot_is_read_where_it_bends_to() {
+    let s = floor_and_wall([0.0, 1.0, 2.0], 0.0, 1.0);
+    for (to, want) in [(0.5, 1.0), (1.5, 0.0), (1.0, 0.0)] {
+        let p = [[1.0, 1.0], [1.0, 0.5], [to, 0.0]];
+        assert_eq!(down_the_knot(&s, p), [Ok([want; 2]); 2], "{to}");
+    }
+}
+
+/// An edge that leaves the knot by a rounding first and then bends back over it: the side of the
+/// rounding and of the bend are two answers, and where they are one it is told, whatever the left
+/// says.
+#[test]
+fn a_rounding_before_a_bend_tells_no_side_against_it() {
+    let s = floor_and_wall([0.0, 1.0, 2.0], 0.0, 1.0);
+    let (less, more) = (ulps(1.0, -1), ulps(1.0, 1));
+    for (first, to, want) in [
+        (more, 0.5, Err(NoSide)),
+        (less, 1.5, Err(NoSide)),
+        (less, 0.5, Ok([1.0; 2])),
+        (more, 1.5, Ok([0.0; 2])),
+    ] {
+        let p = [[1.0, 1.0], [first, 0.5], [to, 0.0]];
+        assert_eq!(down_the_knot(&s, p), [want; 2], "{first} {to}");
+    }
+}
+
+/// An arc that touches the knot where it starts is read where it bends to, also at the angle pi,
+/// whose sine is not zero in the doubles: from (1, 1/2) round a centre on the floor or on the wall,
+/// both ways round and stored both ways. A line down the knot has the face on its left.
+#[test]
+fn an_arc_that_touches_the_knot_is_read_where_it_bends_to() {
+    let s = floor_and_wall([0.0, 1.0, 2.0], 0.0, 1.0);
+    let uv = Point2::new(1.0, 0.5);
+    let pi = core::f64::consts::PI;
+    let read = |edge: &Curve2, sense: Sense, over: [f64; 2], t: f64| {
+        let over = Extent1d::new(over[0], over[1]).unwrap();
+        let kept = KeptSide::at(&s, edge, over, sense, t, 2).unwrap();
+        let along = edge.jet::<1>(t, Approach::Above).d[0].y * sense.sign();
+        let tangent = Vec3::new(0.0, along.signum(), 0.0);
+        let across = kept.sides_across(&s, uv, tangent).unwrap();
+        let read = s.normal(uv, across).unwrap().as_vec();
+        [kept.normal(&s, uv).unwrap().z, read.z]
+    };
+    for (centre, t, want) in [(0.75, 0.0, 1.0), (1.25, pi, 0.0)] {
+        let frame = Frame2::new(Point2::new(centre, 0.5), Vec2::new(1.0, 0.0)).unwrap();
+        for turn in [Sense::Forward, Sense::Reversed] {
+            let arc = Curve2::Circle(Circle2::new(frame, Length::from_mm(0.25), turn).unwrap());
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for over in [[t, t + 1.0], [t - 1.0, t]] {
+                    let what = format!("{centre} {turn:?} {sense:?} {over:?}");
+                    assert_eq!(read(&arc, sense, over, t), [want; 2], "{what}");
+                }
+            }
+        }
+    }
+    let line = Curve2::Line(Line2::new(uv, Vec2::new(0.0, -1.0)).unwrap());
+    assert_eq!(read(&line, Sense::Forward, [0.0, 0.5], 0.0), [0.0; 2]);
+    assert_eq!(read(&line, Sense::Reversed, [-0.5, 0.0], 0.0), [1.0; 2]);
 }
