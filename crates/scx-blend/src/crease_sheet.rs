@@ -83,10 +83,11 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, UvSide,
     VertexId,
 };
-use scx_curve::{Curve, Curve2, Line2};
+use scx_curve::{Curve, Curve2, Inversion, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
@@ -741,7 +742,7 @@ impl CreaseSheet {
             // the walls' own edge
             if end.is_none()
                 && self.whole()
-                && let Some(g) = along_an_edge(body, &cut, e)
+                && let Some(g) = along_an_edge(body, &cut, e, budget, cx)?
             {
                 on.push((e.id(), Lies::Along(g)));
                 continue;
@@ -859,40 +860,119 @@ impl CreaseSheet {
 /// The edge of one of `body`'s faces `cut` that the lamina's edge `e`, a wall's cut, is a stretch
 /// of: both are the one curve, and `e` lies within the edge's part of it (the pin's WR-717: a
 /// crease that runs along an edge of the face is that edge; row PF8924: where a round's cut of the
-/// base meets the base's rim at a hair's angle, the stretch the two share is the rim's).
-fn along_an_edge(body: &Brep, cut: &[FaceId], e: scx_brep::Edge<'_>) -> Option<EdgeId> {
+/// base meets the base's rim at a hair's angle, the stretch the two share is the rim's). Each loop
+/// is charged its uses before they are read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn along_an_edge(
+    body: &Brep,
+    cut: &[FaceId],
+    e: scx_brep::Edge<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<EdgeId>, InsertError> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
-        return None;
+        return Ok(None);
     };
-    cut.iter()
+    for l in cut
+        .iter()
         .filter_map(|&g| body.face(g))
-        .flat_map(|f| f.loops().flat_map(|l| l.uses().map(|u| u.record().edge)))
-        .find(|&x| {
+        .flat_map(scx_brep::Face::loops)
+    {
+        budget.charge(l.uses().count() as u64)?;
+        cx.stop.check()?;
+        let found = l.uses().map(|u| u.record().edge).find(|&x| {
             body.edge(x).is_some_and(|x| match x.shape() {
                 EdgeShape::Curve {
                     curve: own,
                     interval: over,
-                } => own == curve && over.min() <= interval.min() && interval.max() <= over.max(),
+                } => over.min() <= interval.min() && interval.max() <= over.max() && own == curve,
                 EdgeShape::Collapsed => false,
             })
-        })
+        });
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
-/// Whether the edge `e` lies along the curve `cut`, its two ends and middle each within `tol` of
-/// it (row PF8924): the stretch between two of their meets where no piece of the cut is kept, too
-/// near the edge to be told from it. A sample, and only of which edges are the imprint: the sheet
-/// is sewn to it only where the two are proved one ([`scx_stitch::stitch`]), and is refused else.
-fn runs_along(e: scx_brep::Edge<'_>, cut: &BoolCut, tol: f64) -> bool {
-    let (EdgeShape::Curve { curve, interval }, Some(over)) = (e.shape(), cut.interval()) else {
-        return false;
+/// The most halvings, and the most stretches, [`runs_along`] reads an edge by.
+const ALONG_DEPTH: u32 = 24;
+const ALONG_STRETCHES: u32 = 4096;
+
+/// Whether every point of the edge's `curve` over `interval` is proved to lie within `tol` of the
+/// cut's own part of its curve (row PF8924): the stretch between two of their meets where no piece
+/// of the cut is kept, too near the edge to be told from it. A point whose foot on the curve is
+/// past the cut's end is as far as that end.
+///
+/// The edge is halved. Over a stretch of length `h` in its parameter a curve stands off the straight
+/// way between its two ends by no more than `h / 4` of how much its derivative varies there, a
+/// corner too; so do the two parts between the ends of the edge's stretch and their feet, and the
+/// straight ways stand no farther apart than their ends do. Where the three together are within
+/// `tol` the stretch is told. One end farther than `tol` tells that it does not run along, and one
+/// not told in [`ALONG_DEPTH`] halvings or [`ALONG_STRETCHES`] is not taken, nor one beside a cut
+/// whose curve gives no foot (a NURBS curve's). Each is charged.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn runs_along(
+    (curve, interval): (&Curve, Extent1d),
+    cut: &BoolCut,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(over) = cut.interval() else {
+        return Ok(false);
     };
-    [interval.min(), interval.mid(), interval.max()]
-        .into_iter()
-        .all(|t| {
-            let p = curve.point(t);
-            (cut.curve().invert(p, Some(&over)))
-                .is_ok_and(|on| cut.curve().point(on.foot().at).distance(p) <= tol)
-        })
+    let on = cut.curve();
+    // the parameter of the cut's own point nearest to the edge's at `t`, and how far that is
+    let foot = |t: f64| -> Option<(f64, f64, f64)> {
+        let p = curve.point(t);
+        let far = |at: f64| on.point(at).distance(p);
+        let at = match on.invert(p, Some(&over)).ok()? {
+            Inversion::Inside(f) => f.at,
+            Inversion::Outside(_) if far(over.min()) <= far(over.max()) => over.min(),
+            Inversion::Outside(_) => over.max(),
+        };
+        let away = far(at);
+        (away <= tol).then_some((t, at, away))
+    };
+    let bow = |c: &Curve, a: f64, b: f64| {
+        let d = c.enclose_jet_over(a.min(b), a.max(b)).d[0];
+        let wide = [d.x, d.y, d.z].map(|x| x.hi - x.lo);
+        let [x, y, z] = wide;
+        0.25 * (b - a).abs() * fmath::hypot(fmath::hypot(x, y), z)
+    };
+    budget.charge(2)?;
+    cx.stop.check()?;
+    let (Some(a), Some(b)) = (foot(interval.min()), foot(interval.max())) else {
+        return Ok(false);
+    };
+    let mut stack = vec![(a, b, 0_u32)];
+    let mut read = 0_u32;
+    while let Some((a, b, depth)) = stack.pop() {
+        budget.charge(1)?;
+        cx.stop.check()?;
+        read += 1;
+        let off = a.2.max(b.2) + bow(curve, a.0, b.0) + bow(on, a.1, b.1);
+        if off * (1.0 + 1e-9) <= tol {
+            continue;
+        }
+        if depth >= ALONG_DEPTH || read >= ALONG_STRETCHES {
+            return Ok(false);
+        }
+        let Some(m) = foot(0.5 * (a.0 + b.0)) else {
+            return Ok(false);
+        };
+        stack.push((a, m, depth + 1));
+        stack.push((m, b, depth + 1));
+    }
+    Ok(true)
 }
 
 /// Each face of `body` with its surface.
@@ -1191,6 +1271,7 @@ impl Inside {
         let mut out = body.clone();
         let mut changes: Option<Changes> = Some(cut.changes.clone());
         let mut edges: Vec<EdgeId> = cut.edges.clone();
+        let mut budget = cx.budget();
         let mut chain = chain.to_vec();
         // the body's edges a step's side runs along, each with the pieces it is cut into
         let mut sides: Vec<(EdgeId, Vec<EdgeId>)> = Vec::new();
@@ -1236,18 +1317,30 @@ impl Inside {
                     .map(|(e, _)| *e),
             );
             // the stretches of the face's own edges that a cut runs along stand as its imprint
+            let mut taken: BTreeSet<EdgeId> = edges.iter().copied().collect();
             for lp in out.face(f).into_iter().flat_map(scx_brep::Face::loops) {
                 for u in lp.uses() {
+                    budget.charge(1)?;
+                    cx.stop.check()?;
                     let e = u.record().edge;
                     let split = ch.edges.split_of(e);
-                    for p in split.map_or_else(|| vec![e], |s| s.pieces.clone()) {
-                        if !edges.contains(&p)
-                            && done
-                                .body
-                                .edge(p)
-                                .is_some_and(|p| cuts.iter().any(|c| runs_along(p, c, tol)))
-                        {
-                            edges.push(p);
+                    for &p in
+                        split.map_or_else(|| core::slice::from_ref(&e), |s| s.pieces.as_slice())
+                    {
+                        let Some(EdgeShape::Curve { curve, interval }) =
+                            done.body.edge(p).map(scx_brep::Edge::shape)
+                        else {
+                            continue;
+                        };
+                        if taken.contains(&p) {
+                            continue;
+                        }
+                        for c in &cuts {
+                            if runs_along((curve, *interval), c, tol, &mut budget, cx)? {
+                                taken.insert(p);
+                                edges.push(p);
+                                break;
+                            }
                         }
                     }
                 }
@@ -2529,10 +2622,12 @@ fn place(
     // so its rows leave the supports by more than its bound (row PF5366: the_toilet's rail
     // on the round 1.006e-5 off it at d 9 under a bound of 2.1e-6)
     // so is the net of a run traced by samples across a net wall's seam, as its face's net is
-    // (row PF8923): it runs on the support unrolled there, where no span of a net is certified.
-    // A run that owes its trace another proof has a certified net all the same
+    // (row PF8923), where both its faces are nets: it runs on the support unrolled there, and no
+    // span between two is certified. Beside an analytic face the certified net builds and stands
+    // nearer, and a run that owes its trace another proof has one all the same
     let held = piece.blend.held_along().then_some(Owed::ChamferAlong);
-    let owed = held.or_else(|| run.sampled().filter(|o| *o == Owed::TraceAtSeam));
+    let nets = (piece.blend.supports().iter()).all(|s| matches!(s.surface(), Surface::Nurbs(_)));
+    let owed = held.or_else(|| (run.sampled()).filter(|o| *o == Owed::TraceAtSeam && nets));
     let (joints, exact) = (if piece.own { run.joints() } else { &[] }, NetFit::Exact);
     let built = match owed {
         Some(_) => piece
@@ -2915,6 +3010,46 @@ fn ring_order(uses: &[RegionUse], edges: &[RegionEdge], rising: bool) -> Option<
 mod tests {
     use super::*;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    /// Row `PF8924`: an edge runs along a cut only where all of it lies on the cut's own part. The
+    /// stretch next to the cut's end, on the same line, does not, nor one that leaves the cut
+    /// between its ends and its middle (by about 5e-4, and back at each); one within 5e-6 does.
+    #[test]
+    fn an_edge_runs_along_a_cut_only_where_all_of_it_does() {
+        let line = scx_curve::Line::through(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).unwrap();
+        let line = Curve::Line(line);
+        let over = |lo: f64, hi: f64| Extent1d::new(lo, hi).unwrap();
+        let ripple = |high: f64| {
+            let knots = [vec![0.0; 3], vec![0.25, 0.5, 0.5, 0.75], vec![1.0; 3]].concat();
+            let knots = KnotVector::new(2, knots).unwrap();
+            let y = [0.0, high, -high, 0.0, high, -high, 0.0];
+            let x = [0.0, 0.125, 0.375, 0.5, 0.625, 0.875, 1.0];
+            let points = x.into_iter().zip(y).map(|(x, y)| [x, y, 0.0]).collect();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        let along = |edge: (&Curve, Extent1d), cut: Extent1d, limit: u64| {
+            let doc = scx_brep::Document::default();
+            let settings = scx_brep::op::Settings::new();
+            let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+            let cut = BoolCut::over(line.clone(), cut);
+            runs_along(edge, &cut, 1e-5, &mut Budget::new(limit), &cx)
+        };
+        let (half, whole) = (over(0.0, 0.5), over(0.0, 1.0));
+        assert!(along((&line, over(0.1, 0.4)), half, 1000).unwrap());
+        assert!(!along((&line, over(0.5, 0.8)), half, 1000).unwrap());
+        assert!(!along((&line, over(0.4, 0.6)), half, 1000).unwrap());
+        let off = ripple(1e-3);
+        for t in [0.0, 0.5, 1.0] {
+            assert!(off.point(t).y.abs() < 1e-15);
+        }
+        assert!(!along((&off, whole), whole, 100_000).unwrap());
+        assert!(along((&ripple(5e-6), whole), whole, 100_000).unwrap());
+        // paid before it is read
+        let short = along((&line, half), whole, 1);
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+    }
 
     /// Row `PF7501`: a step is merged only where it is one face with its own wall. Two pieces of
     /// the wall joined elsewhere, or a step joined to another's wall, are one face less too, and

@@ -784,8 +784,8 @@ const FLAT: [f64; 3] = [1.0, 0.0, 0.0];
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
 /// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
 /// volume they take off, and so do eleven of the eighteen rounds (rows `PF8635` and `PF8857`). Six more
-/// cross the seam of a wall that is a net (row `PF8923`): the sheet is the sampled fit there, and they
-/// are 1.6e-6 to 3.4e-6 of the volume short. The last, the ball lying on its side that is a net with
+/// cross the seam of a wall that is a net in a plate of nets (row `PF8923`): the sheet is the sampled
+/// fit there, and they are 1.6e-6 to 3.4e-6 of the volume short. The last, the ball lying on its side that is a net with
 /// the plate, is refused by name.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
@@ -869,8 +869,9 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                     sound(&case, &after);
                     let taken = vol(b) - vol(&after);
                     // a chamfer or a round on a net is a sampled ring (row PF8635)
-                    // over a net wall's seam the round's sheet is sampled too (row PF8923)
-                    let over_seam = round && *nets != "planes" && hole != Hole::Ball(FLAT);
+                    // over a net wall's seam beside a net the round's sheet is sampled too (row
+                    // PF8923)
+                    let over_seam = round && *nets == "all";
                     let within = match (promoted, over_seam) {
                         (true, _) => 1e-7,
                         (false, true) => 4e-6 * want,

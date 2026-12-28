@@ -233,10 +233,11 @@ fn rounds_past_the_base(b: &Brep, at: [f64; 3], (r, truth): (f64, f64), what: &s
 /// Row `PF8924`: the rim comes down to 0.5 over the base's and its round runs past that one, so
 /// the base cuts it off between two places where the cut is tangent to the base's rim (at 84.85
 /// and 95.15 degrees for `r` 2). The wall's seam splits both rims: opposite the cut (270), square
-/// to it, between the two places and beside each, the body is the same.
+/// to it, between the two places and beside each, the body is the same. At 20 degrees the coordinates'
+/// last bits open a second crossing 1.4e-5 from the cut's end (row `PF11063`).
 #[test]
 fn a_round_past_the_base_s_rim_builds_wherever_the_seam_is() {
-    for seam in [270.0, 180.0, 85.0, 90.0, 95.0, 95.2] {
+    for seam in [270.0, 180.0, 20.0, 85.0, 90.0, 95.0, 95.2] {
         let (b, at) = clear_of_the_base(0.575, seam);
         rounds_past_the_base(&b, at, (2.0, 11_211.688_680), &format!("seam {seam}"));
     }
