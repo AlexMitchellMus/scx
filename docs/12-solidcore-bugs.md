@@ -37,6 +37,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`pin-walls-run-through-a-sheet-over-part-of-them`](#pin-walls-run-through-a-sheet-over-part-of-them): a surface extruded up to a body runs through a sheet that crosses only part of its width, with no word.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
+- [`loose-faces-in-a-solids-material-count-it-twice`](#loose-faces-in-a-solids-material-count-it-twice): loose faces that close inside a solid's material are made a second solid in it (6600 where the block is 6000).
 - [`pin-skewed-corner-thickened-without-the-walls-foot`](#pin-skewed-corner-thickened-without-the-walls-foot): a sheet of a floor and a wall whose seam is not square to the floor's sides, thickened into the corner, lacks a corner of the sheet itself.
 - [`threaded-bore-shelled-heavy-at-the-groove-s-ends`](#threaded-bore-shelled-heavy-at-the-groove-s-ends): a closed shell of a block with a threaded bore holds a little too much at the groove's two ends, more the thicker the wall.
 - [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
@@ -10398,3 +10399,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 97225bb2a3, `support_faces`, read): the face must keep a fifth of the way to the other chain's middle in its plane. That way is square to the ring, so the call is refused and asks for `align` points, which lead a closed edge to one side only.
 - scx (PF11492): builds both at G0, G1 and G2, Full clean. The face of a chain that runs once round a free boundary of it needs no minimum projection.
 - Row: PF11492. Evidence: scx-surfacing `tests/blend_corners.rs`, `a_ring_s_edge_blends_to_a_closed_line_right_above`.
+
+### `loose-faces-in-a-solids-material-count-it-twice`
+
+**Loose faces that close inside a solid's material are made a second solid there, so the body holds the same material twice. Beside nested loose faces, or with the solid inside the loose ones, the answer depends on the order of the operands or is an error with no place.**
+
+- Input: a block 30 x 20 x 10 and a box 10 x 10 x 6 wholly inside it, given as six loose faces, stitched at 1e-5. Then the block with two loose cubes beside it, one (4) in the other (10).
+- Truth: the box adds nothing: the block is 6000, or 5400 with the box as a cavity; there is no body of 6600. The nested cubes add 1000 - 64: 6936.
+- solidcore (pin a892a8b7ea, `solidcore_ops::stitch::sew`, every fix on, run): 6600, closed, two solid regions, in both orders. The nested cubes: 6936 with the block first, "a face between two material regions or two empty ones" with it last.
+- scx: the box in the material is refused by name (`NestingPending::Buried`, naming its face); the nested cubes give 6936 in both orders.
+- Row: none (scx right since PF11389). Evidence: scx-make `tests/stitch_onto_solid.rs`, `loose_faces_that_would_bury_or_be_buried_are_refused` and `loose_faces_that_close_beside_a_solid_are_filled`.
