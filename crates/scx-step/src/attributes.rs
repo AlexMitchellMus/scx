@@ -370,6 +370,8 @@ struct Said {
     value: bool,
     /// Whether it is one of a part's general tolerances.
     general: bool,
+    /// The representation holds typed surface PMI.
+    surface: bool,
 }
 
 /// An attribute on its way to its values.
@@ -534,7 +536,9 @@ impl<'a> Reader<'a> {
         }
         let ex = self.ex;
         let mut said = Said::default();
-        if let Some(p) = ex.get(rep).and_then(representation_params) {
+        if ex.get(rep).is_some_and(crate::pmi::surface::is_surface) {
+            said.surface = true;
+        } else if let Some(p) = ex.get(rep).and_then(representation_params) {
             said.general = text(p, 0).trim().eq_ignore_ascii_case(DEFAULTS);
             let items = p.get(1).and_then(Param::as_list).unwrap_or(&[]);
             said.value = items.iter().filter_map(Param::as_ref_id).any(|item| {
@@ -602,7 +606,8 @@ impl<'a> Reader<'a> {
     /// its layers, or the class of a part's general tolerances.
     fn is_given(&mut self, property: u64, rep: u64, item: u64) -> bool {
         let ex = self.ex;
-        if self.said(rep).general && self.is_class(item) {
+        let said = self.said(rep);
+        if said.surface || (said.general && self.is_class(item)) {
             return true;
         }
         let laminates = self

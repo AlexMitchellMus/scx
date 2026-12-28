@@ -99,6 +99,7 @@ mod part;
 mod per_unit;
 mod placements;
 mod standard;
+pub mod surface;
 pub mod symbol;
 pub mod symbols;
 mod target;
@@ -189,6 +190,8 @@ pub enum FileItem {
 pub enum Skip {
     /// A shape aspect no usage names an item of.
     NoItems,
+    /// A surface requirement names something other than faces.
+    NotFaces,
     /// A usage names something that is not a face, an edge, a vertex or supplemental geometry.
     NotAnItem {
         /// The entity named.
@@ -274,7 +277,7 @@ pub enum Skip {
 /// An entity the reader left out, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skipped {
-    /// The datum feature, dimension, tolerance, datum target or note; of callouts the first.
+    /// The source entity, for surface data its property link, for callouts the first.
     pub entity: u64,
     /// Why.
     pub why: Skip,
@@ -319,6 +322,8 @@ pub struct RecordIds {
     pub target_entities: Vec<u64>,
     /// Each note's `PROPERTY_DEFINITION`.
     pub notes: Vec<u64>,
+    /// Each surface requirement's `PROPERTY_DEFINITION_REPRESENTATION`.
+    pub surfaces: Vec<u64>,
     /// Each general tolerance's `PROPERTY_DEFINITION`.
     pub general: Vec<u64>,
 }
@@ -386,6 +391,7 @@ impl RecordIds {
         );
         put(&mut out, own(&self.target_entities), Record::Target, is);
         put(&mut out, own(&self.notes), Record::Note, is);
+        put(&mut out, own(&self.surfaces), Record::Surface, is);
         put(&mut out, own(&self.general), Record::General, is);
         let mut frames = |tops: &[FrameIds], record: fn(usize) -> Record| {
             for (k, top) in tops.iter().enumerate() {
@@ -432,6 +438,7 @@ impl RecordIds {
             targets: kept(&self.targets, |k| left.contains(&Record::Target(k))),
             target_entities: kept(&self.target_entities, |k| left.contains(&Record::Target(k))),
             notes: kept(&self.notes, |k| left.contains(&Record::Note(k))),
+            surfaces: kept(&self.surfaces, |k| left.contains(&Record::Surface(k))),
             // On no item, so none is left out.
             general: self.general.clone(),
         }
@@ -443,6 +450,8 @@ impl RecordIds {
 pub struct Read {
     /// Each part with PMI, in the order of its shape's id.
     pub parts: Vec<PartPmi>,
+    /// Surface data whose faces could not be resolved. See [`Self::skipped`] by link id.
+    pub unbound_surfaces: Vec<surface::Requirement>,
     /// What was not read.
     pub skipped: Vec<Skipped>,
     /// What the records that were read do not hold of the file, one entry for each thing. Two
@@ -572,6 +581,7 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
     }));
     r.general(&mut parts, &mut skipped);
     r.notes(&mut parts, &mut skipped);
+    let unbound_surfaces = r.surfaces(&mut parts, &mut skipped, &mut done.room);
     skipped.extend(losses::callouts(&r.all));
     done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
@@ -585,6 +595,7 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
         }
     }
     Read {
+        unbound_surfaces,
         parts: parts
             .into_iter()
             .map(|(shape, (pmi, ids))| PartPmi { shape, pmi, ids })
@@ -630,6 +641,8 @@ pub struct PartOnBodies {
 pub struct OnBodies {
     /// Each part of the [`Read`], in its order.
     pub parts: Vec<PartOnBodies>,
+    /// [`Read::unbound_surfaces`].
+    pub unbound_surfaces: Vec<surface::Requirement>,
     /// [`Read::skipped`].
     pub skipped: Vec<Skipped>,
     /// [`Read::partial`].
@@ -728,6 +741,7 @@ pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) ->
             })
             .collect(),
         skipped: read.skipped.clone(),
+        unbound_surfaces: read.unbound_surfaces.clone(),
         partial: read.partial.clone(),
     }
 }

@@ -1287,6 +1287,45 @@ skipped as `NoItems`.
 No NIST file has an assembly; the tests are small files of their own and an assembly this crate
 writes (`tests/write/placements.rs`).
 
+## Surface texture and hardness on faces
+
+[Issue 938](https://github.com/tangency-labs/scx/issues/938) covers reading the
+values beside a symbol. The [AP242 schemas](https://www.mbx-if.org/home/mbx/resources/express-schemas/)
+name the two representation types. The item names below describe the small example
+we can read. They do not establish an exchange convention for writing.
+
+[`SURFACES` in the symbol tests](../../crates/scx-step/tests/write/symbols.rs)
+adds these records to two faces of one part. Each `surface_condition` property
+names a shape aspect. A `GEOMETRIC_ITEM_SPECIFIC_USAGE` of that aspect names the
+face in the part's shape representation.
+
+| Face | Aspect | Property | Link | Representation | Reading |
+| --- | --- | --- | --- | --- | --- |
+| A | #90001 | #90106 | #90107 | #90108 `SURFACE_TEXTURE_REPRESENTATION` | Ra, stylus, 0.4 to 0.8 µm, ISO 21920-1, 2021 |
+| B | #90003 | #90120 | #90121 | #90122 `HARDNESS_REPRESENTATION` | Rockwell, 60 HRC, depth 0.30 mm |
+
+The descriptive items name the `parameter`, `measuring method` or `method`,
+`indication standard`, `edition` and `scale`. The length items say `lower limit`,
+`upper limit`, `value` or `depth`. The reader keeps their numbers and unit ids.
+The limits in #90100 (micrometres) give 0.0004 and 0.0008 mm. The depth in
+#90101 (millimetres) gives 0.30 mm. The `hardness` number stays 60. A context
+dependent unit can also name its scale. An unfamiliar scale stays with the
+number and is flagged.
+
+The separate semantic text #90104 names A's aspect. Changing only #90109 to
+1.0 µm in the input gives 0.001 mm and leaves B alone. The indication still
+says Ra 0.8, so the reader keeps it and reports the disagreement. A comparison
+requires an identifiable parameter and unit or a hardness number and scale.
+For a unitless SRF symbol the reader compares profile heights in micrometres
+only when the stated standard is ISO 21920-1 or ISO 1302. Other indications
+remain visible as text. Text alone supplies no values.
+The tests also break B's face link. Its observation stays in `unbound_surfaces`
+with the reason in `skipped`, keyed by #90121.
+
+Until a public mapping is verified, STEP export lists each omitted
+`Record::Surface` with `PmiCause::SurfaceMapping` or refuses it in strict mode.
+An independent semantic note can still be written as a note.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - Group against union.
