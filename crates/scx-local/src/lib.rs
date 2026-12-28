@@ -146,6 +146,7 @@ pub use replace::{
 };
 pub use runs_on::{Meter, only_a_lip, say_runs_on};
 pub use seams::ball::{ball_in_one, ball_run_on};
+pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use swept::moved_through;

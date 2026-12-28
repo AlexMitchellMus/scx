@@ -1045,7 +1045,8 @@ fn rim(
     })
 }
 
-fn convex(b: &Brep, tick: &mut dyn FnMut() -> Option<()>) -> Option<()> {
+/// Every edge between two faces turns outwards.
+pub(in crate::direct) fn convex(b: &Brep, tick: &mut dyn FnMut() -> Option<()>) -> Option<()> {
     for e in b.edges() {
         tick()?;
         // Both uses of a periodic seam belong to the same face.

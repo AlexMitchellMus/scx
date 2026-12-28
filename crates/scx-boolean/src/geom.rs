@@ -12,6 +12,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -743,6 +744,112 @@ pub(crate) fn passes_within(
     Ok(curve.foot_within(&interval, p, inv).distance <= reach)
 }
 
+/// How many branches of `curve` over `interval` leave the ball of radius `reach` about `p`: two
+/// for each time it passes through, one where it ends inside. `None` where the curve's own
+/// enclosures do not decide it. An edge wholly inside leaves by none.
+///
+/// Unlike [`passes_within`], whose rounded nearest point is one place and no proof, this walks
+/// the whole edge and counts where it crosses the ball's surface. Each piece is halved until its
+/// enclosure ([`Curve::enclose_jet_over`]) lies on one side, or the distance from `p` only grows
+/// or only shrinks along it. Between two places proved on a side, one way all along, there is one
+/// crossing where the sides differ and none where they agree. So a stretch outside between two
+/// passages is never read over, however short, and at coordinates where `reach` is not told from
+/// the rounding the answer is `None`.
+///
+/// A unit is charged, and `stop` read, for every knot span passed over and every piece.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+pub(crate) fn branches_within(
+    curve: &Curve,
+    interval: Extent1d,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<u32>, BooleanError> {
+    let mut tick = || {
+        budget.charge(1)?;
+        stop.check().map_err(|_| BooleanError::Cancelled)
+    };
+    let (from, to) = (interval.min(), interval.max());
+    let far = Ivl::from(reach).square();
+    let away = |q: Point3<Ivl>| [(q.x, p.x), (q.y, p.y), (q.z, p.z)].map(|(q, p)| q - Ivl::from(p));
+    let square = |[x, y, z]: [Ivl; 3]| x.square() + y.square() + z.square();
+    let at = |t: f64| square(away(curve.point_over(Ivl::from(t))));
+    // `Some(true)` in reach, `Some(false)` out of it.
+    let settled = |d: Ivl| {
+        if d.hi <= far.lo {
+            Some(true)
+        } else if d.lo > far.hi {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    tick()?;
+    let (Some(starts), Some(ends)) = (settled(at(from)), settled(at(to))) else {
+        return Ok(None);
+    };
+    let mut branches = 0;
+    // The side of the last place proved on one, and which way the distance has gone since:
+    // `None` where nothing lies between.
+    let mut side = starts;
+    let mut way: Option<bool> = None;
+    let mut lo = from;
+    let knots = match curve {
+        Curve::Nurbs(n) => n.knots(),
+        _ => &[],
+    };
+    for &k in knots.iter().chain([&to]) {
+        tick()?;
+        let hi = k.min(to);
+        if hi <= lo {
+            continue;
+        }
+        // The pieces still to read, the earliest last, and how often each was halved.
+        let mut pieces = vec![(lo, hi, 0)];
+        lo = hi;
+        while let Some((a, b, halved)) = pieces.pop() {
+            tick()?;
+            let jet = curve.enclose_jet_over(a, b);
+            let off = away(jet.point);
+            let proved = if let Some(here) = settled(square(off)) {
+                Some(here)
+            } else {
+                let [d] = jet.d;
+                let [x, y, z] = off;
+                let slope = x * d.x + y * d.y + z * d.z;
+                let mid = a + (b - a) / 2.0;
+                if slope.lo > 0.0 || slope.hi < 0.0 {
+                    let grows = slope.lo > 0.0;
+                    if way.is_some_and(|w| w != grows) {
+                        // It turned at a place on neither side: a graze.
+                        return Ok(None);
+                    }
+                    way = Some(grows);
+                    settled(at(b))
+                } else if halved < HALVINGS && a < mid && mid < b {
+                    pieces.extend([(mid, b, halved + 1), (a, mid, halved + 1)]);
+                    continue;
+                } else {
+                    return Ok(None);
+                }
+            };
+            if let Some(here) = proved {
+                branches += u32::from(here != side);
+                (side, way) = (here, None);
+            }
+        }
+    }
+    branches += u32::from(ends != side);
+    Ok(Some(branches))
+}
+
+/// The most a piece of one knot span is halved in [`branches_within`]: a double's own digits.
+const HALVINGS: u32 = 60;
+
 /// Whether every span of `n` over `interval` has its box farther than `reach` from `p`
 /// ([`span_box`]: a rational curve's weights are positive, so each span lies in its points'
 /// hull, and the box holds the curve as it is stored too). `false` when `interval` runs past the knots' domain, where the end
@@ -790,8 +897,185 @@ mod tests {
 
     use scx_num::budget::{Budget, Stop};
 
-    use super::{Operands, hull_beyond, nearest_two, passes_within, pay};
+    use super::{Operands, branches_within, hull_beyond, nearest_two, passes_within, pay};
     use crate::error::BooleanError;
+
+    /// A curve of degree one through `points`, its knots one apart.
+    fn chain(points: Vec<[f64; 3]>) -> scx_curve::Curve {
+        let last = (points.len() - 1) as f64;
+        let mut k = vec![0.0];
+        k.extend((0..points.len()).map(|i| i as f64));
+        k.push(last);
+        let k = scx_nurbs::KnotVector::new(1, k).unwrap();
+        let n = scx_nurbs::NurbsCurve::new(k, points, None).unwrap();
+        scx_curve::Curve::Nurbs(std::sync::Arc::new(n))
+    }
+
+    fn whole(c: &scx_curve::Curve) -> scx_num::extent1d::Extent1d {
+        let scx_curve::Curve::Nurbs(n) = c else {
+            panic!("a net")
+        };
+        n.domain()
+    }
+
+    /// The branches at a point are counted run by run, and only on proof; a walk cut short by
+    /// its budget or a stop is an error, never an answer.
+    #[test]
+    fn a_net_curves_unfinished_search_is_no_answer() {
+        let k = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0; 3], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]];
+        let n = scx_nurbs::NurbsCurve::new(k, points, None).unwrap();
+        let parabola = scx_curve::Curve::Nurbs(std::sync::Arc::new(n));
+        // There and back through one point, and a turn at it.
+        let twice = chain(vec![
+            [-1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ]);
+        let turn = chain(vec![[-1.0, 0.0, 0.0], [0.0; 3], [-1.0, 1.0, 0.0]]);
+        let inside = chain(vec![[-1e-6, 0.0, 0.0], [1e-6, 0.0, 0.0]]);
+        let top = |up: f64| Point3::new(1.0, 1.0 + up, 0.0);
+        for (curve, p, branches) in [
+            (&parabola, top(0.0), Some(2)),
+            (&parabola, top(0.99e-5), Some(2)),
+            (&parabola, top(1.01e-5), Some(0)),
+            (&parabola, Point3::ORIGIN, Some(1)),
+            (&parabola, Point3::new(2.0, 0.0, 0.0), Some(1)),
+            (&twice, Point3::ORIGIN, Some(4)),
+            (&turn, Point3::ORIGIN, Some(2)),
+            (&inside, Point3::ORIGIN, Some(0)),
+        ] {
+            let read = |budget: &mut Budget, stop: &Stop| {
+                branches_within(curve, whole(curve), p, 1e-5, budget, stop)
+            };
+            let mut budget = Budget::new(1 << 20);
+            assert_eq!(read(&mut budget, &Stop::new()).unwrap(), branches);
+            for short in 0..budget.used() {
+                let got = read(&mut Budget::new(short), &Stop::new());
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{got:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let got = read(&mut Budget::unlimited(), &stop);
+            assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        }
+    }
+
+    /// A curve that dips into the reach, out by a hundredth of it, and in again passes twice, not
+    /// once, whole or in two spans, either way round (t2 1354V). One that stays in at the turn
+    /// passes once, and one that turns on the reach itself is undecided.
+    #[test]
+    fn a_short_stretch_outside_parts_two_passages() {
+        let r = 1e-5;
+        let net = |knots: Vec<f64>, points: Vec<[f64; 3]>| {
+            let points = points.iter().map(|p| p.map(|x| x * r)).collect();
+            let k = scx_nurbs::KnotVector::new(2, knots).unwrap();
+            let n = scx_nurbs::NurbsCurve::new(k, points, None).unwrap();
+            scx_curve::Curve::Nurbs(std::sync::Arc::new(n))
+        };
+        for (h, branches) in [
+            (0.9, Some(2)),
+            (0.99, Some(2)),
+            (1.0, None),
+            (1.0001, Some(4)),
+            (1.01, Some(4)),
+            (1.02, Some(4)),
+            (1.04, Some(4)),
+            (1.06, Some(4)),
+            (1.2, Some(4)),
+        ] {
+            let whole_ = vec![
+                [h - 3.6, -0.8, 0.0],
+                [h + 3.6, 0.0, 0.0],
+                [h - 3.6, 0.8, 0.0],
+            ];
+            let halves = vec![whole_[0], [h, -0.4, 0.0], [h, 0.4, 0.0], whole_[2]];
+            for (knots, mut points) in [
+                (vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], whole_),
+                (vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0], halves),
+            ] {
+                for _ in 0..2 {
+                    points.reverse();
+                    let c = net(knots.clone(), points.clone());
+                    let mut budget = Budget::new(1 << 20);
+                    let read = |budget: &mut Budget, stop: &Stop| {
+                        branches_within(&c, whole(&c), Point3::ORIGIN, r, budget, stop)
+                    };
+                    let got = read(&mut budget, &Stop::new()).unwrap();
+                    assert_eq!(got, branches, "h {h}, {} poles", points.len());
+                    for short in 0..budget.used() {
+                        let got = read(&mut Budget::new(short), &Stop::new());
+                        assert!(
+                            matches!(got, Err(BooleanError::Exhausted { .. })),
+                            "{got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Far out, a foot four parts in ten thousand past the reach and one as far inside it are
+    /// both within the rounding: neither is a passage, neither is clear (t2 1349N).
+    #[test]
+    fn a_foot_not_told_from_the_reach_is_undecided() {
+        for (x, off, reach) in [
+            (67_108_864.0_f64, 687.0, 1.023_841_858_3e-5),
+            (134_217_728.0, 351.0, 1.047_683_716_2e-5),
+        ] {
+            let u = x.next_up() - x;
+            let a = x + off * u;
+            let c = chain(vec![[a, 0.0, 0.0], [a + u, 1.0, 0.0]]);
+            let p = Point3::new(x, 0.375, 0.0);
+            let mut budget = Budget::new(1 << 20);
+            let got = branches_within(&c, whole(&c), p, reach, &mut budget, &Stop::new());
+            assert_eq!(got.unwrap(), None, "{x}");
+        }
+    }
+
+    /// Every span passed over is charged and reads the stop, on the way to a clear answer too.
+    #[test]
+    fn a_long_nets_spans_are_charged_and_stopped() {
+        let spans = 65_536_i32;
+        let c = chain((0..=spans).map(|i| [f64::from(i), 0.0, 0.0]).collect());
+        let end = f64::from(spans);
+        for (y, branches) in [(0.0, 1), (1.0, 0)] {
+            let p = Point3::new(end, y, 0.0);
+            let mut budget = Budget::new(1 << 24);
+            let got = branches_within(&c, whole(&c), p, 1e-5, &mut budget, &Stop::new());
+            assert_eq!(got.unwrap(), Some(branches));
+            assert!(budget.used() > u64::from(spans.unsigned_abs()));
+            for short in [0, 1, 1_000, budget.used() - 1] {
+                let mut short = Budget::new(short);
+                let got = branches_within(&c, whole(&c), p, 1e-5, &mut short, &Stop::new());
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{got:?}"
+                );
+            }
+            let stop = Stop::new();
+            std::thread::scope(|s| {
+                let walk = s.spawn(|| {
+                    loop {
+                        let mut all = Budget::unlimited();
+                        let got = branches_within(&c, whole(&c), p, 1e-5, &mut all, &stop);
+                        if got.is_err() {
+                            return (got, all.used());
+                        }
+                    }
+                });
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                stop.set();
+                let (got, _) = walk.join().unwrap();
+                assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+            });
+        }
+    }
 
     /// A curve whose control points stand `2^-16` off the origin and whose stored numerators
     /// are zero there, at a weight of `2^-1060`: it passes through the origin, and no span of
