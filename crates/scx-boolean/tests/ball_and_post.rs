@@ -105,9 +105,14 @@ impl Pair {
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 )
-                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-                .value;
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let (v, stated) = (v.value, v.error);
                 assert!((v - want).abs() < slack, "{what}: {v} against {want}");
+                // At the origin the volume states no more than was asked for; far out the places'
+                // own rounding is above that.
+                if self.centre == [0.0; 3] {
+                    assert!(stated <= 1e-10 * want, "{what}: states {stated:e}");
+                }
             }
         }
     }

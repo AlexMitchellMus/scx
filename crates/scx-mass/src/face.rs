@@ -1680,16 +1680,27 @@ fn derivative_rounding<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) ->
     derivative_error(curve, (a, b), 0.0)
 }
 
-/// A bound of the rounding of a spline's point, per axis: the sum `Σ N_i P_i` has terms of its
-/// control points' size, which its basis functions, not negative and one in sum, share out, and each
-/// carries the roundings [`derivative_rounding`] counts. A rational curve's weights share it out
-/// alike, and its quotient carries the weights' own sum's too. Without bound where the roundings
-/// overflow a count.
-fn spline_point_rounding(curve: &NurbsCurve<3>) -> f64 {
+/// The control points of the spans of `curve` that `[a, b]` meets, found by search as
+/// [`derivative_error`] finds its first.
+fn window_points(curve: &NurbsCurve<3>, a: f64, b: f64) -> &[[f64; 3]] {
+    let (p, knots, points) = (curve.degree(), curve.knots(), curve.points());
+    let first = p.max(knots.partition_point(|&k| k <= a).saturating_sub(1));
+    let last = knots.partition_point(|&k| k < b).saturating_sub(1);
+    let last = last.clamp(p, points.len().saturating_sub(1));
+    points.get(first.min(last) - p..=last).unwrap_or(points)
+}
+
+/// A bound of the rounding of a spline's point over `[a, b]`, per axis: the sum `Σ N_i P_i` has
+/// terms of its control points' size, which its basis functions, not negative and one in sum, share
+/// out, and each carries the roundings [`derivative_rounding`] counts. A rational curve's weights
+/// share it out alike, and its quotient carries the weights' own sum's too. Without bound where the
+/// roundings overflow a count.
+fn spline_point_rounding(curve: &NurbsCurve<3>, a: f64, b: f64) -> f64 {
     let Ok(rounds) = u32::try_from(4 * curve.degree() + 8) else {
         return f64::INFINITY;
     };
-    let size = (curve.points().iter().flatten()).fold(0.0_f64, |m, x| larger(x.abs(), m));
+    let points = window_points(curve, a, b).iter().flatten();
+    let size = points.fold(0.0_f64, |m, x| larger(x.abs(), m));
     let sums = if curve.weights().is_some() { 2.0 } else { 1.0 };
     sums * gamma(rounds) * size
 }
@@ -1812,7 +1823,8 @@ impl<'c> ChartNoise<'c> {
         let (rounding, point) = match curve.curve() {
             Curve::Nurbs(c) => {
                 let point = if exact {
-                    spline_point_rounding(c) + g * max_abs(o - Point3::new(0.0, 0.0, 0.0))
+                    spline_point_rounding(c, ca.min(cb), ca.max(cb))
+                        + g * max_abs(o - Point3::new(0.0, 0.0, 0.0))
                 } else {
                     0.0
                 };
@@ -1839,13 +1851,24 @@ impl<'c> ChartNoise<'c> {
         })
     }
 
+    /// The control points [`Self::of`] walks over `[a, b]`, twice at most: none on a closed form.
+    fn work(curve: &OnChart, a: f64, b: f64) -> u64 {
+        let shift = curve.shift();
+        let (ca, cb) = (shift.unapply(a), shift.unapply(b));
+        match curve.curve() {
+            Curve::Nurbs(c) => 2 * window_points(c, ca.min(cb), ca.max(cb)).len() as u64,
+            _ => 0,
+        }
+    }
+
     /// A bound of how far an exact pcurve's roundings can part its `u`'s run over `[lo, hi]` from
     /// the sum of `u'` at the `nodes`: the point's at the two ends, and the derivative's at each
     /// node by its weight. Beside a pole the derivative's is far larger at an end than at any
     /// node, and could excuse a run that is missing. The 3-D curve's point is taken to round
     /// at its size about the world's origin and the chart's, whatever its kind.
     fn run(curve: &'c OnChart, (lo, hi): (f64, f64), nodes: Nodes<'_>) -> f64 {
-        let own = Self::of(curve, lo, hi, true);
+        // A spline's point is read at its own size below, as it was before the last attempt read it.
+        let own = Self::of(curve, lo, hi, !matches!(curve.curve(), Curve::Nurbs(_)));
         let o = curve.chart().frame().origin();
         let g = gamma(PCURVE_ROUNDINGS);
         let read = |t: f64| {
@@ -3252,7 +3275,16 @@ fn attempt(
                 Path::Curve {
                     curve: Curve2::OnChart(c),
                     ..
-                } => ChartNoise::of(c, a, b, inner_error == InnerError::Noise),
+                } => {
+                    // perf: a stuck face's last attempt alone is charged for the walk of its
+                    // spline's window; every other attempt walks and is charged as before.
+                    let last = inner_error == InnerError::Noise;
+                    if last {
+                        let work = ChartNoise::work(c, a, b);
+                        meter.charge_aside(work).map_err(|f| fail(at, f))?;
+                    }
+                    ChartNoise::of(c, a, b, last)
+                }
                 _ => None,
             };
             // How far `u` runs over a piece is known from its ends, where a chart can make it
