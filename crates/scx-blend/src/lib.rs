@@ -83,7 +83,8 @@
 //! Between three faces (issue 669): [`blend_full`] replaces the face between two walls with the
 //! round of the one ball that touches all three ([`FullAsk`]). No size is asked: it reads the
 //! radius from the faces, hands the middle face's edges to [`blend`] and gives a [`MadeFull`]
-//! for each face made.
+//! for each face made. [`BlendedFull`] reports the design radii separately from the travel
+//! needed to reach the wall contacts at the ends of a wedge.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -147,6 +148,7 @@ mod flat_end;
 mod foot;
 mod free_cap;
 mod full;
+pub mod full_exact;
 mod gap_under;
 mod geom;
 mod groove_net;

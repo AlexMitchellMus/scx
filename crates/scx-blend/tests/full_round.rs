@@ -12,10 +12,11 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use scx_blend::{BlendAsk, Blended, Size, blend};
+use scx_blend::{BlendAsk, Blended, BlendedFull, FullAsk, FullError, Size, blend, blend_full};
+use scx_bodyq::{Tangency, tangent_all_along};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, area, volume};
@@ -357,4 +358,282 @@ fn a_rib_with_unequal_leaning_walls_is_rounded_full_far_from_the_origin() {
             }
         }
     }
+}
+
+// The middle is the one face common to the two rim edges, independent of vertex
+// order and of which side of the solid is rounded.
+fn full_faces(b: &Brep, picks: [Point3; 2]) -> ([FaceId; 2], FaceId) {
+    let rims = picks.map(|p| b.edge(crate::sc::b3::edge_at(b, p)).unwrap());
+    let middle = rims[0]
+        .fins()
+        .map(|f| f.face)
+        .find(|&id| rims[1].fins().any(|f| f.face == id))
+        .unwrap();
+    let sides = rims.map(|e| e.fins().map(|f| f.face).find(|&id| id != middle).unwrap());
+    (sides, middle)
+}
+
+fn full_ask(walls: [FaceId; 2], middle: FaceId) -> FullAsk {
+    FullAsk {
+        sides: walls.map(|side| vec![side]),
+        middle: vec![middle],
+    }
+}
+
+fn full(b: &Brep, asks: &[FullAsk]) -> Result<BlendedFull, FullError> {
+    crate::sc::b3::with_cx(|cx| blend_full(b, asks, cx))
+}
+
+/// Check both the recorded supports and the actual neighbours on the finished solid.
+/// The end cuts are sharp. The joins to the walls and across the old middle are smooth.
+fn contacts(out: &BlendedFull, index: usize, walls: [FaceId; 2], middle: FaceId) {
+    let b = &out.done.body;
+    assert!(b.face(middle).is_none());
+    let made: Vec<_> = out.made.iter().filter(|m| m.ask() == index).collect();
+    assert_eq!(made.len(), 2);
+    for (m, wall) in made.iter().zip(walls) {
+        assert_eq!(m.between(), [wall, middle]);
+        assert_eq!(m.blend().rolled().unwrap().section(), Section::Circle);
+        let mut touches = [false; 2];
+        for e in b.face(m.face()).unwrap().uses().map(scx_brep::Use::edge) {
+            let Some(other) = e.fins().find(|f| f.face != m.face()) else {
+                continue;
+            };
+            if other.face == wall {
+                touches[0] = true;
+            } else if made.iter().any(|a| a.face() == other.face) {
+                touches[1] = true;
+            } else {
+                continue;
+            }
+            let t =
+                tangent_all_along(b, e.id(), 1e-7, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert!(matches!(t, Tangency::Tangent { .. }), "{wall:?}: {t:?}");
+        }
+        assert_eq!(touches, [true; 2], "{wall:?} on {:?}", m.face());
+    }
+}
+
+fn wedge(groove: bool, height: f64) -> Brep {
+    let width = |x: f64| 15.0 - 0.1 * x;
+    let [a, b] = if groove { [-1.0, 61.0] } else { [0.0, 60.0] };
+    let tool = extruded(
+        polygon(&[[a, -width(a)], [b, -width(b)], [b, width(b)], [a, width(a)]]),
+        &Frame::WORLD,
+        0.0,
+        height + f64::from(groove),
+    );
+    if groove {
+        combine(
+            &rect(0.0, -25.0, 60.0, 25.0, -10.0, height),
+            &tool,
+            BooleanOp::Subtract,
+        )
+    } else {
+        tool
+    }
+}
+
+#[test]
+fn the_wedge_runs_past_the_wide_end_but_its_cone_stops_on_the_end_planes() {
+    use scx_surface::Surface;
+    for groove in [false, true] {
+        let b = wedge(groove, 40.0);
+        let z = if groove { 0.0 } else { 40.0 };
+        let (sides, middle) = full_faces(&b, [-12.0, 12.0].map(|y| Point3::new(30.0, y, z)));
+        for walls in [sides, [sides[1], sides[0]]] {
+            let plan = scx_blend::full_exact::plan(&b, walls, middle).unwrap();
+            let out = full(&b, &[full_ask(walls, middle)]).unwrap();
+            contacts(&out, 0, walls, middle);
+            assert_eq!(out.radii, [plan.design]);
+            assert_eq!(out.construction_radii, [plan.construction]);
+            let scale = 1.01_f64.sqrt();
+            for (end, half) in [9.0, 15.0].into_iter().enumerate() {
+                close(plan.design[end].mm(), half / scale);
+                close(
+                    plan.construction[end].mm(),
+                    if end == 0 { half / scale } else { half * scale },
+                );
+            }
+            for round in &plan.rounds {
+                let Size::Law(law) = &round.size else {
+                    panic!("expected a cone")
+                };
+                let mut radii = law.values(0).to_vec();
+                radii.sort_by(f64::total_cmp);
+                close(radii[0], 9.0 * scale);
+                close(radii[1], 15.0 * scale);
+                // The centre reaching the last wall contact is 151.5 mm from the apex.
+                close(radii[1] * scale / 0.1, 151.5);
+            }
+            let result = &out.done.body;
+            crate::sc::b3::full_clean(result, "wedge");
+            for made in &out.made {
+                let f = result.face(made.face()).unwrap();
+                assert!(matches!(f.surface(), Surface::Cone(_)));
+                let mut ends = [false; 2];
+                for e in f.uses().map(scx_brep::Use::edge) {
+                    let p = e.start().point();
+                    let q = e.end().point();
+                    assert!(p.x.abs().min((p.x - 60.0).abs()) < 1e-6, "{p:?}");
+                    for (end, x) in ends.iter_mut().zip([0.0, 60.0]) {
+                        if (p.x - x).abs() < 1e-6 && (q.x - x).abs() < 1e-6 {
+                            close(e.middle().unwrap().x, x);
+                            *end = true;
+                        }
+                    }
+                }
+                assert_eq!(ends, [true; 2]);
+            }
+            let sign = if groove { 1.0 } else { -1.0 };
+            // The cone's end sections are similar. The integral of their area
+            // scales as (150³ - 90³)/(3 · 150²), with no extension to 151.5.
+            assert!((vol(result) - vol(&b) - sign * 3804.457195).abs() < 1e-4);
+        }
+    }
+}
+
+fn annulus(groove: bool, h: f64, seam: Vec3) -> Brep {
+    use crate::sc::b3::{cut, cylinder, frame, with_cx};
+    let axis = [0.0, 0.0, 1.0];
+    let bore = frame(Point3::new(0.0, 0.0, -1.0), Vec3::from_array(axis), seam);
+    let inner = with_cx(|cx| scx_make::cylinder(&bore, mm(14.0), mm(h + 3.0), cx))
+        .unwrap()
+        .body;
+    let tube = cut(
+        &cylinder([0.0; 3], axis, 18.0, h + f64::from(groove)),
+        &inner,
+    );
+    if groove {
+        cut(&cylinder([0.0, 0.0, -5.0], axis, 25.0, h + 5.0), &tube)
+    } else {
+        tube
+    }
+}
+
+#[test]
+fn the_ring_rolls_on_a_circle_of_radius_sixteen() {
+    use scx_surface::Surface;
+    for groove in [false, true] {
+        for seam in [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+        ] {
+            let b = annulus(groove, 10.0, seam);
+            let z = if groove { 0.0 } else { 10.0 };
+            let (sides, middle) = full_faces(&b, [14.0, 18.0].map(|r| Point3::new(0.0, r, z)));
+            for walls in [sides, [sides[1], sides[0]]] {
+                let out = full(&b, &[full_ask(walls, middle)]).unwrap_or_else(|e| {
+                    panic!("groove {groove}, seam {seam:?}, walls {walls:?}: {e:?}")
+                });
+                contacts(&out, 0, walls, middle);
+                assert_eq!(out.radii, [[mm(2.0); 2]]);
+                assert_eq!(out.radii, out.construction_radii);
+                let result = &out.done.body;
+                crate::sc::b3::full_clean(result, "ring");
+                // The shared rail keeps the two original seam stations. It is
+                // one closed circle only where the two seams coincide.
+                let joins: Vec<_> = result
+                    .face(out.made[0].face())
+                    .unwrap()
+                    .uses()
+                    .map(scx_brep::Use::edge)
+                    .filter(|e| e.fins().any(|f| f.face == out.made[1].face()))
+                    .collect();
+                let outer = Vec3::new(1.0, 0.0, 0.0);
+                assert_eq!(joins.len(), if seam == outer { 1 } else { 2 });
+                for direction in [outer, seam] {
+                    let p = Point3::new(0.0, 0.0, z) + direction * 16.0;
+                    assert!(
+                        joins
+                            .iter()
+                            .any(|e| (e.start().point() - p).length() < 1e-6),
+                        "missing seam at {p:?}"
+                    );
+                }
+                for m in &out.made {
+                    let Surface::Torus(torus) = result.face(m.face()).unwrap().surface() else {
+                        panic!("expected a torus");
+                    };
+                    close(torus.major().mm(), 16.0);
+                    close(torus.minor().mm(), 2.0);
+                }
+                let removed = (2.0 - PI / 2.0) * 4.0 * 2.0 * PI * 16.0;
+                close(
+                    vol(&b) - vol(result),
+                    if groove { -removed } else { removed },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn wall_depth_is_checked_at_the_last_contact() {
+    for (b, picks, need) in [
+        (
+            wedge(false, 15.0),
+            [-12.0, 12.0].map(|y| Point3::new(30.0, y, 15.0)),
+            15.0 * 1.01_f64.sqrt(),
+        ),
+        (
+            annulus(false, 1.9, Vec3::new(1.0, 0.0, 0.0)),
+            [14.0, 18.0].map(|r| Point3::new(0.0, r, 1.9)),
+            2.0,
+        ),
+    ] {
+        let (sides, middle) = full_faces(&b, picks);
+        let FullError::TooShort {
+            face,
+            needed,
+            radius,
+            ..
+        } = full(&b, &[full_ask(sides, middle)]).unwrap_err()
+        else {
+            panic!("expected a short wall")
+        };
+        assert!(sides.contains(&face));
+        close(needed.mm(), need);
+        assert_eq!(radius, needed);
+    }
+}
+
+/// Two laws per end still name only one ask each, even with both walls shared.
+#[test]
+fn two_wedge_rounds_keep_their_own_walls_and_middles() {
+    let b = wedge(false, 40.0);
+    let ends = [40.0, 0.0].map(|z| full_faces(&b, [-12.0, 12.0].map(|y| Point3::new(30.0, y, z))));
+    let out = full(&b, &ends.map(|(walls, m)| full_ask(walls, m))).unwrap();
+    crate::sc::b3::full_clean(&out.done.body, "two wedges");
+    assert_eq!(out.radii.len(), 2);
+    assert_eq!(out.construction_radii.len(), 2);
+    for (i, (walls, m)) in ends.into_iter().enumerate() {
+        contacts(&out, i, walls, m);
+    }
+    assert!((vol(&b) - vol(&out.done.body) - 2.0 * 3804.457195).abs() < 1e-4);
+}
+
+#[test]
+fn two_ring_rounds_cannot_spend_the_same_depth_twice() {
+    let b = annulus(false, 3.0, Vec3::new(1.0, 0.0, 0.0));
+    let asks = [0.0, 3.0].map(|z| {
+        let (walls, m) = full_faces(&b, [14.0, 18.0].map(|r| Point3::new(0.0, r, z)));
+        full_ask(walls, m)
+    });
+    let FullError::TooShort {
+        face,
+        reaches,
+        needed,
+        ..
+    } = full(&b, &asks).unwrap_err()
+    else {
+        panic!("two 2 mm strips on a 3 mm cylinder");
+    };
+    assert!(
+        asks.iter()
+            .all(|a| a.sides.iter().any(|s| s.contains(&face)))
+    );
+    close(reaches.mm(), 1.0);
+    close(needed.mm(), 2.0);
 }
