@@ -76,11 +76,11 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 #[cfg(doc)]
 use super::build::LoftCertificate;
 use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
-use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
-    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, pay, rail_corners,
-    turned_sections, turned_skin, wide_step,
+    Guides, MAX_WIRES, RailNode, Wire, WireAt, any_lean, check_tolerance, guided, paid, pay,
+    rail_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
 use super::rolled::{Corner, Rolled};
@@ -279,14 +279,15 @@ fn ready(
         if let ([rail], [met]) = (rails, plan.crossings.as_slice()) {
             let met: Vec<f64> = met.iter().map(|c| c.t).collect();
             let normals: Vec<Vec3> = plan.placed.iter().map(|p| p.n).collect();
-            let middles = middles(&plan.curves)?;
-            if let Some((section, long)) =
-                wide_step(rail, &met, &normals, &middles, tol, budget, stop)?
-            {
-                return Err(LoftError::Refused(LoftRefusal::StepAtCorner {
-                    section,
-                    long,
-                }));
+            if any_lean(&normals) {
+                let mut middles = Vec::with_capacity(plan.placed.len());
+                for p in &plan.placed {
+                    middles.push(paid(p.pieces.len(), budget, stop, || p.centre())?);
+                }
+                let step = wide_step(rail, &met, &normals, &middles, tol, budget, stop)?;
+                if let Some(refusal) = step {
+                    return Err(LoftError::Refused(refusal));
+                }
             }
         }
         plan.corners = shares.iter().map(|&(k, _)| k).collect();
@@ -306,27 +307,6 @@ fn ready(
         plan.plain = plan.skin(&plan.curves, &plan.v, &[])?;
     }
     Ok(())
-}
-
-/// The middle of each of the `sections`; of one of no length, the point it is.
-// perf: once over each section's curve.
-pub(super) fn middles(sections: &CompatibleCurves<3>) -> Result<Vec<Point3>, LoftError> {
-    (0..sections.count())
-        .map(|k| {
-            let curve = sections
-                .curve(k)
-                .ok_or(LoftError::Defect(LoftDefect::Matching))?;
-            match centroid(&curve, k) {
-                // (a loft's apex)
-                Err(LoftError::Refused(LoftRefusal::Shrinks { .. })) => {
-                    let start = curve.knots().first().copied();
-                    let start = start.ok_or(LoftError::Defect(LoftDefect::Matching))?;
-                    Ok(Point3::from_array(curve.point(start, Approach::Above)?))
-                }
-                middle => middle,
-            }
-        })
-        .collect()
 }
 
 /// The rails as their crossings are found.
@@ -2120,12 +2100,22 @@ fn arc_u(turn: f64, phi: f64) -> f64 {
 /// The centroid of `c` by length, each knot span by eight-point Gauss-Legendre (the pin's
 /// `centroid`); a station of no length, on `span`, is refused as shrinking.
 pub(super) fn centroid(c: &NurbsCurve<3>, span: usize) -> Result<Point3, LoftError> {
+    centroid_by(c, span, || Ok(()))
+}
+
+/// [`centroid`], `each` asked before the eight points of each knot span are read.
+pub(super) fn centroid_by(
+    c: &NurbsCurve<3>,
+    span: usize,
+    mut each: impl FnMut() -> Result<(), LoftError>,
+) -> Result<Point3, LoftError> {
     let (mut sum, mut length) = (Vec3::ZERO, 0.0);
     for w in c.knots().windows(2) {
         let [a, b] = *w else { continue };
         if b <= a {
             continue;
         }
+        each()?;
         let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
         for (x, wt) in GAUSS_8 {
             let [p, dp] = c.derivs::<2>(mid + half * x, Approach::Above)?;
