@@ -1742,8 +1742,8 @@ pub enum InsertError {
         loops: usize,
     },
     /// A support left as a ring of no width (row `BL57`): a whole-circle rail lands on the
-    /// support's other closed edge, but the two edges' vertices are farther apart than the
-    /// reach, so they are not merged into one edge. Never a body with a zero-width face.
+    /// support's other closed edge, but their ends cannot be joined or their arcs cannot be
+    /// matched. Never a body with a zero-width face.
     Ring {
         /// The support.
         face: FaceId,
@@ -37825,9 +37825,9 @@ impl Insert<'_> {
     /// top is when its rim is rounded by the wall's width. The ring is removed and its two
     /// edges are one, as [`Insert::consume`] does for a strip: the two vertices merge (an
     /// input vertex outlives a new one) and the input edge outlives a rail (else the first
-    /// made), taking the other's uses in the faces beside. Where the two vertices are farther
-    /// apart than the reach, the ring is refused ([`InsertError::Ring`]). Nothing runs where
-    /// no rail is a whole circle.
+    /// made), taking the other's uses in the faces beside. Where two circular rails of a
+    /// full round start at different seams, keep both vertices and join the arcs between
+    /// them ([`Insert::arc_ring`]). Nothing runs where no rail is a whole circle.
     fn rings(
         &mut self,
         corners: &[VertexId],
@@ -37847,7 +37847,7 @@ impl Insert<'_> {
                 continue;
             }
             let Some(pair) = self.ring_pair(face) else {
-                self.arc_ring(face, corners, touched, new_edges, budget)?;
+                self.arc_ring(face, None, corners, touched, new_edges, budget)?;
                 continue;
             };
             if !self
@@ -37878,6 +37878,23 @@ impl Insert<'_> {
                     _ => 0.0,
                 };
                 if !((pa - pb).length() <= self.reach + more) {
+                    // Two new rails can meet all the way round with their vertices far
+                    // apart. Split each at the other seam, without moving either seam.
+                    if pair.iter().all(|e| new_edges.contains(e))
+                        && rims.iter().all(|r| {
+                            matches!(
+                                r,
+                                Some(EdgeShape::Curve {
+                                    curve: Curve::Circle(_),
+                                    ..
+                                })
+                            )
+                        })
+                    {
+                        let rails = outlives(pair, new_edges);
+                        self.arc_ring(face, Some(rails), corners, touched, new_edges, budget)?;
+                        continue;
+                    }
                     return Err(ring);
                 }
                 let [keep, gone] = self.survivor([a, b], corners);
@@ -37945,7 +37962,12 @@ impl Insert<'_> {
 
     /// Row PF4803 (the pin's #26082 rod end rounded by the rod's radius): `rings` where the
     /// face is a ring of no width in arcs: its new edges (`new_edges`) and its old ones each go once
-    /// round one curve. It is read whole first ([`ring::RingReader::read`]): the face stays, nothing
+    /// round one curve. For two whole rails with separate seams, `rails` names the one
+    /// kept and the one it replaces. The first takes the role of the old side in matching,
+    /// but both sets of pieces are new. These rails are already known to coincide, so a
+    /// match must be proved or the ring refused.
+    ///
+    /// It is read whole first ([`ring::RingReader::read`]): the face stays, nothing
     /// changed, where it is no such ring, or where a piece of an old arc is not proved to be held by
     /// each face it would be put on (row `PF7192`). Else, as read:
     /// - each new edge's ends merge with the old vertices within the reach ([`Insert::survivor`]);
@@ -37959,23 +37981,27 @@ impl Insert<'_> {
     fn arc_ring(
         &mut self,
         face: FaceId,
+        rails: Option<[EdgeId; 2]>,
         corners: &[VertexId],
         touched: &mut Vec<FaceId>,
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
-            return Ok(());
+        let (replace, keep): (Vec<EdgeId>, Vec<EdgeId>) = if let Some([keep, gone]) = rails {
+            (vec![gone], vec![keep])
+        } else {
+            let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+                return Ok(());
+            };
+            let mut edges: Vec<EdgeId> = rec
+                .loops
+                .iter()
+                .flat_map(|l| l.uses.iter().map(|u| u.edge))
+                .collect();
+            edges.sort_unstable();
+            edges.dedup();
+            edges.iter().partition(|e| new_edges.contains(e))
         };
-        let mut edges: Vec<EdgeId> = rec
-            .loops
-            .iter()
-            .flat_map(|l| l.uses.iter().map(|u| u.edge))
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let (new, old): (Vec<EdgeId>, Vec<EdgeId>) =
-            edges.iter().partition(|e| new_edges.contains(e));
         let reader = ring::RingReader {
             draft: &*self.draft,
             face,
@@ -37990,7 +38016,10 @@ impl Insert<'_> {
             res: self.res,
             stop: self.stop,
         };
-        let Some(taken) = reader.read(&new, &old, budget)? else {
+        let Some(taken) = reader.read(&replace, &keep, budget)? else {
+            if rails.is_some() {
+                return Err(InsertError::Ring { face });
+            }
             return Ok(());
         };
         for [keep, gone] in taken.merges {
@@ -38006,7 +38035,7 @@ impl Insert<'_> {
                     .map_err(|_| InsertError::Ring { face })?;
                 self.merge_vertex(mid, v)?;
                 pieces.push((ring::Piece { edge, nth: nth + 1 }, piece));
-                if new.contains(&edge) {
+                if new_edges.contains(&edge) {
                     new_edges.push(piece);
                 } else {
                     self.pieces.push((edge, piece));

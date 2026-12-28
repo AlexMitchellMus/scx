@@ -100,14 +100,14 @@ pub enum FullError {
         /// The middle face.
         face: FaceId,
     },
-    /// The walls run together along the round, so the ball shrinks as it rolls: not built yet.
+    /// The walls run together but do not admit the straight, square-ended wedge construction.
     Wedge {
         /// The angle between the middle face's edges with the two walls, radians.
         angle: f64,
     },
-    /// The walls are the inner and the outer wall of a ring with a flat top: not built yet.
+    /// The walls of a ring do not bound a complete annulus with enough readable wall.
     Ring,
-    /// A face that is not flat: not built yet.
+    /// A curved face outside the ring construction.
     NotFlat {
         /// The face.
         face: FaceId,
@@ -255,13 +255,12 @@ impl fmt::Display for FullError {
             }
             Self::Wedge { angle } => write!(
                 f,
-                "the walls run together along the round, by {} degrees: a round of changing \
-                 size is not built",
+                "the walls run together by {} degrees outside the supported wedge construction",
                 angle.to_degrees()
             ),
-            Self::Ring => write!(f, "the round between the walls of a ring is not built"),
+            Self::Ring => write!(f, "this ring does not admit a full circular roll"),
             Self::NotFlat { .. } => {
-                write!(f, "a round between three faces is built where all are flat")
+                write!(f, "this curved face does not admit a full round")
             }
             Self::SeveralFaces { .. } => write!(
                 f,

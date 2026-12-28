@@ -6,7 +6,7 @@
 //! [`blend`] takes edges and a size. Here the faces are named and nobody types a size: a
 //! [`FullAsk`] names side A, side B and the middle face, and the ball follows from the three.
 //!
-//! **What is built.** Three flat faces, the middle one's edges with the two walls parallel.
+//! **Parallel edges.** Three flat faces, the middle one's edges with the two walls parallel.
 //! Square to the edges the middle face is a segment of width `w`, and each wall turns away from
 //! it by an angle `t`, the angle between the two faces' normals. A ball of radius `r` that
 //! touches both faces of a corner touches the middle face `r tan(t / 2)` from the edge, so the
@@ -44,10 +44,12 @@
 //! neither may take any of the other's line. The order of the asks does not matter. A face that
 //! one ask replaces can be in no other ([`FullError::AskedTwice`]).
 //!
-//! **Not built yet**, each refused by its own name: walls that run together along the round
-//! ([`FullError::Wedge`], a cone), the walls of a ring ([`FullError::Ring`], a torus), any
-//! other curved face ([`FullError::NotFlat`]) and several faces to a side
-//! ([`FullError::SeveralFaces`]).
+//! **Wedges and rings.** Two straight walls square to the middle, with square-cut ends,
+//! give a cone. The ball rolls far enough to reach both ends of each wall. The end planes
+//! trim the cone, and only centres projected inside those planes count towards the design
+//! radii. Two complete coaxial cylindrical walls about a flat annulus give a torus of
+//! constant section. Other wedges and rings, other curved faces and several faces to a
+//! side are unsupported.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -67,6 +69,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::between::material;
+use crate::full_exact::{self, Plan, Refusal};
 use crate::insert::NoItems;
 use crate::{
     BlendAsk, BlendOptions, Blended, EdgeOverflow, MadeBlend, Size, blend_with, radius_supported,
@@ -128,10 +131,12 @@ pub struct BlendedFull {
     /// At a chamfered end [`blend`] can make one face across both walls. Its single entry
     /// names the wall of the edge [`blend`] reports. The ask still names both walls.
     pub made: Vec<MadeFull>,
-    /// For each ask, the smallest and the largest radius of its ball. They are equal for
-    /// three flat faces with parallel edges, all that is built today. Between walls that lean to
-    /// each other it is less than the width gives by what rounding can make of that width.
+    /// For each ask, the smallest and largest ball radii for centres projected onto the
+    /// original middle face. Equal for parallel edges and for a ring.
     pub radii: Vec<[Length; 2]>,
+    /// The range including the extra travel to reach the wall contacts at a wedge's ends.
+    /// In the other cases this is the same as [`Self::radii`].
+    pub construction_radii: Vec<[Length; 2]>,
 }
 
 impl Outcome for BlendedFull {
@@ -201,8 +206,8 @@ impl MadeFull {
 ///   and a wall, a wall that does not border the middle or runs on smoothly from it, walls the
 ///   middle does not lie between, a step, a middle too narrow to round, a wall too short for
 ///   the ball;
-/// - unsupported: walls that run together along the round, the walls of a ring, another face
-///   that is not flat, several faces to a side;
+/// - unsupported: wedges and rings outside the cases above, other curved faces, several
+///   faces to a side;
 /// - what [`blend`] answers for the two edge rounds ([`FullError::Blend`]);
 /// - a spent budget, a stop, or a defect.
 pub fn blend_full(
@@ -333,7 +338,14 @@ fn rounded(
     shared_walls(body, &rounds, budget, cx.stop)?;
     let read = budget.used();
     cx.scratch.note_charged(read);
-    let edges: Vec<BlendAsk> = rounds.iter().map(Full::ask).collect();
+    // A wedge has one law per wall. The edge builder numbers those separately, while
+    // both faces belong to the same full round, even among other asks.
+    let mut owners = Vec::new();
+    let mut edges = Vec::new();
+    for (i, round) in rounds.iter_mut().enumerate() {
+        owners.extend(std::iter::repeat_n(i, round.plan.rounds.len()));
+        edges.append(&mut round.plan.rounds);
+    }
     // its rounds take the middle face whole: none of them keeps a far edge and leaves some of it (row
     // PF7336)
     let past = BlendOptions {
@@ -352,7 +364,8 @@ fn rounded(
     done.report.work += read;
     let mut by_side = Vec::with_capacity(made.len());
     for m in made {
-        let round = rounds.get(m.ask).ok_or(FullError::NotPlaced)?;
+        let &ask = owners.get(m.ask).ok_or(FullError::NotPlaced)?;
+        let round = rounds.get(ask).ok_or(FullError::NotPlaced)?;
         // always an edge asked: the arc a convex round takes along the end of a concave one
         // (row `BL32`) needs two asks that share a middle face, which [`named`] refuses
         let (side, wall) = round
@@ -367,7 +380,7 @@ fn rounded(
             MadeFull {
                 face: m.face,
                 between: [wall, round.faces.middle],
-                ask: m.ask,
+                ask,
                 blend: m.blend,
             },
         ));
@@ -376,10 +389,8 @@ fn rounded(
     Ok(BlendedFull {
         done,
         made: by_side.into_iter().map(|(_, m)| m).collect(),
-        radii: rounds
-            .iter()
-            .map(|r| [Length::from_mm(r.radius); 2])
-            .collect(),
+        radii: rounds.iter().map(|r| r.plan.design).collect(),
+        construction_radii: rounds.iter().map(|r| r.plan.construction).collect(),
     })
 }
 
@@ -401,9 +412,16 @@ fn stays(blended: &Blended, middle: FaceId) -> bool {
 struct Full {
     faces: Named,
     edges: [Vec<EdgeId>; 2],
-    radius: f64,
-    /// Where the ball touches each wall.
-    contacts: [Vec<Contact>; 2],
+    plan: Plan,
+    contacts: Contacts,
+}
+
+/// Where the ball touches the walls. On a cylinder the strip runs all the way around,
+/// so only the station of the rim along the axis matters.
+#[derive(Debug)]
+enum Contacts {
+    Flat([Vec<Contact>; 2]),
+    Ring(Point3),
 }
 
 impl Full {
@@ -420,8 +438,13 @@ impl Full {
         // perf: they are paid for once
         outlines(body, middle, budget, stop)?;
         one_solid(body, [sides[0], sides[1], middle])?;
-        if ring(body, faces, zone) {
-            return Err(FullError::Ring);
+        if let Some(centre) = ring(body, faces, zone) {
+            return Ok(Self {
+                faces,
+                edges: sides.map(|wall| shared(body, middle, wall)),
+                plan: exact_plan(body, faces, FullError::Ring, budget, stop)?,
+                contacts: Contacts::Ring(centre),
+            });
         }
         let top = Flat::read(body, middle)?;
         let walls = [Flat::read(body, sides[0])?, Flat::read(body, sides[1])?];
@@ -434,7 +457,22 @@ impl Full {
         let angle = fmath::atan2(along.cross(b.along).length(), along.dot(b.along).abs());
         let [from, to] = extent(body, middle, |p| (p - a.at).dot(along));
         if fmath::sin(angle) * (to - from) > STRAY * zone {
-            return Err(FullError::Wedge { angle });
+            let plan = exact_plan(body, faces, FullError::Wedge { angle }, budget, stop)?;
+            let [first, second] = plan.rounds.as_slice() else {
+                return Err(FullError::NotPlaced);
+            };
+            let falls = (b.at - a.at).dot(walls[0].out) < 0.0;
+            let down = if falls { -top.out } else { top.out };
+            let contacts = [
+                vec![Contact::wedge(body, first, down, falls)?],
+                vec![Contact::wedge(body, second, down, falls)?],
+            ];
+            return Ok(Self {
+                faces,
+                edges: [a.edges, b.edges],
+                plan,
+                contacts: Contacts::Flat(contacts),
+            });
         }
         let gap = b.at - a.at;
         let square = top.out.cross(along);
@@ -494,22 +532,57 @@ impl Full {
                 });
             }
         }
+        let edges = [a.edges, b.edges];
+        let radius = Length::from_mm(radius);
+        let ask = BlendAsk {
+            edges: edges.concat(),
+            size: Size::Radius(radius),
+            section: Section::Circle,
+        };
         Ok(Self {
             faces,
-            edges: [a.edges, b.edges],
-            radius,
-            contacts,
+            edges,
+            plan: Plan {
+                rounds: vec![ask],
+                design: [radius; 2],
+                construction: [radius; 2],
+            },
+            contacts: Contacts::Flat(contacts),
         })
     }
+}
 
-    /// The two edge rounds that are this one.
-    fn ask(&self) -> BlendAsk {
-        BlendAsk {
-            edges: self.edges.concat(),
-            size: Size::Radius(Length::from_mm(self.radius)),
-            section: Section::Circle,
+/// The middle and the common solid were checked on entry. Pay for both walls before
+/// the planner walks them. A shape outside its domain keeps its named refusal.
+fn exact_plan(
+    body: &Brep,
+    faces: Named,
+    unsupported: FullError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, FullError> {
+    for wall in faces.sides {
+        let face = body.face(wall).ok_or(FullError::NoFace { face: wall })?;
+        for outline in face.loops() {
+            pay(1 + outline.uses().len(), budget, stop)?;
         }
     }
+    full_exact::plan(body, faces.sides, faces.middle).map_err(|why| match why {
+        Refusal::Face(face) => FullError::Apart { face },
+        Refusal::Step => FullError::Step,
+        Refusal::TooShort {
+            face,
+            reaches,
+            needed,
+        } => FullError::TooShort {
+            face,
+            reaches,
+            needed,
+            radius: needed,
+        },
+        Refusal::TooNarrow(radius) => FullError::TooNarrow { radius },
+        Refusal::Other => unsupported,
+    })
 }
 
 /// What rounding can make of the width of the middle face, or of the strips a ball that fills it
@@ -543,9 +616,9 @@ fn one_solid(body: &Brep, faces: [FaceId; 3]) -> Result<(), FullError> {
     Ok(())
 }
 
-/// Whether the walls are the inner and the outer wall of a ring with a flat top: two cylinders
+/// The centre of a ring with a flat top: two cylinders
 /// that meet a flat middle face in circles about one centre, within `zone`.
-fn ring(body: &Brep, faces: Named, zone: f64) -> bool {
+fn ring(body: &Brep, faces: Named, zone: f64) -> Option<Point3> {
     let on = |f: FaceId| body.face(f).map(Face::surface);
     let centre = |wall: FaceId| {
         if !matches!(on(wall), Some(Surface::Cylinder(_))) {
@@ -561,8 +634,8 @@ fn ring(body: &Brep, faces: Named, zone: f64) -> bool {
         }
     };
     let [a, b] = faces.sides.map(centre);
-    matches!(on(faces.middle), Some(Surface::Plane(_)))
-        && a.zip(b).is_some_and(|(a, b)| (b - a).length() <= zone)
+    let (a, b) = a.zip(b)?;
+    (matches!(on(faces.middle), Some(Surface::Plane(_))) && (b - a).length() <= zone).then_some(a)
 }
 
 /// The edges the two faces share, ascending.
@@ -819,6 +892,7 @@ impl Corner {
                 line: [from.min(sides[0][0]), to.max(sides[1][0])],
                 width: [from.min(sides[0][1]), to.max(sides[1][1])],
                 needed,
+                slope: 0.0,
                 falls,
             });
         }
@@ -896,17 +970,57 @@ struct Contact {
     line: [f64; 2],
     /// The places between which the strip lies, as far out as the wall's sides go.
     width: [f64; 2],
-    /// How far down the line is.
+    /// Greatest depth of contact. A wedge is measured from the deeper end.
     needed: f64,
+    /// Change in depth per unit of run. Zero for parallel edges.
+    slope: f64,
     /// Whether the walls fall away from the middle face: a rib's round, not a groove's.
     falls: bool,
 }
 
 impl Contact {
+    /// The planner proved the entire line on the wall for a wedge with vertical ends.
+    /// The contact depth is affine, so clipping against another strip still takes
+    /// just the two ends of the line.
+    fn wedge(body: &Brep, ask: &BlendAsk, down: Vec3, falls: bool) -> Result<Self, FullError> {
+        let ([id], Size::Law(law)) = (ask.edges.as_slice(), &ask.size) else {
+            return Err(FullError::NotPlaced);
+        };
+        let [a, b] = *law.values(0) else {
+            return Err(FullError::NotPlaced);
+        };
+        let edge = body.edge(*id).ok_or(FullError::NotPlaced)?;
+        let (p, q) = (edge.start().point(), edge.end().point());
+        let (at, to) = if a >= b { (p, q) } else { (q, p) };
+        let run = to - at;
+        let length = run.length();
+        let along = run.normalized().ok_or(FullError::NotPlaced)?.into();
+        let line = [0.0, length];
+        Ok(Self {
+            under: Under {
+                at,
+                along,
+                down,
+                stretch: line,
+                near: NEAR * body.resolution().zone().mm(),
+            },
+            own: 0,
+            line,
+            width: line,
+            needed: a.max(b),
+            slope: -(a - b).abs() / length,
+            falls,
+        })
+    }
+
+    fn depth(&self, place: f64) -> f64 {
+        self.needed + self.slope * place
+    }
+
     /// The place and the depth under `other`'s run of the point at `place` on this line. No point
     /// in space is made on the way: far out it would be rounded by more than is asked here.
     fn seen(&self, place: f64, other: &Under) -> [f64; 2] {
-        let own = self.under.along * place + self.under.down * self.needed;
+        let own = self.under.along * place + self.under.down * self.depth(place);
         other.off((self.under.at - other.at) + own)
     }
 
@@ -917,7 +1031,7 @@ impl Contact {
         let [from, to] = self.width;
         [
             depth + zone,
-            self.needed - zone - depth,
+            self.depth(place) - zone - depth,
             place - from + NEAR * zone,
             to - place + NEAR * zone,
         ]
@@ -980,6 +1094,9 @@ impl Contact {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<[f64; 2]>, FullError> {
+        if self.slope != 0.0 {
+            return Ok(vec![self.line]);
+        }
         let mut pieces = Vec::new();
         for depth in [self.needed - zone, self.needed, self.needed + zone] {
             pieces.extend(self.at_depth((face, filled), depth, budget, stop)?);
@@ -1083,9 +1200,32 @@ fn shared_walls(
 ) -> Result<(), FullError> {
     let zone = body.resolution().zone().mm();
     let mut on: Vec<(FaceId, usize, &Contact)> = Vec::new();
+    let mut rims = BTreeMap::new();
     for (i, r) in rounds.iter().enumerate() {
-        for (wall, contacts) in r.faces.sides.iter().zip(&r.contacts) {
-            on.extend(contacts.iter().map(|c| (*wall, i, c)));
+        match &r.contacts {
+            Contacts::Flat(contacts) => {
+                for (wall, side) in r.faces.sides.iter().zip(contacts) {
+                    on.extend(side.iter().map(|c| (*wall, i, c)));
+                }
+            }
+            Contacts::Ring(centre) => {
+                // Both circular strips on a common cylinder must fit between its rims.
+                let [radius, _] = r.plan.design;
+                for face in r.faces.sides {
+                    pay(1, budget, stop)?;
+                    if let Some((other, depth)) = rims.insert(face, (*centre, radius.mm())) {
+                        let reaches = (*centre - other).length() - depth;
+                        if reaches < radius.mm() - zone {
+                            return Err(FullError::TooShort {
+                                face,
+                                reaches: Length::from_mm(reaches.max(0.0)),
+                                needed: radius,
+                                radius,
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
     on.sort_by_key(|&(wall, i, _)| (wall, i));
@@ -1116,12 +1256,19 @@ fn shared_walls(
                 continue;
             };
             let on_wall = c.on_wall((face, filled), zone, budget, stop)?;
+            // The longest contact on one wedge wall can be short of the other
+            // wall's maximum when an end cuts the wedge obliquely.
+            let radius = if c.slope == 0.0 {
+                rounds.get(i).ok_or(FullError::NotPlaced)?.plan.design[0]
+            } else {
+                Length::from_mm(c.needed)
+            };
             let short = |reaches: f64| {
                 Err(FullError::TooShort {
                     face: wall_id,
                     reaches: Length::from_mm(reaches),
                     needed: Length::from_mm(c.needed),
-                    radius: Length::from_mm(rounds.get(i).map_or(0.0, |r| r.radius)),
+                    radius,
                 })
             };
             let mut taken = Vec::new();
@@ -1423,6 +1570,7 @@ mod tests {
             line: [0.0, 10.0],
             width: [0.0, 10.0],
             needed: 20.0,
+            slope: 0.0,
             falls: true,
         };
         let rec = face.record();
