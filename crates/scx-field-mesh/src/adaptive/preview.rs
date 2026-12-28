@@ -228,14 +228,17 @@ mod tests {
 
     #[test]
     fn each_probe_spends_work() -> Result<(), MeshError> {
-        // Three points, two sides, one unit here and one in the field.
-        let mut budget = Budget::new(12);
+        // Three points and the center once more, two sides, one unit here
+        // and one in the field.
+        let mut budget = Budget::new(16);
         assert!(probe(&|[_, _, z]| Ok(z), &mut budget)?);
-        assert_eq!(budget.used(), 12);
-        assert!(matches!(
-            probe(&|[_, _, z]| Ok(z), &mut Budget::new(11)),
-            Err(MeshError::Field(Error::Limit))
-        ));
+        assert_eq!(budget.used(), 16);
+        for units in 0..16 {
+            assert!(matches!(
+                probe(&|[_, _, z]| Ok(z), &mut Budget::new(units)),
+                Err(MeshError::Field(Error::Limit))
+            ));
+        }
         Ok(())
     }
 }
