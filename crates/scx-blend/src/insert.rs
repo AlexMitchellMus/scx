@@ -9250,6 +9250,7 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod chained;
+mod clear;
 pub(crate) mod end_panel;
 mod net_floor;
 mod over_feet;
@@ -24894,10 +24895,18 @@ impl Insert<'_> {
                     cuts.push((cut, key, Some(seam), e.owed));
                 }
                 // the seams whose feet lie on an edge the round rolls over and back
-                let mut taken: Vec<(seam_exit::SeamExit, Option<VertexId>)> =
-                    (self.exits.crossed([chain, i, j]).cloned())
-                        .map(|e| (e, None))
-                        .collect();
+                let mut taken: Vec<(seam_exit::SeamExit, Option<VertexId>)> = Vec::new();
+                for e in self.exits.crossed() {
+                    spend(budget, self.stop)?;
+                    if e.rail != [chain, i, j] {
+                        continue;
+                    }
+                    // its tail is paid for before it is copied
+                    for _ in &e.gone {
+                        spend(budget, self.stop)?;
+                    }
+                    taken.push((e.clone(), None));
+                }
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
@@ -26932,15 +26941,20 @@ impl Insert<'_> {
         }
         // a seam carried across a rail parts it: on a face the rails only pass, each part fills
         // its own gap
-        let mut carried: Vec<VertexId> = self.crossed.iter().map(|c| c.1).collect();
+        let mut carried: Vec<VertexId> = Vec::with_capacity(self.crossed.len());
+        for (_, w) in &self.crossed {
+            spend(budget, self.stop)?;
+            carried.push(*w);
+        }
         carried.sort_unstable();
         carried.dedup();
         let mut parts: Vec<FreePiece> = Vec::with_capacity(mine.len());
         for piece in mine {
-            parts.extend(self.parted_at(piece, &carried)?);
+            parts.extend(self.parted_at(piece, &carried, budget)?);
         }
         let mut on_faces: Vec<(FaceId, Vec<FacePiece>)> = Vec::new();
         for (face, news, ends, _) in parts {
+            spend(budget, self.stop)?;
             if ends[0] == ends[1] {
                 self.ring_on(face, edge, v, &news, budget)?;
                 continue;
@@ -26959,7 +26973,7 @@ impl Insert<'_> {
             });
             let seamed = pieces
                 .iter()
-                .any(|p| p.1.iter().any(|w| carried.contains(w)));
+                .any(|p| p.1.iter().any(|w| carried.binary_search(w).is_ok()));
             if !holds_edge && (seamed || pieces.len() == 1) {
                 for (news, ends) in pieces {
                     self.splice_piece(face, &news, ends, v)?;
@@ -26971,17 +26985,19 @@ impl Insert<'_> {
         Ok(others)
     }
 
-    /// The piece `(face, news, ends, join)` of a rail parted at each of the vertices `at` that it
-    /// passes: each part with its own ends, in the rail's order.
+    /// The piece `(face, news, ends, join)` of a rail parted at each of the vertices `at` (sorted)
+    /// that it passes: each part with its own ends, in the rail's order. A unit for each use.
     fn parted_at(
         &self,
         (face, news, ends, join): FreePiece,
         at: &[VertexId],
+        budget: &mut Budget,
     ) -> Result<Vec<FreePiece>, InsertError> {
         let mut out = Vec::new();
         let (mut part, mut from) = (Vec::new(), ends[0]);
         let mut left = news.len();
         for u in news {
+            spend(budget, self.stop)?;
             let [a, b] = self
                 .draft
                 .edge(u.edge)
@@ -26990,7 +27006,7 @@ impl Insert<'_> {
             let to = if u.sense == Sense::Forward { b } else { a };
             part.push(u);
             left -= 1;
-            if left > 0 && at.contains(&to) {
+            if left > 0 && at.binary_search(&to).is_ok() {
                 out.push((face, core::mem::take(&mut part), [from, to], join));
                 from = to;
             }
@@ -27090,12 +27106,18 @@ impl Insert<'_> {
         self.merge_vertex(cut_hi, w_hi)?;
         self.drop_edge(crease)?;
         self.drop_edge(tail)?;
-        for (exit, w) in self.crossed.clone() {
-            if exit.foot.1 != foot {
-                continue;
-            }
+        for k in 0..self.crossed.len() {
             spend(budget, self.stop)?;
+            let Some((exit, w)) = self.crossed.get(k).filter(|c| c.0.foot.1 == foot) else {
+                continue;
+            };
+            // its tail is paid for before it is copied
+            for _ in &exit.gone {
+                spend(budget, self.stop)?;
+            }
+            let (exit, w) = (exit.clone(), *w);
             for &(x, far) in &exit.gone {
+                spend(budget, self.stop)?;
                 self.drop_edge(x)?;
                 self.pass_on(far, w);
             }
@@ -27108,6 +27130,7 @@ impl Insert<'_> {
                 return Err(trim(seam));
             }
             for &(_, far) in &exit.gone {
+                spend(budget, self.stop)?;
                 self.draft.remove_vertex(far);
             }
         }

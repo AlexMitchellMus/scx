@@ -19,9 +19,10 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeUse, FaceRecord, LoopRecord, UvSide, VertexId};
+use scx_brep::{EdgeUse, FaceRecord, LoopRecord, PaidRegion, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 
+use super::clear::{Outline, pay};
 use super::{FacePiece, InsertError, spend, turned_uses};
 
 /// A use a stored loop still has, with the vertices it runs from and to; `None` where the use
@@ -38,7 +39,7 @@ struct Run {
 /// The loops that what is left of the `stored` ones makes with the rails' `pieces`, in the order
 /// of the first use each has of the stored loops, and starting there. `None` where an end has
 /// nothing, or more than one thing, to go on to, or a piece is left over. At each vertex of
-/// `carried` the one stored run that starts and ends there goes between the two pieces that end
+/// `carried` (sorted) the one stored run that starts and ends there goes between the two pieces that end
 /// there.
 ///
 /// The work is one unit for each stored use, each piece and each join.
@@ -116,7 +117,8 @@ pub(super) fn chained(
     }
     let mut runs: Vec<Option<Run>> = runs.into_iter().map(Some).collect();
     // a run out along a carried seam and back is gone on to from its rail, never begun with
-    let seamed = |run: &Run| run.ends[0] == run.ends[1] && carried.contains(&run.ends[0]);
+    let seamed =
+        |run: &Run| run.ends[0] == run.ends[1] && carried.binary_search(&run.ends[0]).is_ok();
     for first in 0..stored {
         let Some(run) = (runs.get_mut(first)).and_then(|r| r.take_if(|r| !seamed(r))) else {
             continue;
@@ -127,7 +129,7 @@ pub(super) fn chained(
             // each end is come to once at most, so its list is read once; a rail stands in the
             // list of the end it came to as well. A carried seam's vertex is come to twice, by a
             // rail and by the seam's run
-            let on = if carried.contains(&end) {
+            let on = if carried.binary_search(&end).is_ok() {
                 let from_rail = last >= stored;
                 let list = at.get(&end).map_or(&[][..], Vec::as_slice);
                 let goes = |i: &&usize| {
@@ -182,11 +184,13 @@ pub(super) fn chained(
 /// opening is not proved inside exactly one outer loop and outside every other (one the round took
 /// with the strip under it is inside none).
 ///
-/// An opening is placed by the start of its first curve. That its other points lie on the same side
-/// is the caller's premise: a rail that crosses an opening's edge is cut there when it is traced.
+/// An opening is first proved clear of every outer loop, all along both ([`Outline::is_clear_of`]):
+/// one that touches a loop, or runs over it, is not placed. Then all of it lies where its start does,
+/// and where a loop's record starts says nothing.
 ///
-/// The work is one unit for each use of a loop read, once for its turn, and again for each outer
-/// loop an opening is asked of.
+/// The work: a unit for each use, what its boundary's reading takes at most
+/// ([`EdgeUse::region_work`]) before it is read, each box of the search for a meeting, and for each
+/// opening's start against each outer loop what that takes at most ([`PaidRegion::point`]).
 ///
 /// # Errors
 ///
@@ -197,42 +201,67 @@ pub(super) fn parted(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Vec<LoopRecord>>>, InsertError> {
-    let mut outer: Vec<(FaceRecord, Vec<LoopRecord>)> = Vec::new();
+    let mut spent = |n: u64| pay(budget, stop, n);
+    // each loop's region on the surface alone
+    let mut outer: Vec<PaidRegion> = Vec::new();
     let mut openings: Vec<LoopRecord> = Vec::new();
     for lp in loops {
-        for _ in &lp.uses {
-            spend(budget, stop)?;
-        }
-        match lp.is_outer(&rec.surface) {
-            Some(true) => {
-                let alone = FaceRecord::new(rec.surface.clone(), rec.sides, vec![lp.clone()]);
-                outer.push((alone, vec![lp]));
-            }
-            Some(false) => openings.push(lp),
+        spent(1)?;
+        let alone = FaceRecord::new(rec.surface.clone(), rec.sides, vec![lp]);
+        let alone = PaidRegion::read(alone, &mut spent)?;
+        match alone.is_bounded() {
+            Some(true) => outer.push(alone),
+            Some(false) => openings.extend(alone.into_record().loops),
             None => return Ok(None),
         }
     }
-    for lp in openings {
-        let Some([at, _]) = lp.uses.iter().find_map(super::uv_ends) else {
-            return Ok(None);
-        };
-        let mut inside: Option<usize> = None;
-        for (k, (alone, _)) in outer.iter().enumerate() {
-            for _ in alone.loops.iter().flat_map(|l| &l.uses) {
-                spend(budget, stop)?;
-            }
-            match alone.contains_uv(at) {
-                Some(UvSide::Inside) if inside.is_none() => inside = Some(k),
-                Some(UvSide::Outside) => {}
-                Some(UvSide::Inside | UvSide::Near) | None => return Ok(None),
+    let mut held: Vec<Vec<LoopRecord>> = outer.iter().map(|_| Vec::new()).collect();
+    if !openings.is_empty() {
+        let mut outlines = Vec::with_capacity(outer.len());
+        for alone in &outer {
+            for lp in &alone.record().loops {
+                let Some(outline) = Outline::of(lp, budget, stop)? else {
+                    return Ok(None);
+                };
+                outlines.push((alone, outline));
             }
         }
-        let Some((_, held)) = inside.and_then(|k| outer.get_mut(k)) else {
-            return Ok(None);
-        };
-        held.push(lp);
+        for lp in openings {
+            let Some(outline) = Outline::of(&lp, budget, stop)? else {
+                return Ok(None);
+            };
+            for (_, theirs) in &outlines {
+                if !outline.is_clear_of(theirs, &rec.surface, budget, stop)? {
+                    return Ok(None);
+                }
+            }
+            // clear of every end, all of it is on one side of each, so any point of it that is told
+            // says which: one on a piece's own seam is not, and the next is asked
+            let mut inside: Option<usize> = None;
+            'corners: for [at, _] in lp.uses.iter().filter_map(super::uv_ends) {
+                let mut found: Option<usize> = None;
+                for (k, (alone, _)) in outlines.iter().enumerate() {
+                    match alone.side(at, &mut |n| pay(budget, stop, n))? {
+                        Some(UvSide::Inside) if found.is_none() => found = Some(k),
+                        Some(UvSide::Inside) => return Ok(None),
+                        Some(UvSide::Outside) => {}
+                        Some(UvSide::Near) | None => continue 'corners,
+                    }
+                }
+                inside = found;
+                break;
+            }
+            let Some(into) = inside.and_then(|k| held.get_mut(k)) else {
+                return Ok(None);
+            };
+            into.push(lp);
+        }
     }
-    Ok(Some(outer.into_iter().map(|(_, held)| held).collect()))
+    Ok(Some(
+        (outer.into_iter().zip(held))
+            .map(|(alone, held)| alone.into_record().loops.into_iter().chain(held).collect())
+            .collect(),
+    ))
 }
 
 #[cfg(test)]
@@ -420,12 +449,50 @@ mod tests {
         LoopRecord::new(uses.collect())
     }
 
-    /// [`parted`] of `loops` on the wall of a rod, by the places of the loops in each face.
-    fn faces_of(loops: &[LoopRecord], units: u64) -> Result<Option<Vec<Vec<usize>>>, InsertError> {
+    /// A loop of straight sides through `at`, in that order.
+    fn sided(at: &[[f64; 2]]) -> LoopRecord {
+        let next = at.iter().cycle().skip(1);
+        let uses = at.iter().zip(next).enumerate().map(|(k, (a, b))| {
+            let [a, b] = [a, b].map(|[x, y]| Point2::new(*x, *y));
+            EdgeUse::new(
+                EdgeId::from_raw(k as u32),
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: Curve2::Line(Line2::new(a, b - a).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                },
+            )
+        });
+        LoopRecord::new(uses.collect())
+    }
+
+    /// The same loop from each of its uses on.
+    fn turned(lp: &LoopRecord) -> Vec<LoopRecord> {
+        (0..lp.uses.len())
+            .map(|k| {
+                let mut uses = lp.uses.clone();
+                uses.rotate_left(k);
+                LoopRecord::new(uses)
+            })
+            .collect()
+    }
+
+    /// The rod of 5 whose wall the loops lie on.
+    fn wall() -> FaceRecord {
         let rod = Cylinder::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
         let sides = [scx_brep::ShellId::from_raw(0); 2];
-        let rec = FaceRecord::new(rod.into(), sides, Vec::new());
-        let got = parted(loops.to_vec(), &rec, &mut Budget::new(units), &Stop::new())?;
+        FaceRecord::new(rod.into(), sides, Vec::new())
+    }
+
+    type Places = Option<Vec<Vec<usize>>>;
+
+    /// [`parted`] of `loops` on the wall of a rod, by the places of the loops in each face.
+    fn faces_within(
+        loops: &[LoopRecord],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Places, InsertError> {
+        let got = parted(loops.to_vec(), &wall(), budget, stop)?;
         let place = |l: &LoopRecord| loops.iter().position(|x| x == l).unwrap();
         Ok(got.map(|faces| {
             faces
@@ -435,47 +502,214 @@ mod tests {
         }))
     }
 
-    /// Two pieces of a wall: each opening goes to the piece it is in, one drawn a turn over too.
-    /// One in neither, or on a piece's border, is not placed.
-    #[test]
-    fn an_opening_goes_with_the_piece_it_is_in() {
-        // the wall's own u is a length: once round the rod of 5
-        let turn = std::f64::consts::TAU * 5.0;
+    fn faces_of(loops: &[LoopRecord]) -> Places {
+        faces_within(loops, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// [`parted`] is right on the least budget that is enough, and out of it on any less.
+    fn paid(loops: &[LoopRecord]) -> u64 {
+        let mut all = Budget::unlimited();
+        let want = faces_within(loops, &mut all, &Stop::new()).unwrap();
+        let used = all.used();
+        let on = |units| faces_within(loops, &mut Budget::new(units), &Stop::new());
+        assert_eq!(on(used), Ok(want));
+        for short in [0, 1, used / 3, used / 2, used - used / 10, used - 1] {
+            let got = on(short);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        used
+    }
+
+    fn pieces_with(more: &[LoopRecord]) -> Vec<LoopRecord> {
         let pieces = [
             boxed([0.0, 0.0], [2.0, 4.0], false),
             boxed([3.0, 0.0], [5.0, 4.0], false),
         ];
-        let with = |more: &[LoopRecord]| [&pieces[..], more].concat();
-        let all = with(&[
+        [&pieces[..], more].concat()
+    }
+
+    /// Two pieces of a wall: each opening goes to the piece it is in, one drawn a turn over too.
+    /// One in neither is not placed.
+    #[test]
+    fn an_opening_goes_with_the_piece_it_is_in() {
+        // the wall's own u is a length: once round the rod of 5
+        let turn = std::f64::consts::TAU * 5.0;
+        let all = pieces_with(&[
             boxed([3.5, 1.0], [4.0, 2.0], true),
             boxed([0.5, 1.0], [1.0, 2.0], true),
             boxed([1.2 + turn, 1.0], [1.4 + turn, 2.0], true),
         ]);
-        let want = vec![vec![0, 3, 4], vec![1, 2]];
-        assert_eq!(faces_of(&all, 1000), Ok(Some(want)));
+        assert_eq!(faces_of(&all), Some(vec![vec![0, 3, 4], vec![1, 2]]));
         // the order of the loops is the faces' order, whichever comes first
-        let turned: Vec<LoopRecord> = all.iter().rev().cloned().collect();
-        let want = vec![vec![3, 2], vec![4, 0, 1]];
-        assert_eq!(faces_of(&turned, 1000), Ok(Some(want)));
-        for off in [
-            boxed([2.3, 1.0], [2.7, 2.0], true),
-            boxed([2.0, 1.0], [2.5, 2.0], true),
-        ] {
-            assert_eq!(faces_of(&with(&[off]), 1000), Ok(None));
-        }
-        assert_eq!(faces_of(&all[2..], 1000), Ok(None));
+        let back: Vec<LoopRecord> = all.iter().rev().cloned().collect();
+        assert_eq!(faces_of(&back), Some(vec![vec![3, 2], vec![4, 0, 1]]));
+        let off = boxed([2.3, 1.0], [2.7, 2.0], true);
+        assert_eq!(faces_of(&pieces_with(&[off])), None);
+        assert_eq!(faces_of(&all[2..]), None);
     }
 
-    /// Every use read is paid for: once for each loop's turn, and a piece's for each opening
-    /// asked of it.
+    /// An opening that touches a piece's border, at a corner or along a side, or runs over it, is
+    /// placed nowhere, wherever its record starts; one just clear of it is placed the same from
+    /// every start.
+    #[test]
+    fn where_an_opening_s_record_starts_says_nothing() {
+        let diamond = |x: f64| sided(&[[1.25, 2.0], [1.6, 2.5], [x, 2.0], [1.6, 1.5]]);
+        for bad in [
+            diamond(2.0),
+            boxed([1.5, 1.0], [3.5, 2.0], true),
+            boxed([1.5, 1.0], [2.0, 2.0], true),
+            boxed([1.5, 1.0], [2.5, 2.0], true),
+            boxed([-0.25, 1.0], [0.25, 2.0], true),
+            // round the whole of a piece
+            boxed([-0.5, -0.5], [2.5, 4.5], true),
+        ] {
+            for lp in turned(&bad) {
+                assert_eq!(
+                    faces_of(&pieces_with(std::slice::from_ref(&lp))),
+                    None,
+                    "{lp:?}"
+                );
+            }
+        }
+        for lp in turned(&diamond(1.999_99)) {
+            let got = faces_of(&pieces_with(std::slice::from_ref(&lp)));
+            assert_eq!(got, Some(vec![vec![0, 2], vec![1]]), "{lp:?}");
+        }
+    }
+
+    /// A piece over `u = 0`: an opening over it too is in the piece, drawn on any turn and from any
+    /// start; one that runs over the piece's border there is not, on any turn.
+    #[test]
+    fn an_opening_over_the_start_of_the_turn() {
+        let turn = std::f64::consts::TAU * 5.0;
+        let piece = boxed([-1.0, 0.0], [1.0, 4.0], false);
+        for k in [-2.0, -1.0, 0.0, 1.0, 3.0] {
+            let at =
+                |a: f64, b: f64| turned(&boxed([a + k * turn, 1.0], [b + k * turn, 2.0], true));
+            for lp in at(-0.25, 0.25) {
+                let got = faces_of(&[piece.clone(), lp]);
+                assert_eq!(got, Some(vec![vec![0, 1]]), "{k}");
+            }
+            for lp in at(0.5, 1.5) {
+                assert_eq!(faces_of(&[piece.clone(), lp]), None, "{k}");
+            }
+        }
+    }
+
+    /// A seam the piece has on both sides is no border of it.
+    #[test]
+    fn an_opening_over_a_seam_of_its_piece() {
+        // round the rod once, its seam (edge 1) up at one end and down at the other
+        let turn = std::f64::consts::TAU * 5.0;
+        let mut whole = boxed([0.0, 0.0], [turn, 4.0], false);
+        whole.uses[3].edge = whole.uses[1].edge;
+        whole.uses[3].sense = Sense::Reversed;
+        if let UseGeom::Pcurve { curve, .. } = &mut whole.uses[3].geom {
+            let up = Point2::new(0.0, 4.0) - Point2::new(0.0, 0.0);
+            *curve = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), up).unwrap());
+        }
+        for lp in turned(&boxed([-0.25, 1.0], [0.25, 2.0], true)) {
+            assert_eq!(faces_of(&[whole.clone(), lp]), Some(vec![vec![0, 1]]));
+        }
+        // a corner on the seam itself, on either of its two sides
+        for u in [0.0, turn] {
+            let on = sided(&[[u, 1.0], [u - 0.3, 1.5], [u, 2.0], [u + 0.3, 1.5]]);
+            for lp in turned(&on) {
+                assert_eq!(faces_of(&[whole.clone(), lp]), Some(vec![vec![0, 1]]));
+            }
+        }
+        for lp in turned(&boxed([-0.25, 3.0], [0.25, 4.0], true)) {
+            assert_eq!(faces_of(&[whole.clone(), lp]), None);
+        }
+    }
+
+    /// One bad opening after several good ones: none is placed.
+    #[test]
+    fn a_late_opening_on_the_border_places_none() {
+        let mut more: Vec<LoopRecord> = (0..6)
+            .map(|k| 0.2 + 0.3 * f64::from(k))
+            .map(|u| boxed([u, 1.0], [u + 0.1, 2.0], true))
+            .collect();
+        let want = vec![vec![0, 2, 3, 4, 5, 6, 7], vec![1]];
+        assert_eq!(faces_of(&pieces_with(&more)), Some(want));
+        more.push(sided(&[[1.95, 3.0], [1.97, 3.5], [2.0, 3.0], [1.97, 2.5]]));
+        for lp in turned(&more.pop().unwrap()) {
+            let all = pieces_with(&[&more[..], &[lp]].concat());
+            assert_eq!(faces_of(&all), None);
+        }
+    }
+
+    /// One closed spline of `n` straight spans round a circle about `(u, v)`.
+    fn dense([u, v]: [f64; 2], r: f64, n: usize, opening: bool) -> LoopRecord {
+        let at = |k: usize| {
+            let (s, c) = scx_num::fmath::sin_cos(std::f64::consts::TAU * (k % n) as f64 / n as f64);
+            [u + r * c, v + if opening { -r * s } else { r * s }]
+        };
+        let points = (0..=n).map(at).collect();
+        let inner = (0..=n).map(|k| k as f64);
+        let knots = [0.0].into_iter().chain(inner).chain([n as f64]).collect();
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let curve = scx_nurbs::NurbsCurve::<2>::new(knots, points, None).unwrap();
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                interval: Extent1d::new(0.0, n as f64).unwrap(),
+            },
+        )])
+    }
+
+    /// The work is paid before it is done: for many sides nowhere near the opening, and for the
+    /// spans of a trim that is one use.
     #[test]
     fn the_places_of_the_openings_are_paid_for() {
-        let all = [
-            boxed([0.0, 0.0], [2.0, 4.0], false),
-            boxed([0.5, 1.0], [1.0, 2.0], true),
-            boxed([1.2, 1.0], [1.4, 2.0], true),
-        ];
-        assert_eq!(faces_of(&all, 20), Ok(Some(vec![vec![0, 1, 2]])));
-        assert!(matches!(faces_of(&all, 19), Err(InsertError::Exhausted(_))));
+        let opening = boxed([0.5, 1.0], [1.0, 2.0], true);
+        let few = paid(&pieces_with(std::slice::from_ref(&opening)));
+        // the far piece's top in 400 sides
+        let mut far = vec![[3.0, 0.0], [5.0, 0.0]];
+        far.extend((0..400).map(|k| [5.0 - 2.0 * f64::from(k) / 400.0, 4.0]));
+        far.push([3.0, 4.0]);
+        let near = boxed([0.0, 0.0], [2.0, 4.0], false);
+        let many = paid(&[near, sided(&far), opening]);
+        assert!(many >= few + 400, "{many} for {few}");
+        // one use of 5,000 spans, as the border and as the opening
+        let border = dense([10.0, 0.0], 3.0, 5_000, false);
+        let hole = dense([10.0, 0.0], 1.0, 5_000, true);
+        for (all, dense) in [
+            ([border.clone(), boxed([9.0, -1.0], [11.0, 1.0], true)], 1),
+            ([border, hole], 2),
+        ] {
+            assert_eq!(faces_of(&all), Some(vec![vec![0, 1]]));
+            assert!(paid(&all) >= dense * 5_000);
+        }
+    }
+
+    /// A stop set while the openings are placed ends the work.
+    #[test]
+    fn a_stop_ends_the_search_for_a_meeting() {
+        // each with a slanted side along the border's, 3 long and 4e-4 off it: no box of the one is
+        // clear of the other's until both are that small, so all of them take many seconds
+        let c = 4.0 - 4e-4;
+        let border = sided(&[[0.0, 0.0], [4.0, 0.0], [8.0, 4.0], [4.0, 4.0]]);
+        let long = sided(&[[c + 0.5, 0.5], [4.5, 3.5], [c + 3.5, 3.5]]);
+        let one = [border.clone(), long.clone()];
+        assert_eq!(faces_of(&one), Some(vec![vec![0, 1]]));
+        assert!(paid(&one) > 20_000);
+        let all: Vec<LoopRecord> = (core::iter::once(border))
+            .chain(core::iter::repeat_n(long, 20_000))
+            .collect();
+        let stop = Stop::new();
+        std::thread::scope(|on| {
+            on.spawn(|| {
+                std::thread::sleep(core::time::Duration::from_millis(100));
+                stop.set();
+            });
+            let got = parted(all, &wall(), &mut Budget::unlimited(), &stop);
+            assert_eq!(got.err(), Some(InsertError::Stopped));
+        });
     }
 }

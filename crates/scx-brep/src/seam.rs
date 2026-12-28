@@ -87,7 +87,7 @@ pub use across::{crossings, crossings_off_ends, plane_crossings_at};
 pub use lift::LiftGone;
 pub use read::{
     Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece, SeamUse,
-    Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges,
+    Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges, seam_edges_paid,
 };
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
 pub use through::{turn_seam_through, turn_seam_through_fitting};

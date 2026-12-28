@@ -15,6 +15,7 @@
 //! end than that is a vertex of its own, however short the edge between them. None, several, or
 //! a touch of what is kept of the seam refuses by name.
 
+use super::clear::pay;
 use super::seam_foot::FootCut;
 use super::{
     CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, spend,
@@ -23,13 +24,43 @@ use crate::geom::BlendFace;
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 use scx_brep::seam::{
-    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges,
+    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges_paid,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Each face's seam pieces by their edges, read the first time one of its seams is asked for;
+/// `None` for a face whose seams are not read.
+#[derive(Debug, Default)]
+struct SeamsOf(BTreeMap<FaceId, Option<BTreeMap<EdgeId, SeamEdge>>>);
+
+impl SeamsOf {
+    /// The seam pieces of `face`.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: each step is paid for
+    /// before it is done ([`seam_edges_paid`]).
+    fn on(
+        &mut self,
+        face: FaceId,
+        of: &Insert<'_>,
+        budget: &mut Budget,
+    ) -> Result<Option<&BTreeMap<EdgeId, SeamEdge>>, InsertError> {
+        let slot = match self.0.entry(face) {
+            Entry::Occupied(read) => return Ok(read.into_mut().as_ref()),
+            Entry::Vacant(slot) => slot,
+        };
+        let zone = of.body.resolution().zone().mm();
+        let read = seam_edges_paid(of.draft, face, zone, &mut |n| pay(budget, of.stop, n))?.ok();
+        let by_edge = |all: Vec<SeamEdge>| all.into_iter().map(|s| (s.edge, s)).collect();
+        Ok(slot.insert(read.map(by_edge)).as_ref())
+    }
+}
 
 /// Where a seam's foot lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,9 +119,9 @@ impl SeamExits {
         self.exits.iter().filter(move |e| e.rail == rail)
     }
 
-    /// The exits across one rail of the seams that end on an edge the strip crosses.
-    pub(super) fn crossed(&self, rail: [usize; 3]) -> impl Iterator<Item = &SeamExit> {
-        self.crossed.iter().filter(move |e| e.rail == rail)
+    /// The exits of the seams that end on an edge the strip crosses, over every rail.
+    pub(super) fn crossed(&self) -> &[SeamExit] {
+        &self.crossed
     }
 
     /// The exit of a seam ending at `v` that `on` holds of.
@@ -323,6 +354,7 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<SeamExits, InsertError> {
         let mut out = SeamExits::default();
+        let mut seams = SeamsOf::default();
         // perf: both are made for the first seam that asks, and most blends have none
         let turns = OnceCell::new();
         for (chain, got) in all.iter().enumerate() {
@@ -358,10 +390,9 @@ impl Insert<'_> {
                     {
                         continue;
                     }
-                    let Some((face, run)) = self.seam_run(x, v) else {
+                    let Some((face, run)) = self.seam_run(x, v, &mut seams, budget)? else {
                         continue;
                     };
-                    spend(budget, self.stop)?;
                     let strip = strip.get_or_init(|| {
                         self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
                     });
@@ -371,7 +402,7 @@ impl Insert<'_> {
                     }
                 }
             }
-            self.crossed_exits((chain, got), &mut out, budget)?;
+            self.crossed_exits((chain, got), &mut out, &mut seams, budget)?;
         }
         Ok(out)
     }
@@ -387,6 +418,7 @@ impl Insert<'_> {
         &self,
         (chain, got): (usize, &[BlendFace]),
         out: &mut SeamExits,
+        seams: &mut SeamsOf,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let Some((edge, creases)) = self.creased_closed() else {
@@ -401,11 +433,15 @@ impl Insert<'_> {
             };
             ends.dedup();
             for v in ends {
-                let others: Vec<EdgeId> = (self.draft.vertex(v))
-                    .map_or_default(|x| x.edges().map(scx_brep::Edge::id).collect());
-                for x in others.into_iter().filter(|&x| x != crease) {
+                let mut others: Vec<EdgeId> = Vec::new();
+                for x in self.draft.vertex(v).iter().flat_map(|x| x.edges()) {
                     spend(budget, self.stop)?;
-                    let Some((face, run)) = self.seam_run(x, v) else {
+                    if x.id() != crease {
+                        others.push(x.id());
+                    }
+                }
+                for x in others {
+                    let Some((face, run)) = self.seam_run(x, v, seams, budget)? else {
                         continue;
                     };
                     out.crossed.extend(self.seam_exit_of(
@@ -540,43 +576,60 @@ impl Insert<'_> {
 
     /// The seam from edge `x` at its end `v`, on into the pieces a vertex of the seam alone
     /// splits it in, and its face. `None` where `x` is no seam.
-    fn seam_run(&self, x: EdgeId, v: VertexId) -> Option<(FaceId, Vec<SeamEdge>)> {
-        let e = self.draft.edge(x)?;
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: a face's seams are read once
+    /// ([`SeamsOf`]), paid for before, and each piece passed takes a unit.
+    fn seam_run(
+        &self,
+        x: EdgeId,
+        v: VertexId,
+        seams: &mut SeamsOf,
+        budget: &mut Budget,
+    ) -> Result<Option<(FaceId, Vec<SeamEdge>)>, InsertError> {
+        spend(budget, self.stop)?;
+        let Some(e) = self.draft.edge(x) else {
+            return Ok(None);
+        };
         let mut fins = e.fins().map(|f| f.face);
-        let (face, twin) = (fins.next()?, fins.next()?);
-        if face != twin || fins.next().is_some() || e.ends()[0] == e.ends()[1] {
-            return None;
+        let (Some(face), Some(twin), None) = (fins.next(), fins.next(), fins.next()) else {
+            return Ok(None);
+        };
+        if face != twin || e.ends()[0] == e.ends()[1] {
+            return Ok(None);
         }
-        let pieces = seam_edges(self.draft, face, self.body.resolution().zone().mm()).ok()?;
+        let Some(pieces) = seams.on(face, self, budget)? else {
+            return Ok(None);
+        };
         let mut run: Vec<SeamEdge> = Vec::new();
+        let mut passed: BTreeSet<EdgeId> = BTreeSet::new();
         let (mut at, mut next) = (v, x);
         loop {
-            let s = pieces.iter().find(|s| s.edge == next)?;
-            if s.slit {
-                return None;
-            }
+            spend(budget, self.stop)?;
+            let Some(s) = pieces.get(&next).filter(|s| !s.slit) else {
+                return Ok(None);
+            };
             let far = if s.ends[0] == at {
                 s.ends[1]
             } else {
                 s.ends[0]
             };
             run.push(s.clone());
-            let on: Vec<EdgeId> = self
-                .draft
-                .vertex(far)?
-                .edges()
-                .map(scx_brep::Edge::id)
-                .collect();
+            passed.insert(next);
+            let Some(end) = self.draft.vertex(far) else {
+                return Ok(None);
+            };
             // on through a vertex only the seam's two pieces end at
-            let more = match on.as_slice() {
-                [a, b] if a != b => pieces
-                    .iter()
-                    .map(|s| s.edge)
-                    .find(|e| on.contains(e) && !run.iter().any(|r| r.edge == *e)),
+            let mut on = end.edges().map(scx_brep::Edge::id);
+            let more = match (on.next(), on.next(), on.next()) {
+                (Some(a), Some(b), None) if a != b => [a, b]
+                    .into_iter()
+                    .find(|e| pieces.contains_key(e) && !passed.contains(e)),
                 _ => None,
             };
             let Some(more) = more else {
-                return Some((face, run));
+                return Ok(Some((face, run)));
             };
             (at, next) = (far, more);
         }

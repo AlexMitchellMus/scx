@@ -47,6 +47,7 @@ mod meeting;
 pub mod need;
 pub mod op;
 mod part;
+mod paying;
 pub mod pcurve;
 mod pinch;
 mod proof;
@@ -63,7 +64,7 @@ mod use_proof;
 mod view;
 
 pub use body::{FaceNode, FaceTree};
-pub use boundary::UvSide;
+pub use boundary::{PaidRegion, UvSide};
 pub use brep::Brep;
 pub use changes::{
     Carry, Changes, Coincidence, EntityChanges, KeptIndex, LineageError, Merge, Operand, Origin,

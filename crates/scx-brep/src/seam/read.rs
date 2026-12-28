@@ -50,6 +50,7 @@
 //! At a pole or an apex `c` has no value: an end there stands on the seam's end and has no side.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use scx_curve::{Curve, Curve2, Meeting};
@@ -68,8 +69,10 @@ use scx_surface::patch::Jet1;
 use scx_surface::{Aim, Definition, GapError, Short, Surface, pcurve_edge_gap};
 
 use super::SeamError;
+use crate::boundary::spans;
 use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::paying::{Paying, paid};
 use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 
 mod walk;
@@ -560,6 +563,18 @@ impl SeamPiece {
         interval: Extent1d,
         reach: f64,
     ) -> Self {
+        Self::paid(wall, curve, uses, interval, reach, &mut Paying::free())
+    }
+
+    /// [`SeamPiece::new`], each box of it paid for first. Where `pay` ends it, it is no answer.
+    fn paid(
+        wall: &Surface,
+        curve: &Curve,
+        uses: [SeamUse<'_>; 2],
+        interval: Extent1d,
+        reach: f64,
+        pay: &mut Paying<'_>,
+    ) -> Self {
         let [one, two] = uses;
         let gap = match (one.gap, two.gap) {
             (Bound::Proved(a), Bound::Proved(b)) => Bound::Proved(a.min(b)),
@@ -579,9 +594,9 @@ impl SeamPiece {
             line_sampled: false,
         };
         let sampled = OnceLock::new();
-        let mut line = out.read_line(one.pcurve, &sampled);
+        let mut line = out.read_line(one.pcurve, &sampled, pay);
         if one.pcurve != two.pcurve {
-            let other = out.read_line(two.pcurve, &sampled);
+            let other = out.read_line(two.pcurve, &sampled, pay);
             line = line.zip(other).and_then(|(mut line, mut other)| {
                 if other.at.abs() < line.at.abs() {
                     (line, other) = (other, line);
@@ -595,6 +610,9 @@ impl SeamPiece {
                 let [a, b] = both.ends();
                 let c = Ivl::new(both.at - both.loose, both.at + both.loose);
                 let w = Ivl::new(a, b);
+                if !pay.takes(|| 2 * out.wall_spans(line.across, c, w)) {
+                    return None;
+                }
                 let near = |k: usize, by: f64, c: Ivl, w: Ivl| {
                     by <= reach * FLAT || by * out.speed(k, c, w, &sampled).whole <= reach
                 };
@@ -709,7 +727,12 @@ impl SeamPiece {
     /// other. An enclosure too wide to show it is cut: a stored curve's angle has none over a
     /// box that holds the wall's axis, and none at a pole, where a stretch within the reach of
     /// one point says nothing.
-    fn read_line(&self, pcurve: &Curve2, sampled: &OnceLock<()>) -> Option<Line> {
+    fn read_line(
+        &self,
+        pcurve: &Curve2,
+        sampled: &OnceLock<()>,
+        pay: &mut Paying<'_>,
+    ) -> Option<Line> {
         let iv = self.interval;
         [0, 1].into_iter().find_map(|across| {
             let at = part(pcurve.point(iv.mid()), across);
@@ -718,9 +741,21 @@ impl SeamPiece {
             let (mut cuts, mut finer) = (0_u32, 0_u32);
             let mut left = vec![(iv.min(), iv.max())];
             while let Some((a, b)) = left.pop() {
+                // the pcurve's box and slopes, and the curve's size
+                let own = || match &self.curve {
+                    Curve::Nurbs(n) => n.knots().iter().filter(|&&k| a < k && k < b).count() as u64,
+                    _ => 0,
+                };
+                if !pay.takes(|| 1 + 2 * spans(pcurve, a, b) + own()) {
+                    return None;
+                }
                 let j = pcurve.enclose_jet_over(a, b);
                 let (c, w) = (part_over(j.point, across), part_over(j.point, 1 - across));
                 if c.is_finite() && w.is_finite() {
+                    // read once more for a short stretch
+                    if !pay.takes(|| 2 * self.wall_spans(across, c, w)) {
+                        return None;
+                    }
                     let speed = self.speed(across, c, w, sampled);
                     let off = c - Ivl::from(at);
                     if off.mig() * speed.off.lo > self.reach {
@@ -781,6 +816,27 @@ impl SeamPiece {
                 sign: if across == 0 { up } else { -up },
             })
         })
+    }
+
+    /// The spans of the wall over the box `c` across a line and `w` along it: what its speed there
+    /// reads.
+    fn wall_spans(&self, across: usize, c: Ivl, w: Ivl) -> u64 {
+        let Surface::Nurbs(net) = &self.wall else {
+            return 1;
+        };
+        let one = |k: usize, x: Ivl| {
+            let knots = net.knot_vector(axis(k)).knots();
+            let all = knots.len() as u64;
+            match self.domain(k) {
+                ParamDomain::Bounded(_) => {
+                    let past = knots.partition_point(|&t| t <= x.lo);
+                    1 + knots.partition_point(|&t| t < x.hi).saturating_sub(past) as u64
+                }
+                // on some turn
+                _ => all,
+            }
+        };
+        one(across, c).saturating_mul(one(1 - across, w))
     }
 
     /// The wall's point and partials over a box of its chart, in any period; `None` where it has
@@ -1355,25 +1411,26 @@ pub struct SeamEdge {
 }
 
 impl SeamEdge {
-    /// `edge` of `face` with its `shape` and its two uses on `was`. `None` for an edge
+    /// `edge` of a face on `was` with its `shape`, its two uses there and whether they are a
+    /// `slit`'s. `None` for an edge
     /// the draft does not hold, or one collapsed to a point.
     pub(super) fn new(
         draft: &Draft,
-        (face, was): (FaceId, &Surface),
+        (was, slit): (&Surface, bool),
         (edge, shape, uses): (EdgeId, &EdgeShape, [SeamUse<'_>; 2]),
         zone: f64,
+        pay: &mut Paying<'_>,
     ) -> Option<Self> {
         let EdgeShape::Curve { curve, interval } = shape else {
             return None;
         };
         let e = draft.edge(edge)?;
         let reach = e.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone));
-        let slit = is_slit(was, &draft.face(face)?.record().loops, edge);
         Some(Self {
             edge,
             ends: e.ends(),
             slit,
-            piece: SeamPiece::new(was, curve, uses, *interval, reach),
+            piece: SeamPiece::paid(was, curve, uses, *interval, reach, pay),
         })
     }
 }
@@ -1401,10 +1458,13 @@ fn closed_wall(wall: &Surface) -> Cow<'_, Surface> {
 /// two a period apart ([`SeamEdge::slit`]).
 #[must_use]
 pub fn is_slit(wall: &Surface, loops: &[LoopRecord], edge: EdgeId) -> bool {
-    let mids: Vec<Point2> = loops
-        .iter()
-        .flat_map(|l| &l.uses)
-        .filter(|u| u.edge == edge)
+    let uses = loops.iter().flat_map(|l| &l.uses);
+    runs_one_line(wall, uses.filter(|u| u.edge == edge))
+}
+
+/// Whether `uses`, all those of one edge in a face on `wall`, are two on one line of the chart.
+fn runs_one_line<'a>(wall: &Surface, uses: impl Iterator<Item = &'a EdgeUse>) -> bool {
+    let mids: Vec<Point2> = uses
         .filter_map(|u| match &u.geom {
             UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid())),
             UseGeom::Point(_) => None,
@@ -1421,6 +1481,21 @@ pub fn is_slit(wall: &Surface, loops: &[LoopRecord], edge: EdgeId) -> bool {
     }
 }
 
+/// The uses in `loops` of each edge they use more than once, in the order the edges are first passed.
+fn twice_used(loops: &[LoopRecord]) -> Vec<Vec<&EdgeUse>> {
+    let mut at: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut all: Vec<Vec<&EdgeUse>> = Vec::new();
+    for u in loops.iter().flat_map(|l| &l.uses) {
+        let k = *at.entry(u.edge).or_insert(all.len());
+        match all.get_mut(k) {
+            Some(uses) => uses.push(u),
+            None => all.push(vec![u]),
+        }
+    }
+    all.retain(|uses| uses.len() > 1);
+    all
+}
+
 /// The edges `face` uses on both its sides, in the order its loops first pass them (one side
 /// of a seam split by features passes its pieces in order along it): the seam's pieces, each
 /// of a torus's two seams', and any slit ([`SeamEdge::slit`]). The one reading of a face's seam
@@ -1432,23 +1507,46 @@ pub fn is_slit(wall: &Surface, loops: &[LoopRecord], edge: EdgeId) -> bool {
 /// [`SeamError::Undecided`] for one without a pcurve on each side, [`SeamError::Pending`] for one with no
 /// curve yet, [`SeamError::Absent`] for a face or edge the draft does not hold.
 pub fn seam_edges(draft: &Draft, face: FaceId, zone: f64) -> Result<Vec<SeamEdge>, SeamError> {
+    read_edges(draft, face, zone, &mut Paying::free())
+}
+
+/// [`seam_edges`] for a caller with a budget: `pay` is asked before each step for what it takes, in
+/// enclosures of one span of a curve or of the wall, and one unit for each use of the face.
+///
+/// # Errors
+///
+/// The first error of `pay`; within it, those of [`seam_edges`].
+pub fn seam_edges_paid<E>(
+    draft: &Draft,
+    face: FaceId,
+    zone: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Result<Vec<SeamEdge>, SeamError>, E> {
+    paid(pay, |pay| read_edges(draft, face, zone, pay))
+}
+
+fn read_edges(
+    draft: &Draft,
+    face: FaceId,
+    zone: f64,
+    pay: &mut Paying<'_>,
+) -> Result<Vec<SeamEdge>, SeamError> {
     let Some(f) = draft.face(face) else {
         return Err(SeamError::Absent {
             entity: crate::Entity::Face(face),
         });
     };
-    let used: Vec<EdgeId> = f
-        .record()
-        .loops
-        .iter()
-        .flat_map(|l| &l.uses)
-        .map(|u| u.edge)
-        .collect();
     let mut out: Vec<SeamEdge> = Vec::new();
-    for (i, &edge) in used.iter().enumerate() {
-        if out.iter().any(|s| s.edge == edge) || !used.iter().skip(i + 1).any(|&e| e == edge) {
-            continue;
+    for lp in &f.record().loops {
+        if !pay.takes(|| lp.uses.len() as u64) {
+            return Ok(out);
         }
+    }
+    // perf: each edge's uses at once, for one pass and a sort, not a search of the face for each
+    for uses in twice_used(&f.record().loops) {
+        let Some(edge) = uses.first().map(|u| u.edge) else {
+            continue;
+        };
         let e = draft.edge(edge).ok_or(SeamError::Absent {
             entity: crate::Entity::Edge(edge),
         })?;
@@ -1456,26 +1554,21 @@ pub fn seam_edges(draft: &Draft, face: FaceId, zone: f64) -> Result<Vec<SeamEdge
             shape @ EdgeShape::Curve { .. } => shape,
             EdgeShape::Collapsed => continue,
         };
-        let mut uses = f
-            .record()
-            .loops
-            .iter()
-            .flat_map(|l| &l.uses)
-            .filter(|u| u.edge == edge)
-            .map(|u| match &u.geom {
-                UseGeom::Pcurve { curve, .. } => Some(SeamUse {
-                    pcurve: curve,
-                    gap: Bound::of(u, zone),
-                }),
-                UseGeom::Point(_) => None,
-            });
+        let slit = runs_one_line(f.surface(), uses.iter().copied());
+        let mut uses = uses.iter().map(|u| match &u.geom {
+            UseGeom::Pcurve { curve, .. } => Some(SeamUse {
+                pcurve: curve,
+                gap: Bound::of(u, zone),
+            }),
+            UseGeom::Point(_) => None,
+        });
         let both = match (uses.next().flatten(), uses.next().flatten()) {
             (Some(one), Some(two)) => Some([one, two]),
             _ => None,
         };
         out.push(
             both.and_then(|uses| {
-                SeamEdge::new(draft, (face, f.surface()), (edge, shape, uses), zone)
+                SeamEdge::new(draft, (f.surface(), slit), (edge, shape, uses), zone, pay)
             })
             .ok_or(SeamError::Undecided {
                 face,

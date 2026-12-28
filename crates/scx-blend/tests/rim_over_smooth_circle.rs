@@ -13,11 +13,12 @@
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -269,5 +270,74 @@ fn the_vertex_of_the_circle_under_the_blend() {
             let what = format!("vertex at {turn}, round {r}");
             takes(&body, top.clone(), round(r), off, &what);
         }
+    }
+}
+
+/// `b` with its edge `e` in `n` pieces of one length in the edge's parameter.
+fn in_pieces(b: &Brep, e: EdgeId, n: u32) -> Brep {
+    let Some(EdgeShape::Curve { interval, .. }) = b.edge(e).map(scx_brep::Edge::shape) else {
+        panic!("no curve");
+    };
+    let step = (interval.max() - interval.min()) / f64::from(n);
+    let mut draft = b.edit();
+    // from the far end: what is left keeps its name
+    for k in (1..n).rev() {
+        draft
+            .split_edge(e, interval.min() + step * f64::from(k))
+            .unwrap();
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A wall of many uses, its far rim in 300 pieces or its seam in 64: the blend is the same. Out of
+/// a budget it says so, however short, and a stop ends it.
+#[test]
+fn a_wall_of_many_edges() {
+    let far = |p: Point3| is(p.z, -30.0) && is(fmath::hypot(p.x, p.y), 10.0);
+    let up = |p: Point3| {
+        let (y, x) = fmath::sin_cos(80_f64.to_radians());
+        is(p.x, 10.0 * x) && is(p.y, 10.0 * y)
+    };
+    let one = |b: &Brep, on: &dyn Fn(Point3) -> bool| {
+        let got = along(b, on);
+        assert_eq!(got.len(), 1);
+        got[0]
+    };
+    // at 105 degrees the seam's end on the circle is clear of the blend, at 80 under it
+    let clear = side_hole(&rod(105.0));
+    let under = side_hole(&rod(80.0));
+    for (what, body) in [
+        (
+            "far rim, seam clear",
+            in_pieces(&clear, one(&clear, &far), 300),
+        ),
+        (
+            "far rim, seam under",
+            in_pieces(&under, one(&under, &far), 300),
+        ),
+        ("seam", in_pieces(&under, one(&under, &up), 64)),
+    ] {
+        takes(&body, rim(&body), round(1.0), ROUND_ONE, what);
+        let (size, section) = round(1.0);
+        let asks = [BlendAsk {
+            edges: rim(&body),
+            size,
+            section,
+        }];
+        let on = |limit: u64, stop: &Stop| {
+            let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            blend(&body, &asks, &mut cx).map(|made| made.done.report.work)
+        };
+        let work = on(u64::MAX, &Stop::new()).unwrap();
+        for part in [1, 10, 100, 500, 900, 990] {
+            let err = on(work / 1000 * part, &Stop::new()).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::Exhausted, "{what} {part}: {err:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let err = on(u64::MAX, &stop).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Cancelled, "{what}: {err:?}");
     }
 }
