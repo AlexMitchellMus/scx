@@ -8,15 +8,17 @@
 //! lengths, each against the resolution. A cap that is left, a pole at or past it, goes only where
 //! it is narrower than the resolution by more than its reading may be off: one exactly that wide
 //! stays (D190). Poles short of the cap leave none, and may be up to the resolution short of it
-//! along the pull. Beyond either the ordinary replacement decides. Within them the asked angle and the closing one cannot be told apart,
-//! and the walls take the closing angle: the sliver between is recorded and named by a
-//! [`WarningKind::FeatureRemoved`] warning on each cone. Only where both lengths are nothing but
-//! rounding ([`NIL`]) is the asked angle kept, and nothing said.
+//! along the pull. Beyond either the ordinary replacement decides. Within them the asked angle and
+//! the closing one cannot be told apart, and the walls take the closing angle: the sliver between
+//! is recorded and named by a [`WarningKind::FeatureRemoved`] warning on each cone. Only where both
+//! lengths are nothing but rounding ([`NIL`]) is the asked angle kept, and nothing said.
 //!
 //! All of it is read from the body's own fixed rim. Where on the neutral plane its origin lies
 //! says nothing of the draft, a coordinate square to the pull nothing of a height, and one along
 //! it nothing of where an axis stands: the poles that become one tip are held to each apart.
-//! No arc speaks for the others: the lengths are the worst over all, whichever wall is named first.
+//! No arc speaks for the others: the lengths are the worst over all. And the walls are read in the
+//! order of the body, not of the picks: a sum or a difference taken in another order rounds to
+//! another number, and at the limit that would decide.
 //! And only walls whose stored axes are one line get one tip, however large the coordinates.
 
 use core::f64::consts::TAU;
@@ -87,8 +89,14 @@ pub(super) fn closing(
     {
         return Ok(None);
     }
+    // All that follows reads the walls in this order (module docs): no pick comes first.
+    let mut walls: Vec<_> = with
+        .iter()
+        .map(|(f, s)| (*f, matches!(s, Surface::Cone(_))))
+        .collect();
+    walls.sort_unstable();
     let zone = body.resolution().zone().mm();
-    let Some(rims) = rims(body, with, d, read)? else {
+    let Some(rims) = rims(body, &walls, d, read)? else {
         return Ok(None);
     };
     let slope = fmath::tan(d.angle.abs());
@@ -114,10 +122,8 @@ pub(super) fn closing(
         origin: rims.foot,
         ..*d
     };
-    read.pay(with.len())?;
-    // In the order of the body, not of the picks: what is made does not turn on which came first.
-    let mut faces: Vec<FaceId> = with.iter().map(|w| w.0).collect();
-    faces.sort_unstable();
+    read.pay(walls.len())?;
+    let faces: Vec<FaceId> = walls.iter().map(|w| w.0).collect();
     let (stated, not) = stated_each(body, &faces, &near)?;
     if !not.is_empty() {
         return Ok(None);
@@ -234,11 +240,12 @@ fn aside(p: Point3, n: Vec3) -> f64 {
     (p.x * share(n.x)).abs() + (p.y * share(n.y)).abs() + (p.z * share(n.z)).abs()
 }
 
+/// Read from `walls`, each with whether it becomes a cone, in the body's order.
 /// `None` where the walls' arcs away from the fixed rim are not of one radius at one height, any
 /// two to a zone, or the fixed rim is not on the neutral plane.
 fn rims(
     body: &Brep,
-    with: &[(FaceId, Surface)],
+    walls: &[(FaceId, bool)],
     d: &Pull,
     read: &mut Reading<'_>,
 ) -> Result<Option<Rims>, LocalError> {
@@ -249,9 +256,8 @@ fn rims(
     let (mut along, mut across) = (0.0_f64, 0.0_f64);
     let mut base = Ivl::from(0.0);
     let mut low = 0.0_f64;
-    for (id, surface) in with {
-        let round = matches!(surface, Surface::Cone(_));
-        for u in body.face(*id).ok_or_else(defect)?.uses() {
+    for &(id, round) in walls {
+        for u in body.face(id).ok_or_else(defect)?.uses() {
             read.pay(1)?;
             let e = u.edge();
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -541,9 +547,10 @@ fn walls(
 }
 
 /// The one tip of each run of arcs that share an end, whichever walls they are on: the end first
-/// met, at its arc's pole. `None` where the poles of the run are further than `within` from one
-/// another, along the pull `dir` or across it (the diagonal of their box), or where its wall's stored axis is not that one's
-/// ([`Axis::is_one_with`]): the arcs are about two axes.
+/// met in the body's order, at its arc's pole. `None` where the poles of the run are further than
+/// `within` from one another, along the pull `dir` or across it (the diagonal of their box), or
+/// where its wall's stored axis is not that one's ([`Axis::is_one_with`]): the arcs are about two
+/// axes.
 fn tips(
     arcs: &[Closed],
     dir: Vec3,

@@ -2410,14 +2410,9 @@ mod closing_arcs {
         assert!(lost > 0);
     }
 
-    /// A slot shape 10 high whose ends differ by `d` in radius, its sides their common tangents,
-    /// drafted by `slope` with the wider end named first or last.
-    fn uneven(
-        d: f64,
-        slope: f64,
-        wide_first: bool,
-        proofs: Proofs,
-    ) -> Result<Done<Drafted>, LocalError> {
+    /// A slot shape 10 high on `frame` whose ends differ by `d` in radius, its sides their common
+    /// tangents.
+    fn slot(d: f64, frame: &Frame) -> Brep {
         let p = Point2::new;
         // the sides' outward normals are (-d / 20, +-n)
         let (m, n) = (-d / 20.0, (1.0 - (d / 20.0) * (d / 20.0)).sqrt());
@@ -2441,9 +2436,33 @@ mod closing_arcs {
         ];
         let region = Region::new(outline, vec![], doc().resolution()).unwrap();
         let span = Span::new(mm(0.0), mm(10.0));
-        let body = with_cx(|cx| scx_make::extrude(&region, &plain(), span, cx))
+        with_cx(|cx| scx_make::extrude(&region, frame, span, cx))
             .unwrap()
-            .body;
+            .body
+    }
+
+    /// `picked` of `body` drafted about the foot of `frame` along it.
+    fn drafted(
+        body: &Brep,
+        picked: &[FaceId],
+        frame: &Frame,
+        angle: f64,
+        proofs: Proofs,
+    ) -> Result<Done<Drafted>, LocalError> {
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        draft_faces(body, picked, &Plane::new(*frame), frame.z(), angle, &mut cx)
+    }
+
+    /// [`slot`] drafted by `slope` with the wider end named first or last.
+    fn uneven(
+        d: f64,
+        slope: f64,
+        wide_first: bool,
+        proofs: Proofs,
+    ) -> Result<Done<Drafted>, LocalError> {
+        let body = slot(d, &plain());
         let key = |f: &scx_brep::Face<'_>| match f.surface() {
             Surface::Cylinder(c) => c.frame().origin().x,
             _ => 0.0,
@@ -2460,10 +2479,63 @@ mod closing_arcs {
             picked.reverse();
         }
         let picked: Vec<_> = picked.into_iter().map(|x| x.1).collect();
-        let settings = Settings::new().with_proofs(proofs);
-        let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        draft_faces(&body, &picked, &floor(), up(), fmath::atan(slope), &mut cx)
+        drafted(&body, &picked, &plain(), fmath::atan(slope), proofs)
+    }
+
+    /// A leaning slot at the very angle where a rounding decides whether its cap is told from one
+    /// as wide as the resolution (t2 1362V): the walls in any order give one answer, to the bit
+    /// where it closes. A little to either side the answer is plain, and one too.
+    #[test]
+    fn the_order_of_the_walls_does_not_decide_at_the_limit() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::new(7.0, 3.0, 7.0), Vec3::X).unwrap();
+        let body = slot(0.0, &frame);
+        let (z, mut sides) = (frame.z().as_vec(), Vec::new());
+        for f in body.faces() {
+            if !matches!(f.surface(), Surface::Plane(p) if p.frame().z().dot(z).abs() > 0.5) {
+                sides.push(f.id());
+            }
+        }
+        assert_eq!(sides.len(), 4);
+        // each of the 24 orders
+        let mut orders = vec![vec![]];
+        for _ in 0..4 {
+            orders = orders
+                .iter()
+                .flat_map(|o: &Vec<FaceId>| {
+                    let more = |f| o.iter().copied().chain([f]).collect::<Vec<_>>();
+                    let left = sides.iter().filter(|f| !o.contains(f));
+                    left.map(|f| more(*f)).collect::<Vec<_>>()
+                })
+                .collect();
+        }
+        assert_eq!(orders.len(), 24);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (angle, closes) in [
+                (0.463_647_209_000_727_76, None),
+                (fmath::atan((5.0 - 4.99e-6) / 10.0), Some(true)),
+                (fmath::atan((5.0 - 5.01e-6) / 10.0), Some(false)),
+            ] {
+                let mut answers = orders.iter().map(|picked| {
+                    let done = match drafted(&body, picked, &frame, angle, proofs) {
+                        Ok(done) => done,
+                        Err(e) => {
+                            assert!(small(&e), "{angle} {picked:?}: {e:?}");
+                            return None;
+                        }
+                    };
+                    assert_eq!(done.body.faces().len(), 5);
+                    let [gone] = done.body.removed() else {
+                        panic!("one record of what was left out");
+                    };
+                    let at = done.body.vertices().map(scx_brep::Vertex::point);
+                    let bits = [gone.bound, gone.area, vol(&done.body)].map(f64::to_bits);
+                    Some((at.collect::<Vec<_>>(), bits, done.report.warnings))
+                });
+                let one = answers.next().unwrap();
+                assert!(closes.is_none_or(|c| c == one.is_some()), "{angle}");
+                assert!(answers.all(|other| other == one), "{angle}");
+            }
+        }
     }
 
     /// Every end is held to the resolution by its own radius: where one of two would leave a top
@@ -2510,7 +2582,7 @@ mod closing_arcs {
                         (at, gone.bound, vol(&done.body))
                     });
                     assert_eq!(one.0, two.0, "{d} {left}");
-                    assert!((one.1 - two.1).abs() <= 1e-12 * one.1);
+                    assert_eq!(one.1.to_bits(), two.1.to_bits());
                     assert_eq!(one.2.to_bits(), two.2.to_bits());
                 }
             }
