@@ -18,7 +18,8 @@
 //!   three edges) meet instead, along their planes' line from where it meets the wall's plane
 //!   (`p`) to where it meets the other's (`q`). The end vertices become `p` (with the wall's
 //!   edges) and `q` (with the other face's). No end is shared by two flips, as in the pin;
-//!   anything else leaves the gap refused as before.
+//!   anything else leaves the gap refused as before. So does an end that stood still, where
+//!   the moved plane cuts one of the edge's faces across behind it (`leaves_a_lip`, row PF11278).
 //!
 //! The pin flips between four planes alone. Here a changed edge flips between curved faces too
 //! (row PF9058): the end of a coil or of a bent bar, chamfered all round, has at each corner an
@@ -986,7 +987,9 @@ impl Work<'_, '_> {
                 [w, a, around.sides[0], around.sides[1]].map(|f| self.surface_of(f).map(plane));
             let [pw, pa, s0, s1] = planes;
             if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw?, pa?, s0?, s1?) {
-                flips.extend(self.flip(e, [v0, v1], &around, [pw, pa, s0, s1], [p0, p1]));
+                let flip = self.flip(e, [v0, v1], &around, [pw, pa, s0, s1], [p0, p1]);
+                let lip = |f: &Flip| far.is_some_and(|v| leaves_a_lip(body, f, [w, a], v));
+                flips.extend(flip.filter(|f| !lip(f)));
                 continue;
             }
             // The chord orders the ends only of an edge that runs along it at both.
@@ -1375,6 +1378,56 @@ impl Work<'_, '_> {
             _ => None,
         }
     }
+}
+
+/// Whether a flip at `far`, an end that does not move of itself, would leave a lip there. A moved
+/// plane that goes past `far` crosses each of the two other edges further on, or goes past the
+/// whole of it; its corner then lies behind `far` on that edge's line. At a corner that is square
+/// or sharp on the one of `faces` that edge is of (the bottom of a block beside a notch) that is the
+/// face's new corner. At one that goes in, the plane's line runs through the inside of the face,
+/// which is cut across and not turned over to the face at `far`: a flip would keep what
+/// stands in front of the plane along the whole edge, and run the face at `far` on under it (the
+/// roof of a notch through a bevel, past the notch's own wall, row PF11278).
+fn leaves_a_lip(body: &Brep, flip: &Flip, faces: [FaceId; 2], far: scx_brep::Vertex<'_>) -> bool {
+    let rail = |[a, b]: [EdgeId; 2]| if flip.ends[0] == far.id() { a } else { b };
+    let along = |e: EdgeId| {
+        let x = far.edges().find(|x| x.id() == e)?;
+        let to = if x.start().id() == far.id() {
+            x.end()
+        } else {
+            x.start()
+        };
+        Some(to.point() - far.point())
+    };
+    let [wall, across] = faces;
+    [
+        (wall, rail(flip.wall_edges), flip.p),
+        (across, rail(flip.across_edges), flip.q),
+    ]
+    .into_iter()
+    .any(|(f, rail, corner)| {
+        let (Some(gone), Some(kept)) = (along(flip.edge), along(rail)) else {
+            return false;
+        };
+        let Some(face) = body.face(f) else {
+            return false;
+        };
+        let Some((_, up)) = plane(face.surface()) else {
+            return false;
+        };
+        // The face lies to the left of its loops, seen against its surface's own normal: it
+        // goes in where a loop turns right.
+        let comes = |e: EdgeId| {
+            let mut uses = face.uses();
+            uses.any(|u| u.edge().id() == e && u.start().id() != far.id())
+        };
+        let turn = if comes(flip.edge) {
+            kept.cross(gone)
+        } else {
+            gone.cross(kept)
+        };
+        (corner - far.point()).dot(kept) < 0.0 && turn.dot(up) < 0.0
+    })
 }
 
 /// The faces and edges round edge `e`, or `None` where its ends are not each a vertex of three
