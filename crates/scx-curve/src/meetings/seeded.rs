@@ -51,7 +51,7 @@ mod newton;
 mod polar;
 
 use scx_algo::geom::line::line_line_closest_point;
-use scx_algo::global_solve::{Accumulator, Join as Joined, Operation, SolveOptions};
+use scx_algo::global_solve::{Accumulator, HELD_A_UNIT, Join as Joined, Operation, SolveOptions};
 use scx_algo::pseudo_box::{BoxBasis, PseudoBox};
 use scx_algo::solution::{Solution, SolutionEnd, SolutionKind, SortKey};
 use scx_num::cert::{Licence, Unproved};
@@ -820,7 +820,7 @@ impl Search<'_, '_> {
                 };
                 parts.push(self.coincidence(licence, leaves, at, true, depth + 1)?);
             }
-            return Ok(self.merged(parts, ivl));
+            return self.merged(parts, ivl);
         }
         let ends = |c: &Curve, x: Extent1d| {
             let s = c.jet::<1>(x.min(), Approach::Above);
@@ -935,7 +935,14 @@ impl Search<'_, '_> {
     /// range of `ivl`. The pin skips a point named at the wrong end of a closed seam; here a
     /// point that is one meeting with a point already taken is skipped ([`Search::same`]
     /// names seams both ways).
-    fn merged(&self, parts: Vec<Coincidence>, ivl: [Extent1d; 2]) -> Coincidence {
+    ///
+    /// Each answer is compared with the ones held: a unit of the budget for each
+    /// [`HELD_A_UNIT`] of them, and the stop is asked.
+    fn merged(
+        &mut self,
+        parts: Vec<Coincidence>,
+        ivl: [Extent1d; 2],
+    ) -> Result<Coincidence, CurveError> {
         let [a, b] = [self.c[0].curve, self.c[1].curve];
         // the pin's MergeSolver reads the curves' natural intervals (`IdenticalSolutions`)
         let objects = [
@@ -947,6 +954,7 @@ impl Search<'_, '_> {
         let mut taken: Vec<Pair> = Vec::new();
         for part in parts {
             for x in part.points {
+                self.compares(taken.len() + sols.solutions().len())?;
                 if taken.iter().any(|y| self.same(*y, x)) {
                     continue;
                 }
@@ -955,6 +963,7 @@ impl Search<'_, '_> {
                 sols.add_sorted(&s, SortKey::ByAllParameters, Joined::Touching);
             }
             for [s, e] in part.ranges {
+                self.compares(sols.solutions().len())?;
                 let r = Solution::range((s.gap, s.t), (e.gap, e.t)).with_objects(objects);
                 sols.add_sorted(&r, SortKey::ByAllParameters, Joined::Touching);
             }
@@ -994,7 +1003,14 @@ impl Search<'_, '_> {
             ((r1[1] - r1[0]) - ivl[0].length()).abs() < EFF_ZERO
                 || ((r2[1] - r2[0]) - ivl[1].length()).abs() < EFF_ZERO
         });
-        out
+        Ok(out)
+    }
+
+    /// Pays for one answer's comparison with `held` others.
+    fn compares(&mut self, held: usize) -> Result<(), CurveError> {
+        self.stop.check()?;
+        self.budget.charge((held / HELD_A_UNIT) as u64)?;
+        Ok(())
     }
 
     /// Point `p` dropped on curve `on` over `over` (the pin's `drop_point_cached`, its curve
@@ -1099,7 +1115,7 @@ mod tests {
         let (a, b) = (line(), line());
         let whole = e(0.0, 1.0);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let search = Search {
+        let mut search = Search {
             c: [Ranged::new(&a, whole, 1e-5), Ranged::new(&b, whole, 1e-5)],
             reach: 1e-5,
             budget: &mut budget,
@@ -1121,7 +1137,7 @@ mod tests {
                 part(vec![], vec![[at(0.625), at(1.0)]]),
             ]
         };
-        let joined = search.merged(parts(), [whole, whole]);
+        let joined = search.merged(parts(), [whole, whole]).unwrap();
         assert!(joined.points.is_empty(), "{joined:?}");
         assert_eq!(joined.ranges.len(), 1, "{joined:?}");
         assert_eq!(joined.ranges[0][0].t, [0.0, 0.0]);
@@ -1130,7 +1146,7 @@ mod tests {
         // the middle part gone: two ranges, the run stops at the gap, a point apart stays
         let mut gapped = parts();
         gapped[1] = part(vec![at(0.5)], vec![]);
-        let split = search.merged(gapped, [whole, whole]);
+        let split = search.merged(gapped, [whole, whole]).unwrap();
         assert_eq!(split.ranges.len(), 2, "{split:?}");
         assert_eq!(split.points.len(), 1, "{split:?}");
         assert_eq!(split.points[0].t, [0.5, 0.5]);

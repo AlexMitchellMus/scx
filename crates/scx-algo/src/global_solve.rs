@@ -332,6 +332,12 @@ pub struct Accumulator<O> {
     loose: Vec<usize>,
 }
 
+/// How many held solutions one insertion ([`Accumulator::add_sorted`]) compares for a unit of a
+/// caller's budget: a few microseconds. An insertion compares its solution with every held one,
+/// and a join walks along the list again. The accumulator has no budget, so a caller with one
+/// charges `held / HELD_A_UNIT` for each insertion.
+pub const HELD_A_UNIT: usize = 256;
+
 impl<O: SolutionObject> Accumulator<O> {
     /// An empty accumulator for `options`.
     #[must_use]

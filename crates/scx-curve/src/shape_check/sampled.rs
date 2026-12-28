@@ -44,7 +44,7 @@
 
 use std::sync::Arc;
 
-use scx_algo::global_solve::{Accumulator, Join, Operation, SolveOptions};
+use scx_algo::global_solve::{Accumulator, HELD_A_UNIT, Join, Operation, SolveOptions};
 use scx_algo::local_solve1d::{Goal, LocalSolve1d, Outcome, SolverAlgorithm};
 use scx_algo::solution::{Solution, SortKey};
 use scx_num::budget::{Budget, Stop};
@@ -355,7 +355,7 @@ fn objective(
 
 /// The pin's `GlobalPropertyAnalysis` minimising `which` over the curve (module docs): its
 /// answers as `(parameter, value)` (a range's start), in its order. One piece's units of the
-/// budget per piece.
+/// budget per piece, and the walks over the answers held.
 fn least(
     licence: &Licence<'_>,
     curve: &Curve,
@@ -389,6 +389,8 @@ fn least(
         let f = |t: f64| objective(licence, c, which, t, b);
         let mut serendipities = 0;
         for (k, guess) in [at(0.5), a, b, at(0.25), at(0.75)].into_iter().enumerate() {
+            // each guess adds at most one answer
+            charge_units(budget, stop, (found.solutions().len() / HELD_A_UNIT) as u64)?;
             let (t, root) = match solve.solve(f, guess) {
                 Ok(Outcome::Root(t)) => (t, true),
                 Ok(Outcome::Best(t)) => (t, false),
