@@ -52,6 +52,8 @@ struct RimCorner {
     reach_wall: f64,
     /// How far along each pair edge the pair's rails on the shared face cross.
     reach_pair: [f64; 2],
+    /// How far along the wall edge each of the two rounds reaches; `reach_wall` is the larger.
+    setbacks: [f64; 2],
     /// That crossing in the pair edges' directions.
     crossing: [f64; 2],
     /// The radius of the pair, and the edges' directions from the vertex: the wall edge's and the pair's.
@@ -75,7 +77,7 @@ impl RimCorner {
             along: self.along,
             pair: self.pair,
             radii: [self.big_r, self.corner.radius],
-            reach_wall: self.reach_wall,
+            setbacks: self.setbacks,
             crossing: self.crossing,
         }
     }
@@ -272,6 +274,7 @@ fn rim_corner(
         plane,
         convex: bend == Bend::Convex,
         reach_wall: a_up.max(b_up),
+        setbacks: [a_up, b_up],
         crossing: [b_on_a, a_on_b],
         reach_pair: [
             (b_on_a + a_on_b * cos).max(0.0),

@@ -15,7 +15,7 @@ use scx_blend::{
     BlendAsk, BlendOptions, CreaseError, InsertError, RollRefusedWhy, Size, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, FaceId, Origin};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -454,6 +454,129 @@ fn an_opening_across_the_mitre_is_cut_out_or_refused_by_name() {
     }
 }
 
+/// `x, y >= 0` over the plane `z = 0.2 x`, up to the one `end` above it: the two walls lean apart, so
+/// the rails of the pair's rounds of 10 end at 10.198 and 12.198 on the edge between them.
+fn uneven(end: f64) -> Brep {
+    let side = [[0.0, 0.0], [60.0, 12.0], [60.0, 12.0 + end], [0.0, end]];
+    let f = crate::sc::frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    crate::sc::extrude_in(&f, crate::sc::polygon(&side), vec![], -60.0, 0.0)
+}
+
+/// Walls that lean apart: the round ends as on a longer part cut to length afterwards, also where the
+/// end lies between the two rails and one wall still carries the ball.
+#[test]
+fn walls_that_lean_apart_end_as_a_longer_part_cut_to_length() {
+    let settings = Settings::new();
+    let asks_on = |b: &Brep| {
+        let rim = edges_at(b, &[[30.0, 0.0, 6.0], [0.0, 30.0, 0.0]]);
+        let wall = edges_at(b, &[[0.0, 0.0, 5.0]])[0];
+        let mut turned_about = asked(&[rim[1], rim[0]], wall, [10.0, 3.0]);
+        turned_about.reverse();
+        [asked(&rim, wall, [10.0, 3.0]), turned_about]
+    };
+    let long = uneven(40.0);
+    let long = blended(&long, &asks_on(&long)[0], &settings).unwrap();
+    let mut wrong = Vec::new();
+    for end in [9.0, 10.0, 10.5, 11.2, 12.0, 13.0] {
+        let b = uneven(end);
+        let want = vol(&crate::sc::common(&long, &b));
+        for asks in asks_on(&b) {
+            match blended(&b, &asks, &settings) {
+                Ok(one) => {
+                    sound("uneven", &one);
+                    if (vol(&one) - want).abs() > 1e-4 {
+                        wrong.push(format!("{end}: {} for {want}", vol(&one)));
+                    }
+                }
+                Err(e) => wrong.push(format!("{end}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The history with a second corner in the same blend, one that keeps its edge: every list in order, and
+/// from each asked edge a face, the small round's from its wall edge and the pair's both.
+#[test]
+fn the_history_names_every_asked_edge() {
+    let part = with(End::Bore(10.5));
+    let b = part.body();
+    // the corner across, over (100, 100), its walls' edge leaning as steeply
+    let top_corner = |b: &Brep| {
+        let mut on_top = b
+            .vertices()
+            .map(|v| v.point())
+            .filter(|p| (p.z - RISE).abs() < 1e-6 && (p.x - p.y).abs() < 1e-6)
+            .collect::<Vec<_>>();
+        on_top.sort_by(|p, q| p.x.total_cmp(&q.x));
+        *on_top.last().unwrap()
+    };
+    let c = top_corner(&b);
+    let (near, wall) = picks(part, &b);
+    let across = {
+        let v = crate::sc::vertex_at(&b, [c.x, c.y, c.z]);
+        let at: Vec<EdgeId> = b.vertex(v).unwrap().edges().map(|e| e.id()).collect();
+        let level = |e: &EdgeId| {
+            let ends = b.edge(*e).unwrap().ends();
+            ends.iter()
+                .all(|v| (b.vertex(*v).unwrap().point().z - RISE).abs() < 1e-6)
+        };
+        let rim: Vec<EdgeId> = at.iter().copied().filter(level).collect();
+        let up = at.iter().copied().find(|e| !level(e)).unwrap();
+        (rim, up)
+    };
+    let rim: Vec<EdgeId> = near.iter().chain(&across.0).copied().collect();
+    let doc = Document::default();
+    let settings = Settings::new();
+    // 8 goes through the wedge, 10 along the mitre alone
+    for top in [8.0, 10.0] {
+        let ask = |edges: Vec<EdgeId>, r: f64| BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let asks = vec![ask(rim.clone(), top), ask(vec![wall, across.1], 3.0)];
+        let back = |v: &[EdgeId]| v.iter().rev().copied().collect::<Vec<_>>();
+        let turned_about = vec![ask(vec![across.1, wall], 3.0), ask(back(&rim), top)];
+        let alone = vec![ask(rim.clone(), top), ask(vec![across.1], 3.0)];
+        let before = vol(&blended(&b, &alone, &settings).unwrap());
+        for asks in [asks, turned_about] {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = blend_with(&b, &asks, &BlendOptions::default(), &mut cx).unwrap();
+            let (body, changes) = (&done.done.body, &done.done.changes);
+            let off = before - vol(body);
+            let want = taken(part, [top, 3.0]);
+            assert!((off - want).abs() < 1e-4, "{top}: {off} for {want}");
+            assert!(
+                changes.edges.created.is_sorted_by(|a, b| a.0 < b.0),
+                "{top}"
+            );
+            assert!(
+                changes.faces.created.is_sorted_by(|a, b| a.0 < b.0),
+                "{top}"
+            );
+            let from = |f: FaceId| {
+                let mut made = changes.faces.created.iter().filter(|(x, _)| *x == f);
+                made.next().map(|(_, o)| o.as_slice().to_vec()).unwrap()
+            };
+            for e in rim.iter().chain([&wall, &across.1]) {
+                let faces = done.made.iter().filter(|m| m.edge() == *e);
+                let faces: Vec<FaceId> = faces.map(|m| m.face()).collect();
+                assert!(!faces.is_empty(), "{top}: {e:?} has no round");
+                for f in faces {
+                    assert!(body.face(f).is_some(), "{top}: {e:?}");
+                    assert!(
+                        from(f).contains(&Origin::Edge(*e)),
+                        "{top}: {e:?}: {:?}",
+                        from(f)
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Top rounds of two sizes meet in no plane mitre: that corner is not this row's, and is refused as
 /// it was, in either order of the picks.
 #[test]
@@ -500,8 +623,7 @@ fn a_short_budget_is_never_a_refusal() {
         .work;
     for i in 1..24 {
         let short = settings.with_budget(work * i / 24);
-        if let Err(e) = blended(&b, &asks, &short) {
-            assert_eq!(e.kind(), ErrorKind::Exhausted, "{i} of 24: {e:?}");
-        }
+        let e = blended(&b, &asks, &short).expect_err("a short budget is noticed");
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{i} of 24: {e:?}");
     }
 }

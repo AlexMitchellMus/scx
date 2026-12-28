@@ -15391,12 +15391,11 @@ fn saddle_passes(
     if !second.is_empty() {
         let at = &first.done.body;
         // the mitre that stands for its wall edge (row PF10876) is asked already: it is its own arc
-        let mitre_alone = |c: &corner::saddle::SaddleCorner| {
-            let mut used = saddle.used_up.iter();
-            used.any(|u| u.is_mitre_at(c.vertex))
-        };
+        let mitres = corner::used_up_edge::UsedUp::mitres(&saddle.used_up, &mut left, cx.stop)?;
         for c in &saddle.corners {
-            if mitre_alone(c) {
+            if mitres.contains(&c.vertex) {
+                left.charge(first.done.changes.edges.created.len() as u64)?;
+                cx.stop.check()?;
                 let mitre = left_of(&first.done, c.pair[0]);
                 rolled.extend(mitre.into_iter().map(|e| (e, c.vertex)));
                 continue;
