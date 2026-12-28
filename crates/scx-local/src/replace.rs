@@ -2360,8 +2360,10 @@ fn turned_over(
         return Ok(known);
     }
     let mut all = true;
-    for f in body.faces().filter(|&f| plane(f)) {
-        if region(f)? != Some(true) {
+    for f in body.faces() {
+        // asked of every face, and not of the plane ones alone
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        if plane(f) && region(f)? != Some(true) {
             all = false;
             break;
         }

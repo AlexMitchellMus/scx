@@ -1480,7 +1480,7 @@ mod tests {
         }
     }
 
-    /// A cylinder's radius, a torus's tube and its tube are told apart alike: used up at the
+    /// A cylinder's radius and a torus's tube are told apart alike: used up at the
     /// radius and past it, and a hair short of it something is left. The net of either is read within
     /// a tolerance, so it is dropped a hair early, and is never said to be used up (row PF10281).
     #[test]

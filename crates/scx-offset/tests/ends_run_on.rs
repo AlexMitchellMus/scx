@@ -272,6 +272,11 @@ fn gains(
                 "{what}, {way}: {has} for {gain}"
             );
             assert_eq!(ran_on(&warnings), want, "{what}, {way}, {proofs:?}");
+            let unread = |w: &Warning| w.kind == WarningKind::EndRunsOnUnread;
+            assert!(
+                beside.is_some() || !warnings.iter().any(unread),
+                "{what}, {way}, {proofs:?}: {warnings:?}"
+            );
         }
     }
 }
