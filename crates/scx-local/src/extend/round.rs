@@ -13,7 +13,9 @@
 //! the axis is none, as for one arc ([`whole_turn`](crate::turns)).
 //!
 //! What two edges share is measured along the ruling or meridian itself: along the axis a band by
-//! a sphere's pole, or on a flat cone, has next to no height.
+//! a sphere's pole, or on a flat cone, has next to no height. A length no longer than one section
+//! tolerance is no contact, but a side cut into short edges is still one side: short lengths that
+//! run on from each other count together, whichever edges they are of.
 //!
 //! The pin asks it of cylinders, and tells nothing where an edge that is no ruling stands in the
 //! way (it builds). Here cones, spheres and tori are read too, and any other edge in the way is
@@ -25,11 +27,12 @@ use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Owing;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
-use scx_curve::{Curve, CurveError};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Finished, UseGeom};
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, same_surface};
@@ -42,11 +45,12 @@ use crate::replace::absent;
 const MAX_PIECES: usize = 4096;
 
 /// What a ruling or a meridian of the surface is.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Along {
     /// A cylinder's ruling, this far from the axis.
     Straight(f64),
-    /// A cone's: its radius at the base, and the sine and cosine of its half angle.
+    /// A cone's: its radius at the base, and the sine and cosine of its half angle, the sine below
+    /// nought where it narrows along the axis.
     Slant { rho: f64, sin: f64, cos: f64 },
     /// A sphere's meridian, of its radius.
     Meridian(f64),
@@ -55,6 +59,7 @@ enum Along {
 }
 
 /// The turned edge's surface, read about its axis from where the edge stood.
+#[derive(Clone, Copy, Debug)]
 struct Round {
     base: Point3,
     axis: Vec3,
@@ -70,9 +75,8 @@ struct Round {
 
 /// What stands in the way of a turned edge.
 enum Way {
-    /// A ruling or a meridian this far round, in `[0, 2 pi)`, `0` for one where the edge
-    /// stands, and the least radius of what they share.
-    Ruling(f64, f64),
+    /// A ruling or a meridian this far round, in `[0, 2 pi)`.
+    Ruling(f64),
     /// Nothing beside the edge.
     Clear,
     /// Any other curve.
@@ -90,11 +94,16 @@ impl Round {
             out: if t.by < 0.0 { round * -1.0 } else { round },
             along: match s {
                 Surface::Cylinder(k) => Along::Straight(k.radius().mm()),
-                Surface::Cone(k) => Along::Slant {
-                    rho: k.radius().mm(),
-                    sin: fmath::sin(k.half_angle()),
-                    cos: fmath::cos(k.half_angle()),
-                },
+                Surface::Cone(k) => {
+                    // by the frame's axis, whichever way the cone's sense runs
+                    let slope = k.slope_along_z();
+                    let cos = 1.0 / (1.0 + slope * slope).sqrt();
+                    Along::Slant {
+                        rho: k.radius().mm(),
+                        sin: slope * cos,
+                        cos,
+                    }
+                }
                 Surface::Sphere(k) => Along::Meridian(k.radius().mm()),
                 Surface::Torus(k) => Along::Tube {
                     spine: k.major().mm(),
@@ -196,25 +205,38 @@ impl Round {
         [a.min(b), a.max(b)]
     }
 
-    /// The whole turns of the tube that bring one place beside another; none elsewhere.
-    fn turns(&self) -> impl Iterator<Item = f64> + use<> {
-        let by = match self.along {
-            Along::Tube { tube, .. } => [-TAU * tube, 0.0, TAU * tube],
-            _ => [0.0; 3],
-        };
-        let n = if by[0] < 0.0 { 3 } else { 1 };
-        by.into_iter().take(n)
+    /// The length of a whole turn of the tube, after which a place comes again; `None` elsewhere.
+    fn whole(&self) -> Option<f64> {
+        match self.along {
+            Along::Tube { tube, .. } => Some(TAU * tube),
+            _ => None,
+        }
     }
 
-    /// The least and the greatest radius of what `[lo, hi]` shares with the turned edge, where
-    /// it shares more than `near`.
-    fn shared(&self, [lo, hi]: [f64; 2], near: f64) -> Option<[f64; 2]> {
+    /// The whole turns of the tube that bring one place beside another; none elsewhere.
+    fn turns(&self) -> impl Iterator<Item = f64> + use<> {
+        let whole = self.whole();
+        core::iter::once(0.0).chain(whole.into_iter().flat_map(|w| [-w, w]))
+    }
+
+    /// The lengths `[lo, hi]` and `[low, high]` have in common.
+    fn common(
+        &self,
+        [lo, hi]: [f64; 2],
+        [low, high]: [f64; 2],
+    ) -> impl Iterator<Item = [f64; 2]> + use<> {
         self.turns()
-            .filter_map(|by| {
-                let (a, b) = ((lo + by).max(self.low), (hi + by).min(self.high));
-                (b - a > near).then(|| self.radii(a, b))
-            })
-            .reduce(|x, y| [x[0].min(y[0]), x[1].max(y[1])])
+            .map(move |by| [(lo + by).max(low), (hi + by).min(high)])
+            .filter(|[a, b]| b > a)
+    }
+
+    /// How far round a ruling that shares `[a, b]` with the edge is where the two are nearest the
+    /// axis, given it is `way` round, `0` for one where the edge stands; and that radius.
+    fn narrowest(&self, way: f64, [a, b]: [f64; 2], tol: f64) -> (f64, f64) {
+        let [least, most] = self.radii(a, b);
+        // what ends on the axis meets every other there
+        let rho = if least > tol { least } else { most };
+        (if (TAU - way) * rho <= tol { 0.0 } else { way }, rho)
     }
 
     /// Whether every place within `by` of `at` is off the turned edge, or within `near` of its
@@ -250,13 +272,7 @@ impl Round {
         if !straight || at.iter().any(|p| self.radial(*p).dot(side) < -tol * far.1) {
             return Way::Other;
         }
-        let Some([least, most]) = self.shared(self.lies(curve, over), tol) else {
-            return Way::Clear;
-        };
-        // what ends on the axis meets every other there
-        let rho = if least > tol { least } else { most };
-        let way = self.way(far.0);
-        Way::Ruling(if (TAU - way) * rho <= tol { 0.0 } else { way }, rho)
+        Way::Ruling(self.way(far.0))
     }
 
     /// Whether the edge turned by `by` sweeps over a point of `curve`; `None` where it is not
@@ -269,6 +285,8 @@ impl Round {
         tol: f64,
         mut charge: impl FnMut() -> Result<(), LocalError>,
     ) -> Result<Option<bool>, LocalError> {
+        // so far from the edge's ends is beside it, less on an edge as short as that
+        let near = tol.min(0.25 * (self.high - self.low));
         let mut parts = vec![(over.min(), over.max())];
         for _ in 0..MAX_PIECES {
             let Some((a, b)) = parts.pop() else {
@@ -283,7 +301,7 @@ impl Round {
                 + 1e-12 * (1.0 + (c - self.base).length());
             let rho = self.radial(c).length();
             if let Some(by) = self.spread(c, ball)
-                && self.off(self.place(c), by, tol)
+                && self.off(self.place(c), by, near)
             {
                 continue;
             }
@@ -297,11 +315,11 @@ impl Round {
             let p = curve.point(m);
             if self.radial(p).length() > tol
                 && self.way(p) <= by
-                && !self.off(self.place(p), 0.0, tol)
+                && !self.off(self.place(p), 0.0, near)
             {
                 return Ok(Some(true));
             }
-            if ball <= tol || !(a < m && m < b) {
+            if ball <= near || !(a < m && m < b) {
                 return Ok(None);
             }
             parts.push((m, b));
@@ -325,6 +343,74 @@ fn enclosing(curve: &Curve) -> u64 {
     }
 }
 
+/// What reading `face`'s box costs, paid before it is asked: its outline, for the records on it,
+/// and every point of the nets behind it.
+fn pay_box(face: Face<'_, Finished>, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    let units = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    step(
+        match face.surface() {
+            Surface::Nurbs(n) => units(n.points().points().len()),
+            _ => 1,
+        },
+        budget,
+        stop,
+    )?;
+    for l in &face.record().loops {
+        step(units(l.uses.len()).saturating_add(1), budget, stop)?;
+        for u in &l.uses {
+            if let UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } = &u.geom
+            {
+                step(units(n.points().len()), budget, stop)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Short lengths two edges share, along one ruling: too short to count each alone.
+struct Contacts {
+    /// Reads every length of one sheet the same, whichever face an edge is of.
+    home: Round,
+    /// Each with the turned edge it is on.
+    spans: Vec<([f64; 2], EdgeId)>,
+}
+
+/// The longest run of `spans` that go on from each other, none more than `gap` from the last: the
+/// length covered, and an edge of it. With `whole`, a turn, places that far apart are one.
+fn longest(spans: &[([f64; 2], EdgeId)], whole: Option<f64>, gap: f64) -> Option<(f64, EdgeId)> {
+    let mut all: Vec<([f64; 2], EdgeId)> = spans.to_vec();
+    if let Some(whole) = whole {
+        for ([a, b], _) in &mut all {
+            let by = (*a / whole).floor() * whole;
+            (*a, *b) = (*a - by, *b - by);
+        }
+        let again: Vec<_> = all
+            .iter()
+            .map(|&([a, b], e)| ([a + whole, b + whole], e))
+            .collect();
+        all.extend(again);
+    }
+    all.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]).then(x.1.cmp(&y.1)));
+    let mut best: Option<(f64, EdgeId)> = None;
+    let mut run: Option<(f64, f64, EdgeId)> = None;
+    for ([a, b], e) in all {
+        let (covered, end, e) = match run {
+            Some((covered, end, first)) if a <= end + gap => {
+                (covered + (b - a.max(end)).max(0.0), end.max(b), first)
+            }
+            _ => (b - a, b, e),
+        };
+        run = Some((covered, end, e));
+        if best.is_none_or(|x| covered > x.0) {
+            best = Some((covered, e));
+        }
+    }
+    best
+}
+
 /// The faces on one surface joined across the edges they share.
 struct Joined {
     faces: BTreeSet<FaceId>,
@@ -335,6 +421,8 @@ struct Joined {
 /// The faces of `body` on the surface of `f` joined to it across the edges they share.
 fn joined(body: &Brep, f: FaceId, budget: &mut Budget, stop: &Stop) -> Result<Joined, LocalError> {
     let first = body.face(f).ok_or_else(|| absent(f.into()))?;
+    // the first face's box, once for the sheet, where a surface isn't the very same
+    let mut around: Option<Option<Extent3d>> = None;
     // every face asked, with whether it is on the surface
     let mut asked: BTreeMap<FaceId, bool> = BTreeMap::from([(f, true)]);
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
@@ -354,15 +442,26 @@ fn joined(body: &Brep, f: FaceId, budget: &mut Budget, stop: &Stop) -> Result<Jo
                     continue;
                 }
                 let other = body.face(h).ok_or_else(|| absent(h.into()))?;
-                let same = matches!(
-                    (first.bounding_box(), other.bounding_box()),
-                    (Some(a), Some(b)) if same_surface(
-                        first.surface(),
-                        other.surface(),
-                        &a.union(b),
-                        body.resolution(),
+                let same = if first.surface() == other.surface() {
+                    true
+                } else {
+                    let around = if let Some(bx) = around {
+                        bx
+                    } else {
+                        pay_box(first, budget, stop)?;
+                        *around.insert(first.bounding_box())
+                    };
+                    pay_box(other, budget, stop)?;
+                    matches!(
+                        (around, other.bounding_box()),
+                        (Some(a), Some(b)) if same_surface(
+                            first.surface(),
+                            other.surface(),
+                            &a.union(b),
+                            body.resolution(),
+                        )
                     )
-                );
+                };
                 asked.insert(h, same);
                 if same {
                     queue.push(h);
@@ -389,15 +488,16 @@ impl Grow<'_, '_> {
         proofs: Proofs,
     ) -> Result<(), LocalError> {
         let (body, tol) = (self.work.body, self.work.tol);
-        let turned = |e: EdgeId| moved.get(&e).and_then(|m| m.turn);
         // Read once for all the edges turned on it: the same face, or one of its own on the
         // very same surface, for "the same" within a tolerance is not passed on.
         let mut read: Vec<(FaceId, Joined)> = Vec::new();
+        // By the first of `read` that has the turned edge's face.
+        let mut contacts: BTreeMap<usize, Contacts> = BTreeMap::new();
         for (&e, m) in moved {
             let (budget, stop) = (&mut *self.work.budget, self.work.stop);
             step(1, budget, stop)?;
             let Some(turn) = m.turn else { continue };
-            let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+            let surface = |f: FaceId| body.face(f).map(Face::surface);
             let mut known = None;
             for (k, (f, sheet)) in read.iter().enumerate() {
                 step(1, budget, stop)?;
@@ -424,6 +524,13 @@ impl Grow<'_, '_> {
             };
             let s = self.work.surface_of(m.face)?;
             let round = Round::of(s, &turn, curve, *interval).ok_or(ExtendUnsupported::Curve(e))?;
+            let home = read.iter().position(|(_, s)| s.faces.contains(&m.face));
+            let home = home.unwrap_or(known);
+            contacts.entry(home).or_insert_with(|| Contacts {
+                home: round,
+                spans: Vec::new(),
+            });
+            let mine = (curve, *interval);
             for &n in &sheet.edges {
                 step(1, &mut *self.work.budget, self.work.stop)?;
                 if n == e {
@@ -433,19 +540,47 @@ impl Grow<'_, '_> {
                 let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     continue;
                 };
+                let beside = own.ends().iter().any(|v| edge.ends().contains(v));
                 match round.meets(curve, *interval, tol) {
                     Way::Clear => {}
-                    Way::Ruling(way, rho) => {
+                    Way::Ruling(way) => {
                         // One turned the other way comes to meet this one.
-                        let theirs = turned(n)
-                            .filter(|t| t.by * turn.by * t.axis.dot(turn.axis) < 0.0)
-                            .map_or(0.0, |t| t.by.abs());
-                        if (way - theirs - turn.by.abs()) * rho <= tol {
-                            return Err(ExtendRefusal::Wraps(e).into());
+                        let theirs = match moved.get(&n).map(|m| m.turn) {
+                            None => 0.0,
+                            Some(Some(t)) if t.axis.cross(turn.axis).length() <= SQUARE => {
+                                if t.by * turn.by * t.axis.dot(turn.axis) < 0.0 {
+                                    t.by.abs()
+                                } else {
+                                    0.0
+                                }
+                            }
+                            // on a ball read about another axis: how near it comes isn't known
+                            Some(_) => {
+                                self.unsettled(m.face, proofs)?;
+                                0.0
+                            }
+                        };
+                        let lies = round.lies(curve, *interval);
+                        let mut short = false;
+                        for span in round.common(lies, [round.low, round.high]) {
+                            let (way, rho) = round.narrowest(way, span, tol);
+                            if (way - theirs - turn.by.abs()) * rho > tol {
+                                continue;
+                            }
+                            if span[1] - span[0] > tol {
+                                return Err(ExtendRefusal::Wraps(e).into());
+                            }
+                            // the next edge of the same side only touches this one
+                            short |= !(way <= 0.0 && beside);
+                        }
+                        if short && let Some(c) = contacts.get_mut(&home) {
+                            let a = c.home.lies(mine.0, mine.1);
+                            let b = c.home.lies(curve, *interval);
+                            c.spans.extend(c.home.common(b, a).map(|s| (s, e)));
                         }
                     }
                     // the turned edge's own neighbour runs on to it
-                    Way::Other if own.ends().iter().any(|v| edge.ends().contains(v)) => {}
+                    Way::Other if beside => {}
                     Way::Other => {
                         let (budget, stop) = (&mut *self.work.budget, self.work.stop);
                         let work = enclosing(curve);
@@ -455,21 +590,38 @@ impl Grow<'_, '_> {
                         match swept {
                             Some(true) => return Err(ExtendRefusal::Wraps(e).into()),
                             Some(false) => {}
-                            None if proofs == Proofs::Prove => {
-                                return Err(ExtendUnsupported::RunBackUndecided(m.face).into());
-                            }
-                            None => self.owed.push(Owing {
-                                owed: Owed::RunsBack,
-                                at: Some(m.face.into()),
-                                basis: Basis::Sampled {
-                                    owed: Owed::RunsBack,
-                                },
-                            }),
+                            None => self.unsettled(m.face, proofs)?,
                         }
                     }
                 }
             }
         }
+        let gap = body.resolution().zone().mm();
+        for c in contacts.values() {
+            let n = u64::try_from(c.spans.len()).unwrap_or(u64::MAX);
+            step(n, &mut *self.work.budget, self.work.stop)?;
+            if let Some((covered, e)) = longest(&c.spans, c.home.whole(), gap)
+                && covered > tol
+            {
+                return Err(ExtendRefusal::Wraps(e).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// What stands in the way of an edge of `face` is not settled: refused where it is to be
+    /// proved, owed otherwise.
+    fn unsettled(&mut self, face: FaceId, proofs: Proofs) -> Result<(), LocalError> {
+        if proofs == Proofs::Prove {
+            return Err(ExtendUnsupported::RunBackUndecided(face).into());
+        }
+        self.owed.push(Owing {
+            owed: Owed::RunsBack,
+            at: Some(face.into()),
+            basis: Basis::Sampled {
+                owed: Owed::RunsBack,
+            },
+        });
         Ok(())
     }
 }
@@ -478,6 +630,12 @@ impl Grow<'_, '_> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use scx_curve::Line;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::math::Affine;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_surface::Cone;
 
     fn round(along: Along) -> Round {
         Round {
@@ -528,9 +686,73 @@ mod tests {
         let at = |a: f64| 2.0 * a * PI;
         [ring.low, ring.high] = [at(0.1), at(1.9)];
         // from 1.8 on over the cut to 2.2: 1.8 to 1.9 and 0.1 to 0.2
-        let got = ring.shared([at(1.8), at(2.2)], 1e-5).unwrap();
-        assert!((got[0] - (10.0 + 2.0 * fmath::cos(0.2 * PI))).abs() < 1e-12);
-        assert!((got[1] - (10.0 + 2.0 * fmath::cos(0.1 * PI))).abs() < 1e-12);
-        assert!(ring.shared([at(1.95), at(2.05)], 1e-5).is_none());
+        let mine = [ring.low, ring.high];
+        let mut got: Vec<[f64; 2]> = ring.common([at(1.8), at(2.2)], mine).collect();
+        got.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(got.len(), 2);
+        for (got, want) in got.iter().zip([[0.1, 0.2], [1.8, 1.9]]) {
+            let off = (got[0] - at(want[0]))
+                .abs()
+                .max((got[1] - at(want[1])).abs());
+            assert!(off < 1e-12, "{got:?}");
+        }
+        let (_, rho) = ring.narrowest(3.0, got[0], 1e-5);
+        assert!((rho - (10.0 + 2.0 * fmath::cos(0.2 * PI))).abs() < 1e-12);
+        assert_eq!(ring.common([at(1.95), at(2.05)], mine).count(), 0);
+    }
+    /// Four lengths of 1.5e-5 that go on from each other are the one of 6e-5; with a gap wider
+    /// than the resolution they are not, and one counted twice is counted once. Over the tube's
+    /// cut a run goes on.
+    #[test]
+    fn short_lengths_that_run_on_are_one() {
+        let e = EdgeId::from_raw;
+        let four: Vec<_> = (0..4_u32)
+            .map(|i| {
+                let a = f64::from(i) * 1.5e-5;
+                ([a, a + 1.5e-5], e(i))
+            })
+            .collect();
+        let covers = |spans: &[([f64; 2], EdgeId)], whole, want: f64| {
+            let (got, _) = longest(spans, whole, 1e-5).unwrap();
+            assert!((got - want).abs() < 1e-12, "{got} {want}");
+        };
+        covers(&four, None, 6e-5);
+        covers(&[([0.0, 6e-5], e(0))], None, 6e-5);
+        covers(&[four.clone(), four.clone()].concat(), None, 6e-5);
+        covers(&[four[0], ([2.6e-5, 4e-5], e(1))], None, 1.5e-5);
+        covers(&[([12.0 - 1.5e-5, 12.0], e(0)), four[0]], Some(12.0), 3e-5);
+        assert!(longest(&[], None, 1e-5).is_none());
+    }
+
+    /// A cone's sense and slope: the place along its ruling is the length there, and its radius
+    /// is given back, whichever way it runs along the axis.
+    #[test]
+    fn a_cones_places_are_lengths_whatever_its_sense() {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for half in [0.25 * PI, -0.25 * PI, 0.1, -0.1] {
+                let k = Cone::new(Frame::WORLD, Length::from_mm(10.0), half, sense).unwrap();
+                let s = Surface::Cone(k);
+                let turn = Turn {
+                    rot: Affine::IDENTITY,
+                    base: Point3::ORIGIN,
+                    side: Vec3::X,
+                    axis: Vec3::Z,
+                    from: Vec3::X,
+                    by: 1.0,
+                };
+                let at = |v: f64| s.point(Point2::new(0.0, v));
+                let line = Curve::Line(Line::through(at(0.0), at(2.0)).unwrap());
+                let over = Extent1d::new(0.0, 1.0).unwrap();
+                let round = Round::of(&s, &turn, &line, over).unwrap();
+                let long = at(0.0).distance(at(2.0));
+                assert!(
+                    (round.high - round.low - long).abs() < 1e-12,
+                    "{half} {round:?}"
+                );
+                let [a, b] = round.radii(round.low, round.high);
+                let end = Vec3::new(at(2.0).x, at(2.0).y, 0.0).length();
+                assert!((a - end.min(10.0)).abs() < 1e-12 && (b - end.max(10.0)).abs() < 1e-12);
+            }
+        }
     }
 }

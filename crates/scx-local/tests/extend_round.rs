@@ -468,3 +468,109 @@ fn the_faces_round_a_turned_edge_are_paid_for() {
         Err(LocalError::Stopped)
     ));
 }
+
+/// A cone that runs the other way along its frame's axis, and one that narrows along it: two
+/// quarters grow to a turn and no further, at the least radius of the ruling they share.
+#[test]
+fn a_mirrored_cone_grows_to_a_turn_and_no_further() {
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for half in [0.25 * PI, -0.25 * PI] {
+            let k = Cone::new(Frame::WORLD, mm(10.0), half, sense).unwrap();
+            let s = Surface::Cone(k);
+            let b = cut_round(&s, [0.0, PI], [0.0, 2.0], 2);
+            let mid = s.point(k.from_step(Point2::new(0.0, 1.0)));
+            let e = [edge_through(&b, [mid.x, mid.y, mid.z])];
+            let rho = mid.x;
+            let area = |turn: f64| (PI + turn) * rho * 2.0 * core::f64::consts::SQRT_2;
+            grows(&b, &e, 3.0 * rho, Measure::AtMiddle, area(3.0));
+            for turn in [PI, 3.25, 5.0] {
+                wraps(&b, &e, turn * rho, Measure::AtMiddle);
+            }
+        }
+    }
+}
+
+/// Half a tube 6e-5 high whose far side is one edge, or four of 1.5e-5, each no longer than a
+/// section tolerance; and grown from the side cut into four. Each is the same side in the way.
+#[test]
+fn a_side_cut_into_short_edges_is_in_the_way_as_one() {
+    let s = tube(false);
+    let step = 1.5e-5;
+    let high = [0.0, 4.0 * step];
+    let rows: Vec<Brep> = (0..4_u32)
+        .map(|i| {
+            let v = f64::from(i) * step;
+            part(&s, [0.5 * PI, PI], [v, v + step])
+        })
+        .collect();
+    let near = part(&s, [0.0, 0.5 * PI], high);
+    let whole = cut_round(&s, [0.0, PI], high, 2);
+    let split = sewn(&[vec![near], rows].concat());
+    let on_side = |b: &Brep, a: f64| -> Vec<EdgeId> {
+        let p = on(&s, a, 0.0);
+        let on_it = |q: Point3| fmath::hypot(q.x - p[0], q.y - p[1]) < 1e-6;
+        b.edges()
+            .filter(|e| on_it(e.start().point()) && on_it(e.end().point()))
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    assert_eq!([0.0, PI].map(|a| on_side(&whole, a).len()), [1, 1]);
+    assert_eq!([0.0, PI].map(|a| on_side(&split, a).len()), [1, 4]);
+    for (b, a) in [(&whole, 0.0), (&split, 0.0), (&whole, PI), (&split, PI)] {
+        for d in [3.25 * R, 5.0 * R] {
+            wraps(b, &on_side(b, a), d, Measure::AllAlong);
+        }
+    }
+}
+
+/// A long face with as many neighbours as it has edges on one side, each on the same tube read
+/// from another base, so that only the boxes tell: its own outline is read once, and the least
+/// grant grows with the neighbours, not with their square.
+#[test]
+fn a_long_faces_box_is_paid_for_once() {
+    let least = |n: u32| {
+        let up = |z: f64| {
+            let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Surface::Cylinder(Cylinder::new(f, mm(R), Sense::Forward).unwrap())
+        };
+        let mut parts = vec![part(&up(0.0), [0.0, PI], [0.0, 1.0])];
+        parts.extend((0..n).map(|i| {
+            let step = PI / f64::from(n);
+            let a = f64::from(i) * step;
+            part(&up(-1.0), [a, a + step], [2.0, 3.0])
+        }));
+        let b = sewn(&parts);
+        let e = [edge_through(&b, on(&up(0.0), 0.0, 0.5))];
+        let doc = doc();
+        let runs = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = extend_sheet(
+                &b,
+                &e,
+                mm(1.0),
+                Continuation::Natural,
+                Measure::AllAlong,
+                &mut cx,
+            );
+            !matches!(got, Err(e) if e.kind() == ErrorKind::Exhausted)
+        };
+        let (mut short, mut enough) = (0, 1_u64 << 26);
+        assert!(runs(enough));
+        while enough - short > 1 {
+            let mid = short + (enough - short) / 2;
+            if runs(mid) {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        enough
+    };
+    let [one, two, four] = [16, 32, 64].map(least);
+    assert!(two > one && four > two, "{one} {two} {four}");
+    // twice the neighbours, twice what they cost more: four times it if each read the long face
+    let (first, second) = (two - one, four - two);
+    assert!(10 * second < 25 * first, "{one} {two} {four}");
+}
