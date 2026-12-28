@@ -32,13 +32,17 @@
 //! ring is its corners in order round their middle. No corner may stand past the face's moved plane
 //! by more than the resolution, or the move is refused by the face's name: walls that lean as good as
 //! evenly close at one end of a long ridge and not yet at the other.
+//!
+//! **Some edges bent one way, some the other**: the end of a notch, or of a rib ([`end`], row `PF10599`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::ConvexAlong;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Mm};
 use scx_brep::{Brep, Entity, Face, FaceId, Origin};
+use scx_local::{LocalError, Meter};
+use scx_num::budget::Budget;
 use scx_num::fmath::atan2;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
@@ -51,6 +55,8 @@ use crate::join::Offset;
 use crate::lens::{apart, bends, clear_of, dot, enclosed, length, refused, shut};
 use crate::shell::{operands_as, solid_boolean};
 use crate::used_up::shut_among_planes;
+
+pub(crate) mod end;
 
 /// `body` with the tip over the one face `asks` moves joined to it, or cut from it, where that face
 /// closes by the end of the move and the tip does not stand alone (module docs); `None` elsewhere.
@@ -78,7 +84,10 @@ pub(crate) fn joined(
         return Ok(None);
     };
     let side = shape.side;
-    let Some(tip) = Tip::over(body, face, side) else {
+    // perf: the walk asks the stop. What it costs is not in this route's account.
+    let mut free = Budget::unlimited();
+    let tip = Tip::over(body, face, side, &mut Meter::new(&mut free, cx.stop));
+    let Some(tip) = tip.map_err(OffsetError::of_read)? else {
         return Ok(None);
     };
     let (way, op) = if side > 0.0 {
@@ -99,24 +108,7 @@ pub(crate) fn joined(
     if !tip.within(d.mm() * side, tol) {
         return Err(refused(id));
     }
-    let made = scx_make::polyhedron(&tip.corners, &tip.rings, cx)
-        .map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or_else(|| refused(id)))?;
-    let done = solid_boolean(body, &made.body, op, cx).map_err(|e| match e {
-        BooleanError::Cancelled => OffsetError::Stopped,
-        BooleanError::Exhausted { .. } => OffsetError::Exhausted,
-        BooleanError::Refused(_) | BooleanError::Unsupported(_) => refused(id),
-        e => OffsetError::Boolean(e),
-    })?;
-    let mut done: Done<Offset> = done.kind();
-    // A piece of the tip's side is one of the wall it runs on from.
-    done.changes = operands_as(done.changes, |x| {
-        let Entity::Face(f) = x else {
-            return vec![Origin::Free];
-        };
-        let ring = made.faces.faces.iter().position(|&g| g == f);
-        let wall = ring.and_then(|k| tip.walls.get(k.checked_sub(1)?).copied());
-        vec![wall.map_or(Origin::Free, Origin::Face)]
-    });
+    let (mut done, _) = tip.with(body, id, op, cx)?;
     done.report.closed = shut(body, face, asks).into_iter().collect();
     // Walls that met in a point no longer do where it is inside the arm, or out in the open.
     let level = |at: Point3| shape.n.dot(at.to_vec()) + tol;
@@ -170,28 +162,59 @@ struct Tip {
 impl Tip {
     /// The tip that the neighbours of `face` bound over it (`side` 1, out of the solid) or under it
     /// (-1). `None` where one is not flat or bounds the face twice, or no solid is found.
-    fn over(body: &Brep, face: Face<'_>, side: f64) -> Option<Self> {
+    fn over(
+        body: &Brep,
+        face: Face<'_>,
+        side: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Self>, LocalError> {
         let tol = body.resolution().xsect().mm();
-        let (plane, n) = face.outward_flat().map(|(q, n)| (q, n * side))?;
-        let mut corners: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
-        let on = *corners.first()?;
-        let foot = corners.len();
-        let mut walls = Vec::with_capacity(foot);
+        let Some((plane, n)) = face.outward_flat().map(|(q, n)| (q, n * side)) else {
+            return Ok(None);
+        };
+        let corners: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
+        let mut walls = Vec::with_capacity(corners.len());
         for u in face.uses() {
-            let wall = u.edge().fins().map(|x| x.face).find(|&f| f != face.id())?;
-            if walls.contains(&wall) {
-                return None;
-            }
+            meter.spend(1 + walls.len())?;
+            let wall = u.edge().fins().map(|x| x.face).find(|&f| f != face.id());
+            let Some(wall) = wall.filter(|f| !walls.contains(f)) else {
+                return Ok(None);
+            };
             walls.push(wall);
         }
         let planes = walls
             .iter()
             .map(|&f| body.face(f)?.outward_flat().map(|(q, m)| (q, m * side)))
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>();
+        let Some(planes) = planes else {
+            return Ok(None);
+        };
+        Self::among(corners, (plane, n), walls, planes, tol, meter)
+    }
+
+    /// The solid that `planes` (normals out of it) leave over the ring `corners` of a flat face, whose own
+    /// plane is `plane`, its normal toward the solid. The first of `planes` go through the edges of that ring, in order.
+    /// Those after them that do not reach the solid are left out. `None` where no solid is found.
+    ///
+    /// Each two planes are met, and the line cut by all the others: paid for and the stop asked at each pair.
+    fn among(
+        mut corners: Vec<Point3>,
+        (plane, n): (Point3, Vec3),
+        mut walls: Vec<FaceId>,
+        mut planes: Vec<(Point3, Vec3)>,
+        tol: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Self>, LocalError> {
+        let Some(&on) = corners.first() else {
+            return Ok(None);
+        };
+        let foot = corners.len();
         // each wall's corners, its two on the face first
         let mut rings: Vec<Vec<usize>> = (0..foot).map(|k| vec![k, (k + 1) % foot]).collect();
+        rings.resize(planes.len(), Vec::new());
         for (i, a) in planes.iter().enumerate() {
             for (j, b) in planes.iter().enumerate().skip(i + 1) {
+                meter.spend(planes.len())?;
                 let others = planes
                     .iter()
                     .enumerate()
@@ -202,13 +225,17 @@ impl Tip {
                     continue;
                 };
                 for end in ends {
+                    meter.spend(corners.len())?;
                     let at = |p: &Point3| (*p - end).length() <= tol;
                     let k = corners.iter().position(at).unwrap_or_else(|| {
                         corners.push(end);
                         corners.len() - 1
                     });
                     for ring in [i, j] {
-                        let ring = rings.get_mut(ring)?;
+                        let Some(ring) = rings.get_mut(ring) else {
+                            continue;
+                        };
+                        meter.spend(ring.len())?;
                         if !ring.contains(&k) {
                             ring.push(k);
                         }
@@ -216,20 +243,89 @@ impl Tip {
                 }
             }
         }
-        for (ring, (_, m)) in rings.iter_mut().zip(&planes) {
-            round(ring, &corners, *m)?;
+        for k in (foot..rings.len()).rev() {
+            meter.spend(rings.len())?;
+            if rings.get(k).is_some_and(|r| r.len() < 3) {
+                rings.remove(k);
+                walls.remove(k);
+                planes.remove(k);
+            }
         }
-        let mut all = vec![(0..foot).collect::<Vec<_>>()];
-        round(all.first_mut()?, &corners, -n)?;
-        all.append(&mut rings);
-        Some(Self {
+        for (ring, (_, m)) in rings.iter_mut().zip(&planes) {
+            meter.spend(ring.len())?;
+            if round(ring, &corners, *m).is_none() {
+                return Ok(None);
+            }
+        }
+        let mut under: Vec<usize> = (0..foot).collect();
+        meter.spend(foot)?;
+        if round(&mut under, &corners, -n).is_none() {
+            return Ok(None);
+        }
+        rings.insert(0, under);
+        Ok(Some(Self {
             on,
             plane: (plane, n),
             walls,
             planes,
             corners,
-            rings: all,
-        })
+            rings,
+        }))
+    }
+
+    /// Whether its rings close: each edge is run through once each way.
+    fn closes_up(&self, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+        let mut edges = BTreeSet::new();
+        for ring in &self.rings {
+            meter.spend(ring.len())?;
+            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                if !edges.insert((a, b)) {
+                    return Ok(false);
+                }
+            }
+        }
+        meter.spend(edges.len())?;
+        Ok(edges.iter().all(|&(a, b)| edges.contains(&(b, a))))
+    }
+
+    /// `body` with the tip over its face `id` joined to it or cut from it, and those of `walls` in whose planes
+    /// a side of the tip made a new face.
+    fn with(
+        &self,
+        body: &Brep,
+        id: FaceId,
+        op: BooleanOp,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Done<Offset>, BTreeSet<FaceId>), OffsetError> {
+        let made = scx_make::polyhedron(&self.corners, &self.rings, cx)
+            .map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or_else(|| refused(id)))?;
+        let done = solid_boolean(body, &made.body, op, cx).map_err(|e| match e {
+            BooleanError::Cancelled => OffsetError::Stopped,
+            BooleanError::Exhausted { .. } => OffsetError::Exhausted,
+            BooleanError::Refused(_) | BooleanError::Unsupported(_) => refused(id),
+            e => OffsetError::Boolean(e),
+        })?;
+        let mut done: Done<Offset> = done.kind();
+        let sides = made.faces.faces.iter().skip(1).copied();
+        let sides: BTreeMap<FaceId, FaceId> = sides.zip(self.walls.iter().copied()).collect();
+        let wall = |x: Entity| {
+            let Entity::Face(f) = x else {
+                return None;
+            };
+            sides.get(&f).copied()
+        };
+        let created = done.changes.faces.created.iter().flat_map(|(_, from)| from);
+        let new = created
+            .filter_map(|o| match *o {
+                Origin::Operand(_, x) => wall(x),
+                _ => None,
+            })
+            .collect();
+        // A piece of the tip's side is one of the wall it runs on from.
+        done.changes = operands_as(done.changes, |x| {
+            vec![wall(x).map_or(Origin::Free, Origin::Face)]
+        });
+        Ok((done, new))
     }
 
     /// Whether every corner is shown no more than `tol` past the face's plane moved `by` toward the

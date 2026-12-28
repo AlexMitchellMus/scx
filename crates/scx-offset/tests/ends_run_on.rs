@@ -526,18 +526,22 @@ fn of_two_walls_at_a_corner_the_ids_do_not_decide() {
 /// `z = 3 + x / 2 + t y` starts under the top at 20, beside the riser at x 0. Up 10 its far edge stands at 23, over
 /// the top, and at the riser it is still 5 or more under it: a tread that has gone the way it was sent, past
 /// the end of nothing, whether it is level along the riser or not. The same where the riser leans out
-/// from z 16 up, by 1 at the top.
+/// from z 16 up, by 1 at the top, and where a pillar 3 by 2 by 18 stands at the middle of it, so that the tread
+/// has two edges with the riser.
 #[test]
 fn a_tread_that_rises_over_the_next_step_says_nothing() {
-    for (t, leans) in [
-        (0.0, false),
-        (1.9e-6, false),
-        (2e-6, false),
-        (1e-3, false),
-        (-1e-3, false),
-        (0.1, false),
-        (0.0, true),
-        (1e-3, true),
+    for (t, beside) in [
+        (0.0, ""),
+        (1.9e-6, ""),
+        (2e-6, ""),
+        (1e-3, ""),
+        (-1e-3, ""),
+        (0.1, ""),
+        (0.0, "leans"),
+        (1e-3, "leans"),
+        (0.0, "pillar"),
+        (1e-3, "pillar"),
+        (-1e-3, "pillar"),
     ] {
         let (at, out) = (Point3::new(0.0, 0.0, 3.0), Vec3::new(-0.5, -t, 1.0));
         let body = with_cx(Proofs::Prove, |cx| {
@@ -546,8 +550,12 @@ fn a_tread_that_rises_over_the_next_step_says_nothing() {
             let off = half(at, out, cx);
             let off = of(&part, &off, BooleanOp::Intersect, cx);
             let body = of(&plate, &off, BooleanOp::Subtract, cx);
-            if !leans {
+            if beside.is_empty() {
                 return body;
+            }
+            if beside == "pillar" {
+                let pillar = between([-1.0, -1.0, 0.0], [3.0, 1.0, 18.0], cx);
+                return of(&body, &pillar, BooleanOp::Union, cx);
             }
             // The riser leans out over the tread from (0, 16) to (1, 20).
             let edge = between([-10.0, -20.0, 16.0], [5.0, 20.0, 20.0], cx);
@@ -556,8 +564,9 @@ fn a_tread_that_rises_over_the_next_step_says_nothing() {
             of(&body, &edge, BooleanOp::Union, cx)
         });
         let end = facing(&body, Some(at), out);
-        let what = format!("tread {t}, leans {leans}");
-        gains(&what, &body, &WAYS, (end, Vec3::Z * 10.0), 8000.0, None);
+        let what = format!("tread {t}, {beside}");
+        let gain = if beside == "pillar" { 7940.0 } else { 8000.0 };
+        gains(&what, &body, &WAYS, (end, Vec3::Z * 10.0), gain, None);
     }
 }
 

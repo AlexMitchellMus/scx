@@ -1008,6 +1008,13 @@ fn gated(
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
     if matches!(offsetting, Offsetting::Faces) {
+        // The end of a notch or a rib that closes on its way goes through its own space
+        // (`crate::tip::end`, row `PF10599`).
+        let ended = cx.metered(&mut budget, |cx| crate::tip::end::closed(body, asks, cx))?;
+        if let Some(mut done) = ended {
+            cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
+            return settled(done, &mut budget).map(Gated::passed);
+        }
         let swept = counted(
             &mut budget,
             cx,
