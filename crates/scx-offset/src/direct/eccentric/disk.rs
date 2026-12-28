@@ -1,12 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! A single end has cleared its conical land. Where the cylinder has
 //! one ruling seam, keep the entire opposite trim in the same chart.
-use super::super::rim::{dot, exact, height};
-use super::{Brep, EPS, FaceId, FaceSide, Flat, Frame, Ivl, Surface, Vec3};
+use super::super::rim::{apart, dot, exact, height, xyz};
+use super::{Brep, EPS, FaceId, FaceSide, Flat, Frame, Ivl, Surface, Vec3, norm};
 use crate::{OffsetDefect, OffsetError};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, VertexId, VertexRecord};
-use scx_curve::{Circle, Curve};
-use scx_num::{extent1d::Extent1d, frame::Sense, math::Affine, vector3d::Point3};
+use scx_curve::{Circle, Curve, Line};
+use scx_num::{
+    expansion::Expansion, extent1d::Extent1d, frame::Sense, math::Affine, vector3d::Point3,
+};
 use std::collections::BTreeSet;
 
 pub(super) struct Disk {
@@ -29,6 +31,39 @@ pub(super) struct Cut {
     at: Point3,
     interval: Extent1d,
     surface: Surface,
+}
+
+/// Where the seam `line` meets the new end: its parameter there and the corner to write. The end
+/// is the disk of `radius` about `centre`, square to `n`.
+///
+/// What is stored is the line and the parameter, so the point they stand for is measured, not the
+/// corner it is rounded to: a line that starts far off has parameters too coarse to stop on the
+/// plane, and evaluating it hides that. `None` where that point, or the corner, is not surely
+/// within `hair` of the rim.
+fn corner(line: &Line, centre: Point3, n: Vec3, radius: f64, hair: f64) -> Option<(f64, Point3)> {
+    let dir = line.direction();
+    // By an exact sum: the line may start, and the cap's plane be stored, any distance away.
+    let t = height((line.origin(), n), centre, Vec3::ZERO) / dot(exact(dir), exact(n));
+    let t = t.mid();
+    let at = line.point(t);
+    if !(t.is_finite() && at.is_finite()) {
+        return None;
+    }
+    let stray = |o: f64, d: f64, at: f64| {
+        Expansion::difference(o, at)
+            .add(&Expansion::of(d).mul(&Expansion::of(t)))
+            .enclosure()
+    };
+    let o = line.origin();
+    let stray = norm([
+        stray(o.x, dir.x, at.x),
+        stray(o.y, dir.y, at.y),
+        stray(o.z, dir.z, at.z),
+    ]);
+    let off = norm(apart(xyz(at), xyz(centre))) - Ivl::from(radius);
+    let up = height((centre, n), at, Vec3::ZERO);
+    let within = |v: Ivl| (Ivl::from(v.mag()) + stray).hi <= hair;
+    (within(off) && within(up)).then_some((t, at))
 }
 
 impl Disk {
@@ -96,10 +131,8 @@ impl Disk {
         if edge.accuracy().is_some() || dir.cross(n).length() > EPS * dir.length() {
             return None;
         }
-        // By an exact sum: the line may start, and the cap's plane be stored, any distance away.
         // What cannot be placed to a hair is built anew by the general construction.
-        let t = height((line.origin(), n), self.centre, Vec3::ZERO) / dot(exact(dir), exact(n));
-        let t = t.mid();
+        let (t, at) = corner(line, self.centre, n, c.radius().mm(), self.hair)?;
         // At last contact the seam may already terminate on the new
         // circle. Intersect its supporting line, retaining the fixed end.
         let interval = if sense == Sense::Forward {
@@ -108,12 +141,6 @@ impl Disk {
             Extent1d::new(t, interval.max())?
         };
         if interval.length() * dir.length() <= b.resolution().zone().mm() {
-            return None;
-        }
-        let at = line.point(t);
-        let off = (at - self.centre).length() - c.radius().mm();
-        let up = height((self.centre, n), at, Vec3::ZERO).mag();
-        if !(off.abs() <= self.hair && up <= self.hair) {
             return None;
         }
         let frame = Frame::new(self.centre, n, at - self.centre)?;
@@ -219,5 +246,39 @@ impl Cut {
             d.remove_vertex(v).ok_or_else(absent)?;
         }
         Ok(d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The new corner is where the stored line stands at the stored parameter. One that starts
+    /// 3 * 2^36 away has steps of 1.5e-5 there, and evaluates to a point right on the plane.
+    #[test]
+    fn a_corner_the_seams_parameter_cannot_reach_is_not_taken() {
+        let centre = Point3::new(0., 0., 0.5);
+        for way in [1., -1.] {
+            for n in [Vec3::Z, -Vec3::Z] {
+                let read = |far: f64| {
+                    let dir = Vec3::new(0., 0., 3. * way);
+                    let line = Line::new(Point3::new(10., 0., -3. * far * way), dir).unwrap();
+                    (line, corner(&line, centre, n, 10., 1e-9))
+                };
+                let (line, near) = read(0.);
+                let (t, at) = near.unwrap();
+                assert_eq!(at, line.point(t));
+                assert!((at - Point3::new(10., 0., 0.5)).length() < 1e-15);
+                for far in [16_777_216., 68_719_476_736.] {
+                    let (line, found) = read(far);
+                    // The parameter nearest the plane, and the point it evaluates to.
+                    let t = far + way / 6.;
+                    assert!((line.point(t).z - 0.5).abs() < 1e-15, "{far} {way}");
+                    let off = (3. * (t - far) * way - 0.5).abs();
+                    assert!(off > 1e-9, "{far} {way} {off}");
+                    assert!(found.is_none(), "{far} {way} {n:?}");
+                }
+            }
+        }
     }
 }
