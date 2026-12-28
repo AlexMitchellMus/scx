@@ -10,8 +10,9 @@ use crate::common;
 use common::{class, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Done, PlainCx, Scratch};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, EdgeShape, FaceId, UseGeom};
 use scx_check::Class;
+use scx_curve::Curve;
 use scx_local::{LocalError, Replaced, replace_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -459,4 +460,119 @@ fn a_cap_past_the_end_of_a_chord_says_when_its_work_ran_out() {
     stop.set();
     let got = replace_faces(&stock, &with, &mut set.cx_stopping(&d, &stop));
     assert!(matches!(got, Err(LocalError::Stopped)));
+}
+
+/// `b` with the straight edges along `axis` stored the other way round, and the lower corner of
+/// each moved `off` along x, less than the 2e-5 a corner may stand off its edges.
+fn rails_stored(b: &Brep, axis: Vec3, turned: bool, off: f64) -> Brep {
+    let rails: Vec<_> = b
+        .edges()
+        .filter(|e| {
+            let run = e.end().point() - e.start().point();
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            ) && run.cross(axis).length() < 1e-9
+        })
+        .map(|e| {
+            let [a, b] = [e.start(), e.end()];
+            let low = if (a.point() - b.point()).dot(axis) < 0. {
+                a
+            } else {
+                b
+            };
+            (e.id(), low.id())
+        })
+        .collect();
+    assert_eq!(rails.len(), 2);
+    let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    let mut d = b.edit();
+    for &(e, low) in &rails {
+        if off != 0. {
+            let v = d.vertex_mut(low).unwrap();
+            v.point += Vec3::X * off;
+        }
+        if !turned {
+            continue;
+        }
+        let edge = d.edge_mut(e).unwrap();
+        edge.ends.reverse();
+        let EdgeShape::Curve { curve, interval } = &mut edge.shape else {
+            panic!()
+        };
+        *curve = curve.reversed();
+        *interval = interval.negated();
+        for fin in &mut d.adjacency_mut(e).unwrap().fins {
+            fin.sense = fin.sense.reversed();
+        }
+        for &f in &faces {
+            for u in d
+                .face_mut(f)
+                .unwrap()
+                .loops
+                .iter_mut()
+                .flat_map(|l| &mut l.uses)
+                .filter(|u| u.edge == e)
+            {
+                u.sense = u.sense.reversed();
+                if let UseGeom::Pcurve { curve, interval } = &mut u.geom {
+                    *curve = curve.reversed();
+                    *interval = interval.negated();
+                }
+            }
+        }
+    }
+    let (out, _) = d.finish(&common::doc()).map_err(|u| u.cause).unwrap();
+    for (e, _) in rails {
+        let ends = |b: &Brep| b.edge(e).unwrap().ends();
+        let [p, q] = ends(b);
+        assert_eq!(ends(&out), if turned { [q, p] } else { [p, q] });
+    }
+    out
+}
+
+/// The straight edge that tells the end of the chord may be stored either way round. The answer is
+/// the same: past the end and back, at both sides of the limit near the other end, and where the
+/// lower corner of that edge is off by less than the tolerance.
+#[test]
+fn a_cap_passes_the_end_of_a_chord_however_its_straight_edge_is_stored() {
+    for off in [0., 1.5e-5, -1.5e-5] {
+        for (from, tos) in [
+            (4.5, vec![3.5, 4., -3., -4. + 1e-3]),
+            (3.5, vec![4.5, 4.]),
+            (4.5, (0..=20).map(|i| -4. + 2.5e-6 * f64::from(i)).collect()),
+        ] {
+            let stock = cut_at(from, 3., false);
+            let [plain, turned] = [false, true].map(|t| rails_stored(&stock, Vec3::Z, t, off));
+            for to in tos {
+                let what = format!("{off} off, {from} to {to}");
+                let [one, other] = [&plain, &turned].map(|b| {
+                    let with = [moved(b, slope(b), up(), along(from, to))];
+                    with_cx(|cx| replace_faces(b, &with, cx))
+                });
+                match (one, other) {
+                    (Ok(one), Ok(other)) => {
+                        if off == 0. {
+                            sound(&what, &plain, &one, cut_volume(to, 3., false));
+                            sound(&what, &turned, &other, cut_volume(to, 3., false));
+                        }
+                        assert_eq!(sizes(&one.body), sizes(&other.body), "{what}");
+                        for v in one.body.vertices() {
+                            let w = other.body.vertex(v.id()).unwrap();
+                            let apart = v.point().distance(w.point());
+                            assert!(apart < 1e-9, "{what}: {apart}");
+                        }
+                    }
+                    (Err(one), Err(other)) => {
+                        assert_eq!(one.kind(), other.kind(), "{what}: {one:?}, {other:?}");
+                        assert!(to < -4. + 1e-4, "{what}: {one:?}");
+                    }
+                    (one, other) => panic!("{what}: {:?}, {:?}", one.err(), other.err()),
+                }
+            }
+        }
+    }
 }
