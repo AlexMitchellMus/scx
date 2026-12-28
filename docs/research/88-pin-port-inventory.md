@@ -175386,21 +175386,37 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 **A step that ends where the wall's formula changes ends at the edge's own end where the two are one place.** The line's station is solved to 1e-10 of the arc, so on an arc edge whose end is that line the knot stood 1e-14 to 1e-11 to one side of the vertex or the other, by rounding. What reads the trace against the vertex took the one for a rail that stops short of it and the other for one that runs on past it.
 
 - `Tracer::edge_end_at`: the edge's end where it lies in the step, its station and the line's are one place to the tolerance, and the foot at the end stands on the line within `LINE_CLEAR` of the arc, the rule a knot of the spine has already (PF2345).
-- An exit found from that knot is within the tolerance past the vertex. Cut at its bracket's outside end the leg had a span 2.7e-7 long there. It is cut at the end itself now, and what the span given up read of the other rail is read again. Only where such a line ended the march at that end: cut so at any end, six tests of rounds of varying radius on a net wall were refused (`RibNeedsGeneral`). Without the cut two of the 408 rounds below that main has clean get a finding.
-- Size tables against main 9a0694406f, Full check, both modes: 408 rounds beside a kinked wall (arc radius 10 and 5, twelve kinks from -5e-2 to 1e-3, up to 15 radii from 0.05 to 1.9, plain and far tilted), 320 along an arc still at one end, 100 onto a torus's equator, 25 beside a post:
+- An exit found from that knot is within the tolerance past the vertex. Ended at the exit's outside parameter the leg had a span 2.7e-7 long there. The rail ends at the vertex now, and the exit stays as measured: `TraceEnd::Boundary` keeps its inside and outside
+  feet, and `Run::rails` says where the rail ends. What reads the fitted rail (`geom`'s runs, `corner::hermite_ends`, `Run::led_cut`, a roll-on's rails) goes no farther than that; what solves stations, as `leave` does, reads the measured exit.
+- Only for the rail whose own wall changes there, from the knot the march took, its feet on and off the face one place (`AtLine`). The line solve says why its step ends (`Aim`): a step evened towards a knot of the spine can stop at the same parameter and says nothing of a line. The mark goes
+  with the knot: a refused step leaves none, and a joint, a rewind or an exit's knot drops it. The other rail, leaving there or elsewhere, keeps its own exit. Cut so at any end, six tests of rounds of varying radius on a net wall were refused (`RibNeedsGeneral`).
+- Size tables against main 8e6aa1924a, with PF10356 below, Full check, both modes: 408 rounds beside a kinked wall (arc radius 10 and 5, twelve kinks from -5e-2 to 1e-3, up to 15 radii from 0.05 to 1.9, plain and far tilted), 320 along an arc still at one end, 100 onto a torus's equator, 25 beside a post:
 
 | | main | this row |
 |---|---|---|
 | kinked wall, Prove: clean, with a finding, refused | 403, 5, 0 | 403, 5, 0 |
-| the same, Sample | 366, 42, 0 | 366, 42, 0 |
+| the same, Sample | 366, 42, 0 | 368, 40, 0 |
 | still-ended arc: refused or off the closed volume | 0 | 0 |
 | torus equator, refused | 53 | 53 |
 | post, refused | 1 | 1 |
 
-  No row that was clean has a finding, and no volume moves by more than 1e-6. One row that had `Radius` on a cut's end bend (arc 5, -1e-5, radius 0.05) has `Sharp` beside it.
-- Refusals, over 14,400 rounds beside the kinked wall (arc radius 5, 7.3 and 10, ten kinks from -1e-2 to 5e-3, 240 radii from 0.0301 to 0.4364, plain and far tilted, Prove): main refuses 117, this row 6, all six among main's. The 110 that go for `CapShort` are far tilted ones at kinks of 1e-3 and 5e-3; the six left are `RibTrace` at kinks of -2e-3. One `RibTrace` of main's (arc 7.3, -3e-3, radius 0.0301) goes too.
-- Tests: `kinked_wall_past_arc::a_march_ends_at_the_arc_s_end_at_every_size`, seven of those sizes against the closed volume; `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` in `trace.rs`: an end 0, 1e-12 and 1e-10 off the line is taken, on either side and marched either way; 1e-8 and 1e-6 off, the line keeps a knot of its own.
+  No row of these that was clean has a finding, and no measured volume moved by more than 1e-6.
+- Refusals, over 14,400 rounds beside the kinked wall (arc radius 5, 7.3 and 10, ten kinks from -1e-2 to 5e-3, 240 radii from 0.0301 to 0.4364, plain and far tilted, Prove): main refuses 117, this row 6, all six among main's. The 110 that go for `CapShort` are far tilted ones at kinks of 1e-3 and 5e-3; the six left are `RibTrace` at kinks of -2e-3. One `RibTrace` of main's (arc 7.3, -3e-3, radius 0.0301) goes too. Only refusals were counted there: the 111 were not checked.
+- Tests: `kinked_wall_past_arc::a_march_ends_at_the_arc_s_end_at_every_size`, seven of those sizes against the closed volume; `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` in `trace.rs`: an end 0, 1e-12 and 1e-10 off the line is taken, on either side and marched either way; 1e-8 and 1e-6 off, the line keeps a knot of its own; an even step to
+  the same parameter and a refused aim leave no mark, and a wall's foot and a floor's of unlike speeds are each judged by their own. `kinked_wall_past_arc::an_exit_at_the_arc_s_end_stays_as_measured`: at both ends, the exit's two feet one place, the rail's end at one of them.
 - sampled: none. retries: none. slow-downs: one station more on a step that ends at such a line beside the edge's end; not measured. splits: none.
+
+### PF10356 as built (12-28): a cut that touches the end of its wall keeps its cubic there
+
+**A cut that touched the end of the wall's extent had one span written as a chord there, and the check read half the bend's radius.** The row's guess, vertices known too loosely, was wrong: all of them stand on both surfaces to 1e-15.
+
+- A round's cut turns beside the arc's end `J1` with radius `r |eps|`, and touches the wall's end there. The slope of its pcurve at that vertex is a parabola's through three vertices: zero across the wall's end, but for rounding. The next control point fell 2.4e-12 past the extent, so the span
+  was refused as a cubic, and the turn between a chord and a cubic was then shared out: 7.5e-5 read for 1.5e-4 (`TrimShape Sharp`). Which size this met went with the last digits.
+- Cure, `field::along_side`: at a vertex with the run on both sides of it that stands on a side of the extent, to rounding, the slope across that side is zero. The bounds are measured from the controls as written, as before.
+- Table, the snap's 408 and 480 more at 24 radii from 0.04 to 0.1205, kinks -5e-3 to -4e-4, Full check: Prove clean 403 on main and here, and 472 on both; Sample 366 to 368. Of the 480 two are won (arc 5, -3e-3, radii 0.04 and 0.0505) and two get a finding: arc 5, -1e-3, radius 0.103, whose bend
+  is 1.03e-4 and is read as 9.86e-5 against 1e-4 (the cubic's own error at a vertex to each 0.14 radians); and arc 5, -4e-4, radius 0.0435, whose bend of 1.7e-5 is far under the check's least; main has it clean, and why was not looked into.
+- Tests: scx-ssi `field::tests::a_run_that_touches_its_extent_s_side_keeps_its_cubics`; scx-blend `kinked_wall_past_arc::a_thin_round_s_cut_turns_at_the_wall_s_end`, and `a_wall_kinked_in_runs_on` takes the one size it left out (0.3 at -4e-4).
+- sampled: none. retries: none. slow-downs: none (two comparisons a vertex). splits: none.
 
 ### PF10533 as built (12-27, PR #872, issue #871): a round that leaves a closed side and comes back
 
