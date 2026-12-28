@@ -4,6 +4,7 @@
 //! Bounding each separately loses their common motion. Keep one parameter
 //! through the rational chart and subtract before taking ranges.
 use super::{
+    Aim,
     chart::SelfGap,
     compose::{one_span, span_piece},
 };
@@ -159,17 +160,28 @@ pub(super) struct Quartic<'a> {
     field: &'a super::PcurveField<'a>,
     q: &'a NurbsCurve<2>,
     c: &'a NurbsCurve<3>,
+    /// A piece bounded at or under this needs no tighter bound.
+    enough: f64,
 }
 
 impl<'a> Quartic<'a> {
-    pub(super) fn new(field: &'a super::PcurveField<'a>) -> Option<Self> {
+    pub(super) fn new(field: &'a super::PcurveField<'a>, aim: Aim) -> Option<Self> {
         let (Surface::Cylinder(_) | Surface::Sphere(_), Curve2::Nurbs(q), Curve::Nurbs(c)) =
             (field.surface, field.pcurve, field.curve)
         else {
             return None;
         };
-        (q.degree() == 3 && !q.is_rational() && c.degree() == 4 && c.is_rational())
-            .then_some(Self { field, q, c })
+        (q.degree() == 3 && !q.is_rational() && c.degree() == 4 && c.is_rational()).then_some(
+            Self {
+                field,
+                q,
+                c,
+                enough: match aim {
+                    Aim::Against(a) => a,
+                    Aim::Decide { .. } | Aim::Width(_) | Aim::Bound { .. } => f64::NEG_INFINITY,
+                },
+            },
+        )
     }
 
     pub(super) fn cuts(&self, lo: f64, hi: f64) -> Vec<f64> {
@@ -276,8 +288,13 @@ impl super::Field for Quartic<'_> {
         stop.check().map_err(|_| super::Short::Stopped)?;
         // The chord bound can still be tighter near rounding. Both
         // bounds have fixed work per piece, with the same charged ends.
-        let chord = self.field.piece(a, b);
-        Ok(self.upper(a.0, b.0).map_or(chord, |u| u.min(chord)))
+        // perf: the chord bound costs about as much again, so a piece already
+        // within the allowance goes without it.
+        let upper = self.upper(a.0, b.0).unwrap_or(f64::INFINITY);
+        if upper <= self.enough {
+            return Ok(upper);
+        }
+        Ok(upper.min(self.field.piece(a, b)))
     }
 }
 
@@ -531,7 +548,7 @@ mod tests {
     /// 1, tau and tau^2 to degree four independently of the gap code.
     #[test]
     fn quartic_and_cubic_with_distinct_knots_need_only_their_common_cuts() {
-        use crate::{Aim, Sphere, pcurve_edge_gap};
+        use crate::{Sphere, pcurve_edge_gap};
         use core::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
         use scx_num::extent1d::Extent1d;
 
@@ -691,7 +708,7 @@ mod tests {
                 arcs: crate::gap::arcs_of(&surface),
                 lift: None,
             };
-            let quartic = Quartic::new(&field).unwrap();
+            let quartic = Quartic::new(&field, Aim::Against(0.0)).unwrap();
             let (lo, hi) = if r() < 0.5 {
                 (0.0, 1.0)
             } else {
