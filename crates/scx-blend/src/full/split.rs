@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! One straight full round across smooth splits of its walls.
 
-use scx_brep::{Brep, FaceId};
+use std::collections::BTreeMap;
+
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -9,8 +11,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    Contacts, Corner, Flat, Full, FullAsk, FullError, Named, STRAY, extent, one_solid, outlines,
-    pay,
+    Contacts, Corner, Flat, Full, FullAsk, FullError, Named, STRAY, across, extent, one_solid,
+    outlines, pay,
 };
 use crate::full_exact::Plan;
 use crate::full_trace::{Failure, one_section};
@@ -36,7 +38,17 @@ pub(super) fn read(
     };
     let zone = body.resolution().zone().mm();
     let stray = STRAY * zone;
-    outlines(body, middle, budget, stop)?;
+    // the middle's edges by the face across each, read once for all the panels
+    let mut rims: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
+    for e in outlines(body, middle, budget, stop)?.into_iter().flatten() {
+        if let Some(wall) = across(&e, middle) {
+            rims.entry(wall).or_default().push(e.id());
+        }
+    }
+    for rim in rims.values_mut() {
+        rim.sort_unstable();
+        rim.dedup();
+    }
     let top = Flat::read(body, middle)?;
     let from = corner_of(body, middle).ok_or(FullError::NotSolid { face: middle })?;
     let mut long = far(body, middle, |p| (p - from).length());
@@ -68,8 +80,17 @@ pub(super) fn read(
     }
     let sides = [a.face, b.face];
     one_solid(body, [a.face, b.face, middle])?;
-    let ca = Corner::read(body, &top, &a, &b)?;
-    let cb = Corner::read(body, &top, &b, &a)?;
+    // a panel the middle does not meet is looked for around it: two more outlines
+    let corner = |wall: &Flat, other: &Flat, budget: &mut Budget| {
+        let edges = rims.get(&wall.face).cloned().unwrap_or_default();
+        if edges.is_empty() {
+            outlines(body, middle, budget, stop)?;
+            outlines(body, wall.face, budget, stop)?;
+        }
+        Corner::on(body, &top, wall, other, edges)
+    };
+    let ca = corner(&a, &b, budget)?;
+    let cb = corner(&b, &a, budget)?;
     let width = (ca.at - cb.at).dot(a.out);
     let radius = width.abs() * 0.5;
     if !radius.is_finite() || !radius_supported(radius, zone) {
@@ -89,8 +110,8 @@ pub(super) fn read(
             if panel.out.dot(wall.out) <= 0.0 {
                 return Err(unsupported);
             }
-            let corner = Corner::read(body, &top, &panel, &other)?;
-            let (reaches, _) = corner.reach(body, (&top, &panel), falls, radius, budget, stop)?;
+            let on = corner(&panel, &other, budget)?;
+            let (reaches, _) = on.reach(body, (&top, &panel), falls, radius, budget, stop)?;
             if reaches < radius - zone {
                 return Err(FullError::TooShort {
                     face,
@@ -99,7 +120,7 @@ pub(super) fn read(
                     radius: Length::from_mm(radius),
                 });
             }
-            rim.extend(corner.edges);
+            rim.extend(on.edges);
         }
         rim.sort_unstable();
     }

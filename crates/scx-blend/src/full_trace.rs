@@ -9,8 +9,9 @@
 //! [`trace`] reads the same [`FullAsk`] as [`crate::blend_full`]. It returns the
 //! contacts at the reported stations. Chord tests choose where to look next.
 //! They give no bound between stations and cannot certify a fitted envelope.
-//! A translated section can be recognized independently from the supports.
-//! Only in that case are there constant-radius edge asks for [`crate::blend`].
+//! A translated section can be recognized independently from the supports: how far each may
+//! leave the translation, and how far that can move the ball between them. Only in that case
+//! are there constant-radius edge asks for [`crate::blend`].
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,7 +147,10 @@ pub struct Station {
 pub struct Trace {
     /// End stations included. The two cuts bound the centres, not the wall feet.
     pub stations: Vec<Station>,
-    /// An edge ask for a translated section. This describes the supports only.
+    /// An edge ask for a translated section: over the whole strip the ball's centre, radius
+    /// and feet stay within the resolution of the first station's, by a bound and not by the
+    /// stations. `None` also where the bound is too weak to tell, as between supports that
+    /// are nearly tangent and not quite straight. This describes the supports only.
     /// The builder must still check wall reach, trim the ends and consume the middle.
     pub rounds: Option<Vec<BlendAsk>>,
 }
@@ -265,13 +269,14 @@ impl<'a> Strip<'a> {
         work: &mut Work<'_>,
     ) -> Result<Self, Failure> {
         let zone = body.resolution().zone().mm();
+        // which of the three each face is in
+        let mut of = BTreeMap::new();
         let mut solid = None;
-        let mut seen = BTreeSet::new();
-        for group_faces in sides {
+        for (side, group_faces) in sides.into_iter().enumerate() {
             for &id in group_faces {
                 work.step()?;
                 let (_, region) = material(body, id).ok_or(Failure::Face(id))?;
-                if !seen.insert(id) || *solid.get_or_insert(region) != region {
+                if of.insert(id, side).is_some() || *solid.get_or_insert(region) != region {
                     return Err(Failure::Face(id));
                 }
             }
@@ -292,16 +297,12 @@ impl<'a> Strip<'a> {
                     .find(|f| f.face != id)
                     .ok_or(Failure::Ends)?
                     .face;
-                if sides[2].contains(&other) {
-                    continue;
-                }
-                if let Some(rim) = sides[..2]
-                    .iter()
-                    .position(|g| g.contains(&other))
-                    .and_then(|i| rims.get_mut(i))
-                {
-                    rim.push(edge.id());
-                    met.insert(other);
+                if let Some(&side) = of.get(&other) {
+                    // none for the middle's own splits
+                    if let Some(rim) = rims.get_mut(side) {
+                        rim.push(edge.id());
+                        met.insert(other);
+                    }
                     continue;
                 }
                 let Some(Surface::Plane(plane)) = body.face(other).map(scx_brep::Face::surface)
@@ -314,6 +315,7 @@ impl<'a> Strip<'a> {
             }
         }
         for &wall in sides[0].iter().chain(sides[1]) {
+            work.step()?;
             if !met.contains(&wall) {
                 return Err(Failure::Face(wall));
             }
@@ -345,6 +347,7 @@ impl<'a> Strip<'a> {
             };
             let mut prev = None;
             while let Some(next) = links.remove(&here) {
+                work.step()?;
                 let mut next = next.into_iter().filter(|v| Some(*v) != prev);
                 match (next.next(), next.next()) {
                     (Some(v), None) if !last.contains(&here) && links.contains_key(&v) => {
@@ -462,11 +465,13 @@ impl<'a> Strip<'a> {
     // Equal radii at a few stations cannot establish this. In particular the
     // radius law and the extra construction range of a wedge belong to its
     // own builder. The numbers of a turned part are rounded, so a support may
-    // leave the translation by a tenth of the resolution over the strip.
-    fn translated(&self, work: &mut Work<'_>) -> Result<bool, Failure> {
+    // leave the translation by a tenth of the resolution over the strip. How far each
+    // does is returned: what that does to the ball is for [`Strays::carry`].
+    fn translated(&self, work: &mut Work<'_>) -> Result<Option<Strays>, Failure> {
         let [p, q] = self.ends;
         let long = (q - p).length();
         let stray = STRAY * self.zone;
+        let mut most = Strays::default();
         for group in self.sides {
             let mut first = None;
             for &id in group {
@@ -476,50 +481,139 @@ impl<'a> Strip<'a> {
                 let runs = match surface {
                     Surface::Plane(s) => s.frame().z().as_vec().dot(self.along).abs(),
                     Surface::Cylinder(c) => c.frame().z().as_vec().cross(self.along).length(),
-                    _ => return Ok(false),
+                    _ => return Ok(None),
                 };
-                if runs * long > stray || !on_support(first.get_or_insert(surface), face, stray) {
-                    return Ok(false);
-                }
+                let first = first.get_or_insert(surface);
+                let on = on_support(first, face, stray, work)?;
+                let Some(own) = on.filter(|_| runs * long <= stray) else {
+                    return Ok(None);
+                };
+                most.off = most.off.max(own.off + runs * long);
+                most.turn = most.turn.max(own.turn + runs);
             }
         }
-        Ok(true)
+        Ok(Some(most))
+    }
+
+    /// How sharply support `side` curves about `centre`, across the run: one over the
+    /// distance from its axis.
+    fn curves(&self, side: usize, centre: Point3) -> f64 {
+        let first = self.sides.get(side).and_then(|g| g.first());
+        match first
+            .and_then(|&f| self.body.face(f))
+            .map(scx_brep::Face::surface)
+        {
+            Some(Surface::Cylinder(c)) => {
+                let axis = c.frame().z().as_vec();
+                1.0 / (centre - c.frame().origin()).cross(axis).length()
+            }
+            _ => 0.0,
+        }
     }
 }
 
-/// Whether `face` lies on `support` within `stray`. A flat face does where its corners do.
-/// Corners do not settle a cylinder, so there the axes and the radii are compared.
-fn on_support(support: &Surface, face: scx_brep::Face<'_>, stray: f64) -> bool {
-    match (support, face.surface()) {
-        (Surface::Plane(s), Surface::Plane(_)) => {
+/// The most any support of a strip leaves the first of its group, and that the translation:
+/// a distance, mm, and a turn of its normal.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Strays {
+    off: f64,
+    turn: f64,
+}
+
+impl Strays {
+    /// Whether the ball of `at` between supports that stray no farther than this keeps its
+    /// centre, its radius and its feet within `zone` along the whole strip. `curves` is how
+    /// sharply each support curves about the centre.
+    ///
+    /// With `n` the unit normals at the three feet, the centre moves by `s` where
+    /// `(n1 - n3).s`, `(n2 - n3).s` and `along.s` answer what the three distances change by.
+    /// The inverse of that system, `k`, grows as the normals come together. Where the system
+    /// itself changes by a part `q` of no more than a half within twice the first step of the
+    /// centre, the step of the unchanged one contracts there, so the moved centre is no
+    /// farther than the first step over `1 - q`.
+    fn carry(self, at: &Station, along: Vec3, curves: [f64; 3], zone: f64) -> bool {
+        let r = at.radius.mm();
+        // any two supports of a group: twice what each leaves the first by. A distance is
+        // read at the centre, the turn of a flat support about its foot shortens it
+        let off = 2.0 * self.off;
+        let curve = curves.into_iter().fold(0.0, f64::max);
+        let turn = 2.0 * self.turn + off * curve;
+        let distance = off + r * turn * turn;
+        let [x, y, z] = at.contacts.map(|foot| (at.centre - foot) * (1.0 / r));
+        let (u, v) = (x - z, y - z);
+        let det = u.dot(v.cross(along)).abs();
+        let k = (u.length() + v.length()) / det;
+        let step = 2.0 * k * distance;
+        let q = 2.0 * k * (turn + 2.0 * step * curve);
+        let centre = step / (1.0 - q);
+        let radius = centre + distance;
+        let foot = centre + radius + r * (turn + centre * curve);
+        // NaN is no
+        q <= 0.5 && foot <= zone
+    }
+}
+
+/// The greatest of `measure` over `points`, each paid for and polled at.
+fn furthest(
+    points: impl Iterator<Item = Point3>,
+    work: &mut Work<'_>,
+    measure: impl Fn(Point3) -> f64,
+) -> Result<f64, Failure> {
+    let mut most = 0.0_f64;
+    for p in points {
+        work.step()?;
+        most = most.max(measure(p));
+    }
+    Ok(most)
+}
+
+/// How far `face` leaves `support`, where that is no more than `stray`. A flat face lies on it
+/// where its corners do. Corners do not settle a cylinder, so there the axes and the radii are
+/// compared.
+fn on_support(
+    support: &Surface,
+    face: scx_brep::Face<'_>,
+    stray: f64,
+    work: &mut Work<'_>,
+) -> Result<Option<Strays>, Failure> {
+    let corners = face
+        .uses()
+        .flat_map(|u| [u.edge().start().point(), u.edge().end().point()]);
+    let own = match (support, face.surface()) {
+        (Surface::Plane(s), Surface::Plane(c)) => {
             let (at, n) = (s.frame().origin(), s.frame().z().as_vec());
-            face.uses().all(|u| {
-                let e = u.edge();
-                [e.start(), e.end()]
-                    .iter()
-                    .all(|v| (v.point() - at).dot(n).abs() <= stray)
-            })
+            let off = furthest(corners, work, |p| (p - at).dot(n).abs())?;
+            if off > stray {
+                return Ok(None);
+            }
+            let turn = c.frame().z().as_vec().cross(n).length();
+            Strays { off, turn }
         }
         (Surface::Cylinder(s), Surface::Cylinder(c)) => {
-            let axis = s.frame().z().as_vec();
-            let near = |p: Point3| (p - s.frame().origin()).cross(axis).length() <= stray;
-            // both ends of the face's own stretch of its axis
-            (s.radius().mm() - c.radius().mm()).abs() <= stray
-                && face.uses().all(|u| {
-                    let e = u.edge();
-                    [e.start(), e.end()].iter().all(|v| {
-                        let own = c.frame().z().as_vec();
-                        let from = c.frame().origin();
-                        near(from + own * (v.point() - from).dot(own))
-                    })
-                })
+            let (at, axis) = (s.frame().origin(), s.frame().z().as_vec());
+            let (from, own) = (c.frame().origin(), c.frame().z().as_vec());
+            // over the face's own stretch of its axis
+            let apart = furthest(corners, work, |p| {
+                (from + own * (p - from).dot(own) - at).cross(axis).length()
+            })?;
+            let radii = (s.radius().mm() - c.radius().mm()).abs();
+            if radii > stray || apart > stray {
+                return Ok(None);
+            }
+            // its normal turns with the axis: [`Strays::carry`]
+            Strays {
+                off: apart + radii,
+                turn: 0.0,
+            }
         }
-        _ => false,
-    }
+        _ => return Ok(None),
+    };
+    Ok(Some(own))
 }
 
 /// Whether the strip of `ask` is one section carried along straight: what [`trace`] checks of
-/// the strip and its joins, without a station.
+/// the strip and its joins, without a station. What a stray does to the ball depends on how
+/// the three contacts lie: that is the caller's to know.
 pub(crate) fn one_section(
     body: &Brep,
     ask: &FullAsk,
@@ -529,7 +623,8 @@ pub(crate) fn one_section(
     let [a, b] = &ask.sides;
     let mut work = Work { budget, stop };
     let faces = [a.as_slice(), b.as_slice(), ask.middle.as_slice()];
-    Strip::read(body, faces, &mut work)?.translated(&mut work)
+    let strays = Strip::read(body, faces, &mut work)?.translated(&mut work)?;
+    Ok(strays.is_some())
 }
 
 /// Trace the ball between the two sides and the middle of [`FullAsk`].
@@ -557,7 +652,10 @@ pub fn trace(
     if a.bend != b.bend {
         return Err(Failure::Ambiguous);
     }
-    let translated = strip.translated(&mut work)?;
+    let curves = [0, 1, 2].map(|side| strip.curves(side, a.centre));
+    let translated = strip
+        .translated(&mut work)?
+        .is_some_and(|strays| strays.carry(&a, strip.along, curves, strip.zone));
     let rounds = translated.then(|| {
         vec![BlendAsk {
             edges: strip.rims.iter().flatten().copied().collect(),
@@ -607,4 +705,45 @@ pub fn trace(
         }
     }
     Ok(Trace { stations, rounds })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A stop set while the corners of a long outline are read ends the reading at the next one,
+    /// and a grant that covers part of them is spent there.
+    #[test]
+    fn a_long_outline_is_polled_and_paid_corner_by_corner() {
+        let stop = Stop::new();
+        let mut read = 0;
+        let points = (0..100_000).map(|n| {
+            read = n;
+            if n == 1000 {
+                stop.set();
+            }
+            Point3::new(f64::from(n), 0.0, 0.0)
+        });
+        let mut budget = Budget::unlimited();
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let got = furthest(points, &mut work, |p| p.x);
+        assert_eq!(got, Err(Failure::Stopped));
+        assert_eq!((read, budget.used()), (1000, 1000));
+
+        let free = Stop::new();
+        for (limit, full) in [(99, false), (100, true)] {
+            let points = (0..100).map(|n| Point3::new(f64::from(n), 0.0, 0.0));
+            let mut budget = Budget::new(limit);
+            let mut work = Work {
+                budget: &mut budget,
+                stop: &free,
+            };
+            let got = furthest(points, &mut work, |p| p.x);
+            assert_eq!(got.is_ok(), full, "{got:?}");
+        }
+    }
 }

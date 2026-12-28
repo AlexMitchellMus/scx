@@ -62,8 +62,8 @@
 //! ([`FullError::SeveralFaces`]) are unsupported.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FaceRecord, UvSide, Vertex};
@@ -399,7 +399,7 @@ fn build(
         let side = round
             .edges
             .iter()
-            .position(|edges| edges.contains(&m.edge))
+            .position(|edges| edges.binary_search(&m.edge).is_ok())
             .ok_or(FullError::NotPlaced)?;
         // A split side has several original faces. Name the one at this edge.
         let wall = body
@@ -775,8 +775,18 @@ struct Corner {
 impl Corner {
     /// The corner between the middle face `top` and `wall`; `other` is the wall across.
     fn read(body: &Brep, top: &Flat, wall: &Flat, other: &Flat) -> Result<Self, FullError> {
+        Self::on(body, top, wall, other, shared(body, top.face, wall.face))
+    }
+
+    /// [`Corner::read`] with the `edges` the two faces share, ascending, known already.
+    fn on(
+        body: &Brep,
+        top: &Flat,
+        wall: &Flat,
+        other: &Flat,
+        edges: Vec<EdgeId>,
+    ) -> Result<Self, FullError> {
         let face = wall.face;
-        let edges = shared(body, top.face, face);
         let turn = top.out.cross(wall.out);
         let Some(first) = edges.first().and_then(|&e| body.edge(e)) else {
             return Err(match turn.normalized() {
@@ -1549,6 +1559,12 @@ fn halves(lo: f64, hi: f64) -> Option<[[f64; 2]; 2]> {
 /// wall too, or nothing that joins them. `other` is the wall across.
 fn between(body: &Brep, top: &Flat, wall: &Flat, other: &Flat, along: Vec3) -> FullError {
     let zone = body.resolution().zone().mm();
+    let next: BTreeSet<FaceId> = body
+        .face(wall.face)
+        .into_iter()
+        .flat_map(Face::uses)
+        .filter_map(|u| across(&u.edge(), wall.face))
+        .collect();
     body.face(top.face)
         .into_iter()
         .flat_map(Face::uses)
@@ -1558,7 +1574,7 @@ fn between(body: &Brep, top: &Flat, wall: &Flat, other: &Flat, along: Vec3) -> F
             run.length() > zone && run.cross(along).length() <= zone
         })
         .filter_map(|e| across(&e, top.face))
-        .filter(|&f| f != other.face && !shared(body, f, wall.face).is_empty())
+        .filter(|&f| f != other.face && next.contains(&f))
         .min()
         .map_or(FullError::Apart { face: wall.face }, |face| {
             FullError::Between { face }
