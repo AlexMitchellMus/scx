@@ -134,7 +134,7 @@ impl Build<'_> {
     ) -> Result<(Brep, Changes), StitchError> {
         let doc = *cx.doc;
         self.nothing_loose()?;
-        let units = self.units(self.draft.faces().map(|f| f.id()), left)?;
+        let units = self.units(self.draft.faces().map(scx_brep::Face::id), left)?;
         let mut trial = self.draft.clone();
         let plan = Plan::trivial(units.len());
         let made = label(&mut trial, &units, &plan, BTreeSet::new())?;
